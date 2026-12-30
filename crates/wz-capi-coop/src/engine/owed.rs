@@ -307,7 +307,8 @@ type MarkCell = crate::atomic::portable::AtomicU8;
 /// that found the link no room, and comes again once it was looked at (`Session::run_answered`), or
 /// a column's get that did (`Session::look_unasked`): apart from the debts, as neither is an answer.
 /// `INPUT` marks input of the link the store keeps for its
-/// next steps (`parked::KeptRequests::keep_input`). The bits above them say where the Finals kept beside the word
+/// next steps (`parked::KeptRequests::keep_input`). `TURN` marks an answer to a group that waits for the
+/// next turn of the session's pace (`Session::waits_its_turn`), taken by the step that finds it came. The bits above them say where the Finals kept beside the word
 /// begin and end, and which of them are written.
 ///
 /// Laid out as declared (`repr(C)`), the word each step reads first (`peer_row`, "Lines").
@@ -426,6 +427,12 @@ const KEPT_OUT: MarkWord =
 /// As in the build that owes answers: a low bit, which this one leaves free.
 #[cfg(all(wz_close_waits_place, not(wz_owes_answers)))]
 const KEPT_OUT: MarkWord = 2;
+/// The bit of a group's face's mark set while a queryable's program waits for the next turn of the
+/// session's pace to go on with its answer (`Session::waits_its_turn`). Apart from `OWES`: it waits for
+/// a time and for no room, so it keeps no Request undispatched and no look for the room serves it, and
+/// apart from `SERVED`: a group's step alone asks for it.
+#[cfg(wz_replies_paced)]
+const TURN: MarkWord = 1 << (LINKS_SHIFT - 1);
 /// The bit of a face's mark set while its link, a new one of a peer another link of which holds
 /// input still, is read no further until that one ran dry (`Session::turn_behind_older`).
 #[cfg(all(feature = "listen", wz_owes_answers))]
@@ -467,6 +474,8 @@ const LINKS_OWN: MarkWord = {
     let own = own | BEHIND_OLDER | AHEAD;
     #[cfg(wz_reads_on)]
     let own = own | INPUT;
+    #[cfg(wz_replies_paced)]
+    let own = own | TURN;
     own
 };
 /// Everything a turn of the row serves beside its link's input: the answers and the changes of the
@@ -521,7 +530,8 @@ const HEAD_SHIFT: u32 =
 const LINKS_SHIFT: u32 = AMID_SHIFT
     + cfg!(wz_holds_chains) as u32
     + cfg!(wz_leaves_answers) as u32
-    + cfg!(wz_close_waits_place) as u32;
+    + cfg!(wz_close_waits_place) as u32
+    + cfg!(wz_replies_paced) as u32;
 #[cfg(wz_owes_answers)]
 const TAIL_SHIFT: u32 = HEAD_SHIFT + 3;
 /// The bits of one place's count.
@@ -699,6 +709,14 @@ impl Debts {
     #[inline(always)]
     pub(super) fn puts_wait(self) -> bool {
         self.0 & PUTS != 0
+    }
+
+    /// Whether an answer to the group waited for the next turn of the session's pace
+    /// ([`OwesMark::wait_turn`]).
+    #[cfg(wz_replies_paced)]
+    #[inline(always)]
+    pub(super) fn waits_turn(self) -> bool {
+        self.0 & TURN != 0
     }
 
     /// Whether such a put waits for the look alone ([`AT_ONCE`]).
@@ -880,6 +898,19 @@ impl OwesMark {
         } else {
             self.take(ANSWER);
         }
+    }
+
+    /// Say an answer to the group waits for the next turn of the session's pace, from any thread.
+    #[cfg(wz_replies_paced)]
+    pub(super) fn wait_turn(&self) {
+        self.note(TURN);
+    }
+
+    /// That turn came, said by the step that finds it before what waits for it runs: an ask made since
+    /// stands for the turn after it.
+    #[cfg(wz_replies_paced)]
+    pub(super) fn turn_came(&self) {
+        self.take(TURN);
     }
 
     /// Say the read left an answer where its link holds it, by the read and under the session's lock,
@@ -2007,6 +2038,39 @@ mod tests {
         owed.take_puts(&mark);
         assert_eq!(stands(), (false, false, false, 0));
         assert!(!mark.word().puts_at_once(), "taken together");
+    }
+
+    /// A group's face whose answer waits for its turn owes nothing for it and is no face the look for room
+    /// visits, whatever it owes beside it. Turned red by a `TURN` among `OWES`, `LOOKED` or `SERVED`, or
+    /// by one that shares its bit.
+    #[cfg(wz_replies_paced)]
+    #[test]
+    fn a_face_whose_answer_waits_its_turn_owes_nothing() {
+        let owed = store();
+        let mark = OwesMark::new();
+        let stands = || {
+            let word = mark.word();
+            (
+                word.waits_turn(),
+                word.serves(),
+                word.looked_for(),
+                mark.owes(),
+            )
+        };
+        assert_eq!(
+            stands(),
+            (false, false, false, false),
+            "CONTROL: a new mark"
+        );
+        mark.wait_turn();
+        assert_eq!(stands(), (true, false, false, false));
+        assert_eq!(owing(&owed), 0, "no look is asked for");
+        owed.ask_room(&mark);
+        assert_eq!(stands(), (true, true, true, true), "beside an answer owed");
+        mark.turn_came();
+        assert_eq!(stands(), (false, true, true, true), "that alone");
+        assert!(owed.take_room(&mark));
+        assert_eq!(stands(), (false, false, false, false));
     }
 
     /// A face with a Final left past its wait is visited by the look and counted once for it, beside
