@@ -8,7 +8,7 @@ Windows size rows, made on a Windows machine bx places the run on (bx.toml
 `[commands.pico-size-windows]`, `[commands.pico-size-windows-st]` and
 `[commands.pico-size-features-windows]` for the sizes), the split form's package built and tested there
 (`[commands.pico-split-windows]`), the package built twice there and the two compared
-(`[commands.pico-dll-repro-windows]`), the package library fuzzed there (`[commands.pico-fuzz-windows]`), and
+(`[commands.pico-dll-repro-windows]`), the names its C calls read there (`[commands.pico-windows-c-names]`), the package library fuzzed there (`[commands.pico-fuzz-windows]`), and
 the pico ABI performance matrix of one width measured there (`[commands.pico-perf-windows-x64]`,
 `[commands.pico-perf-windows-x86]`).
 
@@ -19,6 +19,7 @@ the pico ABI performance matrix of one width measured there (`[commands.pico-per
     pico_upstream_windows_run.py --run-size-features OUT
     pico_upstream_windows_run.py --run-split OUT
     pico_upstream_windows_run.py --run-repro OUT
+    pico_upstream_windows_run.py --run-c-names OUT
     pico_upstream_windows_run.py --run-fuzz OUT
     pico_upstream_windows_run.py --run-perf OUT --width x64|x86
     pico_upstream_windows_run.py --selftest
@@ -94,6 +95,10 @@ each build, and holds the two builds' outputs to each other byte for byte
 Each difference is named by its first offset and the field it lies in, written to the run's verdict and to
 `OUT/report/compare-builds.txt`. It takes no `WZ_PICO_PROGRAMS` and no profile file, and builds from a
 commit with no change. Exit 0 when the two are the same bytes, 1 when they differ.
+
+`--run-c-names` compiles the C the package's library links, alone, for both widths, and writes the names it
+calls and defines to `OUT/report/pico_windows_c_names.json` (`pico_windows_c_names.py --read`), to be committed
+in `deploy`. It takes no `WZ_PICO_ARCH`, no `WZ_PICO_PROGRAMS` and no profile file.
 
 `--run-fuzz` fuzzes a library as the Fuzz workflow's `fuzz-windows` job does (`pico_windows_fuzz.py --run`):
 `WZ_FUZZ_PROFILE` is the registered profile, `WZ_FUZZ_SECONDS` how long, and both must be given. It is the
@@ -528,6 +533,27 @@ def run_split(out: pathlib.Path) -> int:
     built = tested_package(python, env, out, arch, "split")
     print(f"  pico-upstream-windows split package on Windows {arch}: PASS: {built.name}", flush=True)
     return 0
+
+
+def c_names_command(python: pathlib.Path, report: pathlib.Path) -> list:
+    """The command that writes the table of the C's names in `report`, by the name the tree keeps it under."""
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import pico_windows_c_names
+
+    return [python, LIB / "pico_windows_c_names.py", "--read", report / pico_windows_c_names.TABLE.name]
+
+
+def run_c_names(out: pathlib.Path) -> int:
+    """`--run-c-names`: 0 where the names the library's C calls were read for both widths."""
+    no_profile_file(os.environ, "--run-c-names")
+    for name in ("WZ_PICO_PROGRAMS", "WZ_PICO_ARCH"):
+        if os.environ.get(name):
+            raise Refusal(f"{name} is set, and --run-c-names reads both widths and runs no program")
+    if sys.platform != "win32":
+        raise Refusal("the run compiles C with MSVC: a Windows host makes it")
+    report = emptied(out / "report")
+    python, env = build_environment(out, sizes=False)
+    return call(c_names_command(python, report), env)
 
 
 def build_into(out: pathlib.Path) -> int:
@@ -1088,12 +1114,35 @@ def selftest() -> int:
            repro.get("platform") == "windows" and words[2:4] == ["scripts/lib/pico_upstream_windows_run.py", "--run-repro"]
            and repro.get("artifacts") == f'["{words[4]}/report"]'
            and repro.get("memory") == declared.get("pico-size-windows", {}).get("memory"), repro)
+    reading = declared.get("pico-windows-c-names", {})
+    words = shlex.split(reading.get("run", ""))
+    # Red when the reading is not one declared Windows command, or the table it writes is not brought back.
+    expect("bx.toml declares the reading of the C's names on Windows and brings the table back",
+           reading.get("platform") == "windows"
+           and words[2:4] == ["scripts/lib/pico_upstream_windows_run.py", "--run-c-names"]
+           and reading.get("artifacts") == f'["{words[4]}/report"]', reading)
+    expect("the reading writes the table by the name the tree keeps it under",
+           [str(a) for a in c_names_command(pathlib.Path("py"), pathlib.Path("r"))[1:]]
+           == [str(LIB / "pico_windows_c_names.py"), "--read", str(pathlib.Path("r") / "pico_windows_c_names.json")])
+    for name, value in (("WZ_PICO_ARCH", "x86"), ("WZ_PICO_PROGRAMS", "--only c11/z_sub")):
+        told_before = os.environ.pop(name, None)
+        os.environ[name] = value
+        try:
+            run_c_names(pathlib.Path("no-such-place"))
+            expect(f"the reading refuses {name}", False)
+        except Refusal as err:
+            expect(f"the reading refuses {name} before it makes anything",
+                   name in str(err) and not pathlib.Path("no-such-place").exists(), err)
+        finally:
+            os.environ.pop(name)
+            if told_before is not None:
+                os.environ[name] = told_before
     expect("the directory emptied before each build is the target directory's pico-nostd, the packager's",
            nostd_dir({"target_directory": "/t"}) == pathlib.Path("/t") / pico_windows_package.NOSTD_DIR)
     expect("the two builds are held to each other by the packager's comparison, the first first",
            [str(a) for a in repro_compare(pathlib.Path("py"), pathlib.Path("1"), pathlib.Path("2"))[1:]]
            == [str(LIB / "pico_windows_package.py"), "--compare-builds", "1", "2"])
-    for mode in ("--run-size", "--run-fuzz", "--built", "--run-repro"):
+    for mode in ("--run-size", "--run-fuzz", "--built", "--run-repro", "--run-c-names"):
         try:
             no_profile_file({PROFILE_FILE: "profile-input/kept-multi.conf"}, mode)
             expect(f"{mode}, which builds no package of the caller's profile, refuses a profile file", False)
@@ -1249,6 +1298,7 @@ def parsed(argv: list[str]) -> argparse.Namespace:
     mode.add_argument("--run-size-features", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-split", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-repro", type=pathlib.Path, metavar="OUT")
+    mode.add_argument("--run-c-names", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-fuzz", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-perf", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--selftest", action="store_true")
@@ -1279,6 +1329,8 @@ def main(argv: list[str]) -> int:
             return run_split(args.run_split.absolute())
         if args.run_repro is not None:
             return run_repro(args.run_repro.absolute())
+        if args.run_c_names is not None:
+            return run_c_names(args.run_c_names.absolute())
         if args.run_fuzz is not None:
             return run_fuzz(args.run_fuzz.absolute())
         if args.run_perf is not None:
