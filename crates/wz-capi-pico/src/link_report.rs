@@ -138,6 +138,12 @@ impl ReportOut {
         (self.made.get(), self.took.get())
     }
 
+    /// Whether a program handed the report: one that did reads its entries.
+    #[cfg(feature = "publication-fallback")]
+    pub(crate) fn is_handed(&self) -> bool {
+        self.at.is_some()
+    }
+
     /// Whether no link was there for the write: none was noted, or each one noted was gone before it
     /// took anything.
     #[cfg(feature = "publication-fallback")]
@@ -305,7 +311,7 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
         if !noted {
             self.there.set(true);
         }
-        self.at.is_none()
+        !self.is_handed()
     }
 
     fn tell_reason(&self, entry: usize, reason: wz_session_core::link_report::LinkReason) {

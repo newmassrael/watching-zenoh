@@ -1472,8 +1472,8 @@ impl WriteStatements {
         }
     }
 
-    /// Whether the write states nothing but the levels it rides by and that it is left to the nodes,
-    /// and none of it refused: a put of a payload alone that does is asked of its publisher's plan before anything is made of it
+    /// Whether the write states nothing but the levels it rides by, its own report and that it is
+    /// left to the nodes, and none of it refused: a put of a payload alone that does is asked of its publisher's plan before anything is made of it
     /// (`crate::pubsub::publisher_door`).
     #[inline(always)]
     pub(crate) fn levels_alone(&self) -> bool {
@@ -1489,11 +1489,12 @@ impl WriteStatements {
             feature = "switch-doors"
         )))]
         let once = true;
-        #[cfg(feature = "replay-cache")]
-        let asks = self.asks().is_some_and(|asks| !asks.left_alone());
-        #[cfg(not(feature = "replay-cache"))]
-        let asks = self.asks().is_some();
-        once && self.goes_by_plan() && self.attachment().is_none() && !asks
+        #[cfg(feature = "publication-fallback")]
+        let of_links = (self.link_report.as_ref()).is_some_and(|report| report.is_handed())
+            || self.asks().is_some_and(|asks| asks.names_nodes().is_some());
+        #[cfg(not(feature = "publication-fallback"))]
+        let of_links = false;
+        once && self.goes_by_plan() && self.attachment().is_none() && !of_links
     }
 
     /// What a write its publisher's plan sends asks of the faces it goes to ([`Self::goes_by_plan`]):
@@ -2955,6 +2956,19 @@ mod members {
             ..zext_put_options_t::default()
         };
         assert_eq!(alone(&leveled), cfg!(feature = "publication-options"));
+        #[cfg(feature = "publication-options")]
+        {
+            let mut report = zext_send_report_t {
+                struct_size: core::mem::size_of::<zext_send_report_t>(),
+                outcome: ZEXT_SEND_SENT,
+                reserved: [0; 7],
+            };
+            let reported = zext_put_options_t {
+                report: &mut report,
+                ..leveled
+            };
+            assert!(alone(&reported), "its own report");
+        }
         let retried = zext_put_options_t {
             retry: zext_retry_t {
                 attempts: 1,
@@ -3535,6 +3549,13 @@ mod tests {
             let stated = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
             let mut opts = PublishOptions::default();
             stated.apply(&mut opts);
+            // As the engine asks of a set's report, whose sends it notes nowhere.
+            if mode == ZEXT_TARGETS_ALL_OR_NONE {
+                assert!(
+                    !opts.report_refused(false),
+                    "a report no program handed refuses nothing"
+                );
+            }
             for link in links {
                 // Noted dropped and settled, as the engine notes a write's links.
                 if let Some(noted) = opts.link_report {
@@ -3860,6 +3881,10 @@ mod tests {
                 crate::result::ZEXT_ERR_BUSY,
                 ZEXT_SEND_DROPPED,
             ),
+            (&|stated| stated.sent(&Ok(1)), Z_OK, ZEXT_SEND_SENT),
+            #[cfg(feature = "publication-fallback")]
+            (&|stated| stated.sent(&Ok(0)), Z_OK, ZEXT_SEND_NO_ROUTE),
+            #[cfg(not(feature = "publication-fallback"))]
             (&|stated| stated.sent(&Ok(0)), Z_OK, ZEXT_SEND_SENT),
         ];
         for &(body, code, outcome) in cases {
@@ -4115,6 +4140,15 @@ mod sessions {
                     ),
                     Z_OK,
                     "the test build's domain of targeted-publication holds {targeted:?}"
+                );
+                #[cfg(feature = "publish-retry")]
+                assert_eq!(
+                    zext_config_set_policy(
+                        config,
+                        c"publisher-admission-retry".as_ptr(),
+                        c"on".as_ptr()
+                    ),
+                    Z_OK
                 );
             }
         });
