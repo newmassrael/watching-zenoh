@@ -4353,6 +4353,9 @@ impl<'a> LentWalk<'a> {
             may_stop,
             lends: true,
             late: false,
+            // A record that does not decode ends its link as it is read, and is never kept.
+            #[cfg(wz_tells_undecoded)]
+            ends_link: false,
             #[cfg(feature = "alloc")]
             has_ext: false,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
@@ -6730,10 +6733,14 @@ mod line_tests {
         full: bool,
         handed: Vec<(RecordKind, u64, Priority)>,
         kept: Vec<Vec<u8>>,
+        /// How many messages it was told of as unread.
+        unread: usize,
     }
 
     impl EventSink for Keeps {
-        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+        fn event(&mut self, event: IterationEvent<'_, '_>) {
+            self.unread += usize::from(event.undecoded().is_some());
+        }
 
         fn record(&mut self, record: InPlaceRecord<'_, '_>) {
             self.holds |= record.kind() == RecordKind::Request;
@@ -6843,6 +6850,54 @@ mod line_tests {
         );
         control.walk_lent(&mut walk).expect("the payload walks");
         assert_eq!(handed, 5, "CONTROL: every record");
+    }
+
+    /// A message behind a kept Request that the build does not read is told of once: one of a kind it
+    /// reads nothing of as it is handed, in its turn, and one that does not decode as it is read, which
+    /// is kept by no one. Turned red by a message told of as it is kept too, or by a broken one behind a
+    /// Request that ends the walk in silence (`pull::hand_records`).
+    #[cfg(any(
+        feature = "log",
+        feature = "received-loss-count",
+        feature = "transport-stats"
+    ))]
+    #[test]
+    fn a_message_not_read_behind_a_kept_request_is_told_of_once() {
+        let query = crate::request_build::laid_out::literal(5, "demo/query");
+        let unknown = [0x17, 0x01];
+        let mut host = Keeps::default();
+        let payload = [&query[..], &unknown].concat();
+        assert_eq!(walk(&payload, true, &mut host), (payload.len(), false));
+        assert_eq!((host.kept.len(), host.unread), (1, 0), "kept, and not told");
+        let kept = LineRecord {
+            wire: &unknown,
+            sn: 9,
+            reliable: true,
+            priority: Priority::DataHigh,
+        };
+        host.holds = false;
+        let mut lent = LentWalk::in_line(crate::ext_admit::ChainRules::PICO, kept, true);
+        assert!(host.walk_lent(&mut lent).is_ok());
+        assert_eq!(host.unread, 1, "told as it is handed");
+
+        let whole = push("demo/a");
+        let cut = &whole[..whole.len() - 1];
+        let payload = [&query[..], cut].concat();
+        let mut host = Keeps::default();
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+        let mut walk = LentWalk::new(
+            crate::ext_admit::ChainRules::PICO,
+            &payload,
+            true,
+            9,
+            Priority::DataHigh,
+            true,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            &mut uncounted,
+        );
+        assert!(host.walk_lent(&mut walk).is_err());
+        assert_eq!((host.kept.len(), host.unread), (0, 1), "broken");
     }
 
     /// A record kept says the number it declares a key under or takes one back of, whatever its key is

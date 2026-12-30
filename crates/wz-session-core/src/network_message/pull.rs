@@ -89,7 +89,21 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
         let lent = lend_next(rules, mid, &mut cursor, each);
         if keeps {
             each.step_over(false);
-            lent?;
+        }
+        let left = !keeps && (request || is_reply(mid)) && each.asked_read(lent.is_ok(), request);
+        // Nothing says where a record that does not decode ends, so what follows it is left with it.
+        #[cfg(wz_tells_undecoded)]
+        if lent.is_err() {
+            core::hint::cold_path();
+            each.leave_undecoded(crate::dropped::Undecoded {
+                kind: mid,
+                bytes: payload.len().saturating_sub(at),
+                broken: true,
+            });
+        }
+        lent?;
+        if keeps {
+            core::hint::cold_path();
             match each.keep_in_line(payload.get(at..read(&cursor)).unwrap_or_default()) {
                 super::InLine::Kept => {}
                 super::InLine::Left => return Ok((at, true)),
@@ -103,18 +117,6 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
             }
             continue;
         }
-        let left = (request || is_reply(mid)) && each.asked_read(lent.is_ok(), request);
-        // Nothing says where a record that does not decode ends, so what follows it is left with it.
-        #[cfg(wz_tells_undecoded)]
-        if lent.is_err() {
-            core::hint::cold_path();
-            each.leave_undecoded(crate::dropped::Undecoded {
-                kind: mid,
-                bytes: payload.len().saturating_sub(at),
-                broken: true,
-            });
-        }
-        lent?;
         #[cfg(wz_requests_stay)]
         if request && each.stays() {
             core::hint::cold_path();
