@@ -261,6 +261,10 @@ mod publish_code_tests {
             told(FanoutError::LinkLost),
             (Z_ERR_TRANSPORT_TX_FAILED, LinkCauseKind::Other)
         );
+        assert_eq!(
+            told(FanoutError::ExceedsCapacity),
+            (Z_ERR_TRANSPORT_TX_FAILED, LinkCauseKind::TooLong)
+        );
         assert_eq!(told(FanoutError::NoPush).1, LinkCauseKind::Unstated);
     }
 

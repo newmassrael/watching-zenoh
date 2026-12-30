@@ -265,6 +265,12 @@ mod tests {
             told(Refusal::TableFull, Door::Get),
             LinkCauseKind::PendingLimit
         );
+        // A get's own length; a declaration's key was held to the session's before it was written.
+        #[cfg(feature = "query")]
+        assert_eq!(
+            told(Refusal::ExceedsCapacity, Door::Get),
+            LinkCauseKind::TooLong
+        );
         for door in [Door::Entity, Door::Keyexpr, Door::MatchingListener] {
             assert_eq!(told(Refusal::TableFull, door), LinkCauseKind::EntityLimit);
             assert_eq!(told(Refusal::NoRoom, door), LinkCauseKind::NoMemory);
