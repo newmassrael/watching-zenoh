@@ -293,6 +293,14 @@ fn main() {
         println!("cargo:rustc-cfg=wz_group_frames");
     }
 
+    // Whether that arm counts the frames of a group's nodes it does not read
+    // (`received-loss-count`): of a member's numbers its table read past, and of a node the table
+    // turned away. The condition of what the table keeps for it.
+    println!("cargo:rustc-check-cfg=cfg(wz_group_counts_loss)");
+    if group_frames && on("CARGO_FEATURE_RECEIVED_LOSS_COUNT") {
+        println!("cargo:rustc-cfg=wz_group_counts_loss");
+    }
+
     // Whether the build walks a link's datagram and a group member's (`unit_walk`): the link's
     // receive and the group's kept walk, which then reach one walk body and one head read.
     println!("cargo:rustc-check-cfg=cfg(wz_group_walk)");

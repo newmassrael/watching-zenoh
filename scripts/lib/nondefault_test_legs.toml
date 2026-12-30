@@ -13636,14 +13636,6 @@
 "wz-session-core:slot_observer::tests::the_record_fan:61e5cc76 session-unicast" = ""
 "wz-session-core:slot_observer::tests::the_record_fan:61e5cc76 storage-profile" = ""
 
-# What a member's JOIN says of the numbers it sent and nobody heard, of each channel and each
-# conduit (`received-loss-count`, with `transport-qos` for the priorities), which a group's table reads
-# (`storage-profile`).
-"wz-session-core:sn::tests::a_join_passes_over_the_numbers_it_says_and_none_it_heard:aad29e48" = "wz-session-core|hook|sn::tests::a_join_passes_over_the_numbers_it_says_and_none_it_heard|"
-"wz-session-core:sn::tests::a_join_passes_over_the_numbers_it_says_and_none_it_heard:aad29e48 received-loss-count" = ""
-"wz-session-core:sn::tests::a_join_passes_over_the_numbers_it_says_and_none_it_heard:aad29e48 storage-profile" = ""
-"wz-session-core:sn::tests::a_join_passes_over_the_numbers_it_says_and_none_it_heard:aad29e48 transport-qos" = ""
-
 # The core in the heap build of a cooperative node that lends every send (`tx-lend-only`) and reads
 # its receive in place, with the endpoint's own times and settings (`link-times`,
 # `link-settings`), the group's session and the model checker (`model`). The session's tests of
@@ -13685,6 +13677,7 @@
 "wz-session-core:tests:::6836c700 query-source-info" = ""
 "wz-session-core:tests:::6836c700 query-value" = ""
 "wz-session-core:tests:::6836c700 reassembly" = ""
+"wz-session-core:tests:::6836c700 received-loss-count" = ""
 "wz-session-core:tests:::6836c700 reply-egress-gate" = ""
 "wz-session-core:tests:::6836c700 request-query" = ""
 "wz-session-core:tests:::6836c700 rx-in-place" = ""

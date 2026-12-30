@@ -1243,6 +1243,11 @@ fn admit_repeated<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
     refuse_frame(read_for, engine, head.head, head.unit, verdict, on_event)
 }
 
+/// Whether the build tells its host how many numbers a channel jumped over
+/// (`crate::driver_loop::IterationEvent`'s `FramesMissed`).
+#[cfg(feature = "codec-frame")]
+const COUNTS_MISSED: bool = cfg!(feature = "received-loss-count");
+
 /// What becomes of a `Frame` or a `Fragment` whose head is not the next on its channel: `verdict`
 /// is the SN gate's, none for a priority the session negotiated no QoS for.
 ///
@@ -1326,7 +1331,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
             if end == GapEnd::Passes
                 && !(head.reliable && cfg!(feature = "log"))
                 && !answers
-                && !crate::sn::COUNTS_MISSED
+                && !COUNTS_MISSED
             {
                 return HeadAdmission::Admitted { missing };
             }
@@ -1379,7 +1384,7 @@ fn admit_fragment<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
     on_event: &mut F,
 ) -> HeadAdmission {
     // A build that ends no link for a gap and counts none asks nothing of what the fragment carries.
-    let unit = if (crate::sn::GAPS_ARE_REACTED_TO || crate::sn::COUNTS_MISSED) && carried == 0 {
+    let unit = if (crate::sn::GAPS_ARE_REACTED_TO || COUNTS_MISSED) && carried == 0 {
         HeadOf::BareFragment
     } else {
         HeadOf::Fragment
