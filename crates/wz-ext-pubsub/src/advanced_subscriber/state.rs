@@ -3524,8 +3524,7 @@ impl State {
             match state.life_of(key, live) {
                 Life::Same => {}
                 Life::Before => return run,
-                // The answer begins the life that what came live over a new link is of.
-                #[cfg(feature = "link-history-gate")]
+                // The answer begins the life that what is held back, put after it, is of.
                 Life::Over
                     if !live
                         && (out.held.as_ref())
@@ -3613,8 +3612,9 @@ impl State {
                 Some(last) => {
                     let sn = sn_of(key);
                     // No number tells whether what a source that came anew sends next is of the life
-                    // before, which the history of its link does.
-                    let next = sn == last.wrapping_add(1) && !(over_new_link && state.is_renewed());
+                    // before, which the history asked for as it came does.
+                    let asked = over_new_link || held_for_history || state.pending_queries != 0;
+                    let next = sn == last.wrapping_add(1) && !(asked && state.is_renewed());
                     let past = !next && sn_follows(last, sn);
                     if retransmission || state.went.has(SourceState::FILLS) {
                         past.then_some(usize::MAX)
