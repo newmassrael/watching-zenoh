@@ -38,6 +38,7 @@
 //! program took nothing, so the frame stays in the link's send ring for the drive thread's next step
 //! to write; a close and a drained stay due in the table, which [`AppTransport::settle`] performs on
 //! the drive thread at the next step; an open is refused. Which thread it is lies in each link's row,
+//! and in a word a send reads with no hold of the table while one thread drives them all,
 //! so one transport carries the links of sessions driven on several threads and of sessions the
 //! library drives, whose calls any thread makes, each as if it were alone. The rule needs the ABI's
 //! reader of the calling thread ([`AppTransport::with_thread_reader`]).
@@ -51,7 +52,7 @@ use core::ffi::{c_char, c_void, CStr};
 use core::sync::atomic::Ordering;
 use core::task::Waker;
 
-use crate::atomic::{AtomicBool, AtomicU32};
+use crate::atomic::{AtomicBool, AtomicU32, AtomicUsize};
 
 use wz_own::ONE_THREAD_LETS_GO;
 use wz_platform::sync::ThreadsLock;
@@ -407,6 +408,10 @@ pub struct AppTransport {
     /// The ABI's word for the calling thread, never 0, which names a session's drive thread; `None`
     /// for a transport that carries no session its program drives.
     thread: Option<fn() -> usize>,
+    /// The word of the thread the program drives links of the table on, read with no hold of it
+    /// ([`Self::left_to_step`]): 0 until it drove one, and [`DRIVES_APART`] for good once it drove
+    /// links on more threads than one. Written in the hold of the table that takes a link so driven.
+    drive: AtomicUsize,
     /// Whether the table owes the program a close or a drained ([`AppLinkTable::owes_calls`]),
     /// what [`Self::settle`] reads without the lock, so a step that owes nothing takes none.
     /// Written at its two changes alone, each in the hold of the table that ends a
@@ -425,6 +430,10 @@ pub struct AppTransport {
     /// is written in a hold of the table alone, which is lent it ([`HeldTable`]).
     ready: ReadyWord,
 }
+
+/// The word of a transport that carries links the program drives on several threads: which one
+/// drives a link is then in its row alone.
+const DRIVES_APART: usize = usize::MAX;
 
 /// Who does what is due ([`AppTransport::take_due`]).
 #[derive(Clone, Copy)]
@@ -496,6 +505,7 @@ impl AppTransport {
             table: ThreadsLock::new(table),
             port,
             thread: None,
+            drive: AtomicUsize::new(0),
             calls_owed: AtomicBool::new(false),
             out: AtomicU32::new(0),
             ready: ReadyWord::new(),
@@ -576,9 +586,30 @@ impl AppTransport {
 
     /// Whether what the calling thread sends on `link` waits for a step of the program's
     /// (`HeldTable::left_to_step`). A transport given no reader carries no such link.
-    pub fn left_to_step(&self, link: LinkHandle) -> Option<bool> {
+    ///
+    /// A link known to be `stepped` is answered with no hold of the table while one thread drives
+    /// every link the program drives. Its row's thread was told before its open returned the link,
+    /// so whoever asks of it reads that thread's word or that several drive links. Of the word the
+    /// calling thread learns only whether it is its own: no other thread's doing changes that.
+    pub fn left_to_step(&self, link: LinkHandle, stepped: bool) -> Option<bool> {
         let thread = self.thread?();
+        if stepped {
+            let drive = self.drive.load(Ordering::Acquire);
+            if drive != DRIVES_APART {
+                return Some(drive != thread);
+            }
+        }
         self.with(|table| table.left_to_step(link, thread))
+    }
+
+    /// The program drives a link on the thread whose word is `thread`: told in the hold of the
+    /// table that takes the link. One accepted on it is driven there too, which this told.
+    fn drives_on(&self, thread: usize) {
+        let told = self.drive.load(Ordering::Relaxed);
+        if told != thread {
+            let word = if told == 0 { thread } else { DRIVES_APART };
+            self.drive.store(word, Ordering::Release);
+        }
     }
 
     /// What the program hands with every group datagram of this transport
@@ -934,6 +965,7 @@ impl AppTransport {
             let handle = table.open_row(kind, queue, lender, locator, calls_at, caller)?;
             if drive != 0 {
                 table.drive_on(handle, drive);
+                self.drives_on(drive);
             }
             self.called();
             Ok(handle)
@@ -2042,6 +2074,36 @@ mod tests {
             let beside = elsewhere(|| transport.send_once(library, b"abc"));
             assert_eq!(beside, Sent::Took(3));
         }
+    }
+
+    /// What a thread sends on a link the program steps waits for a step where another thread drives
+    /// it, and not on the thread that does, whether the link is told stepped or read from its row,
+    /// and whether one thread drives every such link or two drive one each; the library's link waits
+    /// for none. Turned red by a word of one thread's kept as a second thread's link opens, or by a
+    /// link of no program's answered from it.
+    #[test]
+    fn a_stepped_link_is_left_to_the_thread_that_drives_it() {
+        let (_, transport) = bindable();
+        let library = open(&transport);
+        let mine = open_driven(&transport);
+        let asks = |link, here, there| {
+            for stepped in [false, true] {
+                let at = |stepped| transport.left_to_step(link, stepped);
+                assert_eq!(at(stepped), Some(here), "{link} here, {stepped}");
+                assert_eq!(elsewhere(|| at(stepped)), Some(there), "{link}, {stepped}");
+            }
+        };
+        asks(mine, false, true);
+        assert_eq!(transport.left_to_step(library, false), None);
+        let theirs = elsewhere(|| {
+            driven(&transport)
+                .driven_on(OTHER)
+                .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
+                .expect("a row of the heap")
+        });
+        asks(mine, false, true);
+        asks(theirs, true, false);
+        assert_eq!(transport.left_to_step(library, false), None);
     }
 
     /// `transport` as a session that counts its links' calls in a word opens links over it, and the
