@@ -191,8 +191,8 @@ and the rest counts anew.
 
 A blocking put that finds the wait over, in a session no other thread reads, has what the link owes
 settled there by the same policy (`Session::settle_owed`), and does not wait for the next read to do
-it. A reader that waited in a callback read nothing of the link meanwhile, and its peer may have
-stopped for that alone: the rest counts anew once the read goes on (`Session::owed_waits_anew`).
+it. What a callback that waited left owed takes up the wait that callback spent: a session such a wait does
+not close loses none of it, as a held reply and a Final go on waiting past theirs, holding nothing back.
 
 | Link | What says that the peer reads |
 |---|---|
@@ -602,8 +602,7 @@ one link and one thread, or one whose sends end in their call, has none of this 
   then known to stand still, and the replies after it are refused at once until its peer takes
   something again.
 - A session its spent wait does not close (`tx-expiry-keeps-session`) refuses that reply alone:
-  what is held for the same link was told as sent and keeps a wait of its own, which begins anew once
-  the callback's ends, and which it outlives as long as the link does.
+  what is held for the same link was told as sent, and outlives that wait as long as the link does.
 - It is judged as its link's queue judges an answer (`TxQueueConf::drops_answer`): zenoh-pico sends
   every answer as a blocking message, whatever congestion control its query stated, so there it waits so;
   under zenoh's queue the reply to a droppable query waits as a droppable put does, and is refused alone.
