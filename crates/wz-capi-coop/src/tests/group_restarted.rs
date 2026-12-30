@@ -27,7 +27,15 @@ const NEW_AT: &str = "udp/198.51.100.7:40002";
 const LEASE_MS: u64 = 1_000;
 const NODE: u8 = 11;
 
-type Told = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
+/// How often a member says a JOIN: past the lease, so what keeps the node in it is its KeepAlives,
+/// and what waits for its next JOIN waits longer than the test allows.
+const JOIN_MS: u64 = 2_500;
+/// How long after the session read the first of the new life, with the old address over, the two are
+/// told: the wait of one JOIN for the last and a few steps, and nothing the node beacons by.
+const SOON_MS: u64 = 25;
+
+/// When each thing was told, in ms from the last word of the old life.
+type Told = Vec<(u64, LivelinessSampleKind, String)>;
 
 /// How the JOIN and the token of the node's new life come to the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,8 +66,8 @@ fn join(next: u64) -> Vec<u8> {
     join
 }
 
-fn token(sn: u64, key: &str, asked: Option<u64>) -> Vec<u8> {
-    let token = fx::decl_token(1, 0, Some(key));
+fn token(sn: u64, (id, key): (u64, &str), asked: Option<u64>) -> Vec<u8> {
+    let token = fx::decl_token(id, 0, Some(key));
     let said = match asked {
         Some(id) => fx::declare_envelope_decl_token_with_interest(token, id),
         None => fx::declare_envelope_decl_token(token),
@@ -68,20 +76,23 @@ fn token(sn: u64, key: &str, asked: Option<u64>) -> Vec<u8> {
 }
 
 /// What the session was told of from the end of the old life on, its new life read `past_ms` after
-/// the old one was heard last, the session stepped `steps` times each millisecond.
-fn runs(comes: Comes, past_ms: u64, steps: usize) -> Vec<(LivelinessSampleKind, String)> {
+/// the old one was heard last, its token of the id `id`, where the old life's was of 1, the session
+/// stepped `steps` times each millisecond.
+fn runs(comes: Comes, past_ms: u64, id: u64, steps: usize) -> Told {
     let turns = Turns::new(1);
     let network = Arc::new(Network::default());
     let mut config = member_config(1, GROUP);
     config.groups[0].profile.lease_ms = LEASE_MS;
-    config.groups[0].profile.join_interval_ms = 250;
+    config.groups[0].profile.join_interval_ms = JOIN_MS;
     let session = turns.open(&network, 1, config).expect("the member joins");
-    let told: Told = Arc::default();
-    let into = Arc::clone(&told);
+    let told: Arc<Mutex<Told>> = Arc::default();
+    let now = Arc::new(Mutex::new(0));
+    let (into, at) = (Arc::clone(&told), Arc::clone(&now));
     let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+        let at = *at.lock().unwrap();
         into.lock()
             .unwrap()
-            .push((sample.kind, sample.keyexpr.to_owned()));
+            .push((at, sample.kind, sample.keyexpr.to_owned()));
     });
     session
         .declare_entity_on_wire(
@@ -94,67 +105,76 @@ fn runs(comes: Comes, past_ms: u64, steps: usize) -> Vec<(LivelinessSampleKind, 
     turns.for_ms(1_500);
     hand_in_from(&network, 1, OLD_AT, &join(0));
     turns.turn_of(3, 1);
-    hand_in_from(&network, 1, OLD_AT, &token(0, OLD, None));
+    hand_in_from(&network, 1, OLD_AT, &token(0, (1, OLD), None));
     turns.turn_of(3, 0);
     assert_eq!(
         core::mem::take(&mut *told.lock().unwrap()),
-        [(Put, OLD.to_owned())],
+        [(0, Put, OLD.to_owned())],
         "CONTROL: the old life's token"
     );
-    // Up to three before the lease the session is stepped as time passes, and not from there.
-    for _ in 0..LEASE_MS - 3 {
+    // Up to three before it the session is stepped as time passes, and not from there.
+    let unread_ms = past_ms.min(LEASE_MS) - 3;
+    for _ in 0..unread_ms {
         turns.turn_of(steps, 1);
     }
-    turns.turn_of(0, past_ms + 3 - LEASE_MS);
+    turns.turn_of(0, past_ms - unread_ms);
+    *now.lock().unwrap() = past_ms;
     let mut read = network.datagrams.lock().unwrap().len();
     let mut next = 1;
+    let mut knows = false;
     match comes {
         Comes::InOneDatagram => {
             let mut both = join(0);
-            both.extend(token(0, NEW, None));
+            both.extend(token(0, (id, NEW), None));
             hand_in_from(&network, 1, NEW_AT, &both);
         }
         Comes::InTwo => {
             hand_in_from(&network, 1, NEW_AT, &join(0));
-            hand_in_from(&network, 1, NEW_AT, &token(0, NEW, None));
+            hand_in_from(&network, 1, NEW_AT, &token(0, (id, NEW), None));
         }
         Comes::InTwoReads => {
             hand_in_from(&network, 1, NEW_AT, &join(0));
             turns.turn_of(1, 0);
-            hand_in_from(&network, 1, NEW_AT, &token(0, NEW, None));
+            hand_in_from(&network, 1, NEW_AT, &token(0, (id, NEW), None));
         }
     }
-    // The new life goes on: it answers what it is asked, and says a JOIN four times in its lease.
-    for ms in 0..5_000u64 {
+    // The new life goes on: it answers what it is asked, and keeps its lease.
+    for ms in 0..2 * JOIN_MS + 500 {
         turns.turn_of(steps, 1);
+        *now.lock().unwrap() += 1;
         let mut asked = Vec::new();
         {
             let said = network.datagrams.lock().unwrap();
             for (_, datagram) in &said[read..] {
                 walk_datagram(datagram, |message| {
+                    // It takes nothing of a member whose JOIN it did not hear.
+                    knows |= message.is_none();
                     let Some(NetworkMessage::Interest(interest)) = message else {
                         return;
                     };
                     let body = interest_body(&interest.header_c_or_f).filter(|_| interest.c());
-                    if let Some(body) = body {
+                    if let Some(body) = body.filter(|_| knows) {
                         asked.push((interest.interest_id, body.to()));
                     }
                 });
             }
             read = said.len();
         }
-        for (id, tokens) in asked {
+        for (ask, tokens) in asked {
             if tokens {
-                hand_in_from(&network, 1, NEW_AT, &token(next, NEW, Some(id)));
+                hand_in_from(&network, 1, NEW_AT, &token(next, (id, NEW), Some(ask)));
                 next += 1;
             }
-            let ends = fx::declare_envelope_decl_final_with_interest(id);
+            let ends = fx::declare_envelope_decl_final_with_interest(ask);
             let ends = encode_frame_with_declare(next, fx::stamped(ends), true);
             hand_in_from(&network, 1, NEW_AT, &ends);
             next += 1;
         }
-        if ms % 250 == 249 {
+        if ms % JOIN_MS == JOIN_MS - 1 {
             hand_in_from(&network, 1, NEW_AT, &join(next));
+        } else if ms % 250 == 249 {
+            let alive = wz_session_core::wire_const::T_MID_KEEP_ALIVE;
+            hand_in_from(&network, 1, NEW_AT, &[alive]);
         }
     }
     let heard = told.lock().unwrap().clone();
@@ -164,23 +184,40 @@ fn runs(comes: Comes, past_ms: u64, steps: usize) -> Vec<(LivelinessSampleKind, 
 
 /// The old life's token is told gone and the new one's there, each once, whichever of the JOIN, the
 /// end of the old address's lease and the new token the session reads in one step, and in which
-/// order: the clock its steps read is the test's, so each order is one run. Turned red by a token of
-/// the address that ended held at the new one under its own id, which the new life gave to another
-/// (`hand_over` of `wz_session_core::declare::remote`): the new one is then read as the old one said
-/// again, and neither is told.
+/// order: the clock its steps read is the test's, so each order is one run. A token of the old
+/// one's id says that its node counts them anew, so the old one is told gone ahead of it; by another
+/// id nothing but the end of the old address does, and the node is asked then, not at its next
+/// JOIN. Turned red by a token of the address that ended held at the new one with no ask made for it
+/// (`MulticastDispatcher::note_handed_on`), or by its id said on another key read as the old one said
+/// again.
 #[test]
 fn a_node_that_starts_again_as_its_lease_ends_is_told_gone_and_there() {
     let mut wrong = Vec::new();
-    for comes in [Comes::InOneDatagram, Comes::InTwo, Comes::InTwoReads] {
-        for past_ms in LEASE_MS - 2..=LEASE_MS + 4 {
+    let past = (LEASE_MS - 2..=LEASE_MS + 4).chain([LEASE_MS / 2]);
+    for (past_ms, id) in past.flat_map(|past_ms| [(past_ms, 1), (past_ms, 2)]) {
+        for comes in [Comes::InOneDatagram, Comes::InTwo, Comes::InTwoReads] {
             for steps in [1, 3] {
-                let told = runs(comes, past_ms, steps);
-                let gone = told
-                    .iter()
-                    .filter(|(kind, on)| *kind == Delete && on == OLD);
-                let there = told.iter().filter(|(kind, on)| *kind == Put && on == NEW);
-                if (gone.count(), there.count(), told.len()) != (1, 1, 2) {
-                    wrong.push(format!("{comes:?}, {past_ms} ms, {steps} steps: {told:?}"));
+                let told = runs(comes, past_ms, id, steps);
+                let of = |kind, key: &str| {
+                    let mut of = told.iter().filter(|(_, was, on)| *was == kind && on == key);
+                    of.next()
+                        .map(|(at, _, _)| *at)
+                        .filter(|_| of.next().is_none())
+                };
+                let (gone, there) = (of(Delete, OLD), of(Put, NEW));
+                let ends_ms = if id == 1 {
+                    past_ms
+                } else {
+                    past_ms.max(LEASE_MS)
+                };
+                let right = told.len() == 2
+                    && gone.is_some_and(|at| at <= ends_ms + SOON_MS)
+                    && there.is_some_and(|at| at <= past_ms + SOON_MS)
+                    && (id != 1 || told[0].1 == Delete);
+                if !right {
+                    wrong.push(format!(
+                        "{comes:?}, {past_ms} ms, id {id}, {steps} steps: {told:?}"
+                    ));
                 }
             }
         }
