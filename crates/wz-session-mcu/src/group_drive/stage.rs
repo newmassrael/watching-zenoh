@@ -1189,8 +1189,8 @@ mod tests {
     }
 
     /// A reply is sent at once, and one the socket has no room for is not waited for: the driver
-    /// gives its datagram up once it has its number, which is the transport's drop, and the reply
-    /// is refused, not taken, so the group counts it dropped, and lost once, the send place leaving
+    /// gives its datagram up, which is the transport's drop, and the reply is refused, not taken, so
+    /// the group counts it dropped, and lost once, the send place leaving
     /// it out of the messages of the datagram it gave up. The CONTROL is the first reply, which the
     /// socket took. Turned red by a reply that waits on the host, a given-up reply answered taken
     /// (`PlaceState::pushed`), a drop the transport does not count, or a message counted lost

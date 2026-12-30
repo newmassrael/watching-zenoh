@@ -13752,9 +13752,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(feature = "tx-lend-only")]
             Pushed::Written(Err(refused @ SendWireError::LinkRefused(_))) => Err(refused),
             // A frame its link's stream took nothing of for the whole wait is a message that found no
-            // room ([`Self::lost_for_room`]), whose number is spent, as zenoh-pico's is, which takes
-            // it before it writes (`vendor/zenoh-pico/src/transport/common/tx.c` @
-            // `sn = _z_transport_tx_get_sn(ztc, reliability);`).
+            // room ([`Self::lost_for_room`]), and its number is the next one's.
             // One that may be dropped is dropped there, as one no room was found for before it was
             // written is: no expiry of a blocking message, whatever the expiry policy. The write
             // its link refused was counted as the drop it is (`TransportTx::count_wire`).
