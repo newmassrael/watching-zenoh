@@ -443,13 +443,10 @@ fn a_group_of_unlike_members_hears_every_key() {
         let every = [&says, &same, &other, &silent];
         let heard = every.map(|member| hear(member, "lab/**"));
         let tokens = every.map(|member| hear_tokens(member, "lab/**"));
-        for (member, answer) in [
-            (&same, b"same" as &[u8]),
-            (&other, b"other"),
-            (&silent, b"silent"),
-        ] {
-            serve(member, "lab/**", KEY, answer);
-        }
+        // Each on a key of its own, as a get keeps the last reply of a key.
+        serve(&same, "lab/**", KEY, b"same");
+        serve(&other, "lab/**", ELSE, b"other");
+        serve(&silent, "lab/**", OUTSIDE, b"silent");
         world.meet(&every);
         world.opened();
 
@@ -458,7 +455,7 @@ fn a_group_of_unlike_members_hears_every_key() {
         put(&silent, KEY, b"of none");
         declare(&says, KEY, ListenerAsk::token(()));
         declare(&other, ELSE, ListenerAsk::token(()));
-        let replies = ask(&says, KEY);
+        let replies = ask(&says, "lab/**");
         world.turns.for_ms(500);
 
         let puts = [
@@ -485,7 +482,7 @@ fn a_group_of_unlike_members_hears_every_key() {
         }
         assert_eq!(
             sorted(&replies),
-            [of(KEY, b"other"), of(KEY, b"same"), of(KEY, b"silent")]
+            [of(ELSE, b"other"), of(KEY, b"same"), of(OUTSIDE, b"silent")]
         );
         close(&every);
     });
@@ -833,7 +830,8 @@ fn a_links_number_and_a_groups_are_each_read_their_own_way() {
 /// number of the listed key it lies below and what follows it: it hears every token under its key, the
 /// retraction of one told in a turn of its own among them, and the group carries the listed key's text
 /// in none of it. The CONTROL is the same group whose members hold no list, which carries it. Turned
-/// red by an answer held for a later turn named whole (`LentDeclaration::answer_by`).
+/// red by an answer held for a later turn named whole (`LentDeclaration::answer_by`). Another member
+/// stands before it: a session alone names keys in full up to the step after the first JOIN it hears.
 #[test]
 fn an_answer_told_in_turns_names_its_keys_by_their_numbers() {
     const TOKENS: usize = 6;
@@ -842,7 +840,8 @@ fn an_answer_told_in_turns_names_its_keys_by_their_numbers() {
             let mut world = World::new(seed);
             world.paced = true;
             let says = world.open(1, holds);
-            world.turns.for_ms(200);
+            let beside = world.open(3, holds);
+            world.meet(&[&says, &beside]);
             world.opened();
             let keys: Vec<String> = (0..TOKENS).map(|n| format!("{KEY}/{n}")).collect();
             let declared: Vec<EntityRow> = keys
@@ -853,7 +852,7 @@ fn an_answer_told_in_turns_names_its_keys_by_their_numbers() {
             world.forget();
             let late = world.open(2, holds);
             let seen = hear_tokens(&late, "lab/**");
-            world.meet(&[&says, &late]);
+            world.meet(&[&says, &beside, &late]);
             world
                 .turns
                 .until("every token", || seen.lock().unwrap().len() >= TOKENS);
@@ -873,7 +872,7 @@ fn an_answer_told_in_turns_names_its_keys_by_their_numbers() {
                 "{holds:?}"
             );
             assert_eq!(world.said(KEY), holds == Holds::Nothing, "{holds:?}");
-            close(&[&says, &late]);
+            close(&[&says, &beside, &late]);
         }
     });
 }
