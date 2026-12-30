@@ -153,7 +153,7 @@ pub enum AnswerRelease {
 }
 
 /// The end of the answer to a query the router handed, once nothing holds the query.
-pub struct AnswerEnd {
+pub struct ReleasedAnswer {
     /// What answers it, whose drop lets the router send the query's Final.
     pub reply: RoutedReply,
     /// Whether every reply made to it went to its requester.
@@ -269,7 +269,7 @@ impl<H> LocalFace<H> {
 
     /// The program gives up the answer to the query answered under `rid`: it takes no other reply, and
     /// the last let go of its holds is told whether an Err is owed before the Final
-    /// ([`AnswerEnd::owes_err`]).
+    /// ([`ReleasedAnswer::owes_err`]).
     pub fn give_up_answer(&self, rid: RequestId) {
         let mut answering = self.answering.lock();
         if let Some(answer) = answering.iter_mut().find(|answer| answer.rid == rid) {
@@ -287,7 +287,7 @@ impl<H> LocalFace<H> {
     /// returns the end of its answer, for the caller to drop outside the hold of the answers, which lets
     /// the router send the query's Final; `None` while anything holds it, for a keep given back
     /// twice, and for a query not answered.
-    pub fn release_answer(&self, rid: RequestId, release: AnswerRelease) -> Option<AnswerEnd> {
+    pub fn release_answer(&self, rid: RequestId, release: AnswerRelease) -> Option<ReleasedAnswer> {
         let mut answering = self.answering.lock();
         let at = answering.iter().position(|answer| answer.rid == rid)?;
         let answer = answering.get_mut(at)?;
@@ -301,7 +301,7 @@ impl<H> LocalFace<H> {
             return None;
         }
         let gone = answering.swap_remove(at);
-        Some(AnswerEnd {
+        Some(ReleasedAnswer {
             whole: !gone.cut && !gone.given_up,
             owes_err: gone.given_up && !gone.cut,
             reply: gone.reply,

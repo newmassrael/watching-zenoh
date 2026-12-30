@@ -9531,9 +9531,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.hand_owned(at, from, to, run)
     }
 
-    fn held_link(&self, at: usize, link: u16) -> owners::HeldLink {
+    fn held_link(&self, at: usize, link: u16) -> owners::LinkInSet {
         let face = self.direct.get(at);
-        face.map_or(owners::HeldLink::Closed, |face| {
+        face.map_or(owners::LinkInSet::Closed, |face| {
             direct::held_link(face, link)
         })
     }

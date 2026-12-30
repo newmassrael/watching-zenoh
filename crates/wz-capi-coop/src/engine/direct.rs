@@ -4102,7 +4102,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let (_, parts) = record.request_key()?;
         let (face, sender) = (self.records.face, record.sender());
         match held.0.hand().long_key(face, sender, &parts) {
-            super::registry::NamedKey::Long(key) => Some(key),
+            super::registry::LongKeyRead::Long(key) => Some(key),
             _ => None,
         }
     }
@@ -7467,23 +7467,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cla
 pub(super) fn held_link<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     face: &DirectFace<L, C, Abi>,
     link: u16,
-) -> super::owners::HeldLink {
-    use super::owners::HeldLink;
+) -> super::owners::LinkInSet {
+    use super::owners::LinkInSet;
 
     let gate = &face.words.gate;
     let now = gate.link();
     if now == link {
-        return HeldLink::Stands;
+        return LinkInSet::Stands;
     }
     if !gate.0.link_went() || now != link.wrapping_add(1) {
-        return HeldLink::Closed;
+        return LinkInSet::Closed;
     }
     // In the one-lock form the place is taken under the session's lock alone: not asked here.
     #[cfg(wz_place_waits)]
     if matches!(face.site.try_hold_send(), Lend::Empty) {
-        return HeldLink::Closed;
+        return LinkInSet::Closed;
     }
-    HeldLink::Lingers
+    LinkInSet::Lingers
 }
 
 /// The place of one row's claim (`ClaimRoom`).
