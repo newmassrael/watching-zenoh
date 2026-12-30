@@ -1714,6 +1714,7 @@ inputs = [
     "docs/formal/app-transport/**",
     "docs/formal/conn-events/**",
     "docs/formal/deliveries/**",
+    "docs/formal/link-tag/**",
     "docs/formal/receiver-ledger/**",
     "docs/formal/transfer/**",
     "docs/formal/transport/*.cfg",
