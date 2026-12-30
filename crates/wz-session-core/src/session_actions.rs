@@ -3059,9 +3059,9 @@ pub enum UnsentShared {
 /// (`$of_group`), told its sender where the queue profile tells a drop (`HeldDrop::tells`), and
 /// settled as the expiry of its wait where it is a blocking one. One whose sender is always told of
 /// its loss (`$told`) is refused as that expiry. It is `$messages` lost on its link, a group's
-/// left to its sender to count, and so is one refused a sender that counts it (`$sender_counts`). The body of the send's own arm, written once for it and for a send
-/// held back, and not a function: one inlined there grows the send of every build that holds none
-/// back.
+/// left to its sender to count, and so is one refused a sender that counts it (`$sender_counts`).
+/// The body of the send's own arm, written once for it and for a send held back, and not a function:
+/// one inlined there grows the send of every build that holds none back.
 #[cfg(wz_data_send)]
 macro_rules! answer_no_room {
     (

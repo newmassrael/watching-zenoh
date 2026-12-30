@@ -18444,6 +18444,55 @@ mod room_ask {
         );
     }
 
+    /// A put whose wait was spent before its sender offers it a last time (`PushAsk::Spent`) is lost
+    /// once on a link with no room for it, and so is one its sender counts
+    /// (`PushAsk::SpentUncounted`) but where it may not be dropped and its caller is refused it, the
+    /// session kept. The two are answered alike. Turned red by a refusal the link counts beside its
+    /// sender, or by a drop or an expiry that closes the session counted by neither.
+    #[cfg(all(
+        any(feature = "codec-linkstate", feature = "transport-fragmentation"),
+        feature = "link-loss-count",
+        feature = "pubsub-qos"
+    ))]
+    #[test]
+    fn a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it() {
+        use crate::qos::CongestionControl;
+        use crate::session_actions::{PushAsk, PushParts};
+        let sent = |congestion, keeps, ask| {
+            let link = RoomLink::new(false);
+            let actions = session_expiring(&link, keeps);
+            let meta = crate::metadata::PushMetadata {
+                qos: Some(crate::sample::QosLevel::from_parts(
+                    Priority::DEFAULT,
+                    congestion,
+                    false,
+                )),
+                ..Default::default()
+            };
+            let parts = PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: crate::byte_run::RunRef::of(b"spent"),
+                meta: &meta,
+            };
+            let answer = actions.send_put(key(), parts, SEND, ask);
+            assert!(link.sent().is_empty(), "CONTROL: nothing left");
+            (answer, actions.link_messages_lost_at(0))
+        };
+        for (congestion, keeps, uncounted) in [
+            (CongestionControl::Block, true, 0),
+            (CongestionControl::Block, false, 1),
+            (CongestionControl::Drop, true, 1),
+        ] {
+            let (answer, lost) = sent(congestion, keeps, PushAsk::Spent);
+            assert_eq!(lost, Some(1), "CONTROL: {congestion:?}, keeps {keeps}");
+            assert_eq!(
+                sent(congestion, keeps, PushAsk::SpentUncounted),
+                (answer, Some(uncounted)),
+                "{congestion:?}, keeps {keeps}"
+            );
+        }
+    }
+
     /// A droppable put its link has no room for is told to its caller where the session's queue
     /// tells a drop (`HeldDrop::tells`) and answered `Ok` where it does not, after its whole wait
     /// and, its wait spent, at once: nothing left, nothing closed, and one drop counted either way.
