@@ -1169,6 +1169,86 @@ fn an_endpoint_whose_metadata_no_link_reads_is_told_of_by_its_keys() {
     unset();
 }
 
+/// A session whose endpoint states a name no link reads opens, and the log names it once by the name
+/// alone, no value of it: a `tcp/` listener's as a group's, whichever door named the group. The
+/// CONTROL is the same endpoint without the name, of which nothing is told. Turned red by an open
+/// refused for the name, by one told of it in no record or in two, and by a value told
+/// (`wz_session_core::endpoint::EndpointView::admits_keys`). With `link-times`, whose keys are longer
+/// than the name: one longer than every key its link reads is told as a word, as it may be a secret.
+#[cfg(all(
+    target_os = "linux",
+    feature = "os-host",
+    feature = "peer",
+    feature = "multi-thread",
+    feature = "link-tcp",
+    feature = "link-times",
+    feature = "session-groups"
+))]
+#[test]
+fn an_endpoint_with_a_name_no_link_reads_opens_and_the_name_is_told_once() {
+    use std::ffi::{CStr, CString};
+    use wz_capi_pico::session_groups::zext_config_group;
+    use wz_capi_pico::{
+        z_close, z_config_default, z_config_loan_mut, z_config_move, z_loaned_config_t, z_open,
+        z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan_mut, z_session_move,
+        zp_config_insert, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY,
+    };
+    use wz_host_test_support::kept_port::KeptPort;
+    type States = unsafe fn(*mut z_loaned_config_t, &CStr) -> ZResult;
+    unsafe fn listens(cfg: *mut z_loaned_config_t, endpoint: &CStr) -> ZResult {
+        zp_config_insert(cfg, Z_CONFIG_LISTEN_KEY, endpoint.as_ptr())
+    }
+    unsafe fn joins(cfg: *mut z_loaned_config_t, endpoint: &CStr) -> ZResult {
+        zext_config_group(cfg, std::ptr::null(), endpoint.as_ptr(), std::ptr::null())
+    }
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let told = |states: States, endpoint: &str| -> Vec<String> {
+        let before = kept.messages("session").len();
+        let endpoint = CString::new(endpoint).expect("an endpoint holds no NUL");
+        // SAFETY: a fresh config, moved into the open, and its session closed and dropped once.
+        unsafe {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            let loaned = z_config_loan_mut(&mut cfg);
+            let peer = zp_config_insert(loaned, Z_CONFIG_MODE_KEY, c"peer".as_ptr());
+            assert_eq!(peer, Z_OK);
+            assert_eq!(states(loaned, &endpoint), Z_OK, "{endpoint:?}");
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            let opened = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
+            assert_eq!(opened, Z_OK, "{endpoint:?}");
+            z_close(z_session_loan_mut(&mut session), std::ptr::null());
+            z_session_drop(z_session_move(&mut session));
+        }
+        wz_session_core::diag::flush();
+        let mut said = kept.messages("session").split_off(before);
+        assert!(!said.iter().any(|(_, line)| line.contains("hidden")));
+        said.retain(|(_, line)| line.contains("the key"));
+        said.into_iter().map(|(_, line)| line).collect()
+    };
+    let port = KeptPort::take();
+    let stream = format!("tcp/127.0.0.1:{}", port.port());
+    let group = "udp/239.255.77.74:7475";
+    for (states, at, config) in [
+        (listens as States, stream.as_str(), ""),
+        (listens, group, "iface=lo;"),
+        (joins, group, "iface=lo;"),
+    ] {
+        assert_eq!(
+            told(states, &format!("{at}#{config}so_nonsense=hidden")),
+            [format!(
+                "the endpoint {at}: the key `so_nonsense` is passed over, unread"
+            )]
+        );
+        let none = told(states, &format!("{at}#{}", config.trim_end_matches(';')));
+        assert!(none.is_empty(), "CONTROL: {none:?}");
+    }
+    unset();
+}
+
 /// An open whose certificate chain no handshake could present says so in the library's log by its
 /// return, where its code is the one of every TLS material that makes no channel. Turned red by a
 /// refusal of the material kept with no record.
