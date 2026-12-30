@@ -496,8 +496,9 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * Since revision @abi-revision(link-deadlines), send_ms is how long a message
  * that may not be dropped (a blocking put, a declaration, a query, a reply)
  * waits for room on the link or the group, in place of the session's wait for
- * room, and on a link at most the lease it advertises; 0 for the session's. A
- * message that may be dropped waits no longer than that, and never longer than
+ * room, and on a link at most the lease it advertises; 0 for the session's, but
+ * for a reply made outside its query's callback, which waits 5 seconds (below).
+ * A message that may be dropped waits no longer than that, and never longer than
  * it would without it. A reply waits as a blocking message does, whatever
  * congestion control its get stated, as zenoh-pico's does.
  * The library keeps some replies for a link with no room. Since revision

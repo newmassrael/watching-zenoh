@@ -1080,6 +1080,45 @@ fn a_late_answer_reaches_no_get_asked_under_sixteen_bit_ids_after_it() {
     a_late_answer_reaches_no_later_get(&Sim::new(1), 1, 0xFF00);
 }
 
+/// Over a link that agreed on request ids of eight bits, a get asked while 255 before it are owed
+/// their Finals is refused as one past the session's pending gets is, though each of the 255 ended at
+/// its deadline and holds no row; one Final, or the end of the link, has a get asked again. Turned red
+/// by an id asked under while it is owed a Final, or by a refusal named otherwise than a full table's.
+#[test]
+fn a_get_past_the_eight_bit_ids_owed_a_final_is_refused_as_past_the_limit() {
+    const IDS: usize = 0xFF;
+    each_seed(|seed| {
+        for link_goes in [false, true] {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in_with_ids(0);
+            let engine = sim.open(sim.config().with(|config| CoopConfig {
+                redial_ms: core::num::NonZeroU64::new(50),
+                ..config
+            }));
+            settle(&sim, &router, &engine, Command::Silence);
+            let issued = || ask(&engine, "demo/g/a", &remote_get(), None).0;
+            for at in 0..IDS {
+                assert_eq!(issued(), Ok(1), "CONTROL: get {at}");
+                sim.rest(&engine);
+                engine.time_out_every_get();
+            }
+            assert_eq!(issued(), Err(Refusal::TableFull));
+            let owed = router.seen(|seen| seen.request_ids.clone());
+            assert_eq!(owed.len(), IDS, "the refused one was sent nothing");
+            if link_goes {
+                router.send(Command::Close);
+                drop(router);
+                let _router = sim.stand_in_with_ids(0);
+                sim.reads_until(&engine, "the next link", || issued() == Ok(1));
+            } else {
+                router.send(Command::EndReplies(owed[0]));
+                sim.rest(&engine);
+                assert_eq!(issued(), Ok(1), "a Final came");
+            }
+        }
+    });
+}
+
 /// A get nobody answers ends at its deadline with zenoh's timeout reply, swept by the step that
 /// comes due, not one idle wait later. The clock moves 10 ms a step. The CONTROL is the leg
 /// halfway: it is still open.

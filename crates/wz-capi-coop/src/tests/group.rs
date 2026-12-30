@@ -8297,6 +8297,67 @@ mod mapped {
         });
     }
 
+    /// What a member answered a filter's Interest with stands past that Interest and goes with the
+    /// member's own retraction, as a member answers under the id it retracts by
+    /// (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `_z_n_msg_make_declare(&n_msg, declaration, _z_optional_id_make_some(interest_id));`): the filter
+    /// declared once the first went matches, and matches no more once the subscriber is taken back.
+    /// Turned red by a member's answer let go of with its Interest, or by one its retraction leaves.
+    #[test]
+    fn what_a_member_answered_goes_with_the_members_own_retraction() {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let second = open_mapped_in(&turns, &network, 2).expect("the second joins");
+            let row = second
+                .declare_entity_on_wire(
+                    "demo/mapped/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        wz_capi_port::SubscriberSink::shared(
+                            |_: &wz_session_core::sink::SampleRef<'_>| {},
+                        ),
+                    ),
+                )
+                .expect("the second declares its subscriber")
+                .id;
+            let first = open_mapped_in(&turns, &network, 1).expect("the first joins");
+            members_know_each_other(&turns, &first, &second);
+            let filter = || {
+                let (plane, wire) = (FilterPlane::Subscribers, WireKey::literal());
+                first
+                    .declare_write_filter(
+                        plane,
+                        "demo/mapped/a",
+                        &wire,
+                        None,
+                        Locality::Remote,
+                        None,
+                    )
+                    .expect("a session with ids left declares a filter")
+                    .id
+            };
+            let ended = filter();
+            turns.until("CONTROL: the member's answer to open the filter", || {
+                !first.write_filter_active(ended)
+            });
+            first.undeclare_write_filter(ended);
+            let after = filter();
+            assert!(
+                !first.write_filter_active(after),
+                "the answer stands past its Interest, seed {seed:#x}"
+            );
+            second.undeclare_entity(row);
+            turns.until("the member's retraction to shut the filter", || {
+                first.write_filter_active(after)
+            });
+            SessionDrive::close(&*first);
+            SessionDrive::close(&*second);
+        });
+    }
+
     /// Members that open together are heard by each other before any of their beacons is due: a
     /// member answers the JOIN of one it meets with its own, ahead of all it sends from there on,
     /// so the values the first puts as it meets the second come whole, though the second joined

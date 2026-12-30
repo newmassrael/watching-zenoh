@@ -148,6 +148,12 @@ impl<Abi: EngineCallbacks> GetCall<Abi> {
         hand::<Abi>(self.row(), reply);
     }
 
+    /// The call as the tables began it, not ended: what a read holds for the next reply it hands in it.
+    #[cfg(all(wz_own_snapshot, wz_leaves_answers))]
+    pub(crate) fn begun(self) -> RowCall<CoopGet<Abi>> {
+        self.call
+    }
+
     /// End the call: what its ender does of the get's row, the last call of a retired get letting
     /// it go (`SessionTables::release_get_over`) or waking the cancellation that waits for it.
     pub(crate) fn end(self) -> super::CallEnd {
