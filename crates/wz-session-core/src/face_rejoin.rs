@@ -1843,7 +1843,7 @@ mod tests {
         let cells: LentByteCells =
             unsafe { LentByteCells::over(NonNull::from(&mut table).cast::<u8>(), LONG, 2) };
         walk(LentStaging::over(&cells, 2), || cells.in_use());
-        let cells = HeapByteCells::try_new(LONG, 2).expect("a table's count");
+        let cells: HeapByteCells = HeapByteCells::try_new(LONG, 2).expect("a table's count");
         walk(OwnStaging::over(&cells, 2), || cells.in_use());
 
         let mut table = Table::<4>::new();
