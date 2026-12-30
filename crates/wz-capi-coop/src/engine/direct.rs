@@ -13930,7 +13930,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Give the face of row `at`, whose link's own entry of a wait is `on`, to the pool's owner
     /// holding the fewest faces (`owners`): the row is marked that owner's, which holds the link
     /// in its set at its first turn of it, or to the receive task of its path, whose set holds the
-    /// link by `on` at once. Made under the read task's lock, which a stop moves the run
+    /// link by `on` as the task takes the face in. Made under the read task's lock, which a stop moves the run
     /// under, so a face is given in the run the stop takes back. `false` where the stack makes
     /// no set, the session has one reader (its `concurrent-reads` policy off), the read task reads
     /// with a team of its own (`task-attributes`), the read gives no face
@@ -14405,7 +14405,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if pump.is_some_and(super::group::GroupPump::take_laid_again) {
                         owned.forget();
                     }
-                    if !owned.is_of(link()) || self.group_entry(face, &held.0) != Some(on) {
+                    if !owned.still_of(link(), set) || self.group_entry(face, &held.0) != Some(on) {
                         gone.lend(owned.at);
                     } else {
                         // A group whose step read to its bound may hold more, and its receive half
@@ -14503,7 +14503,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.owner_steps[1].fetch_add(1, Ordering::Release);
             // Let go of by a stop the turn made on this thread: the set holds it no more.
             if self.owns_now(owned.at, member, run) {
-                if owned.is_of(link()) && claims.iter().any(|claim| self.keeps_owned(claim, on)) {
+                if owned.still_of(link(), set)
+                    && claims.iter().any(|claim| self.keeps_owned(claim, on))
+                {
                     pending |= Self::owner_waits_on(face, owned, on, base, set);
                 } else {
                     gone.lend(owned.at);

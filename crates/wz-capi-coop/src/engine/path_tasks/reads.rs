@@ -100,8 +100,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Give the face of row `at`, whose link's own entry of a wait is `on`, to the receive task
     /// of its path where its link stands at an endpoint a path's receive task reads: `None` where
     /// none does, the face then the pool's to have; `Some(false)` where no body of the task takes
-    /// faces in the run `run` or its set refused the link, the face then the seat's: a body of a
-    /// run that is over is given none, whatever it still does. Its caller holds the reader's lock,
+    /// faces in the run `run`, the face then the seat's: a body of a run that is over is given
+    /// none, whatever it still does. The task has its set hold the link as it takes the face in, as
+    /// it alone does: the number of a socket its turn closed may be the new link's, and the set lets
+    /// go of the ended one after that turn. Its caller holds the reader's lock,
     /// under which `run` is the run now.
     pub(in super::super) fn give_path(&self, at: usize, on: WaitOn, run: usize) -> Option<bool> {
         let index = self.paths.read_of(self.paths.of_row(at)?)?;
@@ -112,7 +114,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (Some(reader), Some(set)) = (reader, held.read.set.clone()) else {
             return Some(false);
         };
-        if self.shut().is_some() || !set.hold(on, at, false) {
+        if self.shut().is_some() {
             return Some(false);
         }
         self.owners.give(at, reader);
@@ -204,6 +206,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 let mut held = lock(&path.held);
                 let ReadHeld { given, faces, .. } = &mut held.read;
+                for owned in given.iter_mut() {
+                    if owned.on.is_some_and(|on| !set.hold(on, owned.at, false)) {
+                        // Asked again at its first turn, which gives the face back where refused.
+                        owned.on = None;
+                    }
+                }
                 faces.extend_from_slice(given);
                 mine.faces.append(given);
             }
