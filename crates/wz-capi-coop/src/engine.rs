@@ -10981,6 +10981,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         self.actions.begins_to_owe();
     }
 
+    fn end_question(&self) -> Option<wz_session_core::close_confirm::CloseQuestion> {
+        self.actions.end_question()
+    }
+
     #[cfg(feature = "app-transport")]
     fn left_to_step(&self) -> bool {
         self.actions.left_to_step()

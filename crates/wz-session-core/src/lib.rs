@@ -852,6 +852,10 @@ pub mod handshake_sieve;
 // tokio crate next to the rest of the Close path.
 pub mod close_reason;
 
+// What a session asks a peer ahead of a link's Close (`close-confirm`). Unconditional: a runtime's
+// link names the question's type in every build, and one that asks none has no value of it.
+pub mod close_confirm;
+
 // R311ee — per-role ext-chain dispatch discriminator (`ExtChainRole`,
 // a four-variant `Copy` enum for the InitSyn/InitAck/OpenSyn/OpenAck
 // negotiation frames). Pure no_std + no_alloc; unconditional. DP3 leaf

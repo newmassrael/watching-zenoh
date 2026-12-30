@@ -44,6 +44,7 @@ use core::ptr::NonNull;
 use critical_section::Mutex;
 use wz_runtime_core::TimeSource;
 use wz_session_core::caps;
+use wz_session_core::close_confirm::CloseQuestion;
 use wz_session_core::drive::new_session_engine_in;
 use wz_session_core::drive::SessionEngine;
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
@@ -237,6 +238,10 @@ pub trait LinkReadiness {
     #[cfg(any(test, feature = "listen", feature = "group"))]
     fn fact_read_out_turn(&self, now_us: u64) -> CloseTurn;
 
+    /// [`SessionDatagramLink::asking_turn`], beside that drain.
+    #[cfg(any(test, feature = "listen", feature = "group"))]
+    fn fact_asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn;
+
     /// [`SessionDatagramLink::step_due_ms`].
     #[cfg(wz_link_steps)]
     fn fact_step_due_ms(&self) -> Option<u64>;
@@ -290,6 +295,11 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
     #[cfg(any(test, feature = "listen", feature = "group"))]
     fn fact_read_out_turn(&self, now_us: u64) -> CloseTurn {
         self.read_out_turn(now_us)
+    }
+
+    #[cfg(any(test, feature = "listen", feature = "group"))]
+    fn fact_asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn {
+        self.asking_turn(question, reads, now_us)
     }
 
     #[cfg(wz_link_steps)]
@@ -762,6 +772,19 @@ pub trait SessionDatagramLink: LinkReadiness {
     fn read_out_turn(&self, now_us: u64) -> CloseTurn {
         let _ = now_us;
         CloseTurn::Ended
+    }
+
+    /// [`Self::close_turn`], or, where it `reads`, [`Self::read_out_turn`], of a link whose session
+    /// asks its peer `question` ahead of its Close (`SessionLinkActions::end_question`): the reader's
+    /// turn takes the peer's answer as it takes the peer's end, since the peer read all before it. The
+    /// provided form hears no answer.
+    fn asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn {
+        let _ = question;
+        if reads {
+            self.read_out_turn(now_us)
+        } else {
+            self.close_turn(now_us)
+        }
     }
 
     /// Wait a tick of the link's service ([`READ_OUT_TICK_US`]) for what the peer still sends,
@@ -1694,6 +1717,10 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).read_out_turn(now_us)
     }
 
+    fn asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn {
+        (**self).asking_turn(question, reads, now_us)
+    }
+
     fn wait_to_read_out(&self) {
         (**self).wait_to_read_out();
     }
@@ -1849,6 +1876,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).read_out_turn(now_us)
     }
 
+    fn asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn {
+        (**self).asking_turn(question, reads, now_us)
+    }
+
     fn wait_to_read_out(&self) {
         (**self).wait_to_read_out();
     }
@@ -2002,6 +2033,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn read_out_turn(&self, now_us: u64) -> CloseTurn {
         (**self).read_out_turn(now_us)
+    }
+
+    fn asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn {
+        (**self).asking_turn(question, reads, now_us)
     }
 
     fn wait_to_read_out(&self) {
@@ -7003,6 +7038,10 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
 
     fn read_out_turn(&self, now_us: u64) -> CloseTurn {
         self.0.read_out_turn(now_us)
+    }
+
+    fn asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn {
+        self.0.asking_turn(question, reads, now_us)
     }
 
     fn wait_to_read_out(&self) {

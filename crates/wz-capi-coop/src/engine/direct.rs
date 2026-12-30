@@ -8464,6 +8464,24 @@ fn pump_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallback
     Some(unsafe { read.rx().link() })
 }
 
+/// A turn that reads the peer of the row `read` out, for its answer too where the link's session asked
+/// it (`SessionDatagramLink::read_out_turn`, `SessionDatagramLink::asking_turn`); one of no link has
+/// ended.
+#[inline]
+fn read_out_link<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    read: &RowRead<L, C, Abi>,
+    now_us: u64,
+) -> wz_runtime_coop::session_drive::CloseTurn {
+    use wz_runtime_coop::session_drive::{CloseTurn, SessionDatagramLink};
+    let Some(pump) = pump_of(read) else {
+        return CloseTurn::Ended;
+    };
+    match records_of(read).and_then(|records| records.actions.end_question()) {
+        Some(question) => pump.link().asking_turn(&question, true, now_us),
+        None => pump.link().read_out_turn(now_us),
+    }
+}
+
 /// The session of the link `actions` reach while it stands, as [`stands_of`] reads it: a face's
 /// place keeps an ended link's actions until the next link takes it, and that link is none the
 /// session has.
@@ -18170,9 +18188,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let by_rows = seat.is_some();
         if by_rows {
             self.close_rows(&mut HoldersWait::none(), |_, read| {
-                if let Some(pump) = pump_of(read) {
-                    self.read_out_turn(pump.link(), now_us);
-                }
+                self.read_out_turn(read, now_us);
                 true
             });
         } else if mine {
@@ -18255,7 +18271,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut reads = false;
         let whole = self.close_rows(wait, |_, read| {
             let still = pump_of(read).is_some_and(|pump| {
-                let turn = self.read_out_turn(pump.link(), now_us);
+                let turn = self.read_out_turn(read, now_us);
                 let still = matches!(turn, CloseTurn::Reads { .. });
                 #[cfg(wz_reads_out_beside)]
                 let still = still || matches!(turn, CloseTurn::Owes { .. });
@@ -18283,7 +18299,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .1
     }
 
-    /// A turn that reads the peer of `link` out (`SessionDatagramLink::read_out_turn`), its row's
+    /// A turn that reads the peer of the row `read` out ([`read_out_link`]), its row's
     /// read slot held by the caller. The turn writes on the link and ends it, and a session its
     /// links ended has rows a program's put or its close may be writing on beside this walk: where
     /// a link's send half keeps no hold of its own, the session's send lock, which each of those is
@@ -18291,12 +18307,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline]
     fn read_out_turn(
         &self,
-        link: &impl wz_runtime_coop::session_drive::SessionDatagramLink,
+        read: &RowRead<L, C, Abi>,
         now_us: u64,
     ) -> wz_runtime_coop::session_drive::CloseTurn {
         #[cfg(all(wz_send_lock, wz_in_place))]
         let _send = self.send_held();
-        link.read_out_turn(now_us)
+        read_out_link(read, now_us)
     }
 
     /// Close each row whose slot is free and which `keeps` answers `false` for
@@ -31421,7 +31437,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 if let Some(pump) = pump_of(&held.0) {
                     if let wz_runtime_coop::session_drive::CloseTurn::Reads { due_us } =
-                        pump.link().read_out_turn(now_us)
+                        read_out_link(&held.0, now_us)
                     {
                         let on = pump.link().input_wait();
                         owed(

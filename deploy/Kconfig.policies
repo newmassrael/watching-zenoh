@@ -4650,6 +4650,53 @@ config WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_CLOSE_CONFIRM
+	prompt "close-confirm"
+	default WZ_POLICY_CLOSE_CONFIRM_WAIT
+	help
+	  How a session that closes learns that a peer which dialled it has read all it
+	  was sent, on a stream whose bytes the peer has not read are lost once the
+	  stream is let go of. Such a peer may keep its socket past its session, as
+	  zenoh-pico's does, and then never ends the stream. `wait` asks nothing and waits
+	  for the end of the stream alone, so beside such a peer for the whole linger.
+	  `query` asks it: one query on a key no program is handed goes ahead of the
+	  link's Close, and its end, which the peer sends in the order it reads, says that
+	  all before it was read. The close returns with it, or once the peer ends the
+	  stream. Under either value a peer that answers nothing is waited for as long as
+	  it was silent for less than its lease, and no longer than the linger of the
+	  close; and a link this node dialled, a peer that is a router or a client, a
+	  datagram link and a group are closed the same.
+	  Upstream: Neither library's close asks its peer anything: zenoh's writes a
+	  Close behind what its pipeline holds and lets the link go
+	  (`io/zenoh-transport/src/unicast/universal/link.rs` @
+	  `// Drain the transmission pipeline and write remaining bytes on the wire`),
+	  and zenoh-pico's writes nothing (`vendor/zenoh-pico/src/session/utils.c` @
+	  `z_result_t _z_session_close(_z_session_t *zn) {`): `wait`.
+
+config WZ_POLICY_CLOSE_CONFIRM_WAIT
+	bool "wait"
+
+config WZ_POLICY_CLOSE_CONFIRM_QUERY
+	bool "query"
+
+endchoice
+
+config WZ_POLICY_CLOSE_CONFIRM_ALLOWS_WAIT
+	bool "close-confirm allows wait" if !WZ_POLICY_CLOSE_CONFIRM_WAIT
+	default y
+	help
+	  Whether `wait` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CLOSE_CONFIRM_ALLOWS_QUERY
+	bool "close-confirm allows query" if !WZ_POLICY_CLOSE_CONFIRM_QUERY
+	default y
+	help
+	  Whether `query` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_GET_TELLS_CUT_SHORT
 	bool "get-tells-cut-short"
 	default y

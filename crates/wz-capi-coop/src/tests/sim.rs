@@ -741,6 +741,9 @@ struct NetState {
     /// them of it, and what they write is taken and reaches nothing, as a host takes a write to
     /// a peer that went without a word.
     silenced: BTreeSet<usize>,
+    /// The stream ends whose socket outlives the session over it (`Sim::keeps_its_socket`).
+    #[cfg(all(feature = "listen", feature = "push"))]
+    outlives: BTreeSet<usize>,
     /// The stream ends a reset ended (`Sim::fault_stream_from`): a read fails.
     reset: BTreeSet<usize>,
     /// The stream ends whose writes are taken and reach nothing (`Sim::fault_stream_from`).
@@ -1693,6 +1696,10 @@ impl NetState {
     /// End the stream at its end `id`'s own shutdown (`StreamSocket::shutdown`): ended as
     /// [`Self::end_stream`] ends it, the end marked shut.
     fn shut_stream(&mut self, id: usize) {
+        #[cfg(all(feature = "listen", feature = "push"))]
+        if self.outlives.contains(&id) {
+            return;
+        }
         if let Some(end) = self.streams.get_mut(&id) {
             end.shut = true;
         }
@@ -1760,6 +1767,10 @@ impl NetState {
 
     /// Let go of the stream end `id`: its stream is ended, and the address it held is free.
     fn release_stream(&mut self, id: usize) {
+        #[cfg(all(feature = "listen", feature = "push"))]
+        if self.outlives.contains(&id) {
+            return;
+        }
         #[cfg(feature = "push")]
         if self.reset_takes_unread {
             let unread = self
@@ -7254,6 +7265,18 @@ impl Sim {
         self.net.state().reset_takes_unread = true;
     }
 
+    /// The node whose stream end is bound at `at` keeps that socket once the session over it ended,
+    /// reading and writing it no more, as zenoh-pico does the socket of a peer it dialled
+    /// (`vendor/zenoh-pico/src/transport/peer.c` @ `_owns_socket`): its stack takes what comes, and
+    /// the other end never reads the end of the stream.
+    #[cfg(all(feature = "listen", feature = "push"))]
+    pub(super) fn keeps_its_socket(&self, at: SocketAddr) {
+        let mut net = self.net.state();
+        let end = net.streams.iter().find(|(_, end)| end.local == at);
+        let id = end.map(|(&id, _)| id).expect("a stream end is bound there");
+        net.outlives.insert(id);
+    }
+
     /// Run `beside` inside each wait a stream makes for its peer's input, which takes no time of its
     /// own: what the rest of the world does meanwhile. What it holds is let go of with the world.
     #[cfg(feature = "push")]
@@ -9846,9 +9869,10 @@ impl StandInInner {
 
     /// Take the stream a listening stand-in's port holds, if one waits, and pass the stand-in's
     /// local set until a pass made while it rested leaves it resting ([`Self::rests`]): whether
-    /// it moved.
+    /// it moved. One that is asked inside its own turn, as by a wait that turn makes beside which the
+    /// test turns the world (`Sim::beside_stream_waits`), goes on with the turn it is in.
     fn turn(&self) -> bool {
-        if self.frozen.get() {
+        if self.frozen.get() || self.link.try_borrow_mut().is_err() {
             return false;
         }
         let before = self.fingerprint();

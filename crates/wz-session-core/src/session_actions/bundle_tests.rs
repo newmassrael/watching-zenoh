@@ -461,6 +461,9 @@ struct CountingLink {
     /// Whether the link writes a length before each batch, as a stream does. Read once, where the
     /// session is made over the link.
     streamed: bool,
+    /// What the link says it is; nothing for a link of no kind. Read once, where the session is made
+    /// over the link.
+    subject: Option<crate::link::LinkSubject>,
     /// Whether the link lends a slot for each frame asked of it. A link that lends none refuses
     /// what a session writes in lent slots alone (`tx-lend-only`).
     lends: AtomicBool,
@@ -593,6 +596,10 @@ impl BoxedLinkDriver for CountingLink {
 
     fn batch_length_prefixed(&self) -> bool {
         self.streamed
+    }
+
+    fn link_subject(&self) -> Option<&crate::link::LinkSubject> {
+        self.subject.as_ref()
     }
 
     fn link_mtu_for(&self, class: Reliability) -> usize {
@@ -2950,6 +2957,132 @@ fn a_link_is_told_it_ends_once_and_only_while_it_takes_sends() {
         1,
         "the end drains the link"
     );
+}
+
+/// An established session of `params` over a link of `kind` to a peer that says it is `role`, which
+/// dialled it where `accepted`.
+#[cfg(wz_close_asks)]
+fn bundle_beside(
+    params: SessionInitParams,
+    kind: crate::link::LinkKind,
+    role: WhatAmI,
+    accepted: bool,
+) -> Bundle {
+    let link = Arc::new(CountingLink {
+        subject: Some(crate::link::LinkSubject {
+            kind: Some(kind),
+            ..crate::link::LinkSubject::UNKNOWN
+        }),
+        ..CountingLink::default()
+    });
+    let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+        sink_of(&link),
+        params,
+        StillClock,
+    )
+    .expect("the heap has room");
+    lend_for_own_messages(&link);
+    actions.note_link_role(accepted);
+    actions.fact_peer_whatami(|slot| *slot = Some(role.to_wire()));
+    actions.enter_established();
+    (actions, link)
+}
+
+/// A peer that dialled the session is asked what it read ahead of its link's Close, by the link's
+/// tell alone, in the bytes the session makes the question of again after it: what a link that kept
+/// it writes, and what its answer is told by. A link ended whole, beside others or alone, whose end
+/// nobody reads an answer for, is asked nothing. Turned red by a question made of what the tell
+/// moves (`SessionLinkActions::end_question`), one behind the Close, or an end that asks
+/// (`SessionLinkActions::end_link_beside_others`).
+#[cfg(wz_close_asks)]
+#[test]
+fn a_question_goes_ahead_of_the_close_the_link_is_told() {
+    use crate::close_reason::CloseReason;
+    let beside = || {
+        bundle_beside(
+            params_asking(),
+            crate::link::LinkKind::Tcp,
+            WhatAmI::Peer,
+            true,
+        )
+    };
+    let (actions, link) = beside();
+    let before = actions.end_question().expect("such a peer is asked");
+    actions.tell_link_end(CloseReason::Generic);
+    let question = actions.end_question().expect("such a peer is asked");
+    assert_eq!(before, question, "the question stands past the tell");
+    let mut room = [0; crate::close_confirm::CloseQuestion::MAX_BYTES];
+    let bytes = question.write(&mut room).expect("the room holds it");
+    let written = link.frames.lock().expect("no write panicked").clone();
+    assert_eq!(written.len(), 2, "{written:02x?}");
+    assert_eq!(written[0], bytes);
+    assert_eq!(written[1][0] & 0x1F, wz_codecs::wire_const::T_MID_CLOSE);
+
+    for ends in [
+        SessionLinkActions::end_link,
+        SessionLinkActions::end_link_beside_others,
+    ] {
+        let (actions, link) = beside();
+        ends(&actions, CloseReason::Generic);
+        assert_eq!(closes_written(&link), 1);
+        assert_eq!(link.written.load(Ordering::SeqCst), 1, "the Close alone");
+    }
+}
+
+/// Nobody else is asked: a peer the session dialled, a router or a client, one over datagrams, one
+/// whose ids are narrower than the question's, one of a session that says nothing at its links' ends
+/// or states nothing of `close-confirm`, and one of a transport of another form. The CONTROL is the peer
+/// that is. Turned red by `SessionLinkActions::end_question` leaving any of them out.
+#[cfg(wz_close_asks)]
+#[test]
+fn a_question_is_asked_of_no_other_peer() {
+    use crate::link::LinkKind::{Tcp, Udp};
+    let asks = |params, kind, role, accepted| {
+        let (actions, _link) = bundle_beside(params, kind, role, accepted);
+        actions.end_question().is_some()
+    };
+    assert!(asks(params_asking(), Tcp, WhatAmI::Peer, true), "CONTROL");
+    assert!(!asks(params(), Tcp, WhatAmI::Peer, true), "a wait alone");
+    let dialled = asks(params_asking(), Tcp, WhatAmI::Peer, false);
+    assert!(!dialled, "a dialled peer");
+    let router = asks(params_asking(), Tcp, WhatAmI::Router, true);
+    assert!(!router, "a router");
+    let client = asks(params_asking(), Tcp, WhatAmI::Client, true);
+    assert!(!client, "a client");
+    let datagrams = asks(params_asking(), Udp, WhatAmI::Peer, true);
+    assert!(!datagrams, "over datagrams");
+    let narrow = SessionInitParams {
+        req_id_res: 1,
+        ..params_asking()
+    };
+    assert!(!asks(narrow, Tcp, WhatAmI::Peer, true), "narrow ids");
+    let mut silent = params_asking();
+    silent.tx_queue.tells_its_end = false;
+    assert!(!asks(silent, Tcp, WhatAmI::Peer, true), "an untold end");
+    #[cfg(feature = "transport-lowlatency")]
+    {
+        let (lean, _link) = bundle_beside(params_asking(), Tcp, WhatAmI::Peer, true);
+        assert!(lean.set_lowlatency_offer(true));
+        assert_eq!(lean.end_question(), None, "a lean transport");
+    }
+    #[cfg(feature = "session-extcompression")]
+    {
+        let (squeezed, _link) = bundle_beside(params_asking(), Tcp, WhatAmI::Peer, true);
+        squeezed.set_compression_offer(true);
+        squeezed.negotiate_compression_against_peer(true);
+        assert_eq!(squeezed.end_question(), None, "compressed batches");
+    }
+}
+
+/// The parameters of a session that asks at its links' ends (`close-confirm`).
+#[cfg(wz_close_asks)]
+fn params_asking() -> SessionInitParams {
+    let mut params = params();
+    params
+        .policy
+        .select_close_confirm(crate::policy::CloseConfirm::Query)
+        .expect("a test build's domain holds both values");
+    params
 }
 
 /// A link ended by its holder is closed waiting for its peer's end, and one ended beside the other
