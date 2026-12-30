@@ -5455,6 +5455,25 @@ impl<
         }
     }
 
+    /// Whether what no node said again by the end of its lease ends now
+    /// (`MulticastDispatcher::takes_overdue`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn takes_overdue(&self) -> bool {
+        self.member_table().is_some_and(MemberTable::takes_overdue)
+    }
+
+    /// The tag of the first member past the one tagged `after` whose node is still waited for to say
+    /// what it declares (`MulticastDispatcher::next_waited`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    #[cold]
+    pub(super) fn next_waited(&self, after: u64) -> Option<u64> {
+        // A tag is its row counted from one, so the row past it is the tag itself.
+        member_tag(
+            self.member_table()?
+                .next_waited(usize::try_from(after).ok()?)?,
+        )
+    }
+
     /// Whether what the member whose records are handed under the tag `sender` says in answer to an
     /// Interest is news (`MulticastDispatcher::news_at`). Under the session's lock.
     #[cfg(feature = "liveliness")]
@@ -5515,7 +5534,8 @@ impl<
     /// to ask, and tried to end the last ask alone, which each JOIN after it tries again
     /// (`MulticastDispatcher::ends_ask`), so no step waits behind a sender for it.
     pub(super) fn ask_take(&self) -> PlaceTake {
-        if self.member_table().is_some_and(MemberTable::asks_returned) {
+        let asks = |table: &MemberTable| table.asks_returned() || table.asks_by_lease();
+        if self.member_table().is_some_and(asks) {
             PlaceTake::Hold
         } else {
             PlaceTake::Try

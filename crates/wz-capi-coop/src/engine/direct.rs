@@ -2519,6 +2519,38 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
+    /// Hand out the retraction of each token a node said in a life or at an address that is over, and
+    /// did not say again by the end of the time it had to answer
+    /// (`MulticastDispatcher::takes_overdue`). Whether that time was over.
+    #[cfg(all(feature = "group", feature = "liveliness"))]
+    #[cold]
+    #[inline(never)]
+    fn let_go_overdue(&mut self) -> bool {
+        use wz_session_core::multicast_member_scope::MemberRows;
+        #[cfg(feature = "threads")]
+        self.let_go();
+        let held = self.engine.live();
+        let group = self.group.as_ref().filter(|_| held.is_some());
+        if !group.is_some_and(|group| group.notes.takes_overdue()) {
+            return false;
+        }
+        drop(held);
+        let mut after = 0;
+        loop {
+            let held = self.engine.live();
+            let group = self.group.as_ref().filter(|_| held.is_some());
+            let next = group.and_then(|group| group.notes.next_waited(after));
+            drop(held);
+            let Some(member) = next else {
+                return true;
+            };
+            self.retract_rows(MemberRows::nameless_of(member));
+            #[cfg(feature = "threads")]
+            self.let_go();
+            after = member;
+        }
+    }
+
     /// Whether `declare` answers an Interest with what a member holds that is owed
     /// (`GroupNotes::owes_news`), and whether that member returned: the answer to this session's ask
     /// (`Self::ask_returned`), or one another member asked for that it heard first.
@@ -4012,7 +4044,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "group")]
         if returned {
-            self.ask_returned();
+            #[cfg(feature = "liveliness")]
+            let over = self.let_go_overdue();
+            #[cfg(not(feature = "liveliness"))]
+            let over = false;
+            if !over {
+                self.ask_returned();
+            }
         }
         #[cfg(all(feature = "group", feature = "threads"))]
         self.hold();
