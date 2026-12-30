@@ -68,7 +68,9 @@
 //! program's calls waits on: a `threads` build with the face's locks.
 //! Where a read task beside the program's calls steps the faces under the face's locks outside the
 //! send-lock form, an operation writes its sends to the faces after the session's lock, from a
-//! plan decided under it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`). In every form but
+//! plan decided under it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`), and a group's read
+//! leaves what it owes the group where another send holds the group's place, as the cfg
+//! `wz_read_leaves` reads it. In every form but
 //! the send-lock one whose sends end in their calls, a session that takes faces sends the KeepAlives
 //! due between two records a read hands, as the cfg `wz_keeps_between` reads it. Where a
 //! `wz_plans` build reads from several
@@ -604,6 +606,13 @@ fn main() {
     let plans = threads && !one_lock && !send_lock;
     if plans {
         println!("cargo:rustc-cfg=wz_plans");
+    }
+    // Where a group's send place is a lock of its own that a put keeps for its whole chain, and what
+    // a member is owed can be kept, the group's read waits for no holder of it: it leaves what it
+    // owes, for the next holder to say ahead of its own (`Session::pay_group`).
+    println!("cargo:rustc-check-cfg=cfg(wz_read_leaves)");
+    if plans && set("CARGO_FEATURE_GROUP") && set("CARGO_FEATURE_INTEREST_ANSWER") {
+        println!("cargo:rustc-cfg=wz_read_leaves");
     }
     // Every send ends in the call that makes it, the read's own among them: one that may not be
     // dropped waits there for its link's room, as zenoh-pico's send waits in its socket's write

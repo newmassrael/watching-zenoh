@@ -35,6 +35,7 @@ use wz_runtime_coop::group_transport::{
     GroupReceive, GroupTransport, InterfaceLook, JoinedGroup, LookedAt, SplitGroup,
 };
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, WaitOn};
+use wz_runtime_coop::sync::Lend;
 use wz_runtime_coop::transport::{GroupPlan, GroupRecord};
 use wz_runtime_coop::ClockSource;
 use wz_runtime_coop::CoopRuntime;
@@ -250,7 +251,7 @@ pub(super) struct GroupSlot<
     /// The send place of the group's row in the face table, which the open names as it makes the
     /// group's face (`Session::make_groups`): what a step's own sends are tried through
     /// (`RowSends`), and a member's answer is written under, the place waited for
-    /// (`GroupNotes::hold_row`). `None` before the open made that face. Held as a thin
+    /// (`GroupNotes::lend_row`). `None` before the open made that face. Held as a thin
     /// callback: the face table's row is `direct::DirectFace<L, C>`, of the stack `L`,
     /// and a row of groups is of the stack's sink, clock and group transport alone (`K`, `C`,
     /// `G`), from which `L` is not found (`K` and `G` are its associated types), so the
@@ -1135,6 +1136,10 @@ const JOIN_ASKED: u8 = 128;
 /// tells apart.
 #[cfg(feature = "liveliness")]
 const HISTORIES_MOST: u8 = 8;
+/// How soon the group's row is turned again after what it owes was left to another holder of its send
+/// place, where nothing woke the thread that turns it: one of the read team, whom that holder's wake
+/// does not reach.
+pub(super) const BEHIND_TICK_US: u64 = GROUP_TICK_US;
 /// `GROUP_TICK_MS` on the session's clock, in microseconds: a product the build evaluates, so
 /// one that did not fit a `u64` would not compile.
 const GROUP_TICK_US: u64 = GROUP_TICK_MS as u64 * 1_000;
@@ -1431,6 +1436,10 @@ pub(super) struct RowCells {
     /// session's lock, let go of under the row's send place too, and read without either as the row's due is made. A place
     /// counts rows of the session's tables ([`walk_place_past`]), so 32 bits hold it on every target.
     untold: crate::atomic::AtomicU32,
+    /// Whether the group's read left what it owes to the next holder of the row's send place
+    /// ([`GroupNotes::leave`]).
+    #[cfg(wz_read_leaves)]
+    left: crate::atomic::AtomicBool,
     /// The id of the last Interest in what the members declared, asked as the session joined and as
     /// what a member declared is owed (`GroupFace::ask_returned`): `0`, which no Interest has, before the first.
     asked_returned: UnderLock<Cell<wz_session_core::wire_id::InterestId>>,
@@ -1477,6 +1486,8 @@ impl RowCells {
             egress: core::cell::OnceCell::new(),
             owed: InReadSlot::new(core::cell::UnsafeCell::new(None)),
             untold: crate::atomic::AtomicU32::new(0),
+            #[cfg(wz_read_leaves)]
+            left: crate::atomic::AtomicBool::new(false),
             asked_returned: UnderLock::new(Cell::new(0)),
             put_off: InReadSlot::new(Cell::new(super::replay::PutOff::default())),
             #[cfg(all(test, feature = "app-transport", feature = "threads"))]
@@ -1529,6 +1540,10 @@ impl RowCells {
         }
         *self.owed.get_mut().get_mut() = None;
         *self.untold.get_mut() = 0;
+        #[cfg(wz_read_leaves)]
+        {
+            *self.left.get_mut() = false;
+        }
     }
 
     /// Govern this join of the group by the session's rules: the group over `transport`, of the
@@ -2726,7 +2741,7 @@ impl<
             return;
         };
         let mut tell = Some(tell);
-        row.call(
+        let _lent = row.call(
             PlaceTake::Try,
             key,
             LendTx::new(&mut |group| {
@@ -3235,6 +3250,24 @@ impl<
     /// is looked at on its tick.
     pub(super) fn unwaited(&self) -> bool {
         !self.has_ended() && self.facts().input.is_none()
+    }
+
+    /// Whether the group's read left what it owes to the next holder of the row's send place
+    /// ([`GroupNotes::leave`]).
+    #[cfg(wz_read_leaves)]
+    pub(super) fn read_left(&self) -> bool {
+        self.cells().left.load(Ordering::Acquire)
+    }
+
+    /// The group's notes, for a sender that says what the read left ([`GroupNotes::leave`]).
+    ///
+    /// # Safety
+    ///
+    /// What lies in the row's read slot is not reached through them: the rest of an answer
+    /// (`GroupNotes::answer_member`, `GroupNotes::answer_owed`) and the member read now.
+    #[cfg(wz_read_leaves)]
+    pub(super) unsafe fn notes_beside_the_read(&self) -> GroupNotes<K, C, G, Abi> {
+        GroupNotes::of(self.slot)
     }
 
     /// The group's member table, which this face holds and the group's session is stepped over by
@@ -4235,10 +4268,24 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// next, which the member would drop: a JOIN or a KeepAlive the socket had no room for asks one, and
     /// a node that had none for its lease was let go of.
     #[inline(always)]
-    fn join_if_awaited(&self) {
+    pub(super) fn join_if_awaited(&self) {
         if self.cells().awaits(JOIN_AWAITED | JOIN_ASKED) {
             self.join_met();
         }
+    }
+
+    /// Whether the group's read left what it owes to this holder of the row's send place
+    /// ([`GroupNotes::leave`]).
+    #[cfg(wz_read_leaves)]
+    #[inline(always)]
+    pub(super) fn read_left(&self) -> bool {
+        self.cells().left.load(Ordering::Acquire)
+    }
+
+    /// What wakes that read, where it left something, once this holder lets go.
+    #[cfg(wz_read_leaves)]
+    pub(super) fn read_that_left(&self) -> Option<&core::task::Waker> {
+        (self.steps.wake.reader()).filter(|_| self.read_left())
     }
 
     /// [`Self::join_if_awaited`], where one is: at once for one asked of the session and for a member
@@ -6659,26 +6706,59 @@ impl<
         self.slot.row().facts().answering.told.answers_interests()
     }
 
-    /// Lend `f` the group's send part, waiting for whatever holds its row's send place now:
-    /// whether it was lent, which it is not before the group's first join was seated.
-    pub(super) fn hold_row(&self, key: PlaceKey<'_>, f: LendTx<'_, K, C>) -> bool {
-        self.lend_row(PlaceTake::Hold, key, f)
+    /// Lend `f` the group's send part as the group's read takes it ([`PlaceTake::Read`]), which is not
+    /// lent before the group's first join was seated: `false` where another holder has the place.
+    pub(super) fn read_row(&self, key: PlaceKey<'_>, f: LendTx<'_, K, C>) -> bool {
+        self.lend_row(PlaceTake::Read, key, f)
     }
 
-    /// [`Self::hold_row`], the row's send place taken as `take` says.
+    /// Lend `f` the group's send part, the row's send place taken as `take` says: `false` where
+    /// another holder had it.
     pub(super) fn lend_row(&self, take: PlaceTake, key: PlaceKey<'_>, f: LendTx<'_, K, C>) -> bool {
         self.slot
             .row_place()
-            .is_some_and(|row| row.call(take, key, f))
+            .is_none_or(|row| !matches!(row.call(take, key, f), Lend::Held))
     }
 
-    /// How the row's send place is taken for what a JOIN has the group told of its asks: waited for
-    /// to ask, and tried to end the last ask alone, which each JOIN after it tries again
+    /// The read leaves what it owes the group to whoever holds the row's send place next, which says
+    /// it ahead of its own (`Session::pay_group`): marked once it is kept.
+    #[cfg(wz_read_leaves)]
+    pub(super) fn leave(&self) {
+        self.cells().left.store(true, Ordering::Release);
+    }
+
+    /// Whether the read left something so ([`Self::leave`]).
+    #[cfg(wz_read_leaves)]
+    pub(super) fn is_left(&self) -> bool {
+        self.cells().left.load(Ordering::Acquire)
+    }
+
+    /// Take the mark of it, to say what was left.
+    #[cfg(wz_read_leaves)]
+    pub(super) fn take_left(&self) -> bool {
+        self.cells().left.swap(false, Ordering::AcqRel)
+    }
+
+    /// Leave this session's own ask of its members ([`AWAITS_OWN_ASK`]), which waits for no JOIN.
+    #[cfg(wz_read_leaves)]
+    pub(super) fn leave_own_ask(&self) {
+        self.await_join(AWAITS_OWN_ASK | JOIN_LEFT);
+        self.leave();
+    }
+
+    /// Count the answer of a member's Interest no row could keep.
+    #[cfg(wz_read_leaves)]
+    pub(super) fn count_reply_drop(&self) {
+        self.cells().count_reply_drop();
+    }
+
+    /// How the row's send place is taken for what a JOIN has the group told of its asks: as the read
+    /// takes it to ask, and tried to end the last ask alone, which each JOIN after it tries again
     /// (`MulticastDispatcher::ends_ask`), so no step waits behind a sender for it.
     pub(super) fn ask_take(&self) -> PlaceTake {
         let asks = |table: &MemberTable| table.asks_returned() || table.asks_by_lease();
         if self.member_table().is_some_and(asks) {
-            PlaceTake::Hold
+            PlaceTake::Read
         } else {
             PlaceTake::Try
         }
@@ -7405,6 +7485,11 @@ impl<
         self.place().read_to_bound()
     }
 
+    /// Whether the last step ended the session, whose end the look after it reads.
+    pub(super) fn has_ended(&self) -> bool {
+        self.came == Came::Ended
+    }
+
     /// Whether the slot holds a session a read steps: from a join to the session's end.
     pub(super) fn holds_session(&self) -> bool {
         self.place().holds()
@@ -7560,7 +7645,9 @@ impl<
         #[cfg(feature = "multicast-send-hold")]
         {
             let mut keeps = false;
-            notes.hold_row(key, LendTx::new(&mut |tx| keeps = tx.keeps_refused()));
+            let take = PlaceTake::Hold;
+            let _lent =
+                notes.lend_row(take, key, LendTx::new(&mut |tx| keeps = tx.keeps_refused()));
             keeps
         }
         #[cfg(not(feature = "multicast-send-hold"))]
@@ -8013,8 +8100,12 @@ impl GroupAsked {
 pub(super) enum PlaceTake {
     /// By a try of it (`RowSends`): nothing is lent while another holder has it.
     Try,
-    /// Waiting for whatever holds it now (`GroupNotes::hold_row`).
+    /// Waiting for whatever holds it now.
     Hold,
+    /// For the group's read, whose socket loses what its members send while it waits: by a try, what
+    /// it came for left where another holder has the place (`GroupNotes::leave`). Waited for in a
+    /// build that keeps nothing of it (`wz_read_leaves`).
+    Read,
 }
 
 wz_session_core::thin_fn! {
@@ -8026,7 +8117,7 @@ wz_session_core::thin_fn! {
         take: PlaceTake,
         key: PlaceKey<'_>,
         f: LendTx<'_, K, C>,
-    ) -> bool
+    ) -> Lend<()>
     where [K: ?Sized + DynSink, C: ClockSource];
 }
 

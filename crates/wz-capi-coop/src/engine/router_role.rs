@@ -497,7 +497,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Coo
 
     /// `f` on the actions of the face's link, the place waited for; `None` while it holds none.
     fn read<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U> {
-        self.face().lend_actions(direct::PlaceKey::unlocked(), f)
+        self.face().lend_actions(
+            direct::PlaceKey::unlocked().waiting(direct::Waiter::Program),
+            f,
+        )
     }
 }
 
@@ -840,9 +843,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .expect("the session offers shared memory");
         self.turned()
             .filter_map(|face| {
-                face.lend_actions(direct::PlaceKey::unlocked(), |actions| {
-                    actions.link.tx.shm_handoff()
-                })
+                face.lend_actions(
+                    direct::PlaceKey::unlocked().waiting(direct::Waiter::Program),
+                    |actions| actions.link.tx.shm_handoff(),
+                )
             })
             .map(|handoff| {
                 handoff.map_or(0, |handoff| {
@@ -2540,8 +2544,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(test)]
     pub(crate) fn with_place_of_peer(&self, zid: &[u8], f: impl FnOnce() + Send) -> bool {
         self.face_of_peer(zid).is_some_and(|face| {
-            face.lend_actions(direct::PlaceKey::unlocked(), |_| f())
-                .is_some()
+            face.lend_actions(
+                direct::PlaceKey::unlocked().waiting(direct::Waiter::Program),
+                |_| f(),
+            )
+            .is_some()
         })
     }
 
