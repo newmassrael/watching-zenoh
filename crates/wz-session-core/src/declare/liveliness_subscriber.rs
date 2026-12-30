@@ -4347,6 +4347,104 @@ mod tests {
         assert_eq!(tokens.shared().count(), 3, "2, 4 taken back, and 5");
     }
 
+    /// A token told gone with its member keeps its row, which says nothing: told there again where the
+    /// member goes on, the lowest first, news where the member says it again, and let go of for
+    /// another life of it, or for a token the rows have no room for. The CONTROLs are a second
+    /// retraction, which tells nothing, and another member's ask. Turned red by a retraction that
+    /// lets go of the row (`TokenNews::keeps`), by one said again read as a repeat
+    /// (`RemoteTokens::told_declared`), or by a row kept against a token that is there
+    /// (`RemoteTokens::makes_room`).
+    #[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
+    #[test]
+    fn a_token_gone_with_its_member_is_there_again_where_that_one_goes_on() {
+        use crate::limit_binding::Quota;
+        use crate::wire_id::{sender_entity_id, EntityId};
+        use LivelinessSampleKind::{Delete, Put};
+        const NAMES: [&str; 4] = ["", "t/1", "t/2", "t/3"];
+        let mut limits = crate::limits::SessionLimits::defaults();
+        if limits.select_max_remote_decls(Quota::at_most(2)).is_err() {
+            // A build whose domain is one value states no lower quota.
+            return;
+        }
+        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
+        let aliases: HashMap<u64, String> = HashMap::new();
+        let mut room = KeyexprRow::new_static();
+        let mut tokens = peers.views_mut().remote.into_tokens();
+        tokens.limit_to(limits.max_remote_decls_held());
+        let mut news = TokenNews::default();
+        news.keeps(true);
+        let id = |nth: usize| sender_entity_id(1, nth as u64);
+        macro_rules! reads {
+            ($declare:expr) => {{
+                let owned = $declare;
+                let wire = owned.try_as_borrowed().expect("a view").encode_to_vec();
+                let declare = wz_codecs::declare::DeclareView::decode(
+                    &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+                )
+                .expect("it decodes");
+                tokens.take_token_view(
+                    &declare.body,
+                    &aliases,
+                    false,
+                    (&mut room).into(),
+                    &mut news,
+                )
+            }};
+        }
+        macro_rules! declares {
+            ($nth:expr) => {
+                reads!(declare_envelope_decl_token(decl_token(
+                    id($nth),
+                    0,
+                    Some(NAMES[$nth])
+                )))
+            };
+        }
+        macro_rules! goes {
+            ($nth:expr) => {
+                reads!(declare_envelope_undecl_token(undecl_token(id($nth))))
+            };
+        }
+        let told = |news: &TokenNews, kind, nth: usize| {
+            let sample = news.sample();
+            (sample.kind, sample.keyexpr, sample.token_id) == (kind, NAMES[nth], id(nth))
+        };
+        assert_eq!(declares!(1), DeclareCame::MOVED);
+        assert_eq!(declares!(2), DeclareCame::MOVED);
+        for nth in [2, 1] {
+            assert_eq!(goes!(nth), DeclareCame::MOVED, "{nth}");
+            assert!(told(&news, Delete, nth), "{nth}");
+            assert_eq!(goes!(nth), DeclareCame::NOTHING, "CONTROL: told once");
+            assert!(!tokens.shared().holds(id(nth), NAMES[nth], EntityId::MAX));
+        }
+        assert_eq!(tokens.take_let_go(2, &mut news), None, "CONTROL: another's");
+        for nth in [1, 2] {
+            assert_eq!(tokens.take_let_go(1, &mut news), Some(true), "{nth}");
+            assert!(told(&news, Put, nth), "the lowest first: {nth}");
+            assert!(tokens.shared().holds(id(nth), NAMES[nth], EntityId::MAX));
+        }
+        assert_eq!(tokens.take_let_go(1, &mut news), None, "each once");
+        assert_eq!(declares!(1), DeclareCame::NOTHING, "it was told there");
+        assert!(tokens.take_unheard(&mut news), "its answer leaves one out");
+        assert!(told(&news, Delete, 2));
+        assert!(!tokens.take_unheard(&mut news), "and no other");
+
+        assert_eq!(goes!(1), DeclareCame::MOVED);
+        assert_eq!(declares!(1), DeclareCame::MOVED, "said again");
+        assert!(told(&news, Put, 1));
+
+        assert_eq!(declares!(2), DeclareCame::MOVED);
+        assert_eq!(goes!(2), DeclareCame::MOVED);
+        assert_eq!(declares!(3), DeclareCame::MOVED, "in the row of the second");
+        assert_eq!(tokens.take_let_go(1, &mut news), None, "which went");
+
+        assert_eq!(goes!(1), DeclareCame::MOVED);
+        assert_eq!(tokens.shared().count(), 2, "CONTROL: its row stands");
+        tokens.forget_let_go(1);
+        assert_eq!(tokens.take_let_go(1, &mut news), None, "another life");
+        assert_eq!(tokens.shared().count(), 1);
+    }
+
     /// A token's row keeps the last entity id handed out as it was bound, and a walk of what a
     /// subscriber found standing reads no token bound after a later one; a repeat of the token keeps
     /// what its first declaration said, as it keeps its key. The CONTROL is the walk of every token.
