@@ -1443,10 +1443,10 @@ fn a_member_stopped_past_its_lease_is_told_the_tokens_again_as_it_wakes() {
 }
 
 /// A session that joins a group numbers what it declares from a place of its own, apart from
-/// another member's and from its node's session before it, and one of a link alone from 1, as
-/// zenoh-pico numbers its own. Turned red by a group's session that counts from 1, whose ids another
-/// member's meet, by one whose place its zid alone gives, or by a link's that counts from such a
-/// place, whose ids take more bytes on a wire where nothing meets them. Run under each seed of
+/// another member's and from its node's session before it, and one of a link alone under a zid its
+/// opening drew from 1, as zenoh-pico numbers its own. Turned red by a group's session that counts
+/// from 1, whose ids another member's meet, by one whose place its zid alone gives, or by a link's that
+/// counts from such a place, whose ids take more bytes on a wire where nothing meets them. Run under each seed of
 /// `SEEDS`.
 #[test]
 fn a_session_counts_its_entities_from_a_place_of_its_own_where_it_joins_a_group() {
@@ -1478,7 +1478,9 @@ fn a_session_counts_its_entities_from_a_place_of_its_own_where_it_joins_a_group(
 
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let session = sim.open_ip(sim.config());
+        let mut config = sim.config();
+        config.zid = None;
+        let session = sim.open_ip(config);
         let token = session
             .declare_entity_on_wire(&key_of(1), WireKey::literal(), None, ListenerAsk::token(()))
             .expect("the engine has liveliness");

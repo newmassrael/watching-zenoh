@@ -1514,14 +1514,20 @@ impl AskAgain {
     }
 }
 
-/// The one ask a session makes its group next, for all that is wanted of its members: whatever
-/// has it asked, a member met, a number lost or a beat of the lease ([`AskAgain`]), waits for that
-/// one. It leaves after a while drawn from the group's number ([`Self::apart_ms`]), so of the
+/// The last ask a session made its group, and the one it makes next, for all that is wanted of its
+/// members: whatever has it asked, a member met, a number lost or a beat of the lease
+/// ([`AskAgain`]), waits for that one. It leaves after a while drawn from the group's number ([`Self::apart_ms`]), so of the
 /// members that want the same of the same member one asks and the others, which hear the ask and
 /// its answers, take it as theirs ([`MulticastDispatcher::takes_anothers`]); and after a pause since
 /// the last, twice as long at each, up to a beat ([`Self::pause_ms`]). A group whose sockets lose
 /// the answers would else ask the more, the more it loses.
 struct NextAsk {
+    /// Whether the group was asked for what its members declared in this session: 0 before it was,
+    /// [`ASK_OPENING`] and [`ASKING`], or [`ASK_ENDED`] once told the end of the last ask
+    /// ([`MulticastDispatcher::ends_ask`]). Above it, whether that ask was for tokens too
+    /// ([`ASK_TOKENS`]), and beside [`ASK_OPENING`] how many subscribers asked for the tokens that
+    /// stand ([`ASK_HISTORIES`]).
+    asked: AtomicU8,
     /// [`Self::WANTED`], [`Self::SET`], how many were made one soon after another
     /// ([`Self::MADE`]), and of the JOIN heard last [`Self::ANEW`] and [`Self::RESUMED`].
     word: AtomicU8,
@@ -1552,6 +1558,7 @@ impl NextAsk {
 
     const fn none() -> Self {
         Self {
+            asked: AtomicU8::new(0),
             word: AtomicU8::new(0),
             at: AtomicU16::new(0),
         }
@@ -1659,14 +1666,8 @@ struct JoinDebt {
     soon_left: u8,
     /// The asks one is owed ahead of that a node has yet to answer.
     again: AskAgain,
-    /// Whether the group was asked for what its members declared in this session: 0 before it was,
-    /// [`ASK_OPENING`] and [`ASKING`], or [`ASK_ENDED`] once told the end of the last ask
-    /// ([`MulticastDispatcher::ends_ask`]). Above it, whether that ask was for tokens too
-    /// ([`ASK_TOKENS`]), and beside [`ASK_OPENING`] how many subscribers asked for the tokens that
-    /// stand ([`ASK_HISTORIES`]). It and the three after it lie here for the room beside the debt's
-    /// own bytes: apart they would take the member table a word further.
-    asked: AtomicU8,
-    /// The ask made next.
+    /// The last ask and the next. They lie here for the room beside the debt's own bytes: apart they
+    /// would take the member table a word further.
     next: NextAsk,
     /// [`JOIN_AGAIN_MS`] after the last JOIN that answered; 0 before that.
     from_ms: u64,
@@ -1674,6 +1675,9 @@ struct JoinDebt {
     /// ([`Self::answered_by`]), 0 before that left.
     opening_ms: u64,
 }
+
+// The debt's own bytes and the asks fill one word ahead of its two instants.
+const _: () = assert!(core::mem::size_of::<JoinDebt>() == 24, "the debt of a JOIN");
 
 impl JoinDebt {
     const NONE: u8 = 0;
@@ -1697,7 +1701,6 @@ impl JoinDebt {
             apart_ms: Self::AGAIN_MS,
             soon_left: JOIN_SOON_MOST,
             again: AskAgain::none(),
-            asked: AtomicU8::new(0),
             next: NextAsk::none(),
             from_ms: 0,
             opening_ms: 0,
@@ -1882,7 +1885,12 @@ struct PeerSlot<W: MemberRow> {
     /// frame, the patch level its chains are read under, and when it was last heard against the
     /// lease its JOIN advertised (zenoh-pico `entry->_lease = msg->_lease`,
     /// multicast/rx.c:393/456). Holds a peer iff `src.is_some()`.
-    rx: crate::peer_row::PeerCommon<W::Word>,
+    ///
+    /// Noted beside them is the next number of its reliable channel the member's JOIN heard last
+    /// stated, or the last one heard by then where that JOIN came behind it
+    /// ([`Self::began_again`]): its low bits, which the member's ring is read in. In a row that
+    /// remembers a member let go of, the last one heard of it ([`Self::resumes`]).
+    rx: crate::peer_row::PeerCommon<W::Word, u32>,
     /// What the group's read keeps of the member's messages between two datagrams, where the
     /// row's type says it keeps them here ([`MemberRow::Chains`]). Empty while no member holds
     /// the row.
@@ -1895,11 +1903,6 @@ struct PeerSlot<W: MemberRow> {
     /// debt of the node, in one of the rows it stands in, and none in the others
     /// ([`MulticastDispatcher::debt_of`]) or in a row no member stands in.
     debt: NodeDebt,
-    /// The next number of its reliable channel the member's JOIN heard last stated, or the last one
-    /// heard by then where that JOIN came behind it ([`Self::began_again`]): its low bits, which the
-    /// member's ring is read in. In a row that remembers a member let go of, the last one heard of it
-    /// ([`Self::resumes`]).
-    stated: u32,
     /// Whether the JOIN that admitted the member offered next numbers per priority.
     #[cfg(feature = "transport-qos")]
     offered_qos: bool,
@@ -1988,7 +1991,6 @@ impl<W: MemberRow> PeerSlot<W> {
                 chains: _,
                 told: _,
                 debt: _,
-                stated: _,
                 #[cfg(feature = "transport-qos")]
                     offered_qos: _,
                 #[cfg(feature = "routing-namespace")]
@@ -2022,7 +2024,6 @@ impl<W: MemberRow> PeerSlot<W> {
             addr_of_mut!((*at).chains).write(MemberColumn::EMPTY);
             addr_of_mut!((*at).told).write(MemberTold::EMPTY);
             addr_of_mut!((*at).debt).write(NodeDebt::free());
-            addr_of_mut!((*at).stated).write(0);
             #[cfg(feature = "transport-qos")]
             addr_of_mut!((*at).offered_qos).write(false);
             #[cfg(feature = "routing-namespace")]
@@ -2067,7 +2068,7 @@ impl<W: MemberRow> PeerSlot<W> {
         let gates = self.rx.gates();
         let late = !gates.admits(crate::qos::Priority::DEFAULT, true, next);
         let past = gates.last_reliable().filter(|_| late).unwrap_or(next);
-        self.stated = sn::to_wire(past) as u32;
+        self.rx.note(sn::to_wire(past) as u32);
         self.rx.hold_to(baseline.lease_ms);
     }
 
@@ -2143,13 +2144,13 @@ impl<W: MemberRow> PeerSlot<W> {
     /// sent nothing since.
     fn ahead(&self, sn_res: u8, sent: sn::Sn) -> u32 {
         let ring = sn::to_wire(sn::mask_from_res(sn_res)) as u32;
-        (sn::to_wire(sent) as u32).wrapping_sub(self.stated) & ring
+        (sn::to_wire(sent) as u32).wrapping_sub(self.rx.noted()) & ring
     }
 
     /// How far before the number the member's last JOIN stated `sent` is.
     fn back(&self, sn_res: u8, sent: sn::Sn) -> u32 {
         let ring = sn::to_wire(sn::mask_from_res(sn_res)) as u32;
-        self.stated.wrapping_sub(sn::to_wire(sent) as u32) & ring
+        self.rx.noted().wrapping_sub(sn::to_wire(sent) as u32) & ring
     }
 
     /// Whether a new member may take the row: no member stands in it ([`Self::stands`]), and its
@@ -3591,7 +3592,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 step: debt.at(),
                 why: debt.why(),
                 beats: debt.beats.load(Ordering::Relaxed),
-                stated: peer.stated.into(),
+                stated: peer.rx.noted().into(),
                 next: (0..=u8::MAX.into()).find(admits).filter(|_| peer.stands()),
                 taken: !debt.is_free(),
                 #[cfg(feature = "liveliness-subscriber")]
@@ -3608,7 +3609,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn asked_read(&self) -> (u8, u8, u16) {
         let again = self.owes_join.again.holds();
         (
-            self.owes_join.asked.load(Ordering::Relaxed),
+            self.owes_join.next.asked.load(Ordering::Relaxed),
             again,
             self.forgotten,
         )
@@ -4172,7 +4173,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 let kept = own.and_then(|own| self.peers.get(own));
                 let ahead = kept.map(|row| row.ahead(baseline.sn_res, sent));
                 let stood = self.stood_before(now_ms);
-                let asks = self.owes_join.asked.load(Ordering::Relaxed) != 0;
+                let asks = self.owes_join.next.asked.load(Ordering::Relaxed) != 0;
                 let opening = self.ask_step() == ASK_OPENING;
                 // zenoh-pico counts from 0 (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
                 // `initial_sn_tx & !_z_sn_modulo_mask(Z_SN_RESOLUTION)`, whose `!` leaves no bit), as
@@ -4236,7 +4237,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                         opening: true,
                     } = owes
                     {
-                        let asked = self.owes_join.asked.load(Ordering::Relaxed);
+                        let asked = self.owes_join.next.asked.load(Ordering::Relaxed);
                         peer.debt.histories_asked(asked >> ASK_HISTORIES);
                     }
                 }
@@ -4573,7 +4574,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// Whether the last ask was for the members' tokens too.
     pub fn asked_tokens(&self) -> bool {
-        self.owes_join.asked.load(Ordering::Relaxed) & ASK_TOKENS != 0
+        self.owes_join.next.asked.load(Ordering::Relaxed) & ASK_TOKENS != 0
     }
 
     /// Whether the group was asked and told no end of it yet ([`Self::note_ask_ended`]).
@@ -4583,7 +4584,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// What became of the last ask: 0 where there was none.
     fn ask_step(&self) -> u8 {
-        self.owes_join.asked.load(Ordering::Relaxed) & ASK_STEP
+        self.owes_join.next.asked.load(Ordering::Relaxed) & ASK_STEP
     }
 
     /// Whether the last ask is answered by every member it waits for, and its end is not told: the
@@ -4594,7 +4595,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// The group was told the end of the last ask.
     pub fn note_ask_ended(&self) {
-        self.owes_join.asked.store(ASK_ENDED, Ordering::Relaxed);
+        self.owes_join
+            .next
+            .asked
+            .store(ASK_ENDED, Ordering::Relaxed);
     }
 
     /// Whether the session owes the group a JOIN that leaves at once, which the caller sends: a
@@ -4772,7 +4776,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[cold]
     fn histories_asked(&mut self, now_ms: u64, asks: u8) {
         if self.ask_step() == ASK_OPENING {
-            let asked = self.owes_join.asked.get_mut();
+            let asked = self.owes_join.next.asked.get_mut();
             let asks = (*asked >> ASK_HISTORIES).saturating_add(asks);
             *asked = ASK_OPENING | asks.min(NodeDebt::HISTORIES) << ASK_HISTORIES;
         }
@@ -4891,13 +4895,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// on is what its answer may miss. `tokens` is whether it was asked for the tokens that stand too
     /// ([`Self::owes_tokens`]).
     pub fn note_asked(&self, tokens: bool) {
-        let opening = self.owes_join.asked.load(Ordering::Relaxed) == 0 && self.members == 0;
+        let opening = self.owes_join.next.asked.load(Ordering::Relaxed) == 0 && self.members == 0;
         let step = if opening { ASK_OPENING } else { ASKING };
+        let next = &self.owes_join.next;
+        next.has(NextAsk::WANTED | NextAsk::SET, false);
+        let beside = if tokens { ASK_TOKENS } else { 0 };
         self.owes_join
             .next
-            .has(NextAsk::WANTED | NextAsk::SET, false);
-        let beside = if tokens { ASK_TOKENS } else { 0 };
-        self.owes_join.asked.store(step | beside, Ordering::Relaxed);
+            .asked
+            .store(step | beside, Ordering::Relaxed);
         for peer in self.peers.iter().filter(|peer| !peer.debt.is_free()) {
             if peer.debt.asked(tokens) {
                 self.begins(&peer.debt, NodeDebt::BEATS, false);
@@ -5348,9 +5354,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             if let Some(peer) = self.peers.get_mut(idx).filter(|_| !said) {
                 peer.debt.shows_as(&debt);
                 peer.rx.remember(zid, src);
-                peer.stated = heard.map_or(peer.stated.wrapping_sub(1), |heard| {
+                let last = heard.map_or(peer.rx.noted().wrapping_sub(1), |heard| {
                     sn::to_wire(heard) as u32
                 });
+                peer.rx.note(last);
             }
         }
         lost

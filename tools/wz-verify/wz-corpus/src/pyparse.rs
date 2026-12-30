@@ -2319,18 +2319,20 @@ json.dump([dump(t) for t in json.load(sys.stdin)], sys.stdout)
             .stderr(Stdio::piped())
             .spawn()
             .expect("python3");
-        child
+        // A python that refuses the dump ends before it reads, so the write's failure is judged
+        // after what the python said of it.
+        let fed = child
             .stdin
             .take()
             .expect("stdin")
-            .write_all(input.as_bytes())
-            .expect("write");
+            .write_all(input.as_bytes());
         let out = child.wait_with_output().expect("python3");
         assert!(
             out.status.success(),
             "python3: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+        fed.expect("write");
         let expected: Vec<Option<Vec<String>>> =
             serde_json::from_slice(&out.stdout).expect("the dump");
         assert_eq!(expected.len(), texts.len());

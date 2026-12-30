@@ -531,15 +531,19 @@ HEAP_ABORT = r"handle_alloc_error"
 # message through links it, and one that ends the link on it, as zenoh-pico's does, calls it from
 # nowhere.
 HANDSHAKE_SIEVE = r"wz_session_core::handshake_sieve::HandshakeSieve>::take"
-# The two links of wz's own over Mbed TLS that zenoh-pico has no switch of, each by a C body the
-# channel library links only where its link is built (`WZ_TLS_PSK` and `WZ_TLS_DTLS`, which
-# crates/wz-tls-mbedtls/build.rs defines from the crate's `psk` and `dtls`), each called across
+# What wz's own links over Mbed TLS have that zenoh-pico has no switch of, each by a C body the
+# channel library links only where it is built (`WZ_TLS_PSK`, `WZ_TLS_TLS12_PSK` and `WZ_TLS_DTLS`,
+# which crates/wz-tls-mbedtls/build.rs defines from the crate's features), each called across
 # an archive's edge where no optimiser folds it: the TLS session of a pre-shared key
 # (`link-tls-psk`) by the library's setter of the key (`mbedtls_ssl_conf_psk`, which Mbed TLS compiles only where its
 # configuration has an exchange of a key, `config/wz_tls_mbedtls_config.h` only under
-# `WZ_TLS_PSK`), and the DTLS session of one (`link-dtls`) by the maker of a listener's cookie
-# key (`wz_tls_cookies_new`). One opener opens every session, so neither is named by its opener.
+# `WZ_TLS_PSK`), the TLS 1.2 of such a session (`link-tls-psk-legacy-suite`, and every session of
+# `link-dtls`) by the step of its client's handshake (`mbedtls_ssl_handshake_client_step`, compiled
+# only with `MBEDTLS_SSL_PROTO_TLS1_2`), and the DTLS session of one (`link-dtls`) by the maker of a
+# listener's cookie key (`wz_tls_cookies_new`). One opener opens every session, so none is named by
+# its opener.
 PSK_LINK = r"^mbedtls_ssl_conf_psk$"
+TLS12_PSK = r"^mbedtls_ssl_handshake_client_step$"
 DTLS_LINK = r"^wz_tls_cookies_new$"
 # The count of the process pools' takes by size class, kept only where the doors that report the
 # pools read it (`object-pool`, docs/c-abi-migration/base-doors.md F1): the out-of-line body every
@@ -695,7 +699,9 @@ REMOVED: Mapping[str, Removed] = types.MappingProxyType({
     HAND_OUT_ENTERED: Removed("pico-api-coop-nostd", r"\bfn\s+hand_out_entered\b"),
     HELD_OPERATION: Removed("pico-peer-coop", r"\b(?:struct|enum|trait|type|union)\s+"
                                               r"(?:HeldOperation|UnderHeldFaces)\b"),
-    LINK_INTEREST_ANSWER: Removed("pico-api-coop-nostd", r"\bfn\s+settle_links\b"),
+    # The transfer endpoint settles what became of a piece on each link under the same name.
+    LINK_INTEREST_ANSWER: Removed("pico-api-coop-nostd", r"\bfn\s+settle_links\b",
+                                  within="crates/wz-capi-coop/src"),
     KEPT_INTEREST_RECONCILE: Removed("pico-api-coop-nostd", r"\bfn\s+reconcile_face\b"),
     QUERY_HOLDER: Removed("pico-client-coop-query",
                           r"\b(?:trait\s+QueryHolder|struct\s+(?:HeldQueryId|CoopHolder))\b"),
@@ -916,9 +922,12 @@ def form_case(case_id: str, lib: str, shape: Callable[[str], Mapping[str, object
 # control's (docs/upstream-parity.md D9 rule 12): `pico-peer-all` is built without them, so its row,
 # the ratchet against zenoh-pico built as the same build, holds the same work on both sides and
 # refuses its growth, and each is a door of its own, `pico-peer-all-with-<extension>`, over the
-# control with the extensions before it in this list, so one that rides on another (`link-dtls`
-# implies `link-tls-psk`) is read over the one it rides on and each adds its own bytes alone.
-PEER_ALL_APART = ("link-tls-psk", "link-dtls")
+# control with the extensions before it in this list, so one that rides on another (`link-dtls` and
+# `link-tls-psk-legacy-suite` imply `link-tls-psk`, and `link-dtls` runs on the TLS 1.2 the legacy
+# suite is) is read over the ones it rides on and each adds its own bytes alone. An extension of the
+# profile that implies one of these belongs here too: left on, it turns that one back on in the
+# control, which `feature_list` refuses.
+PEER_ALL_APART = ("link-tls-psk", "link-tls-psk-legacy-suite", "link-dtls")
 
 # Budgets are the measured text plus about two percent (`budget_for`). See the module doc.
 CASES: tuple[Case, ...] = (
@@ -1797,7 +1806,7 @@ CASES: tuple[Case, ...] = (
          # the cooperative engine's, over the sans-I/O core, not that engine's plane.
          # Nor the extensions told apart (`PEER_ALL_APART`), each the door of a case of its own below.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
-                 STD_RUNTIME, PSK_LINK, DTLS_LINK,
+                 STD_RUNTIME, PSK_LINK, TLS12_PSK, DTLS_LINK,
                  *COOP_REMOVED),
          # A session's limits stated through the key (`config-limits`), read from several threads
          # at once (`concurrent-reads`), fragments rejoined in each face's Router
@@ -1828,25 +1837,36 @@ CASES: tuple[Case, ...] = (
          # over pico-peer-all's 2,203,855 of the same run, by `budget_for`.
          2_274_300,
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
-                 STD_RUNTIME, DTLS_LINK, *COOP_REMOVED),
+                 STD_RUNTIME, TLS12_PSK, DTLS_LINK, *COOP_REMOVED),
          require=(THREADED, COOP_ENGINE, PSK_LINK),
          **NOSTD_FORM, features_from="host-peer-all", features_off=PEER_ALL_APART[1:],
          over="pico-peer-all", ceiling_target=TARGET_BUDGET,
          note="pico-peer-all's form and features with the tls/ link of a pre-shared key. Its first "
               "reading adds 25,780 bytes of text over pico-peer-all, held as a ratchet until the "
               "owner approves a budget"),
+    Case("pico-peer-all-with-link-tls-psk-legacy-suite", "wz-capi-pico", "libwz_capi_pico.so", None,
+         None,
+         forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
+                 STD_RUNTIME, DTLS_LINK, *COOP_REMOVED),
+         require=(THREADED, COOP_ENGINE, PSK_LINK, TLS12_PSK),
+         **NOSTD_FORM, features_from="host-peer-all", features_off=PEER_ALL_APART[2:],
+         over="pico-peer-all-with-link-tls-psk", ceiling_target=TARGET_BUDGET,
+         note="pico-peer-all-with-link-tls-psk's form and features with TLS 1.2's exchange of the "
+              "key, which rides on it. No budget and no ceiling row until the first reading: "
+              "--measure prints both"),
     Case("pico-peer-all-with-link-dtls", "wz-capi-pico", "libwz_capi_pico.so", None,
          # 2026-12-17 -- set from its first reading at `c570dbc75f` (GNU ld), 2,286,452, 56,817
-         # over pico-peer-all-with-link-tls-psk's 2,229,635 of the same run, by `budget_for`.
+         # over pico-peer-all-with-link-tls-psk's 2,229,635 of the same run, by `budget_for`. The
+         # TLS 1.2 it runs on was in those bytes: the legacy suite's case holds it now.
          2_332_200,
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME, *COOP_REMOVED),
-         require=(THREADED, COOP_ENGINE, PSK_LINK, DTLS_LINK),
+         require=(THREADED, COOP_ENGINE, PSK_LINK, TLS12_PSK, DTLS_LINK),
          **NOSTD_FORM, features_from="host-peer-all",
-         over="pico-peer-all-with-link-tls-psk", ceiling_target=TARGET_BUDGET,
-         note="pico-peer-all-with-link-tls-psk's form and features with the dtls/ link, which "
-              "rides on it. Its first reading adds 56,817 bytes of text over that case, held as a "
-              "ratchet until the owner approves a budget"),
+         over="pico-peer-all-with-link-tls-psk-legacy-suite", ceiling_target=TARGET_BUDGET,
+         note="pico-peer-all-with-link-tls-psk-legacy-suite's form and features with the dtls/ "
+              "link, which rides on it. Its first reading added 56,817 bytes of text over "
+              "pico-peer-all-with-link-tls-psk, held as a ratchet until the owner approves a budget"),
     # The C ABI as a node (`router-node`, which implies `peer` and the query and liveliness
     # planes): the router data plane behind a session handle, which no build without the feature
     # links (the forbid of the cases above and of capic-default). 5,735,886 text and 743 exports
@@ -3242,7 +3262,13 @@ def feature_list(case: Case | StatementCase) -> str | None:
     the declaration's in the place of `PICO_BASE` (`pico_base`), or those of the profile it reads
     them from (`Case.features_from`, `profile_features`)."""
     if isinstance(case, Case) and case.features_from is not None:
-        return over_profile(profile_features(case.features_from), case)
+        listed = over_profile(profile_features(case.features_from), case)
+        back = turned_back_on(listed, case.features_off,
+                              wz_config.manifest_features(CRATES / case.package / "Cargo.toml"))
+        if back:
+            raise wz_config.PresetError(f"case {case.id}: built with what it turns off: "
+                                        f"{'; '.join(back)}; turn off what implies it too")
+        return listed
     if case.features is None:
         return None
     return ",".join(pico_base() if f == PICO_BASE else f for f in case.features.split(","))
@@ -3259,6 +3285,17 @@ def over_profile(listed: str, case: Case) -> str:
                                     f"{', '.join(missing)} to turn off")
     kept = [f for f in have if f not in case.features_off]
     return ",".join(kept + [f for f in case.features_over if f not in kept])
+
+
+def turned_back_on(listed: str, off: tuple[str, ...], feats: Mapping[str, list[str]]) -> list[str]:
+    """Each feature of `off` that a feature of `listed` implies in the package whose features are
+    `feats`, with the ones that do: cargo turns it on whatever the list leaves out."""
+    out = []
+    for feature in off:
+        by = [f for f in listed.split(",") if f and feature in wz_config.enabled_features(feats, [f])]
+        if by:
+            out.append(f"{feature}, by {', '.join(by)}")
+    return out
 
 
 def case_features(case: Case | StatementCase) -> set[str]:
@@ -5039,6 +5076,7 @@ def cmd_selftest() -> int:
         (REASSEMBLY_ROUTER, "wz_session_core::driver_loop::rejoin_fragment"),
         (PORT_SINKS, "<wz_capi_port::query::ReplyCallback as core::ops::drop::Drop>::drop"),
         (PSK_LINK, "mbedtls_ssl_conf_psk"),
+        (TLS12_PSK, "mbedtls_ssl_handshake_client_step"),
         (DTLS_LINK, "wz_tls_cookies_new"),
     )
     # Red if an example is not v0-shaped (a legacy `<impl ..>` segment or hash), a pattern misses
@@ -5248,6 +5286,13 @@ def cmd_selftest() -> int:
            "turns off out of them, and refuses to turn off one the profile does not turn on",
            over_profile("a,b,z", over) == "a,z,c" and refused
            and over_profile("a,b", Case("t", "p", "l", None, 1, features_from="x")) == "a,b")
+    implied = {"a": [], "b": ["a"], "c": ["b", "dep:x", "x/y"], "d": []}
+    expect("a feature a case turns off is found where one left on implies it, directly or through "
+           "another, and not where none does",
+           turned_back_on("c,d", ("a",), implied) == ["a, by c"]
+           and turned_back_on("b,c", ("a",), implied) == ["a, by b, c"]
+           and turned_back_on("a,d", ("b", "c"), implied) == []
+           and turned_back_on("", ("a",), implied) == [])
     expect("only a case that reads a profile turns features on over it or off of it",
            all(c.features_from is not None for c in CASES if c.features_over or c.features_off))
     key_interest = by_id["pico-api-coop-nostd-key-interest"]
@@ -5266,7 +5311,7 @@ def cmd_selftest() -> int:
            "each is a door of the control's form over the case of the ones before it, which comes "
            "before it in CASES",
            control.features_off == PEER_ALL_APART
-           and {PSK_LINK, DTLS_LINK} <= set(control.forbid)
+           and {PSK_LINK, TLS12_PSK, DTLS_LINK} <= set(control.forbid)
            and all(door is not None for door in doors)
            and all(door.features_from == control.features_from
                    and door.features_off == PEER_ALL_APART[n + 1:]
@@ -5276,8 +5321,10 @@ def cmd_selftest() -> int:
                    == (control.package, control.lib, control.profile, control.cargo_configs)
                    and CASES.index(by_id[door.over]) < CASES.index(door)
                    for n, door in enumerate(doors) if door is not None)
-           and DTLS_LINK in doors[-1].require and PSK_LINK in doors[-1].require
-           and DTLS_LINK in doors[0].forbid and PSK_LINK in doors[0].require
+           and all(link in door.require for n, door in enumerate(doors) if door is not None
+                   for link in (PSK_LINK, TLS12_PSK, DTLS_LINK)[:n + 1])
+           and all(link in door.forbid for n, door in enumerate(doors) if door is not None
+                   for link in (PSK_LINK, TLS12_PSK, DTLS_LINK)[n + 1:])
            and all(c.ceiling_target == TARGET_BUDGET for c in CASES if c.over is not None)
            and all(c.over in by_id for c in CASES if c.over is not None))
     chain = (Case("a", "p", "l", None, None), Case("b", "p", "l", None, None, over="a"),

@@ -914,8 +914,9 @@ pub enum LentDeclaration<'a> {
     #[cfg(any(
         all(feature = "declare-token", feature = "declare-undeclare"),
         all(
-            feature = "liveliness-token",
-            all(feature = "session-multicast", feature = "alloc")
+            any(feature = "declare-token", feature = "liveliness-token"),
+            feature = "session-multicast",
+            feature = "alloc"
         ),
         feature = "declare-relay"
     ))]
@@ -1339,8 +1340,9 @@ impl LentDeclaration<'_> {
             #[cfg(any(
                 all(feature = "declare-token", feature = "declare-undeclare"),
                 all(
-                    feature = "liveliness-token",
-                    all(feature = "session-multicast", feature = "alloc")
+                    any(feature = "declare-token", feature = "liveliness-token"),
+                    feature = "session-multicast",
+                    feature = "alloc"
                 ),
                 feature = "declare-relay"
             ))]

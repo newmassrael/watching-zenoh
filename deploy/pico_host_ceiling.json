@@ -180,6 +180,11 @@
         "door_bytes": 25780
       }
     },
+    "pico-peer-all-with-link-tls-psk-legacy-suite": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
     "pico-peer-all-with-link-dtls": {
       "target": "budget",
       "budget": null,

@@ -115,9 +115,14 @@ NOT_STDLIB = frozenset({"yaml"})
 OTHER_PLATFORM = frozenset({
     "ctypes.WinDLL", "signal.CTRL_BREAK_EVENT", "socket.SO_EXCLUSIVEADDRUSE", "subprocess.CREATE_NEW_PROCESS_GROUP",
 })
-#: Modules the table leaves out: importing one opens a window, a browser or prints a poem.
-UNLISTED = frozenset({"antigravity", "idlelib", "lib2to3", "pydoc_data", "test", "this", "tkinter", "turtle",
-                      "turtledemo"})
+#: Modules the table leaves out: importing one opens a window, a browser or prints a poem, or gives
+#: another's module (`distutils`, which an installed setuptools puts its own in the place of).
+UNLISTED = frozenset({"antigravity", "distutils", "idlelib", "lib2to3", "pydoc_data", "test", "this", "tkinter",
+                      "turtle", "turtledemo"})
+#: Names a python of the floor's version may list and the runner image's does not: a later patch
+#: added them, or its C library was older (the STREAMS requests, which glibc 2.30 took out).
+NOT_THE_RUNNERS = re.compile(r"(?:genericpath|ntpath|os\.path|posixpath)\.ALLOW_MISSING|tarfile\.LinkFallbackError"
+                             r"|fcntl\.I_\w+")
 #: The table's line of every top-level module of the floor's stdlib, whatever the platform.
 STDLIB_LINE = "(stdlib)"
 
@@ -207,7 +212,8 @@ def newer_grammar(src: str, tree: ast.AST, floor: tuple[int, int]) -> list[tuple
 
 def _listed() -> Names:
     """The stdlib of the python that runs this: each module it imports, with its public names. A
-    module another one imported for itself is no name of it."""
+    module is no name of another: one imported for itself is none of its, and a package has a
+    module of its own as a name only once something imported that (`newer_names` asks its line)."""
     out: Names = {STDLIB_LINE: frozenset(sys.stdlib_module_names)}
 
     def add(name: str) -> None:
@@ -218,8 +224,8 @@ def _listed() -> Names:
             return
         out[name] = frozenset(
             n for n in dir(module) if not n.startswith("_") and n.isidentifier()
-            and (name == "os" or not isinstance(getattr(module, n, None), types.ModuleType)
-                 or getattr(module, n).__name__.startswith(f"{name}.")))
+            and (name == "os" or not isinstance(getattr(module, n, None), types.ModuleType))
+            and not NOT_THE_RUNNERS.fullmatch(f"{name}.{n}"))
         if name == "os":
             add("os.path")  # a module, though `os` is no package
         for inner in pkgutil.iter_modules(getattr(module, "__path__", ())):
@@ -497,6 +503,11 @@ def selftest() -> int:
     here = _listed()
     expect("the running python lists its modules and names", "suppress" in here["contextlib"] and "os.path" in here
            and "importlib.util" in here and "abc" not in here["contextlib"], sorted(here)[:3])
+    # Red if the table differs with what was imported before, a later patch, another C library or an
+    # installed setuptools.
+    expect("a listing holds no name that another python of its version may lack", "util" not in here["importlib"]
+           and "distutils" not in here and "ALLOW_MISSING" not in here["os.path"]
+           and not any(n.startswith("I_") for n in here.get("fcntl", ())), sorted(here["importlib"]))
 
     print(f"python-floor lint: selftest PASS ({cases} cases)")
     return 0

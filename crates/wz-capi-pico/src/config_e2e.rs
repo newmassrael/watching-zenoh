@@ -271,13 +271,14 @@ pub(crate) enum E2eClock {
 }
 
 impl E2eClock {
-    /// The clock of a session opened from `cfg`.
-    pub(crate) fn of(cfg: &crate::config::ConfigState) -> Self {
+    /// The clock of a session on `time_base`, the program's, or on the host's clock.
+    pub(crate) fn of(
+        #[cfg(feature = "time-base")] time_base: Option<&wz_node_time::time_base::TimeBaseHold>,
+    ) -> Self {
         #[cfg(feature = "time-base")]
-        if let Some(time_base) = &cfg.time_base {
+        if let Some(time_base) = time_base {
             return Self::Program(time_base.clone());
         }
-        let _ = cfg;
         Self::Host
     }
 

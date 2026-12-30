@@ -2768,7 +2768,7 @@ jobs:
   # cache entry, so a run compiles them from nothing.
   pico-i686:
     name: pico C ABI and its crates at 32 bits (Layer C1p32)
-    needs: plan
+    needs: [plan, router]
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-i686')) && (github.event_name == 'workflow_dispatch' && inputs.night) && !inputs.change }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
@@ -2809,24 +2809,15 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
-      - name: Install the Rust toolchain the pinned zenoh release declares
-        # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
-        # read from the release record, as the interop job reads it.
-        run: |
-          set -euo pipefail
-          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
-          echo "zenoh's pinned release declares $channel"
-          rustup toolchain install "$channel" --profile minimal
-
-      - name: Restore the zenohd the interop job built
-        # A READER of the entry `interop` saves: the router Layer C1p32 asks for is then the tree's
-        # own, and is built only where none is kept.
-        uses: actions/cache/restore@v4
+      - name: Take the router this run made
+        # The router Layer C1p32 asks for is then the tree's own, and none is built here.
+        uses: actions/download-artifact@v4
         with:
-          path: |
-            target/zenohd
-            target/zenohd-build/zenoh-src
-          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
+          name: zenohd-oracle
+          path: ${{ runner.temp }}
+
+      - name: Unpack the router and its source
+        run: tar -xf "$RUNNER_TEMP/zenohd-oracle.tar"
 
       - name: Cache Cargo registry + build artifacts
         # A READER of the `ci` job's entry (class `rust-ci`); see there. Its registry is the one
@@ -3134,191 +3125,40 @@ jobs:
         with:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
-  # ─────────────────────────────────────────────────────────────────
-  # R311y264 — the CROSS-IMPL INTEROP job. Every lane here executes a
-  # cross-impl PROOF that hosted CI previously never ran.
-  #
-  # WHY THIS JOB EXISTS. Layer A4 (R311y259) reports the proof axis as TWO
-  # populations, because a proof that never runs is not a proof: 64 of the
-  # corpus's tests are #[ignore]d, and the lanes that execute them — E2 / E6 /
-  # E8 / Z — were not in this workflow. So the zenohd tier in particular ran
-  # ONLY on a developer's machine, at pre-push. A derived number resting on
-  # evidence hosted CI never executes carries MORE false authority than the
-  # hand estimate the axis replaced, which is precisely why A4 refuses to fuse
-  # the two counts. This job closes the gap by making the evidence execute.
-  #
-  # It is a SEPARATE job, not more steps on `ci`, for one reason: zenohd is a
-  # from-source build of an external release, and it must not eat the primary
-  # job's 30-minute budget. Its output is a pinned-version binary, so it caches
-  # to a near-zero steady-state cost and only a cold cache pays.
-  #
-  # Layer M (multicast) IS wired here — see its own step below, which carries
-  # the reasoning. R2375 struck the paragraph that used to stand here saying the
-  # opposite ("NOT wired here, deliberately", because a hosted runner might drop
-  # the IGMP join): R311y421 wired the lane onto this job with WZ_M_REQUIRE=1,
-  # and this header was never re-read. A job header that denies what the job
-  # does is worse than no header, because it is the half a reader reaches first
-  # — and the `transport-multicast` atom's reason still cited "opt-in Layer M,
-  # deliberately not wired" for the rounds in between, with this comment as its
-  # corroboration. run-ci.sh's own "opt-in" wording stays correct and is not the
-  # same claim: the lane is off by DEFAULT there and selected explicitly here.
-  interop:
-    name: cross-impl proof lanes (E2, E5z, E6 + E6b..E6j, E7..E15 + E8t + E13c, C1bp, Z)
+  # The pinned router (`zenohd`), its plugins, its example programs and its source, made once in a run for every
+  # job of it that runs one: `interop`, `cross-mcu`, `zephyr-admin`, `pico-i686` and `feature-gates`. A job of its
+  # own because what a run makes for its jobs must run whenever one of them does: a change run leaves `interop`
+  # out, and while that job was the maker Layers Qa and Qza had no router in any change run. The plan runs a job a
+  # running job needs, and `lane_verdicts.py --check` refuses a job that takes an artifact on a run its maker is
+  # not in.
+  router:
+    name: the pinned router (ubuntu)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'interop')) && (github.event_name == 'workflow_dispatch' && inputs.night) && !inputs.change }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'router')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
-    # A cold cache must build: the zenoh-pico CMake tree, the whole zenoh workspace in
-    # release (zenohd AND the storage-manager plugin), four differently-featured
-    # wz-ap-demo builds, the six wz-e2e-* subset binaries, and then Layer Z's serial
-    # zenohd sweep. 60 was optimistic; the steady state is cached and fast.
-    #
-    # 240 (2026-11-07). Until the legs of this job named their tests by their path in the
-    # merged executable (rounds 4338 and c73b871e37's netns re-run) most of them selected no
-    # test, and the job FAILED at 225 to 271 s (runs 42087308054, 42121505586, 42144563863),
-    # so no run had ever read its length with the tests running. Run 42182407682 did: the
-    # layers before Layer Z took 84 minutes (setup 16, then C1cd to C1bp) and Layer Z was
-    # still in its sweep at the 120 minute ceiling (36 minutes in, 16 tests running), with
-    # E5z, Ewirez and what follows them not reached. The ceiling moves to 240, a measurement
-    # run and not a budget: the next run that ends reads the real length, and the job is cut
-    # at the layer boundary it names if that is past two hours (a cut duplicates the cold
-    # builds above, which is why it follows the reading).
-    timeout-minutes: 240
-    env:
-      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
-      # A hosted lane that SKIPs green on a binary THIS JOB PROVISIONS is a provisioning
-      # regression wearing a green badge — and it lies twice, because Layer A4 reads
-      # "this lane is in ci.yml" as evidence its proofs executed.
-      WZ_PICO_REQUIRE: "1"
+    # A restored router takes a minute or two. A cold build is the whole zenoh workspace in release, which one
+    # run was cut off in at 56 minutes of a job that did more (run 36207477909).
+    timeout-minutes: 90
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
-      - name: Checkout (with submodules)
+      - name: Checkout (the pin, the recipe and their readers; no submodule is read)
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.sha }}
-          submodules: recursive
 
-      - name: Restore apt archives (R311y882 — keep the mirror off the path)
-        # R311y881 MEASURED azure.archive.ubuntu.com at ~27 kB/s sustained on
-        # run 32266212482, at which this repo's 25-142 MB per job cannot be made
-        # to fit by any ceiling — the 142 MB job needs ~88 minutes, past its own
-        # `timeout-minutes`. The throughput is not ours to fix. Paying it once
-        # instead of every run is.
-        #
-        # `apt-install.sh` points apt's `Dir::Cache::archives` here, so a cold
-        # run downloads the .debs and every run after it finds them already
-        # present. The path is decided in ONE place (that script) and named here;
-        # Layer C0g asserts the two agree, because a disagreement would save an
-        # empty directory every run and nothing would say so.
-        #
-        # Keyed on the job's PACKAGE LIST (`.github/apt-packages/ci/<job>.list`,
-        # which also names the runner image), not on the job: jobs whose lists
-        # are equal share one entry, and only a change to a list moves its key.
-        # Keyed on the whole ci.yml, every edit to this file wrote 29 new
-        # entries of mostly the same .debs (1.4 GB on 2026-11-14, open-debt item
-        # 945). The install step below reads the same file, so the key and what
-        # is installed cannot disagree. The restore-keys prefix stops at the
-        # list hash: another list's archive would carry its .debs into this one.
-        # RESTORE and SAVE are split on purpose. The combined `actions/cache`
-        # saves in a post step, and R311y882 shipped it while admitting nobody
-        # knew whether that runs after a FAILED job. That unknown is load-bearing
-        # here: the job this fixes is the one a slow mirror reds, so if a red job
-        # cannot save its partial archive, the cache never warms and the fix
-        # never engages. The save below is `if: always()` precisely so a cold red
-        # run still leaves the next one better off.
-        id: apt-archives
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/wz-apt
-          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
-          restore-keys: |
-            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Install system dependencies
-        # cmake + libclang-dev: zenoh-pico-sys (cmake crate + bindgen), which the
-        # wz-integration-tests dev-dep pulls in even for the spawn-class lanes.
-        # pkg-config: the pico/Mbed TLS builds this job provisions read a `.pc`
-        # (item 522 added it for the libxml probe, which left the `crates`
-        # workspace with the SCE pin of R3009 and so took `libxml2-dev` with it).
-        run: |
-          bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
-
-      - name: Save apt archives
-        # See the `feature-gates` copy for why `always()` and why the dirty gate.
-        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/wz-apt
-          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
-
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml, for wz)
-        # See the `ci` job's step of the same name — the pin is the SSOT for
-        # channel + components + targets. zenohd's own channel (the one the
-        # pinned release declares) is installed separately below and selected
-        # explicitly with `cargo +<that channel>`, which overrides the toolchain
-        # file and is unaffected by it.
+      - name: Install the Rust toolchain (pinned by rust-toolchain.toml, which cargo reads in this tree)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
       - name: Install the Rust toolchain the pinned zenoh release declares
-        # scripts/build-zenohd.sh REQUIRES this exact channel and hard-errors
-        # without it — the pinned zenoh release declares it, and building zenohd
-        # on a different channel is not a reproducibility trade this project makes.
-        #
-        # The channel is read from scripts/lib/upstream_releases.json, the
-        # record `upstream_release_distance.py --fetch` takes of each pinned
-        # release's own `rust-toolchain.toml`. It is written there once: the
-        # build machines are given it from the same record
-        # (`[tools.rust-upstream-zenoh]` in bx.toml), build-zenohd.sh holds the
-        # checkout it builds to it (`--agrees`), and Layer U refuses a pin the
-        # record does not answer for, so moving the pin moves this step too.
-        #
-        # R3976 — the 1.10.1 -> 1.10.2 bump did not move it either: `diff` of
-        # the two releases' trees names no `rust-toolchain.toml`, and the 1.10.2
-        # one declares `channel = "1.97.1"`.
-        #
-        # R2527 — the 1.10.0 -> 1.10.1 bump did NOT move this channel, and that
-        # is measured rather than assumed: both releases' own
-        # `rust-toolchain.toml` declare `channel = "1.97.1"` (and
-        # `rust-version = "1.75.0"`).
-        #
-        # R2229 (open-debt item 579) — 1.5.0 pinned 1.85.0 and 1.10.0 pins
-        # 1.97.1, so this channel MOVES WITH THE RELEASE.
+        # scripts/build-zenohd.sh builds the router with this channel and refuses another; the release record
+        # holds it, so moving the pin moves this step.
         run: |
           set -euo pipefail
           channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
           echo "zenoh's pinned release declares $channel"
           rustup toolchain install "$channel" --profile minimal
-
-      - name: Cache Cargo registry + build artifacts
-        # R2625 — `oracles -> target` joins the list, and it is a REPAIR rather
-        # than an addition. R2624 gave Layer E8t a wz-authored oracle that links
-        # the pinned zenoh; with only `. -> target` declared here its build
-        # tree sat outside the cache, so the lane would have rebuilt the WHOLE of
-        # zenoh from source on every hosted run — against a job whose own comment
-        # promises "the steady state is cached and fast". It never showed locally,
-        # because a developer's cache is warm; this is the hosted-only shape.
-        #
-        # ONE entry covers every future oracle because `oracles/` is a workspace
-        # with a shared target dir. A per-project line would have needed editing
-        # for each new oracle, which is the kind of rule that rots silently.
-        #
-        # Class `rust-interop`: a private SAVER, and the reason is on the page
-        # above. The measured entry is 968 MB under its own environment hash (this
-        # job installs a second toolchain), so the `ci` entry cannot stand in for
-        # it and the oracle tree is exactly what a cold run rebuilds.
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            . -> target
-            oracles -> target
-          key: interop
-          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
-          # Saved on failure, as every saver here is (see the `ci` job's).
-          cache-on-failure: true
-
-      - name: Reuse the RocksDB native engine across feature sets
-        uses: ./.github/actions/rocksdb-engine
 
       - name: Cache the zenohd binary (pinned version)
         # zenohd 1.10.2 is a FIXED external release, so the built binary is a pure
@@ -3478,28 +3318,15 @@ jobs:
             target/zenohd-build/zenoh-src
           key: ${{ steps.zenohd-cache.outputs.cache-primary-key }}
 
-      # R2853 — hand the asserted zenohd to `cross-mcu` (Layer Qa) as a RUN
-      # artifact, not through the cache. R2842 made that job restore this job's
-      # cache entry after it ends, and run 36002723608 still red: this job saved
-      # the entry at 15:03:56, the queued `cross-mcu` restored at 20:26, and in
-      # between the repository's caches (13.6 GB, measured, against GitHub's
-      # eviction budget; the per-job rust caches alone re-save ~1 GB each)
-      # had evicted it, so neither the key nor the prefix found anything. A
-      # cache is a best-effort store shared by every run; an artifact belongs to
-      # THIS run and is not evicted by another run's saves, which is the
-      # guarantee a job that needs this run's zenohd requires.
-      #
-      # Tarred because `upload-artifact` does not keep the executable bit, and
-      # Layer Qa tests `-x` on the binary. Uploaded right after the assert, so a
-      # later red in this job's lanes still leaves the oracle for Layer Qa.
-      # `overwrite` because a re-run attempt of this job uploads under the same
-      # name in the same run.
-      # The tar goes to the runner's temp directory, outside the checkout, so no
-      # later lane that reads the working tree sees a 116 MB untracked file.
-      - name: Pack zenohd for the cross-mcu job
-        run: tar -cf "$RUNNER_TEMP/zenohd-oracle.tar" target/zenohd
+      # An artifact and not the cache entry: a cache is a best-effort store every run shares, and an entry a
+      # run saved was evicted before a job of the same run restored it (run 36002723608); an artifact is this
+      # run's own. Tarred because `upload-artifact` does not keep the executable bit. `overwrite` because a
+      # re-run attempt of this job uploads under the same name in the same run. The tar goes to the runner's
+      # temp directory, outside the checkout.
+      - name: Pack the router and its source
+        run: tar -cf "$RUNNER_TEMP/zenohd-oracle.tar" target/zenohd target/zenohd-build/zenoh-src
 
-      - name: Publish zenohd for the cross-mcu job (run artifact)
+      - name: Hand the router to the jobs of this run
         uses: actions/upload-artifact@v4
         with:
           name: zenohd-oracle
@@ -3507,6 +3334,203 @@ jobs:
           retention-days: 1
           overwrite: true
           if-no-files-found: error
+
+  # ─────────────────────────────────────────────────────────────────
+  # R311y264 — the CROSS-IMPL INTEROP job. Every lane here executes a
+  # cross-impl PROOF that hosted CI previously never ran.
+  #
+  # WHY THIS JOB EXISTS. Layer A4 (R311y259) reports the proof axis as TWO
+  # populations, because a proof that never runs is not a proof: 64 of the
+  # corpus's tests are #[ignore]d, and the lanes that execute them — E2 / E6 /
+  # E8 / Z — were not in this workflow. So the zenohd tier in particular ran
+  # ONLY on a developer's machine, at pre-push. A derived number resting on
+  # evidence hosted CI never executes carries MORE false authority than the
+  # hand estimate the axis replaced, which is precisely why A4 refuses to fuse
+  # the two counts. This job closes the gap by making the evidence execute.
+  #
+  # It is a SEPARATE job, not more steps on `ci`, for one reason: zenohd is a
+  # from-source build of an external release, and it must not eat the primary
+  # job's 30-minute budget. Its output is a pinned-version binary, so it caches
+  # to a near-zero steady-state cost and only a cold cache pays.
+  #
+  # Layer M (multicast) IS wired here — see its own step below, which carries
+  # the reasoning. R2375 struck the paragraph that used to stand here saying the
+  # opposite ("NOT wired here, deliberately", because a hosted runner might drop
+  # the IGMP join): R311y421 wired the lane onto this job with WZ_M_REQUIRE=1,
+  # and this header was never re-read. A job header that denies what the job
+  # does is worse than no header, because it is the half a reader reaches first
+  # — and the `transport-multicast` atom's reason still cited "opt-in Layer M,
+  # deliberately not wired" for the rounds in between, with this comment as its
+  # corroboration. run-ci.sh's own "opt-in" wording stays correct and is not the
+  # same claim: the lane is off by DEFAULT there and selected explicitly here.
+  interop:
+    name: cross-impl proof lanes (E2, E5z, E6 + E6b..E6j, E7..E15 + E8t + E13c, C1bp, Z)
+    needs: [plan, router]
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'interop')) && (github.event_name == 'workflow_dispatch' && inputs.night) && !inputs.change }}
+    runs-on: ubuntu-22.04
+    # A cold cache must build: the zenoh-pico CMake tree, the whole zenoh workspace in
+    # release (zenohd AND the storage-manager plugin), four differently-featured
+    # wz-ap-demo builds, the six wz-e2e-* subset binaries, and then Layer Z's serial
+    # zenohd sweep. 60 was optimistic; the steady state is cached and fast.
+    #
+    # 240 (2026-11-07). Until the legs of this job named their tests by their path in the
+    # merged executable (rounds 4338 and c73b871e37's netns re-run) most of them selected no
+    # test, and the job FAILED at 225 to 271 s (runs 42087308054, 42121505586, 42144563863),
+    # so no run had ever read its length with the tests running. Run 42182407682 did: the
+    # layers before Layer Z took 84 minutes (setup 16, then C1cd to C1bp) and Layer Z was
+    # still in its sweep at the 120 minute ceiling (36 minutes in, 16 tests running), with
+    # E5z, Ewirez and what follows them not reached. The ceiling moves to 240, a measurement
+    # run and not a budget: the next run that ends reads the real length, and the job is cut
+    # at the layer boundary it names if that is past two hours (a cut duplicates the cold
+    # builds above, which is why it follows the reading).
+    timeout-minutes: 240
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      # A hosted lane that SKIPs green on a binary THIS JOB PROVISIONS is a provisioning
+      # regression wearing a green badge — and it lies twice, because Layer A4 reads
+      # "this lane is in ci.yml" as evidence its proofs executed.
+      WZ_PICO_REQUIRE: "1"
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Restore apt archives (R311y882 — keep the mirror off the path)
+        # R311y881 MEASURED azure.archive.ubuntu.com at ~27 kB/s sustained on
+        # run 32266212482, at which this repo's 25-142 MB per job cannot be made
+        # to fit by any ceiling — the 142 MB job needs ~88 minutes, past its own
+        # `timeout-minutes`. The throughput is not ours to fix. Paying it once
+        # instead of every run is.
+        #
+        # `apt-install.sh` points apt's `Dir::Cache::archives` here, so a cold
+        # run downloads the .debs and every run after it finds them already
+        # present. The path is decided in ONE place (that script) and named here;
+        # Layer C0g asserts the two agree, because a disagreement would save an
+        # empty directory every run and nothing would say so.
+        #
+        # Keyed on the job's PACKAGE LIST (`.github/apt-packages/ci/<job>.list`,
+        # which also names the runner image), not on the job: jobs whose lists
+        # are equal share one entry, and only a change to a list moves its key.
+        # Keyed on the whole ci.yml, every edit to this file wrote 29 new
+        # entries of mostly the same .debs (1.4 GB on 2026-11-14, open-debt item
+        # 945). The install step below reads the same file, so the key and what
+        # is installed cannot disagree. The restore-keys prefix stops at the
+        # list hash: another list's archive would carry its .debs into this one.
+        # RESTORE and SAVE are split on purpose. The combined `actions/cache`
+        # saves in a post step, and R311y882 shipped it while admitting nobody
+        # knew whether that runs after a FAILED job. That unknown is load-bearing
+        # here: the job this fixes is the one a slow mirror reds, so if a red job
+        # cannot save its partial archive, the cache never warms and the fix
+        # never engages. The save below is `if: always()` precisely so a cold red
+        # run still leaves the next one better off.
+        id: apt-archives
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
+          restore-keys: |
+            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
+
+      - name: Install system dependencies
+        # cmake + libclang-dev: zenoh-pico-sys (cmake crate + bindgen), which the
+        # wz-integration-tests dev-dep pulls in even for the spawn-class lanes.
+        # pkg-config: the pico/Mbed TLS builds this job provisions read a `.pc`
+        # (item 522 added it for the libxml probe, which left the `crates`
+        # workspace with the SCE pin of R3009 and so took `libxml2-dev` with it).
+        run: |
+          bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
+
+      - name: Save apt archives
+        # See the `feature-gates` copy for why `always()` and why the dirty gate.
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml, for wz)
+        # See the `ci` job's step of the same name — the pin is the SSOT for
+        # channel + components + targets. zenohd's own channel (the one the
+        # pinned release declares) is installed separately below and selected
+        # explicitly with `cargo +<that channel>`, which overrides the toolchain
+        # file and is unaffected by it.
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Install the Rust toolchain the pinned zenoh release declares
+        # scripts/build-zenohd.sh REQUIRES this exact channel and hard-errors
+        # without it — the pinned zenoh release declares it, and building zenohd
+        # on a different channel is not a reproducibility trade this project makes.
+        #
+        # The channel is read from scripts/lib/upstream_releases.json, the
+        # record `upstream_release_distance.py --fetch` takes of each pinned
+        # release's own `rust-toolchain.toml`. It is written there once: the
+        # build machines are given it from the same record
+        # (`[tools.rust-upstream-zenoh]` in bx.toml), build-zenohd.sh holds the
+        # checkout it builds to it (`--agrees`), and Layer U refuses a pin the
+        # record does not answer for, so moving the pin moves this step too.
+        #
+        # R3976 — the 1.10.1 -> 1.10.2 bump did not move it either: `diff` of
+        # the two releases' trees names no `rust-toolchain.toml`, and the 1.10.2
+        # one declares `channel = "1.97.1"`.
+        #
+        # R2527 — the 1.10.0 -> 1.10.1 bump did NOT move this channel, and that
+        # is measured rather than assumed: both releases' own
+        # `rust-toolchain.toml` declare `channel = "1.97.1"` (and
+        # `rust-version = "1.75.0"`).
+        #
+        # R2229 (open-debt item 579) — 1.5.0 pinned 1.85.0 and 1.10.0 pins
+        # 1.97.1, so this channel MOVES WITH THE RELEASE.
+        run: |
+          set -euo pipefail
+          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
+          echo "zenoh's pinned release declares $channel"
+          rustup toolchain install "$channel" --profile minimal
+
+      - name: Cache Cargo registry + build artifacts
+        # R2625 — `oracles -> target` joins the list, and it is a REPAIR rather
+        # than an addition. R2624 gave Layer E8t a wz-authored oracle that links
+        # the pinned zenoh; with only `. -> target` declared here its build
+        # tree sat outside the cache, so the lane would have rebuilt the WHOLE of
+        # zenoh from source on every hosted run — against a job whose own comment
+        # promises "the steady state is cached and fast". It never showed locally,
+        # because a developer's cache is warm; this is the hosted-only shape.
+        #
+        # ONE entry covers every future oracle because `oracles/` is a workspace
+        # with a shared target dir. A per-project line would have needed editing
+        # for each new oracle, which is the kind of rule that rots silently.
+        #
+        # Class `rust-interop`: a private SAVER, and the reason is on the page
+        # above. The measured entry is 968 MB under its own environment hash (this
+        # job installs a second toolchain), so the `ci` entry cannot stand in for
+        # it and the oracle tree is exactly what a cold run rebuilds.
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            oracles -> target
+          key: interop
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
+          # Saved on failure, as every saver here is (see the `ci` job's).
+          cache-on-failure: true
+
+      - name: Reuse the RocksDB native engine across feature sets
+        uses: ./.github/actions/rocksdb-engine
+
+      - name: Take the router this run made
+        # The zenohd, its storage-manager plugin, the example programs and the source tree they were built from,
+        # which `router` asserted before it handed them on.
+        uses: actions/download-artifact@v4
+        with:
+          name: zenohd-oracle
+          path: ${{ runner.temp }}
+
+      - name: Unpack the router and its source
+        run: tar -xf "$RUNNER_TEMP/zenohd-oracle.tar"
 
       # The arms' build options are the build configuration reader's (`wz_config.py
       # --pico-arm-options`), whose profile resolution needs the pinned Kconfig interpreter.
@@ -4304,16 +4328,9 @@ jobs:
     name: cross-compile + QEMU (Layer G + Q + Qa)
     runs-on: ubuntu-22.04
     timeout-minutes: 45
-    # R2842 — AFTER `interop`, because Layer Qa restores the zenohd that job
-    # caches and the cache is written when that job ENDS. Run in parallel, the
-    # first hosted Qa (run 35973841111) restored at 10:34 an entry the interop
-    # job saved at 11:02, found nothing under the prefix either, and red.
-    # `!cancelled()` rather than the default `success()`: Layers G and Q do not
-    # depend on interop, so an interop red must not take them down with it.
-    # R2853 — the ordering stays, the carrier changed: the zenohd now arrives as
-    # a run artifact interop publishes mid-job, since the cache entry it used to
-    # save at its end was evicted before this job, queued behind it, restored.
-    needs: [plan, interop]
+    # AFTER `router`, which makes the zenohd Layer Qa runs. `!cancelled()` rather than the default
+    # `success()`: Layers G and Q read no zenohd, so a router that did not build must not take them with it.
+    needs: [plan, router]
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'cross-mcu')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     env:
       WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
@@ -4443,31 +4460,17 @@ jobs:
           WZ_Q_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer Q
 
-      - name: Download the zenohd oracle (the interop job's run artifact)
+      - name: Take the router this run made
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        # R2839 — Layer Qa needs a stock zenohd BESIDE QEMU, and no job had both:
-        # `interop` builds zenohd but carries no ARM toolchain or emulator, and
-        # this job carries those but no zenohd. This job takes the binary the
-        # other one builds rather than the packages the other one lacks: at the
-        # 27 kB/s mirror `apt_package_census.py` measured, the ~135 MB this job
-        # installs is a multi-run warm-up in any job that does not already hold
-        # it, and this one does.
-        #
-        # R2853 — taken as the RUN ARTIFACT that job publishes, not from its
-        # cache entry: the cache restore R2842 wired missed in run 36002723608
-        # because the entry had been evicted in the five hours this job queued
-        # behind `interop` (see the publish step there). An artifact is this
-        # run's own and outlives that wait. When `interop` never reached its
-        # publish step there is nothing to download; this step then fails and
-        # Layer Qa is not reached, which is the truth -- there is no oracle --
-        # rather than a restored entry from some other run. What the unpacked
-        # tree IS is read, not trusted, by the pin gate next.
+        # Layer Qa needs a stock zenohd BESIDE QEMU. This job holds the ARM toolchain and the emulator, whose
+        # packages are the larger part, and takes the binary from the job that makes it. What the unpacked tree
+        # IS is read, not trusted, by the pin gate next.
         uses: actions/download-artifact@v4
         with:
           name: zenohd-oracle
           path: ${{ runner.temp }}
 
-      - name: Unpack zenohd
+      - name: Unpack the router and its source
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: tar -xf "$RUNNER_TEMP/zenohd-oracle.tar"
 
@@ -4482,7 +4485,7 @@ jobs:
         # rather than asking for the zenohd fixture: the fixture's recipe makes
         # the router in this machine's oracle store, which holds nothing here,
         # and would build it from source with the channel the pinned release
-        # declares, which only the interop job installs. The pin gate grades
+        # declares, which this job does not install. The pin gate grades
         # the named router before the lane runs.
         env:
           WZ_QA_REQUIRE: "1"
@@ -4833,7 +4836,7 @@ jobs:
   # Qza). `zephyr-mcu` above has the Zephyr toolchain and no zenohd; `cross-mcu`
   # has QEMU and zenohd and no Zephyr; this job takes the Zephyr provisioning
   # `zephyr-mcu` carries (the SAME cache key, so whichever job runs first warms
-  # it for the other) and the zenohd `interop` publishes, as `cross-mcu` does.
+  # it for the other) and the zenohd `router` makes, as `cross-mcu` does.
   # Lane logic stays in scripts/run-ci.sh (R65b SSOT).
   #
   # The provisioning steps are a COPY of `zephyr-mcu`'s, not a shared composite
@@ -4845,11 +4848,9 @@ jobs:
     name: Zephyr admin node vs a stock zenohd (Layer Qza)
     runs-on: ubuntu-22.04
     timeout-minutes: 60
-    # AFTER `interop`, for the reason `cross-mcu` is: the zenohd oracle is a run
-    # artifact that job publishes mid-job. `!cancelled()` so an interop red does
-    # not take down the Zephyr build with it; the download step then fails, which
-    # is the truth (there is no oracle) rather than a stale restore.
-    needs: [plan, interop]
+    # AFTER `router`, for the reason `cross-mcu` is: with no router the step that takes it fails, which is the
+    # truth, rather than a router some other run made.
+    needs: [plan, router]
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'zephyr-admin')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     env:
       WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
@@ -4970,16 +4971,13 @@ jobs:
           workspaces: |
             deploy/zephyr-admin-node/rust -> target
 
-      - name: Download the zenohd oracle (the interop job's run artifact)
-        # The carrier `cross-mcu` takes: the run artifact, not a cache entry.
-        # When `interop` never reached its publish step there is nothing to
-        # download and this step fails, which is the truth.
+      - name: Take the router this run made
         uses: actions/download-artifact@v4
         with:
           name: zenohd-oracle
           path: ${{ runner.temp }}
 
-      - name: Unpack zenohd
+      - name: Unpack the router and its source
         run: tar -xf "$RUNNER_TEMP/zenohd-oracle.tar"
 
       - name: Prerequisites ready
@@ -5060,7 +5058,7 @@ jobs:
   # is enforced at the Cargo `[target.'cfg(...)']` layer, not by a hosted lane.
   feature-gates:
     name: feature-gate NEG lanes (subsets no other job composes)
-    needs: plan
+    needs: [plan, router]
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     # Its OWN runner, deliberately NOT the `ci` job. R311y415 — the COST half
@@ -5253,25 +5251,6 @@ jobs:
       # a real proof into a continuously enforced one.
       # (R2778 — C1bi, the first of the two, runs in `feature-gates-peel-3` now,
       # peeled for this job's budget; see that job.)
-      - name: Install the Rust toolchain the pinned zenoh release declares
-        # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
-        # read from the release record, as the interop job reads it.
-        run: |
-          set -euo pipefail
-          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
-          echo "zenoh's pinned release declares $channel"
-          rustup toolchain install "$channel" --profile minimal
-
-      - name: Restore the zenohd the interop job built
-        # A READER of the entry `interop` saves: the router Layer C1pc asks for is then the tree's
-        # own, and is built only where none is kept.
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            target/zenohd
-            target/zenohd-build/zenoh-src
-          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
-
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
@@ -5401,12 +5380,6 @@ jobs:
       - name: Layer C1bm — pico unixpipe/quic --listen admit (R311y413)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1bm') }}
         run: bash scripts/run-ci.sh --layer C1bm
-      # wz-capi-pico's default build is the cooperative engine, which Layer C1's workspace graph
-      # cannot hold beside the tokio runtime (the nostd_workspace_members gate derives it out): its tests
-      # and clippy run here, on the default build and on the tokio engine's until phase P5.
-      - name: Layer C1pc — wz-capi-pico on each engine
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1pc') }}
-        run: bash scripts/run-ci.sh --layer C1pc
       - name: Layer C1cm — wz-capi-pico over pages that fault until they are committed
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1cm') }}
         run: bash scripts/run-ci.sh --layer C1cm
@@ -5577,6 +5550,27 @@ jobs:
       - name: Layer C1bh — storage host dir (R311y581 wiring)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1bh') }}
         run: bash scripts/run-ci.sh --layer C1bh
+
+      - name: Take the router this run made
+        # Layer C1pc asks for the pinned router, and no other lane of this job does. It is the last of them, so
+        # that no lane's unit in the fleet, which provisions what its job did before it, makes a router it runs
+        # nothing on (`runci_plan.py`).
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: zenohd-oracle
+          path: ${{ runner.temp }}
+
+      - name: Unpack the router and its source
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: tar -xf "$RUNNER_TEMP/zenohd-oracle.tar"
+
+      # wz-capi-pico's default build is the cooperative engine, which Layer C1's workspace graph
+      # cannot hold beside the tokio runtime (the nostd_workspace_members gate derives it out): its tests
+      # and clippy run here, on the default build and on the tokio engine's until phase P5.
+      - name: Layer C1pc — wz-capi-pico on each engine
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1pc') }}
+        run: bash scripts/run-ci.sh --layer C1pc
 
       # (Layers C2, C4, C4b and C1i, the four R3414 peeled from the `ci` job,
       # run in `feature-gates-peel-2` (C2) and `feature-gates-peel-4` (C4, C4b,

@@ -251,6 +251,10 @@ pub(super) mod stand_ins {
             std::thread::scope(|threads| {
                 threads.spawn(|| {
                     let stream = answered(&at);
+                    // A socket closed with nothing unread ends its stream in order, so the first of
+                    // the session's bytes past its handshake is waited for: it stays unread.
+                    let unread = stream.peek(&mut [0]);
+                    assert_eq!(unread.ok(), Some(1), "CONTROL: the session sends");
                     let (mut last, mut rested) = (0, 0);
                     until("a put to wait for room", || {
                         let now = made.load(Ordering::SeqCst);

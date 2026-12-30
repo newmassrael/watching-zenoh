@@ -269,15 +269,25 @@ fn what_the_cache_let_go_of_while_the_link_was_down_is_told_once() {
     assert_eq!(delivered, (0..5).chain(first..puts).collect::<Vec<u32>>());
 }
 
-/// The publisher's session of [`a_publisher_whose_session_started_again_is_heard_from_its_first_value`],
-/// which opens under the one id each time, its advanced publisher and the `puts` values it makes,
-/// each a second of its clock after the last from `first_second` on.
-unsafe fn one_life(
-    world: &World,
-    streams: &std::sync::Arc<Streams>,
-    (first_second, puts): (u64, u64),
-    at_once: bool,
-) {
+/// One life of the publisher of [`heard_of`], whose session opens under the one id each time.
+#[derive(Clone, Copy)]
+struct Life {
+    /// The time its first value is put at by its clock, in milliseconds.
+    from_ms: u64,
+    /// The time by that clock from one value to the next.
+    apart_ms: u64,
+    puts: u64,
+    /// The time its values wait for once its publisher is declared, that each takes, and that the
+    /// session closes after the last.
+    waits_ms: u64,
+    each_ms: u64,
+    rests_ms: u64,
+    /// The time from its end to the next life.
+    away_ms: u64,
+}
+
+/// The session of `life`, its advanced publisher and the values it puts.
+unsafe fn one_life(world: &World, streams: &std::sync::Arc<Streams>, life: Life) {
     let mut cfg = config(false);
     let named = zp_config_insert(
         z_config_loan_mut(&mut cfg),
@@ -303,22 +313,66 @@ unsafe fn one_life(
         &options,
     );
     assert_eq!(declared, Z_OK);
-    if !at_once {
-        world.for_ms(2_000);
-    }
-    for second in first_second..first_second + puts {
+    world.for_ms(life.waits_ms);
+    for nth in 0..life.puts {
         let mut stamp: z_timestamp_t = std::mem::zeroed();
         stamp.valid = true;
         stamp.id.id = [5; 16];
-        stamp.time = second << 32;
+        stamp.time = ((life.from_ms + nth * life.apart_ms) << 32) / 1_000;
         assert_eq!(put_at(&publisher, 32, Some(stamp)), i32::from(Z_OK));
-        world.for_ms(10);
+        world.for_ms(life.each_ms);
     }
-    world.for_ms(15_000);
+    world.for_ms(life.rests_ms);
     let undeclared = ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher));
     assert_eq!(undeclared, Z_OK);
     world.close(session);
-    world.for_ms(2_000);
+    world.for_ms(life.away_ms);
+}
+
+/// The numbers of the values a subscriber was handed, and the holes it was told of, of a publisher whose
+/// session closes and opens again under its own id for each of `lives`.
+unsafe fn heard_of(lives: [Life; 2]) -> (Vec<u32>, Vec<u32>) {
+    let told = Told::default();
+    let context = &told as *const Told as *mut c_void;
+    let world = World::new();
+    let streams = Streams::new();
+    let hears = streams.open_listening(&world, &mut config(false));
+    let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
+    ze_advanced_subscriber_options_default(&mut options);
+    options.recovery.is_enabled = true;
+    options.history.is_enabled = true;
+    options.history.detect_late_publishers = true;
+    let mut closure = std::mem::zeroed();
+    let made = z_closure_sample(&mut closure, Some(on_sample), None, context);
+    assert_eq!(made, Z_OK);
+    let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
+    let declared = ze_declare_advanced_subscriber(
+        z_session_loan(&*hears),
+        &mut subscriber,
+        z_view_keyexpr_loan(&key_of(c"demo/adv/restarted")),
+        z_closure_sample_move(&mut closure),
+        &mut options,
+    );
+    assert_eq!(declared, Z_OK);
+    let mut closure = std::mem::zeroed();
+    let made = ze_closure_miss(&mut closure, Some(on_miss), None, context);
+    assert_eq!(made, Z_OK);
+    let declared = ze_advanced_subscriber_declare_background_sample_miss_listener(
+        ze_advanced_subscriber_loan(&subscriber),
+        ze_closure_miss_move(&mut closure),
+    );
+    assert_eq!(declared, Z_OK);
+    for life in lives {
+        one_life(&world, &streams, life);
+    }
+    // Past the end of every get.
+    world.for_ms(15_000);
+    let missed = told.missed.lock().unwrap().clone();
+    let delivered = told.delivered.lock().unwrap().clone();
+    let undeclared = ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber));
+    assert_eq!(undeclared, Z_OK);
+    world.close(hears);
+    (delivered, missed)
 }
 
 /// A publisher whose session closes and opens again under its own id counts from zero again: its
@@ -328,49 +382,69 @@ unsafe fn one_life(
 #[test]
 fn a_publisher_whose_session_started_again_is_heard_from_its_first_value() {
     let _program = crate::programs::admit();
-    for at_once in [false, true] {
+    for waits_ms in [2_000, 0] {
+        let life = |from_ms, puts| Life {
+            from_ms,
+            apart_ms: 1_000,
+            puts,
+            waits_ms,
+            each_ms: 10,
+            rests_ms: 15_000,
+            away_ms: 2_000,
+        };
         // SAFETY: every value is a live local of the call, let go of once.
-        unsafe {
-            let told = Told::default();
-            let context = &told as *const Told as *mut c_void;
-            let world = World::new();
-            let streams = Streams::new();
-            let hears = streams.open_listening(&world, &mut config(false));
-            let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
-            ze_advanced_subscriber_options_default(&mut options);
-            options.recovery.is_enabled = true;
-            options.history.is_enabled = true;
-            options.history.detect_late_publishers = true;
-            let mut closure = std::mem::zeroed();
-            let made = z_closure_sample(&mut closure, Some(on_sample), None, context);
-            assert_eq!(made, Z_OK);
-            let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
-            let declared = ze_declare_advanced_subscriber(
-                z_session_loan(&*hears),
-                &mut subscriber,
-                z_view_keyexpr_loan(&key_of(c"demo/adv/restarted")),
-                z_closure_sample_move(&mut closure),
-                &mut options,
-            );
-            assert_eq!(declared, Z_OK);
-            let mut closure = std::mem::zeroed();
-            let made = ze_closure_miss(&mut closure, Some(on_miss), None, context);
-            assert_eq!(made, Z_OK);
-            let declared = ze_advanced_subscriber_declare_background_sample_miss_listener(
-                ze_advanced_subscriber_loan(&subscriber),
-                ze_closure_miss_move(&mut closure),
-            );
-            assert_eq!(declared, Z_OK);
-            one_life(&world, &streams, (100, 9), at_once);
-            one_life(&world, &streams, (200, 4), at_once);
-            let missed = told.missed.lock().unwrap().clone();
-            let delivered = told.delivered.lock().unwrap().clone();
-            let undeclared =
-                ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber));
-            assert_eq!(undeclared, Z_OK);
-            world.close(hears);
-            assert_eq!(delivered, (0..9).chain(0..4).collect::<Vec<u32>>());
-            assert!(missed.is_empty(), "{missed:?}");
-        }
+        let (delivered, missed) = unsafe { heard_of([life(100_000, 9), life(200_000, 4)]) };
+        assert_eq!(delivered, (0..9).chain(0..4).collect::<Vec<u32>>());
+        assert!(missed.is_empty(), "{missed:?}");
+    }
+}
+
+/// So it is however soon the second life begins, whose first values its clock puts within the instant of
+/// the last of the first, or before it: the two are told apart by who put the values, not by when.
+/// Turned red by a session that numbers its entities from 1 under an id it had before
+/// (`counts_apart` of the engine), whose second publisher is then the first one, its numbers gone back.
+#[test]
+fn a_publisher_whose_session_started_again_at_once_is_heard_from_its_first_value() {
+    let _program = crate::programs::admit();
+    for (waits_ms, again_at_ms) in [(2_000, 100_700), (0, 100_030), (0, 99_000)] {
+        let life = |from_ms| Life {
+            from_ms,
+            apart_ms: 1,
+            puts: 20,
+            waits_ms,
+            each_ms: 10,
+            rests_ms: 100,
+            away_ms: 10,
+        };
+        // SAFETY: every value is a live local of the call, let go of once.
+        let (delivered, missed) = unsafe { heard_of([life(100_000), life(again_at_ms)]) };
+        let whole: Vec<u32> = (0..20).chain(0..20).collect();
+        assert_eq!(delivered, whole, "again at {again_at_ms}");
+        assert!(missed.is_empty(), "again at {again_at_ms}: {missed:?}");
+    }
+}
+
+/// What a publisher put in one burst ahead of its session's close is handed on, though its session opens
+/// again under its id while the history asked for as it came is still waited for: the values of both lives,
+/// each once and each life's in order. Turned red as the scene before is, by a second life whose first
+/// value ends the wait of the first's.
+#[test]
+fn what_a_publisher_put_ahead_of_its_close_is_heard_as_it_starts_again() {
+    let _program = crate::programs::admit();
+    for away_ms in [1_500, 4_000, 9_000] {
+        let life = |from_ms| Life {
+            from_ms,
+            apart_ms: 0,
+            puts: 20,
+            waits_ms: 0,
+            each_ms: 0,
+            rests_ms: 0,
+            away_ms,
+        };
+        // SAFETY: every value is a live local of the call, let go of once.
+        let (delivered, missed) = unsafe { heard_of([life(100_000), life(100_000 + away_ms)]) };
+        let whole: Vec<u32> = (0..20).chain(0..20).collect();
+        assert_eq!(delivered, whole, "away for {away_ms}");
+        assert!(missed.is_empty(), "away for {away_ms}: {missed:?}");
     }
 }

@@ -101,7 +101,8 @@ One `SessionTables<F, P>` per session, in the session's region (P3):
 - **Matching listeners.** A listener is declared on a write filter (its publisher's or
   querier's), whose row owns it: it reads the filter's kind, key and Interest, and undeclaring the
   filter undeclares every listener on it, each by the latch rule of P11 below.
-- **Ids.** One entity id space (the wire's `EntityId`, from 1, refused once spent rather than
+- **Ids.** One entity id space (the wire's `EntityId`, from 1, or from a place the
+  opening draws where the zid is the node's own or the session joins a group, refused once spent rather than
   wrapped); key expression ids from 1, skipping any still declared; request ids skipping any
   still pending.
 - **Refusals (P10).** Every declaration answers `Result<Declared<K>, Refused<C>>`; `Refused`

@@ -589,7 +589,7 @@ pub struct SocketOps {
     /// Whether what the calling thread sends waits for a step of the program's
     /// (`StreamSocket::left_to_step`), of a stream's socket and a datagram's.
     #[cfg(feature = "app-link")]
-    left_to_step: unsafe fn(&SocketPlace) -> Option<bool>,
+    left_to_step: unsafe fn(&SocketPlace, bool) -> Option<bool>,
     /// Whether the socket's stack has IPv6 (`DatagramSocket::IPV6`).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     ipv6: bool,
@@ -1757,9 +1757,9 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     /// Whether what the calling thread sends waits for a step of the program's
     /// (`StreamSocket::left_to_step`).
     #[cfg(feature = "app-link")]
-    pub fn left_to_step(&self) -> Option<bool> {
+    pub fn left_to_step(&self, stepped: bool) -> Option<bool> {
         // SAFETY: as in `Self::wait_readable`.
-        self.with_table(|table| unsafe { (table.left_to_step)(self.place()) })
+        self.with_table(|table| unsafe { (table.left_to_step)(self.place(), stepped) })
     }
 
     /// The address a datagram socket is bound to; `None` for a stream, whose ends say it.
@@ -2074,9 +2074,9 @@ unsafe fn stream_room_wait<S: StreamSocket>(place: &SocketPlace) -> Option<WaitO
 }
 
 #[cfg(feature = "app-link")]
-unsafe fn stream_left_to_step<S: StreamSocket>(place: &SocketPlace) -> Option<bool> {
+unsafe fn stream_left_to_step<S: StreamSocket>(place: &SocketPlace, stepped: bool) -> Option<bool> {
     // SAFETY: the caller's contract.
-    unsafe { socket::<S>(place) }.left_to_step()
+    unsafe { socket::<S>(place) }.left_to_step(stepped)
 }
 
 unsafe fn stream_write<S: StreamSocket>(
@@ -2612,9 +2612,12 @@ unsafe fn datagram_sealed<S: DatagramSocket>(place: &SocketPlace) -> Result<bool
 }
 
 #[cfg(feature = "app-link")]
-unsafe fn datagram_left_to_step<S: DatagramSocket>(place: &SocketPlace) -> Option<bool> {
+unsafe fn datagram_left_to_step<S: DatagramSocket>(
+    place: &SocketPlace,
+    stepped: bool,
+) -> Option<bool> {
     // SAFETY: the caller's contract.
-    unsafe { socket::<S>(place) }.left_to_step()
+    unsafe { socket::<S>(place) }.left_to_step(stepped)
 }
 
 unsafe fn datagram_holds_datagram<S: DatagramSocket>(place: &SocketPlace) -> bool {
@@ -2702,7 +2705,7 @@ unsafe fn no_ms(_: &SocketPlace) -> Option<u64> {
 
 // No program steps a serial line.
 #[cfg(all(feature = "app-link", feature = "serial"))]
-unsafe fn no_step(_: &SocketPlace) -> Option<bool> {
+unsafe fn no_step(_: &SocketPlace, _: bool) -> Option<bool> {
     None
 }
 

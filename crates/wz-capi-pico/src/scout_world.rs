@@ -444,7 +444,7 @@ mod tests {
         let looks_again = |policy: &SessionPolicy| {
             let mut place = core::mem::MaybeUninit::uninit();
             let asked = crate::scout::look_ask(
-                &ConfigState::default(),
+                &crate::scout::look_stated(&ConfigState::default()).expect("the defaults are read"),
                 policy,
                 ValuePlace::new(&mut place),
             )

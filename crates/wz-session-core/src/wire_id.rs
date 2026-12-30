@@ -234,8 +234,8 @@ impl RequestIdBits {
     }
 }
 
-/// How the ids of a session's requests read on one of its transports, and where a session that joins
-/// a group counts its entities from.
+/// How the ids of a session's requests read on one of its transports, and where a session whose
+/// entities are to be apart from another's counts them from.
 ///
 /// Every session draws its ids from its own rows and generations, so the first get of each carries
 /// the same one. On a link that names no other's get, as its one peer answers this session alone.
@@ -246,7 +246,9 @@ impl RequestIdBits {
 ///
 /// The entities a session declares, and the Interests it asks by, are named by the ids of one count,
 /// and a declaration names no more of the member that made it: such a session counts from a place of
-/// its own ([`Self::entities_from`]), so its links and its groups are told one id.
+/// its own ([`Self::entities_from`]), so its links and its groups are told one id. So does one under a
+/// zid that a session of its node before it may have had: an entity is named by the zid and the id
+/// alone, of which the id then says the life of the node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RequestNames(RequestId);
 
@@ -270,10 +272,11 @@ impl RequestNames {
         }))
     }
 
-    /// The first id the session of `zid`, which joins a group, numbers its entities and its
-    /// Interests by, where its opening drew `drawn`. A node that opens again under its zid numbers
-    /// other entities, and a zenoh-pico member holds those of the session before by their ids, past
-    /// its lease (`vendor/zenoh-pico/src/session/liveliness.c` @
+    /// The first id the session of `zid` numbers its entities and its Interests by, where its opening
+    /// drew `drawn` and its ids are to be apart from another's: from those of its node's session before
+    /// it, which had the zid, and, where it joins a group, from the other members'. A node that opens
+    /// again under its zid numbers other entities, and a zenoh-pico member holds those of the session
+    /// before by their ids, past its lease (`vendor/zenoh-pico/src/session/liveliness.c` @
     /// `const _z_keyexpr_t *pkeyexpr = _z_keyexpr_intmap_get(&zn->_remote_tokens, id);`). Nodes that
     /// drew alike count as far apart as their zids put them. In the lower half of the ids, whose
     /// count ends at the last and does not wrap.

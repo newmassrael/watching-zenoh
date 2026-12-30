@@ -562,26 +562,15 @@ def tree_features(crates: Path, pkg: str, no_default: bool, names: tuple[str, ..
     return sorted(f for f in line.split("|", 1)[1].strip().split(",") if f)
 
 
-def tree_resolver(crates: Path, legs: list[Leg], cache: Path | None,
+def tree_resolver(crates: Path, legs: list[Leg],
                   ask: Callable[[Path, str, bool, tuple[str, ...]], list[str]],
                   pool: wz_jobs.PoolOf) -> Resolver:
     """A resolver over `cargo tree` (`ask`, `tree_features` for a run), asked once for each
-    spelling the legs use, on `pool` (`wz_jobs.thread_pool` for a run). The shard and the run of
-    one gate invocation share the answers through `cache`."""
-    def name(pkg: str, no_default: bool, names: tuple[str, ...]) -> str:
-        return f"{pkg}\t{int(no_default)}\t{','.join(names)}"
-
-    known: dict[str, list[str]] = {}
-    if cache is not None and cache.is_file() and cache.stat().st_size:
-        known = json.loads(cache.read_text(encoding="utf-8"))
+    spelling the legs use, on `pool` (`wz_jobs.thread_pool` for a run)."""
     wanted = sorted({(leg.pkg, *requested(leg)) for leg in legs})
-    missing = [w for w in wanted if name(*w) not in known]
-    with pool(len(missing)) as running:
-        for w, got in zip(missing, running.map(lambda w: ask(crates, *w), missing)):
-            known[name(*w)] = got
-    if cache is not None and missing:
-        cache.write_text(json.dumps(known, sort_keys=True), encoding="utf-8")
-    return lambda pkg, no_default, names: tuple(known[name(pkg, no_default, names)])
+    with pool(len(wanted)) as running:
+        known = dict(zip(wanted, map(tuple, running.map(lambda w: ask(crates, *w), wanted))))
+    return lambda pkg, no_default, names: known[(pkg, no_default, names)]
 
 
 def only_part(legs: list[Leg], part: str | None) -> list[Leg]:
@@ -600,12 +589,12 @@ def parts(table_text: str) -> list[str]:
     return list(row_table.legs_by_part(row_table.legs(row_table.parse(table_text))))
 
 
-def planned(records: Path, times: Path | None, shards: int, cache: Path | None, part: str | None = None
+def planned(records: Path, times: Path | None, shards: int, part: str | None = None
             ) -> tuple[list[Leg], list[Key], dict[str, int], dict[str, int], str]:
     """The legs, their keys, each key's weight and shard, and what the weights guessed. `times` is opened
     only for a plan of shards: on one shard nothing is dealt."""
     legs = only_part(parse_records(records.read_text(encoding="utf-8")), part)
-    resolve = tree_resolver(HERE.parents[1] / "crates", legs, cache, tree_features, wz_jobs.thread_pool)
+    resolve = tree_resolver(HERE.parents[1] / "crates", legs, tree_features, wz_jobs.thread_pool)
     keys = group(legs, resolve)
     problems = check_plan(legs, keys, resolve)
     if problems:
@@ -1320,7 +1309,7 @@ def selftest() -> int:
     # Red if a resolver's answers or the keys found to hold the engine depend on the order the
     # cargo asks end in (the serial pool runs them last first).
     spellings = sorted({(leg.pkg, *requested(leg)) for leg in legs})
-    resolver = tree_resolver(Path("."), legs, None, lambda _c, *w: list(resolve(*w)), wz_jobs.SerialPool)
+    resolver = tree_resolver(Path("."), legs, lambda _c, *w: list(resolve(*w)), wz_jobs.SerialPool)
     answers = [resolver(*w) for w in spellings]
     assert answers == [resolve(*w) for w in spellings], answers
 
@@ -1405,28 +1394,24 @@ def selftest() -> int:
     red = leg_words.RedReader("C1bnl")
     red.feed(rows_said(legs) + "\n")
     assert (red.rows, red.said()) == (f", rows 1 of {Path(row_table.LEGS_TABLE).name}", ""), (red.rows, red.said())
-    # Red if a build's or a passed leg's time is not said as the record's own reader takes it, a failed leg's is, a run
-    # given no tier says one, or a plan does not weigh by what the record gives back of what a run said.
-    import test_sets  # noqa: PLC0415 -- the record's reader, which a run does not need
-
-    built_row, leg_row = "hosted-ubuntu22/build/a:*:1", "hosted-ubuntu22/a:*:1"
-    for tier, status, want in (("hosted-ubuntu22", 0, {built_row, leg_row}), ("hosted-ubuntu22", 101, {built_row}),
-                               (None, 0, set())):
+    # Red if a build's or a passed leg's time is not said, a failed leg's is, a run given no tier says one, or a plan does
+    # not weigh by the lines it is given. What the record makes of those lines is `test_sets.py`'s selftest's: a lane that
+    # runs a build of legs reads no record.
+    built_said, leg_said = (timed_line("hosted-ubuntu22", piece, seconds, 0.0) for piece, seconds in (("build/a:*:1", 41), ("a:*:1", 7)))
+    for tier, status, want in (("hosted-ubuntu22", 0, [built_said, leg_said]), ("hosted-ubuntu22", 101, [built_said]),
+                               (None, 0, [])):
         with tempfile.TemporaryDirectory() as kept, contextlib.redirect_stdout(io.StringIO()) as told, \
                 contextlib.redirect_stderr(io.StringIO()):
             slot = Slot(Path("."), Path(kept), [], 1, True, "exec", None, tier)
             slot.timed(BUILD + by_first[0].name, 41, 0.0)
             slot.settle(legs[0], Reading(status, "", [], ["a|lib|m::x"]), None, 7, 0.0)
             shutil.rmtree(slot.tmp, ignore_errors=True)
-        rows = test_sets.times_from_log(told.getvalue()).get("C1bnl", {})
-        assert rows.keys() == want and told.getvalue().count(test_sets.TIMED) == len(want), (tier, status, told.getvalue())
-        if status == 0 and tier is not None:
-            with tempfile.TemporaryDirectory() as kept:
-                test_sets.write_times_pending(Path(kept) / "pending" / "times", {"C1bnl": rows})
-                said, _ = test_sets.timed_report(Path(kept), "C1bnl", tier)
-                given = Path(kept) / "seconds"
-                given.write_text(said, encoding="utf-8")
-                assert times_of(given, 2) == {"build/a:*:1": 41, "a:*:1": 7}, said
+        timed = [line for line in told.getvalue().splitlines(keepends=True) if " timed" in line]
+        assert timed == want, (tier, status, told.getvalue())
+    with tempfile.TemporaryDirectory() as kept:
+        given = Path(kept) / "seconds"
+        given.write_text("a:*:1 7\nbuild/a:*:1 41\n", encoding="utf-8")
+        assert times_of(given, 2) == {"build/a:*:1": 41, "a:*:1": 7}
     # Shards take whole keys, every key once, the same whatever the order of the keys.
     for shards in (1, 2, 3, 9):
         owner = deal(keys, weights, shards)
@@ -1565,18 +1550,18 @@ def selftest() -> int:
         if held is not None:
             os.environ[REACH_ENV] = held
     # Red if this module loads the planner of every lane at its import: each leg's key would hold what
-    # that reads. And if leg_run.py answers a mode that is not its own, or loses one of the three.
+    # that reads. And if leg_run.py answers a mode that is not its own, or loses one of the two.
     assert loaded == set(), loaded
     import leg_run  # noqa: PLC0415 -- the program that answers `legs_mode`, for its selftest alone
 
     given = ("--records", "r", "--seconds", "s", "--shard", "3")
-    for mode in ("plan", "shard", "run"):
+    for mode in ("plan", "run"):
         more = ("--repo", ".", "--target", "t", "--slots", "s") if mode == "run" else ()
         read = leg_run.arguments().parse_args([mode, *given, *more])
         assert (read.mode, read.shard, read.shards) == (mode, 3, 1), read
     assert [is_shard(*x) for x in ((0, 1), (3, 4), (3, 1), (1, 1), (-1, 2), (0, 0))] == [
         True, True, False, False, False, False]
-    for words in ([], ["forms"], ["parts", "--table", "x"], ["shard", *given[2:]]):
+    for words in ([], ["forms"], ["parts", "--table", "x"], ["shard", *given], ["plan", *given[2:]]):
         with contextlib.redirect_stderr(io.StringIO()):
             try:
                 raise AssertionError(leg_run.arguments().parse_args(words))
@@ -1650,14 +1635,13 @@ def form_units_mode(words: list[str]) -> int:
 
 def run_arguments(sub) -> None:
     """The modes `legs_mode` answers, on the subparsers `sub` (`leg_run.py`)."""
-    for mode in ("plan", "shard", "run"):
+    for mode in ("plan", "run"):
         p = sub.add_parser(mode)
         p.add_argument("--records", type=Path, required=True)
         p.add_argument("--shards", type=int, default=1)
         p.add_argument("--shard", type=int, default=0)
         p.add_argument("--seconds", type=Path, default=None,
                        help="the times a plan of shards weighs by, a line a build or leg (test_sets.py --timed)")
-        p.add_argument("--resolved", type=Path, default=None)
         p.add_argument("--only-part", metavar="PART",
                        help="plan the legs of the build PART names (row_table.names_by_part)")
         if mode == "run":
@@ -1731,16 +1715,16 @@ def rows_said(legs: list[Leg]) -> str:
 
 
 def legs_mode(args: argparse.Namespace) -> int:
-    """The mode `plan`, `shard` or `run` of `run_arguments`."""
+    """The mode `plan` or `run` of `run_arguments`."""
     if not is_shard(args.shard, args.shards):
         print("nondefault-tests: FAIL -- the shard is not one of a positive count", file=sys.stderr)
         return 2
     try:
-        legs, keys, weights, owner, guessed = planned(args.records, args.seconds, args.shards, args.resolved, args.only_part)
+        legs, keys, weights, owner, guessed = planned(args.records, args.seconds, args.shards, args.only_part)
     except (OSError, ValueError) as err:
         print(f"nondefault-tests: FAIL -- {err}", file=sys.stderr)
         return 1
-    if guessed and args.mode != "shard":
+    if guessed:
         print(f"nondefault-legs: {guessed}", file=sys.stderr)
     if args.mode == "run":
         if args.only_part:
@@ -1755,11 +1739,7 @@ def legs_mode(args: argparse.Namespace) -> int:
         except (OSError, RuntimeError) as err:
             print(f"nondefault-tests: FAIL -- {err}", file=sys.stderr)
             return 1
-    if args.mode == "plan":
-        print("\n".join(plan_lines(legs, keys, owner, weights, args.shards)))
-        return 0
-    mine = sorted(leg.idx for k in keys if owner[k.id] == args.shard for leg in k.legs)
-    print("\n".join(str(i) for i in mine))
+    print("\n".join(plan_lines(legs, keys, owner, weights, args.shards)))
     return 0
 
 

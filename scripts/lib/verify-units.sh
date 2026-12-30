@@ -17,6 +17,7 @@ if [[ -n "$budget" && ! "$budget" =~ ^[1-9][0-9]*$ ]]; then
     echo "verify.sh: WZ_VERIFY_BUDGET_S is $budget, not a whole number of seconds" >&2
     exit 2
 fi
+# shellcheck disable=SC2034  # read by the scripts that source this one
 build_home="$(realpath -m "$WZ_ARTIFACTS/target/verify")"
 : "${plan_py:?the program that resolves the units}"
 channel=""
