@@ -250,8 +250,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * queryable, a complete one where it asks for one); for a group, a member
  * of it. routed: the links a write of the entity (a get, for a querier)
  * goes to now: under write-filter-scope session every link of its set that
- * is up while the filter's one answer is open or the peer of one of those
- * links is still to say it told all it holds, and none otherwise; under link
+ * is up while the filter's one answer is open, the peer of one of those
+ * links is still to say it told all it holds, or the session holds a group
+ * and the entity names no one node to go to, and none otherwise: a group's
+ * member may have declared a match that was lost with nobody told. Under link
  * the links of matching within its set, those of its set whose peer is still
  * to say so and each group of the set; under off every
  * link of its set that is up. The peer of a link that may lose a declaration
