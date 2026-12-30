@@ -67,7 +67,7 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
 #define ZEXT_LINK_CAUSE_CLOSED_HERE ((zext_link_cause_kind_t)7) /* the session
                     closed it in order, or gave up waiting for that close to
                     end */
-/* 8 to 18 and 64 to 71, since revision @abi-revision(call-cause). Told in
+/* 8 to 18 and 64 to 72, since revision @abi-revision(call-cause). Told in
  * builds with call-cause: without it a link's end is told as _CLOSED_BY_PEER
  * or _OTHER, as before. */
 #define ZEXT_LINK_CAUSE_OVERREAD ((zext_cause_kind_t)8) /* the program's
@@ -127,9 +127,10 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     does not read, one longer than its room, one or a priority
                     the session did not agree to, or a missing number of the
                     reliable channel. native: 0 */
-/* 64 to 71: causes of a call; no link ends for one of them. An endpoint added
- * to a session that stood comes to no link for _ENTITY_LIMIT, the session
- * holding as many links as it may, or _WRONG_STATE, the session closed. */
+/* 64 to 72: causes of a call; no link ends for one of them. An endpoint comes to
+ * no link for _NO_ENTROPY, and one added to a session that stood for
+ * _ENTITY_LIMIT, the session holding as many links as it may, or _WRONG_STATE,
+ * the session closed. */
 #define ZEXT_CAUSE_NO_MEMORY ((zext_cause_kind_t)64) /* the system or the
                     memory provided had no room */
 #define ZEXT_CAUSE_SEND_ROOM ((zext_cause_kind_t)65) /* a link or a group that
@@ -148,8 +149,14 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
 #define ZEXT_CAUSE_NO_THREAD ((zext_cause_kind_t)70) /* the system gave no
                     thread for a task of the session's: a z_open that made its
                     session and not that thread opens nothing */
-#define ZEXT_CAUSE_TOO_LONG ((zext_cause_kind_t)71) /* a key the call states is
-                    longer than the session holds */
+#define ZEXT_CAUSE_TOO_LONG ((zext_cause_kind_t)71) /* what the call states is
+                    longer than this library carries: a key longer than the
+                    session holds, or bytes past what one message does, 2^32 - 1
+                    of them */
+#define ZEXT_CAUSE_NO_ENTROPY ((zext_cause_kind_t)72) /* no random bytes were
+                    given to open the session, or a link of an endpoint, with:
+                    the source the program supplied refused
+                    (zext_config_set_entropy), or the system's did */
 #define ZEXT_LINK_CAUSE_OTHER ((zext_link_cause_kind_t)255) /* another
                                                       failure: see native */
 

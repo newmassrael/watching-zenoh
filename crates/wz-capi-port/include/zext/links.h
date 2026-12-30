@@ -849,6 +849,12 @@ ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options
  * of its group (NULL for nothing stated). A row whose id another row the
  * function added has replaces that row in place, its slot kept.
  *
+ * In a library with link-settings a group's locator, here, in a document and
+ * in the listen key, may state the buffers of its sockets in bytes:
+ * "#so_rcvbuf=" holds what the group's members send in one burst, and
+ * "#so_sndbuf=" what this node sends. The system holds a size to its own
+ * maximum (net.core.rmem_max on Linux), which the log tells.
+ *
  * Z_OK; ZEXT_ERR_NULL for a NULL config or locator; Z_EINVAL for a
  * struct_size under the struct, text that is not UTF-8, a locator that names
  * no group or no interface to join it on ("udp/224.0.0.225:7447" without

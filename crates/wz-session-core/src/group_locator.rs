@@ -42,8 +42,11 @@ use crate::locator_grammar::parse_dscp_value;
 /// The rule the reader of a group's endpoint is handed, named beside it for its callers.
 pub use crate::locator_grammar::PairRule;
 use crate::locator_grammar::{
-    read_link_config, span_in, span_text, split_byte, LinkKey, LinkKeys, LinkWords, VALUE_SEPARATOR,
+    endpoint_config, read_link_config, span_in, span_text, split_byte, LinkKey, LinkKeys,
+    LinkWords, StreamBuffers, VALUE_SEPARATOR,
 };
+#[cfg(feature = "stream-socket-buffers")]
+use crate::locator_grammar::{SO_RCVBUF, SO_SNDBUF};
 /// `iface=<name-or-address>` (zenoh `BIND_INTERFACE`): the interface a `udp/` endpoint's link is
 /// placed on. An endpoint to listen on that names one is the group pico's listen opens there, and
 /// one to dial is dialled from it ([`udp_link`]).
@@ -231,6 +234,19 @@ impl UdpGroup {
         }
     }
 
+    /// The buffers the endpoint states for the group's sockets (`so_sndbuf`, `so_rcvbuf`), read of the
+    /// text as the group is joined: what a buffer held here would add to every group's row. None in a
+    /// build without `stream-socket-buffers`, which reads neither key.
+    pub fn buffers(&self) -> StreamBuffers {
+        let config = endpoint_config(&self.endpoint);
+        if config.is_empty() {
+            return StreamBuffers::NONE;
+        }
+        read_link_config(config, GROUP_BUFFERS, PairRule::OF_THE_BUILD)
+            .row
+            .buffers
+    }
+
     /// The words `words` took of `endpoint`'s config ([`read_udp_endpoint`]), for the group
     /// `group` names: `endpoint` kept as written, the interface held as a span of it.
     fn read(
@@ -290,6 +306,18 @@ impl UdpGroup {
                 Some(parse_dscp_value(text).ok_or(GroupLocatorError::BadValue(DSCP_KEY))?)
             }
         };
+        #[cfg(feature = "stream-socket-buffers")]
+        for (key, number) in [
+            (LinkKey::SoRcvbuf, SO_RCVBUF),
+            (LinkKey::SoSndbuf, SO_SNDBUF),
+        ] {
+            if words
+                .get(key)
+                .is_some_and(|text| number.value(text).is_err())
+            {
+                return Err(GroupLocatorError::BadValue(number.key));
+            }
+        }
         let mut text = heapless::String::new();
         push_text(&mut text, endpoint).map_err(|_| GroupLocatorError::TooLong)?;
         Ok(Self {
@@ -405,6 +433,23 @@ const fn udp_keys(rule: PairRule) -> LinkKeys {
     }
 }
 
+/// The keys of the buffers a group's sockets are given, where the build sizes a link's sockets
+/// (`stream-socket-buffers`): zenoh-pico's multicast link has none, and wz's reads them as its
+/// `udp/` links do, a burst of the group's members being held by the one joined socket.
+const GROUP_BUFFERS: LinkKeys = if cfg!(feature = "stream-socket-buffers") {
+    LinkKeys::NONE
+        .with(LinkKey::SoSndbuf)
+        .with(LinkKey::SoRcvbuf)
+} else {
+    LinkKeys::NONE
+};
+
+/// The keys a group's endpoint is read by: every `udp/` endpoint's ([`udp_keys`]) and the buffers of
+/// its sockets.
+const fn group_keys(rule: PairRule) -> LinkKeys {
+    udp_keys(rule).and(GROUP_BUFFERS)
+}
+
 /// Whether the metadata of `parts` is one `rule`'s reader takes: zenoh-pico refuses a span with no
 /// `=` ([`EndpointView::metadata_unread`]); zenoh keeps every pair of it.
 fn read_metadata(parts: &EndpointView<'_>, rule: PairRule) -> Result<(), GroupLocatorError> {
@@ -415,9 +460,10 @@ fn read_metadata(parts: &EndpointView<'_>, rule: PairRule) -> Result<(), GroupLo
     }
 }
 
-/// The `udp/` endpoint `parts` cut, read by `rule`.
+/// The `udp/` endpoint `parts` cut, its `keys` read by `rule`.
 fn read_udp<'a>(
     parts: &EndpointView<'a>,
+    keys: LinkKeys,
     rule: PairRule,
 ) -> Result<UdpEndpoint<'a>, GroupLocatorError> {
     if parts.scheme != Scheme::Udp {
@@ -425,7 +471,7 @@ fn read_udp<'a>(
     }
     let address = read_socket_addr(parts.address.as_bytes()).ok_or(GroupLocatorError::NotAGroup)?;
     read_metadata(parts, rule)?;
-    let read = read_link_config(parts.config, udp_keys(rule), rule);
+    let read = read_link_config(parts.config, keys, rule);
     if read.malformed {
         return Err(GroupLocatorError::Malformed);
     }
@@ -435,11 +481,11 @@ fn read_udp<'a>(
     })
 }
 
-/// Name in the log each key of `endpoint`, a group's to join or a scout's to ask, that no link reads:
-/// those of its metadata, of which a group's link reads none
+/// Name in the log each key of `endpoint`, a group's to join or, with `scouts`, a scout's to ask, that
+/// is read for neither: those of its metadata, of which a group's link reads none
 /// ([`EndpointView::tell_unread_metadata`]), and of its config ([`EndpointView::admits_keys`]).
 /// Once, where it is opened.
-pub fn tell_unread_keys(endpoint: &str) {
+pub fn tell_unread_keys(endpoint: &str, scouts: bool) {
     let parts = read_endpoint(endpoint);
     parts.tell_unread_metadata();
     if parts.config.is_empty() {
@@ -451,7 +497,11 @@ pub fn tell_unread_keys(endpoint: &str) {
         parts.admits_keys(keys, &|pair| keys.reads(pair));
         return;
     }
-    let keys = udp_keys(PairRule::OF_THE_BUILD);
+    let keys = if scouts {
+        udp_keys(PairRule::OF_THE_BUILD)
+    } else {
+        group_keys(PairRule::OF_THE_BUILD)
+    };
     parts.admits_keys(keys, &|pair| keys.reads(pair));
 }
 
@@ -465,7 +515,7 @@ pub fn read_udp_endpoint(
     endpoint: &str,
     rule: PairRule,
 ) -> Result<UdpEndpoint<'_>, GroupLocatorError> {
-    read_udp(&read_endpoint(endpoint), rule)
+    read_udp(&read_endpoint(endpoint), udp_keys(rule), rule)
 }
 
 /// Read `endpoint` as the group a session joins, its metadata and its config read by `rule`,
@@ -495,7 +545,7 @@ pub fn parse_group_locator(
                 _ => GroupLocatorError::NotAGroup,
             });
     }
-    let read = read_udp(&parts, rule)?;
+    let read = read_udp(&parts, group_keys(rule), rule)?;
     if endpoint.len() > MAX_GROUP_ENDPOINT_LEN {
         return Err(GroupLocatorError::TooLong);
     }
@@ -836,6 +886,53 @@ mod tests {
                 .and_then(|group| group.udp().and_then(|group| group.joins().first().copied()));
             assert_eq!(ours, core, "{join}");
         }
+    }
+
+    /// A group's endpoint states the buffers of its sockets where the build sizes a link's: each is
+    /// read, the value the build's rule takes of a key written twice, a value that is no number
+    /// refused by its key as a group's other keys are, and an endpoint that states none (the
+    /// CONTROL) asks for none. A scout's endpoint opens no socket the keys size, so its reader reads
+    /// past them. Turned red by a group that reads past them, which opens on the host's default with
+    /// no refusal.
+    #[cfg(feature = "stream-socket-buffers")]
+    #[test]
+    fn a_group_reads_the_buffers_of_its_sockets() {
+        let buffers = |config: &str| {
+            let text = alloc::format!("udp/239.1.2.3:7447{config}");
+            parse_group_locator(&text, PairRule::OF_THE_BUILD)
+                .map(|read| read.udp().expect("a udp group").buffers())
+        };
+        let of = |send, receive| Ok(StreamBuffers { send, receive });
+        assert_eq!(buffers(""), of(None, None), "CONTROL");
+        assert_eq!(buffers("#iface=lo"), of(None, None), "CONTROL");
+        assert_eq!(
+            buffers("#iface=lo;so_rcvbuf=4000000"),
+            of(None, Some(4_000_000))
+        );
+        assert_eq!(
+            buffers("#so_sndbuf=8192;iface=lo;so_rcvbuf=65536"),
+            of(Some(8_192), Some(65_536))
+        );
+        let taken = if PairRule::OF_THE_BUILD.is_pico() {
+            2
+        } else {
+            1
+        };
+        assert_eq!(buffers("#so_rcvbuf=1;so_rcvbuf=2"), of(None, Some(taken)));
+        for (config, key) in [
+            ("#so_rcvbuf=big", "so_rcvbuf"),
+            ("#so_rcvbuf=", "so_rcvbuf"),
+            ("#so_sndbuf=-1", "so_sndbuf"),
+        ] {
+            assert_eq!(
+                buffers(config),
+                Err(GroupLocatorError::BadValue(key)),
+                "{config}"
+            );
+        }
+        let scout = "udp/224.0.0.224:7446#so_rcvbuf=big;iface=lo";
+        let read = read_udp_endpoint(scout, PairRule::OF_THE_BUILD).expect("a scout's");
+        assert_eq!(read.iface(), Some("lo"));
     }
 
     /// Only a `udp/` locator of a multicast address names a group, the scheme read whole and in
