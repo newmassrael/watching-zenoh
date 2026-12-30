@@ -1073,7 +1073,15 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * The queries of an advanced subscriber end once no answer came for
  * query_timeout_ms, counted from the last answer that did, or the last fragment
  * of one: a history or a recovery that goes on coming is heard whole, however
- * long it takes. One its
+ * long it takes, where no live sample waits for it. One waits for ten times
+ * query_timeout_ms at the most, and then until the next answer comes: what is
+ * held of its publisher is delivered in order and each live sample after it as
+ * it comes, a hole told. What is late of that history is not delivered: a
+ * sequenced source's is told to the miss listeners, any other is counted
+ * (zext_advanced_subscriber_get_losses), and one none of which came by then
+ * counts one. Each sample of a sequenced source delivered in its turn begins
+ * the time anew, as that many fewer are to come. That there is an end is since
+ * revision @abi-revision(history-wait-bounded). One its
  * link was cut from is asked for again of the next node that comes, and a history
  * with an error among its replies, one of them longer than the longest message
  * the session takes, or on whose link or in whose group a message was lost, at
