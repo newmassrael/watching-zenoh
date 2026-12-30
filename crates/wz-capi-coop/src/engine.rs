@@ -32526,6 +32526,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let core = &mut held.0;
         /// The tag of a link's peer, and of the session's own queryables.
+        #[cfg(any(feature = "listen", feature = "local-queryable", wz_own_snapshot))]
         const LINK: u64 = 0;
         // None says that it was asked.
         let mut heard = None;
@@ -32580,7 +32581,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "local-queryable",
             wz_own_snapshot
         )))]
-        let _ = (owner, node, since, names_node, LINK);
+        let _ = (owner, node, names_node);
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let _ = since;
         if heard == Some(FaceHeard::BehindACall) {
             core.engine.get_room.awaits_call();
         }
