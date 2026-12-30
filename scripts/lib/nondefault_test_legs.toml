@@ -4122,6 +4122,13 @@
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 read-team" = ""
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 transport-multilink" = ""
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 udp-listen" = ""
+
+# The link an owner of a read team's faces (`read-team`) found ended, let go of by the owner's set.
+"wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7" = "wz-capi-coop|hook|tests::listen::an_owner_asks_once_for_a_link_that_ended|"
+"wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7 listen" = ""
+"wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7 query" = ""
+"wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7 queryable" = ""
+"wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7 read-team" = ""
 "wz-capi-coop:tests::listen::searches:::ce660b0f" = "wz-capi-coop|lane|tests::listen::searches::|"
 "wz-capi-coop:tests::listen::searches:::ce660b0f driven-reader" = ""
 "wz-capi-coop:tests::listen::searches:::ce660b0f interest-answer" = ""
