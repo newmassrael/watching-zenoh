@@ -306,6 +306,66 @@ fn members_that_open_together_say_no_join_for_each_ask() {
     });
 }
 
+/// A session says one JOIN for the first of a node, none for the next, and none for each ask of a node
+/// that answers none, which it asks on and on; and members that open together say what they do as they
+/// open and none for asking one another again. The groups' own beats lie past what the test reads. The
+/// CONTROLs are the asks. Turned red by a JOIN ahead of an ask by the lease (`GroupStep::own_sends`,
+/// `MulticastDispatcher::note_ask_due`). Run under each seed of `SEEDS`.
+#[test]
+fn an_ask_made_again_takes_no_join_ahead() {
+    const WINDOW_MS: u64 = 1_000;
+    const COUNT: u8 = 8;
+    each_seed(|seed| {
+        for lease_ms in [1_000, 4_000, 10_000] {
+            let turns = Turns::new(seed);
+            let opens = |network: &Arc<Network>, member| {
+                let mut config = member_config(member, GROUP);
+                config.groups[0].profile.join_interval_ms = 600_000;
+                config.groups[0].profile.lease_ms = lease_ms;
+                turns.open(network, member, config).expect("it joins")
+            };
+            let network = Arc::new(Network::default());
+            let session = opens(&network, 1);
+            turns.for_ms(3 * WINDOW_MS);
+            let mut joins = Vec::new();
+            for _ in 0..4 * lease_ms / WINDOW_MS {
+                let before = network.beacons_of(1);
+                hand_in(&network, 1, STOCK, &beacon(STOCK));
+                turns.for_ms(WINDOW_MS);
+                joins.push(network.beacons_of(1) - before);
+            }
+            let mut expected = vec![0; joins.len()];
+            expected[0] = 1;
+            assert_eq!(joins, expected, "a lease of {lease_ms} ms");
+            let asks = asks_of(&network, 1);
+            assert!(asks > 5, "CONTROL: {asks} asks, a lease of {lease_ms} ms");
+            SessionDrive::close(&*session);
+
+            let network = Arc::new(Network::default());
+            network.keeps.store(true, Ordering::SeqCst);
+            let members: Vec<_> = (1..=COUNT).map(|nth| opens(&network, nth)).collect();
+            let joins = || (1..=COUNT).map(|member| network.beacons_of(member));
+            turns.for_ms(WINDOW_MS);
+            let opened: Vec<usize> = joins().collect();
+            let most = (1..=usize::from(COUNT)).rev();
+            assert!(
+                opened.iter().zip(most).all(|(joins, most)| *joins <= most),
+                "as they open: {opened:?}, a lease of {lease_ms} ms"
+            );
+            turns.for_ms(3 * lease_ms);
+            let later: Vec<usize> = joins().collect();
+            assert_eq!(later, opened, "at rest, a lease of {lease_ms} ms");
+            let asks: Vec<usize> = (1..=COUNT)
+                .map(|member| asks_of(&network, member))
+                .collect();
+            assert!(asks[0] > 1, "CONTROL: {asks:?}, a lease of {lease_ms} ms");
+            for session in &members {
+                SessionDrive::close(&**session);
+            }
+        }
+    });
+}
+
 /// What a get heard: the kind and the payload of each reply, and whether it ended.
 #[cfg(all(feature = "query", feature = "queryable"))]
 type Heard = Arc<Mutex<(Vec<(wz_session_core::reply_sink::ReplyKind, Vec<u8>)>, bool)>>;

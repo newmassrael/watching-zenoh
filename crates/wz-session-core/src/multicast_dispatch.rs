@@ -1114,8 +1114,8 @@ const JOIN_SOON_MOST: u8 = 128;
 
 /// The least, in milliseconds, between two asks for what a node did not answer in a lease, whose own
 /// length is the least where that is more: zenoh-pico's interval between two JOINs. One that answers
-/// no Interest is asked for as long as it stands, by the JOIN, the ask and the end of the ask before
-/// it, and each other member answers it.
+/// no Interest is asked for as long as it stands, by the ask and the end of the ask before it, and
+/// each other member answers it.
 const ASK_APART_MS: u64 = 2_500;
 
 /// When what a node declared is asked for again, each datagram of the ask and of the answer being one
@@ -1133,7 +1133,7 @@ impl AskAgain {
     const APART: u8 = 0xf;
     /// Beside them: the JOIN ahead of the first ask has yet to leave.
     const FIRST: u8 = 1 << 4;
-    /// The JOIN of a beat left, and the host has yet to ask behind it.
+    /// The ask of a beat is due, and the host has yet to make it.
     const ASKS: u8 = 1 << 5;
     /// The last beat is over, and the host has yet to let go of what was asked for.
     const OVER: u8 = 1 << 6;
@@ -1202,7 +1202,7 @@ impl AskAgain {
         }
     }
 
-    /// When the JOIN of the next leaves, `paused_ms` being one beat of the lease `lease_ms` after the
+    /// When the next is due, `paused_ms` being one beat of the lease `lease_ms` after the
     /// last ask: `u64::MAX` for none.
     fn due_ms(&self, paused_ms: u64, lease_ms: u64) -> u64 {
         let beat_ms = lease_ms / NodeDebt::PAUSE_OF_LEASE;
@@ -1218,8 +1218,8 @@ impl AskAgain {
         }
     }
 
-    /// A JOIN left at `now_ms`, `due_ms` being [`Self::due_ms`]: how many beats are over by it, and
-    /// whether an ask goes behind it, which the host is told of ([`Self::tells`]) but for the first.
+    /// It is `now_ms`, or a JOIN left by it, `due_ms` being [`Self::due_ms`]: how many beats are over,
+    /// and whether an ask is due, which the host is told of ([`Self::tells`]) but for the first.
     /// `None` where nothing is due.
     fn joined(&mut self, now_ms: u64, due_ms: u64) -> Option<(u8, bool)> {
         let held = *self.0.get_mut();
@@ -4051,13 +4051,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         })
     }
 
-    /// When the JOIN the session owes the group leaves, on its step's clock: 0 at once, `u64::MAX`
-    /// where it owes none, and is to ask no node again.
+    /// When the JOIN the session owes the group leaves, on its step's clock, or, where it owes none
+    /// ([`Self::owes_join`]), the next ask by the lease, which takes none ahead
+    /// ([`Self::note_ask_due`]): 0 at once, `u64::MAX` for neither.
     pub fn join_due_ms(&self) -> u64 {
         join_due_ms(&self.owes_join, self.asks_from_ms, self.config.lease_ms)
     }
 
-    /// Whether the session owes the group a JOIN, and not one ahead of an ask alone.
+    /// Whether the session owes the group a JOIN.
     pub fn owes_join(&self) -> bool {
         !self.owes_join.is(JoinDebt::NONE)
     }
@@ -4109,9 +4110,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The session's JOIN left by `now_ms`, and whether to every member met by now (`to_all`), or
     /// one was met since that may not have heard it.
     pub fn note_joined(&mut self, now_ms: u64, to_all: bool) {
+        self.owes_join.left(now_ms, to_all);
+        self.note_ask_due(now_ms);
+    }
+
+    /// Have the host told to ask again where the lease has it do so by `now_ms`
+    /// ([`Self::takes_ask`]), with no JOIN ahead of it but the one a first ask waits for.
+    pub fn note_ask_due(&mut self, now_ms: u64) {
         let lease_ms = self.config.lease_ms;
         let due_ms = self.owes_join.again.due_ms(self.asks_from_ms, lease_ms);
-        self.owes_join.left(now_ms, to_all);
         if self.owes_join.again.left() == 0 {
             return;
         }
@@ -4172,7 +4179,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.peers.iter().any(|peer| peer.debt.owed())
     }
 
-    /// Whether the group is to be asked again now, behind a JOIN that left, or what was asked for let
+    /// Whether the group is to be asked again now, or what was asked for let
     /// go of ([`Self::takes_overdue`]): told once.
     pub fn takes_ask(&self) -> bool {
         self.owes_join.again.tells()
