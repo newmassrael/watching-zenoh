@@ -118,7 +118,7 @@ mod watched {
                     }
                     DeclWatchEvent::Undeclared { id, .. } => Seen::Undeclared(id),
                     DeclWatchEvent::Synced { .. } => Seen::Synced,
-                    DeclWatchEvent::Lost { count } => Seen::Lost(count),
+                    DeclWatchEvent::Lost { count, .. } => Seen::Lost(count),
                 };
                 into.lock().push(Told {
                     what,
@@ -239,7 +239,7 @@ mod watched {
                     DeclWatchEvent::Declared { id, keyexpr, .. } => {
                         format!("declared {id} {keyexpr}")
                     }
-                    DeclWatchEvent::Lost { count } => format!("lost {count}"),
+                    DeclWatchEvent::Lost { count, .. } => format!("lost {count}"),
                     _ => "other".to_owned(),
                 };
                 into.lock().push(what);
@@ -754,6 +754,101 @@ mod watched {
                     Some("demo/k/held".to_owned())
                 ]
             );
+        });
+    }
+
+    /// Limits that keep one declaration of a kind for each peer, or `None` where the build states no
+    /// lower quota than its own or takes no two watches.
+    fn one_row_each() -> Option<wz_session_core::limits::SessionLimits> {
+        use wz_session_core::limit_binding::Quota;
+        let mut limits = wz_session_core::limits::SessionLimits::defaults();
+        let two = wz_session_core::caps::MAX_DECL_WATCHES > 1;
+        (two && limits.select_max_remote_decls(Quota::at_most(1)).is_ok()).then_some(limits)
+    }
+
+    /// A declaration the session keeps no row of is told as the loss of one to each watch it would
+    /// have been told to, in its place among the events: after what the peer declared before it and
+    /// ahead of what it declares after. A watch on another key hears nothing of it. The CONTROL is what
+    /// that watch is told once the peer declares on its key. Turned red by a refusal told to the log
+    /// alone (`DeclSink::on_refused`), one told to every watch whatever its key, or one told past the
+    /// room, behind what came after.
+    #[test]
+    fn a_declaration_no_row_was_kept_of_is_told_as_a_loss() {
+        let Some(limits) = one_row_each() else {
+            return;
+        };
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config().under(limits));
+            let (every, elsewhere) = (Log::new(), Log::new());
+            watch(&engine, DeclPlane::Subscribers, &every);
+            watch_on(&engine, DeclPlane::Subscribers, Some("other/a"), &elsewhere);
+            // The one row, a declaration past it, and the row's own declared anew on another key.
+            for (id, key) in [(1, "demo/w/a"), (2, "demo/w/b"), (1, "other/a")] {
+                router.send(Command::DeclareSubscriber(id, key));
+            }
+            let last = Seen::Declared(1, "other/a".to_owned());
+            sim.reads_until(&engine, "the last declaration", || {
+                every.has(&last) && elsewhere.has(&last)
+            });
+            sim.rest(&engine);
+            assert_eq!(
+                every.events(),
+                [
+                    Seen::Declared(1, "demo/w/a".to_owned()),
+                    Seen::Lost(1),
+                    last.clone()
+                ]
+            );
+            let live = Some(DeclPhase::Live);
+            assert_eq!(every.phases(), [live, None, live], "lost as it came");
+            assert_eq!(elsewhere.events(), [last], "none on its key was refused");
+        });
+    }
+
+    /// A watch declared once a peer's rows miss what it declared is told what they hold, then once
+    /// that they miss some, and nothing more until the peer declares again: its count is the one peer
+    /// and its phase that of the catch-up. It is so whatever the watch's key, as nobody kept the key
+    /// missed. The CONTROL is a watch declared before the refusal, whose catch-up ends in silence.
+    /// Turned red by a catch-up that ends as whole over rows that are not (`missed_by`).
+    #[test]
+    fn a_watch_declared_late_is_told_the_rows_miss_some() {
+        let Some(limits) = one_row_each() else {
+            return;
+        };
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config().under(limits));
+            router.send(Command::DeclareSubscriber(1, "demo/w/a"));
+            sim.rest(&engine);
+            let early = Log::new();
+            let first = watch(&engine, DeclPlane::Subscribers, &early);
+            sim.rest(&engine);
+            let held = Seen::Declared(1, "demo/w/a".to_owned());
+            assert_eq!(early.events(), [held.clone()], "CONTROL: none is missed");
+            router.send(Command::DeclareSubscriber(2, "demo/w/b"));
+            sim.reads_until(&engine, "the refusal", || early.has(&Seen::Lost(1)));
+            assert_ne!(engine.undeclare_entity(first), Retraction::Unknown);
+
+            for (key, told) in [
+                (None, vec![held, Seen::Lost(1)]),
+                (Some("other/a"), vec![Seen::Lost(1)]),
+            ] {
+                let late = Log::new();
+                let row = watch_on(&engine, DeclPlane::Subscribers, key, &late);
+                sim.rest(&engine);
+                assert_eq!(late.events(), told, "{key:?}");
+                assert!(
+                    late.phases()
+                        .iter()
+                        .all(|phase| *phase == Some(DeclPhase::Initial)),
+                    "{:?}",
+                    late.phases()
+                );
+                assert_ne!(engine.undeclare_entity(row), Retraction::Unknown);
+            }
         });
     }
 

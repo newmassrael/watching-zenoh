@@ -48,10 +48,11 @@ typedef uint8_t zext_declaration_event_kind_t;
 
 /* When an event's declaration was made, against the listener. */
 typedef uint8_t zext_declaration_phase_t;
-/* a _LOST, which may span both */
+/* a _LOST of events or of declarations made since, which may span both */
 #define ZEXT_DECLARATION_PHASE_UNSTATED ((zext_declaration_phase_t)0)
 /* the peer held it when the listener was declared: told in the listener's
- * catch-up, ahead of every live event */
+ * catch-up, ahead of every live event. Of a _LOST: the library holds fewer
+ * declarations than the peers made */
 #define ZEXT_DECLARATION_PHASE_INITIAL ((zext_declaration_phase_t)1)
 /* made after, and every _UNDECLARED and _SYNCED */
 #define ZEXT_DECLARATION_PHASE_LIVE ((zext_declaration_phase_t)2)
@@ -110,9 +111,17 @@ typedef uint8_t zext_token_phase_t;
  * retraction may come among them, then what the peers declare and retract from
  * then on, on every link the session holds and every link that comes up later.
  * Each declaration is told once, or, when the library had no room to hold the
- * events a listener is owed, the listener is told how many it lost
- * (ZEXT_DECLARATION_LOST, the count in id) ahead of its next event. A
- * listener of tokens hears only what comes after it is declared. A listener
+ * events a listener is owed, or none in the session's tables for a declaration
+ * the listener would have been told (MAX_REMOTE_DECLS,
+ * SESSION_MAX_REMOTE_DECLS, KEY_ARENA_BYTES), the listener is told how many it
+ * lost (ZEXT_DECLARATION_LOST, the count in id) ahead of its next event. One
+ * declared where the tables already miss a declaration of a peer's is told so
+ * once, after all they do hold: a ZEXT_DECLARATION_LOST of phase
+ * ZEXT_DECLARATION_PHASE_INITIAL, whose count is at least one for each such
+ * peer, whatever the listener's key. A listener declared again is told the
+ * declarations the tables hold, those lost to a listener among them, and never
+ * those they miss. A listener of tokens hears only what comes after it is
+ * declared, each token whether or not the tables hold it. A listener
  * declared after a link's peer finished its initial declarations is not told
  * ZEXT_DECLARATION_SYNCED for that link. A link that is lost tells no
  * undeclaration for what its peer held, and the members of a multicast group
@@ -139,7 +148,8 @@ typedef struct zext_declaration_event_t {
   uint8_t reserved[5]; /* zero */
   uint64_t id;       /* the id the peer declared the entity under, which its
                         undeclaration names again; 0 for _SYNCED; the
-                        count of events lost for _LOST */
+                        count of events lost for _LOST, and with the phase
+                        _INITIAL at least how many declarations are missed */
   const char *keyexpr; /* the key of a _DECLARED, and of the declaration an
                           _UNDECLARED retracts where the library knows it
                           (a subscriber's or a queryable's); not

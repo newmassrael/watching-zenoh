@@ -474,7 +474,7 @@ fn declaration_event_of(event: DeclWatchEvent<'_>) -> DeclarationEvent {
             peer,
         },
         DeclWatchEvent::Synced { .. } => DeclarationEvent::Synced { peer },
-        DeclWatchEvent::Lost { count } => DeclarationEvent::Lost { count },
+        DeclWatchEvent::Lost { count, initial } => DeclarationEvent::Lost { count, initial },
     }
 }
 

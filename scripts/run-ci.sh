@@ -22136,7 +22136,8 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     # that allocates nothing. One test at a time: each sweep runs its own processes in parallel.
     # Run in two forms: the fewest capabilities the legs need, and the preset's default build, so a
     # link the heap has no room for meets the default's own allocations at the open, with the
-    # pre-shared key a `tls/` port is made of. Both name the library's threads
+    # pre-shared key a `tls/` port is made of and the tables of a node whose messages are protected
+    # end to end. Both name the library's threads
     # (`thread-names`): a sweep tells the allocations of a call apart by the thread that made each.
     wz_test_args wz-capi-pico allocation_faults
     _runci_leg allocation-faults -- _runci_guarded_test "S allocation faults, cooperative engine" \
@@ -22145,7 +22146,7 @@ print(found[0])')" || [[ -z "$bin" ]]; then
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
     wz_test_args wz-capi-pico allocation_faults
     _runci_leg allocation-faults-default -- _runci_guarded_test "S allocation faults, default build" \
-        cargo test -p wz-capi-pico --features app-transport,thread-names,link-tls-psk \
+        cargo test -p wz-capi-pico --features app-transport,thread-names,link-tls-psk,config-e2e \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
 
     # The link legs (`crates/wz-integration-tests/tests/it/files/pico_link_qos_on_wz_capi.rs`): one

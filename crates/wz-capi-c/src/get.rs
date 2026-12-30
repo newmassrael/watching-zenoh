@@ -30,7 +30,8 @@
 
 use std::ffi::{c_char, c_int, c_void, CStr};
 
-use wz_session_core::query_options::QueryOptions;
+use wz_session_core::bounded::heap_box;
+use wz_session_core::query_options::{QueryOptions, QueryOptionsOf};
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 use wz_session_core::sample::SampleKind;
 
@@ -41,7 +42,7 @@ use crate::abi::{
     z_moved_reply_t, z_owned_closure_reply_t, z_owned_reply_err_t, z_owned_reply_t, Handle,
     Z_SAMPLE_KIND_PUT,
 };
-use crate::bytes::{BytesState, Payload};
+use crate::bytes::{lent_run, BytesState, Payload};
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
@@ -54,10 +55,13 @@ use wz_capi_port::cancellation::CancellationToken;
 use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::lodge::Strong;
 use wz_capi_port::SessionApi;
-use wz_capi_port::{Refusal, ReplyCallback};
+use wz_capi_port::{CCall, Refusal, ReplyCallback};
 
 /// The Rust-side wrapper a get's per-face reply callbacks share.
 pub(crate) type CReplyClosure = FfiClosure<z_closure_reply_callback_t>;
+
+/// The function of a C reply closure ([`z_closure_reply_callback_t`]).
+type ReplyFn = unsafe extern "C" fn(*mut z_loaned_reply_t, *mut c_void);
 
 // A get's `call` runs on the drive task for what a peer answers and inside the `z_get` for what
 // the session's own queryable answers, as zenoh-c runs it; the closure's contract covers both
@@ -316,8 +320,15 @@ pub(crate) struct ReplyMarshal {
 }
 
 impl ReplyMarshal {
-    /// Build the marshal for one inbound reply, cached views still UNBOUND.
-    fn new(view: &ReplyRef<'_>) -> Self {
+    /// Build the marshal for one inbound reply, cached views still UNBOUND, with the key, the
+    /// payload and the attachment LENT where the session holds them, as a sample's marshal lends
+    /// them (`SampleMarshal::reload`): a holder that keeps the reply past the call copies them
+    /// then ([`Self::deep_copy`]). `None` when what the reply holds lies in several slices and
+    /// the heap has no room for them together.
+    ///
+    /// # Safety
+    /// The marshal goes before `view`'s borrow ends.
+    unsafe fn lending(view: &ReplyRef<'_>) -> Option<Self> {
         let reply = *view;
         let kind = reply.kind;
         let is_ok = !matches!(kind, ReplyKind::Err);
@@ -330,16 +341,24 @@ impl ReplyMarshal {
         // reply, exactly as a sample's payload does (R3052). Copying it out is what made
         // `z_bytes_as_loaned_shm(z_sample_payload(z_reply_ok(..)))` answer `Z_EINVAL` for a
         // reply the real library answers with a buffer.
-        let (sample_payload, err_payload): (Payload, Vec<u8>) = match kind {
+        let none = || Payload::Owned(Vec::new());
+        let (sample_payload, err_payload) = match kind {
             ReplyKind::Put => (
                 match reply.payload_shared {
                     Some(shared) => Payload::Shared(shared.clone()),
-                    None => Payload::Owned(reply.payload.to_vec()),
+                    // SAFETY: the caller's contract.
+                    None => unsafe { lent_run(&reply.payload) }?,
                 },
-                Vec::new(),
+                none(),
             ),
-            ReplyKind::Del => (Payload::Owned(Vec::new()), Vec::new()),
-            ReplyKind::Err => (Payload::Owned(Vec::new()), reply.payload.to_vec()),
+            ReplyKind::Del => (none(), none()),
+            // SAFETY: the caller's contract.
+            ReplyKind::Err => (none(), unsafe { lent_run(&reply.payload) }?),
+        };
+        let attachment = match reply.attachment.as_ref() {
+            // SAFETY: the caller's contract.
+            Some(attachment) => Some(unsafe { lent_run(attachment) }?),
+            None => None,
         };
         // The record holds the encoding of the arm the reply is: the value's rides the sample,
         // the error's the err arm.
@@ -353,11 +372,11 @@ impl ReplyMarshal {
             // side must gate on `z_reply_is_ok` before `z_reply_ok`).
             _ => Z_SAMPLE_KIND_PUT,
         };
-        Self {
+        Some(Self {
             me: 0,
             is_ok,
             sample: SampleMarshal::new(
-                reply.keyexpr.to_owned(),
+                String::new(),
                 sample_payload,
                 sample_kind,
                 // R311y568 — [`SampleMeta`] rather than eight positional
@@ -367,7 +386,7 @@ impl ReplyMarshal {
                     // The reply's attachment rides its sample: it is carried on
                     // the Put reply's inner body, and dropping it here would
                     // make a foreign queryable's metadata invisible.
-                    .with_attachment(reply.attachment.map(|attachment| attachment.to_vec()))
+                    .with_attachment(attachment)
                     // R311y557 — a reply's sample carries its timestamp too,
                     // read through the same `z_sample_timestamp` accessor.
                     .with_timestamp(reply.timestamp.map(|stamp| {
@@ -384,8 +403,9 @@ impl ReplyMarshal {
                     // R311y568 — the Put arm's E-flag, so `z_sample_encoding` on
                     // `z_reply_ok(reply)` reports what the queryable stamped.
                     .with_encoding(encoding_hint_from_wire(put_encoding)),
-            ),
-            err_payload: BytesState::whole(err_payload),
+            )
+            .lending_key(reply.keyexpr),
+            err_payload: BytesState::of(err_payload),
             err_encoding: encoding_hint_from_wire(err_encoding)
                 .unwrap_or_else(crate::encoding::default_encoding),
             loaned_err_payload: z_loaned_bytes_t::null_value(),
@@ -397,7 +417,7 @@ impl ReplyMarshal {
                     zid: crate::zid::z_id_t::from_wire(zid),
                     eid,
                 }),
-        }
+        })
     }
 
     /// Point every cached view at this marshal's own fields.
@@ -476,26 +496,35 @@ pub(crate) unsafe fn escape_reply(src: *const z_loaned_reply_t) -> Handle {
     let Some(copy) = marshal.deep_copy() else {
         return std::ptr::null_mut();
     };
-    let mut boxed = Box::new(copy);
+    let Ok(mut boxed) = heap_box(|| copy) else {
+        return std::ptr::null_mut();
+    };
     boxed.bind();
     Box::into_raw(boxed) as Handle
 }
 
-/// Fire the C reply callback for one reply the get's row admitted.
-pub(crate) fn fire_reply(closure: &CReplyClosure, view: &ReplyRef<'_>) {
-    let Some(call) = closure.callback() else {
+/// The marshal of a get's C closure ([`reply_callback`]): hand `call` one reply the get's row
+/// admitted. A reply that lies in several slices the heap has no room for together is not handed
+/// over.
+///
+/// # Safety
+/// `call` is the `z_closure_reply_callback_t` function [`reply_callback`] erased, and `context` its
+/// closure's.
+unsafe fn fire_reply(call: CCall, context: *mut c_void, view: &ReplyRef<'_>) {
+    // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
+    let call = unsafe { core::mem::transmute::<CCall, ReplyFn>(call) };
+    // SAFETY: the marshal goes with this call, inside the borrow of `view`.
+    let Some(mut marshal) = (unsafe { ReplyMarshal::lending(view) }) else {
         return;
     };
-    let mut marshal = ReplyMarshal::new(view);
-    // Bind AFTER the move out of `new` — final address only here.
+    // Bind AFTER the move out of `lending` — final address only here.
     marshal.bind();
     let reply_ptr = &mut marshal as *mut ReplyMarshal as *mut z_loaned_reply_t;
-    let ctx = closure.context();
     // SAFETY: `call` is the C callback and `marshal` outlives it; the borrowed
     // reply is valid only for its duration. A panic unwinding across the C
     // boundary is UB, so it is caught.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        call(reply_ptr, ctx);
+        call(reply_ptr, context);
     }));
 }
 
@@ -719,7 +748,9 @@ pub unsafe extern "C" fn z_reply_err_clone(
         let Some(copy) = m.deep_copy() else {
             return;
         };
-        let mut boxed = Box::new(copy);
+        let Ok(mut boxed) = heap_box(|| copy) else {
+            return;
+        };
         boxed.bind();
         // SAFETY: `dst` is writable per the caller's contract.
         unsafe {
@@ -1037,16 +1068,16 @@ pub unsafe extern "C" fn z_reply_drop(this_: *mut z_moved_reply_t) {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn issue_get(
     engine: &crate::session::Engine,
-    keyexpr: String,
-    parameters: Option<Vec<u8>>,
-    opts: QueryOptions,
+    keyexpr: &str,
+    parameters: Option<&[u8]>,
+    opts: QueryOptionsOf<'_>,
     value: crate::bytes::ValueChunk,
     callback: ReplyCallback,
     owner: Option<wz_capi_port::GetsOwner>,
     token: Option<CancelToken>,
 ) -> ZResult {
     let opts = match parameters {
-        Some(params) if !params.is_empty() => opts.with_parameters(params),
+        Some(params) if !params.is_empty() => opts.with_parameters_lent(params),
         _ => opts,
     };
     #[cfg(all(
@@ -1054,7 +1085,7 @@ pub(crate) fn issue_get(
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     if let Some(buffer) = value {
-        return issue_shm_get(engine, &keyexpr, opts, buffer, callback, owner, token);
+        return issue_shm_get(engine, keyexpr, opts, buffer, callback, owner, token);
     }
     #[cfg(not(all(
         feature = "zenoh-c-shared-memory",
@@ -1066,7 +1097,7 @@ pub(crate) fn issue_get(
     let wire = wz_capi_port::WireKey::literal();
     // The query written where the order holds it, the one record of the get.
     let order = wz_capi_port::GetOrder::plain(
-        &keyexpr,
+        keyexpr,
         &wire,
         wz_capi_port::GetOf::Query(wz_session_core::query_parts::QueryAsk {
             owner,
@@ -1080,9 +1111,16 @@ pub(crate) fn issue_get(
 
 /// The get's one callback, made of its C closure: each reply the get's row admitted is handed to
 /// the C function through [`fire_reply`], and the engine's letting go of it, the get's end, runs
-/// the closure's `drop(context)`.
+/// the closure's `drop(context)`. The closure's words lie in the callback itself, so none of the
+/// heap is asked for them.
 pub(crate) fn reply_callback(closure: CReplyClosure) -> ReplyCallback {
-    ReplyCallback::shared(move |view: &ReplyRef<'_>| fire_reply(&closure, view))
+    let (call, context, drop) = closure.into_parts();
+    // SAFETY: two function pointers of one size; `fire_reply` alone calls it, as the type it is
+    // erased from here.
+    let call = call.map(|call| unsafe { core::mem::transmute::<ReplyFn, CCall>(call) });
+    // SAFETY: zenoh-c's closure contract (`crate::ffi::CClosure`): the context is usable from any
+    // thread, and the drop runs once, after the last call, which the callback owes from here.
+    unsafe { ReplyCallback::c(fire_reply, call, context, drop, None) }
 }
 
 /// The code a get answers for what the engine made of it: `Z_OK` for a get it took, a zero-leg
@@ -1116,7 +1154,7 @@ pub(crate) fn get_answer(issued: Result<usize, Refusal>) -> ZResult {
 fn issue_shm_get(
     engine: &crate::session::Engine,
     keyexpr: &str,
-    opts: QueryOptions,
+    opts: QueryOptionsOf<'_>,
     value: wz_session_core::extshm::ShmSendHandle,
     callback: ReplyCallback,
     owner: Option<wz_capi_port::GetsOwner>,
@@ -1146,11 +1184,11 @@ fn issue_shm_get(
     feature = "zenoh-c-shared-memory",
     not(feature = "zenoh-c-no-unstable-api")
 ))]
-pub(crate) fn with_promoted_value(
-    mut opts: QueryOptions,
+pub(crate) fn with_promoted_value<'a>(
+    mut opts: QueryOptionsOf<'a>,
     value: crate::bytes::ValueChunk,
     promote: impl FnOnce(&[u8]) -> Option<wz_session_core::extshm::ShmSendHandle>,
-) -> (QueryOptions, crate::bytes::ValueChunk) {
+) -> (QueryOptionsOf<'a>, crate::bytes::ValueChunk) {
     if value.is_some() {
         return (opts, value);
     }
@@ -1176,34 +1214,73 @@ pub(crate) fn with_session_timeout(opts: QueryOptions, session_ms: u32) -> Query
 /// A token a get was handed, one count of the token both C ABIs share.
 pub(crate) type CancelToken = Strong<CancellationToken>;
 
+/// The bytes a get's options moved in, its value and its attachment, held as they were for as long
+/// as the get is being asked: it reads them where they are, so none is copied for it.
+#[derive(Default)]
+pub(crate) struct Carried {
+    value: Option<Payload>,
+    attachment: Option<Payload>,
+}
+
+impl Carried {
+    /// Take the value and the attachment out of a get's options, and beside them the chunk of
+    /// shared memory the value is, when it is one (R3059): it is not bytes the options hold, and
+    /// the fan-out hands it to each leg beside them.
+    ///
+    /// # Safety
+    /// Both must be null or valid moved bytes, which are consumed.
+    pub(crate) unsafe fn take(
+        value: *mut z_moved_bytes_t,
+        attachment: *mut z_moved_bytes_t,
+    ) -> (Self, crate::bytes::ValueChunk) {
+        // SAFETY: the caller's contract, for both.
+        let ((value, chunk), attachment) = unsafe {
+            (
+                crate::bytes::take_query_value(value),
+                crate::bytes::take_payload(attachment),
+            )
+        };
+        (Self { value, attachment }, chunk)
+    }
+
+    /// `opts` carrying what was moved in, read here for as long as the get is being asked.
+    pub(crate) fn lent<'a>(&'a self, opts: QueryOptionsOf<'a>) -> QueryOptionsOf<'a> {
+        let opts = match self.value.as_deref() {
+            Some(value) => opts.with_payload_lent(value),
+            None => opts,
+        };
+        match self.attachment.as_deref() {
+            Some(attachment) => opts.with_attachment_lent(attachment),
+            None => opts,
+        }
+    }
+}
+
 /// Turn a `z_get_options_t` into wz [`QueryOptions`], or `Z_EINVAL` for a value of an enum field
-/// the enum does not name.
+/// the enum does not name, with what it moved in beside them ([`Carried::take`]).
 ///
 /// A NULL pointer is upstream's "defaults", not an error.
-///
-/// The second half of the answer is the chunk of shared memory the query's value is, when
-/// it is one (R3059): it is not in the [`QueryOptions`], whose `payload` slot is bytes, and
-/// the fan-out hands it to each leg beside them.
 ///
 /// # Safety
 /// `options` must be null or a valid get options struct; its `payload` and
 /// `attachment` are CONSUMED.
 unsafe fn get_options(
     options: *mut z_get_options_t,
-) -> (Result<QueryOptions, ZResult>, crate::bytes::ValueChunk) {
+) -> (
+    Result<QueryOptions, ZResult>,
+    Carried,
+    crate::bytes::ValueChunk,
+) {
     let mut opts = QueryOptions::default();
     if options.is_null() {
-        return (Ok(opts), None);
+        return (Ok(opts), Carried::default(), None);
     }
     // SAFETY: the caller's contract.
     let o = unsafe { &mut *options };
     // The owned fields are taken whatever the enum fields read, so a refused get consumes them as
     // a sent one does; the fields are read last, by the body a querier's are read through.
     // SAFETY: the caller's contract — both are moved values this consumes.
-    let (value_bytes, value_chunk) = unsafe { crate::bytes::take_query_value(o.payload) };
-    if let Some(payload) = value_bytes {
-        opts = opts.with_payload(payload);
-    }
+    let (carried, value_chunk) = unsafe { Carried::take(o.payload, o.attachment) };
     // R311y547 — the query VALUE's encoding. `payload` + `encoding` collapse
     // into the wire `_z_value_t` pair that `QueryMetadata::value` threads onto
     // `RequestQueryBuilder::query_value` (the Q_B / Q_E value ext 0x03), so a
@@ -1213,9 +1290,6 @@ unsafe fn get_options(
     // SAFETY: the caller's contract.
     if let Some(hint) = unsafe { crate::encoding::take_stated_encoding(&mut o.encoding) } {
         opts = opts.with_encoding(hint);
-    }
-    if let Some(attachment) = unsafe { crate::bytes::take_payload(o.attachment) } {
-        opts = opts.with_attachment(attachment);
     }
     // R311y563 — the query's SOURCE INFO (the Query body's ext 0x01). TAKEN,
     // not read: upstream types it `z_moved_source_info_t*`, so ownership
@@ -1246,7 +1320,7 @@ unsafe fn get_options(
                 o.allowed_destination,
             )
         });
-    (stated, value_chunk)
+    (stated, carried, value_chunk)
 }
 
 /// Let go of what `options` moves, for a door over [`z_get`] that refuses before it issues one.
@@ -1406,35 +1480,37 @@ pub unsafe extern "C" fn z_get_with_parameters_substr(
     }
 }
 
-/// A NUL-terminated selector as owned bytes, or `None` for a null pointer.
+/// The bytes of a NUL-terminated selector where the program keeps them, or `None` for a null
+/// pointer.
 ///
 /// # Safety
-/// `parameters` must be null or NUL-terminated.
-pub(crate) unsafe fn nul_terminated(parameters: *const c_char) -> Option<Vec<u8>> {
+/// `parameters` must be null or NUL-terminated, and stay as it is for `'a`.
+pub(crate) unsafe fn nul_terminated<'a>(parameters: *const c_char) -> Option<&'a [u8]> {
     if parameters.is_null() {
         return None;
     }
     // SAFETY: the caller's contract.
-    Some(unsafe { CStr::from_ptr(parameters) }.to_bytes().to_vec())
+    Some(unsafe { CStr::from_ptr(parameters) }.to_bytes())
 }
 
-/// A counted selector as owned bytes, or `None` for a null pointer.
+/// The bytes of a counted selector where the program keeps them, or `None` for a null pointer.
 ///
 /// A null pointer with a NON-ZERO length is also `None` rather than a read: the
 /// caller's arguments contradict each other, and upstream's own guard is the
 /// same shape ([`crate::bytes::z_bytes_copy_from_buf`] states it explicitly).
 ///
 /// # Safety
-/// `parameters` must be null or point at `parameters_len` readable bytes.
-pub(crate) unsafe fn counted_bytes(
+/// `parameters` must be null or point at `parameters_len` readable bytes, which stay as they are for
+/// `'a`.
+pub(crate) unsafe fn counted_bytes<'a>(
     parameters: *const c_char,
     parameters_len: usize,
-) -> Option<Vec<u8>> {
+) -> Option<&'a [u8]> {
     if parameters.is_null() {
         return None;
     }
     // SAFETY: the caller's contract.
-    Some(unsafe { std::slice::from_raw_parts(parameters as *const u8, parameters_len) }.to_vec())
+    Some(unsafe { std::slice::from_raw_parts(parameters as *const u8, parameters_len) })
 }
 
 /// The body BOTH `z_get` spellings share.
@@ -1453,7 +1529,7 @@ pub(crate) unsafe fn counted_bytes(
 pub(crate) unsafe fn get_with_selector(
     session: *const z_loaned_session_t,
     key_expr: *const z_loaned_keyexpr_t,
-    params: Option<Vec<u8>>,
+    params: Option<&[u8]>,
     callback: *mut z_moved_closure_reply_t,
     options: *mut z_get_options_t,
     stated: Result<QueryStatement, ZResult>,
@@ -1467,7 +1543,7 @@ pub(crate) unsafe fn get_with_selector(
         // The options' moved payload / attachment are consumed here too, on
         // every path, for the same reason.
         // SAFETY: the caller's contract.
-        let (opts, value) = unsafe { get_options(options) };
+        let (opts, carried, value) = unsafe { get_options(options) };
         // R2949 — the token too, on the same every-path line.
         // SAFETY: the caller's contract.
         let token = unsafe { take_get_token(options) };
@@ -1489,9 +1565,8 @@ pub(crate) unsafe fn get_with_selector(
         }) else {
             return Z_ENULL;
         };
-        let ke = ke.to_owned();
         let opts = with_session_timeout(opts, held.queries_default_timeout_ms());
-        let opts = stated.apply(opts);
+        let opts = carried.lent(stated.apply(opts));
         // A large value the session copies into its provider, so that a peer that negotiated
         // shared memory is sent its descriptor.
         #[cfg(all(
@@ -1642,8 +1717,8 @@ mod tests {
         };
         o.payload = &mut moved;
         // SAFETY: a live local whose other owned pointer fields are null.
-        let (opts, chunk) = unsafe { get_options(&mut o) };
-        let opts = opts.expect("the defaults are values the enums name");
+        let (opts, carried, chunk) = unsafe { get_options(&mut o) };
+        let opts = carried.lent(opts.expect("the defaults are values the enums name"));
         assert!(
             opts.payload.is_none(),
             "a chunk is not copied into the options"
@@ -1662,8 +1737,8 @@ mod tests {
         let mut moved = z_moved_bytes_t { _this: plain };
         o.payload = &mut moved;
         // SAFETY: as above.
-        let (opts, chunk) = unsafe { get_options(&mut o) };
-        let opts = opts.expect("the defaults are values the enums name");
+        let (opts, carried, chunk) = unsafe { get_options(&mut o) };
+        let opts = carried.lent(opts.expect("the defaults are values the enums name"));
         assert_eq!(opts.payload.as_deref(), Some(&b"plain"[..]));
         assert!(chunk.is_none(), "plain bytes are not a chunk");
 
@@ -2121,7 +2196,7 @@ mod tests {
     /// same one; a Response that names none has none, whatever its sample's source, and the id
     /// is left as it was. Turned red by a door that answers the sample's source info
     /// (`z_reply_replier_id`), by a marshal that does not read the view's responder
-    /// (`ReplyMarshal::new`), or by a copy that drops it (`ReplyMarshal::deep_copy`).
+    /// (`ReplyMarshal::lending`), or by a copy that drops it (`ReplyMarshal::deep_copy`).
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     #[test]
     fn a_replier_is_the_responder_the_response_names_not_the_sample_source() {
@@ -2141,7 +2216,7 @@ mod tests {
                 responder: Some((&[0x11, 0x22][..], 7)),
                 source: source(),
             };
-            let mut marshal = ReplyMarshal::new(&routed.record());
+            let mut marshal = lent_marshal(&routed.record());
             marshal.bind();
             assert_eq!(replier_answer(&marshal), (true, zid, 7), "{kind:?}");
             let mut kept = marshal.deep_copy().expect("room for the copy");
@@ -2154,13 +2229,19 @@ mod tests {
             responder: None,
             source: source(),
         };
-        let mut marshal = ReplyMarshal::new(&anonymous.record());
+        let mut marshal = lent_marshal(&anonymous.record());
         marshal.bind();
         assert_eq!(
             replier_answer(&marshal),
             (false, [0xa5; 16], 0xa5a5),
             "no replier, and the id left as it was"
         );
+    }
+
+    /// The marshal of `view`, which the test keeps for longer than it.
+    fn lent_marshal(view: &ReplyRef<'_>) -> ReplyMarshal {
+        // SAFETY: each caller's record borrows what outlives the marshal it asks for.
+        unsafe { ReplyMarshal::lending(view) }.expect("a reply in one slice")
     }
 
     /// A reply whose timestamp lies only as parts, carrying `encoding` on the arm its kind is.
@@ -2191,7 +2272,7 @@ mod tests {
     #[test]
     fn a_put_replys_encoding_and_timestamp_ride_its_sample() {
         let view = parts_reply(ReplyKind::Put, Some((text_plain(), Some(&b"utf8"[..]))));
-        let mut marshal = ReplyMarshal::new(&view);
+        let mut marshal = lent_marshal(&view);
         marshal.bind();
         let reply = &marshal as *const ReplyMarshal as *const z_loaned_reply_t;
         // SAFETY: `reply` aims at a live, bound marshal on this frame.
@@ -2213,7 +2294,7 @@ mod tests {
     #[test]
     fn an_err_replys_encoding_is_its_errors() {
         let view = parts_reply(ReplyKind::Err, Some((text_plain(), Some(&b"utf8"[..]))));
-        let mut marshal = ReplyMarshal::new(&view);
+        let mut marshal = lent_marshal(&view);
         marshal.bind();
         assert_eq!(
             wz_session_core::encoding_hint::hint_to_string_in(

@@ -634,7 +634,9 @@ where
                         on_event.event(IterationEvent::MulticastKeysInFull);
                     }
                     #[cfg(wz_group_counts_loss)]
-                    if missed != 0 {
+                    if missed != 0
+                        && matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed)
+                    {
                         on_event.miss_frames(missed);
                     }
                     if let Some(lost) = met.left {
@@ -847,7 +849,7 @@ where
                 #[cfg(wz_group_counts_loss)]
                 if dispatcher
                     .get(on_event.hold())
-                    .turned_away_head(judged, src)
+                    .turned_away_head(judged, src, head, 1)
                 {
                     on_event.event(IterationEvent::FrameTurnedAway);
                 }

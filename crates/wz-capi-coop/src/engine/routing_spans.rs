@@ -30,6 +30,10 @@ impl<O: DeclSink> DeclSink for Spans<O> {
     fn on_declared(&mut self, decl: &dyn DeclView) {
         self.0.on_declared(decl);
     }
+
+    fn on_refused(&mut self, keyexpr: Option<&str>) {
+        self.0.on_refused(keyexpr);
+    }
 }
 
 impl<O> From<O> for Spans<O> {
