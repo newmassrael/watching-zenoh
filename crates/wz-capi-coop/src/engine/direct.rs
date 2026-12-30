@@ -1141,18 +1141,31 @@ fn answer_awaited<
     notes: &super::group::GroupNotes<SinkOf<L>, C, GroupOf<L>, Abi>,
     tx: &super::group::GroupTx<SinkOf<L>, C>,
 ) {
-    let awaited = notes.take_awaited();
+    let awaited = notes.take_awaited(tx);
     if awaited & super::group::AWAITS_OWN_ASK != 0 {
         session.ask_returned(notes.at(), tx);
     }
     #[cfg(feature = "interest-answer")]
     {
         if awaited & super::group::AWAITS_ASKS != 0 {
-            session
-                .hand()
-                .answer_owed_members(notes.face(), &mut |tables, ask| {
+            // What stands is told once, whichever of them it answers: a member hears an answer to
+            // another's as one to its own, and each ends by its own id.
+            let mut told = 0;
+            let mut answer = |tables: &super::CoopTables<Abi>,
+                              ask: &super::replay::MemberAsk<'_>| {
+                let kinds = if ask.key.is_none() { ask.kinds() } else { 0 };
+                if kinds != 0 && kinds & !told == 0 {
+                    notes.answer_member(tx, tables, &ask.reaching_nothing());
+                } else {
+                    told |= kinds;
                     notes.answer_member(tx, tables, ask);
-                });
+                }
+            };
+            tx.together(|| {
+                session
+                    .hand()
+                    .answer_owed_members(notes.face(), &mut answer);
+            });
         }
         if awaited & super::group::AWAITS_TELLING != 0 {
             notes.owe_newcomers();
@@ -1373,6 +1386,9 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     // Of its 32 bits, the high half of the ids of the member's rows: a link's sink, which lies in the
     // frame every record is handed under, has room for this too.
     answered: u32,
+    /// The asks for tokens a member made last, one right after another.
+    #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+    heard: core::cell::Cell<super::group::HeardAsks>,
     /// Whether the engine's router holds the group (`Session::routes_groups`): its members'
     /// Pushes are the router's to route, not the session's to hand.
     #[cfg(feature = "router")]
@@ -1530,6 +1546,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 #[cfg(feature = "liveliness")]
                 id_held: core::cell::Cell::new(false),
                 answered: 0,
+                #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+                heard: core::cell::Cell::default(),
                 #[cfg(feature = "router")]
                 routes: engine.routes_groups(),
                 #[cfg(feature = "router")]
@@ -2626,8 +2644,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 place.row.peer.tokens_mut().forget_let_go(member);
             }
             place.row.peer.remote_mut().mark_member_unheard(member);
-            // Behind the JOIN it is owed, as one that starts takes nothing of a node it met none of.
-            group.notes.await_join(super::group::AWAITS_OWN_ASK);
+            group.notes.wants_ask();
             #[cfg(feature = "interest-answer")]
             group.notes.owe_newcomer(addr);
         }
@@ -3262,6 +3279,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             joins = group.notes.take_owed_join();
             awaits = !joins && group.notes.awaits_join();
         }
+        // One of a member that heard a JOIN waits for those the others make meanwhile.
+        #[cfg(feature = "interest-answer")]
+        let current = record.interest().is_some_and(|asked| asked.c());
+        #[cfg(feature = "interest-answer")]
+        let in_every_key = record
+            .interest()
+            .filter(|_| KEEPS_ASKS)
+            .filter(|asked| {
+                let kinds = wz_session_core::interest_build::asked_that_stand(asked);
+                let tokens = wz_session_core::interest_build::InterestKinds::TOKENS.bits();
+                kinds.is_some_and(|(kinds, every)| every && kinds & tokens == 0)
+            })
+            .map(|asked| asked.interest_id);
         joins |= awaits && !KEEPS_ASKS;
         #[cfg(feature = "threads")]
         self.let_go();
@@ -3270,24 +3300,55 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         let notes = &group.notes;
         let face = self.records.face;
+        // Chosen before either closure is made: neither carries the other's code, and a build
+        // without `answer-once` makes the first alone.
+        let once = super::replay::ANSWER_ONCE_ALLOWED && self.engine.answers_current_once();
         #[cfg(feature = "interest-answer")]
-        if awaits && KEEPS_ASKS {
+        if KEEPS_ASKS && (awaits || current && !once) {
+            #[cfg(feature = "liveliness")]
+            let heard = &group.heard;
             let mut turn = self.engine.place_turn();
             let (key, mut session) = turn.split();
             let mut waits = true;
+            let ahead = core::mem::take(&mut joins);
             notes.hold_row(
                 key,
                 super::group::LendTx::new(&mut |tx| {
+                    if ahead {
+                        tx.join_ahead();
+                    }
                     if let Some(mut held) = session.live() {
+                        let asker = wz_session_core::multicast_dispatch::group_asker;
+                        if let Some(id) = in_every_key.filter(|id| asker(*id).is_some()) {
+                            let id = id as wz_session_core::wire_id::InterestId;
+                            #[cfg(feature = "liveliness")]
+                            let tokens = heard.get().before(id);
+                            #[cfg(not(feature = "liveliness"))]
+                            let tokens = 0;
+                            held.0.hear_ask(notes.at(), tx, id, tokens);
+                        }
+                        #[cfg(feature = "liveliness")]
+                        if in_every_key.is_none() {
+                            (held.0.hand()).member_ask(face, record, |tables, ask| {
+                                notes.hear_token_ask(tables, ask, heard);
+                            });
+                        }
                         // Those kept ahead of a JOIN that left are not this one's to wait with.
                         answer_awaited(&mut held.0, notes, tx);
                         // Another thread's send may have taken it ahead meanwhile.
                         waits = notes.awaits_join();
-                        if !waits {
+                        if !waits && (once || !current) {
                             return;
                         }
                         if held.0.hand().owe_member_ask(face, record) {
-                            notes.await_join(super::group::AWAITS_ASKS);
+                            waits = true;
+                            notes.keep_asked();
+                            notes.answers_kept(tx, false);
+                            answer_awaited(&mut held.0, notes, tx);
+                        } else if !waits {
+                            // Those that took the room are answered ahead of it.
+                            notes.answers_kept(tx, true);
+                            answer_awaited(&mut held.0, notes, tx);
                         } else {
                             tx.count_reply_drop();
                             let asked = record
@@ -3304,9 +3365,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 return false;
             }
         }
-        // Chosen before either closure is made: neither carries the other's code, and a build
-        // without `answer-once` makes the first alone.
-        let once = super::replay::ANSWER_ONCE_ALLOWED && self.engine.answers_current_once();
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
         if !once {
@@ -3318,7 +3376,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     }
                     if let Some(mut held) = session.live() {
                         held.0.hand().member_ask(face, record, |tables, ask| {
-                            notes.answer_member(tx, tables, ask);
+                            tx.together(|| notes.answer_member(tx, tables, ask));
                         });
                     }
                 }),
@@ -18440,7 +18498,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// else. An answer refused while another thread held the place goes on once that thread lets go.
     #[cfg(feature = "group")]
     fn answer_owed(&self, notes: &super::group::GroupNotes<SinkOf<L>, C, GroupOf<L>, Abi>) {
-        if !notes.owes_members() && !notes.joined() {
+        #[cfg(feature = "interest-answer")]
+        let kept = notes.keeps_asks();
+        #[cfg(not(feature = "interest-answer"))]
+        let kept = false;
+        if !notes.owes_members() && !notes.joined() && !kept {
             return;
         }
         let mut turn = self.place_turn();
@@ -18449,6 +18511,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(mut held) = session.live() {
+                    #[cfg(feature = "interest-answer")]
+                    notes.answers_kept(tx, false);
                     answer_awaited(&mut held.0, notes, tx);
                     let _ = notes.answer_owed(tx, super::tables(&held.0.app));
                     if self.group_is_written(notes.at()) {

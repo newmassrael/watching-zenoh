@@ -507,6 +507,8 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
                 answered_ms: Cell::new(0),
                 #[cfg(feature = "interest-answer")]
                 turn_ms: Cell::new(0),
+                #[cfg(feature = "interest-answer")]
+                answers_ms: Cell::new(0),
                 #[cfg(any(wz_peer_progress, wz_owes_answers))]
                 taken: Cell::new(1),
                 #[cfg(wz_group_beside)]
@@ -1104,6 +1106,16 @@ pub(super) const AWAITS_OWN_ASK: u8 = 2;
 /// (`GroupNotes::owe_newcomers`): one met in a life that heard none of them, and one whose Interest no
 /// row could keep, in place of its answer.
 pub(super) const AWAITS_TELLING: u8 = 4;
+/// The longest the members' Interests wait for one answer to all of them
+/// ([`GroupNotes::keep_asked`]): a member that asks waits for it.
+#[cfg(feature = "interest-answer")]
+const ANSWERS_APART_MS: u8 = 50;
+/// How many members are answered one by one, as they ask.
+#[cfg(feature = "interest-answer")]
+const FEW_MEMBERS: u8 = 3;
+/// How often a step looks whether it is time.
+#[cfg(feature = "interest-answer")]
+const ANSWERS_TICK_US: u64 = 5_000;
 /// All that waits behind a JOIN.
 const BEHIND_JOIN: u8 = AWAITS_ASKS | AWAITS_OWN_ASK | AWAITS_TELLING;
 /// The JOIN left, and what waited behind it is to go.
@@ -1588,6 +1600,13 @@ impl RowCells {
     /// ahead where `soon` (`MulticastDispatcher::tells_owed_join`).
     fn member_awaits_join(&self, soon: bool) {
         self.await_join(JOIN_AWAITED | if soon { JOIN_SOON } else { 0 });
+    }
+
+    /// Whether Interests of members wait for their answer, and for no JOIN
+    /// ([`GroupNotes::keep_asked`]).
+    #[cfg(feature = "interest-answer")]
+    fn keeps_asks(&self) -> bool {
+        self.awaits(AWAITS_ASKS) && !self.awaits(JOIN_AWAITED)
     }
 
     /// Name the group keys by the numbers of the session's list from here on, or in full.
@@ -3343,6 +3362,11 @@ impl<
             return false;
         };
         let over = table.ends_ask();
+        let id = self.cells().asked_returned.at(self.held()).get();
+        if !push.asked_by(id) {
+            table.note_ask_ended();
+            return over;
+        }
         #[cfg(feature = "access-acl-multicast")]
         if told_refused(
             push,
@@ -3356,8 +3380,7 @@ impl<
             table.note_ask_ended();
             return over;
         }
-        let id = u64::from(self.cells().asked_returned.at(self.held()).get());
-        let sent = multicast_tx_interest(&interest_final(id), |message| {
+        let sent = multicast_tx_interest(&interest_final(u64::from(id)), |message| {
             push.push(message, RoomAsk::Tries)
         });
         if found_room(sent) {
@@ -3453,6 +3476,69 @@ impl<
         true
     }
 
+    /// Whether a member that hears this session ask may take the ask as its own: this session answers
+    /// it too ([`Self::answer_own`]), as the member may wait for what this one declares above all. Not
+    /// where it met no two: a third is what would ask besides it.
+    fn asks_for_all(&self) -> bool {
+        cfg!(feature = "interest-answer")
+            && self.table().is_some_and(|table| table.members_met() > 1)
+    }
+
+    /// The id of the `nth` ask of the group for what its members declared: one that says whose it is
+    /// where they may take it as theirs (`multicast_dispatch::group_ask_id`).
+    pub(super) fn ask_id(
+        &self,
+        push: &GroupTx<K, C>,
+        nth: wz_session_core::wire_id::InterestId,
+    ) -> wz_session_core::wire_id::InterestId {
+        if self.asks_for_all() {
+            wz_session_core::multicast_dispatch::group_ask_id(&push.row.params().zid, nth)
+        } else {
+            nth
+        }
+    }
+
+    /// Say what this session declares in answer to `ask`, one of its own
+    /// ([`Self::asks_for_all`]). Under the row's send place and the session's lock.
+    pub(super) fn answer_own(
+        &self,
+        push: &GroupTx<K, C>,
+        tables: &super::CoopTables<Abi>,
+        ask: &MemberAsk<'_>,
+    ) {
+        if self.asks_for_all() {
+            answer_at_once(push, tables, ask, self.slot.row().facts().answering);
+        }
+    }
+
+    /// Take the ask `id` another member made its group for this session's own: `tokens` answers
+    /// whether the asks for tokens it made right before it ask for what this session's would, and how
+    /// many they are, where what the members owe may be tokens. Whether it was taken
+    /// (`MulticastDispatcher::takes_anothers`): not while the end of this session's last ask is yet to
+    /// be told. Under the row's send place and the session's lock.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn takes_anothers(
+        &self,
+        push: &GroupTx<K, C>,
+        id: wz_session_core::wire_id::InterestId,
+        tokens: impl FnOnce() -> Option<u8>,
+    ) -> Option<TokenAsks> {
+        let table = self.table()?;
+        let made = if table.awaits_tokens() { tokens()? } else { 0 };
+        let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&push.actions.clock);
+        let asked = &self.cells().asked_returned;
+        let own = table.asking() && push.asked_by(asked.at(self.held()).get());
+        if !table.takes_anothers(now_ms) {
+            return None;
+        }
+        if own {
+            let _ = self.end_ask(push);
+        }
+        asked.at(self.held()).set(id);
+        table.note_asked(made, made);
+        Some(TokenAsks { taken: made, made })
+    }
+
     /// Ask the group by `interest_id` for its members' declarations of `kinds` on any key, the
     /// ones held now, and with `future` the ones to come. Whether the group had room for it.
     fn ask_held(
@@ -3486,6 +3572,68 @@ pub(super) struct GroupTx<K: ?Sized + DynSink, C: ClockSource> {
     steps: RowSteps,
 }
 
+/// Answer `ask` from its first row as it is read, nothing of it kept: up to the reply the socket
+/// refused, with no Final sent then and the rest owed as declarations (`GroupTx::owe_declarations`).
+fn answer_at_once<K: ?Sized + DynSink, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    tx: &GroupTx<K, C>,
+    tables: &super::CoopTables<Abi>,
+    ask: &MemberAsk<'_>,
+    answering: Answering,
+) {
+    let mut progress = AnswerProgress::start(tables);
+    let whole = super::replay::answer_member(
+        tables,
+        ask,
+        &mut progress,
+        answering,
+        MemberReplies::new(&|reply| StageReplies::of(tx).offer(reply)),
+    );
+    if !whole {
+        tx.owe_declarations(progress.stopped_at());
+    }
+}
+
+/// The asks for tokens a member made one right after another, as a read of the group hears them: what
+/// says whether the ask behind them asks for all this session's would.
+#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct HeardAsks {
+    /// The id the next has, 0 before the first.
+    next: wz_session_core::wire_id::InterestId,
+    /// How many they are, 0 where one is for no key of this session's.
+    wanted: u8,
+}
+
+#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+impl HeardAsks {
+    /// They and the ask `id`, for a key of this session's where `wanted`.
+    fn and(self, id: u64, wanted: bool) -> Self {
+        let Some(id) = wz_session_core::multicast_dispatch::group_asker(id).map(|_| id as u32)
+        else {
+            return Self::default();
+        };
+        let held = if self.next == id {
+            self.wanted
+        } else {
+            u8::from(wanted)
+        };
+        let more = u8::from(self.next == id && wanted && held != 0);
+        Self {
+            next: id.wrapping_add(1),
+            wanted: if wanted { held.saturating_add(more) } else { 0 },
+        }
+    }
+
+    /// How many asks for tokens on keys of this session's alone lie right before the ask `id`.
+    pub(super) fn before(self, id: wz_session_core::wire_id::InterestId) -> u8 {
+        if self.next == id {
+            self.wanted
+        } else {
+            0
+        }
+    }
+}
+
 /// What a group's send part and the steps of its row tell each other.
 struct RowSteps {
     /// What leaves the row due where a send through the part leaves the group work
@@ -3500,6 +3648,10 @@ struct RowSteps {
     /// milliseconds of the session's clock cut to the word: under the row's send place.
     #[cfg(feature = "interest-answer")]
     turn_ms: Cell<u32>,
+    /// When the members' Interests were answered last ([`GroupTx::answered`]), on the same clock cut to
+    /// this word: under the row's send place.
+    #[cfg(feature = "interest-answer")]
+    answers_ms: Cell<u16>,
     /// How often the group's link took something of a message, a count that wraps: what says to a
     /// send that waits for the group's room that the link goes on. The numbers of its frames do not
     /// say it, as one the link drops takes a number too.
@@ -3512,10 +3664,10 @@ struct RowSteps {
     dues: Cell<KeptDues>,
 }
 
-// The turn's word lies in what the mark of a first JOIN leaves of its own.
+// The words of the turn and of the answers lie in what the mark of a first JOIN leaves of its own.
 #[cfg(feature = "interest-answer")]
 const _: () = assert!(
-    core::mem::size_of::<(Cell<bool>, Cell<u64>, Cell<u32>)>()
+    core::mem::size_of::<(Cell<bool>, Cell<u64>, Cell<u32>, Cell<u16>)>()
         == core::mem::size_of::<Cell<Option<u64>>>()
 );
 
@@ -3646,6 +3798,36 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         } else {
             self.arm_row();
         }
+    }
+
+    /// `say`, which sends the group several messages it hears as one: they leave in as few datagrams
+    /// as hold them. Under the row's send place.
+    pub(super) fn together<U>(&self, say: impl FnOnce() -> U) -> U {
+        self.actions.set_auto_batching(true);
+        let said = say();
+        self.actions.end_auto_batching();
+        said
+    }
+
+    /// Whether the group was asked by `id` by this session, and not by a member whose ask it took as
+    /// its own (`GroupFace::takes_anothers`).
+    fn asked_by(&self, id: wz_session_core::wire_id::InterestId) -> bool {
+        use wz_session_core::multicast_dispatch::{group_ask_id, group_asker};
+        group_asker(id.into()).is_none() || id == group_ask_id(&self.row.params().zid, id)
+    }
+
+    /// The members were answered `since_ms` ago.
+    #[cfg(feature = "interest-answer")]
+    fn answered(&self, since_ms: u16) {
+        let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock) as u16;
+        self.steps.answers_ms.set(now_ms.wrapping_sub(since_ms));
+    }
+
+    /// Whether that is `apart_ms` ago ([`Self::answered`]).
+    #[cfg(feature = "interest-answer")]
+    fn answers_due(&self, apart_ms: u16) -> bool {
+        let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock) as u16;
+        now_ms.wrapping_sub(self.steps.answers_ms.get()) >= apart_ms
     }
 
     /// Send `message`, its keys as the session names them, on the group's link: under the session's
@@ -5949,13 +6131,26 @@ impl<
         self.cells().awaits(JOIN_LEFT)
     }
 
-    /// What waited for a JOIN that left, taken: 0 where none left. Under the row's send place.
-    pub(super) fn take_awaited(&self) -> u8 {
-        if self.joined() {
-            self.cells().take_awaits(JOIN_LEFT | BEHIND_JOIN)
-        } else {
-            0
+    /// What waited for a JOIN that left, taken, but for Interests that wait for others yet
+    /// ([`Self::keep_asked`]): 0 where none left. Under the row's send place.
+    pub(super) fn take_awaited(&self, tx: &GroupTx<K, C>) -> u8 {
+        if !self.joined() {
+            return 0;
         }
+        #[cfg(feature = "interest-answer")]
+        let waits = !tx.answers_due(self.answers_apart_ms());
+        #[cfg(not(feature = "interest-answer"))]
+        let waits = {
+            let _ = tx;
+            false
+        };
+        let kept = if waits { AWAITS_ASKS } else { 0 };
+        let taken = self.cells().take_awaits(JOIN_LEFT | BEHIND_JOIN & !kept);
+        #[cfg(feature = "interest-answer")]
+        if taken & AWAITS_ASKS != 0 {
+            tx.answered(0);
+        }
+        taken
     }
 
     /// The member met at `addr` hears this session from the JOIN it is owed on, and so none of what
@@ -6104,7 +6299,6 @@ impl<
     pub(super) fn note_handed_on(&self, sender: u64) {
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
             table.note_handed_on(row);
-            self.await_join(AWAITS_OWN_ASK);
         }
     }
 
@@ -6115,9 +6309,7 @@ impl<
     #[cold]
     pub(super) fn note_owed(&self, sender: u64) {
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
-            if table.note_owed(row) {
-                self.await_join(AWAITS_OWN_ASK);
-            }
+            table.note_owed(row);
         }
     }
 
@@ -6321,17 +6513,71 @@ impl<
         tables: &super::CoopTables<Abi>,
         ask: &MemberAsk<'_>,
     ) {
-        let mut progress = AnswerProgress::start(tables);
-        let whole = super::replay::answer_member(
-            tables,
-            ask,
-            &mut progress,
-            self.slot.row().facts().answering,
-            MemberReplies::new(&|reply| StageReplies::of(tx).offer(reply)),
-        );
-        if !whole {
-            tx.owe_declarations(progress.stopped_at());
+        answer_at_once(tx, tables, ask, self.slot.row().facts().answering);
+    }
+
+    /// Whether Interests of members wait for their answer, and for no JOIN ([`Self::keep_asked`]).
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn keeps_asks(&self) -> bool {
+        self.cells().keeps_asks()
+    }
+
+    /// Keep the Interest of a member just owed (`Dispatch::owe_member_ask`) for the answer to all
+    /// that wait, which are told what stands together: behind the JOIN a member met waits for, and
+    /// [`Self::answers_apart_ms`] from the last answer. So one that asks alone is answered at once.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn keep_asked(&self) {
+        self.await_join(AWAITS_ASKS);
+    }
+
+    /// How far two answers lie apart: the further the more members there are to ask, and not at all
+    /// where they are few ([`FEW_MEMBERS`]).
+    #[cfg(feature = "interest-answer")]
+    fn answers_apart_ms(&self) -> u16 {
+        let members = self.member_table().map_or(0, MemberTable::members_met);
+        members
+            .saturating_sub(FEW_MEMBERS.into())
+            .min(ANSWERS_APART_MS.into()) as u16
+    }
+
+    /// Answer all that wait from here on, where their time came or `now`.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn answers_kept(&self, tx: &GroupTx<K, C>, now: bool) {
+        if !self.keeps_asks() {
+            return;
         }
+        if now {
+            tx.answered(ANSWERS_APART_MS.into());
+        }
+        if tx.answers_due(self.answers_apart_ms()) {
+            self.await_join(JOIN_LEFT);
+        }
+    }
+
+    /// The group is to be asked for what a member declared (`MulticastDispatcher::wants_ask`). Under
+    /// the session's lock.
+    #[cold]
+    pub(super) fn wants_ask(&self) {
+        if let Some(table) = self.member_table() {
+            table.wants_ask();
+        }
+    }
+
+    /// Hear `ask`, a member's for the tokens on a key, as one of those made right before an ask this
+    /// session may take as its own (`GroupFace::takes_anothers`). Under the session's lock.
+    #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+    pub(super) fn hear_token_ask(
+        &self,
+        tables: &super::CoopTables<Abi>,
+        ask: &MemberAsk<'_>,
+        heard: &Cell<HeardAsks>,
+    ) {
+        let Some(key) = ask.key.filter(|_| ask.tokens) else {
+            return;
+        };
+        let group = self.slot.row().facts().answering.group;
+        let wanted = super::liveliness_keys(tables, group).any(|held| held == key);
+        heard.set(heard.get().and(ask.id, wanted));
     }
 
     /// Put off the answer to `ask`, an Interest of `member` the group's read hands out, to the end
@@ -7074,6 +7320,12 @@ impl<
         let drive_owed = self.row.slot.row().cells().owes_drive();
         #[cfg(not(wz_tx_coalesce))]
         let drive_owed = false;
+        #[cfg(feature = "interest-answer")]
+        let due_us = if self.row.slot.row().cells().keeps_asks() && !for_room {
+            due_us.min(self.clock().now_us().saturating_add(ANSWERS_TICK_US))
+        } else {
+            due_us
+        };
         if !(self.owes_members() && !for_room || drive_owed) {
             return due_us;
         }
@@ -9845,6 +10097,30 @@ mod place_tests {
 #[cfg(test)]
 mod group_row_tests {
     use super::{group_place, NthGroup, FIRST_GROUP_PLACE};
+
+    /// The asks for tokens a member made right before another ask are as many as came one id after
+    /// another, each on a key of this session's; one on another key, a gap, or an id that is no ask of
+    /// the group counts for none. Turned red by a count that goes on over any of them (`HeardAsks::and`).
+    #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+    #[test]
+    fn the_asks_for_tokens_right_before_an_ask_are_counted() {
+        use super::HeardAsks;
+        const FIRST: u32 = 1 << 31 | 7;
+        let heard = |asks: &[(u32, bool)]| {
+            (asks.iter()).fold(HeardAsks::default(), |heard, (nth, wanted)| {
+                heard.and(u64::from(FIRST + nth), *wanted)
+            })
+        };
+        assert_eq!(heard(&[]).before(FIRST), 0, "none");
+        assert_eq!(heard(&[(0, true)]).before(FIRST + 1), 1);
+        assert_eq!(heard(&[(0, true), (1, true)]).before(FIRST + 2), 2);
+        assert_eq!(heard(&[(0, true), (1, true)]).before(FIRST + 3), 0, "a gap");
+        assert_eq!(heard(&[(0, true), (2, true)]).before(FIRST + 3), 1, "a gap");
+        assert_eq!(heard(&[(0, true), (1, false)]).before(FIRST + 2), 0);
+        assert_eq!(heard(&[(0, false), (1, true)]).before(FIRST + 2), 0);
+        let plain = HeardAsks::default().and(7, true);
+        assert_eq!(plain.before(8), 0, "an id of no ask of the group");
+    }
 
     /// The row a group's place names is the row the place was given for, and a place before the
     /// groups' names none. Turned red by a row read off a place without the dial role's place
