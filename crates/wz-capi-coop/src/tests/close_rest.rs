@@ -349,8 +349,12 @@ fn scene_a_a_close_behind_a_refused_put_waits_for_a_peer_that_speaks() {
     const PUT_MS: u64 = 5_000;
     const STOPS_MS: u64 = 2_000;
     const SPEAKS_EACH_MS: u64 = 200;
-    for lease_ms in [1_000, 4_000, 10_000] {
-        let case = format!("lease {lease_ms}");
+    let leases = [1_000, 4_000, 10_000];
+    for (lease_ms, steps) in leases
+        .iter()
+        .flat_map(|&lease| [(lease, true), (lease, false)])
+    {
+        let case = format!("lease {lease_ms}, steps {steps}");
         let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
         sim.clock().advance_ms(HOST_UP_MS);
         let (router, engine) = dialled_with(&sim, lease_ms, |config| {
@@ -361,6 +365,8 @@ fn scene_a_a_close_behind_a_refused_put_waits_for_a_peer_that_speaks() {
         sim.reset_takes_unread();
         sim.bound_streams(WINDOW);
         router.freeze();
+        let _speaks = speaks_on(&sim, STAND_IN_AT, SPEAKS_EACH_MS);
+        sim.spend_idle_waits();
         let clock = sim.clock();
         let from_us = clock.now_us();
         let took = (0..MOST)
@@ -369,10 +375,12 @@ fn scene_a_a_close_behind_a_refused_put_waits_for_a_peer_that_speaks() {
         assert!((1..MOST).contains(&took), "CONTROL {case}: {took} taken");
         let waited_ms = (clock.now_us() - from_us) / 1_000;
         assert_eq!(waited_ms, PUT_MS, "CONTROL {case}: the last put waited");
-        // The session's reader hears the peer as the put gives up.
-        let _speaks = speaks_on(&sim, STAND_IN_AT, SPEAKS_EACH_MS);
         turn_beside();
-        SessionDrive::step_once(&*engine, 0).expect("the session steps");
+        // The session's reader hears the peer as the put gives up, or nothing reads before the close
+        // what the peer said in the put's wait but the wait itself.
+        if steps {
+            SessionDrive::step_once(&*engine, 0).expect("the session steps");
+        }
         assert_eq!(engine.faces_up(), 1, "CONTROL {case}: the link stands");
         let _reads = read_again(&sim, vec![Rc::clone(&router)], STOPS_MS);
         let took_ms = closed_in_ms(&clock, &engine);
