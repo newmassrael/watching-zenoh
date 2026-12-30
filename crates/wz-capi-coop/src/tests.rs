@@ -9384,12 +9384,10 @@ mod atomic_tx;
 #[cfg(feature = "push")]
 mod put_targets;
 // A droppable put beside a send of another thread on the same link, on forms whose sends wait for
-// room with no place held, their orders searched by the model checker.
+// room with no place and no send lock held, their orders searched by the model checker.
 #[cfg(all(
     debug_assertions,
-    wz_place_turns,
-    not(wz_put_marks),
-    wz_face_places,
+    any(all(wz_place_turns, not(wz_put_marks), wz_face_places), wz_lock_turns),
     wz_drops_whole,
     wz_behind_waiters,
     feature = "listen",
