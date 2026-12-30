@@ -631,6 +631,7 @@ build without it does; `why` is what the behaviour does once on.
 |---|---|---|---|---|
 | `config-limits` | 2466 |  | on | a session opens each table at the build's value until a config names `ZEXT_CONFIG_LIMITS_KEY` |
 | `multicast-locator-keys` | 2548 |  | on | read only from the `#ttl=`, `#bind=` and `#dscp=` of a group endpoint the program writes, which zenoh-pico's link refuses |
+| `group-interface-auto` | 3918 |  | on | read only from the word `auto` of the `#iface=` of a group endpoint or a scout locator the program writes, which zenoh-pico's link takes for the name of an interface and refuses where the host has none of that name |
 | `multicast-beside-unicast` | 2733 |  | on | acts only for a config that names a group beside a unicast endpoint, or a second group, which zenoh-pico's session refuses; the package carries it with `session-groups` |
 | `group-port-kept` | 3631 |  | on | keeps the port a group named on port 0 was given at its first join for its joins again, where zenoh-pico's open binds the port its locator names; it acts only for a group endpoint of port 0, and the package carries it with `multicast-beside-unicast`, which implies it |
 | `udp-listen` | 2622 |  | on | opens a socket only for a `udp/` listen endpoint the program states, which zenoh-pico's link refuses |

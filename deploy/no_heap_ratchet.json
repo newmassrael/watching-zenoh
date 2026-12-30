@@ -869,6 +869,9 @@
     "group-answer-resume": {
       "reason": "the answer kept is one place in the member's row, its key's text in a fixed buffer (crates/wz-capi-coop/src/engine/replay.rs:2280), and a walk of the row goes on from it"
     },
+    "group-interface-auto": {
+      "reason": "the chosen name is written in place in the text of fixed size the group's row keeps (crates/wz-session-core/src/group_locator.rs:194), read off the walk of the host's interfaces every join by a name makes (crates/wz-runtime-posix/src/interfaces.rs:385), and a scout's lies in the frame of its call"
+    },
     "group-join-retry": {
       "reason": "the retry is a pace of a few numbers in the group's link life (crates/wz-session-core/src/link_life.rs:571), whose bounds are read from the config (crates/wz-capi-coop/src/engine.rs:8946); each join it asks for is the join every group makes"
     },

@@ -559,6 +559,11 @@
         "commit": "d15c50cbd2e886511f509172819c8d19cc5e000b"
       }
     },
+    "pico-api-windows-x64-with-group-interface-auto": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-group-port-kept": {
       "target": "budget",
       "budget": null,
@@ -952,6 +957,11 @@
         "door_bytes": 5568,
         "commit": "f1692ff68a9247258cebdd3a0893b8c1f6a396f0"
       }
+    },
+    "pico-api-windows-x86-with-group-interface-auto": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
     },
     "pico-api-windows-x86-with-group-port-kept": {
       "target": "budget",
