@@ -166,25 +166,46 @@ impl OpenPolicy {
     }
 }
 
-/// What a build without the doors states about a config's policies: nothing, so the open runs a
-/// session under the build's policies and limits and links no resolver of a statement.
-#[cfg(not(feature = "config-policy"))]
-#[derive(Clone, Default)]
-pub(crate) struct PolicyStatements;
+/// What a config's doors stated about its policies, each judged by the door that took it: the
+/// profile, the policies and the limits as the build's own rows and values, which an open writes
+/// over the build's. Of a build without the doors it is a type of no size that states nothing, so
+/// the open runs a session under the build's policies and limits and links no resolver of a
+/// statement.
+#[derive(Default)]
+pub(crate) struct PolicyStatements {
+    /// The profile `zext_config_set_profile` named; it replaces the profile the document names.
+    #[cfg(feature = "config-policy")]
+    profile: Option<&'static Profile>,
+    /// What the `zext` member of the document `zext_config_apply_document` was handed states.
+    #[cfg(feature = "config-document")]
+    document: DocumentRows,
+    /// The policies the document states and those of `zext_config_set_policy` over them.
+    #[cfg(feature = "config-policy")]
+    stated: StatedPolicies,
+}
 
-#[cfg(not(feature = "config-policy"))]
 impl PolicyStatements {
-    /// These statements again.
+    /// These statements again, or `None` where the heap has no room for a table of them.
     pub(crate) fn try_copy(&self) -> Option<Self> {
-        Some(Self)
+        Some(Self {
+            #[cfg(feature = "config-policy")]
+            profile: self.profile,
+            #[cfg(feature = "config-document")]
+            document: self.document.try_copy()?,
+            #[cfg(feature = "config-policy")]
+            stated: self.stated,
+        })
     }
 
     /// A config that stated nothing: what a scout opens under, and the tests.
     #[cfg(test)]
-    pub(crate) const fn none() -> Self {
-        Self
+    pub(crate) fn none() -> Self {
+        Self::default()
     }
+}
 
+#[cfg(not(feature = "config-policy"))]
+impl PolicyStatements {
     /// The policies a session of this ABI opens under, which no statement can move here.
     #[inline(always)]
     pub(crate) fn policy(&self) -> OpenPolicy {
@@ -278,39 +299,8 @@ fn under(profile: Option<&'static Profile>) -> &'static SessionPolicy {
         .unwrap_or(&OPENING_POLICY)
 }
 
-/// What a config's doors stated about its policies, each judged by the door that took it: the
-/// profile, the policies and the limits as the build's own rows and values, which an open writes
-/// over the build's.
-#[cfg(feature = "config-policy")]
-#[derive(Default)]
-pub(crate) struct PolicyStatements {
-    /// The profile `zext_config_set_profile` named; it replaces the profile the document names.
-    profile: Option<&'static Profile>,
-    /// What the `zext` member of the document `zext_config_apply_document` was handed states.
-    #[cfg(feature = "config-document")]
-    document: DocumentRows,
-    /// The policies the document states and those of `zext_config_set_policy` over them.
-    stated: StatedPolicies,
-}
-
 #[cfg(feature = "config-policy")]
 impl PolicyStatements {
-    /// These statements again, or `None` where the heap has no room for a table of them.
-    pub(crate) fn try_copy(&self) -> Option<Self> {
-        Some(Self {
-            profile: self.profile,
-            #[cfg(feature = "config-document")]
-            document: self.document.try_copy()?,
-            stated: self.stated,
-        })
-    }
-
-    /// A config that stated nothing: what a scout opens under, and the tests.
-    #[cfg(test)]
-    pub(crate) fn none() -> Self {
-        Self::default()
-    }
-
     /// The policies an open of the config runs under: what it states over the profile in force, or
     /// the image's row of that profile where it states none.
     pub(crate) fn policy(&self) -> OpenPolicy {
