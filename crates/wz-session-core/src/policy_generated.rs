@@ -19783,7 +19783,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     0b11,
     0b11,
     0b11,
-    0b1,
+    0b11,
     0b11,
     0b11,
     0b11,
