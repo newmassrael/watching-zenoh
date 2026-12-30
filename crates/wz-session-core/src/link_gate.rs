@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     fn a_node_no_gate_names_is_unknown() {
-        let mut gates = LinkGates::<2>::new();
+        let gates = LinkGates::<2>::new();
         assert_eq!(gates.admission(&node(1), 0), Admission::Unknown);
     }
 
