@@ -1419,7 +1419,9 @@ def product_lane_findings(docs: dict[str, dict], product_lanes: dict[str, str]) 
 def check_guards(docs: dict[str, dict], after: dict[str, dict[str, str]] | None = None
                  ) -> tuple[list[str], list[str]]:
     """(findings, notes): every job of a planned workflow carries the plan's job guard and needs the
-    plan, every lane step of a static job carries its own step guard, every job of a lane step hands the
+    plan, no lane step may fail unseen (`continue-on-error`, whose failure the jobs API lists as a
+    success, so a plan would reuse a red as a pass and a night would name none), every lane step of a
+    static job carries its own step guard, every job of a lane step hands the
     plan's draw of what is traced and its matrix value on (`traced_env`), no two units share an id, and
     each wait of `after` (`AFTER_ONLY`) is on a job the waiting one needs that makes nothing
     (`BOOKKEEPING`); the notes say why each unit that cannot have a key has none."""
@@ -1448,6 +1450,9 @@ def check_guards(docs: dict[str, dict], after: dict[str, dict[str, str]] | None 
         ids = [u.id for u in found]
         bad += [f"{wf}: two units are {i}" for i in sorted({i for i in ids if ids.count(i) > 1})]
         for job_id, job in jobs.items():
+            bad += [f"{wf} [{job_id}] {s.get('name')!r}: it has continue-on-error, so a red of lane "
+                    f"{lane_of(s.get('run'))} is listed and kept as a pass"
+                    for s in job.get("steps") or [] if s.get("continue-on-error") and lane_of(s.get("run"))]
             if job_id == PLAN_JOB or f"{wf}:{job_id}" in UNPLANNED:
                 continue
             if PLAN_JOB not in _needs(job):
@@ -3294,6 +3299,12 @@ def selftest() -> int:
     check("a lane step without its guard, a job not needing the plan and one without its guard are named",
           len(bad) == 3 and any("'L'" in b for b in bad) and any("[b]" in b and "need" in b for b in bad)
           and any("[c]" in b for b in bad), bad)
+    may_fail = json.loads(json.dumps(gdoc))
+    may_fail["jobs"]["b"]["steps"][0]["continue-on-error"] = True
+    bad, _ = check_guards({"x.yml": may_fail})
+    # Red if a lane step whose failure the jobs API lists as a success passes the check: `record` below
+    # keeps what that list says, and the plan of the next night reuses it.
+    check("a lane step that may fail unseen is named", len(bad) == 1 and "[b]" in bad[0] and "lane M" in bad[0], bad)
     bad, _ = check_guards({"x.yml": gdoc}, {"x.yml:a": {"b": "why"}, "x.yml:z": {"a": "why"},
                                             "y.yml:a": {"b": "why"}})
     # Red if a wait for a runner alone may name a job it does not need, a job that makes something,

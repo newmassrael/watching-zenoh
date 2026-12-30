@@ -1855,13 +1855,8 @@ jobs:
           echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
           exit 1
 
-      # Soft until it reads green on two consecutive main runs, though the race its first runs found
-      # (a key's reference count released by an undeclare outside the session lock while the read
-      # task takes a declaration; see docs/verification.md) is repaired: a repair is promoted by
-      # its green runs, not by its commit. deploy/soft_jobs.json holds the promise.
       - name: Layer Vtsan — the units' tests and the C programs under ThreadSanitizer
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'verify-tsan/Vtsan') }}
-        continue-on-error: true
         run: bash scripts/run-ci.sh --layer Vtsan
 
       - name: Keep the run-ci logs of a failed lane
