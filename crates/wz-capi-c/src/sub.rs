@@ -30,8 +30,9 @@
 //! path — a divergence visible only as a leak in their code, not ours.
 
 use std::ffi::c_void;
-use std::sync::Arc;
+use std::mem::MaybeUninit;
 
+use wz_session_core::bounded::{heap_box, CapacityFull};
 use wz_session_core::sink::SampleRef;
 
 use crate::abi::{
@@ -55,17 +56,17 @@ pub(crate) type CClosure = FfiClosure<z_closure_sample_callback_t>;
 // A subscriber's `call` runs on the drive thread for what a peer sends and, for a delivery the
 // session makes to itself, on the calling thread inside the call that causes it, as zenoh-c runs
 // it (this ABI's open chooses `LocalDeliveryDrain::Caller`, `crate::session::open_session`).
-// The closure's contract covers both (`crate::ffi::CClosure`); `drop` runs when the last `Arc`
-// is released, which no running call can overlap because a call holds a reference.
+// The closure's contract covers both (`crate::ffi::CClosure`); `drop` runs when the engine lets
+// the row's callback go, which is after its last call has returned.
 
-/// Build the wz-side subscriber callback for ONE face from a shared C closure: a shared
-/// callback, as the C closure of this ABI is (`Sync`), which the face's session calls from the
+/// Build the wz-side subscriber callback of a C closure, which it owns: a shared
+/// callback, as the C closure of this ABI is (`Sync`), which the session calls from the
 /// dispatch that matched it, and which two threads may call at once.
 ///
 /// The borrowed sample is valid only for the duration of the call, which is
 /// zenoh-c's contract and why the C side must copy anything it keeps.
 pub(crate) fn make_subscriber_callback(
-    closure: Arc<CClosure>,
+    closure: CClosure,
 ) -> impl Fn(&SampleRef<'_>) + Send + Sync + 'static {
     // The marshal the callback hands the C side is kept from one sample to the next and
     // rewritten in place: a stream's every message would otherwise build a whole marshal
@@ -94,13 +95,36 @@ pub(crate) fn make_subscriber_callback(
     }
 }
 
+/// The sink that hands each sample to `callback`, kept in a place of its own until the engine lets
+/// the sink go; the refusal of a heap with no room for it lets `callback` go.
+fn sink_over<F>(callback: F) -> Result<SubscriberSink, CapacityFull<()>>
+where
+    F: Fn(&SampleRef<'_>) + Send + Sync + 'static,
+{
+    /// # Safety
+    /// `context` is a live `F`.
+    unsafe fn call<F: Fn(&SampleRef<'_>)>(context: *mut c_void, sample: &SampleRef<'_>) {
+        // SAFETY: the caller's.
+        unsafe { (*context.cast::<F>())(sample) }
+    }
+    /// # Safety
+    /// `context` is a `Box<F>` leaked below, let go of once.
+    unsafe fn let_go<F>(context: *mut c_void) {
+        // SAFETY: the caller's.
+        drop(unsafe { Box::from_raw(context.cast::<F>()) });
+    }
+    let context = Box::into_raw(heap_box(|| callback)?);
+    // SAFETY: the callback is `Send + Sync` and called through a shared borrow, so from any thread
+    // and from inside itself; `let_go` runs once, after the last call.
+    Ok(unsafe { SubscriberSink::raw(call::<F>, context.cast(), Some(let_go::<F>)) })
+}
+
 /// Behind a `z_owned_subscriber_t` handle: the C subscription's row in the
 /// session's engine.
 ///
 /// Dropping it retracts the subscription — removed from the SSOT so no future
 /// face replays it, and every live face's wz subscriber dropped, which emits
-/// each wire undeclare and releases the last closure reference (→ the C
-/// `drop(context)`).
+/// each wire undeclare and lets the closure go (→ the C `drop(context)`).
 struct SubscriberState {
     holder: SubscriberHolder,
     /// The key this subscription was declared under, lent where the engine's record of it keeps
@@ -156,28 +180,41 @@ pub(crate) struct SubscriberHolder {
     pub(crate) row: EntityRow,
 }
 
-/// Leak a `SubscriberState` for a subscription `holder` retracts, whose key the engine's record
-/// of it lends, and hand back the handle a `z_owned_subscriber_t` carries.
+/// The place a `SubscriberState` is kept in, taken before the subscription is declared, so a heap
+/// with no room for it refuses while nothing is declared.
 ///
 /// Shared with the LIVELINESS plane rather than duplicated there, and that is not
 /// tidiness: `z_liveliness_declare_subscriber` hands the C side back the SAME
 /// `z_owned_subscriber_t`, so both kinds must be undeclarable through the one
 /// `z_undeclare_subscriber` below. One state type is what makes that true by
 /// construction; the engines number both kinds from one count for the same reason.
-pub(crate) fn state_handle(holder: SubscriberHolder) -> Handle {
-    // SAFETY: the record stands while the subscription does, which the state retracts as it goes.
-    let keyexpr = unsafe {
-        crate::keyexpr::lent_key(wz_capi_port::SessionApi::entity_key_loan(
-            &*holder.engine,
-            holder.row,
-        ))
-    };
-    Box::into_raw(Box::new(SubscriberState {
-        holder,
-        keyexpr,
-        #[cfg(feature = "rx-callback-offload")]
-        offload: None,
-    })) as Handle
+pub(crate) struct StatePlace(Box<MaybeUninit<SubscriberState>>);
+
+impl StatePlace {
+    /// A place of the heap, or its refusal.
+    pub(crate) fn take() -> Result<Self, CapacityFull<()>> {
+        heap_box(MaybeUninit::uninit).map(Self)
+    }
+
+    /// Leak the state of the subscription `holder` retracts, whose key the engine's record of it
+    /// lends, and hand back the handle a `z_owned_subscriber_t` carries.
+    pub(crate) fn handle(self, holder: SubscriberHolder) -> Handle {
+        // SAFETY: the record stands while the subscription does, which the state retracts as it
+        // goes.
+        let keyexpr = unsafe {
+            crate::keyexpr::lent_key(wz_capi_port::SessionApi::entity_key_loan(
+                &*holder.engine,
+                holder.row,
+            ))
+        };
+        let state = SubscriberState {
+            holder,
+            keyexpr,
+            #[cfg(feature = "rx-callback-offload")]
+            offload: None,
+        };
+        Box::into_raw(Box::write(self.0, state)) as Handle
+    }
 }
 
 impl Drop for SubscriberState {
@@ -294,7 +331,8 @@ pub unsafe extern "C" fn z_closure_sample_drop(closure_: *mut z_moved_closure_sa
 }
 
 /// Declare a subscriber (zenoh-c `z_declare_subscriber`). Consumes the moved
-/// closure on every path.
+/// closure on every path. `Z_EUNAVAILABLE` for a declaration the session cannot make, one the heap
+/// has no room for among them, with nothing declared.
 ///
 /// # Safety
 /// `session` must be a valid loaned session; `subscriber` must be valid and
@@ -398,19 +436,24 @@ pub(crate) unsafe fn declare_subscriber_delivered(
             Ok(origin) => origin,
             Err(refusal) => return refusal,
         };
-        let closure = Arc::new(cclosure);
+        let Ok(place) = StatePlace::take() else {
+            return Z_EUNAVAILABLE;
+        };
         // An offloaded callback runs on a thread of its own behind a lane of its own, which the
         // row's callback feeds; the lane is kept with the subscription and stopped after it.
         #[cfg(feature = "rx-callback-offload")]
         let mut offload = None;
         let sink = match delivery {
-            Delivery::Inline => SubscriberSink::shared(make_subscriber_callback(closure)),
+            Delivery::Inline => match sink_over(make_subscriber_callback(cclosure)) {
+                Ok(sink) => sink,
+                Err(CapacityFull(())) => return Z_EUNAVAILABLE,
+            },
             #[cfg(feature = "rx-callback-offload")]
             Delivery::Offloaded(overload) => {
                 let Some(lane) = crate::offload::SubscriberLane::spawn(
                     held.session_limits(),
                     overload,
-                    make_subscriber_callback(closure),
+                    make_subscriber_callback(cclosure),
                 ) else {
                     return Z_EUNAVAILABLE;
                 };
@@ -438,7 +481,7 @@ pub(crate) unsafe fn declare_subscriber_delivered(
             Err(Refusal::Closed) => return crate::result::Z_EGENERIC,
             Err(_) => return Z_EUNAVAILABLE,
         };
-        let handle = state_handle(SubscriberHolder { engine, row });
+        let handle = place.handle(SubscriberHolder { engine, row });
         #[cfg(feature = "rx-callback-offload")]
         if let Some(lane) = offload {
             // SAFETY: `handle` is the `Box<SubscriberState>` leaked just above, not yet handed out.
@@ -454,7 +497,7 @@ pub(crate) unsafe fn declare_subscriber_delivered(
 ///
 /// The difference from [`z_declare_subscriber`] is ownership, not behaviour.
 /// There is no `z_owned_subscriber_t` to hand back, so nothing can undeclare it —
-/// the registry's SSOT entry (and with it the last `Arc<CClosure>`) is released
+/// the registry's SSOT entry (and with it the C closure) is released
 /// when the session drops, which is exactly upstream's "background" contract.
 ///
 /// Implemented by declaring into a LOCAL owned handle and discarding it, rather
@@ -527,7 +570,7 @@ pub unsafe extern "C" fn z_subscriber_id(
 /// boxed and the view is aimed at its own field.
 ///
 /// Serves the LIVELINESS subscriber too, because both kinds share one
-/// `SubscriberState` (see `state_handle` for why), so
+/// `SubscriberState` (see `StatePlace` for why), so
 /// `z_liveliness_declare_subscriber`'s handle answers here as well.
 ///
 /// # Safety
@@ -634,6 +677,7 @@ pub unsafe extern "C" fn z_internal_subscriber_null(this_: *mut z_owned_subscrib
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use wz_session_core::locality::Locality;
 
     /// R311y554 — `z_subscriber_options_t`'s ONE field is read.
@@ -722,13 +766,13 @@ mod tests {
     /// cannot take the marshal for.
     #[test]
     fn a_call_that_overlaps_another_is_handed_a_marshal_of_its_own() {
-        let closure = Arc::new(CClosure::new(
+        let closure = CClosure::new(
             std::ptr::null_mut(),
             Some(
                 count_and_call_again as unsafe extern "C" fn(*const z_loaned_sample_t, *mut c_void),
             ),
             None,
-        ));
+        );
         let callback: SharedCallback = Arc::new(make_subscriber_callback(closure));
         let sample = wz_session_core::sink::SampleRef::new(
             "wz/overlap",

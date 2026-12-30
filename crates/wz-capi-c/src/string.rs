@@ -29,27 +29,41 @@ use std::ffi::c_char;
 
 use crate::abi::{z_loaned_string_t, z_moved_string_t, z_owned_string_t, z_view_string_t, Handle};
 use crate::ffi::{guard_val, guarded};
-use crate::result::{ZResult, Z_OK};
-#[cfg(any(feature = "segment-sender", feature = "transfer-endpoint"))]
-use wz_session_core::bounded::heap_copy;
-use wz_session_core::bounded::{heap_box, push_heap_bytes, CapacityFull};
+use crate::result::{ZResult, Z_EINVAL, Z_OK};
+use wz_session_core::bounded::{heap_box, heap_copy, heap_rows, push_heap_bytes, CapacityFull};
 
-/// Build an OWNED string from bytes, taking a copy the caller then owns.
+/// Build an OWNED string from bytes, taking a copy the caller then owns, or the refusal of the heap
+/// when it has no room for the copy.
 ///
 /// The trailing NUL is appended here and excluded from `len` (see the module
-/// note), so every owned string this crate mints is terminated.
-pub(crate) fn owned_string_from(bytes: &[u8]) -> z_owned_string_t {
-    let mut buf = bytes.to_vec();
-    let len = buf.len();
-    buf.push(0);
-    let boxed = Box::new(buf);
-    let ptr = boxed.as_ptr();
-    z_owned_string_t {
-        ptr,
-        len,
-        owned: Box::into_raw(boxed) as Handle,
-        _pad: 0,
+/// note), so every owned string this crate mints is terminated. The empty string's is the image's
+/// own, so that string takes no memory and its drop gives none back.
+pub(crate) fn owned_string_from(bytes: &[u8]) -> Result<z_owned_string_t, CapacityFull<()>> {
+    if bytes.is_empty() {
+        return Ok(z_owned_string_t {
+            ptr: c"".as_ptr().cast(),
+            ..null_string()
+        });
     }
+    // The text and its NUL in one block, taken once.
+    let mut buf = heap_rows(bytes.len().saturating_add(1))?;
+    push_heap_bytes(&mut buf, bytes)?;
+    owned_string_in(buf)
+}
+
+/// Write a copy of `bytes` as the owned string `out`: `Z_OK`, or `full`, the code of the door for a
+/// heap with no room for it, `out` then the null string.
+///
+/// # Safety
+/// `out` is writable for a `z_owned_string_t`, and what it holds is not owed a drop.
+pub(crate) unsafe fn copy_into(out: *mut z_owned_string_t, bytes: &[u8], full: ZResult) -> ZResult {
+    let (copy, code) = match owned_string_from(bytes) {
+        Ok(copy) => (copy, Z_OK),
+        Err(CapacityFull(())) => (null_string(), full),
+    };
+    // SAFETY: the caller's contract.
+    unsafe { *out = copy };
+    code
 }
 
 /// An OWNED string that takes `text` as its buffer, or the refusal of the heap when it has no
@@ -180,6 +194,8 @@ pub unsafe extern "C" fn z_string_drop(this_: *mut z_moved_string_t) {
 /// [`crate::bytes::z_bytes_from_buf`] records. A path that skipped it would leak
 /// the caller's buffer, a divergence visible only in their code.
 ///
+/// A heap with no room for the copy is `Z_EINVAL`, with the null string.
+///
 /// `z_bytes.c` passes `NULL, NULL` for the pair, which is upstream's "the string
 /// is static, there is nothing to free".
 ///
@@ -206,8 +222,7 @@ pub unsafe extern "C" fn z_string_from_str(
         // SAFETY: the caller's contract — NUL-terminated.
         let bytes = unsafe { std::ffi::CStr::from_ptr(str_) }.to_bytes();
         // SAFETY: as above.
-        unsafe { *this_ = owned_string_from(bytes) };
-        Z_OK
+        unsafe { copy_into(this_, bytes, Z_EINVAL) }
     });
     // UNCONDITIONAL, and outside the `guarded` body so it runs on the error
     // returns above too.
@@ -236,7 +251,9 @@ pub(crate) unsafe fn loaned_string_bytes<'a>(this_: *const z_loaned_string_t) ->
 }
 
 /// CONSUME a moved string: take its bytes, gravestone the caller's slot, and
-/// free the buffer when it was owned.
+/// free the buffer when it was owned. The bytes of a string this crate minted are the ones it lay
+/// in; those of one that only lends them are copied, and are none where the heap has no room for
+/// the copy, as a null string's are.
 ///
 /// The string twin of [`crate::slice::take_moved_slice`]; see there for why a
 /// `z_moved_*` parameter must be taken rather than read.
@@ -251,13 +268,14 @@ pub(crate) unsafe fn take_moved_string(moved: *mut z_moved_string_t) -> Option<V
     if ptr.is_null() {
         return None;
     }
-    // SAFETY: `ptr`/`len` describe a live buffer per the caller's contract.
-    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
-    if !owned.is_null() {
-        // SAFETY: a live `Box<Vec<u8>>` this crate leaked in
-        // `owned_string_from`.
-        drop(unsafe { Box::from_raw(owned as *mut Vec<u8>) });
+    if owned.is_null() {
+        // SAFETY: `ptr`/`len` describe a live buffer per the caller's contract.
+        return heap_copy(unsafe { std::slice::from_raw_parts(ptr, len) });
     }
+    // SAFETY: a live `Box<Vec<u8>>` this crate leaked in `owned_string_in`, which holds the text
+    // and its NUL.
+    let mut bytes = *unsafe { Box::from_raw(owned as *mut Vec<u8>) };
+    bytes.truncate(len);
     Some(bytes)
 }
 
@@ -308,10 +326,32 @@ pub(crate) unsafe fn tell_refusal(out: *mut z_owned_string_t, rule: &'static std
 ///
 /// # Safety
 /// `out` is null or writable for a `z_owned_string_t`.
-#[cfg(any(feature = "segment-sender", feature = "transfer-endpoint"))]
+#[cfg(feature = "transfer-endpoint")]
 pub(crate) unsafe fn write_refusal(out: *mut z_owned_string_t, text: &str) {
     // SAFETY: the caller's contract.
     unsafe { put_refusal(out, text.as_bytes()) };
+}
+
+/// Write `text`, the reason the door made, as the caller's refusal when it gave a slot for one. A
+/// reason the heap has no room for leaves the slot null, and the door answers its code all the
+/// same.
+///
+/// # Safety
+/// `out` is null or writable for a `z_owned_string_t`.
+#[cfg(feature = "segment-sender")]
+pub(crate) unsafe fn give_refusal(
+    out: *mut z_owned_string_t,
+    text: Result<String, CapacityFull<()>>,
+) {
+    if out.is_null() {
+        return;
+    }
+    // SAFETY: the caller's contract.
+    unsafe {
+        *out = text
+            .and_then(owned_string_of)
+            .unwrap_or_else(|_| null_string())
+    };
 }
 
 /// Copy a refusal's reason into the caller's slot, when it gave one. A slot no copy could be made
@@ -319,14 +359,13 @@ pub(crate) unsafe fn write_refusal(out: *mut z_owned_string_t, text: &str) {
 ///
 /// # Safety
 /// `out` is null or writable for a `z_owned_string_t`.
-#[cfg(any(feature = "segment-sender", feature = "transfer-endpoint"))]
+#[cfg(feature = "transfer-endpoint")]
 unsafe fn put_refusal(out: *mut z_owned_string_t, reason: &[u8]) {
     if out.is_null() {
         return;
     }
-    let told = heap_copy(reason).and_then(|copy| owned_string_in(copy).ok());
-    // SAFETY: the caller's contract.
-    unsafe { *out = told.unwrap_or_else(null_string) };
+    // SAFETY: the caller's contract; the door's code is its refusal's own, whatever is told.
+    let _ = unsafe { copy_into(out, reason, Z_OK) };
 }
 
 /// Construct an EMPTY owned string (zenoh-c `z_string_empty`).
@@ -337,9 +376,9 @@ unsafe fn put_refusal(out: *mut z_owned_string_t, reason: &[u8]) {
 pub unsafe extern "C" fn z_string_empty(this_: *mut z_owned_string_t) {
     if !this_.is_null() {
         // SAFETY: the caller's contract. Empty rather than gravestoned: an
-        // empty string CHECKS, and `owned_string_from` mints the NUL that makes
-        // `z_string_data` a valid `const char*`.
-        unsafe { *this_ = owned_string_from(b"") };
+        // empty string CHECKS, and `owned_string_from` gives it the NUL that makes
+        // `z_string_data` a valid `const char*`; it takes no memory, so none is refused.
+        let _ = unsafe { copy_into(this_, b"", Z_EINVAL) };
     }
 }
 
@@ -359,7 +398,7 @@ pub unsafe extern "C" fn z_string_is_empty(this_: *const z_loaned_string_t) -> b
 }
 
 /// Copy a NUL-terminated string into an owned one (zenoh-c
-/// `z_string_copy_from_str`).
+/// `z_string_copy_from_str`). A heap with no room for the copy is `Z_EINVAL`, with the null string.
 ///
 /// # Safety
 /// `this_` must be valid and writable; `str_` must be null or NUL-terminated.
@@ -379,12 +418,13 @@ pub unsafe extern "C" fn z_string_copy_from_str(
         }
         // SAFETY: as above.
         let bytes = unsafe { std::ffi::CStr::from_ptr(str_) }.to_bytes();
-        unsafe { *this_ = owned_string_from(bytes) };
-        Z_OK
+        // SAFETY: the caller's contract.
+        unsafe { copy_into(this_, bytes, Z_EINVAL) }
     })
 }
 
-/// Copy `len` bytes into an owned string (zenoh-c `z_string_copy_from_substr`).
+/// Copy `len` bytes into an owned string (zenoh-c `z_string_copy_from_substr`). A heap with no
+/// room for the copy is `Z_EINVAL`, with the null string.
 ///
 /// # Safety
 /// `this_` must be valid and writable; `str_` must be null or point at `len`
@@ -406,12 +446,13 @@ pub unsafe extern "C" fn z_string_copy_from_substr(
         }
         // SAFETY: as above — `len` readable bytes.
         let bytes = unsafe { std::slice::from_raw_parts(str_.cast::<u8>(), len) };
-        unsafe { *this_ = owned_string_from(bytes) };
-        Z_OK
+        // SAFETY: the caller's contract.
+        unsafe { copy_into(this_, bytes, Z_EINVAL) }
     })
 }
 
-/// Deep-copy a string (zenoh-c `z_string_clone`).
+/// Deep-copy a string (zenoh-c `z_string_clone`). A heap with no room for the copy leaves the null
+/// string.
 ///
 /// # Safety
 /// `dst` must be valid and writable; `this_` must be null or a valid loaned
@@ -431,7 +472,9 @@ pub unsafe extern "C" fn z_string_clone(
         let Some(bytes) = (unsafe { string_bytes(this_) }) else {
             return;
         };
-        unsafe { *dst = owned_string_from(bytes) };
+        // SAFETY: the caller's contract. The door answers nothing: a heap with no room for the copy
+        // leaves the null string written above.
+        let _ = unsafe { copy_into(dst, bytes, Z_EINVAL) };
     });
 }
 
@@ -574,7 +617,7 @@ pub unsafe extern "C" fn z_view_string_from_substr(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::result::{Z_EINVAL, Z_ENULL};
+    use crate::result::Z_ENULL;
     use wz_host_test_support::heap_count::refused_at;
 
     /// How many allocations `door` asks for, each refused alone in a call of its own that answers

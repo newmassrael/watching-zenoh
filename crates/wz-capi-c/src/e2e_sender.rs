@@ -71,8 +71,8 @@ use wz_capture::e2e_sender::{Rollover, Sender};
 
 use crate::abi::{z_owned_string_t, Handle};
 use crate::ffi::guarded;
-use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
-use crate::string::{null_string, owned_string_from};
+use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
+use crate::string::{copy_into, null_string};
 
 /// What the counter does after the frame that carried its largest value.
 pub type wz_capi_c_e2e_rollover_t = i32;
@@ -137,15 +137,6 @@ fn locked(sender: &Mutex<Sender>) -> MutexGuard<'_, Sender> {
     sender.lock()
 }
 
-/// Write `text` as the owned string `out`.
-///
-/// # Safety
-/// `out` must be valid and writable for a `z_owned_string_t`.
-unsafe fn write_string(out: *mut z_owned_string_t, text: &str) {
-    // SAFETY: the caller's contract.
-    unsafe { *out = owned_string_from(text.as_bytes()) };
-}
-
 /// Read a NUL-terminated UTF-8 argument.
 ///
 /// # Safety
@@ -207,8 +198,9 @@ pub unsafe extern "C" fn wz_capi_c_e2e_sender_new(
             }
             Err(document) => {
                 if !refusal.is_null() {
-                    // SAFETY: checked non-null just now.
-                    unsafe { write_string(refusal, &document) };
+                    // SAFETY: checked non-null just now. The profile is refused whether the heap has
+                    // room to say why or not.
+                    let _ = unsafe { copy_into(refusal, document.as_bytes(), Z_EPARSE) };
                 }
                 Z_EPARSE
             }
@@ -230,8 +222,9 @@ pub unsafe extern "C" fn wz_capi_c_e2e_sender_new(
 /// read `"ok"` in the document. A refused frame consumes no counter value.
 /// `out` holds a gravestone on every error return.
 ///
-/// Returns `Z_ENULL` for a null argument (or a null `payload` with a length) and
-/// `Z_EINVAL` for text that is not UTF-8.
+/// Returns `Z_ENULL` for a null argument (or a null `payload` with a length),
+/// `Z_EINVAL` for text that is not UTF-8 and `WZ_CAPI_C_E_FULL` when the heap has no
+/// room for the document, whose frame then used its counter value.
 ///
 /// # Safety
 /// `this_` null or a valid loaned sender; `values_json` a NUL-terminated C
@@ -269,8 +262,7 @@ pub unsafe extern "C" fn wz_capi_c_e2e_sender_wrap(
         };
         let document = locked(sender).wrap(values, body);
         // SAFETY: checked non-null above.
-        unsafe { write_string(out, &document) };
-        Z_OK
+        unsafe { copy_into(out, document.as_bytes(), WZ_CAPI_C_E_FULL) }
     })
 }
 

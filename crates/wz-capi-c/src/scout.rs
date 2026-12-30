@@ -36,7 +36,6 @@ use crate::ffi::{guard_val, guarded, CClosure};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::string::view_string_over;
-use crate::string_array::StringArrayState;
 use crate::zid::z_id_t;
 
 /// The closure a scout hands each Hello to.
@@ -309,9 +308,10 @@ pub unsafe extern "C" fn z_hello_locators(
             Some(state) => state.hello.locators.as_slice(),
             None => &[],
         };
-        let handle = Box::into_raw(Box::new(StringArrayState::from_strings(locators))) as Handle;
+        let copies =
+            crate::string_array::owned_string_array_from(locators.iter().map(String::as_str));
         // SAFETY: the caller's contract.
-        unsafe { *locators_out = z_owned_string_array_t::from_handle(handle) };
+        unsafe { *locators_out = copies };
     });
 }
 
