@@ -95,8 +95,8 @@ use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
 use crate::publisher::{z_publisher_options_t, z_publisher_put_options_t, PUBLISHER_SET};
 use crate::result::{
-    publish_refusal, ZResult, WZ_CAPI_C_E_UNSUPPORTED, Z_EGENERIC, Z_EINVAL, Z_ENULL,
-    Z_ESESSION_CLOSED, Z_EUNAVAILABLE, Z_OK,
+    delete_code, publish_refusal, ZResult, WZ_CAPI_C_E_UNSUPPORTED, Z_EGENERIC, Z_EINVAL, Z_ENULL,
+    Z_EUNAVAILABLE, Z_OK,
 };
 use crate::session::{session_handle, EngineHold};
 use crate::sized::{read_in, SizedIn};
@@ -1136,12 +1136,8 @@ pub unsafe extern "C" fn ze_advanced_publisher_delete(
             // SAFETY: the caller's contract, borrowed as a put's is.
             false => unsafe { crate::timestamp::timestamp_hint((*options).timestamp) },
         };
-        match advanced_put_code(state.publisher.delete_at(timestamp), state.unsent) {
-            // zenoh-c's delete answers a closed session with the code of every refusal of it
-            // (`zenoh-c/src/advanced_publisher.rs` @ `if let Err(e) = del.wait() {`).
-            Z_ESESSION_CLOSED => Z_EGENERIC,
-            code => code,
-        }
+        let sent = state.publisher.delete_at(timestamp);
+        delete_code(advanced_put_code(sent, state.unsent))
     })
 }
 
@@ -2236,7 +2232,7 @@ mod tests {
                     FanoutError::ExceedsCapacity,
                     crate::result::WZ_CAPI_C_E_VALUE_TOO_LARGE,
                 ),
-                (FanoutError::SessionClosed, Z_ESESSION_CLOSED),
+                (FanoutError::SessionClosed, crate::result::Z_ESESSION_CLOSED),
             ] {
                 assert_eq!(
                     advanced_put_code(Err(SampleRefused::Unsent(why)), unsent),

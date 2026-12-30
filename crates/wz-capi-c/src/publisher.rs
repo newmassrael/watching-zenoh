@@ -58,7 +58,7 @@ use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
 #[cfg(feature = "switch-doors")]
 use crate::result::Z_EUNAVAILABLE;
-use crate::result::{publish_refusal, ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
+use crate::result::{delete_code, publish_refusal, ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::stated_on;
 // The engine is its own type and answers the port's calls by the traits: the session's id
@@ -1302,7 +1302,7 @@ pub unsafe extern "C" fn z_publisher_delete(
         }
         match held.publish(&[], &options) {
             Ok(_) => Z_OK,
-            Err(why) => publish_refusal(why, unsent),
+            Err(why) => delete_code(publish_refusal(why, unsent)),
         }
     })
 }
