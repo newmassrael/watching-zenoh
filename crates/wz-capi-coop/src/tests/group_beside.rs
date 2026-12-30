@@ -12,6 +12,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+#[cfg(wz_keeps_between)]
+use wz_capi_port::BatchStep;
 use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
@@ -223,6 +225,82 @@ fn a_run_of_callbacks_leaves_the_session_a_member_of_its_group() {
                 }
                 SessionDrive::close(&*scene.own);
             }
+        }
+    });
+}
+
+/// What a group's member and a link's peer put is each heard within a round of the calls the other's
+/// values make, however many of those wait, in one datagram or each in its own, and long as each takes,
+/// and every one of those is handed. Turned red by a step of either that reads on past a call that took
+/// long (`Session::step_ends`), and by a group's datagram left at such a call and read again by no later
+/// step.
+#[cfg(wz_keeps_between)]
+#[test]
+fn a_group_and_a_link_each_wait_for_one_call_of_the_others_values() {
+    use wz_runtime_coop::ClockSource;
+    const CALLS: usize = 100;
+    const LASTS_MS: u64 = 12;
+    each_seed(|seed| {
+        for (from, together) in [
+            (Caller::Group, false),
+            (Caller::Group, true),
+            (Caller::Link, false),
+        ] {
+            let sim = Sim::new(seed);
+            let scene = Scene::made(&sim, (60_000, 600_000), read_alone);
+            let (called, heard) = (Arc::<AtomicUsize>::default(), Arc::<AtomicUsize>::default());
+            let late_us = Arc::<std::sync::Mutex<Vec<u64>>>::default();
+            let (into, clock) = (called.clone(), sim.clock());
+            subscribe(&scene.own, KEY, move |_| {
+                clock.advance_ms(LASTS_MS);
+                into.fetch_add(1, Ordering::SeqCst);
+            });
+            let (into, at, clock) = (heard.clone(), late_us.clone(), sim.clock());
+            subscribe(&scene.own, OUT, move |_| {
+                at.lock().unwrap().push(clock.now_us());
+                into.fetch_add(1, Ordering::SeqCst);
+            });
+            sim.rest(&scene.own);
+            if together {
+                scene.other.batch_all(BatchStep::Start);
+            }
+            scene.calls(from, CALLS);
+            if together {
+                scene.other.batch_all(BatchStep::Stop);
+            }
+            let clock = sim.clock();
+            let mut puts = Vec::new();
+            let (mut read_at, mut longest_us) = (clock.now_us(), 0);
+            sim.reads_until(&scene.own, "every call", || {
+                longest_us = longest_us.max(clock.now_us() - read_at);
+                read_at = clock.now_us();
+                let all = heard.load(Ordering::SeqCst) == puts.len();
+                if called.load(Ordering::SeqCst) == CALLS {
+                    return all;
+                }
+                if all {
+                    puts.push(clock.now_us());
+                    match from {
+                        Caller::Group => scene.peer.push(OUT, b"1"),
+                        Caller::Link => put(&scene.other, OUT),
+                    }
+                }
+                false
+            });
+            // What came as the step began waits for all of it, whichever row is read first.
+            assert!(
+                longest_us <= 2 * LASTS_MS * 1_000,
+                "a read of {longest_us} us under the calls of {from:?}, in one datagram: {together} \
+                 (seed {seed:#x})"
+            );
+            let at = late_us.lock().unwrap();
+            let late = at.iter().zip(&puts).map(|(at, put)| (at - put) / 1_000);
+            let late = late.max().expect("the other put");
+            assert!(
+                late <= 2 * LASTS_MS,
+                "{late} ms behind the calls of {from:?}, in one datagram: {together} (seed {seed:#x})"
+            );
+            SessionDrive::close(&*scene.own);
         }
     });
 }

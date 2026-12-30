@@ -1898,6 +1898,7 @@
 "wz-capi-coop:tests:::621042e3 filter-room" = ""
 "wz-capi-coop:tests:::621042e3 get-to-peer" = ""
 "wz-capi-coop:tests:::621042e3 group-host" = ""
+"wz-capi-coop:tests:::621042e3 group-key-form" = ""
 "wz-capi-coop:tests:::621042e3 group-link-once" = ""
 "wz-capi-coop:tests:::621042e3 handshake-regions" = ""
 "wz-capi-coop:tests:::621042e3 handshake-sieve" = ""
@@ -1985,6 +1986,7 @@
 "wz-capi-coop:tests:::75465db8 filter-room" = ""
 "wz-capi-coop:tests:::75465db8 get-to-peer" = ""
 "wz-capi-coop:tests:::75465db8 group-host" = ""
+"wz-capi-coop:tests:::75465db8 group-key-form" = ""
 "wz-capi-coop:tests:::75465db8 group-link-once" = ""
 "wz-capi-coop:tests:::75465db8 handshake-regions" = ""
 "wz-capi-coop:tests:::75465db8 handshake-sieve" = ""
@@ -3585,6 +3587,37 @@
 "wz-capi-coop:tests::group_congested::owed:::6a6e6738 push" = ""
 "wz-capi-coop:tests::group_congested::owed:::6a6e6738 std" = ""
 
+# What another thread than the one that steps a session sends on its group past a batch
+# (`tests::group_congested::program_wait::held::`), over a transport the program supplies, in a build
+# of one thread and in one of threads: 7 s of tests on one thread.
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d" = "wz-capi-coop|hook|tests::group_congested::program_wait::held::|"
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d -default" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d app-transport" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d face-send-places" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d group" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d link-facts" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d listen" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d liveliness" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d push" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d query" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d queryable" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d std" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d threads" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214" = "wz-capi-coop|hook|tests::group_congested::program_wait::held::|"
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 -default" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 app-transport" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 face-send-places" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 group" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 link-facts" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 listen" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 liveliness" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 push" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 query" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 queryable" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 std" = ""
+
 # A droppable put behind one that waits for a full group's room with the group's place held, on two
 # threads, searched (`model`): 8 s.
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a" = "wz-capi-coop|hook|tests::group_congested::turns::|"
@@ -3618,6 +3651,32 @@
 "wz-capi-coop:tests::group_held:::3104d4cc connectivity" = ""
 "wz-capi-coop:tests::group_held:::3104d4cc group" = ""
 "wz-capi-coop:tests::group_held:::3104d4cc std" = ""
+
+# The same group in a build whose callers alone read, which has no read task.
+"wz-capi-coop:tests::group_key_form:::b3ed9aa1" = "wz-capi-coop|hook|tests::group_key_form::|"
+"wz-capi-coop:tests::group_key_form:::b3ed9aa1 -default" = ""
+"wz-capi-coop:tests::group_key_form:::b3ed9aa1 app-transport" = ""
+"wz-capi-coop:tests::group_key_form:::b3ed9aa1 group-key-form" = ""
+"wz-capi-coop:tests::group_key_form:::b3ed9aa1 listen" = ""
+"wz-capi-coop:tests::group_key_form:::b3ed9aa1 liveliness" = ""
+"wz-capi-coop:tests::group_key_form:::b3ed9aa1 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_key_form:::b3ed9aa1 push" = ""
+"wz-capi-coop:tests::group_key_form:::b3ed9aa1 query" = ""
+"wz-capi-coop:tests::group_key_form:::b3ed9aa1 queryable" = ""
+"wz-capi-coop:tests::group_key_form:::b3ed9aa1 std" = ""
+
+# A group whose keys go by the numbers of the list its members share (`group-key-form`): what a
+# member says, what another reads, and the link beside the group, each member stepped by the test.
+"wz-capi-coop:tests::group_key_form:::e049f539" = "wz-capi-coop|hook|tests::group_key_form::|"
+"wz-capi-coop:tests::group_key_form:::e049f539 advanced" = ""
+"wz-capi-coop:tests::group_key_form:::e049f539 app-transport" = ""
+"wz-capi-coop:tests::group_key_form:::e049f539 group-key-form" = ""
+"wz-capi-coop:tests::group_key_form:::e049f539 listen" = ""
+"wz-capi-coop:tests::group_key_form:::e049f539 liveliness" = ""
+"wz-capi-coop:tests::group_key_form:::e049f539 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_key_form:::e049f539 push" = ""
+"wz-capi-coop:tests::group_key_form:::e049f539 query" = ""
+"wz-capi-coop:tests::group_key_form:::e049f539 queryable" = ""
 
 # The members a group holds where a session lies in the host's pages (`host-pages`), whose member
 # table makes a row as a node joins: a hundred nodes heard, one past the table said in the log and
@@ -4056,6 +4115,16 @@
 "wz-capi-coop:tests::link_sets:::76067d0d link-sets" = ""
 "wz-capi-coop:tests::link_sets:::76067d0d liveliness" = ""
 "wz-capi-coop:tests::link_sets:::76067d0d liveliness-get" = ""
+
+# What the log says of a link past the count its address states, each address counting its own
+# (`link-capacity`, `listen-set`, `tests::link_unplaced`), in the build of `tests::listen_entries`.
+"wz-capi-coop:tests::link_unplaced:::d058eb94" = "wz-capi-coop|hook|tests::link_unplaced::|"
+"wz-capi-coop:tests::link_unplaced:::d058eb94 accept-pending-close" = ""
+"wz-capi-coop:tests::link_unplaced:::d058eb94 host-locators" = ""
+"wz-capi-coop:tests::link_unplaced:::d058eb94 link-capacity" = ""
+"wz-capi-coop:tests::link_unplaced:::d058eb94 listen-set" = ""
+"wz-capi-coop:tests::link_unplaced:::d058eb94 query" = ""
+"wz-capi-coop:tests::link_unplaced:::d058eb94 queryable" = ""
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e" = "wz-capi-coop|hook|tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy|"
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e accept-pending-close" = ""
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e query" = ""
@@ -4122,6 +4191,13 @@
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 read-team" = ""
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 transport-multilink" = ""
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 udp-listen" = ""
+
+# The link an owner of a read team's faces (`read-team`) found ended, let go of by the owner's set.
+"wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7" = "wz-capi-coop|hook|tests::listen::an_owner_asks_once_for_a_link_that_ended|"
+"wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7 listen" = ""
+"wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7 query" = ""
+"wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7 queryable" = ""
+"wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7 read-team" = ""
 "wz-capi-coop:tests::listen::searches:::ce660b0f" = "wz-capi-coop|lane|tests::listen::searches::|"
 "wz-capi-coop:tests::listen::searches:::ce660b0f driven-reader" = ""
 "wz-capi-coop:tests::listen::searches:::ce660b0f interest-answer" = ""
@@ -5096,6 +5172,14 @@
 "wz-capi-coop:tests::router_group:::70a0d5ca queryable" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca router" = ""
 
+# A node that routes between a group whose keys go by the list its members share
+# (`group-key-form`) and a client that holds none.
+"wz-capi-coop:tests::router_group::a_node_routes_what_its_group_says_by_the_shared_list:c5bf0e9d" = "wz-capi-coop|hook|tests::router_group::a_node_routes_what_its_group_says_by_the_shared_list|"
+"wz-capi-coop:tests::router_group::a_node_routes_what_its_group_says_by_the_shared_list:c5bf0e9d app-transport" = ""
+"wz-capi-coop:tests::router_group::a_node_routes_what_its_group_says_by_the_shared_list:c5bf0e9d group-key-form" = ""
+"wz-capi-coop:tests::router_group::a_node_routes_what_its_group_says_by_the_shared_list:c5bf0e9d multicast-beside-unicast" = ""
+"wz-capi-coop:tests::router_group::a_node_routes_what_its_group_says_by_the_shared_list:c5bf0e9d router" = ""
+
 # The peer of a document (`open-plan`) that listens and joins a group, over the program's transport
 # as the node of the leg above: it routes between the group and its client.
 "wz-capi-coop:tests::router_group::a_peer_in_a_group_routes_between_it_and_a_client:56c0ec8b" = "wz-capi-coop|hook|tests::router_group::a_peer_in_a_group_routes_between_it_and_a_client|"
@@ -5548,6 +5632,16 @@
 "wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 query" = ""
 "wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 queryable" = ""
 "wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 read-team" = ""
+
+# A snapshot the session's own tokens answer (`liveliness-to-self`) asked on one thread while another
+# reads the peer's answer, under the model checker (`model`): each key handed once.
+"wz-capi-coop:tests::snapshot::searches:::b894f16a" = "wz-capi-coop|lane|tests::snapshot::searches::|"
+"wz-capi-coop:tests::snapshot::searches:::b894f16a listen" = ""
+"wz-capi-coop:tests::snapshot::searches:::b894f16a liveliness-get" = ""
+"wz-capi-coop:tests::snapshot::searches:::b894f16a liveliness-to-self" = ""
+"wz-capi-coop:tests::snapshot::searches:::b894f16a model" = ""
+"wz-capi-coop:tests::snapshot::searches:::b894f16a query" = ""
+"wz-capi-coop:tests::snapshot::searches:::b894f16a queryable" = ""
 
 # A snapshot of a session opened from zenoh's document (`open-plan`), which the document's wait
 # for a current interest ends where no peer has.
@@ -6054,6 +6148,7 @@
 "wz-capi-pico:*:24b1f6a5 get-to-peer" = ""
 "wz-capi-pico:*:24b1f6a5 group-answer-resume" = ""
 "wz-capi-pico:*:24b1f6a5 group-join-retry" = ""
+"wz-capi-pico:*:24b1f6a5 group-key-form" = ""
 "wz-capi-pico:*:24b1f6a5 group-link-once" = ""
 "wz-capi-pico:*:24b1f6a5 group-own-source-filter" = ""
 "wz-capi-pico:*:24b1f6a5 group-port-kept" = ""
@@ -8245,6 +8340,10 @@
 "wz-capi-pico:key_ids::tests:::c6f801e4" = "wz-capi-pico|hook|key_ids::tests::|"
 "wz-capi-pico:key_ids::tests:::c6f801e4 config-document" = ""
 "wz-capi-pico:key_ids::tests:::c6f801e4 shared-key-ids" = ""
+
+# A config whose groups' keys go by a list (`group-key-form`) and that states none is refused.
+"wz-capi-pico:key_ids::tests::a_groups_shared_form_opens_only_with_a_dictionary:80f83205" = "wz-capi-pico|hook|key_ids::tests::a_groups_shared_form_opens_only_with_a_dictionary|"
+"wz-capi-pico:key_ids::tests::a_groups_shared_form_opens_only_with_a_dictionary:80f83205 group-key-form" = ""
 "wz-capi-pico:key_set:::86cab9f8" = "wz-capi-pico|hook|key_set::|"
 "wz-capi-pico:key_set:::86cab9f8 key-set-closed" = ""
 
@@ -11982,6 +12081,16 @@
 "wz-session-core:locator_grammar::tests::a_sockets_place_is_read_where_the_build_places_sockets:729250be" = "wz-session-core|hook|locator_grammar::tests::a_sockets_place_is_read_where_the_build_places_sockets|"
 "wz-session-core:locator_grammar::tests::a_sockets_place_is_read_where_the_build_places_sockets:729250be link-socket-place" = ""
 
+# Which member of a group is read by the session's list of keys (`group-key-form`).
+"wz-session-core:multicast_dispatch::tests::a_member_is_read_by_the_list_only_as_its_last_join_says:80f83205" = "wz-session-core|hook|multicast_dispatch::tests::a_member_is_read_by_the_list_only_as_its_last_join_says|"
+"wz-session-core:multicast_dispatch::tests::a_member_is_read_by_the_list_only_as_its_last_join_says:80f83205 group-key-form" = ""
+
+# The JOIN of a session that says the digest of its list of keys (`group-key-form`).
+"wz-session-core:multicast_join:::33703c21" = "wz-session-core|hook|multicast_join::|"
+"wz-session-core:multicast_join:::33703c21 group-key-form" = ""
+"wz-session-core:multicast_join:::33703c21 reassembly" = ""
+"wz-session-core:multicast_join:::33703c21 transport-qos" = ""
+
 # A group member's declarations scoped by the member (`multicast_member_scope::`), with the
 # read whose sink a walk hands a lent payload through and stops where it says: that test is
 # built only with the in-place receive (`rx-in-place`) beside the multicast session's codecs,
@@ -12072,6 +12181,7 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-joins-group" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-address-reader" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-ext-body-rules" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-group-key-form" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-group-link-once" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-group-tx-coalesce" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-handshake-regions" = ""
@@ -13371,6 +13481,12 @@
 "wz-session-core:shared_key_ids:::42d6c4ac codec-response" = ""
 "wz-session-core:shared_key_ids:::42d6c4ac pubsub-put" = ""
 "wz-session-core:shared_key_ids:::42d6c4ac shared-key-ids" = ""
+
+# How a group is named a key by the list of its members, and how a member's number is read
+# (`group-key-form`).
+"wz-session-core:shared_key_ids:::4356319a" = "wz-session-core|hook|shared_key_ids::|"
+"wz-session-core:shared_key_ids:::4356319a carries-group-key-form" = ""
+"wz-session-core:shared_key_ids:::4356319a group-key-form" = ""
 
 # The key-wire forms where the build carries `south-on-interest` (`shared_key_ids::forms_tests`,
 # `keyexpr-declare-on-interest` and its carrier): a link told a declaration at its first use is

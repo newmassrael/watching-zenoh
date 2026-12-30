@@ -9495,6 +9495,7 @@ fn open_refusal_why(refused: &wz_capi_coop::OpenError) -> Option<crate::call_cau
         }
         OpenError::PartialConnectivity(at) => at.last.as_ref().map(Why::of_endpoint),
         OpenError::NoEndpoint => Some(Why::of(LinkCauseKind::Endpoint)),
+        OpenError::EntropyUnavailable => Some(Why::of(LinkCauseKind::NoEntropy)),
         #[cfg(windows)]
         OpenError::NoWait { code } => Some(Why::with_native(
             LinkCauseKind::NoSocket,

@@ -413,6 +413,10 @@ pub enum GetOutcome {
     /// told so once there is some, and is one the engine came to reach since
     /// ([`crate::SessionApi::node_after`]).
     Unasked = 6,
+    /// Every leg of it is over with its Final, and a message of a node it asked was lost on a datagram
+    /// link or in a group before that: what it was handed may not be all there is, and every node of it
+    /// that answers stands yet.
+    Holed = 7,
 }
 
 impl GetOutcome {
@@ -426,6 +430,7 @@ impl GetOutcome {
             4 => Self::Refused,
             5 => Self::Cut,
             6 => Self::Unasked,
+            7 => Self::Holed,
             _ => return None,
         })
     }

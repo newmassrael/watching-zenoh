@@ -24,8 +24,8 @@ use wz_codecs::join::{Join, JoinS};
 use wz_codecs::wire_const::PROTOCOL_VERSION;
 use zenoh_pico_sys::{
     _z_conduit_sn_list_t, _z_conduit_sn_list_t__bindgen_ty_1, _z_coundit_sn_t, _z_id_t,
-    _z_join_encode, _z_t_msg_join_t, _z_wbuf_clear, _z_wbuf_make, _z_wbuf_to_zbuf, _z_zbuf_clear,
-    z_whatami_t,
+    _z_join_decode, _z_join_encode, _z_t_msg_join_t, _z_wbuf_clear, _z_wbuf_make, _z_wbuf_to_zbuf,
+    _z_wbuf_write_bytes, _z_zbuf_clear, z_whatami_t,
 };
 
 const FLAG_JOIN_S: u8 = 0x40;
@@ -245,5 +245,125 @@ fn layer3_join_vle_boundaries_on_sn() {
             wz, pico,
             "join VLE chain lease={lease} sn_r={sn_r} sn_be={sn_be}"
         );
+    }
+}
+
+/// What pico's reader made of one JOIN: its fields, the sequence numbers those of each priority or
+/// the one pair of a JOIN of none, and how many of its bytes were left unread.
+#[derive(Debug, PartialEq, Eq)]
+struct PicoJoin {
+    version: u8,
+    whatami: z_whatami_t,
+    zid: [u8; 16],
+    lease: usize,
+    resolutions: (u8, u8),
+    batch_size: u16,
+    next: Vec<(usize, usize)>,
+    patch: u8,
+    left: usize,
+}
+
+/// [`PicoJoin`] of the JOIN `wire`; `None` where pico refused it.
+fn zenoh_pico_reads_join(wire: &[u8]) -> Option<PicoJoin> {
+    let (&header, rest) = wire.split_first().expect("a JOIN has a header");
+    // SAFETY: the wbuf holds `rest` whole, and the message keeps no reference to the zbuf made of
+    // it: every field of a JOIN is copied out. `_z_join_decode` writes the whole message, and the
+    // union is read by the arm `_is_qos` says it wrote.
+    unsafe {
+        let mut wbf = _z_wbuf_make(256, false);
+        let filled = _z_wbuf_write_bytes(&mut wbf, rest.as_ptr(), 0, rest.len());
+        assert_eq!(filled, 0, "the buffer takes the JOIN");
+        let mut zbf = _z_wbuf_to_zbuf(&wbf);
+        let mut msg: _z_t_msg_join_t = core::mem::zeroed();
+        let read = _z_join_decode(&mut msg, &mut zbf, header);
+        let made = (read == 0).then(|| {
+            let sn = |at: &_z_coundit_sn_t| (at._reliable, at._best_effort);
+            PicoJoin {
+                version: msg._version,
+                whatami: msg._whatami,
+                zid: msg._zid.id,
+                lease: msg._lease,
+                resolutions: (msg._seq_num_res, msg._req_id_res),
+                batch_size: msg._batch_size,
+                next: if msg._next_sn._is_qos {
+                    msg._next_sn._val._qos.iter().map(sn).collect()
+                } else {
+                    vec![sn(&msg._next_sn._val._plain)]
+                },
+                patch: msg._patch,
+                left: zbf._ios._w_pos - zbf._ios._r_pos,
+            }
+        });
+        _z_zbuf_clear(&mut zbf);
+        _z_wbuf_clear(&mut wbf);
+        made
+    }
+}
+
+/// zenoh-pico reads a JOIN that says the digest of a list of keys (`group-key-form`) as the same
+/// JOIN that says none, every field alike and nothing left over, so a member of it neither leaves the
+/// group nor meets another node in it. The CONTROL is the same entry marked mandatory, which it
+/// refuses, so it did read the entry. Turned red by a digest written as an extension a reader must
+/// know, or one whose length a reader that passes it over reads otherwise.
+#[test]
+fn a_join_that_says_a_list_is_read_by_zenoh_pico_as_one_that_says_none() {
+    use wz_codecs::whatami::WhatAmI;
+    use wz_session_core::extkeytable::DICTIONARY_EXT_HEADER;
+    use wz_session_core::limits::SessionLimits;
+    use wz_session_core::multicast_join::{encode_join_of_list, JOIN_MAX_BYTES};
+    use wz_session_core::multicast_params::MulticastParams;
+    use wz_session_core::policy::{Original, SessionPolicy};
+    use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
+    use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
+
+    const MANDATORY: u8 = 0x10;
+    // An identity of no byte the extension's header is, so the header is found by its value.
+    const ZID: [u8; 3] = [0x01, 0x02, 0x03];
+    for is_qos in [false, true] {
+        let policy = SessionPolicy::of_original(Original::Zenoh);
+        let params = MulticastParams {
+            whatami: WhatAmI::Peer,
+            zid: ZID.into(),
+            lease_ms: 8_000,
+            join_interval_ms: 1_000,
+            seq_num_res: 0x02,
+            req_id_res: 0x02,
+            batch_size: 2_048,
+            is_qos,
+            compression: false,
+            tx_queue: TxQueueConf::of_snapshot(&policy, &SessionLimits::BUILD),
+            link_rx: LinkRxConf::default(),
+            max_sessions: None,
+            policy,
+            limits: SessionLimits::BUILD,
+        };
+        let sent = |list| {
+            let tx = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
+            let mut out = [0; JOIN_MAX_BYTES];
+            let len = encode_join_of_list(&params, &tx, list, &mut out).expect("wz writes a JOIN");
+            out[..len].to_vec()
+        };
+        let none = zenoh_pico_reads_join(&sent(None));
+        let read = none.as_ref().expect("pico reads the JOIN of no list");
+        assert_eq!(
+            (read.next.len(), read.left),
+            (if is_qos { 8 } else { 1 }, 0)
+        );
+        assert_eq!(read.zid[..3], ZID);
+        for digest in [1, 127, 128, u64::MAX] {
+            let mut wire = sent(Some(digest));
+            assert_eq!(
+                zenoh_pico_reads_join(&wire),
+                none,
+                "{digest:#x}: {wire:02x?}"
+            );
+            // The last extension of the chain, so its header carries no mark of another.
+            let at = wire
+                .iter()
+                .rposition(|&byte| byte == DICTIONARY_EXT_HEADER)
+                .expect("the digest is on the chain");
+            wire[at] |= MANDATORY;
+            assert_eq!(zenoh_pico_reads_join(&wire), None, "CONTROL: {digest:#x}");
+        }
     }
 }

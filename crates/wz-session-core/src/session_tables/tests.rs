@@ -5385,7 +5385,7 @@ fn a_narrow_sessions_queries_are_asked_under_ids_of_the_agreed_size() {
     let second = begun_get(&mut wide, GetKind::Query, 2);
     assert_eq!((first.asked, second.asked), (1, 0x101), "CONTROL");
 
-    let mut tables = of_build::<Calls>();
+    let mut tables = counting_tables();
     tables.keep_requests_to(RequestIdBits::Eight);
     let waiting = begun_get(&mut tables, GetKind::Query, 1);
     assert_eq!(waiting.asked, 1);
@@ -5430,6 +5430,19 @@ fn roomy_keys() -> crate::key_arena::LentKeys {
             SessionLimits::defaults().max_keyexpr_bytes_held(),
         ))
     }
+}
+
+/// [`of_build`]'s tables, whose session counts its abandoned narrow ids: with [`roomy_keys`] where
+/// the build's tables keep their keys in an arena, as those of other policies need no room for it.
+fn counting_tables() -> Tables {
+    let tables = of_build::<Calls>();
+    #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
+    let tables = {
+        let mut tables = tables;
+        tables.keep_keys_in(roomy_keys());
+        tables
+    };
+    tables
 }
 
 /// [`latched_tables`] whose keys lie in [`roomy_keys`].
@@ -5720,7 +5733,7 @@ fn a_request_id_is_given_while_one_of_the_size_is_free() {
 #[test]
 fn a_narrow_request_id_is_none_an_earlier_gets_row_makes() {
     use crate::wire_id::RequestIdBits;
-    let mut tables = of_build::<Calls>();
+    let mut tables = counting_tables();
     let earlier = begun_get(&mut tables, GetKind::Query, 1);
     assert_eq!(earlier.asked, 1, "CONTROL: the id its row makes");
     #[cfg(feature = "liveliness-get")]
@@ -6749,6 +6762,117 @@ fn a_get_is_told_of_a_reply_lost_by_a_face_that_owes_it() {
         assert_eq!(told(narrow, GetKind::Query, ASKED_AT + 1), None);
         #[cfg(feature = "liveliness-get")]
         assert_eq!(told(narrow, GetKind::Snapshot, ASKED_AT), None);
+    }
+}
+
+/// Every standing get a face owes an answer is told at its end that a reply was lost where the face
+/// lost messages nobody knows the kind of; a get it was not asked, or whose answer it ended already,
+/// is not. Turned red by a loss that marks the first get it finds alone, or one the face owes nothing
+/// (`SessionTables::miss_replies`).
+#[cfg(feature = "storage-profile")]
+#[test]
+fn each_get_a_face_owes_is_told_of_messages_it_lost() {
+    let mut tables = keys_open(latched_tables());
+    let mut begin = |n: u32, at: usize| {
+        let get = tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::None,
+                    deadline: u64::MAX,
+                },
+                latched(n),
+            )
+            .unwrap()
+            .handle;
+        assert!(tables.owe_leg(get, at, crate::get_legs::LegOwes::Final));
+        get
+    };
+    let gets = [
+        (begin(1, ASKED_AT), ASKED_AT),
+        (begin(2, ASKED_AT + 1), ASKED_AT + 1),
+        (begin(3, ASKED_AT), ASKED_AT),
+    ];
+    tables.miss_replies(ASKED_AT, None, 0);
+    let told = gets.map(|(get, at)| {
+        assert_eq!(tables.answer_leg(get, at), Some(LegEnded::Over));
+        tables.miss_replies(at, None, 0);
+        let claim = tables.take_ended_gets().expect("the get ended");
+        let taken = tables
+            .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
+            .expect("no call of it runs");
+        taken
+            .cut_reply(request_of(get))
+            .map(|reply| flat_bytes(&reply.payload))
+    });
+    let cut = crate::session_tables::get_row::MAY_TELL_CUT;
+    let cut = cut.then(|| b"the answer was cut short".to_vec());
+    assert_eq!(told, [cut.clone(), None, cut]);
+}
+
+/// A loss of a group's member cuts the gets that member still owes alone: not one its Final came for,
+/// nor one asked before it came, though the group owes it for another. A member of a row past those
+/// told apart is taken to owe while its group does, and the members of a group asked in another get's
+/// row owe that one. Turned red by a member's Final or its coming that marks no row
+/// (`SessionTables::end_member`, `SessionTables::member_came`), by a mark of one member read as
+/// another's, or by one past the row's bits read as one of them (`MembersOver::at`).
+#[cfg(all(feature = "storage-profile", feature = "session-multicast"))]
+#[test]
+fn a_members_loss_cuts_the_gets_it_owes_alone() {
+    use crate::get_legs::LegOwes;
+    /// The rows of the group's members are counted from one.
+    const ENDS: u64 = 1;
+    const OWES: u64 = 2;
+    const COMES: u64 = 3;
+    const FAR: u64 = 25;
+    let mut told = Vec::new();
+    for loses in [ENDS, COMES, OWES, FAR] {
+        let mut tables = keys_open(latched_tables());
+        let begin = |tables: &mut LatchedTables, n: u32| {
+            let ask = PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                deadline: u64::MAX,
+            };
+            let get = tables.begin_get(ask, latched(n)).unwrap().handle;
+            assert!(tables.owe_leg(get, ASKED_AT, LegOwes::Members(2)));
+            get
+        };
+        let get = begin(&mut tables, 1);
+        tables.end_member(get, ASKED_AT, ENDS);
+        assert_eq!(tables.answer_leg(get, ASKED_AT), Some(LegEnded::Owed));
+        tables.member_came(ASKED_AT, COMES);
+        let after = begin(&mut tables, 2);
+        tables.miss_replies(ASKED_AT, None, loses);
+        let cut = [get, after].map(|get| {
+            let row = tables.kept_pending_get(get).expect("the get stands");
+            row.over() == GetFate::Holed
+        });
+        told.push(cut);
+    }
+    let may = crate::session_tables::get_row::MAY_TELL_CUT;
+    assert_eq!(
+        told,
+        [[false, may], [false, may], [may, may], [may, may]],
+        "of the get asked first and of the one after"
+    );
+}
+
+/// A member of a list of its own, beside whose tag a mark stands, is noted by its row as any is: what
+/// is lost of it once it said its Final is none of the get's. Turned red by the mark read as part of
+/// the row (`MembersOver::at`).
+#[cfg(all(feature = "session-multicast", feature = "group-key-form"))]
+#[test]
+fn a_member_of_another_list_owes_no_more_past_its_final() {
+    use crate::session_tables::get_row::MembersOver;
+    use crate::wire_id::HOLDS_NO_LIST;
+    for said in [2, 2 | HOLDS_NO_LIST] {
+        let mut over = MembersOver::NONE;
+        over.note(said);
+        let noted = [1, 2, 3, 2 | HOLDS_NO_LIST].map(|member| over.has(member));
+        assert_eq!(noted, [false, true, false, true], "{said:#x}");
     }
 }
 
@@ -11629,6 +11753,165 @@ fn a_row_keeps_the_key_of_an_answer_under_way_until_it_ends() {
     }
 }
 
+/// An aggregated Interest its asker ended after it was told of the subscribers leaves the row that holds
+/// them told: the next on its key is answered by the same id, one on another by its own, and once the side
+/// holds its quota the row is given up for one that finds no place, handed once to take back what was told
+/// by that id. The CONTROLS are the end of one told nothing, which leaves none, and an Interest that
+/// finds what stands for it. Turned red by an end that lets go of the row with what it told, by an id of
+/// its own for the next, or by a row given up for the key it stands for.
+#[cfg(wz_owes_interest)]
+#[test]
+fn an_ended_interest_leaves_what_it_told_to_the_next_on_its_key() {
+    use crate::interest_build::{build_interest_kinds_with_aggregate, InterestKinds};
+    use crate::pubsub::{AggregateBy, KeptTold, OnLinkInterest, OnOwedInterest, SubscriberPeer};
+    use sce_forge_runtime::codec::SceCursor;
+    let keys = crate::bounded::InlineKeys;
+    let asks = |id, key| {
+        build_interest_kinds_with_aggregate(
+            id,
+            InterestKinds::SUBSCRIBERS,
+            true,
+            true,
+            true,
+            0,
+            Some(key),
+        )
+        .expect("a literal key builds")
+        .try_as_borrowed()
+        .expect("a borrowed view")
+        .encode_to_vec()
+    };
+    let ends = |id| {
+        crate::interest_build::build_interest_final(id)
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec()
+    };
+    for told in [false, true] {
+        let mut tables = of_build::<Sinks>();
+        let mut side: SubscriberPeer = SubscriberPeer::default();
+        let mut peer = crate::table_view::TableViewMut::new(&mut side, &keys);
+        peer.limit_interests_to(
+            crate::limits::MaxInboundSubInterestsHeld::select(
+                crate::limit_binding::Quota::at_most(2),
+            )
+            .expect("the build admits what a fixed table holds"),
+        );
+        let mut given_up = Vec::new();
+        let mut ids = Vec::new();
+        for wire in [
+            asks(1, "a/b"),
+            ends(1),
+            asks(2, "a/c"),
+            asks(3, "a/b"),
+            ends(3),
+            asks(4, "a/d"),
+        ] {
+            let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
+                .expect("it decodes");
+            let mut room = crate::wireexpr_resolve::KeyexprBuf::new();
+            if peer.end_one_for(&*tables, &view, 0, (&mut room).into()) {
+                assert!(
+                    peer.answer_owed_link_interest(OnOwedInterest::new(&mut |asked, _, _| {
+                        given_up.push((asked.subscribers, asked.queryables, asked.by));
+                        KeptTold::default()
+                    }))
+                );
+            }
+            peer.take_link_interest(
+                &mut *tables,
+                &view,
+                0,
+                true,
+                OnLinkInterest::new(&mut |_, asked| {
+                    ids.push(asked.by.id());
+                    KeptTold {
+                        subscribers: told,
+                        ..KeptTold::default()
+                    }
+                }),
+                (&mut room).into(),
+            );
+        }
+        assert!(
+            !peer.answer_owed_link_interest(OnOwedInterest::new(&mut |_, _, _| {
+                KeptTold::default()
+            }))
+        );
+        let taken_back = [(true, false, AggregateBy::Ended(ids[0]))];
+        assert_eq!(given_up, taken_back[..usize::from(told)], "told {told}");
+        assert_eq!(ids.len(), 4, "each answered");
+        assert_eq!(ids[2] == ids[0], told, "by the id the peer holds");
+        assert!(ids[1] != ids[0] && ids[3] != ids[0], "{ids:?}");
+        assert!(!peer.interests_past_rows(), "each found a row");
+        let kept = crate::table_view::TableView::new(&side, &keys);
+        assert_eq!(kept.interest_keys().collect::<Vec<_>>(), ["a/c", "a/d"]);
+    }
+}
+
+/// The end of a plain Interest leaves its peer told of the end of each subscriber no Interest that stands
+/// asks for, as it may hold any of them. The CONTROLS are a subscriber while the Interest stands, one on a key
+/// it does not meet, and the end of an aggregated one, which tells none itself. Turned red by an end that
+/// leaves nothing of what it told.
+#[cfg(wz_owes_interest)]
+#[test]
+fn a_plain_interest_that_ended_leaves_each_subscriber_its_end() {
+    use crate::interest_build::{build_interest_kinds_with_aggregate, InterestKinds};
+    use crate::pubsub::{Itself, KeptTold, OnLinkInterest, SubscriberPeer};
+    use crate::wire_id::EntityId;
+    use sce_forge_runtime::codec::SceCursor;
+    let keys = crate::bounded::InlineKeys;
+    for aggregate in [true, false] {
+        let mut tables = of_build::<Sinks>();
+        let mut side: SubscriberPeer = SubscriberPeer::default();
+        let mut peer = crate::table_view::TableViewMut::new(&mut side, &keys);
+        let asks = |id| {
+            build_interest_kinds_with_aggregate(
+                id,
+                InterestKinds::SUBSCRIBERS,
+                true,
+                true,
+                aggregate,
+                0,
+                Some("a/b"),
+            )
+            .expect("a literal key builds")
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec()
+        };
+        let ends = crate::interest_build::build_interest_final(1)
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec();
+        let itself = |aggregated, plain| if aggregate { aggregated } else { plain };
+        for (wire, asked, unasked) in [
+            (asks(1), Itself::Asked, Itself::No),
+            (ends, Itself::Ended, Itself::Ended),
+            (asks(2), Itself::Asked, Itself::Ended),
+        ] {
+            let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
+                .expect("it decodes");
+            peer.take_link_interest(
+                &mut *tables,
+                &view,
+                0,
+                true,
+                OnLinkInterest::new(&mut |_, _| KeptTold {
+                    whole: true,
+                    ..KeptTold::default()
+                }),
+                (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
+            );
+            let of = |peer: &mut crate::table_view::TableViewMut<'_, SubscriberPeer>, key| {
+                peer.itself(EntityId::MAX, key)
+            };
+            assert_eq!(of(&mut peer, "a/*"), itself(Itself::No, asked));
+            assert_eq!(of(&mut peer, "b"), itself(Itself::No, unasked));
+        }
+    }
+}
+
 /// A peer whose aggregated FUTURE Interest found no row is answered under its key whatever stands, by
 /// an id of its own, each such one by another, and told no subscriber beside: its asker reads the
 /// answer by its own key alone. One whose plain Interest found none is told every subscriber that
@@ -11678,6 +11961,7 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
                     _ if ids.contains(&own) => "an id told before",
                     AggregateBy::Kept(_) => "kept",
                     AggregateBy::Open(_) => "open",
+                    AggregateBy::Ended(_) => "ended",
                 });
                 ids.push(own);
                 crate::pubsub::KeptTold::default()

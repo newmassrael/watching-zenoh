@@ -84,6 +84,8 @@ fn kind_at(refusal: Refusal, door: Door) -> wz_session_core::link::LinkCauseKind
         Refusal::NoRoom => LinkCauseKind::NoMemory,
         Refusal::Closed | Refusal::NotStarted => LinkCauseKind::WrongState,
         Refusal::KeyTooLong => LinkCauseKind::TooLong,
+        // Of a get, what it states; a declaration is refused so by a link that took none of it.
+        Refusal::ExceedsCapacity if asks => LinkCauseKind::TooLong,
         Refusal::ExceedsCapacity | Refusal::Unavailable | Refusal::GroupsPastBound => {
             LinkCauseKind::Other
         }
@@ -264,6 +266,12 @@ mod tests {
         assert_eq!(
             told(Refusal::TableFull, Door::Get),
             LinkCauseKind::PendingLimit
+        );
+        // A get's own length; a declaration's key was held to the session's before it was written.
+        #[cfg(feature = "query")]
+        assert_eq!(
+            told(Refusal::ExceedsCapacity, Door::Get),
+            LinkCauseKind::TooLong
         );
         for door in [Door::Entity, Door::Keyexpr, Door::MatchingListener] {
             assert_eq!(told(Refusal::TableFull, door), LinkCauseKind::EntityLimit);

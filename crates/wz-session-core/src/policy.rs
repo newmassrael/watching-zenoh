@@ -838,6 +838,7 @@ mod tests {
             }};
         }
         carried_choice!(LinkTakeover, "carries-link-takeover", KeepHeld, Package);
+        carried_choice!(GroupKeyForm, "carries-group-key-form", Whole, Shared);
         carried_choice!(
             MulticastLoopback,
             "carries-multicast-loopback",

@@ -974,7 +974,8 @@ impl Effects {
     }
 
     /// End the task of a handshake that is over: the row of the endpoint its link was dialled
-    /// to (row 0 for a link taken on a port), which names the refusal its end leaves.
+    /// to; row 0 for a link the face did not dial to one of the session's endpoints, which names
+    /// none.
     pub fn end_handshake(self) -> Option<usize> {
         self.duties
             .has(LinkBinding::END_HANDSHAKE)
@@ -3280,10 +3281,17 @@ pub trait FaceIo<P: SessionParts>: LoseIo<P> + LetGoIo<P> {
         row: usize,
     ) -> Option<EndpointAt>;
 
-    /// End the handshake of the link of the face at `at` dialled to endpoint `row`
-    /// ([`Effects::end_handshake`]): why it ended, read off the link before the link goes, which
-    /// the look keeps as the endpoint's refusal.
-    fn end_handshake(&mut self, state: &mut SessionState<P>, at: usize, row: usize) -> Refusal;
+    /// End the handshake of the link of the face at `at`, dialled to endpoint `row` where its face
+    /// dials the session's ([`Effects::end_handshake`]): the endpoint the link was to and why it
+    /// ended, read off the link before the link goes, which the look keeps as the endpoint's
+    /// refusal; `None` for a link taken off a port, which reached none, and whose end the engine
+    /// tells itself.
+    fn end_handshake(
+        &mut self,
+        state: &mut SessionState<P>,
+        at: usize,
+        row: usize,
+    ) -> Option<(EndpointAt, Refusal)>;
 
     /// What the link of the face at `at` was told of the end of its handshake, read before
     /// [`Self::end_handshake`] lets go of the link.
@@ -3383,15 +3391,17 @@ impl<P: FaceLives> SessionState<P> {
                 .end_handshake()
                 .map(|_| io.handshake_told(self, at))
                 .unwrap_or_default();
-            // Why the handshake ended is read off its link before the link goes, and names the
-            // endpoint the life names with the end.
-            if let Some(row) = effects.end_handshake() {
-                let why = io.end_handshake(self, at, row);
+            // Why the handshake ended is read off its link before the link goes, with the endpoint
+            // the link was to.
+            if let Some((endpoint, why)) = effects
+                .end_handshake()
+                .and_then(|row| io.end_handshake(self, at, row))
+            {
                 #[cfg(not(feature = "call-cause"))]
-                self.keep(at, EndpointAt::Dial(row), why);
+                self.keep(at, endpoint, why);
                 #[cfg(feature = "call-cause")]
                 if let Some(up) = P::up_mut(&mut self.faces, at) {
-                    up.keep_ended(EndpointAt::Dial(row), why, why.handshake_cause(told));
+                    up.keep_ended(endpoint, why, why.handshake_cause(told));
                 }
             }
             if effects.lose() {
@@ -3680,6 +3690,8 @@ mod state_look_tests {
     struct Io {
         calls: Vec<Call>,
         refuses: bool,
+        /// Whether the link whose handshake ends was taken off a port, and so names no endpoint.
+        taken: bool,
     }
 
     impl Io {
@@ -3722,9 +3734,12 @@ mod state_look_tests {
             state: &mut SessionState<Parts>,
             at: usize,
             row: usize,
-        ) -> Refusal {
+        ) -> Option<(EndpointAt, Refusal)> {
             self.note(state, "end_handshake", at, row);
-            Refusal::HandshakeEnded(crate::transport_refusal::HandshakeLoss::LinkLost)
+            (!self.taken).then_some((
+                EndpointAt::Dial(row),
+                Refusal::HandshakeEnded(crate::transport_refusal::HandshakeLoss::LinkLost),
+            ))
         }
 
         #[cfg(feature = "call-cause")]
@@ -3772,6 +3787,35 @@ mod state_look_tests {
     impl LetGoIo<Parts> for Io {
         fn let_go(&mut self, state: &mut SessionState<Parts>, at: usize) {
             self.note(state, "let_go", at, 0);
+        }
+    }
+
+    /// The end of a handshake is kept as the refusal of the endpoint its engine names, and the end of
+    /// one the engine names no endpoint of is kept as none's: a link taken off a port was dialled
+    /// to nothing. Turned red by a look that names an endpoint of its own (`SessionState::carry`).
+    #[test]
+    fn a_handshakes_end_is_kept_of_the_endpoint_its_engine_names_alone() {
+        for (role, input, taken) in [
+            (LinkRole::Taken, LinkInput::Taken, true),
+            (LinkRole::Attached, LinkInput::Open, false),
+        ] {
+            let mut state = state_of(1, TIMES, role, 1);
+            let mut io = Io {
+                taken,
+                ..Io::default()
+            };
+            assert!(state.look(0, input, 0, &mut io).is_ok());
+            assert!(state.look(0, LinkInput::Ended, 0, &mut io).is_ok());
+            assert!(
+                io.calls.iter().any(|call| call.what == "end_handshake"),
+                "{role:?}: {:?}",
+                io.calls
+            );
+            assert_eq!(
+                Parts::up_mut(&mut state.faces, 0).map(|up| up.refusal.is_none()),
+                Some(taken),
+                "{role:?}"
+            );
         }
     }
 
@@ -4032,9 +4076,12 @@ mod state_look_tests {
             _state: &mut SessionState<Parts>,
             _at: usize,
             row: usize,
-        ) -> Refusal {
+        ) -> Option<(EndpointAt, Refusal)> {
             self.asked.push(Asked::EndHandshake(row));
-            Refusal::HandshakeEnded(crate::transport_refusal::HandshakeLoss::LinkLost)
+            Some((
+                EndpointAt::Dial(row),
+                Refusal::HandshakeEnded(crate::transport_refusal::HandshakeLoss::LinkLost),
+            ))
         }
 
         #[cfg(feature = "call-cause")]
