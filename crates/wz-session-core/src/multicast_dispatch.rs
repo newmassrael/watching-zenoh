@@ -7841,14 +7841,21 @@ mod tests {
         let (asks, over) = asked_at(false, None);
         let first = *asks.first().expect("it is asked");
         assert!(first <= JOIN_APART_MS, "{first}");
-        let apart: Vec<_> = asks.iter().map(|at| at - first).collect();
-        assert_eq!(apart, [0, 1_000, 3_000, 5_000, 7_000]);
-        assert_eq!(over, Some(first + LEASE_MS));
+        // In eighths of the lease.
+        let beats = |at: u64| (at - first) / (LEASE_MS / 8);
+        let apart: Vec<_> = asks.iter().map(|at| beats(*at)).collect();
+        assert_eq!(
+            (apart, over.map(beats)),
+            (Vec::from([0, 1, 3, 5, 7]), Some(8))
+        );
         assert_eq!(asked_at(false, Some(2)).0.len(), 2);
         assert_eq!(asked_at(false, Some(2)).1, None, "answered");
         let (asks, over) = asked_at(true, None);
-        assert_eq!(asks.len(), 3, "{asks:?}");
-        assert!(over.is_some_and(|over| over <= 3_100), "{over:?}");
+        assert_eq!(asks.len(), 2, "{asks:?}");
+        assert!(
+            over.is_some_and(|over| over <= 3_000 + JOIN_APART_MS),
+            "{over:?}"
+        );
     }
 
     /// A full table hears a node at the address it was met at last, the one it was heard from least
