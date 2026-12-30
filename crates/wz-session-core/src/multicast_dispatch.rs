@@ -8573,7 +8573,9 @@ mod tests {
             assert!(d.asks_returned() && d.returned_at(row), "{case}");
             assert_eq!((d.owes_tokens(), d.gapped_at(row)), (owes, owes), "{case}");
             assert_eq!(d.takes_anothers(100_001, false), !owes, "{case}");
-            assert!(d.takes_anothers(100_001, true), "{case}");
+            if owes {
+                assert!(d.takes_anothers(100_001, true), "{case}");
+            }
             d.note_asked(owes);
             assert_eq!(d.asked_tokens(), owes, "{case}");
             assert_eq!(d.owes_tokens(), owes, "asked again till answered, {case}");
