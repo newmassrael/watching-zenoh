@@ -341,6 +341,7 @@ fn an_answer_the_socket_refuses_part_of_is_owed_and_goes_on_with_one_final() {
         let (session, transport) = open_refusing(&turns, &network, &gate);
         let _first = subscribe(&session, &long("demo/owed", "a"));
         let _second = subscribe(&session, &long("demo/owed", "b"));
+        let _third = subscribe(&session, &long("demo/owed", "c"));
         let since = network.datagrams.lock().unwrap().len();
         let drops = session.group_drops();
         ask(&network, join(), subscribers_on(INTEREST, "demo/owed/**"));
@@ -361,6 +362,7 @@ fn an_answer_the_socket_refuses_part_of_is_owed_and_goes_on_with_one_final() {
         assert_eq!(
             declarations(&said(&network, since, Some(INTEREST))),
             [
+                Said::Subscriber,
                 Said::Subscriber,
                 Said::Subscriber,
                 Said::Subscriber,
@@ -404,6 +406,7 @@ fn an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted() {
         let (session, transport) = open_refusing(&turns, &network, &gate);
         let _first = subscribe(&session, &long("demo/owed", "a"));
         let _second = subscribe(&session, &long("demo/owed", "b"));
+        let _third = subscribe(&session, &long("demo/owed", "c"));
         let since = network.datagrams.lock().unwrap().len();
         let drops = session.group_drops();
         ask(&network, join(), subscribers_on(FIRST, "demo/owed/**"));
@@ -437,6 +440,7 @@ fn an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted() {
                 Said::Subscriber,
                 Said::Subscriber,
                 Said::Subscriber,
+                Said::Subscriber,
                 Said::Final
             ],
             "the first, begun again as it was cut, went on once the socket took datagrams"
@@ -448,7 +452,7 @@ fn an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted() {
         );
         assert_eq!(
             declarations(&said(&network, since, None)),
-            [Said::Subscriber, Said::Subscriber],
+            [Said::Subscriber, Said::Subscriber, Said::Subscriber],
             "what the second asked, declared to the group again, once each"
         );
         assert_eq!(session.group_drops(), drops + 1, "no other drop");
