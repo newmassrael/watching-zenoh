@@ -81,6 +81,25 @@ const _: () = assert!(
     "the group's sequence-number width is outside the build's sn-resolution domain"
 );
 
+// The KeepAlives a group of zenoh-pico's rule sends in a lease are the build's limit
+// (`group_params`), so the count every open refuses is refused when the image is compiled, under the
+// rule and the pace the image starts its sessions from.
+#[cfg(feature = "transport-keepalive")]
+const _: () = {
+    use wz_session_core::policy::{GroupJoinRule, KeepAlivePace};
+    use wz_session_core::policy_binding::PolicyValue;
+    assert!(
+        matches!(
+            <GroupJoinRule as PolicyValue>::DEFAULT,
+            GroupJoinRule::Zenoh
+        ) || wz_session_core::lease::pace_keeps_lease(
+            SessionLimits::BUILD.pico_keepalives_per_lease() as u32,
+            <KeepAlivePace as PolicyValue>::DEFAULT,
+        ),
+        "PICO_KEEPALIVES_PER_LEASE KeepAlives paced by the tick leave the group silent for its lease"
+    );
+};
+
 /// The batch a group's members agree on, in bytes: a JOIN that advertises another is refused, and
 /// a put whose frame is longer leaves as a fragment chain. zenoh-pico's `BATCH_MULTICAST_SIZE`.
 pub const GROUP_BATCH_BYTES: u16 = 2_048;
