@@ -5418,7 +5418,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Its holder's wake does not end a wait in the group's receive.
         #[cfg(wz_read_leaves)]
-        if (self.group.as_ref()).is_some_and(|group| group.notes.is_left()) {
+        if (self.group.as_ref()).is_some_and(|group| left_to_group(self.row, &group.notes)) {
             return true;
         }
         self.engine.read_owed(now_us)
@@ -8983,7 +8983,11 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     fn link_since(&self) -> u64;
 
     #[cfg(all(feature = "router", feature = "group"))]
-    fn relay_to_group(&self, send: &wz_session_core::owned_send::OwnedSend) -> bool;
+    fn relay_to_group(
+        &self,
+        send: wz_session_core::owned_send::OwnedSend,
+        #[cfg(wz_read_leaves)] quiet: &SessionQuiet,
+    ) -> bool;
 
     #[cfg(wz_plans)]
     fn try_lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Lend<U>;
@@ -9134,14 +9138,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     // A group's row as the engine's router reaches it (`router_role::CoopHost::group_push`).
 
     /// Send `send`, what the router routes to the group whose row this is, through the group's
-    /// send part with the row's send place waited for, as the session's own put on the group
-    /// waits for it (`Session::group_leg`): whether the group took it. `false` while the place
-    /// holds no group's send part, before the group's first join is seated.
+    /// send part: whether the group took it. `false` while the place holds no group's send part,
+    /// before the group's first join is seated. Where another holder has the place, the row keeps it
+    /// for the next (`GroupHeld`), behind what it kept before and with no wait, and the
+    /// row is due at once, the read woken as that holder lets go; `quiet` is the look the read left.
+    /// A form whose groups' reads keep nothing waits for the place.
     #[cfg(all(feature = "router", feature = "group"))]
-    fn relay_to_group(&self, send: &wz_session_core::owned_send::OwnedSend) -> bool {
+    fn relay_to_group(
+        &self,
+        send: wz_session_core::owned_send::OwnedSend,
+        #[cfg(wz_read_leaves)] quiet: &SessionQuiet,
+    ) -> bool {
+        #[cfg(wz_read_leaves)]
+        {
+            let held = &self.words.routed_held;
+            if !held.any() {
+                let sent = self.site.try_lend_under(PlaceKey::unlocked(), |parts| {
+                    parts.tx().group().map(|group| group.relay(&send))
+                });
+                match sent {
+                    Lend::Lent(taken) => return taken.unwrap_or(false),
+                    Lend::Empty => return false,
+                    Lend::Held => {}
+                }
+            }
+            if !held.hold(send) {
+                return false;
+            }
+            self.words.read.due.pump.lower(0);
+            quiet.stir();
+            self.site.tell_reader_or_next();
+            true
+        }
+        #[cfg(not(wz_read_leaves))]
         self.site
             .lend(Waiter::Router, |parts| {
-                parts.tx.group().is_some_and(|group| group.relay(send))
+                parts.tx.group().is_some_and(|group| group.relay(&send))
             })
             .unwrap_or(false)
     }
@@ -10502,6 +10534,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).words.routed_joined).write(AtomicBool::new(false));
             #[cfg(all(feature = "router", wz_router_resource_snapshot))]
             addr_of_mut!((*at).words.last_reading).write(wz_host_sync::Mutex::new(None));
+            #[cfg(all(wz_read_leaves, feature = "router"))]
+            addr_of_mut!((*at).words.routed_held)
+                .write(wz_router_core::group_held::GroupHeld::new());
             #[cfg(feature = "reassembly-router")]
             addr_of_mut!((*at).words.router_lend).write(RouterCell(core::cell::Cell::new(None)));
             // The rooms of the row's link (`session`, `body`) are left as they lie, which their type
@@ -11617,6 +11652,10 @@ pub(super) struct DirectWords<
     #[cfg(all(feature = "router", wz_router_resource_snapshot))]
     last_reading:
         wz_host_sync::Mutex<Option<wz_session_core::resource_snapshot::BuildMessageReading>>,
+    /// What the session's router routed to the group whose row this is while another send held the
+    /// row's place (`DirectFace::relay_to_group`).
+    #[cfg(all(wz_read_leaves, feature = "router"))]
+    routed_held: wz_router_core::group_held::GroupHeld,
     /// Where the face's Router is lent to its link's receive for each step (`LinkRx::lent`). Last,
     /// next to the parts the holder of the read slot reads with it.
     #[cfg(feature = "reassembly-router")]
@@ -11641,6 +11680,24 @@ pub(super) fn link_generation<
     face: &DirectFace<L, C, Abi>,
 ) -> u64 {
     face.generation()
+}
+
+/// Whether the next holder of the send place of the group's row `row` owes the group something ahead of
+/// its own (`Session::pay_group`): what the group's read left it, by the group's `notes`, or what the
+/// session's router routed to the group meanwhile.
+#[cfg(wz_read_leaves)]
+#[inline(always)]
+fn left_to_group<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    row: &DirectFace<L, C, Abi>,
+    notes: &super::group::GroupNotes<SinkOf<L>, C, GroupOf<L>, Abi>,
+) -> bool {
+    #[cfg(feature = "router")]
+    if row.words.routed_held.any() {
+        return true;
+    }
+    #[cfg(not(feature = "router"))]
+    let _ = row;
+    notes.is_left()
 }
 
 /// Lend `f` the send part of the group whose row is `row`, the one its send place holds
@@ -11976,6 +12033,10 @@ pub(super) struct RowWake {
     /// borrowed where it lies as the wake is.
     #[cfg(wz_tx_coalesce)]
     waiting: NonNull<crate::atomic::AtomicUsize>,
+    /// What the session's router routed to the group while another send held the row's place, borrowed
+    /// where it lies in the row, as the entry is.
+    #[cfg(all(wz_read_leaves, feature = "router"))]
+    routed: NonNull<wz_router_core::group_held::GroupHeld>,
 }
 
 #[cfg(feature = "group")]
@@ -12000,6 +12061,14 @@ impl RowWake {
         if let Some(reader) = unsafe { self.reader.as_ref() } {
             reader.wake_by_ref();
         }
+    }
+
+    /// What the session's router kept for the group in the row.
+    #[cfg(all(wz_read_leaves, feature = "router"))]
+    #[inline(always)]
+    pub(super) fn routed(&self) -> &wz_router_core::group_held::GroupHeld {
+        // SAFETY: as `Self::arm`'s.
+        unsafe { self.routed.as_ref() }
     }
 
     /// The session's reader's wake.
@@ -12312,6 +12381,8 @@ fn print_the_fields_of_a_face_row() {
     fields.push(("shares_port", offset_of!(Row, words.shares_port)));
     #[cfg(all(feature = "router", wz_router_resource_snapshot))]
     fields.push(("last_reading", offset_of!(Row, words.last_reading)));
+    #[cfg(all(wz_read_leaves, feature = "router"))]
+    fields.push(("routed_held", offset_of!(Row, words.routed_held)));
     #[cfg(any(wz_face_places, wz_send_lock))]
     fields.push(("up_from_take", offset_of!(Row, words.up_from_take)));
     #[cfg(any(wz_kept_reports, feature = "call-cause"))]
@@ -19433,6 +19504,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // What was read of a session that ended is no later one's.
             #[cfg(wz_reads_on)]
             self.requests_kept.let_go_input(kept);
+            // Nor what the router kept for it, whose due no step of the row settles.
+            #[cfg(all(wz_read_leaves, feature = "router"))]
+            {
+                self.begin_pump_due(face);
+                drop(face.words.routed_held.take());
+            }
             return false;
         };
         // As a link's step does (`Self::step_front`). No fact of the row says whether its group is
@@ -19522,6 +19599,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 due_us
             };
+            // What the router kept since is the next step's to send.
+            #[cfg(all(wz_read_leaves, feature = "router"))]
+            let due_us = if !behind && face.words.routed_held.any() {
+                0
+            } else {
+                due_us
+            };
             self.settle_pump(face, due_us);
         }
         #[cfg(wz_replies_paced)]
@@ -19599,7 +19683,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "interest-answer"))]
         let kept = false;
         #[cfg(wz_read_leaves)]
-        let kept = kept || notes.is_left();
+        let kept = kept || left_to_group(face, notes);
         if !notes.owes_members() && !notes.joined() && !kept {
             return false;
         }
@@ -19625,7 +19709,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Say through `tx`, the send part of the group `notes` note, what the group is owed, with its
     /// row's send place and the session held: the JOIN the read left ahead of it, the asks that wait,
-    /// the rest of an answer where the row's read slot is held too (`reads`), and what is untold.
+    /// the rest of an answer where the row's read slot is held too (`reads`), what is untold, and what
+    /// the session's router routed to it meanwhile.
     #[cfg(feature = "group")]
     fn pay_group(
         &self,
@@ -19648,6 +19733,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let leaves = self.is_closing();
             notes.tell_untold(tx, super::tables_mut(&mut session.app), leaves);
         }
+        #[cfg(all(wz_read_leaves, feature = "router"))]
+        tx.relay_kept();
     }
 
     /// Say what the read left the group at place `at` ahead of what is sent now through `tx`, whose
@@ -19817,6 +19904,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             reader: NonNull::from(&self.reader_wake),
             #[cfg(wz_tx_coalesce)]
             waiting: NonNull::from(&self.readers_waiting),
+            #[cfg(all(wz_read_leaves, feature = "router"))]
+            routed: NonNull::from(&row.words.routed_held),
         }
     }
 
@@ -19938,7 +20027,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         };
         #[cfg(wz_read_leaves)]
-        let time = if pump.notes().is_left() {
+        let time = if left_to_group(face, &pump.notes()) {
             time.with_no_wait()
         } else {
             time
@@ -19956,7 +20045,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut core = self.lock();
         // Ahead of the Close, which nothing leaves behind.
         #[cfg(wz_read_leaves)]
-        if most.is_none() && pump.notes().is_left() {
+        if most.is_none() && left_to_group(face, &pump.notes()) {
             if let Some(tx) = held.as_mut().and_then(|held| held.tx()) {
                 self.pay_group(&mut core.0, &pump.notes(), tx, true);
             }
@@ -32783,12 +32872,16 @@ mod row_wake_tests {
         let reader = Some(core::task::Waker::from(std::sync::Arc::clone(&rung)));
         #[cfg(wz_tx_coalesce)]
         let waiting = crate::atomic::AtomicUsize::new(0);
+        #[cfg(all(wz_read_leaves, feature = "router"))]
+        let routed = wz_router_core::group_held::GroupHeld::new();
         let wake = RowWake {
             entry: NonNull::from(&entry),
             #[cfg(feature = "threads")]
             reader: NonNull::from(&reader),
             #[cfg(wz_tx_coalesce)]
             waiting: NonNull::from(&waiting),
+            #[cfg(all(wz_read_leaves, feature = "router"))]
+            routed: NonNull::from(&routed),
         };
         assert_eq!(
             entry.at_us(),
@@ -32816,10 +32909,14 @@ mod row_wake_tests {
         let entry = TimerEntry::<ReadWord>::never();
         let reader = None;
         let waiting = crate::atomic::AtomicUsize::new(0);
+        #[cfg(all(wz_read_leaves, feature = "router"))]
+        let routed = wz_router_core::group_held::GroupHeld::new();
         let wake = RowWake {
             entry: NonNull::from(&entry),
             reader: NonNull::from(&reader),
             waiting: NonNull::from(&waiting),
+            #[cfg(all(wz_read_leaves, feature = "router"))]
+            routed: NonNull::from(&routed),
         };
         assert!(!wake.reader_waits(), "CONTROL: no read waits");
         {

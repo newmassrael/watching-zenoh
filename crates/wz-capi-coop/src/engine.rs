@@ -16850,6 +16850,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if (groups_of(&self.faces).joins()).any(GroupFace::read_left) {
                 return None;
             }
+            // Nor a node's: its router leaves so what other threads put on its groups.
+            #[cfg(all(wz_read_leaves, feature = "router"))]
+            if self.engine.config.node.is_some() || self.engine.config.node_at_south.is_some() {
+                return None;
+            }
             self.engine
                 .wake
                 .as_ref()

@@ -611,7 +611,8 @@ fn main() {
     }
     // Where a group's send place is a lock of its own that a put keeps for its whole chain, and what
     // a member is owed can be kept, the group's read waits for no holder of it: it leaves what it
-    // owes, for the next holder to say ahead of its own (`Session::pay_group`).
+    // owes, for the next holder to say ahead of its own (`Session::pay_group`), as a node's router
+    // leaves what it routes to the group.
     println!("cargo:rustc-check-cfg=cfg(wz_read_leaves)");
     if plans && set("CARGO_FEATURE_GROUP") && set("CARGO_FEATURE_INTEREST_ANSWER") {
         println!("cargo:rustc-cfg=wz_read_leaves");

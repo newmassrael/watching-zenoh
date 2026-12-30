@@ -1126,6 +1126,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/gateway_handover.rs` | S4 | |
 | `crates/wz-router-core/src/gossip.rs` | S4 | |
 | `crates/wz-router-core/src/gossip/rows.rs` | S4 | |
+| `crates/wz-router-core/src/group_held.rs` | S4 | |
 | `crates/wz-router-core/src/hash.rs` | S4 | |
 | `crates/wz-router-core/src/heard_again.rs` | S4 | |
 | `crates/wz-router-core/src/host_router.rs` | S4 | |
