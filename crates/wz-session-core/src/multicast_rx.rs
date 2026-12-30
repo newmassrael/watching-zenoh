@@ -3258,7 +3258,7 @@ mod batch_walk_tests {
     /// brings one that has not shown it, which the walk tells ahead of the arrival. Turned red by a
     /// frame's records read for nobody (`hear_what_shows`), by a gap that takes nothing back
     /// (`PeerList::missed`), or by an event told behind the arrival.
-    #[cfg(wz_hears_lists)]
+    #[cfg(all(wz_hears_lists, feature = "codec-push"))]
     #[test]
     fn what_a_member_says_shows_whether_it_holds_the_sessions_list() {
         use crate::peer_list::Shown;

@@ -12290,11 +12290,12 @@
 "wz-session-core:multicast_member_scope:::1983b24d session-multicast" = ""
 
 # What a member says shows of the session's list of keys (`group-key-form`), over the group's own
-# receive.
-"wz-session-core:multicast_rx::batch_walk_tests:::4c507f4a" = "wz-session-core|hook|multicast_rx::batch_walk_tests::|"
-"wz-session-core:multicast_rx::batch_walk_tests:::4c507f4a codec-close" = ""
-"wz-session-core:multicast_rx::batch_walk_tests:::4c507f4a codec-join" = ""
-"wz-session-core:multicast_rx::batch_walk_tests:::4c507f4a group-key-form" = ""
+# receive: a put among it.
+"wz-session-core:multicast_rx::batch_walk_tests:::8c9ab0bd" = "wz-session-core|hook|multicast_rx::batch_walk_tests::|"
+"wz-session-core:multicast_rx::batch_walk_tests:::8c9ab0bd codec-close" = ""
+"wz-session-core:multicast_rx::batch_walk_tests:::8c9ab0bd codec-join" = ""
+"wz-session-core:multicast_rx::batch_walk_tests:::8c9ab0bd codec-push" = ""
+"wz-session-core:multicast_rx::batch_walk_tests:::8c9ab0bd group-key-form" = ""
 
 # A walk with the codec of a Push that reads none off the wire (`rx-push` off), which `declare-subscriber`
 # and every session that accepts turn on.
