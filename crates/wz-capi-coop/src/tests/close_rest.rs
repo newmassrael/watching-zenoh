@@ -342,7 +342,8 @@ fn a_peer_that_stopped_before_the_close_is_waited_for_from_there() {
 /// it, and the Close behind them. The CONTROLs are that wait and the link, which stands after it.
 /// The session opened long after its clock began to count, as on a host.
 /// Turned red by a close that reads when its peer last spoke on its clock's own epoch and not on its
-/// session's (`Session::tell_silences`), which counts the peer's silence from the last byte it took.
+/// session's (`Session::tell_silences`), which counts the peer's silence from the last byte it took, or
+/// by one that takes a peer for silent whose words the put's wait read ahead and no step read since.
 #[test]
 fn scene_a_a_close_behind_a_refused_put_waits_for_a_peer_that_speaks() {
     const HOST_UP_MS: u64 = 1_000_000;
