@@ -539,6 +539,14 @@ struct GroupSends {
     /// The bytes of the longest datagram a full one still takes.
     fits: usize,
     /// The host the socket is on.
+    #[cfg(all(
+        feature = "group",
+        feature = "push",
+        feature = "listen",
+        feature = "multicast-beside-unicast",
+        wz_face_places,
+        wz_peer_progress
+    ))]
     from: IpAddr,
 }
 
@@ -3991,6 +3999,14 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
                 group,
                 refuses,
                 fits: 0,
+                #[cfg(all(
+                    feature = "group",
+                    feature = "push",
+                    feature = "listen",
+                    feature = "multicast-beside-unicast",
+                    wz_face_places,
+                    wz_peer_progress
+                ))]
                 from: self.local.ip(),
             };
             state.senders.insert(self.id, sends);
@@ -7574,8 +7590,8 @@ impl Sim {
         state.full_groups.insert(group, until);
     }
 
-    /// [`Self::fill_group_for`], of the session's host alone, each datagram longer than
-    /// `fits` refused at once and none held in its send, as a host's socket answers that it has no room (`EAGAIN`).
+    /// [`Self::fill_group_for`], of the session's host alone, each datagram longer than `fits` refused
+    /// at once and none held in its send, as a host's socket answers that it has no room (`EAGAIN`).
     #[cfg(all(
         feature = "group",
         feature = "push",
