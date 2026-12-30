@@ -394,7 +394,9 @@ impl SetClock {
     /// Where the test has one read of the clock find its thread kept from running
     /// (`Sim::stall_at_read`): the rest of the world went on before the time passed and after it.
     #[cfg(all(
+        wz_group_beside,
         wz_keeps_between,
+        feature = "keep-alive-after-send",
         feature = "push",
         feature = "listen",
         feature = "query",
@@ -426,7 +428,9 @@ impl SetClock {
 
 /// A time a read of the clock finds gone (`Sim::stall_at_read`).
 #[cfg(all(
+    wz_group_beside,
     wz_keeps_between,
+    feature = "keep-alive-after-send",
     feature = "push",
     feature = "listen",
     feature = "query",
@@ -443,7 +447,9 @@ struct Stall {
 impl ClockSource for SetClock {
     fn now_us(&self) -> u64 {
         #[cfg(all(
+            wz_group_beside,
             wz_keeps_between,
+            feature = "keep-alive-after-send",
             feature = "push",
             feature = "listen",
             feature = "query",
@@ -5044,7 +5050,9 @@ struct World {
     clock_moved: Cell<Option<u64>>,
     /// The time a read of the clock yet to come finds gone (`Sim::stall_at_read`).
     #[cfg(all(
+        wz_group_beside,
         wz_keeps_between,
+        feature = "keep-alive-after-send",
         feature = "push",
         feature = "listen",
         feature = "query",
@@ -8265,7 +8273,9 @@ impl Sim {
     /// find `ms` gone, the rest of the world having gone on meanwhile, and run `after` then: a thread
     /// kept from running there, wherever it was, with whatever it holds.
     #[cfg(all(
+        wz_group_beside,
         wz_keeps_between,
+        feature = "keep-alive-after-send",
         feature = "push",
         feature = "listen",
         feature = "query",
@@ -8290,7 +8300,9 @@ impl Sim {
 
     /// Whether that read came; none finds the time gone from here on.
     #[cfg(all(
+        wz_group_beside,
         wz_keeps_between,
+        feature = "keep-alive-after-send",
         feature = "push",
         feature = "listen",
         feature = "query",

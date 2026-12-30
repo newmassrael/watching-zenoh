@@ -83,6 +83,25 @@ impl CloseQuestion {
         header & 0x1F == wz_codecs::wire_const::N_MID_RESPONSE_FINAL
             && crate::vle::read_vle_u64(rest).is_some_and(|(id, _)| id == u64::from(self.id))
     }
+
+    /// The answer a peer sends, a frame of its own that holds the Final alone
+    /// ([`Self::answered_by`]), for the tests of the links that read one.
+    #[cfg(any(test, feature = "test-doors"))]
+    pub fn answer(&self) -> [u8; 8] {
+        use wz_codecs::wire_const::{FLAG_T_FRAME_R, N_MID_RESPONSE_FINAL, T_MID_FRAME};
+        // The id has its high bit (`Self::of`), so it takes five bytes.
+        let part = |nth: u32| ((self.id >> (7 * nth)) & 0x7f) as u8;
+        [
+            T_MID_FRAME | FLAG_T_FRAME_R,
+            1,
+            N_MID_RESPONSE_FINAL,
+            part(0) | 0x80,
+            part(1) | 0x80,
+            part(2) | 0x80,
+            part(3) | 0x80,
+            part(4),
+        ]
+    }
 }
 
 #[cfg(not(wz_close_asks))]
@@ -107,6 +126,12 @@ impl CloseQuestion {
 
     /// Whether `_batch` answers no question.
     pub fn answered_by(&self, _batch: &[u8]) -> bool {
+        match *self {}
+    }
+
+    /// The answer to no question.
+    #[cfg(any(test, feature = "test-doors"))]
+    pub fn answer(&self) -> [u8; 8] {
         match *self {}
     }
 }
@@ -171,6 +196,8 @@ mod tests {
         let question = CloseQuestion::of(&ZID, 5).expect("the build asks");
         let other = CloseQuestion::of(&[0xa2; 16], 5).expect("the build asks");
         assert_ne!(question.id, other.id, "CONTROL");
+        assert_eq!(question.answer(), *frame(1, &final_of(question.id)));
+        assert!(question.answered_by(&question.answer()));
         assert!(question.answered_by(&frame(9, &final_of(question.id))));
         assert!(!question.answered_by(&frame(9, &final_of(other.id))));
         assert!(!question.answered_by(&frame(9, &final_of(1))));
