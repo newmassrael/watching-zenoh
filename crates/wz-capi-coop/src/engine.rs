@@ -26061,6 +26061,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if let Some(get) = cancelled {
                         self.cancel_get(get);
                     }
+                    // Taken, and over with no row to end it by: nobody was asked, and its callback,
+                    // still the issue's, is told what the call answers.
+                    if let (Ok(_), Some(by)) = (&answer, &by) {
+                        by.callback.note_end(wz_capi_port::GetOutcome::Answered);
+                    }
                     break 'legs answer;
                 }
                 None => {
