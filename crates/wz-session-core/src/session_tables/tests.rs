@@ -14765,6 +14765,40 @@ fn the_rows_told_are_those_a_pin_of_the_tables_reaches_in_its_order() {
     );
 }
 
+/// Each row told lies where the tables' ground says from its place alone, taken before any row was
+/// declared: the first slot's, one past a slot let go of and taken again, and one past a row of
+/// another kind. Turned red by a ground that reads a slot's metadata for its row, or that steps by
+/// a row's own bytes where the slots of the tables beside it lie between.
+#[test]
+fn a_row_told_lies_where_its_place_alone_says() {
+    let board = Board::<LatchedRow>::new();
+    let mut tables = latched_tables();
+    let ground = tables.entity_ground();
+    tables.publish_rows_to(Board::told(&board));
+    let mut declare = |tables: &mut LatchedTables, n: u32| {
+        tables
+            .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(n))
+            .unwrap()
+            .handle
+    };
+    let first = declare(&mut tables, 1);
+    declare(&mut tables, 2);
+    tables
+        .declare_queryable("k", Locality::Any, false, KeyForm::default(), latched(9))
+        .unwrap();
+    declare(&mut tables, 3);
+    assert!(tables.undeclare_subscriber(first).is_some());
+    declare(&mut tables, 4);
+    let board = board.borrow();
+    assert_eq!(board.rows.len(), 3, "CONTROL: every subscriber is told");
+    for (place, row) in &board.rows {
+        // SAFETY: the row was told written at the place and not withdrawn, and the tables are not
+        // changed while it is read.
+        let found = unsafe { ground.row(*place) };
+        assert_eq!(NonNull::from(found), *row, "the row at {place}");
+    }
+}
+
 /// A pin over the rows told with room for fewer calls than the rows a message reaches says so and
 /// leaves the walk at the first row it had no room for: the next pin begins with that row. Turned
 /// red by a pin that begins a call it has no room for, or that leaves the walk past the row.

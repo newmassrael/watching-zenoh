@@ -1249,10 +1249,10 @@ mod resident {
     }
 
     /// An open makes no page of the rows of the engine's own tables resident, whole pages of which
-    /// lie in the arena: the operations' plans and the lists of the subscribers published among them.
+    /// lie in the arena: the operations' plans among them.
     /// The CONTROL is the same open over pages said not zero, which writes the arena zero. Turned
     /// red by a table's maker that writes its rows, or by a field the open writes laid among them.
-    #[cfg(all(wz_rows_apart, wz_plans, wz_pushes_apart))]
+    #[cfg(all(wz_rows_apart, wz_plans))]
     #[test]
     fn an_open_leaves_the_rows_of_the_engines_own_tables_unwritten() {
         static ZERO: Recorded = Recorded::new(true);

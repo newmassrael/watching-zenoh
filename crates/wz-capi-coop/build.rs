@@ -1143,15 +1143,14 @@ fn main() {
     }
     // The tables of the engine's own whose rows no open writes (`src/engine/table_rows.rs`): the
     // queries held (where the rows lie apart alone), the periodic jobs, the queries waited for, the
-    // lists published, the plans, the marks of the faces' owners and what the write filters keep.
+    // plans, the marks of the faces' owners and what the write filters keep.
     // Their rows lie apart from the fields the open writes where the session's block is the system's
     // pages and an arena is reserved in it, which leaves them no page of a session that uses none.
     println!("cargo:rustc-check-cfg=cfg(wz_rows_apart)");
     // Those of them that are tables of rows, made of `UnmadeRows`: the marks and what the write
     // filters keep are not.
     println!("cargo:rustc-check-cfg=cfg(wz_row_tables)");
-    let row_tables =
-        plans || pushes_apart || set("CARGO_FEATURE_TICKER") || set("CARGO_FEATURE_REPLAY_CACHE");
+    let row_tables = plans || set("CARGO_FEATURE_TICKER") || set("CARGO_FEATURE_REPLAY_CACHE");
     if row_tables {
         println!("cargo:rustc-cfg=wz_row_tables");
     }

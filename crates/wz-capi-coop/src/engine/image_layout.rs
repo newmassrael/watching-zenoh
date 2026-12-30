@@ -562,11 +562,6 @@ fn the_engines_own_tables_keep_their_heads_alone() {
             let set = 0;
             size_of::<answered::Answered<Abi>>() - set
         }),
-        #[cfg(wz_pushes_apart)]
-        (
-            "published",
-            size_of::<push::published::PublishedRows<CoopSubscriber<Abi>>>(),
-        ),
         #[cfg(wz_plans)]
         ("plans", size_of::<plan::PlanRoom>()),
         #[cfg(wz_prepared_puts)]

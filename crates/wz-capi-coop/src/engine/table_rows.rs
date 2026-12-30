@@ -3,7 +3,7 @@
 
 //! The rows of the engine's own tables that no open writes: the queries held (where the rows lie
 //! apart alone, `StatePlaces` holding them elsewhere), the periodic jobs, the queries waited for,
-//! the lists published, the operations' plans, the marks of the faces' owners and what the write
+//! the operations' plans, the marks of the faces' owners and what the write
 //! filters keep (`FilterRowsApart`). Each table's head lies in the engine, among the fields every
 //! open writes; its rows are written as they are first used.
 //!
@@ -90,7 +90,7 @@ impl<T, const N: usize> UnmadeRows<T, N> {
     #[cfg(all(
         test,
         feature = "std",
-        any(feature = "replay-cache", wz_plans, wz_pushes_apart, wz_rows_apart)
+        any(feature = "replay-cache", wz_plans, wz_rows_apart)
     ))]
     pub(super) fn for_a_test(fill: u8) -> Self {
         #[cfg(wz_rows_apart)]
@@ -115,16 +115,13 @@ impl<T, const N: usize> UnmadeRows<T, N> {
 }
 
 /// The rows of every table of the engine's own, each handed to its table's maker once.
-pub(super) struct EngineTableRows<Abi: super::EngineCallbacks> {
+pub(super) struct EngineTableRows {
     /// The periodic jobs'.
     #[cfg(feature = "ticker")]
     pub(super) jobs: super::TickerRows,
     /// The queries' whose answers a node waits for.
     #[cfg(feature = "replay-cache")]
     pub(super) waited: super::answered::WaitedRows,
-    /// The lists' of the subscribers' rows published.
-    #[cfg(wz_pushes_apart)]
-    pub(super) published: super::push::published::ListRows<super::CoopSubscriber<Abi>>,
     /// The operations' plans.
     #[cfg(wz_plans)]
     pub(super) plans: super::plan::PlanRows,
@@ -134,9 +131,6 @@ pub(super) struct EngineTableRows<Abi: super::EngineCallbacks> {
     /// The write filters', which a build whose rows are its tables' holds in the engine.
     #[cfg(wz_rows_apart)]
     pub(super) filters: FilterRowsApart,
-    /// The ABI whose subscribers the lists name, which a build that publishes none names nowhere.
-    #[cfg(not(wz_pushes_apart))]
-    pub(super) of: core::marker::PhantomData<fn() -> Abi>,
 }
 
 /// The rows of the next table of a row of the arena laid out for several, where `next` says, which
@@ -248,7 +242,7 @@ const HELD_ROWS_SPAN: usize =
 const HELD_SPAN: usize = HELD_ROWS_SPAN
     + span_of::<super::RefusedReplies, { wz_session_core::caps::MAX_PENDING_FINALS }>();
 
-impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
+impl EngineTableRows {
     /// The bytes of the rows of every table ([`Self::laid`]), which the open's plan lays out as one
     /// row: a constant of the build.
     #[cfg(wz_rows_apart)]
@@ -278,8 +272,6 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
         let spans: &[usize] = &[
             #[cfg(feature = "ticker")]
             super::TickerRows::SPAN,
-            #[cfg(wz_pushes_apart)]
-            (2 * super::push::published::NamedRows::<super::CoopSubscriber<Abi>>::SPAN),
             #[cfg(feature = "replay-cache")]
             super::answered::WaitedRows::SPAN,
         ];
@@ -293,11 +285,8 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
 
     /// The rows of every table, none written, at `at` of `laid`, where the session's plan laid
     /// [`Self::BYTES`] out for them: a table after another, the one a session seldom uses first.
-    /// The lists a subscriber's declaration writes and the queries' held, handed to their own maker
-    /// ([`Self::held_finals`]), follow each other with the short table of the queries waited for
-    /// between, so a session that declares both kinds writes one page of the two. That table keeps
-    /// the first query held, which the thread that answers writes, off the cache line of the lists,
-    /// which a reader's thread reads for each message. The plans lie past them: their slots are
+    /// The queries' held, handed to their own maker ([`Self::held_finals`]), follow the short table
+    /// of the queries waited for. The plans lie past them: their slots are
     /// written by a change told to a group alone; the owners' marks past them, as a session of a few
     /// faces writes none. The write filters' lie last and are taken from their end
     /// (`wz_session_core::filter_verdicts::FilterRows`), so the first puts kept write beside the first
@@ -307,8 +296,6 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
         let mut next = at;
         #[cfg(feature = "ticker")]
         let jobs = next_rows(laid, &mut next);
-        #[cfg(wz_pushes_apart)]
-        let published = [next_rows(laid, &mut next), next_rows(laid, &mut next)];
         #[cfg(feature = "replay-cache")]
         let waited = next_rows(laid, &mut next);
         #[cfg(feature = "queryable")]
@@ -320,15 +307,11 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
             jobs,
             #[cfg(feature = "replay-cache")]
             waited,
-            #[cfg(wz_pushes_apart)]
-            published,
             #[cfg(wz_plans)]
             plans: next_rows(laid, &mut next),
             #[cfg(wz_owners)]
             marks: super::owners::LaterMarks::laid(laid, &mut next),
             filters: FilterRowsApart::laid(laid, &mut next),
-            #[cfg(not(wz_pushes_apart))]
-            of: core::marker::PhantomData,
         }
     }
 
@@ -356,14 +339,10 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
             jobs: UnmadeRows::INLINE,
             #[cfg(feature = "replay-cache")]
             waited: UnmadeRows::INLINE,
-            #[cfg(wz_pushes_apart)]
-            published: [UnmadeRows::INLINE, UnmadeRows::INLINE],
             #[cfg(wz_plans)]
             plans: UnmadeRows::INLINE,
             #[cfg(wz_owners)]
             marks: super::owners::MarkRows,
-            #[cfg(not(wz_pushes_apart))]
-            of: core::marker::PhantomData,
         }
     }
 }
@@ -401,7 +380,7 @@ mod tests {
     /// left out of the sum, whose rows lie past it, or by one handed the rows of the one before.
     #[test]
     fn the_tables_rows_fill_the_row_laid_out_for_them() {
-        type Rows = EngineTableRows<wz_capi_port::PortCallbacks>;
+        type Rows = EngineTableRows;
         let mut places = std::vec![0u128; Rows::BYTES / 16];
         let base = core::ptr::NonNull::from(places.as_mut_slice()).cast::<u8>();
         // SAFETY: the words are the test's, zero, and outlive every table made over them.
@@ -411,15 +390,9 @@ mod tests {
         let rows = Rows::laid(&laid, At::BODY);
         #[cfg(feature = "queryable")]
         let held = Rows::held_finals(&laid, At::BODY, wz_session_core::caps::MAX_PENDING_FINALS);
-        #[cfg(wz_pushes_apart)]
-        let [first, second] = rows.published;
         let spans: &[(usize, usize)] = &[
             #[cfg(feature = "ticker")]
             span(rows.jobs),
-            #[cfg(wz_pushes_apart)]
-            span(first),
-            #[cfg(wz_pushes_apart)]
-            span(second),
             #[cfg(feature = "replay-cache")]
             span(rows.waited),
             #[cfg(feature = "queryable")]
