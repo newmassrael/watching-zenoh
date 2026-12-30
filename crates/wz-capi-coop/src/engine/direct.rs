@@ -2903,7 +2903,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// stands at: one that opened its transport anew there goes on by them. The tokens the member let
     /// go of in its row was told gone with are told again of one that goes on in that life having sent
     /// nothing since, wait of one that sent what this node did not hear (`Self::tell_held_back`), and go
-    /// with any other.
+    /// with any other: counted and said in the log, as a declaration the rows have no place for, where
+    /// the member took the row that remembered another, which may be back in that life.
     // Out of line: an arrival is never a record's path.
     #[cfg(feature = "group")]
     #[cold]
@@ -2924,7 +2925,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "liveliness")]
         if let Some(member) = group.notes.tag_at(addr) {
             if !group.notes.goes_on() {
-                place.row.peer.tokens_mut().forget_let_go(member);
+                let forgot = place.row.peer.tokens_mut().forget_let_go(member);
+                if super::dropped::HEARD && group.notes.took_over() {
+                    for _ in 0..forgot {
+                        super::dropped::tell(
+                            &mut held.0,
+                            self.records.face,
+                            #[cfg(wz_group_senders)]
+                            None,
+                            wz_session_core::dropped::Dropped::Declaration(DeclKind::Token),
+                        );
+                    }
+                }
             } else if !group.notes.is_gapped(member) {
                 drop(held);
                 let _ = self.engine.hand_let_go_tokens(at, member);
@@ -4424,7 +4436,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 group.id_held.set(true);
             }
         }
-        self.tell_refused(core, declare, came.refused());
+        self.tell_refused(core, declare, came.lost_a_row());
         #[cfg(feature = "shared-key-ids")]
         self.records
             .hear_number(core, declare.record().reliable(), || {
@@ -4459,7 +4471,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         DeclareCame::moving(true)
     }
 
-    /// Tell the log of a declaration the face's rows `refused`.
+    /// Tell the log of a declaration the face's rows `refused`, or took in the place of another.
     #[cfg(feature = "declare")]
     #[inline(always)]
     fn tell_refused(

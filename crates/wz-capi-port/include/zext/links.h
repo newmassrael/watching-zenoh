@@ -1228,7 +1228,10 @@ typedef struct zext_session_counts_t {
                                   library reads shared memory; then it is
                                   counted too);
                                 - a declaration, or the key of a number, past
-                                  the rows the session keeps of its peers;
+                                  the rows the session keeps of its peers, or a
+                                  token of a group member away past its lease,
+                                  its row taken by another: it is not told alive
+                                  again if the member comes back;
                                 - a query past those kept unanswered, whose
                                   asker is answered with an error;
                                 - a reply its get no longer waits for, as one

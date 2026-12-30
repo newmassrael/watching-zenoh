@@ -6776,6 +6776,13 @@ impl<
         self.member_table().is_some_and(MemberTable::goes_on)
     }
 
+    /// Whether that member was admitted in the row that remembered another
+    /// (`MulticastDispatcher::took_over`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn took_over(&self) -> bool {
+        self.member_table().is_some_and(MemberTable::took_over)
+    }
+
     /// Whether what the loss of the member tagged `sender` told gone may be over
     /// (`MulticastDispatcher::gapped_at`). Under the session's lock.
     #[cfg(feature = "liveliness")]

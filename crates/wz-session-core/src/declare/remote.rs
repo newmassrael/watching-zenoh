@@ -148,6 +148,9 @@ impl DeclareCame {
     /// A group's member declared a token by the id of one it holds on another key: nothing of it is
     /// taken until that id is free.
     pub const ID_HELD: Self = Self(8);
+    /// The rows keep the declaration in the place of a token told gone with its member, which they
+    /// hold no more: not told alive again should that member come back.
+    pub const IN_PLACE_OF_A_TOKEN: Self = Self(16);
 
     /// [`Self::MOVED`] where `moved`, [`Self::NOTHING`] elsewhere.
     #[inline(always)]
@@ -165,6 +168,13 @@ impl DeclareCame {
     #[inline(always)]
     pub const fn refused(self) -> bool {
         self.0 & Self::REFUSED.0 != 0
+    }
+
+    /// Whether a declaration is held no more for want of a row: this one, or a token it took the place
+    /// of.
+    #[inline(always)]
+    pub const fn lost_a_row(self) -> bool {
+        self.0 & (Self::REFUSED.0 | Self::IN_PLACE_OF_A_TOKEN.0) != 0
     }
 
     /// Whether the declaration names its key by a number the peer is not known to have said the key
