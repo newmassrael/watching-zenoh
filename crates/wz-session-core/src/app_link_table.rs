@@ -63,12 +63,14 @@ use core::task::Waker;
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 use crate::app_link::{AppLinkActions, AppLinkEvent, AppLinkMachine, AppLinkPolicy, AppLinkState};
-use crate::bounded::PlacedText;
+use crate::bounded::{push_heap_text, CapacityFull, PlacedText};
 
 mod rows;
 use crate::duty_outbox::DutyOutbox;
 use crate::limit_binding::Quota;
-use crate::text_out::TextOut as _;
+use crate::link::HeapRefused;
+use crate::text_out::{socket_addr_text, SOCKET_ADDR_TEXT_LEN};
+use crate::transport_refusal::LinkOpenError;
 use rows::{Mark, Place, Rows};
 pub(crate) use rows::{ReadyWord, Retired, RunKeep};
 
@@ -785,8 +787,17 @@ impl Store {
 }
 
 impl RxRing {
-    fn with_capacity(capacity: usize) -> Self {
-        Self::over(Store::Own(alloc::vec![0; capacity]))
+    /// Over no byte, which takes nothing of the heap.
+    fn of_none() -> Self {
+        Self::over(Store::Own(Vec::new()))
+    }
+
+    /// Over `capacity` bytes of the heap, or `None` where it has not the room.
+    fn with_capacity(capacity: usize) -> Option<Self> {
+        let mut own = Vec::new();
+        own.try_reserve_exact(capacity).ok()?;
+        own.resize(capacity, 0);
+        Some(Self::over(Store::Own(own)))
     }
 
     /// Over the `len` bytes at `base` a session lent the table.
@@ -1355,28 +1366,27 @@ impl Link {
     // Out of line: the read group is a value of its own, and the open of every kind of link would
     // hold room for it beside the locator the program is handed.
     #[inline(never)]
-    fn aim(&mut self, locator: &str) {
+    fn aim(&mut self, locator: &str) -> Result<(), CapacityFull<()>> {
         let Ok(read) = crate::group_locator::parse_group_locator(
             locator,
             crate::locator_grammar::PairRule::OF_THE_BUILD,
         ) else {
-            return;
+            return Ok(());
         };
         let Some(udp) = read.udp() else {
-            return;
+            return Ok(());
         };
         let port = udp.group().port();
         for address in core::iter::once(udp.group().ip()).chain(udp.joins().iter().copied()) {
             // A scope is no part of the text a destination is handed in. Written by the core's
             // address writer, so the image carries no `core::net` text form for it.
-            self.aimed_at.push_str("udp/");
-            self.aimed_at
-                .push_socket_addr(core::net::SocketAddr::new(address, port));
-            self.aimed_at.push(' ');
+            let mut text = [0; SOCKET_ADDR_TEXT_LEN];
+            let address = socket_addr_text(core::net::SocketAddr::new(address, port), &mut text);
+            for piece in ["udp/", address, " "] {
+                push_heap_text(&mut self.aimed_at, piece)?;
+            }
         }
-        if let Some(iface) = udp.iface() {
-            self.iface.push_str(iface);
-        }
+        push_heap_text(&mut self.iface, udp.iface().unwrap_or_default())
     }
 
     /// A link with no handle yet over the storage `rx`, written at `at` field by field: no frame
@@ -1428,7 +1438,7 @@ impl Link {
         let Store::Lent { base, len } = self.rx.buf else {
             return None;
         };
-        self.rx = RxRing::with_capacity(0);
+        self.rx = RxRing::of_none();
         self.queued = 0;
         Some((base, len))
     }
@@ -2754,13 +2764,13 @@ impl HeldTable<'_> {
     /// one: the link of a session that lent the table no rows. A row a session lent is taken by
     /// that session's links alone ([`Self::reserve_lent`]).
     pub fn reserve(&mut self, kind: AppLinkKind, queue: Quota) -> LinkHandle {
-        // Never refused: a link of no lender that finds no free row takes a new one.
+        // Refused by a heap with no room for a new row alone, with the handle of no link.
         self.take_row(kind, queue, None).unwrap_or_default()
     }
 
     /// The row of a new link of `kind` held to `queue`: one of `lender`'s for the link of a
     /// session that lent the table rows ([`Self::reserve_lent`]), `None` when each holds a link,
-    /// else the heap's ([`Self::reserve`]).
+    /// else the heap's ([`Self::reserve`]), `None` when it has no room for a new one.
     #[inline(never)]
     fn take_row(
         &mut self,
@@ -2775,11 +2785,13 @@ impl HeldTable<'_> {
         let (place, row) = match free {
             Some(free) => free,
             None if lender.is_some() => return None,
-            None => table.rows.push_with(|row| {
-                let rx = RxRing::with_capacity(rx_capacity(kind, queue));
-                // SAFETY: `Rows::push_with` hands the new row's place once, unwritten.
-                unsafe { Row::write_over(row, rx) }
-            })?,
+            None => {
+                let rx = RxRing::with_capacity(rx_capacity(kind, queue))?;
+                table.rows.push_with(|row| {
+                    // SAFETY: `Rows::push_with` hands the new row's place once, unwritten.
+                    unsafe { Row::write_over(row, rx) }
+                })?
+            }
         };
         let handle = next_handle(&mut table.next, count, place);
         row.handle = handle;
@@ -2792,7 +2804,8 @@ impl HeldTable<'_> {
     /// A row for the link a host asks the program to open now for `locator`
     /// ([`Self::reserve_open`], [`Self::reserve_open_lent`] for a session's of `lender`), where
     /// the datagrams of a group are sent kept with it before the program is asked, which may hand
-    /// it one from its own thread before its open returns.
+    /// it one from its own thread before its open returns. Refused, no row is taken: as exhausted
+    /// where each of the lender's holds a link, and as out of memory where the heap has no room.
     pub(crate) fn open_row(
         &mut self,
         kind: AppLinkKind,
@@ -2801,15 +2814,24 @@ impl HeldTable<'_> {
         locator: &str,
         calls_at: CallsAt,
         caller: usize,
-    ) -> Option<LinkHandle> {
-        let handle = self.take_row(kind, queue, lender)?;
+    ) -> Result<LinkHandle, LinkOpenError> {
+        let handle = self
+            .take_row(kind, queue, lender)
+            .ok_or(match lender.is_some() {
+                true => LinkOpenError::Exhausted,
+                false => LinkOpenError::NoMemory,
+            })?;
+        // A group whose destinations are not kept hears of no datagram, so its link is none.
+        if self.aim_group(handle, locator).is_err() {
+            self.table.rows.free(handle);
+            return Err(LinkOpenError::NoMemory);
+        }
         if let Some(link) = self.link_mut(handle) {
             link.calls_at = calls_at;
             link.called_on(caller);
         }
         self.mark_open_asked(handle);
-        self.aim_group(handle, locator);
-        Some(handle)
+        Ok(handle)
     }
 
     /// The program drives the session of `handle`, just taken, on the thread whose word is `thread`:
@@ -2869,16 +2891,18 @@ impl HeldTable<'_> {
     /// Keep, for group link `handle`, where its datagrams are sent, read from its `locator`: the
     /// canonical text of its group and of each `join=` group on its port (an IPv6 address in the
     /// RFC 5952 form, in brackets), and the interface it names. A locator that is no UDP group
-    /// keeps none, and no destination reaches its link; any other kind of link keeps none.
-    pub fn aim_group(&mut self, handle: LinkHandle, locator: &str) {
+    /// keeps none, and no destination reaches its link; any other kind of link keeps none. Refused
+    /// where the heap has no room for the texts, some of which may then be kept.
+    pub fn aim_group(&mut self, handle: LinkHandle, locator: &str) -> Result<(), HeapRefused> {
         let Some(link) = self.link_mut(handle) else {
-            return;
+            return Ok(());
         };
         link.aimed_at.clear();
         link.iface.clear();
         if link.kind == AppLinkKind::Group {
-            link.aim(locator);
+            link.aim(locator).map_err(|CapacityFull(())| HeapRefused)?;
         }
+        Ok(())
     }
 
     /// What the program's `open` of `handle` answered.
@@ -5813,7 +5837,7 @@ mod tests {
                 .flat_map(|(held, more)| (0..=ROOM + 1).map(move |most| (held, more, most)))
             {
                 let case = alloc::format!("head {head}, {held} held, {more} more, {most} read");
-                let mut ring = RxRing::with_capacity(ROOM);
+                let mut ring = RxRing::with_capacity(ROOM).expect("room");
                 ring.head = head;
                 let bytes = pattern(held + more, 1);
                 ring.push(&bytes[..held]);
@@ -5846,7 +5870,7 @@ mod tests {
         /// Head, length and end of a ring, and where its loan is and how long.
         type Seen = (usize, usize, usize, Option<(usize, usize)>);
         fn made((head, len, end, loan): Seen) -> RxRing {
-            let mut ring = RxRing::with_capacity(ROOM);
+            let mut ring = RxRing::with_capacity(ROOM).expect("room");
             (ring.head, ring.len, ring.end) = (head, len, end);
             if let Some((_, len)) = loan {
                 ring.loan = Loan { id: 7, len };
@@ -5920,7 +5944,7 @@ mod tests {
 
     #[test]
     fn a_ring_of_no_storage_moves_nothing() {
-        let mut ring = RxRing::with_capacity(0);
+        let mut ring = RxRing::of_none();
         ring.push(b"");
         let mut out = [7u8; 2];
         assert_eq!(ring.take_into(&mut out), 0);
@@ -6156,7 +6180,7 @@ mod tests {
                 .write_bytes(0xA5, core::mem::size_of::<Row>());
         }
         // SAFETY: the place is a `Row`'s, valid for writes, holding no live value.
-        unsafe { Row::write_over(place.as_mut_ptr(), RxRing::with_capacity(48)) };
+        unsafe { Row::write_over(place.as_mut_ptr(), RxRing::with_capacity(48).expect("room")) };
         // SAFETY: written whole above.
         let row = unsafe { place.assume_init() };
         assert_eq!(row.handle, 0, "the row is free");
@@ -7395,11 +7419,38 @@ mod tests {
     /// A member's locator, as a group datagram names where it came from.
     const MEMBER: &str = "udp/192.0.2.9:7000";
 
+    /// A group link the heap has no room for is refused as that, and takes no row: neither a new one,
+    /// nor the free one it found, where its destinations need more room than the last link's took.
+    /// CONTROL: the same open with room, in that row. Turned red by a text grown with no answer,
+    /// which ends the program, and by a row left taken.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_group_link_a_full_heap_has_no_room_for_takes_no_row() {
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let open = |table: &mut HeldTable<'_>, locator: &str| {
+            table.open_row(AppLinkKind::Group, QUEUE, None, locator, CallsAt::NOBODY, 0)
+        };
+        let refused =
+            crate::test_heap::refused(|| open(&mut table, "udp/239.10.0.1:7450#iface=lo"));
+        assert_eq!(refused, Err(LinkOpenError::NoMemory), "a new row");
+        assert_eq!(table.rows.heap_free(), 0, "none was made");
+
+        let handle = open(&mut table, "udp/239.10.0.1:7450#iface=lo").expect("CONTROL: room");
+        table.rows.free(handle);
+        let joining = "udp/239.10.0.1:7450#iface=lo;join=239.10.0.8|239.10.0.9|239.10.0.10";
+        let refused = crate::test_heap::refused(|| open(&mut table, joining));
+        assert_eq!(refused, Err(LinkOpenError::NoMemory), "its destinations");
+        assert_eq!(table.rows.heap_free(), 1, "the row is free again");
+        assert!(open(&mut table, joining).is_ok(), "CONTROL: room");
+        assert_eq!(table.rows.heap_free(), 0, "in that row");
+    }
+
     /// A group link the program reports up, which keeps the destinations `locator` names and
     /// queues at most `queue` bytes.
     fn open_group_under(table: &mut HeldTable<'_>, locator: &str, queue: Quota) -> LinkHandle {
         let handle = table.reserve(AppLinkKind::Group, queue);
-        table.aim_group(handle, locator);
+        assert_eq!(table.aim_group(handle, locator), Ok(()));
         let _ = table.opened(handle, ProgramOpen::Up);
         handle
     }
@@ -7483,7 +7534,8 @@ mod tests {
             (String::from("udp/[ff02::ab]:7451 "), String::from("lo"))
         );
         let stream = open_stream(&mut table);
-        table.aim_group(stream, "udp/239.10.0.1:7450#iface=lo");
+        let aimed = table.aim_group(stream, "udp/239.10.0.1:7450#iface=lo");
+        assert_eq!(aimed, Ok(()));
         assert_eq!(
             held(&table, stream),
             (String::new(), String::new()),

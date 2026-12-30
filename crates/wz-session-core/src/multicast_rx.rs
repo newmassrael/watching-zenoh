@@ -3313,7 +3313,8 @@ mod batch_walk_tests {
                 false => Vec::new(),
             };
             d.set_key_list(Some(
-                GroupList::new(ids.clone(), forms).held_by(ListHolders::new(holders)),
+                GroupList::new(ids.clone(), forms)
+                    .held_by(ListHolders::new(holders).expect("the list fits")),
             ));
             assert_eq!(d.names_by_list(1, 10), Some(false), "it just joined");
             let mut told = Vec::new();
