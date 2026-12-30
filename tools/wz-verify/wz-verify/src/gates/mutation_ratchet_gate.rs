@@ -14,11 +14,12 @@
 //!
 //! How much of a change to the code its tests notice is held so that it can only grow. A scope of
 //! `deploy/mutation_ratchet.json` names a crate and files of it; Layer Cmut hands each to
-//! cargo-mutants and the outcomes to `--check` and `--rows`. A scope's kill rate (caught /
-//! (caught + missed)) falling below its row, or its missed count rising above it, fails, and a null
-//! row fails with the commands that fill it; a run that cannot be read as a measurement is refused
-//! rather than read as clean. `--declared` holds the table's scopes to the tree, and `--parts`,
-//! `--parts-json`, `--argv` and `--tool-version` give the lane its cut and its commands.
+//! cargo-mutants, with the features its row is measured under beside the default ones, and the
+//! outcomes to `--check` and `--rows`. A scope's kill rate (caught / (caught + missed)) falling
+//! below its row, or its missed count rising above it, fails, and a null row fails with the commands
+//! that fill it; a run that cannot be read as a measurement is refused rather than read as clean.
+//! `--declared` holds the table's scopes to the tree, and `--parts`, `--parts-json`, `--argv` and
+//! `--tool-version` give the lane its cut and its commands.
 //!
 //! # Differences from the script
 //!
@@ -32,7 +33,7 @@
 //!    unhashable key); the port reads it as a summary it does not know.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use wz_corpus::argparse::{Arg, Args, Cli, Group};
@@ -45,6 +46,7 @@ use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 
 use super::no_heap_ratchet_gate::pyjson::{self, Pj};
 use super::no_heap_ratchet_gate::{os_error, path_str};
+use super::nondefault_feature_legs_gate::manifest_features;
 use super::unhonoured_kind_evidence_gate::decode_error;
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -72,7 +74,14 @@ static PACKAGE_SECTION: LazyLock<Re> =
 static PACKAGE_NAME: LazyLock<Re> = LazyLock::new(|| Re::new(r#"^name\s*=\s*"([^"]+)""#, pyre::M));
 
 const TABLE_KEYS: [&str; 2] = ["cargo_mutants_version", "scopes"];
-const SCOPE_KEYS: [&str; 5] = ["files", "package", "row", "timeout_multiplier", "why"];
+const SCOPE_KEYS: [&str; 6] = [
+    "features",
+    "files",
+    "package",
+    "row",
+    "timeout_multiplier",
+    "why",
+];
 const COUNTS: [&str; 4] = ["caught", "missed", "unviable", "timeout"];
 const ROW_KEYS: [&str; 5] = ["caught", "kill_rate", "missed", "timeout", "unviable"];
 /// How cargo-mutants sums up the run of one mutant, and the count it falls in.
@@ -196,6 +205,8 @@ struct Scope {
     name: String,
     package: String,
     files: Vec<String>,
+    /// What the copy is built and tested with beside the package's default features.
+    features: Vec<String>,
     timeout_multiplier: f64,
     row: Option<Row>,
 }
@@ -264,6 +275,17 @@ fn package_dirs(tree: &Corpus) -> BTreeMap<String, String> {
         }
     }
     out
+}
+
+/// The features the member in `dir` declares; none where its manifest does not read, which its
+/// scope's features are then refused by.
+fn member_features(tree: &Corpus, dir: &str) -> BTreeSet<String> {
+    tree.file(&format!("{MEMBERS}/{dir}/Cargo.toml"))
+        .and_then(|f| f.bytes().ok())
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .and_then(|text| manifest_features(text).ok())
+        .map(|features| features.into_keys().collect())
+        .unwrap_or_default()
 }
 
 fn is_number(value: &Pj) -> bool {
@@ -440,6 +462,29 @@ fn load_table(doc: &Pj, tree: &Corpus) -> Loaded {
                 owner.insert(path.to_string(), name.clone());
             }
         }
+        let mut features = Vec::new();
+        match get(body, "features").as_list() {
+            None => findings.push(format!(
+                "{place}: features is a list, empty where the default features compile every body"
+            )),
+            Some(list) => {
+                let declared = krate.map(|dir| member_features(tree, dir));
+                for feature in list {
+                    let known = feature.as_str().filter(|name| {
+                        declared
+                            .as_ref()
+                            .is_none_or(|declared| declared.contains(*name))
+                    });
+                    match known {
+                        Some(name) => features.push(name.to_string()),
+                        None => findings.push(format!(
+                            "{place}: {} is no feature of the package",
+                            pyjson::repr(feature)
+                        )),
+                    }
+                }
+            }
+        }
         let mut row = None;
         let raw_row = get(body, "row");
         if raw_row.is_null() {
@@ -455,6 +500,7 @@ fn load_table(doc: &Pj, tree: &Corpus) -> Loaded {
             name: name.clone(),
             package: package.as_str().unwrap_or("").to_string(),
             files: kept,
+            features,
             timeout_multiplier: multiplier,
             row,
         });
@@ -784,6 +830,10 @@ fn mutants_argv(scope: &Scope, output: &str, jobs: i64) -> Vec<String> {
         argv.push("--file".into());
         argv.push(path.clone());
     }
+    if !scope.features.is_empty() {
+        argv.push("--features".into());
+        argv.push(scope.features.join(","));
+    }
     argv.extend([
         "--gitignore".to_string(),
         "true".to_string(),
@@ -971,7 +1021,7 @@ fn fixture_tree() -> Corpus {
     Corpus::in_memory([
         (
             "crates/wz-demo/Cargo.toml",
-            "[package]\nname = \"wz-demo\"\nversion = \"0.1.0\"\n\n[dependencies.decoy]\nname = \"decoy\"\n",
+            "[package]\nname = \"wz-demo\"\nversion = \"0.1.0\"\n\n[features]\nmore = []\nother = [\"more\"]\n\n[dependencies.decoy]\nname = \"decoy\"\n",
         ),
         ("crates/wz-demo/src/a.rs", leaf),
         ("crates/wz-demo/src/b.rs", leaf),
@@ -1011,6 +1061,7 @@ fn fixture_scopes(edits: &[(&str, &str, Pj)]) -> Pj {
         Pj::Dict(vec![
             ("package".to_string(), Pj::s("wz-demo")),
             ("files".to_string(), strs(files)),
+            ("features".to_string(), strs(&[])),
             ("timeout_multiplier".to_string(), multiplier),
             ("why".to_string(), Pj::s("fixture")),
             ("row".to_string(), row),
@@ -1126,6 +1177,20 @@ fn case_table_refusals() -> Result<usize, String> {
             "timeout_multiplier",
             "a boolean multiplier",
         ),
+        (
+            "demo-a",
+            "features",
+            strs(&["more", "gone"]),
+            "'gone' is no feature",
+            "a feature the package does not declare",
+        ),
+        (
+            "demo-a",
+            "features",
+            Pj::s("more"),
+            "features is a list",
+            "features that are no list",
+        ),
         ("demo-a", "why", Pj::s(" "), "why", "an empty reason"),
         (
             "demo-a",
@@ -1234,7 +1299,19 @@ fn case_argv() -> Result<usize, String> {
             .any(|a| a == "--in-place"),
         "--in-place in the arguments"
     );
-    Ok(1)
+    let edit = [("demo-a", "features", strs(&["more", "other"]))];
+    let (table, findings, _) = load_table(&fixture_doc(&edit), &fixture_tree());
+    let table = table.ok_or(format!("{findings:?}"))?;
+    let scope = table.scope("demo-a").ok_or("no fixture scope demo-a")?;
+    let got = mutants_argv(scope, "/w/out", 1);
+    ensure!(
+        findings.is_empty()
+            && got
+                .windows(2)
+                .any(|pair| pair == ["--features", "more,other"]),
+        "{findings:?} {got:?}"
+    );
+    Ok(2)
 }
 
 /// Writes the fixture outcomes files, each under a name of its own.
@@ -1680,7 +1757,7 @@ mod tests {
 
     #[test]
     fn mutation_ratchet_refuses_each_broken_table() {
-        assert_eq!(case_table_refusals(), Ok(15));
+        assert_eq!(case_table_refusals(), Ok(17));
     }
 
     // CPython 3.12's `not _number(m) or m <= 0`: zero and below refused, and a NaN or an
@@ -1706,7 +1783,7 @@ mod tests {
 
     #[test]
     fn mutation_ratchet_writes_the_cargo_mutants_arguments() {
-        assert_eq!(case_argv(), Ok(1));
+        assert_eq!(case_argv(), Ok(2));
         assert_eq!(py_g(3.0), "3");
         assert_eq!(py_g(2.5), "2.5");
         assert_eq!(py_g(1234567.0), "1.23457e+06");
@@ -1737,7 +1814,7 @@ mod tests {
         assert_eq!(report.code, 0, "{}", report.stderr);
         assert_eq!(
             report.stdout,
-            "mutation_ratchet_gate selftest: 35 cases pass\n"
+            "mutation_ratchet_gate selftest: 38 cases pass\n"
         );
     }
 
