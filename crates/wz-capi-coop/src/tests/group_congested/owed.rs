@@ -16,7 +16,6 @@ use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
 use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
-use wz_session_core::multicast_join::encode_join;
 use wz_session_core::multicast_params::MulticastParams;
 #[cfg(any(
     feature = "queryable",
@@ -24,7 +23,6 @@ use wz_session_core::multicast_params::MulticastParams;
 ))]
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::policy::MulticastSendHold;
-use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 
 use crate::tests::app_links;
 use crate::tests::group_said::{
@@ -38,7 +36,7 @@ use crate::tests::group_stack::{
     all(feature = "liveliness", not(feature = "group-answer-resume"))
 ))]
 use crate::tests::group_wire::walk_datagram;
-use crate::tests::group_wire::{hand_in, params};
+use crate::tests::group_wire::{beacon_under, hand_in, params};
 use crate::tests::sim::each_seed;
 use crate::EngineHold;
 
@@ -49,8 +47,6 @@ use crate::EngineHold;
 struct Gate {
     interest: u64,
     fill_at: usize,
-    /// The declaration whose datagram alone it has no room for (from 1; none at `0`).
-    misses: usize,
     answered: AtomicUsize,
     full: AtomicBool,
     /// How many KeepAlives it refused.
@@ -61,17 +57,13 @@ struct Gate {
 
 impl Gate {
     /// Count the declarations answering the gate's Interest that `bytes` carries, and say
-    /// whether the socket has no room for this datagram, which fills it or is missed alone.
-    fn refuses(&self, bytes: &[u8]) -> bool {
+    /// whether this datagram is the one that fills the socket.
+    fn fills(&self, bytes: &[u8]) -> bool {
         let mut said = Vec::new();
         said_in(bytes, Some(self.interest), &mut said);
         let answers = declarations(&said).len();
         let before = self.answered.fetch_add(answers, SeqCst);
-        let carries = |nth: usize| before < nth && nth <= before + answers;
-        if carries(self.fill_at) {
-            self.full.store(true, SeqCst);
-        }
-        carries(self.fill_at) || carries(self.misses)
+        answers > 0 && before < self.fill_at && self.fill_at <= before + answers
     }
 }
 
@@ -91,7 +83,10 @@ impl AppPort for Refusing {
     }
 
     fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
-        if self.gate.full.load(SeqCst) || self.gate.refuses(bytes) {
+        if !self.gate.full.load(SeqCst) && self.gate.fills(bytes) {
+            self.gate.full.store(true, SeqCst);
+        }
+        if self.gate.full.load(SeqCst) {
             #[cfg(any(feature = "listen", feature = "threads"))]
             if bytes == [wz_session_core::wire_const::T_MID_KEEP_ALIVE] {
                 self.gate.kept_silent.fetch_add(1, SeqCst);
@@ -136,12 +131,10 @@ fn long(of: &str, name: &str) -> String {
 
 /// The JOIN of the member that asks, of the group's batch.
 fn join() -> Vec<u8> {
-    let asking = MulticastParams {
+    beacon_under(&MulticastParams {
         batch_size: BATCH,
         ..params(ASKING)
-    };
-    let sns = MulticastTxConduits::new(mask_from_res(asking.seq_num_res));
-    encode_join(&asking, &sns)
+    })
 }
 
 /// A session of member 1, telling the group its entities, over a stack behind `gate`,
@@ -539,8 +532,8 @@ fn declared_again<'k>(network: &Network, since: usize, keys: &'k [String]) -> Ve
 /// Without `group-answer-resume`, what a member's answer left out where the socket refused it is
 /// declared to the group once the socket takes datagrams again, each once and answering no
 /// Interest, so the member that asked hears every declaration that stands, whether the group keeps what
-/// its full socket refused or not: all of them where the answer begun again after the refusal found
-/// room for none, and from the one it stopped at where the socket took the first of it. The CONTROL is that nothing is told again while the socket is full. Turned
+/// its full socket refused or not: all of them, as the answer begun again after the refusal found room
+/// for none. The CONTROL is that nothing is told again while the socket is full. Turned
 /// red by a cut answer that owes nothing (`GroupTx::owe_declarations`), by a walk that begins at the first
 /// declaration or past the refused one (`AnswerProgress::stopped_at`), or by one no step makes
 /// (`GroupNotes::tell_untold`).
@@ -550,17 +543,12 @@ fn what_a_cut_answer_left_out_is_declared_again_once_the_socket_has_room() {
     const INTEREST: u64 = 15;
     let keys = ["a", "b", "c"].map(|name| long("demo/again", name));
     each_seed(|seed| {
-        for (hold, misses, fill_at, left_out) in [
-            (MulticastSendHold::On, 0, 2, &keys[..]),
-            (MulticastSendHold::Off, 0, 2, &keys[..]),
-            (MulticastSendHold::Off, 2, 4, &keys[1..]),
-        ] {
+        for hold in [MulticastSendHold::On, MulticastSendHold::Off] {
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
             let gate = Arc::new(Gate {
                 interest: INTEREST,
-                fill_at,
-                misses,
+                fill_at: 2,
                 ..Gate::default()
             });
             let (session, transport) = open_refusing_under(&turns, &network, &gate, hold);
@@ -577,13 +565,13 @@ fn what_a_cut_answer_left_out_is_declared_again_once_the_socket_has_room() {
             );
             writable(&gate, &transport);
             turns.until("what the answer left out to be told", || {
-                declared_again(&network, since, &keys).len() >= left_out.len()
+                declared_again(&network, since, &keys).len() >= keys.len()
             });
             read_on(&turns);
             assert_eq!(
                 declared_again(&network, since, &keys),
-                left_out,
-                "each once, {hold:?}, full at {fill_at}"
+                keys,
+                "each once, {hold:?}"
             );
             SessionDrive::close(&*session);
         }

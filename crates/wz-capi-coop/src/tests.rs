@@ -9210,7 +9210,14 @@ mod group_late;
     feature = "app-transport",
     any(
         feature = "threads",
-        feature = "multicast-send-hold",
+        all(
+            feature = "multicast-send-hold",
+            any(
+                feature = "listen",
+                feature = "multicast-beside-unicast",
+                all(feature = "push", feature = "queryable", wz_face_places)
+            )
+        ),
         all(feature = "liveliness", feature = "multicast-beside-unicast")
     )
 ))]
