@@ -144,7 +144,7 @@ impl wz_session_core::link_report::LinkReport for Reported {
 }
 
 /// What a reply callback runs from inside itself before it records the reply.
-type Inside = Arc<dyn Fn() + Send + Sync>;
+pub(super) type Inside = Arc<dyn Fn() + Send + Sync>;
 
 /// Ask a get on `keyexpr` with `opts` of `engine`, under `token` when there is one, its legs
 /// recorded in what is returned.
@@ -181,7 +181,7 @@ where
 }
 
 /// [`ask`], each reply callback running `inside` from inside itself first, when there is one.
-fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+pub(super) fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     engine: &Session<L, C>,
     keyexpr: &str,
     opts: &QueryOptionsOf<'_>,
