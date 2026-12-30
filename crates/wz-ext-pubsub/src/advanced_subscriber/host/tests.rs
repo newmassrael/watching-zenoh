@@ -6700,6 +6700,7 @@ fn a_long_history_of_small_samples_costs_as_much_as_it_is_long() {
                 *source_info = None;
                 *timestamp = Some(TimestampHint::new(u64::from(at) + 1, &[0x02]).unwrap());
             }
+            reply.responder = Some((vec![0x02], publisher + 1));
             reply
         };
         let given = AtomicU64::new(0);
@@ -6780,6 +6781,8 @@ fn a_long_history_of_small_samples_costs_as_much_as_it_is_long() {
         (1, 0, false),
         (2, 0, false),
         (1, 0, true),
+        (2, 0, true),
+        (3, 0, true),
         (1, 1_000, false),
         (2, 1_000, false),
     ] {

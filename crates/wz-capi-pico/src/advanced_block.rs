@@ -388,6 +388,10 @@ pub(crate) struct AdvPubKept {
     /// Whether the cache's answer reads a query's `_time` range with zenoh's whole grammar
     /// ([`BlockOptions::time_grammar`]).
     time_grammar: bool,
+    /// The publisher's entity, which the cache's answers name where its samples say no number: their
+    /// asker tells one publisher of the node from another by it. Zero of a numbered one, whose samples
+    /// name it themselves.
+    answers_as: u32,
     /// The number the next sample takes, which the block's puts take ([`KeptCounter`]) and the
     /// heartbeat's job reads.
     next: AtomicU32,
@@ -570,7 +574,7 @@ unsafe fn declare_cache_queryable(
     cache: CacheIn,
     sample_key: crate::keyexpr::PlacedKey,
     place: *mut AdvPubState,
-    options: &BlockOptions<'_>,
+    (options, eid): (&BlockOptions<'_>, u32),
 ) -> Result<PlainQueryable, ZResult> {
     // SAFETY: the caller's: the kept part lies in the place, written once here before anything
     // reads it; the keep taken for the queryable holds the place until `let_go_cache_answer`
@@ -580,6 +584,9 @@ unsafe fn declare_cache_queryable(
         (*kept).cache = Some(cache);
         (*kept).key = Some(sample_key);
         (*kept).time_grammar = options.time_grammar;
+        if options.sequencing != Sequencing::SequenceNumber {
+            (*kept).answers_as = eid;
+        }
         #[cfg(feature = "replay-cache")]
         core::ptr::addr_of_mut!((*kept).room).write(Some(wz_capi_port::AfterAnswer::awaiting(
             cache_room_came,
@@ -626,6 +633,21 @@ unsafe fn answer_cache(context: *mut c_void, view: &QueryRef<'_>, row: QueryRow)
     unsafe { answer_cache_with(place, view, row, &filter) };
 }
 
+/// Answer the query `row` names as the publisher `eid` ([`AdvPubKept::answers_as`]), and as nobody for zero.
+fn answer_by(
+    engine: &crate::session::Engine,
+    row: QueryRow,
+    query_key: &str,
+    eid: u32,
+    write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+) -> Result<(), wz_session_core::query_sink::ReplyError> {
+    if eid == 0 {
+        wz_capi_port::answer_query(engine, row, query_key, write)
+    } else {
+        wz_capi_port::answer_as(engine, row, query_key, eid, write)
+    }
+}
+
 /// [`answer_cache`] with the cache's `_time` reading, `filter`.
 ///
 /// # Safety
@@ -638,11 +660,12 @@ unsafe fn answer_cache_with(
 ) {
     // SAFETY: the caller's: the kept part is read through a shared borrow, and the engine is the
     // one the place's lender holds, which stands with the place.
-    let (cache, key, engine) = unsafe {
+    let (cache, key, by, engine) = unsafe {
         let kept = crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place);
         (
             (*kept).cache,
             (*kept).key.as_ref(),
+            (*kept).answers_as,
             crate::object_slot::entity_engine(place.cast_const()),
         )
     };
@@ -652,7 +675,7 @@ unsafe fn answer_cache_with(
     };
     let now = wz_node_time::timestamp_source::wall_clock_ntp64();
     #[cfg(not(feature = "replay-cache"))]
-    let _ = wz_capi_port::answer_query(&**engine, row, view.keyexpr, &mut |out| {
+    let _ = answer_by(&**engine, row, view.keyexpr, by, &mut |out| {
         cache.answer(key, view, &mut *out, now, filter);
     });
     #[cfg(feature = "replay-cache")]
@@ -662,7 +685,7 @@ unsafe fn answer_cache_with(
         // SAFETY: the caller's, as above.
         let kept = unsafe { &*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place) };
         let mut went = Answer::Whole;
-        let _ = wz_capi_port::answer_query(engine, row, view.keyexpr, &mut |out| {
+        let _ = answer_by(engine, row, view.keyexpr, by, &mut |out| {
             went = cache.answer_owing(
                 &|| kept.stands(),
                 key,
@@ -846,7 +869,7 @@ impl AdvPubKept {
         let key = self.key.as_ref()?.literal();
         let mut owes = None;
         // A reply names the publisher's key, which the query's was found to meet as the answer began.
-        let _ = wz_capi_port::answer_query(engine, row, key, &mut |out| {
+        let _ = answer_by(engine, row, key, self.answers_as, &mut |out| {
             // SAFETY: `answer_cache_with` alone has the cache owe, with this reading.
             owes = unsafe { cache.go_on::<CacheTime>(&|| self.stands(), key, row, out, stops) };
         });
@@ -1057,6 +1080,7 @@ impl Block {
             };
             // SAFETY: the caller's.
             let queryable = unsafe {
+                let options = (options, publisher.entity_id(session.engine()));
                 declare_cache_queryable(session, adv_keyexpr, store, sample_key?, place, options)
             }?;
             // The gate names the queryable's row, which the publisher's write filter keeps it by in
