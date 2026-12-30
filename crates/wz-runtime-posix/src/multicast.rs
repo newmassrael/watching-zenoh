@@ -789,6 +789,10 @@ pub struct Stands {
     /// Whether the host's other members observe what the link sends, as its session states it and
     /// no locator does: what the link is laid again under.
     loopback: Loopback,
+    /// The address the group was joined by, as the system gave it, which it is asked of again;
+    /// `None` where the system said nothing of it.
+    #[cfg(any(windows, test))]
+    given: Option<interfaces::GivenAddress>,
 }
 
 /// By what a link's interface was chosen ([`Stands`]).
@@ -815,15 +819,15 @@ impl Stands {
         if own.is_unspecified() {
             return None;
         }
-        let holder = || {
+        let holder_of = |address| {
             let mut first = [0];
-            let kept = interfaces::interface_indices_of_address(own, &mut first).ok()?;
+            let kept = interfaces::interface_indices_of_address(address, &mut first).ok()?;
             first_kept(&first, kept)
         };
+        let holder = || holder_of(own);
         let named = cfg.iface.filter(|iface| !Self::is_no_name(iface, cfg));
         let (index, laid) = match (named, plan.iface) {
-            // A Windows adapter an IPv4 link names has no index, and is told by its address.
-            (Some(_), Some(on)) if on.index != 0 || cfg!(windows) => {
+            (Some(_), Some(on)) if on.index != 0 => {
                 let laid = if own == on.address {
                     Laid::Name
                 } else {
@@ -849,10 +853,22 @@ impl Stands {
                 (index, laid)
             }
         };
+        #[cfg(windows)]
+        let given = {
+            let on = plan.iface.filter(|on| !on.address.is_unspecified());
+            let (index, address) = on.map_or((index, own), |on| (on.index, on.address));
+            let index = Some(index).filter(|&index| index != 0);
+            (index.or_else(|| holder_of(address)))
+                .and_then(|index| interfaces::given_address(address, index))
+        };
         Some(Self {
             index,
             laid,
             loopback: cfg.loopback,
+            #[cfg(windows)]
+            given,
+            #[cfg(all(test, not(windows)))]
+            given: None,
         })
     }
 
@@ -880,7 +896,35 @@ impl Stands {
 
     /// What became of the interface the link stands on, which `iface` names in its locator where
     /// it names one, the link sending from `own`.
-    fn now(self, iface: Option<&str>, own: IpAddr) -> Standing {
+    fn now(&mut self, iface: Option<&str>, own: IpAddr) -> Standing {
+        #[cfg(windows)]
+        let stands = self.by_its_address(interfaces::address_now, |on| on.listed(iface, own));
+        #[cfg(not(windows))]
+        let stands = self.listed(iface, own);
+        stands
+    }
+
+    /// [`Self::now`] by the address the group was joined by, which `now` says what became of;
+    /// `listed` answers for a link that holds none, and what the host's list says for one whose
+    /// address is gone.
+    #[cfg(any(windows, test))]
+    fn by_its_address(
+        &mut self,
+        now: impl FnOnce(&interfaces::GivenAddress) -> interfaces::AddressNow,
+        listed: impl FnOnce(Self) -> Standing,
+    ) -> Standing {
+        let on = *self;
+        match &mut self.given {
+            Some(given) => {
+                let now = now(given);
+                given.stands(now, || listed(on))
+            }
+            None => listed(on),
+        }
+    }
+
+    /// [`Self::now`] by the interface's index and address, as the host lists them.
+    fn listed(self, iface: Option<&str>, own: IpAddr) -> Standing {
         let at = |index, laid| interfaces::standing(index, laid, own.is_ipv6());
         match (self.laid, iface) {
             (Laid::Name, Some(name)) => at(self.index, LaidOn::Name(name, Some(own))),
@@ -896,9 +940,24 @@ impl Stands {
         }
     }
 
+    /// What `now` answers of the link, asked where the host refused it a send, `refused`, or where it
+    /// is asked at each beacon; a link the host is not asked of stands.
+    fn asked(&mut self, refused: bool, now: impl FnOnce(&mut Self) -> Standing) -> Standing {
+        if refused || self.asked_at_a_beacon() {
+            now(self)
+        } else {
+            Standing::Here
+        }
+    }
+
     /// Whether the host is asked of the link's interface with nothing refused: of one its locator
-    /// names, on Linux, which is asked without memory.
-    const fn asked_at_a_beacon(self) -> bool {
+    /// names, on Linux, and on Windows of one joined by an address the system told, each of which
+    /// is asked without memory.
+    const fn asked_at_a_beacon(&self) -> bool {
+        #[cfg(any(windows, test))]
+        if self.given.is_some() {
+            return true;
+        }
         cfg!(target_os = "linux") && matches!(self.laid, Laid::Name | Laid::NameAndAddress(_))
     }
 }
@@ -1207,6 +1266,9 @@ fn lay_link_told<S: MulticastSocket>(
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
     let mut plan = Plan::unpinned(group);
     let hops = plan.link_into(cfg)?;
+    // Read ahead of the joins, so an address given again while they are made is not the link's.
+    #[cfg(feature = "host-multicast")]
+    let stands = stands_on(&plan, cfg);
     // A link's membership is the link, so a refused one ends it.
     let read = joined_on::<S>(&plan, plan.wildcard(port), false, cfg.loopback, told)
         .map_err(MulticastError::Socket)?;
@@ -1234,7 +1296,7 @@ fn lay_link_told<S: MulticastSocket>(
         #[cfg(feature = "host-multicast")]
         destinations,
         #[cfg(feature = "host-multicast")]
-        stands: stands_on(&plan, cfg),
+        stands,
     })
 }
 
@@ -2407,17 +2469,18 @@ wz_runtime_coop::with_heap_link_seams! {
         }
 
         fn look_at_interface(&mut self, look: InterfaceLook<'_>) -> LookedAt {
-            let asked = |on: &Stands| look.refused || on.asked_at_a_beacon();
-            let Some(stands) = self.stands.filter(asked) else {
+            let iface = look.group.and_then(UdpGroup::iface);
+            let own = self.own.ip();
+            let Some(stands) = &mut self.stands else {
                 return LookedAt::Stands;
             };
-            let iface = look.group.and_then(UdpGroup::iface);
-            match stands.now(iface, self.own.ip()) {
+            match stands.asked(look.refused, |on| on.now(iface, own)) {
                 Standing::Here => LookedAt::Stands,
                 Standing::Away => LookedAt::Away,
                 Standing::Moved => {
+                    let loopback = stands.loopback;
                     let group = look.group.filter(|_| look.lays_again);
-                    let laid = group.and_then(|group| self.lay_again(group, stands.loopback));
+                    let laid = group.and_then(|group| self.lay_again(group, loopback));
                     if laid.is_none() {
                         self.carrier.fail();
                     }
@@ -2659,6 +2722,59 @@ mod tests {
     // The tests open concrete sockets, whose datagram methods are the trait's; the code above
     // reaches them through the `MulticastSocket` bound alone.
     use wz_runtime_coop::udp_link::DatagramSocket;
+
+    wz_runtime_coop::with_heap_link_seams! {
+        /// A link joined by an address the system told is asked of at each beacon, with no send
+        /// refused, and is to be joined again where that address is another: at another place by the
+        /// table, given again with the interface's index and the address it had, of either family, or
+        /// back after it was gone though the time it was given is the same. CONTROL: an address held
+        /// as it was given leaves the link, and a link of none is asked of where a send was refused
+        /// alone, by the host's list. Turned red by a link asked of at a refused send alone
+        /// (`Stands::asked_at_a_beacon`) or judged by its index and address (`Stands::listed`).
+        #[test]
+        fn a_link_is_joined_again_wherever_its_address_was_given_again() {
+            use crate::interfaces::AddressNow::{self, Gone, Held};
+            use crate::interfaces::GivenAddress;
+
+            const INDEX: u32 = 6;
+            let v4 = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+            let v6 = IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 5));
+            let on = |given| Stands {
+                index: INDEX,
+                laid: Laid::Name,
+                loopback: Loopback::OsDefault,
+                given,
+            };
+            // What the link is told at a beacon with nothing refused, one after another; the host's
+            // list says `listed` for the same index and address.
+            let told = |own, says: &[AddressNow], listed| {
+                let mut stands = on(Some(GivenAddress::stated(own, 9, 40)));
+                (says.iter())
+                    .map(|&now| stands.asked(false, |on| on.by_its_address(|_| now, |_| listed)))
+                    .collect::<Vec<_>>()
+            };
+            use Standing::{Away, Here, Moved};
+            assert_eq!(told(v4, &[Gone], Moved), [Moved], "another address");
+            for own in [v4, v6] {
+                assert_eq!(told(own, &[Held(41)], Here), [Moved], "{own}: given again");
+                assert_eq!(told(own, &[Gone], Here), [Moved], "{own}: on another adapter");
+                assert_eq!(
+                    told(own, &[Gone, Held(40)], Away),
+                    [Away, Moved],
+                    "{own}: back with the time it had"
+                );
+                assert_eq!(told(own, &[Held(40); 2], Moved), [Here; 2], "CONTROL: held");
+            }
+            let mut untold = on(None);
+            let mut ask = |refused| {
+                let by_list = |_: &GivenAddress| panic!("no address was told");
+                untold.asked(refused, |on| on.by_its_address(by_list, |_| Moved))
+            };
+            let named = if cfg!(target_os = "linux") { Moved } else { Here };
+            assert_eq!(ask(false), named, "CONTROL: a name is asked of on Linux alone");
+            assert_eq!(ask(true), Moved, "CONTROL: by the host's list");
+        }
+    }
 
     const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 9);
     const GROUP_V6: Ipv6Addr = Ipv6Addr::new(0xff05, 0, 0, 0, 0, 0, 0x7a, 0x7709);
