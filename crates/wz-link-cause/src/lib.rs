@@ -92,15 +92,18 @@ pub enum LinkCauseKind {
     StaleHandle = 69,
     /// A call's: the system gave no thread.
     NoThread = 70,
-    /// A call's: a key it states is longer than the session holds.
+    /// A call's: what it states is longer than the library carries: a key past what the session
+    /// holds, or bytes past what a message does.
     TooLong = 71,
+    /// A call's, and an endpoint's: no random bytes were given to open a session or a link with.
+    NoEntropy = 72,
     /// Another failure; its number says which.
     Other = 255,
 }
 
 impl LinkCauseKind {
     /// Every kind, in the order of their numbers.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Unstated,
         Self::Refused,
         Self::Reset,
@@ -128,6 +131,7 @@ impl LinkCauseKind {
         Self::StaleHandle,
         Self::NoThread,
         Self::TooLong,
+        Self::NoEntropy,
         Self::Other,
     ];
 
@@ -166,6 +170,7 @@ impl LinkCauseKind {
             69 => Self::StaleHandle,
             70 => Self::NoThread,
             71 => Self::TooLong,
+            72 => Self::NoEntropy,
             255 => Self::Other,
             _ => return None,
         })
@@ -220,6 +225,7 @@ impl LinkCauseKind {
             Self::StaleHandle => "stale handle",
             Self::NoThread => "no thread",
             Self::TooLong => "too long",
+            Self::NoEntropy => "no random bytes",
             Self::Other => "other",
         }
     }
@@ -375,13 +381,13 @@ mod tests {
     /// Turned red by a kind renumbered.
     #[test]
     fn each_kind_keeps_the_abis_number() {
-        let codes = (0..=18).chain(64..=71).chain([255u8]);
+        let codes = (0..=18).chain(64..=72).chain([255u8]);
         assert_eq!(codes.clone().count(), LinkCauseKind::ALL.len());
         for (kind, code) in LinkCauseKind::ALL.into_iter().zip(codes) {
             assert_eq!(kind.code(), code);
             assert_eq!(LinkCauseKind::from_code(code), Some(kind));
         }
-        for none in [19, 63, 72, 127, 128, 254] {
+        for none in [19, 63, 73, 127, 128, 254] {
             assert_eq!(LinkCauseKind::from_code(none), None, "{none}");
         }
         assert!(!LinkCause::UNSTATED.is_stated());

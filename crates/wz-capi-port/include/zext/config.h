@@ -151,7 +151,10 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * links of the group's members start at (z_link_src) names it in place of the
  * word: on Windows by the adapter's own name, "{" to "}". Since revision
  * @abi-revision(group-interface-auto); before, the word was a name as any
- * other.
+ * other. Since revision @abi-revision(scout-interface-auto) the locator of a
+ * scout, z_scout's and the one a z_open looks its node up by, reads the word
+ * the same, and each scout chooses anew: where no interface is fit, z_scout
+ * answers as for an interface no host has, and the open finds nobody.
  * A member zenoh has and a zenoh-pico session has no counterpart of
  * (transport/unicast, connect/retry, scouting/delay,
  * timestamping/drop_future_timestamp, adminspace, routing, ...) is stepped
