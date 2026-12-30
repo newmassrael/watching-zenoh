@@ -837,7 +837,8 @@ impl wz_session_core::callbacks::GetCallback for PicoReply {
             }
             // SAFETY: `MadeReply::of_owner`'s contract: the call may be made from here, now.
             #[cfg(feature = "advanced")]
-            Self::Owned { owned, .. } => unsafe {
+            Self::Owned { owned, state } => unsafe {
+                state.heard(reply);
                 if shows_timestamp || reply.timestamp.is_none() {
                     (owned.call)(owned.context, reply)
                 } else {
