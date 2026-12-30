@@ -6040,6 +6040,7 @@ fn what_went_for_the_room_is_asked_again_of_a_node_not_reached() {
             move |miss| m.lock().unwrap().push(miss.nb()),
         );
         let mut callback = script.callback(0);
+        script.reply(0, 0, &reply(3, 13));
         for sn in 5..10 {
             callback(&ring_sample(sn, 10 + sn as u8).record());
         }
@@ -6047,7 +6048,7 @@ fn what_went_for_the_room_is_asked_again_of_a_node_not_reached() {
         script.answer_leg(0, 0);
         assert_eq!(script.get_count(), 2, "CONTROL: what went is asked for");
         let before = delivered.lock().unwrap().clone();
-        assert!(before.len() < 6, "CONTROL: {before:?}");
+        assert!(before.len() < 7, "CONTROL: {before:?}");
         if cut {
             script.cut_leg(1, 0);
             assert_eq!(script.get_count(), 2, "CONTROL: no node came");
@@ -6065,7 +6066,7 @@ fn what_went_for_the_room_is_asked_again_of_a_node_not_reached() {
         script.answer_leg(2, 0);
         assert_eq!(
             *delivered.lock().unwrap(),
-            [14, 15, 16, 17, 18, 19],
+            [13, 14, 15, 16, 17, 18, 19],
             "{cut}"
         );
         assert!(misses.lock().unwrap().is_empty(), "{cut}");
@@ -6986,6 +6987,11 @@ fn a_long_history_of_small_samples_costs_as_much_as_it_is_long() {
             lent,
         );
         assert!(subscriber.is_ok());
+        // The first of the answer comes before what is live.
+        let begins = live != 0;
+        if begins {
+            script.reply(0, 0, &brought(0, 0));
+        }
         for nth in many - live..many {
             for publisher in 0..publishers {
                 let brought = brought(publisher, nth);
@@ -7006,7 +7012,8 @@ fn a_long_history_of_small_samples_costs_as_much_as_it_is_long() {
             let cut = cut && get == 0;
             for publisher in 0..publishers {
                 for nth in 0..many {
-                    if !cut || publisher == 0 || nth < many / 2 {
+                    let came = begins && (get, publisher, nth) == (0, 0, 0);
+                    if !came && (!cut || publisher == 0 || nth < many / 2) {
                         script.reply(get, 0, &brought(publisher, nth));
                     }
                 }
@@ -7058,8 +7065,140 @@ fn a_long_history_of_small_samples_costs_as_much_as_it_is_long() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Where a subscriber is behind its publisher, the samples put while its history is out fill the hold-back
-/// and are in the cache's answer too. What went for the room is asked for from there on, and each sample is
+/// What the cache of a publisher that goes on putting does with the get of its history.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cache {
+    /// It says nothing, as one whose program keeps the query or stands in its callback of it does.
+    Silent,
+    /// It answers whole once so many samples were put after the get: they lay before its answer in the
+    /// queues of a slow link, or its callback was so slow.
+    AnswersAfter(u8),
+}
+
+/// A history no answer comes of is waited for as long as the hold-back has room: what is live goes on
+/// then, all of it and in its order, whatever the room and whatever the hold-back lets go of, the cache
+/// asked nothing more for want of room. The history is counted once its get is over by its time, or by the
+/// samples an answer brings after all, which are too old to go on. One whose answer comes while there is
+/// room is heard whole and first. Turned red by a wait that ends with its get alone (`unanswered`), by one
+/// that ends before the room does, or by a get asked for what a silent cache keeps
+/// (`SourceState::SILENT`).
+#[test]
+fn live_samples_go_on_past_a_cache_that_gives_nothing_and_wait_for_one_that_does() {
+    const BYTES: usize = 20_000;
+    const PUT: u8 = 240;
+    const KEPT: u8 = 10;
+    let whole = 1024 * 1024;
+    // Whether the answer comes while there is room.
+    let cells = [
+        (whole, Cache::Silent, false),
+        (whole, Cache::AnswersAfter(7), true),
+        (whole, Cache::AnswersAfter(40), true),
+        (whole, Cache::AnswersAfter(200), false),
+        (whole / 4, Cache::Silent, false),
+        (whole / 4, Cache::AnswersAfter(7), true),
+        (whole / 4, Cache::AnswersAfter(40), false),
+        // Room for one, and for none.
+        (BYTES * 3 / 2, Cache::Silent, false),
+        (BYTES * 3 / 2, Cache::AnswersAfter(7), false),
+        (BYTES / 2, Cache::Silent, false),
+        (BYTES / 2, Cache::AnswersAfter(7), false),
+    ];
+    let runs = cells.into_iter().flat_map(|cell| {
+        [
+            (cell, crate::advanced_cache::Overflow::EvictOldest),
+            (cell, crate::advanced_cache::Overflow::RefuseNew),
+        ]
+    });
+    // One that refuses what it has no room for has none for the answer either, and asks for it after.
+    let runs = runs.filter(|&((room, _, in_time), overflow)| {
+        room == whole || !in_time || overflow == crate::advanced_cache::Overflow::EvictOldest
+    });
+    for ((room, cache, in_time), overflow) in runs {
+        for numbered in [true, false] {
+            let run = format!("{cache:?}, room {room}, {overflow:?}, numbered {numbered}");
+            let stamp = |v: u8| Some(TimestampHint::new(u64::from(v) << 32, &[0x02]).unwrap());
+            let live_of = |v: u8| {
+                let mut live = sample(u32::from(v), v);
+                live.payload = RxBytes::from(vec![v; BYTES]);
+                live.timestamp = stamp(v);
+                if !numbered {
+                    live.source_info = None;
+                }
+                live
+            };
+            let kept_of = |v: u8| {
+                let mut kept = reply(u32::from(v), v);
+                if let InboundReplyBody::Put {
+                    payload,
+                    source_info,
+                    timestamp,
+                    ..
+                } = &mut kept.body
+                {
+                    (*payload, *timestamp) = (RxBytes::from(vec![v; BYTES]), stamp(v));
+                    if !numbered {
+                        *source_info = None;
+                    }
+                }
+                kept
+            };
+            let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
+            let missed = Arc::new(AtomicU64::new(0));
+            let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+            let mut words = Vec::new();
+            let script = Script::new(1);
+            let lent = lent_core_over(&mut core, &mut words, room, overflow, &given);
+            // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+            let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+            let (subscriber, delivered) = asking_history_in(&script, lent);
+            let told = Arc::clone(&missed);
+            subscriber
+                .sample_miss_listener(move |miss: Miss| {
+                    told.fetch_add(u64::from(miss.nb()), Ordering::SeqCst);
+                })
+                .background();
+            let mut waited = 0;
+            for v in KEPT + 1..=PUT {
+                script.callback(0)(&live_of(v).record());
+                waited = waited.max(
+                    usize::from(v - KEPT)
+                        - delivered.lock().unwrap().len().min(usize::from(v - KEPT)),
+                );
+                if cache == Cache::AnswersAfter(v - KEPT) {
+                    for old in 1..=v {
+                        script.reply(0, 0, &kept_of(old));
+                    }
+                    script.answer_leg(0, 0);
+                }
+            }
+            let heard = delivered.lock().unwrap().clone();
+            let sorted = heard.windows(2).all(|pair| pair[0] < pair[1]);
+            assert!(sorted, "{run}: {heard:?}");
+            let lost =
+                |losses: &AtomicU64| losses.load(Ordering::SeqCst) + missed.load(Ordering::SeqCst);
+            let first = if in_time { 1 } else { KEPT + 1 };
+            assert_eq!(heard, (first..=PUT).collect::<Vec<u8>>(), "{run}");
+            assert!(waited * BYTES <= room, "{run}: {waited} waited");
+            // The old ones that came too late, each of them.
+            let late = match cache {
+                Cache::AnswersAfter(_) if !in_time => u64::from(KEPT),
+                _ => 0,
+            };
+            assert_eq!(lost(&losses), late, "{run}");
+            script.time_comes(60_000);
+            script.callback(0)(&live_of(PUT + 1).record());
+            assert_eq!(delivered.lock().unwrap().last(), Some(&(PUT + 1)), "{run}");
+            assert_eq!(script.get_count(), 1, "{run}: asked again");
+            let short = u64::from(cache == Cache::Silent);
+            assert_eq!(lost(&losses), late + short, "{run}");
+            drop(subscriber);
+            drop(script);
+        }
+    }
+}
+
+/// Where a subscriber is behind its publisher, the samples put behind the first of an answer fill the
+/// hold-back and are in the cache's next. What went for the room is asked for from there on, and each sample is
 /// handed on once and in its order, no one of them brought over the link more than twice: live, and by one
 /// answer. Turned red by a get that asks for what went on before, or by an answer let go of for a live
 /// sample it brings again (`SourceState::reaches`).
@@ -7107,12 +7246,19 @@ fn the_rest_of_a_history_is_asked_for_from_where_it_went_on() {
             wz_session_core::selector_params::param_value(&gets[get].parameters, "_since")
                 .map_or(0, |since| since.parse::<u64>().expect("a time"))
         };
+        // What the cache held as it was asked: nothing, where the one before brought all.
+        let kept = put;
+        let first = (1..=kept).find(|&v| u64::from(v) << 32 >= since);
+        if let Some(first) = first {
+            script.reply(get, 0, &kept_of(first));
+            brought[usize::from(first)] += 1;
+        }
         for v in put + 1..=PUT.min(put + 32) {
             script.callback(0)(&live_of(v).record());
             brought[usize::from(v)] += 1;
             put = v;
         }
-        for v in (1..=put).filter(|&v| u64::from(v) << 32 >= since) {
+        for v in (1..=kept).filter(|&v| Some(v) > first && u64::from(v) << 32 >= since) {
             script.reply(get, 0, &kept_of(v));
             brought[usize::from(v)] += 1;
         }
@@ -7129,9 +7275,9 @@ fn the_rest_of_a_history_is_asked_for_from_where_it_went_on() {
     drop(script);
 }
 
-/// The history of a publisher whose live samples come before the answer, as over a slow link they all do
-/// that were put by then, is handed on whole and before them though they fill the hold-back and take
-/// many seconds, however long each does: one that went for the room comes with what is asked for after.
+/// The history of a publisher whose live samples come behind the first of its answer and before the rest,
+/// is handed on whole and before them though they fill the hold-back and take many seconds, however long
+/// each does: one that went for the room comes with what is asked for after.
 /// Turned red by a wait that ends before its get does (`SourceState::waits`).
 #[test]
 fn a_history_behind_live_samples_that_fill_the_hold_back_is_heard_first() {
@@ -7178,14 +7324,15 @@ fn a_history_behind_live_samples_that_fill_the_hold_back_is_heard_first() {
         let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
         script.time_comes(5_000);
         let (subscriber, delivered) = asking_history_in(&script, lent);
+        script.reply(0, 0, &kept_of(1));
         for v in from..=30 {
             script.time_comes(5_000 + apart_ms * (u64::from(v - from) + 1));
             script.callback(0)(&live_of(v).record());
         }
-        assert!(delivered.lock().unwrap().is_empty(), "held for the history");
+        assert!(delivered.lock().unwrap().len() <= 1, "held for the history");
         let mut get = 0;
         while get < script.get_count() && get < 20 {
-            for v in 1..=30 {
+            for v in 1 + u8::from(get == 0)..=30 {
                 script.reply(get, 0, &kept_of(v));
             }
             script.answer_leg(get, 0);
@@ -7249,6 +7396,7 @@ fn a_history_longer_than_the_hold_back_is_asked_for_again_until_it_is_in() {
         let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
         let (subscriber, delivered) = asking_history_in(&script, lent);
         let mut live = script.callback(0);
+        script.reply(0, 0, &brought(1));
         for v in 11..=20 {
             live(&of(v).record());
         }
@@ -7258,7 +7406,7 @@ fn a_history_longer_than_the_hold_back_is_asked_for_again_until_it_is_in() {
             assert!(get < 20, "{named}: asked without end");
             let whole = get < answered;
             if whole {
-                for v in 1..=20 {
+                for v in 1 + u8::from(get == 0)..=20 {
                     script.reply(get, 0, &brought(v));
                 }
                 script.answer_leg(get, 0);
