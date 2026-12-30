@@ -169,7 +169,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             row.give_fate(stop);
         }
         let end = row.fate();
-        let expose = row.expose;
+        let expose = row.shows_time();
         let told = end.cut_short() && ender.tells_cut();
         #[cfg(feature = "storage-profile")]
         let held = {

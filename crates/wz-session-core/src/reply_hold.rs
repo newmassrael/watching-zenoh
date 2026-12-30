@@ -305,13 +305,21 @@ enum Kept {
     /// The whole reply, let through to a get whose callback ran for another: for the end of that
     /// call. A chain has these before every other.
     Waiting,
+    /// As [`Self::Waiting`], and it came after a loss ([`ReplyRef::after_loss`]).
+    WaitingAfterLoss,
 }
 
 impl Kept {
     /// Whether the row keeps its reply whole, to be handed.
     #[inline(always)]
     const fn whole(self) -> bool {
-        matches!(self, Self::Latest | Self::Waiting)
+        matches!(self, Self::Latest | Self::Waiting | Self::WaitingAfterLoss)
+    }
+
+    /// Whether the row waits for the end of a call.
+    #[inline(always)]
+    const fn waits(self) -> bool {
+        matches!(self, Self::Waiting | Self::WaitingAfterLoss)
     }
 }
 
@@ -358,8 +366,6 @@ pub struct HeldReply<P: Storage> {
     encoding: Option<u32>,
     /// Which of the runs the reply carries, a bit each by its place.
     carried: u8,
-    /// Whether it came after a loss ([`ReplyRef::after_loss`]).
-    after_loss: bool,
     /// Where each run ends in the row.
     ends: [usize; RUNS],
     #[cfg(feature = "pubsub-ts-stack")]
@@ -440,7 +446,6 @@ impl<P: Storage> HeldReply<P> {
             source_info: None,
             encoding: None,
             carried: 0,
-            after_loss: false,
             ends: [0; RUNS],
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
@@ -540,7 +545,6 @@ impl<P: Storage> HeldReply<P> {
         }
         self.kind = reply.kind;
         self.kept = kept_for;
-        self.after_loss = reply.after_loss;
         self.qos = reply.qos;
         self.source_info = reply.source_info.map(SourceRef::to_info);
         self.encoding = encoding.map(|(id, _)| id);
@@ -676,7 +680,7 @@ impl<P: Storage> HeldReply<P> {
             source_info: self.source_info.as_ref().map(SourceInfo::view),
             timestamp: self.stamp(),
             qos: self.qos,
-            after_loss: self.after_loss,
+            after_loss: self.kept == Kept::WaitingAfterLoss,
             responder: self.run(RESPONDER_ID).map(|id| (id, self.eid)),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: self.ts_stack.as_ref(),
@@ -1292,7 +1296,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
     fn find(&self, chain: &HeldChain, key: &str) -> Option<(u16, u16)> {
         let (mut before, mut at) = (NIL, chain.first);
         while let Some(row) = self.row(at) {
-            if row.kept != Kept::Waiting && row.key() == key {
+            if !row.kept.waits() && row.key() == key {
                 return Some((before, at));
             }
             (before, at) = (at, row.next);
@@ -1616,15 +1620,14 @@ impl<'h, P: Storage> HeldView<'h, P> {
 
     /// Whether a reply of `chain` waits for the end of a call of its get ([`Self::queue`]).
     pub(crate) fn waits(&self, chain: &HeldChain) -> bool {
-        self.row(chain.first)
-            .is_some_and(|row| row.kept == Kept::Waiting)
+        self.row(chain.first).is_some_and(|row| row.kept.waits())
     }
 
     /// The last row of `chain` that waits, [`NIL`] where none does.
     fn last_waiting(&self, chain: &HeldChain) -> u16 {
         let (mut last, mut at) = (NIL, chain.first);
         while let Some(row) = self.row(at) {
-            if row.kept != Kept::Waiting {
+            if !row.kept.waits() {
                 break;
             }
             (last, at) = (at, row.next);
@@ -1645,6 +1648,11 @@ impl<'h, P: Storage> HeldView<'h, P> {
         place: &mut Option<ReplyPlace>,
     ) -> Result<(), HoldRefused> {
         const LOST: &str = "let go of: no room for it to wait for its get's running call";
+        let kept = if after_loss {
+            Kept::WaitingAfterLoss
+        } else {
+            Kept::Waiting
+        };
         let placed = place.take().map(|place| place.0);
         let free = placed.or_else(|| self.take_beside());
         #[cfg(feature = "liveliness-get")]
@@ -1656,14 +1664,11 @@ impl<'h, P: Storage> HeldView<'h, P> {
         let in_place = placed.is_some()
             && self
                 .row_mut(at)
-                .is_some_and(|row| row.fill(reply, Kept::Waiting).is_ok());
+                .is_some_and(|row| row.fill(reply, kept).is_ok());
         if !in_place {
-            if let Err(why) = self.fill_or_free(at, reply, Kept::Waiting) {
+            if let Err(why) = self.fill_or_free(at, reply, kept) {
                 return Err(self.refuse(why, LOST));
             }
-        }
-        if let Some(row) = self.row_mut(at) {
-            row.after_loss = after_loss;
         }
         let last = self.last_waiting(chain);
         self.link_after(chain, last, at);
@@ -1676,7 +1681,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
     #[inline(never)]
     pub(crate) fn lend_waiting(&mut self, chain: &mut HeldChain) -> HeldLentChain<P> {
         let first = chain.first;
-        let Some(row) = self.row_mut(first).filter(|row| row.kept == Kept::Waiting) else {
+        let Some(row) = self.row_mut(first).filter(|row| row.kept.waits()) else {
             return HeldLentChain::none();
         };
         chain.first = core::mem::replace(&mut row.next, NIL);

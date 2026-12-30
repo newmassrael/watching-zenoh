@@ -5130,7 +5130,7 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             owed,
             until: self.ask.deadline,
             fate: get_row::FateCell::standing(),
-            expose,
+            replies: get_row::replies_said(expose),
             beside: self.narrow,
             #[cfg(feature = "session-multicast")]
             members_over: get_row::MembersOver::NONE,
@@ -9685,7 +9685,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !row.owed.is_empty() {
             return Some(LegEnded::Owed);
         }
-        row.give_fate(row.over());
+        row.give_fate(row.over(Self::TELLS_LOSS));
         row.until = EndedGets::number(ending);
         let of = (row.asked, row.heard);
         self.ending = EndedGets::with_one(ending);
@@ -9840,7 +9840,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Whether a reply says it came after a loss ([`GetRow::passes_loss`]): a subscriber's column alone
     /// reads it.
-    #[cfg(feature = "storage-profile")]
     const TELLS_LOSS: bool = F::PATIENCE_TICKS != 0;
 
     /// A peer of the standing get `row` will send it no Final, or a reply of one was lost, for `why`
@@ -9852,6 +9851,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(feature = "storage-profile")]
         if F::PATIENCE_TICKS != 0 && !matches!(why, GetFate::Lost | GetFate::Unlinked) {
             row.lack();
+            if matches!(why, GetFate::Holed | GetFate::Short) {
+                row.loses();
+            }
         }
     }
 

@@ -99,7 +99,7 @@ impl<R> RowCallback for GetSink<R> {
 fn hand<Abi: EngineCallbacks>(row: &CoopGet<Abi>, reply: &ReplyRef<'_>) {
     #[cfg(feature = "advanced")]
     if row.after_loss() {
-        return hand_after_loss(row, *reply);
+        return hand_after_loss::<Abi>(row, *reply);
     }
     hand_by::<Abi>(row.callback(), row.fate(), row.exposes(), reply);
 }

@@ -7059,7 +7059,7 @@ fn a_members_loss_cuts_the_gets_it_owes_alone() {
         tables.miss_replies(ASKED_AT, None, loses);
         let cut = [get, after].map(|get| {
             let row = tables.kept_pending_get(get).expect("the get stands");
-            row.over() == GetFate::Holed
+            row.over(false) == GetFate::Holed
         });
         told.push(cut);
     }
