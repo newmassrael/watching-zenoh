@@ -4346,11 +4346,11 @@ mod tests {
         #[cfg(wz_close_asks)]
         assert_eq!(place.next_behind(mask_from_res(0x02), true), 1);
         socket.fail.set(true);
-        assert!(place.flush(&socket), "CONTROL: its link failed it");
+        assert!(place.flush(&socket, 1_000), "CONTROL: its link failed it");
         assert_eq!(place.next_sn(Priority::DEFAULT, true), 0);
         socket.fail.set(false);
         open(&mut place, b"b");
-        assert!(!place.flush(&socket));
+        assert!(!place.flush(&socket, 1_000));
         assert_eq!(socket.seen(), [frame(true, 0, &[b"b"])]);
         assert_eq!(place.next_sn(Priority::DEFAULT, true), 1);
         #[cfg(wz_close_asks)]
