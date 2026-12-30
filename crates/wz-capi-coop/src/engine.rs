@@ -14764,6 +14764,14 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     fn groups_hold_input(&self, lent: impl RowsLent) -> bool
     where
         C: Clone;
+
+    /// Whether the last step of a group read to its bound or its time, so its socket may hold more,
+    /// left for the next read's wait to find (`Self::groups_hold_input`): what a read of the program's
+    /// goes on by (`Session::read_what_is_there`).
+    #[cfg(feature = "group")]
+    fn groups_left_input(&self, lent: impl RowsLent) -> bool
+    where
+        C: Clone;
 }
 
 /// Ask `group`, through `push`, for the tokens its members hold on the key of each liveliness
@@ -15170,6 +15178,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         C: Clone,
     {
         TransportState::<L, C, Abi>::group_took_input(
+            groups_of(&self.faces)
+                .joins()
+                .filter(move |group| !lent.holds(group.at())),
+        )
+    }
+
+    #[cfg(feature = "group")]
+    fn groups_left_input(&self, lent: impl RowsLent) -> bool
+    where
+        C: Clone,
+    {
+        TransportState::<L, C, Abi>::group_holds_input(
             groups_of(&self.faces)
                 .joins()
                 .filter(move |group| !lent.holds(group.at())),
@@ -31744,9 +31764,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(not(feature = "threads"), wz_replies_wait))]
         let read = self
             .deliveries
-            .stepping(|| self.read_direct(most_us, at, by));
+            .stepping(|| self.read_what_is_there(most_us, at, by));
         #[cfg(not(all(not(feature = "threads"), wz_replies_wait)))]
-        let read = self.read_direct(most_us, at, by);
+        let read = self.read_what_is_there(most_us, at, by);
         read.map(|_| ())
     }
 

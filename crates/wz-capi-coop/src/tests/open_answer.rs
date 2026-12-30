@@ -234,8 +234,8 @@ fn steps_to_hear<L: CoopLinks + 'static>(
 /// What a peer puts right behind its answer, taken off the stack with it, waits in the link for the
 /// reads after the open, as zenoh-pico's session keeps it until its read task runs, and those hand out
 /// all of it: to a subscriber declared since the open returned, and to one that stood before the
-/// links were opened. The puts are one, a few, and more than a walk of the link takes, which take more
-/// than one step (the CONTROL). Turned red by an open that reads on behind the answer it waited for
+/// links were opened. The puts are one, a few, and more than a walk of the link takes, which one step
+/// takes all the same (`Session::read_what_is_there`). Turned red by an open that reads on behind the answer it waited for
 /// (`Session::read_until_open`), which hands them to a session nobody could subscribe on yet.
 #[test]
 fn an_open_leaves_what_its_peer_sent_behind_its_answer_to_the_reads_after_it() {
@@ -250,7 +250,7 @@ fn an_open_leaves_what_its_peer_sent_behind_its_answer_to_the_reads_after_it() {
                 let case = format!("seed {seed:#x}, {puts} puts, a subscriber stood {stands}");
                 assert!(came.is_ok(), "{case}: {came:?}");
                 let steps = steps_to_hear(&engine, stood, puts, &case);
-                assert!(puts < 40 || steps > 1, "CONTROL: {case}: {steps} steps");
+                assert_eq!(steps, 1, "{case}");
                 SessionDrive::close(&*engine);
             });
         }
