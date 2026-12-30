@@ -22262,6 +22262,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (!guard.0.engine.released).then_some(guard)
     }
 
+    /// The session's state for a walk of a column, and for what the walk asks of the session:
+    /// [`Self::live`], and past an end its links brought it to, [`Self::unreleased`]. What a machine
+    /// holds back for an answer goes on once none comes, so its walks go on until the program's close.
+    #[cfg(feature = "advanced")]
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
+    fn walk_hold(&self) -> Option<CoreGuard<'_, L, C, Abi>> {
+        if let Some(live) = self.live() {
+            return Some(live.into_guard());
+        }
+        core::hint::cold_path();
+        // The frames below such a call may hold the session's lock.
+        if self.is_in_program_call() {
+            return None;
+        }
+        self.unreleased()
+    }
+
     /// The session's state past its close where the close kept the rows of its entities for the
     /// keys their handles read (`closed-entity-key` = `keep`): what an accessor of a key reads and
     /// an undeclaration lets go of past the close. `None` for a session not closed, and for one
@@ -23066,11 +23083,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core
             }
         };
+        #[cfg(feature = "advanced")]
+        let links_ended = core.0.engine.ended_by.is_some();
         self.deliveries
             .within(|| self.retire_gets_by(GetsPicked::Claim(ended), false, core));
         // Of a get whose end was left to its running call, the walk took none.
         #[cfg(wz_leaves_answers)]
         self.read_left_links();
+        #[cfg(feature = "advanced")]
+        if links_ended {
+            self.end_waits();
+        }
     }
 
     /// Hand out, with no lock held, the verdicts the producer's hold left owed (`owed`): the hold
@@ -24292,7 +24315,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         loop {
             // Named under the hold and walked by its name, as every other walk of a column is.
             let row = {
-                let Some(core) = self.live() else {
+                let Some(core) = self.walk_hold() else {
                     return;
                 };
                 let tables = tables(&core.0.app);
@@ -24306,6 +24329,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 entity_row::<Abi>(&core.0.app, DeclaredRow::of(handle))
             };
             self.walk_column(row, wz_capi_port::column::Entry::GetRoom { last });
+        }
+    }
+
+    /// Tell the columns of a session its links ended that nothing more comes of what they wait for,
+    /// where one waits: no bookkeeping is served past that end. By the look that ended the session
+    /// and by each hand-out of gets that end after it, once their ends were read.
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[cold]
+    #[inline(never)]
+    fn end_waits(&self) {
+        let waits = self
+            .unreleased()
+            .and_then(|mut core| core.0.engine.get_room.take(u64::MAX));
+        if waits.is_some() {
+            self.tell_get_room(true);
         }
     }
 
@@ -25512,7 +25550,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         let _turn = row.shown.turn();
         let now_ms = {
-            let Some(held) = self.live() else {
+            let Some(held) = self.walk_hold() else {
                 return;
             };
             held.0.engine.clock.now_us() / 1000
@@ -32076,17 +32114,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's [`SessionApi::nodes_came`].
     #[cfg(all(feature = "advanced", feature = "query"))]
     pub(crate) fn nodes_came(&self) -> u32 {
-        self.live()
+        self.walk_hold()
             .map_or(0, |held| held.0.engine.get_room.nodes_came())
     }
 
     /// The session's [`SessionApi::awaits_node_after`].
-    // Read and noted under the lock a node comes under, as `Self::awaits_node` is.
+    // Read and noted under the lock a node comes under, as `Self::awaits_node` is. None comes to a
+    // session let go of, and a machine told that one did would ask of it again and again.
     #[cfg(all(feature = "advanced", feature = "query"))]
     #[cold]
     #[inline(never)]
     pub(crate) fn awaits_node_after(&self, since: u32, by_ms: Option<u64>) -> bool {
-        self.live().is_some_and(|mut held| {
+        self.walk_hold().is_none_or(|mut held| {
             let core = &mut held.0;
             let waits = core.engine.get_room.awaits_node_after(since);
             if let Some(by_ms) = by_ms.filter(|_| waits) {
@@ -32323,7 +32362,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(crate) fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
         let call = {
-            let Some(core) = self.live() else {
+            let Some(core) = self.walk_hold() else {
                 return;
             };
             column_entity(tables(&core.0.app), row).and_then(EntityLatched::<Abi>::begin)

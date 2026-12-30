@@ -19603,6 +19603,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The gets the look ended, a session it ended included: told by the look that ended them.
         self.end_gets(gets_ended);
+        // What waits though no get of its ended here is told too.
+        #[cfg(all(feature = "advanced", feature = "query"))]
+        if life.ended {
+            self.end_waits();
+        }
         // The link the look brought up or lost, told before the face's step hands out anything
         // it reads after the change, the loss that ended the session's too.
         self.tell_faces();
