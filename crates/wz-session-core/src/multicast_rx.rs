@@ -615,7 +615,7 @@ where
                     let lost = (crate::session_tables::MAY_TELL_CUT
                         && table.join_shows_loss(src, &heard.terms))
                     .then(|| table.row_of(src).map_or(0, |row| table.sender_at(row)));
-                    #[cfg(feature = "received-loss-count")]
+                    #[cfg(wz_group_counts_loss)]
                     let missed = table.frames_missed_by(&heard);
                     let met = dispatcher.exclusive(on_event.hold()).meet_join_seated(
                         heard,
@@ -629,7 +629,7 @@ where
                             .exclusive(on_event.hold())
                             .hear_list(src, crate::multicast_join::join_list(&view));
                     }
-                    #[cfg(feature = "received-loss-count")]
+                    #[cfg(wz_group_counts_loss)]
                     if missed != 0 {
                         on_event.miss_frames(missed);
                     }
@@ -820,9 +820,9 @@ where
             .admit_head_of(peer_idx, head, now_ms);
         match judged.verdict() {
             Some(crate::sn::RxAdmit::Gap { missing }) => {
-                #[cfg(feature = "received-loss-count")]
+                #[cfg(wz_group_counts_loss)]
                 on_event.miss_frames(missing);
-                #[cfg(not(feature = "received-loss-count"))]
+                #[cfg(not(wz_group_counts_loss))]
                 let _ = missing;
                 if crate::session_tables::MAY_TELL_CUT && reliable {
                     let table = dispatcher.get(on_event.hold());
@@ -835,7 +835,7 @@ where
             // A frame the SN gate refused, or of no member, ends the walk with its records unread;
             // the message under way on its channel is as it was.
             _ => {
-                #[cfg(feature = "received-loss-count")]
+                #[cfg(wz_group_counts_loss)]
                 if dispatcher.get(on_event.hold()).turned_away_head(judged) {
                     on_event.event(IterationEvent::FrameTurnedAway);
                 }

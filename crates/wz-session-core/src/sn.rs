@@ -682,10 +682,6 @@ pub const GAPS_ARE_REACTED_TO: bool = {
     !(domain.is_singleton() && domain.contains_index(Mode::Off as usize))
 };
 
-/// Whether the build tells its host how many numbers a channel jumped over
-/// (`crate::driver_loop::IterationEvent`'s `FramesMissed`).
-pub(crate) const COUNTS_MISSED: bool = cfg!(feature = "received-loss-count");
-
 /// Whether the build reads what a link's peer says of its initial declarations: a
 /// `reliable-gap-reconnect` that reacts to a gap waits for their end, and so does the `lose-link`
 /// value of `declaration-sync-timeout` (`declaration-sync-lose-link`), whose time each of the
@@ -851,7 +847,7 @@ impl<W: WordCell> RxSnWords<W> {
     /// How many numbers of the two channels a member's JOIN that states these next ones passes over
     /// ([`Self::seed_pair`], of a member that did not begin anew): those past the last one admitted
     /// and before the next one. None of a channel that admitted nothing, whose start is not known.
-    #[cfg(all(feature = "received-loss-count", feature = "storage-profile"))]
+    #[cfg(wz_group_counts_loss)]
     fn passed_over(&self, mask: Sn, next_reliable: Sn, next_best_effort: Sn) -> u32 {
         let of = |channel: &W, next: Sn| {
             let held = word_rx(channel.load(Ordering::Acquire));
@@ -1036,7 +1032,7 @@ impl<W: WordCell> RxConduitWords<W> {
     /// anew: `by_priority` where it states a pair for each priority
     /// ([`Self::seed_join_per_priority`]), else `stated` for the DEFAULT conduit alone
     /// ([`Self::seed_join`]). Asked before the JOIN seeds them.
-    #[cfg(all(feature = "received-loss-count", feature = "storage-profile"))]
+    #[cfg(wz_group_counts_loss)]
     pub(crate) fn passed_over(
         &self,
         mask: Sn,
@@ -2466,7 +2462,7 @@ mod tests {
     /// none of them to the frame behind it. Turned red by a count of one channel alone, by the number
     /// it states counted with those before it, or by a JOIN that came late read as one ahead by
     /// nearly the whole ring.
-    #[cfg(all(feature = "received-loss-count", feature = "storage-profile"))]
+    #[cfg(wz_group_counts_loss)]
     #[test]
     fn a_join_passes_over_the_numbers_it_says_and_none_it_heard() {
         use crate::qos::Priority;

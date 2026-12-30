@@ -88,12 +88,7 @@ impl<'s, F: EventSink + ?Sized> Held<'s, F> {
 
     /// Tell the sink that `missing` numbers of a member's channel were jumped over
     /// ([`IterationEvent::FramesMissed`]).
-    #[cfg(all(
-        feature = "received-loss-count",
-        feature = "codec-join",
-        feature = "codec-frame",
-        feature = "codec-close"
-    ))]
+    #[cfg(wz_group_counts_loss)]
     #[cold]
     #[inline(never)]
     pub(crate) fn miss_frames(&mut self, missing: u32) {
