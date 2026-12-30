@@ -159,7 +159,6 @@ unsafe fn late(node: &Node, told: &Told) -> ze_owned_advanced_subscriber_t {
 /// cache's session tells its declarations at a pace where `paced` (`declaration-sync-pacing`), a burst
 /// of the default limit in each millisecond.
 fn asked_late(paced: bool, keeps: usize) -> (Vec<Vec<usize>>, Vec<usize>) {
-    let _program = crate::programs::admit();
     let told = Told::default();
     let world = World::new();
     let streams = Streams::new();
@@ -209,6 +208,7 @@ fn whole() -> Vec<usize> {
 /// or says one twice, and by one past what a datagram holds, which would leave in pieces.
 #[test]
 fn a_late_members_history_fills_the_datagrams_it_leaves_in() {
+    let _program = crate::programs::admit();
     let (answers, heard) = asked_late(false, KEPT * 1_024);
     assert_eq!(answers.concat(), whole());
     assert_eq!(heard, whole());
@@ -227,6 +227,7 @@ fn a_late_members_history_fills_the_datagrams_it_leaves_in() {
 #[cfg(feature = "config-policy")]
 #[test]
 fn a_late_members_history_leaves_at_the_sessions_pace() {
+    let _program = crate::programs::admit();
     const SOCKET: usize = 4 * 1_500;
     let (_, heard) = asked_late(false, SOCKET);
     assert!(heard.len() < KEPT, "CONTROL: {} heard", heard.len());
