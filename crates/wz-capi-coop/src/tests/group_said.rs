@@ -6,7 +6,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+#[cfg(feature = "threads")]
+use wz_capi_port::SessionDrive;
+use wz_capi_port::{SubscriberSink, WireKey};
 use wz_codecs::declare::DeclareVariantIn;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::frame_encode::encode_frame_with_interest;
@@ -16,7 +18,9 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::transport_profile::owned::InterestOwned;
 
-use super::group_stack::{Engine, Network};
+#[cfg(feature = "threads")]
+use super::group_stack::Engine;
+use super::group_stack::Network;
 use super::group_wire::{beacon, hand_in, walk_datagram};
 use crate::{CoopLinks, Session};
 
@@ -66,6 +70,7 @@ pub(super) fn ask(network: &Network, interest: InterestOwned) {
 }
 
 /// Read the session until `done`, at most 200 reads.
+#[cfg(feature = "threads")]
 pub(super) fn read_until(session: &Engine, what: &str, mut done: impl FnMut() -> bool) {
     for _ in 0..200 {
         if done() {

@@ -42,7 +42,16 @@ use super::sim::{each_seed, Sim, SESSION_HOST};
 use super::world_group::{open_member_under, MemberEngine, GROUP_AT};
 use crate::EngineHold;
 
-#[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
+// Stepped by the turns of `super::group_stack::Turns`, which are of these builds.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "multicast-send-hold",
+    any(
+        feature = "listen",
+        feature = "multicast-beside-unicast",
+        feature = "threads"
+    )
+))]
 mod owed;
 #[cfg(all(feature = "app-transport", feature = "push", wz_face_places))]
 mod program_wait;

@@ -9149,7 +9149,13 @@ mod group_stack;
 #[cfg(all(
     feature = "group",
     feature = "app-transport",
-    any(feature = "threads", feature = "multicast-send-hold")
+    any(
+        feature = "threads",
+        all(
+            feature = "multicast-send-hold",
+            any(feature = "listen", feature = "multicast-beside-unicast")
+        )
+    )
 ))]
 mod group_said;
 // The keys of a group named by the list its members share, in both forms of the engine's calls.
