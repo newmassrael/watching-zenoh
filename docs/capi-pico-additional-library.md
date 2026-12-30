@@ -109,7 +109,7 @@ state, allocator and runtime.
    storage and C function pointers. Each library defines its own allocator and panic handler, and
    links no `std` in a `capi-nostd` build.
 4. **The interface's version is asked.** `zext_interface_version` answers the core's major and
-   minor version. The doors call `zext_interface_major_1`, a function named by the major
+   minor version. The doors call `zext_interface_major_2`, a function named by the major
    version, so the system's loader does not load the doors' library over a core of another major
    version, and a function added in a later minor version is an import the loader resolves by name
    too. At run time `zext_additional_interface` answers the version the doors were built against
