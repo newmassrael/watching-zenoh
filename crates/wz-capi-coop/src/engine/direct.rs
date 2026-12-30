@@ -29380,9 +29380,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         None => None,
                         Some(group) => {
                             #[cfg(wz_send_waits)]
-                            let leg = self.group_leg(group, at, legs, ask, pass);
+                            let leg = self.group_leg(group, row, at, legs, ask, pass);
                             #[cfg(not(wz_send_waits))]
-                            let leg = self.group_leg_held(group, at, legs.put, ask);
+                            let leg = self.group_leg_held(group, row, at, legs.put, ask);
                             if leg.is_none() {
                                 no_room.insert(at);
                                 continue;
@@ -29417,6 +29417,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn group_leg(
         &self,
         group: &GroupTxOf<L, C>,
+        row: &DirectFace<L, C, Abi>,
         at: usize,
         legs: &GroupLegs<'_>,
         ask: RoomAsk,
@@ -29429,7 +29430,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let kept = self.kept_before(again, || group.kept_chain_sent(sender));
         #[cfg(wz_peer_progress)]
         let before = again.map(|_| group.counted());
-        let sent = group.named(sender, || self.group_leg_held(group, at, legs.put, ask));
+        let sent = group.named(sender, || {
+            self.group_leg_held(group, row, at, legs.put, ask)
+        });
         #[cfg(wz_peer_progress)]
         if before.is_some() || sent.is_none() {
             group.put_waits(before, sent.is_none());
@@ -29452,24 +29455,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match self.leg_place_of(row, at, drops) {
             Ok(Some(send)) => Ok(send),
             Ok(None) => Err(self.lost_group(row)),
-            Err(told) => Err(Some(GroupsSent::row(
-                self.dropped_on_face(at, told).map_or(Ok(0), Err),
-                false,
-            ))),
+            Err(told) => {
+                let sent = self.dropped_on_face(at, told).map_or(Ok(0), Err);
+                let sent = GroupsSent::row(sent, false);
+                #[cfg(wz_write_reports)]
+                let sent = sent.dropped_where(true);
+                Err(Some(sent))
+            }
         }
     }
 
-    /// What a put comes to on a group's row whose place holds no send part: the loss of the
-    /// group's link, told by every put until the group is joined again where the session tells of
-    /// a write its link failed (`Self::answers_unsent`), as zenoh-pico's put
-    /// answers a send its multicast link failed. `None` where it does not, for a group not joined
-    /// yet, which lost nothing, and for a closed session.
+    /// What a put comes to on a group's row that has no joined group's link: the loss of the
+    /// group's link, told by every put until the group is joined again, its first JOIN left, where the
+    /// session tells of a write its link failed (`Self::answers_unsent`), as zenoh-pico's put
+    /// answers a send its multicast link failed. `None` where it does not, for a group no join of
+    /// which had a link before, which lost nothing, and for a closed session.
     // Out of line: no put on a joined group enters it.
     #[cfg(feature = "group")]
     #[cold]
     #[inline(never)]
     fn lost_group(&self, row: &DirectFace<L, C, Abi>) -> Option<GroupsSent> {
-        let told = self.answers_unsent() && row.words.gate.0.link_went() && self.shut().is_none();
+        let told = self.answers_unsent() && row.words.gate.0.lost_one() && self.shut().is_none();
         told.then(|| {
             // The row keeps nothing of the link that went but that it did.
             #[cfg(feature = "call-cause")]
@@ -29478,7 +29484,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// `put` sent through `group`, the send part of the group row at place `at`, whose place
+    /// `put` published through `group`, the send part of the group's row `row`: a group joined again
+    /// whose first JOIN is yet to leave is still a lost one (`Self::lost_group`).
+    #[cfg(feature = "group")]
+    #[inline(always)]
+    fn publish_on_group(
+        &self,
+        group: &GroupTxOf<L, C>,
+        row: &DirectFace<L, C, Abi>,
+        put: &GroupPut<'_>,
+        ask: RoomAsk,
+    ) -> Option<GroupsSent> {
+        let lost = group.awaits_first_join().then(|| self.lost_group(row));
+        lost.flatten().or_else(|| group.publish(put, ask))
+    }
+
+    /// `put` sent through `group`, the send part of the group row `row` at place `at`, whose place
     /// the caller holds, with the session's lock not taken: the place is the one reach of the
     /// group's transmit state, and the send part answers whether the group's link is open, so a
     /// group whose session ended is sent nothing (`GroupTx::publish`). Marked at the row's place
@@ -29488,6 +29509,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn group_leg_held(
         &self,
         group: &GroupTxOf<L, C>,
+        row: &DirectFace<L, C, Abi>,
         at: usize,
         put: &GroupPut<'_>,
         ask: RoomAsk,
@@ -29505,7 +29527,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if group.read_left() {
             self.pay_what_the_read_left(at, group);
         }
-        group.publish(put, ask)
+        self.publish_on_group(group, row, put, ask)
     }
 
     /// How a put on a group's row whose sends share a lock asks for the group's room, once: waiting
@@ -29561,10 +29583,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             };
             // An ask that waits, or whose wait is spent, is answered in its call.
-            let row = self.group_leg_held(group, at, &put, self.group_ask());
+            let leg = self.group_leg_held(group, row, at, &put, self.group_ask());
             #[cfg(wz_write_reports)]
-            Self::note_group(&put, at, row.as_ref());
-            sent.and_row(row.unwrap_or(GroupsSent::NONE));
+            Self::note_group(&put, at, leg.as_ref());
+            sent.and_row(leg.unwrap_or(GroupsSent::NONE));
         }
         sent
     }
@@ -29611,7 +29633,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(held) => {
                     let closed = self.shut().is_some();
                     let part = held.tx().and_then(|tx| tx.group()).filter(|_| !closed);
-                    on.call(at, part.ok_or(Ok(LegRoom::Absent)))
+                    on.call(at, self.group_part(row, part))
                 }
             };
             if !goes_on {
@@ -29661,7 +29683,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
             );
             let lent = row.site.try_lend_under(PlaceKey::under(core), |parts| {
-                on.call(at, parts.tx().group().ok_or(Ok(LegRoom::Absent)))
+                on.call(at, self.group_part(row, parts.tx().group()))
             });
             let goes_on = match lent {
                 Lend::Lent(goes_on) => goes_on,
@@ -29671,6 +29693,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !goes_on {
                 break;
             }
+        }
+    }
+
+    /// What the group's row `row`, whose place holds `group`, lends such a pass: a group joined again
+    /// whose first JOIN is yet to leave is still a lost one (`Self::publish_on_group`).
+    #[cfg(all(wz_atomic_tx, feature = "group"))]
+    #[inline(always)]
+    fn group_part<'g>(
+        &self,
+        row: &DirectFace<L, C, Abi>,
+        group: Option<&'g GroupTxOf<L, C>>,
+    ) -> GroupPart<'g, L, C> {
+        match group {
+            Some(group) if group.awaits_first_join() => self.no_group_part(row),
+            group => group.ok_or(Ok(LegRoom::Absent)),
         }
     }
 
@@ -29817,7 +29854,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let group = parts.tx().group()?;
             #[cfg(test)]
             self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
-            group.publish(&put, self.group_ask())
+            self.publish_on_group(group, row, &put, self.group_ask())
         });
         match lent {
             Lend::Lent(Some(sent)) => sent,

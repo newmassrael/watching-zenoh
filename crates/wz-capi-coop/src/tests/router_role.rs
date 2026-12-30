@@ -1775,20 +1775,28 @@ fn the_nodes_own_put_a_face_never_takes_is_answered_as_it_rides() {
 /// the node there and what the face's link made of it, whether the put may be dropped or not: C and
 /// D, which declared the key, once each, taken while both have room and C's dropped once its link
 /// has had none for the put's wait. B, which declared nothing, is sent nothing and named nowhere.
-/// The answer beside the report is the one a put with no report has. Turned red by a report the
+/// The answer beside the report is the one a put with no report has, and a queue that tells no
+/// caller of a drop names C's dropped as one that does. Turned red by a report the
 /// routed legs do not fill (`Session::owed_legs`), by a put that may be dropped left to the
-/// router's shared bytes (`OwnSends::apart`: none is named), or by a leg given up that is left as
-/// one its link's end cut off (`ReportedLegs::left_waiting`).
+/// router's shared bytes (`OwnSends::apart`: none is named), by a leg given up that is left as
+/// one its link's end cut off (`ReportedLegs::left_waiting`), or by a drop no caller is told of
+/// noted as taken (`SessionLinkActions::note_untold_drop`).
 #[cfg(all(feature = "link-report", feature = "query"))]
 #[test]
 fn the_nodes_own_puts_report_names_each_face_its_router_picked() {
     use wz_capi_port::FanoutError;
     use wz_session_core::link_report::LinkOutcome;
+    use wz_session_core::session_init_params::HeldDrop;
     // Each put's wait, short of a link's lease in every put together.
     const WAIT_US: u64 = 20_000;
-    for (congestion, told) in [
-        (CongestionControl::Block, Err(FanoutError::TookInPart)),
-        (CongestionControl::Drop, Ok(0)),
+    for (congestion, held_drop, told) in [
+        (
+            CongestionControl::Block,
+            HeldDrop::DropAtOnce,
+            Err(FanoutError::TookInPart),
+        ),
+        (CongestionControl::Drop, HeldDrop::DropAtOnce, Ok(0)),
+        (CongestionControl::Drop, HeldDrop::WaitForRoom, Ok(0)),
     ] {
         each_seed(|seed| {
             let sim = Sim::new(seed);
@@ -1796,6 +1804,7 @@ fn the_nodes_own_puts_report_names_each_face_its_router_picked() {
                 tx_queue: wz_session_core::session_init_params::TxQueueConf {
                     expiry_keeps_session: true,
                     wait_before_close_us: WAIT_US,
+                    held_drop,
                     ..config.tx_queue
                 },
                 ..config
@@ -1832,7 +1841,7 @@ fn the_nodes_own_puts_report_names_each_face_its_router_picked() {
                     (config_zid(0xd4), LinkOutcome::Sent),
                 ]
             };
-            let case = format!("{congestion:?}, seed {seed:#x}");
+            let case = format!("{congestion:?}, {held_drop:?}, seed {seed:#x}");
             assert_eq!(put(b"own"), (Ok(0), named(LinkOutcome::Sent)), "{case}");
             let hub_addr: SocketAddr = hub_at
                 .trim_start_matches("tcp/")

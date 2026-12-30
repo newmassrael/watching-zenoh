@@ -1217,12 +1217,16 @@ impl SendWait {
 /// What a put's legs on the groups' rows came to: the failure of the last group that failed, else
 /// `Ok(0)`, and whether a group took the put, its link open and the send answered without a
 /// failure. A group's own queue drops for want of room as it judges and answers as one that took
-/// the put, as a face's link does.
+/// the put, as a face's link does; the put's report alone reads the drop.
 #[cfg(feature = "group")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GroupsSent {
     outcome: Result<usize, FanoutError>,
     pub(super) took: bool,
+    /// Whether one group's row's send was dropped for want of room with its caller told nothing
+    /// (`Self::dropped_where`).
+    #[cfg(wz_write_reports)]
+    dropped: bool,
 }
 
 #[cfg(feature = "group")]
@@ -1231,11 +1235,25 @@ impl GroupsSent {
     pub(super) const NONE: Self = Self {
         outcome: Ok(0),
         took: false,
+        #[cfg(wz_write_reports)]
+        dropped: false,
     };
 
     /// One group's row's send of the put: what it came to, and whether the group took it.
     pub(super) const fn row(outcome: Result<usize, FanoutError>, took: bool) -> Self {
-        Self { outcome, took }
+        Self {
+            outcome,
+            took,
+            #[cfg(wz_write_reports)]
+            dropped: false,
+        }
+    }
+
+    /// This row's send, which the group `dropped` for want of room or not, whatever it answers its
+    /// caller.
+    #[cfg(wz_write_reports)]
+    pub(super) const fn dropped_where(self, dropped: bool) -> Self {
+        Self { dropped, ..self }
     }
 
     /// Whether a group's send of the put failed.
@@ -1267,6 +1285,9 @@ impl GroupsSent {
     /// What one group's row's send of the put reads as in the put's report of its sends.
     #[cfg(wz_write_reports)]
     pub(super) fn link_outcome(&self) -> super::link_report::LinkOutcome {
+        if self.dropped {
+            return super::link_report::LinkOutcome::Dropped;
+        }
         super::link_report::of_leg(self.took, self.outcome.err())
     }
 

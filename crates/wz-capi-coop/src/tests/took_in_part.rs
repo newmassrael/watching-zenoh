@@ -24,6 +24,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::publish_options::{QosLevels, WriteAsks, WriteOwn};
 use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::sample::SampleKind;
+use wz_session_core::session_init_params::HeldDrop;
 use wz_session_core::sink::SampleRef;
 
 #[cfg(feature = "local-subscriber")]
@@ -114,12 +115,18 @@ fn options(congestion: CongestionControl) -> PublishOptions<'static> {
 
 impl World {
     fn up(sim: &Sim) -> Self {
-        Self::up_under(sim, listener_policy, true)
+        Self::up_under(sim, listener_policy, HeldDrop::DropAtOnce, true)
     }
 
     /// [`Self::up`], the listener under the policies `policy` makes of its config, and the second
-    /// client with a subscriber where it `asks`.
-    fn up_under(sim: &Sim, policy: impl FnOnce(&CoopConfig) -> SessionPolicy, asks: bool) -> Self {
+    /// client with a subscriber where it `asks`. The listener's queue tells the caller of a write it
+    /// dropped or not, as `held_drop` says.
+    fn up_under(
+        sim: &Sim,
+        policy: impl FnOnce(&CoopConfig) -> SessionPolicy,
+        held_drop: HeldDrop,
+        asks: bool,
+    ) -> Self {
         let (engine, endpoint) = world_listener_under(
             sim,
             SESSION_HOST,
@@ -133,6 +140,7 @@ impl World {
                 config.tx_queue.wait_before_close_us = WAIT_US;
                 config.tx_queue.wait_before_drop_us = DROP_WAIT_US;
                 config.tx_queue.expiry_keeps_session = true;
+                config.tx_queue.held_drop = held_drop;
                 config.tx_queue.no_progress_us = None;
                 config.tx_queue.batching = false;
             },
@@ -452,9 +460,9 @@ enum Ends {
     #[cfg(not(wz_in_place))]
     Closed,
     /// The link stands and has no room to the end, the session kept through that or ending the link
-    /// for it.
+    /// for it, the queue of the listener telling the caller of a write it dropped or not.
     #[cfg(wz_write_reports)]
-    Spent { keeps: bool },
+    Spent { keeps: bool, tells: bool },
 }
 
 /// Every end a wait of this build meets on the thread that waits: a send that waits in place holds
@@ -488,14 +496,23 @@ fn answered_as_its_wait_ends(
             .select_send_without_link(unsent)
             .expect("the test build's domain holds every value");
         #[cfg(wz_write_reports)]
-        if matches!(ends, Ends::Spent { keeps: false }) {
+        if matches!(ends, Ends::Spent { keeps: false, .. }) {
             policy
                 .select_tx_expiry_keeps_session(wz_session_core::policy::TxExpiryKeepsSession::Off)
                 .expect("the test build's domain holds every value");
         }
         policy
     };
-    let world = World::up_under(&sim, policy, asks);
+    #[cfg(wz_write_reports)]
+    let tells = !matches!(ends, Ends::Spent { tells: false, .. });
+    #[cfg(not(wz_write_reports))]
+    let tells = true;
+    let held_drop = if tells {
+        HeldDrop::DropAtOnce
+    } else {
+        HeldDrop::WaitForRoom
+    };
+    let world = World::up_under(&sim, policy, held_drop, asks);
     let full = world.reads_at[0];
     sim.withhold_room(full);
     let ended = Rc::new(Cell::new(false));
@@ -599,14 +616,16 @@ fn a_write_whose_wait_ends_with_its_link_gone_is_told_in_part() {
 /// as one that took it: cut off by its link's end where the link is gone, however its client left
 /// or its session closed, whichever way the write is made and whether or not it may be dropped; and
 /// dropped where the link stood without room to the end, whether or not the session ends the link
-/// for that. Turned red by an entry left as its take noted it where no pass comes to the lost link
-/// (`ReportedLegs::left_waiting`), or by one read off a link its own spent wait ended
-/// (`ReportedLegs::settle_on`).
+/// for that and whether or not its queue tells the write's caller of the drop. Turned red by an entry
+/// left as its take noted it where no pass comes to the lost link (`ReportedLegs::left_waiting`), by
+/// one read off a link its own spent wait ended (`ReportedLegs::settle_on`), or by a drop its caller
+/// is not told of noted as taken (`SessionLinkActions::note_untold_drop`).
 #[cfg(wz_write_reports)]
 #[test]
 fn a_waiting_writes_report_names_the_full_link_by_what_ended_the_wait() {
     use wz_session_core::link_report::LinkOutcome;
-    let spent = [true, false].map(|keeps| Ends::Spent { keeps });
+    let spent = [(true, true), (true, false), (false, true), (false, false)]
+        .map(|(keeps, tells)| Ends::Spent { keeps, tells });
     let mut wrong = Vec::new();
     for write in WRITES {
         for congestion in [CongestionControl::Block, CongestionControl::Drop] {
@@ -726,7 +745,7 @@ fn answered_as_its_retry_pauses(
             .expect("the test build's domain holds every value");
         policy
     };
-    let world = World::up_under(&sim, policy, true);
+    let world = World::up_under(&sim, policy, HeldDrop::DropAtOnce, true);
     let full = world.reads_at[0];
     sim.withhold_room(full);
     let paused = Rc::new(Cell::new(false));
