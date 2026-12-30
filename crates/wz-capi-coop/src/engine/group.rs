@@ -6384,8 +6384,11 @@ fn may_leave(table: &MemberTable, holds: impl Fn(u64, bool) -> bool) -> bool {
     let shy = |after: Option<usize>| table.next_shy(after.map_or(0, |row| row + 1));
     let mut shy = core::iter::successors(shy(None), |row| shy(Some(*row)));
     shy.any(|row| {
-        let holds = |member| holds(member, table.gapped_at(row));
-        table.may_have_said_at(row) || !member_tag(row).is_some_and(holds)
+        let holds = |at| member_tag(at).is_some_and(|member| holds(member, table.gapped_at(row)));
+        // Its token may be one its node said at another of its addresses.
+        let beside = |at: Option<usize>| table.row_beside(row, at);
+        let mut others = core::iter::successors(beside(None), |at| beside(Some(*at)));
+        table.may_have_said_at(row) || !(holds(row) || others.any(holds))
     })
 }
 

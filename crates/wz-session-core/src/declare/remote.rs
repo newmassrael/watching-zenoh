@@ -117,6 +117,14 @@ impl DeclKind {
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 pub(crate) const SOURCED_ID_BASE: u64 = crate::wire_id::MEMBER_IDS_END;
 
+/// Whether an entity of `kind` declared under `id`, as it lies on the wire or under its sender's tag, is
+/// named by its key alone: under a `0`, but for a token where a `0` is held as an id like any other
+/// (`sourced-tokens` off).
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+pub const fn said_by_key(kind: DeclKind, id: u64) -> bool {
+    names_none(id) && (cfg!(feature = "sourced-tokens") || !matches!(kind, DeclKind::Token))
+}
+
 /// Whether `id` may be a `0`, of a group's member under its tag: an entity declared by its key.
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 #[inline(always)]
@@ -965,13 +973,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
             let mut next = sender_entity_id(sender, NAMELESS);
             while let Some(id) = self.least_declared(keys, kind, next..=last) {
                 next = id.saturating_add(1);
-                // SAFETY: as `declared_ref`'s.
-                let mut rows = unsafe {
-                    PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations)
-                };
-                if let Some(row) = crate::id_map::IdMap::find_mut(&mut rows, id) {
-                    row.said = row.said.marked(true);
-                }
+                self.marked(keys, kind, id, true);
             }
             let named = sender_entity_id(sender, 0)..=sender_entity_id(sender, NAMELESS - 1);
             let _ = self.set_all_aside(keys, kind, named, &mut |_| true, sender);
@@ -1012,12 +1014,18 @@ impl<P: Storage> RemoteDeclPeer<P> {
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
     pub(super) fn heard(&mut self, keys: &P::Keys, kind: DeclKind, id: u64) {
+        self.marked(keys, kind, id, false);
+    }
+
+    /// Mark the row `id` of `kind`, if the rows hold one, `unheard` or not.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    fn marked(&mut self, keys: &P::Keys, kind: DeclKind, id: u64, unheard: bool) {
         use crate::id_map::IdMap;
         // SAFETY: as `declared_ref`'s.
         let mut rows =
             unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
         if let Some(row) = rows.find_mut(id) {
-            row.said = row.said.marked(false);
+            row.said = row.said.marked(unheard);
         }
     }
 
@@ -1065,7 +1073,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// An id past [`SPARE`] the rows of `kind` hold nothing of the member `sender` under: the one below
-    /// the least held there, so finding it reads no row held.
+    /// the least held there, so finding it reads no row held. Once that is the first of them, as after
+    /// that many entities said by their keys and taken back, the greatest that is free.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn free_id(&self, keys: &P::Keys, kind: DeclKind, sender: u64) -> Option<u64> {
         use crate::wire_id::sender_entity_id;
@@ -1074,7 +1083,11 @@ impl<P: Storage> RemoteDeclPeer<P> {
             sender_entity_id(sender, u64::MAX),
         );
         match self.rows(keys, kind).least(first..=last, &mut |_| true) {
-            Some((least, _)) => (least > first).then(|| least.saturating_sub(1)),
+            Some((least, _)) if least > first => Some(least.saturating_sub(1)),
+            Some(_) => {
+                let free = |id: &u64| self.rows(keys, kind).find(*id).is_none();
+                (first..=last).rev().find(free)
+            }
             None => Some(last),
         }
     }
@@ -1748,6 +1761,17 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteDeclPeer<P>> {
         let row = peer.rows(keys, kind).find(id)?;
         Some(row.keyexpr.as_ref())
     }
+
+    /// The id what the member of a group tagged `sender` declared of `kind` on `key` by that key alone
+    /// ([`said_by_key`]) is held under, or what stands of it on that key under no name of its own
+    /// ([`NAMELESS`]).
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    pub fn held_by_key(self, kind: DeclKind, sender: u64, key: &str) -> Option<u64> {
+        let (peer, keys) = self.parts();
+        let from = crate::wire_id::sender_entity_id(sender, 0);
+        peer.sourced_id(keys, kind, from, key).ok()
+    }
 }
 
 /// What its set lends of the peer's declarations, to write: one kind's view at a time, lent the
@@ -1813,12 +1837,20 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     }
 
     /// Hold what a group's member declared of `kind` under `id` under `now`, the name its node gives it
-    /// now, which no row is held under.
+    /// now, which no row is held under; where that is its key ([`said_by_key`]), by which it is found
+    /// ([`Self::held_by_key`]), under an id of none among those of the member `now` is of.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
     pub fn rename(&mut self, kind: DeclKind, id: u64, now: u64) {
         let (peer, keys) = self.parts();
-        peer.rename(keys, kind, id, now, false);
+        let now = if said_by_key(kind, now) {
+            peer.free_id(keys, kind, crate::wire_id::entity_sender(now))
+        } else {
+            Some(now)
+        };
+        if let Some(now) = now {
+            peer.rename(keys, kind, id, now, false);
+        }
     }
 
     /// [`Self::mark_unheard`] of every subscriber and queryable, as the peer is asked for those alone:
@@ -2979,16 +3011,22 @@ pub fn named_key<'k, 'f: 'k, P: Storage, O: Storage>(
     out: crate::wireexpr_resolve::KeyexprOut<'k>,
 ) -> Option<&'k str> {
     use crate::declare_ext_keyexpr::{resolve_ext_keyexpr_in, ExtKeyexpr};
+    let taken_back = match &declare.body {
+        DeclareVariant::CodecZenohUndeclSubscriber(undecl) => Some(&undecl.wire_expr),
+        DeclareVariant::CodecZenohUndeclQueryable(undecl) => Some(&undecl.wire_expr),
+        DeclareVariant::CodecZenohUndeclToken(undecl) => Some(&undecl.wire_expr),
+        _ => None,
+    };
+    if let Some(named) = taken_back {
+        let named = named.as_option().map(ExtKeyexpr::kept);
+        return resolve_ext_keyexpr_in(named, spaces.without_own(), out)
+            .ok()
+            .flatten();
+    }
     let declared = match &declare.body {
         DeclareVariant::CodecZenohDeclSubscriber(decl) => &decl.keyexpr,
         DeclareVariant::CodecZenohDeclQueryable(decl) => &decl.keyexpr,
         DeclareVariant::CodecZenohDeclToken(decl) => &decl.keyexpr,
-        DeclareVariant::CodecZenohUndeclToken(undecl) => {
-            let named = undecl.wire_expr.as_option().map(ExtKeyexpr::kept);
-            return resolve_ext_keyexpr_in(named, spaces.without_own(), out)
-                .ok()
-                .flatten();
-        }
         _ => return None,
     };
     crate::wireexpr_resolve::resolve_wireexpr_viewed(&declared.body, spaces, out)

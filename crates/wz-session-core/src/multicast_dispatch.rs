@@ -4781,7 +4781,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// hear, and answered no ask to say them again.
     pub fn next_held_back(&self, from: usize) -> Option<usize> {
         let mut rows = self.peers.iter().enumerate().skip(from);
-        rows.find(|(_, peer)| peer.stands() && !peer.debt.is_free() && peer.debt.is_held_back())
+        rows.find(|(_, peer)| peer.stands() && self.debt_of(peer).is_held_back())
             .map(|(row, _)| row)
     }
 

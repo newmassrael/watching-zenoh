@@ -4606,26 +4606,33 @@ pub(super) fn leaves_unheard<Rec: RowParts>(
 }
 
 /// The id the rows of the group whose face is at place `at` hold what `node` said of `kind` by the
-/// number `id` under, where `which` admits it by that id and its key: at each address the node stands
-/// at, by the number itself and as it is held where that name stands no more
-/// (`wz_session_core::declare::remote::nameless`). A node gives a number to one entity in all its life.
+/// name `id`, or by `key` where the `id` names none, under, where `which` admits it by the id it is
+/// held under and its key: at each address the node stands at, by the number itself and as it is held
+/// where that name stands no more (`wz_session_core::declare::remote::nameless`), or by its key among
+/// those of that address (`TableView::held_by_key`). A node gives a number to one entity in all its
+/// life, and a key by which it names one is of one.
 #[cfg(feature = "group")]
 #[cold]
 #[inline(never)]
-fn numbered_alike<Rec: RowParts>(
+fn named_alike<Rec: RowParts>(
     faces: &FaceTable<Rec>,
     at: usize,
     node: &SessionZid,
-    (kind, id): (DeclKind, u64),
+    (kind, id, key): (DeclKind, u64, Option<&str>),
     which: &dyn Fn(u64, &str) -> bool,
 ) -> Option<u64> {
-    use wz_session_core::declare::remote::nameless;
+    use wz_session_core::declare::remote::{nameless, said_by_key};
     use wz_session_core::wire_id::sender_entity_id;
     let peer = &faces.get(at)?.row.peer;
     let mut after = None;
     loop {
         let tag = Rec::tag_at(faces, at, node, after)?;
-        for held in [id, nameless(id)].map(|id| sender_entity_id(tag, id)) {
+        let held = if said_by_key(kind, id) {
+            [peer.remote().held_by_key(kind, tag, key?), None]
+        } else {
+            [id, nameless(id)].map(|id| Some(sender_entity_id(tag, id)))
+        };
+        for held in held.into_iter().flatten() {
             let key = peer.remote().key_of(kind, held);
             if key.is_some_and(|key| which(held, key)) {
                 return Some(held);
@@ -4647,9 +4654,10 @@ fn said_on<'t>(
 
 /// Hold the entity the Declare `record` names under the name it gives it, where a member of the group
 /// whose face is at place `at` sent it, by an id nothing is held under, and its node is held to have
-/// said it: a number names one entity in all a node's life, wherever the node says it, so a
-/// subscriber or a queryable on the same key by the same number is that one said again, and its
-/// retraction, which names no key, is of the one the member said by that number before.
+/// said it: a number names one entity in all a node's life, and so does a key by which it names one
+/// under no number, wherever the node says it. So a subscriber or a queryable on the same key by the
+/// same number is that one said again, and its retraction, which names no key, is of the one the
+/// member said by that number before; one named by its key is taken back by it at any address.
 ///
 /// A token is its node's and its key's, so it is held by its key too, said by another id or at another
 /// address its node stands at. One held on another key that its node said by the same id elsewhere, or
@@ -4671,7 +4679,7 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     #[cfg(feature = "liveliness")] again: bool,
 ) -> bool {
-    use wz_session_core::declare::remote::{named_entity, named_key, nameless};
+    use wz_session_core::declare::remote::{named_entity, named_key, nameless, said_by_key};
     use wz_session_core::wire_id::{sender_entity_id, sender_tag};
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let (sender, declare) = (record.sender(), record.view());
@@ -4689,10 +4697,16 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
         .from_sender(sender);
     let (now, sender) = (sender_entity_id(sender, id), sender_tag(sender));
     let key = named_key(declare, spaces, composed);
+    let by_key = said_by_key(kind, id);
+    let own = key.filter(|_| by_key);
+    if own.is_some_and(|key| (place.row.peer.remote().held_by_key(kind, sender, key)).is_some()) {
+        // Its Declare finds it at the address that says it.
+        return false;
+    }
     let alike =
-        |which: &dyn Fn(u64, &str) -> bool| numbered_alike(faces, at, &node, (kind, id), which);
+        |which: &dyn Fn(u64, &str) -> bool| named_alike(faces, at, &node, (kind, id, key), which);
     let (renamed, unsaid) = if kind != DeclKind::Token {
-        let held = if taken_back {
+        let held = if taken_back && !by_key {
             Some(sender_entity_id(sender, nameless(id)))
         } else {
             key.and_then(|key| alike(&|_, on| on == key))

@@ -4581,17 +4581,21 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             let id = wz_session_core::wire_id::sender_entity_id(sender, id);
             place.row.peer.remote().key_of(kind, id).is_some()
         };
-        if names(id) {
+        let by_key = wz_session_core::declare::remote::said_by_key(kind, id);
+        if !by_key && names(id) {
             return false;
         }
-        let token = kind == DeclKind::Token;
-        let another = names(wz_session_core::declare::remote::nameless(id))
-            || match taken_back {
-                true => token,
-                false => group.notes.stands_beside(sender),
-            };
-        // One declared by no number is its key's alone, but a token's is its node's too.
-        if !another || (id == 0 && (taken_back || !token)) {
+        let another = if by_key {
+            // Among those of its own address its key finds it.
+            group.notes.stands_beside(sender)
+        } else {
+            names(wz_session_core::declare::remote::nameless(id))
+                || match taken_back {
+                    true => kind == DeclKind::Token,
+                    false => group.notes.stands_beside(sender),
+                }
+        };
+        if !another {
             return false;
         }
         #[cfg(feature = "liveliness")]

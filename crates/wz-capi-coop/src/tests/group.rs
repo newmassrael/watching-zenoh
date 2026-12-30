@@ -7463,7 +7463,7 @@ mod alive {
     /// again at another address of its node is the same token, which its node takes back there. The
     /// CONTROL is both told alive. Turned red by a token held under no member
     /// (`MappingSpaces::sourced`), which stays as its member goes, or by one that stays at the address
-    /// it was said at (`registry::name_token`). Run under each seed of `SEEDS`.
+    /// it was said at (`registry::name_entity`). Run under each seed of `SEEDS`.
     #[test]
     fn a_token_a_member_declares_by_its_key_is_that_members() {
         use LivelinessSampleKind::{Delete, Put};
