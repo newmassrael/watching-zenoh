@@ -643,6 +643,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/work_counts.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/world_group.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/world_group/last_word.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/world_group/told_step.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/time_base.rs` | S7 | |
 | `crates/wz-capi-coop/src/tls.rs` | S7 | |
 | `crates/wz-capi-coop/src/tls/dtls.rs` | S7 | |
@@ -1499,6 +1500,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/chain_staging.rs` | S1 | |
 | `crates/wz-session-core/src/chunk_log.rs` | S3 | |
 | `crates/wz-session-core/src/clock_standing.rs` | S1 | |
+| `crates/wz-session-core/src/close_confirm.rs` | S1 | |
 | `crates/wz-session-core/src/close_reason.rs` | S1 | |
 | `crates/wz-session-core/src/codec_owned.rs` | S3 | |
 | `crates/wz-session-core/src/column_log.rs` | S3 | |

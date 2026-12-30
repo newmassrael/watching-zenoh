@@ -1826,14 +1826,20 @@ mod searches {
     const OWN: [&str; 3] = ["demo/snap/a", "demo/snap/b", "demo/snap/both"];
     const PEERS: [&str; 2] = ["demo/snap/both", "demo/snap/peer"];
 
+    /// What a snapshot asked on one thread and read on another came to ([`asked_beside_a_read`]).
+    struct Asked {
+        /// The keys as they were handed, each with whether the thread that reads handed it.
+        handed: Vec<(ReplyKind, String, bool)>,
+        /// How many messages the session let go of, in a build that counts them.
+        dropped: Option<u64>,
+        /// How many of the peer's answers were left where its link holds them.
+        left: usize,
+    }
+
     /// A session told each of its own tokens, under `limits`, that holds [`OWN`],
-    /// dialling a router that holds [`PEERS`]: asked on one thread and read on another. Its keys as
-    /// they were handed, each with whether the thread that reads handed it, and how many messages the
-    /// session let go of, in a build that counts them; no call of the get's ran beside another.
-    fn asked_beside_a_read(
-        sim: &Sim,
-        limits: SessionLimits,
-    ) -> (Vec<(ReplyKind, String, bool)>, Option<u64>) {
+    /// dialling a router that holds [`PEERS`]: asked on one thread and read on another. No call of
+    /// the get's ran beside another.
+    fn asked_beside_a_read(sim: &Sim, limits: SessionLimits) -> Asked {
         let router = sim.stand_in(CatchAll::None);
         let config = sim.config().under(limits).with(|config| CoopConfig {
             liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
@@ -1891,8 +1897,23 @@ mod searches {
             .zip(by.iter())
             .map(|((kind, key, _), by)| (*kind, key.clone(), *by == reader))
             .collect();
-        let dropped = wz_capi_port::SessionApi::session_counts(&*engine);
-        (handed, dropped.map(|counts| counts.messages_dropped))
+        let counts = wz_capi_port::SessionApi::session_counts(&*engine);
+        Asked {
+            handed,
+            dropped: counts.map(|counts| counts.messages_dropped),
+            left: engine.takes.answers_left.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Each key of [`OWN`] and [`PEERS`] was handed once, as a token that stands.
+    fn assert_each_once(handed: &[(ReplyKind, String, bool)]) {
+        let mut keys: Vec<_> = handed
+            .iter()
+            .map(|(kind, key, _)| (*kind, &**key))
+            .collect();
+        keys.sort_by_key(|&(_, key)| key);
+        let each = [OWN[0], OWN[1], OWN[2], PEERS[1]].map(|key| (ReplyKind::Put, key));
+        assert_eq!(keys, each, "handed as {handed:?}");
     }
 
     /// The session's own tokens and the peer's are handed each key once, one call after another,
@@ -1905,15 +1926,11 @@ mod searches {
         let handed_by: [Arc<AtomicUsize>; 2] = Default::default();
         let count = handed_by.clone();
         every_schedule(move |sim| {
-            let (handed, dropped) = asked_beside_a_read(sim, SessionLimits::defaults());
+            let Asked {
+                handed, dropped, ..
+            } = asked_beside_a_read(sim, SessionLimits::defaults());
             assert_eq!(dropped.unwrap_or(0), 0, "none let go of");
-            let mut keys: Vec<_> = handed
-                .iter()
-                .map(|(kind, key, _)| (*kind, &**key))
-                .collect();
-            keys.sort_by_key(|&(_, key)| key);
-            let each = [OWN[0], OWN[1], OWN[2], PEERS[1]].map(|key| (ReplyKind::Put, key));
-            assert_eq!(keys, each, "handed as {handed:?}");
+            assert_each_once(&handed);
             for (_, key, by_reader) in &handed {
                 if OWN.contains(&key.as_str()) {
                     count[usize::from(*by_reader)].fetch_add(1, Ordering::SeqCst);
@@ -1926,39 +1943,41 @@ mod searches {
         );
     }
 
-    /// Where the session has room for one reply to wait, each key is handed all the same, or the get
-    /// is told that one was lost: no token goes without a word. Of those lost, the peer's are counted
-    /// among the messages the session let go of. CONTROL: in some schedule one of the peer's was
-    /// lost. Turned red by an own token let go of where it finds no room (`Session::hand_own_tokens`),
-    /// its walk moved past it, or by a peer's let go of uncounted (`replies::admitted_call`).
+    /// Where the session has room for one reply to wait, each key is handed all the same and none is
+    /// lost. The key both hold may be handed twice: with no room for the session's own to wait in, the
+    /// peer's is handed while some of its own are ahead (`own_answered`). CONTROL: in some schedule an answer of the peer's found no room and was left where its
+    /// link holds it, to be read on. Turned red by one admitted with no place taken for it
+    /// (`DirectSink::leaves_behind` answering no), which the session lets go of, or by an own token let
+    /// go of where it finds no room (`Session::hand_own_tokens`), its walk moved past it.
     #[test]
-    fn a_snapshot_with_room_for_one_waiting_reply_loses_none_unsaid() {
-        let lost = Arc::<AtomicUsize>::default();
-        let count = lost.clone();
+    fn a_snapshot_with_room_for_one_waiting_reply_loses_none() {
+        let left = Arc::<AtomicUsize>::default();
+        let count = left.clone();
         every_schedule(move |sim| {
             let limits = super::super::entity_tables::lowered(|l| {
                 l.select_max_pending_replies(Quota::at_most(1))
             });
-            let (handed, dropped) = asked_beside_a_read(sim, limits);
-            let told_short = handed.iter().any(|(kind, ..)| *kind != ReplyKind::Put);
-            if let Some(dropped) = dropped {
-                let peers = !handed.iter().any(|(_, key, _)| key == PEERS[1]);
-                assert!(
-                    (u64::from(peers)..=u64::from(told_short) * 2).contains(&dropped),
-                    "{dropped} let go of: {handed:?}"
-                );
-                count.fetch_add(usize::from(peers), Ordering::SeqCst);
-            }
+            let Asked {
+                handed,
+                dropped,
+                left,
+            } = asked_beside_a_read(sim, limits);
+            assert_eq!(dropped.unwrap_or(0), 0, "none let go of: {handed:?}");
             for key in OWN.into_iter().chain(PEERS) {
                 assert!(
-                    told_short || handed.iter().any(|(_, held, _)| held == key),
-                    "{key} is neither handed nor told lost: {handed:?}"
+                    handed.iter().any(|(_, held, _)| held == key),
+                    "{key} is not handed: {handed:?}"
                 );
             }
+            assert!(
+                handed.iter().all(|(kind, ..)| *kind == ReplyKind::Put),
+                "the get is told of none lost: {handed:?}"
+            );
+            count.fetch_add(left, Ordering::SeqCst);
         });
-        #[cfg(feature = "session-counts")]
-        assert!(lost.load(Ordering::SeqCst) > 0, "CONTROL: a peer's lost");
-        #[cfg(not(feature = "session-counts"))]
-        let _ = lost;
+        assert!(
+            left.load(Ordering::SeqCst) > 0,
+            "CONTROL: a peer's answer left where its link holds it"
+        );
     }
 }

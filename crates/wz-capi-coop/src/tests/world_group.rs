@@ -38,6 +38,17 @@ use crate::{CoopConfig, EngineHold, Session};
     feature = "udp-listen"
 ))]
 mod last_word;
+// Members whose programs step them between the values they put, in both forms of the engine's calls.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "listen",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "udp-listen"
+))]
+mod told_step;
 
 /// The group every member of the world joins.
 pub(super) const GROUP: &str = "udp/239.7.7.7:7447#iface=lan7";
@@ -898,9 +909,68 @@ fn a_refused_send_keeps_the_member_in_its_group_until_its_interface_is_back() {
     });
 }
 
+/// A group whose endpoint names its interface has the host asked for that interface once for a JOIN
+/// that came due, however long its full socket refuses it and however often a step that tries it
+/// again finds another sender at the group's send place; the JOIN leaves at the first step once there
+/// is room, and the host is asked again at the next that comes due. A question is several calls of the
+/// host's, made on the thread that reads the session. The CONTROLs are that the JOIN is refused and
+/// that no step is kept from sending it at the end. Turned red by a question asked for a JOIN that is
+/// owed at once and not by its cadence (`GroupStep::owes_beacon`), as one is that a step could not
+/// send.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "push",
+    feature = "threads",
+    wz_face_places,
+    wz_peer_progress
+))]
+#[test]
+fn a_refused_join_has_its_interface_asked_for_once() {
+    use wz_capi_port::SessionDrive;
+
+    use super::sim::{each_seed, SESSION_HOST};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let lan: &'static Lan = Box::leak(Box::default());
+        let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
+        // No tick of its KeepAlive ends within the test, so a JOIN alone is due.
+        let quiet = |config: &mut crate::tests::Stated| {
+            config.groups[0].profile.lease_ms = 60_000;
+        };
+        let member = open_member_on(&sim, groups, 0xb8, quiet, |_| {});
+        let step = || assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
+        let asked = || lan.asked.lock().unwrap().len();
+        let sent = || sim.sent_to_group(GROUP_AT);
+        step();
+        sim.fill_group_refusing(GROUP_AT, 0, 5_000_000);
+        let (asked_before, sent_before) = (asked(), sent());
+        sim.advance_ms(1_000);
+        step();
+        assert_eq!(asked() - asked_before, 1, "the JOIN's ({seed:#x})");
+        for _ in 0..3_900 {
+            sim.advance_ms(1);
+            member.holding_the_group_place(step).expect("a group");
+            step();
+        }
+        assert_eq!(asked() - asked_before, 1, "no other's ({seed:#x})");
+        assert_eq!(sent(), sent_before, "CONTROL: refused ({seed:#x})");
+        sim.advance_ms(200);
+        step();
+        assert!(sent() > sent_before, "CONTROL: room for it ({seed:#x})");
+        assert_eq!(asked() - asked_before, 1, "the same JOIN ({seed:#x})");
+        sim.advance_ms(1_000);
+        step();
+        assert_eq!(asked() - asked_before, 2, "the next's ({seed:#x})");
+        SessionDrive::close(&*member);
+    });
+}
+
 /// A group an owner's turn joined again is no longer the owner's to wait on, whatever the number of
-/// its socket: the set lets go of the socket the turn left, in that turn, and the new one goes back
-/// to the seat, which gives it to a set anew. CONTROL: a turn that joins
+/// its socket: the new one goes back to the seat, which gives it to a set anew, and the set is asked
+/// nothing of the socket the turn closed, whose number the new one has. CONTROL: a turn that joins
 /// nothing keeps the row, and a row whose hold is of the link it has now is not held again. Turned
 /// red by an owner that tells its row's socket by its number alone (`Owned::is_of`), or that is not
 /// told of a link laid again beneath the session (`GroupPump::take_laid_again`): it would wait on a
@@ -988,11 +1058,7 @@ fn a_group_joined_again_on_a_socket_of_the_same_number_is_held_anew() {
         assert_eq!(lan.joins.load(Relaxed), 2, "CONTROL: joined in that turn");
         assert_eq!(turn(), (false, held), "held as given again ({seed:#x})");
         assert_eq!(counts[0].load(Relaxed), 1, "the new socket ({seed:#x})");
-        assert_eq!(
-            counts[1].load(Relaxed),
-            1,
-            "the old one, before it ({seed:#x})"
-        );
+        assert_eq!(counts[1].load(Relaxed), 0, "the old one closed ({seed:#x})");
         lan.lays_again.store(true, Relaxed);
         lan.moved.store(true, Relaxed);
         assert_eq!(turn(), (true, None), "another under its number ({seed:#x})");
@@ -1000,7 +1066,7 @@ fn a_group_joined_again_on_a_socket_of_the_same_number_is_held_anew() {
         assert_eq!(turn(), (false, held), "held as given again ({seed:#x})");
         assert_eq!(turn(), (false, held), "CONTROL: told once ({seed:#x})");
         assert_eq!(counts[0].load(Relaxed), 2, "the socket laid ({seed:#x})");
-        assert_eq!(counts[1].load(Relaxed), 1, "a number that is another's");
+        assert_eq!(counts[1].load(Relaxed), 0, "a number that is another's");
         SessionDrive::close(&*member);
     });
 }

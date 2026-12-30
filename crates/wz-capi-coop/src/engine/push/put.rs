@@ -15,8 +15,6 @@ use crate::engine::answered::PutBegins;
     feature = "multicast-beside-unicast"
 ))]
 use crate::engine::direct::GroupsBehind;
-#[cfg(all(wz_face_places, feature = "group"))]
-use crate::engine::direct::GroupsLeft;
 #[cfg(wz_promises)]
 use wz_session_core::atomic_tx::{LegRoom, Rooms};
 use wz_session_core::byte_run::RunRef;
@@ -3594,8 +3592,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_face_places)]
         let sent = {
             let droppable = self.kept_drops(&kept, way);
-            self.put_on_group_rows(&group_put, droppable, None, &mut GroupsLeft::alone())
-                .answer()
+            self.put_on_group_rows(
+                &group_put,
+                droppable,
+                None,
+                &mut DroppedOn::none(0),
+                #[cfg(all(wz_send_waits, feature = "multicast-beside-unicast"))]
+                None,
+            )
+            .answer()
         };
         #[cfg(wz_send_lock)]
         let sent = self.put_on_group_rows_after_take(group_put, None).answer();
@@ -3861,8 +3866,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(core);
             return (
                 Some(Answer::Through(keyexpr)),
-                self.put_on_group_rows(&group_put, droppable, groups_to, &mut GroupsLeft::alone())
-                    .answer(),
+                self.put_on_group_rows(
+                    &group_put,
+                    droppable,
+                    groups_to,
+                    &mut DroppedOn::none(0),
+                    #[cfg(all(wz_send_waits, feature = "multicast-beside-unicast"))]
+                    None,
+                )
+                .answer(),
             );
         }
         // An empty key names nothing a link carries.
@@ -3966,11 +3978,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // so the put is decided once for faces and groups alike. Where the session's transport is
         // its links or its group, a put that reached the faces is no group's.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-        let mut left = GroupsLeft::alone();
+        let mut refused = DroppedOn::none(0);
         // A put that states an admission retry waits for its groups by themselves: its faces are waited
         // for by no pass, but offered it again as it states.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast", wz_send_waits))]
-        {
+        let (mut waits, together) = {
             #[cfg(all(feature = "admission-retry", feature = "listen"))]
             let retries = matches!(
                 put.by,
@@ -3981,11 +3993,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             #[cfg(not(all(feature = "admission-retry", feature = "listen")))]
             let retries = false;
-            left.beside = !retries;
-        }
+            (0, !retries)
+        };
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let sent = if joins_groups {
-            self.put_on_group_rows(&group_put, droppable, groups_to, &mut left)
+            self.put_on_group_rows(
+                &group_put,
+                droppable,
+                groups_to,
+                &mut refused,
+                #[cfg(wz_send_waits)]
+                together.then_some(&mut waits),
+            )
         } else {
             crate::engine::room_wait::GroupsSent::NONE
         };
@@ -4024,24 +4043,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             };
             #[cfg(all(feature = "group", feature = "multicast-beside-unicast", wz_send_waits))]
-            self.count_groups_refused(wait.took(), &mut left.refused);
+            self.count_groups_refused(wait.took(), &mut refused);
             return told(Answer::Through(keyexpr), wait.answer(groups.and(offered)));
         }
         // Every put waits for a face's room with none of the face's send place held, within its
         // own wait (`Self::legs_unheld`). A group that failed answers the put, as the faces'
         // failure would, a drop told answered as sent where a face or a group took the put.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast", wz_send_waits))]
-        if left.sender != 0 {
-            let mut behind = GroupsBehind::of(&group_put, groups_to.as_ref(), &wait, &left, sent);
-            let faces = self.legs_beside_groups(Leg::Taken(&leg), &reached, &wait, &mut behind);
+        if waits != 0 {
+            let (found, mut past) = (&refused, DroppedOn::none(0));
+            let (by, first) = ((&wait, waits), (found, sent));
+            let mut behind = GroupsBehind::of(&group_put, groups_to.as_ref(), by, first);
+            let beside = (&mut behind, &mut past);
+            let faces = self.legs_beside_groups(Leg::Taken(&leg), &reached, &wait, beside);
             let groups = wait.beside(behind.sent);
-            self.count_groups_refused(wait.took(), &mut behind.refused);
+            self.count_groups_refused(wait.took(), &mut past);
             let sent = wait.answer(groups.and(faces.map_or(Ok(0), Err)));
             return told(Answer::Through(keyexpr), sent);
         }
         let faces = self.legs_unheld(Leg::Taken(&leg), &reached, &wait);
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast", wz_send_waits))]
-        self.count_groups_refused(wait.took(), &mut left.refused);
+        self.count_groups_refused(wait.took(), &mut refused);
         let sent = wait.answer(groups.and(faces.map_or(Ok(0), Err)));
         told(Answer::Through(keyexpr), sent)
     }
@@ -4464,9 +4486,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// [`Self::legs_unheld`] of a put that waits for the groups of `groups` too: its links are sent
-    /// their first pass, and those with no room are waited for with the groups in the one wait, so a
-    /// peer at rest on a link and a group that takes nothing hold the put no longer than one of them.
+    /// [`Self::legs_unheld`] of a put that waits for the groups of `groups` too, those that refuse it
+    /// once its wait is spent named in the set beside them: its links are sent their first pass, and
+    /// those with no room are waited for with the groups in the one wait, so a peer at rest on a link
+    /// and a group that takes nothing hold the put no longer than one of them.
     #[cfg(all(
         wz_face_places,
         wz_send_waits,
@@ -4480,7 +4503,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         leg: Leg<'_, '_>,
         reached: &DroppedOn,
         wait: &SendWait,
-        groups: &mut GroupsBehind<'_>,
+        groups: (&mut GroupsBehind<'_>, &mut DroppedOn),
     ) -> Option<FanoutError> {
         // The groups wait with the links sent first, and no link is passed by for longer.
         #[cfg(feature = "gossip")]
@@ -4509,7 +4532,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         leg: Leg<'_, '_>,
         reached: &DroppedOn,
         wait: &SendWait,
-        groups: &mut GroupsBehind<'_>,
+        groups: (&mut GroupsBehind<'_>, &mut DroppedOn),
     ) -> Option<FanoutError> {
         #[cfg(wz_link_pipeline)]
         wait.goes_first(leg.block_first());
@@ -4590,7 +4613,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "group",
             feature = "multicast-beside-unicast"
         ))]
-        beside: Option<(&mut GroupsBehind<'_>, Option<bool>)>,
+        beside: Option<((&mut GroupsBehind<'_>, &mut DroppedOn), Option<bool>)>,
     ) -> Option<FanoutError> {
         let mut kept = first;
         #[cfg(all(wz_send_waits, feature = "group", feature = "multicast-beside-unicast"))]
@@ -4600,7 +4623,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(all(wz_send_waits, feature = "group", feature = "multicast-beside-unicast"))]
         let (found, whole) = (
-            groups.as_ref().map(|groups| groups.found),
+            groups.as_ref().map(|(groups, _)| *groups.found),
             judged.unwrap_or(false),
         );
         #[cfg(not(all(wz_send_waits, feature = "group", feature = "multicast-beside-unicast")))]
@@ -4632,8 +4655,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_write_reports)]
             left_waiting(no_room, spent);
             #[cfg(all(wz_send_waits, feature = "group", feature = "multicast-beside-unicast"))]
-            if let (Some(groups), Some(again)) = (groups.as_deref_mut(), again) {
-                self.pass_groups_behind(groups, spent, again, no_room);
+            if let (Some((groups, past)), Some(again)) = (groups.as_mut(), again) {
+                self.pass_groups_behind(groups, past, spent, again, no_room);
             }
             kept
         };
@@ -5187,14 +5210,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     !pass.first
                         && self.passes_over(at, pass.again, || group.keeps_chain_for(sender))
                 }
-                Err(without) => {
-                    // What the group's row had none for stands in no line of a face.
-                    #[cfg(wz_behind_waiters)]
-                    if let Some(again) = pass.again {
-                        again.tried_a_face(false);
-                    }
-                    *without == Ok(LegRoom::NoRoom)
-                }
+                Err(without) => *without == Ok(LegRoom::NoRoom),
             };
             if waits {
                 rest.insert(at);

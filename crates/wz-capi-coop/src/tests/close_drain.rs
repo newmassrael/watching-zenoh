@@ -540,7 +540,8 @@ fn a_put_answered_as_sent_that_never_leaves_is_told_however_its_link_ends() {
 /// end as well, each by its number: where the stream ends under the session, and where the session closes
 /// on a peer that reads nothing. The CONTROL is a peer that reads, which hears each as the session
 /// closes, none told lost. Turned red by a window let go of with its link that says nothing
-/// (`LinkTx::count_never_left`).
+/// (`LinkTx::count_never_left`), or whose one frame is counted lost never or twice
+/// (`LinkTx::count_lost_frame`).
 #[cfg(all(wz_runtime_link_owes, feature = "link-facts"))]
 #[test]
 fn the_puts_of_an_open_window_are_told_with_their_links_end() {
@@ -584,6 +585,12 @@ fn the_puts_of_an_open_window_are_told_with_their_links_end() {
                 );
                 let told = format!("{PUTS} messages of ");
                 assert!(said.len() == 1 && said[0].contains(&told), "{of}: {said:?}");
+                #[cfg(feature = "session-counts")]
+                assert_eq!(
+                    engine.frames_lost_on_the_books(),
+                    1,
+                    "{of}: the window's frame"
+                );
             }
         }
     }

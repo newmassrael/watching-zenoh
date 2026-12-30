@@ -727,6 +727,17 @@ artifacts = ["build/pico-dll-repro-windows/report"]
 network = "allow"
 keep = false
 
+# THE NAMES THE DLL'S C CALLS, READ WHERE MSVC COMPILES IT (pico_windows_c_names.py): the C of
+# crates/wz-tls-mbedtls alone, for both widths, no library and no package. A change of that C, its configuration
+# or its build script runs it, and commits build/pico-windows-c-names/report/pico_windows_c_names.json as
+# deploy/pico_windows_c_names.json: `pico_windows_c_names.py --check` refuses a table of other sources.
+[commands.pico-windows-c-names]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run-c-names build/pico-windows-c-names"
+artifacts = ["build/pico-windows-c-names/report"]
+network = "allow"
+keep = false
+
 # THE NAMED TESTS OF ONE CRATE, ON WINDOWS: `WZ_WIN_TEST="crate=NAME tests=NAME,NAME" bx --command
 # windows-crate-test`, the library's or those of one `[[test]]` (`target=NAME`), whose every key
 # scripts/lib/windows_crate_test.py holds to what the tree has; it is no command line. It declares no
@@ -1703,6 +1714,7 @@ inputs = [
     "docs/formal/app-transport/**",
     "docs/formal/conn-events/**",
     "docs/formal/deliveries/**",
+    "docs/formal/group-credit/**",
     "docs/formal/transfer/**",
     "docs/formal/transport/*.cfg",
     "docs/formal/transport/*.json",
@@ -1794,6 +1806,7 @@ inputs = [
     "scripts/lib/nondefault_feature_legs_gate.py",
     "scripts/lib/pe_facts.py",
     "scripts/lib/pico_host_ceiling.py",
+    "scripts/lib/pico_windows_c_names.py",
     "scripts/lib/pico_windows_package.py",
     "scripts/lib/profile_input.py",
     "scripts/lib/profile_scenes.py",
@@ -2201,6 +2214,7 @@ inputs = [
     "scripts/lib/oracle_store.py",
     "scripts/lib/pe_facts.py",
     "scripts/lib/pico_host_ceiling.py",
+    "scripts/lib/pico_windows_c_names.py",
     "scripts/lib/pico_windows_package.py",
     "scripts/lib/pico_windows_recorded.py",
     "scripts/lib/pinning_layout.py",

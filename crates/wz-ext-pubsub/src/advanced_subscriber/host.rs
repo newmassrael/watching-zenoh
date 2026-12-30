@@ -647,6 +647,21 @@ unsafe fn on_reply<E: SubscriberHost>(owner: *mut c_void, reply: &ReplyRef<'_>) 
     walk(shared.walker(), Entry::Reply { tag: 0, reply });
 }
 
+/// The tag a reply to a get of a source's own is walked with, of no such get in particular: the kind
+/// [`Finish::tag`] gives it. Its sample names the source.
+const OWN_ANSWER: u64 = 1;
+
+/// [`on_reply`], of a get of a source's own ([`Finish::Source`]).
+///
+/// # Safety
+/// As [`on_reply`]'s.
+unsafe fn on_own_reply<E: SubscriberHost>(owner: *mut c_void, reply: &ReplyRef<'_>) {
+    // SAFETY: the caller's.
+    let shared = unsafe { held::<E>(owner) };
+    let tag = OWN_ANSWER;
+    walk(shared.walker(), Entry::Reply { tag, reply });
+}
+
 /// The get's end, its callback let go of with the tag its row kept: the finish the tag names is
 /// walked through the machine. The engine lets its hold of the part go after this.
 ///
@@ -1909,10 +1924,14 @@ fn issue_get<E: SubscriberHost>(
     let part = shared.place();
     let to_one = query.target_peer.is_some();
     let tag = tag_now(shared, finish);
+    let call = match finish {
+        Finish::Source(_) => on_own_reply::<E>,
+        _ => on_reply::<E>,
+    };
     // SAFETY: the context is the part, which the engine holds for the get, its column owning it,
     // until the get's end has run; a call reads the part through a shared borrow, which it admits
     // from any thread, and takes no lock the engine holds as it calls.
-    let callback = unsafe { ReplyOf::<E>::of_owner(on_reply::<E>, part, tag, end_get::<E>) };
+    let callback = unsafe { ReplyOf::<E>::of_owner(call, part, tag, end_get::<E>) };
     let asked = engine.issue_get(
         &wz_capi_port::GetOrder::plain(
             keyexpr,
@@ -2990,9 +3009,9 @@ unsafe fn ask_unasked<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, now
 #[cold]
 #[inline(never)]
 unsafe fn ask_holed<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, now: u64) -> bool {
-    if matches!(finish, Finish::Again(_)) {
+    if let Finish::Again(tag) = finish {
         // SAFETY: the caller's.
-        unsafe { decide(shared, State::count_unheard) };
+        unsafe { decide(shared, |state| state.node_answered_holed(tag)) };
         return false;
     }
     #[cfg(feature = "link-history-gate")]
@@ -3077,9 +3096,10 @@ unsafe fn get_ended<E: SubscriberHost>(
     }
     // One whose node went before it answered is asked of the next, below where one came.
     let owed = match (finish, end) {
-        (Finish::Source(tag), GetOutcome::Cut) if tells_nodes(shared) => {
+        (Finish::Source(tag), GetOutcome::Cut) => {
+            let tells = tells_nodes(shared);
             // SAFETY: the caller's.
-            unsafe { decide(shared, |state| state.owe_to_node(tag, now)) }
+            unsafe { decide(shared, |state| state.own_cut(tag, tells, now)) }
         }
         _ => false,
     };
@@ -3203,7 +3223,12 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         Entry::TokenMissed(token) => unsafe {
             walk_late_publisher(shared, token, now, true, true);
         },
-        Entry::Reply { reply, .. } => {
+        Entry::Reply { tag, reply } => {
+            // Of an error its answerer has more to give than it did.
+            let error = reply.kind == wz_session_core::reply_sink::ReplyKind::Err;
+            let (own, lost) = (tag == OWN_ANSWER, reply.after_loss);
+            // SAFETY: as above.
+            unsafe { decide(shared, |state| state.note_answer(own, lost, error)) };
             // `_anyke` opts out of the responder's reply-keyexpr guard, and this is the local half
             // upstream pairs it with.
             if wz_session_core::keyexpr_match::keyexpr_intersects(shared.base(), reply.keyexpr) {
@@ -3215,6 +3240,7 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
             let (finish, need) = (Finish::of_tag(tag), Finish::need_of_tag(tag));
             // SAFETY: as above.
             let takes = unsafe { decide(shared, |state| state.takes_end(finish.of(), need, end)) };
+            let end = end.holed();
             // SAFETY: as above.
             if takes && unsafe { get_ended(shared, finish, end, now) } {
                 room = RoomWord::Came;

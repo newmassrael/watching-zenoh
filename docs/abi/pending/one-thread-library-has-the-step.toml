@@ -1,0 +1,10 @@
+summary = '''
+The single-threaded profiles that turn every extension on (host-peer-all-st, host-peer-ext-admin-st)
+carry `session-step` too, as their multi-threaded ones do: `zext_session_step` and
+`zext_session_step_report_t` are declared and exported there under the same names, signature and
+layout, and `ZEXT_FEATURE_SESSION_STEP` is 1. The step is `zp_spin_once` with a bound on its wait,
+stated by the program at each call, and a report of what it left. These libraries start no read task,
+so no step answers `ZEXT_ERR_READ_TASK_RUNS` there. `zp_spin_once` waits as before.
+'''
+change = "addition"
+turns_on = ["session-step"]

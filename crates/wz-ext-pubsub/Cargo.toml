@@ -143,6 +143,8 @@ engine-host = [
     "wz-session-core/query-target",
     "wz-session-core/query-consolidation",
     "wz-session-core/reply-source-info",
+    # Which parts of a history its answers lost.
+    "wz-session-core/reply-loss-marks",
     "wz-session-core/ext-pubsub-serde-codec",
 ]
 # The publisher's `@adv` entities hosted on an engine's port (`advanced_publisher::host`): the

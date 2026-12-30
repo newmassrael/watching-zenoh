@@ -445,11 +445,12 @@ fn the_rows_the_peers_share_are_committed_as_a_peer_first_reaches_them() {
 }
 
 /// A receive buffer the links share past the first two has its pages committed as a link first holds it:
-/// each of several links that took part of a batch holds one. Where the memory has no page for the next,
-/// that link's input waits in its stream and the others go on, and it is read once one of theirs is free.
-/// Run with the longest batch the build holds, whose buffers the fewest share a chunk of pages. Turned
-/// red by a buffer lent before its pages are committed (the test ends), by an open that commits them
-/// all, or by a link the refusal ends.
+/// each link that took part of a batch holds one. Where the memory has no page for the third, that link's
+/// input waits in its stream and the two that hold the open's go on, and it is read once one of theirs is
+/// free; once the memory answers, each of the others takes one, in as many chunks as they reach. Run with
+/// the longest batch the build holds, whose buffers the fewest share a chunk of pages, and with links
+/// past a first chunk where the build's faces reach that many. Turned red by a buffer lent before its
+/// pages are committed (the test ends), by an open that commits them all, or by a link the refusal ends.
 #[cfg(all(
     feature = "listen",
     feature = "query",
@@ -468,11 +469,13 @@ fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
     const PART: usize = 3;
     /// The longest batch the build holds buffers for.
     const BATCH: usize = caps::PICO_UNICAST_BATCH_BYTES;
-    /// The links that hold a buffer: one past the two the open commits.
-    const HELD: usize = 3;
-    // Those that then ask for one: more than a chunk holds buffers and the pages at the ends of
-    // theirs, which are committed with what lies beside them.
-    let links = HELD + (CHUNK + 2 * PAGE).div_ceil(BATCH) + 1;
+    /// The links whose buffers the open commits.
+    const HELD: usize = 2;
+    // One that finds no page, and past it more than a chunk holds buffers and the pages at the ends
+    // of theirs, which are committed with what lies beside them.
+    let past_a_chunk = HELD + 1 + (CHUNK + 2 * PAGE).div_ceil(BATCH) + 1;
+    let links = past_a_chunk.min(caps::MAX_FACES);
+    assert!(links > HELD, "CONTROL: a link asks past the open's buffers");
     let sim = Sim::new(0x5eed_c0e7);
     let limits = lowered(|l| {
         l.select_pico_unicast_batch_bytes(BATCH)?;
@@ -509,7 +512,8 @@ fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
     assert_eq!(engine.faces_up(), links);
     let _ = committed();
     let opened = engine.waiting_bytes();
-    let (held, refused) = streams.split_at(HELD);
+    let (held, past) = streams.split_at(HELD);
+    let (refused, others) = past.split_at(1);
     let speak = |streams: &[super::sim::SimStream], bytes: &[u8]| {
         for stream in streams {
             assert!(matches!(StreamSocket::write(stream, bytes), Ok(n) if n == bytes.len()));
@@ -517,21 +521,18 @@ fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
     };
     speak(held, &CLOSE[..PART]);
     sim.turns_to_rest();
-    let grown: usize = committed().into_iter().sum();
+    assert_eq!(committed(), [] as [usize; 0], "the open committed the two");
     if !ROWS_BESIDE {
+        speak(past, &CLOSE[..PART]);
+        sim.turns_to_rest();
         assert_eq!(
-            grown, 0,
+            committed(),
+            [] as [usize; 0],
             "a build that lays them among the rows commits them whole"
         );
         return;
     }
-    assert!(
-        grown > 0,
-        "a buffer past the first two is committed as it is held"
-    );
-    assert_eq!(engine.waiting_bytes(), opened - grown);
 
-    // Past what the chunks committed hold.
     answer(Some(0));
     speak(refused, &CLOSE[..PART]);
     // The world does not rest while a stream has input no one can read.
@@ -548,6 +549,20 @@ fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
     }
 
     answer(None);
+    speak(others, &CLOSE[..PART]);
+    sim.turns_to_rest();
+    let grown = committed();
+    // The buffer the first gave back is the refused one's.
+    if !others.is_empty() {
+        assert!(
+            !grown.is_empty(),
+            "a buffer past the first two is committed as it is held"
+        );
+    }
+    if links == past_a_chunk {
+        assert!(grown.len() > 1, "they reach a second chunk: {grown:?}");
+    }
+    assert_eq!(engine.waiting_bytes(), opened - grown.iter().sum::<usize>());
     speak(&streams[1..], &CLOSE[PART..]);
     sim.turns_until("what each sent to be read", || {
         streams.iter().all(closed_by_peer)

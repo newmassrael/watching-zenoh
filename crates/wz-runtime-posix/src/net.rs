@@ -330,6 +330,11 @@ impl LinkWaits for PosixWaits {
         Ok(FdWake::open())
     }
 
+    // One of its own: a poll that finds a wake ready makes it quiet for every other.
+    fn bell(&self) -> Result<Option<FdWake>, wz_session_core::link::HeapRefused> {
+        Ok(FdWake::open())
+    }
+
     // The kernel's own set where it registers a socket once (`ready`); elsewhere none, and the
     // session's reader keeps gathering its waits.
     #[cfg(all(
@@ -1207,6 +1212,13 @@ impl PosixUdpSocket {
         Ok(this)
     }
 
+    /// Ask the kernel for a receive buffer of `bytes` bytes, its answer passed over.
+    #[cfg(feature = "host-multicast")]
+    pub(crate) fn ask_receive_buffer(&self, bytes: u32) {
+        let asked = c_int::try_from(bytes).unwrap_or(c_int::MAX);
+        let _ = set_option(self.fd, libc::SOL_SOCKET, libc::SO_RCVBUF, &asked);
+    }
+
     /// The descriptor, for a test that reads an option back.
     #[cfg(test)]
     pub(crate) fn fd(&self) -> c_int {
@@ -1761,6 +1773,24 @@ mod tests {
             assert_eq!(errno(), libc::EMFILE, "the failure is what errno names");
             let made = FdWake::open().expect("CONTROL: the host makes an eventfd");
             assert!(made.read >= 0 && made.read == made.write);
+        }
+
+        /// The bell of the sends and the wake of the read are two: each woken ends the wait that names
+        /// it alone, and is quiet once that wait found it. Turned red by one handle for both, which
+        /// the first wait takes from whom it was for.
+        #[test]
+        fn a_stacks_bell_and_its_wake_are_each_taken_by_the_wait_that_names_it() {
+            let made = |wake: Result<Option<FdWake>, _>| {
+                wake.ok().flatten().expect("the host makes a wake")
+            };
+            let (wake, bell) = (made(PosixWaits.wake()), made(PosixWaits.bell()));
+            let ready = |on: WaitOn| PosixWaits.wait_ready(&mut [LinkWait::input(on)], 0);
+            for (rung, quiet) in [(&bell, &wake), (&wake, &bell)] {
+                SessionWake::wake(rung);
+                assert_eq!(ready(quiet.on()), 0, "not the one rung");
+                assert_eq!(ready(rung.on()), 1, "ready for the wait that names it");
+                assert_eq!(ready(rung.on()), 0, "and taken by it");
+            }
         }
     }
 

@@ -113,13 +113,13 @@ fn places(count: usize) -> RoomPlaces {
 /// The rooms of a session over a stack whose waits are `answers`: four places, or the one of a
 /// build that takes no face beside its dial role's, which holds no more.
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
-fn rooms(answers: &Answers) -> Box<LinkRooms<Answers>> {
+fn rooms<W: LinkWaits + Clone>(answers: &W) -> Box<LinkRooms<W>> {
     let places = places(crate::arena::MAX_FACE_SETS.min(4));
-    let mut place = Box::<LinkRooms<Answers>>::new_uninit();
+    let mut place = Box::<LinkRooms<W>>::new_uninit();
     // SAFETY: the box's place is valid for writes of the rooms, which stay there.
     unsafe {
         LinkRooms::init_at(
-            NonNull::from(&mut *place).cast::<LinkRooms<Answers>>(),
+            NonNull::from(&mut *place).cast::<LinkRooms<W>>(),
             || answers.clone(),
             places,
         );
@@ -618,10 +618,10 @@ fn only(at: usize) -> crate::arena::DroppedOn {
 /// A send that waits on the faces of `set`, standing in their lines.
 #[cfg(wz_behind_waiters)]
 #[cfg(any(feature = "listen", feature = "group"))]
-fn waiting_on<'r>(
-    rooms: &'r LinkRooms<Answers>,
+fn waiting_on<'r, W: LinkWaits>(
+    rooms: &'r LinkRooms<W>,
     set: &crate::arena::DroppedOn,
-) -> crate::engine::WaitingOnSet<'r, Answers> {
+) -> crate::engine::WaitingOnSet<'r, W> {
     let mut waiting = rooms.waiting();
     waiting.stand(set);
     waiting
@@ -1095,8 +1095,7 @@ fn a_send_past_a_full_generation_waits_outside_every_line() {
     assert_eq!(counted(&rooms, 1), (0, 0));
 }
 
-/// A send passed over on every face it waits on sleeps until what holds it back is gone, and no
-/// longer: the model's clock moves only where every thread of a run sleeps, so a wake lost in any
+/// A send with nothing to do sleeps until what it waits for moves, and no longer: the model's clock moves only where every thread of a run sleeps, so a wake lost in any
 /// schedule is a sleep to its bound, an hour here.
 #[cfg(all(
     wz_behind_waiters,
@@ -1105,66 +1104,177 @@ fn a_send_past_a_full_generation_waits_outside_every_line() {
 ))]
 mod searches {
     use super::*;
-    use crate::engine::WaitingOnSet;
+    use crate::engine::{NamedWaits, WaitingOnSet};
+    use std::sync::Arc;
     use wz_host_sync::atomic::{AtomicBool, Ordering};
     use wz_host_sync::model::{check, now_ns, scope};
+    use wz_runtime_coop::session_drive::{LinkWait, SessionWake};
 
     const HOUR_US: u64 = 3_600_000_000;
 
-    /// A send stands behind another's wait where `lined`, or behind answers its face's link is owed,
-    /// passed over by its last pass, and sleeps beside `gone`, which is handed what stands ahead.
-    fn sleeps_beside(
-        lined: bool,
-        gone: fn(&LinkRooms<Answers>, &AtomicBool, Option<WaitingOnSet<'_, Answers>>),
+    /// A wake whose waits of the model's end on it alone: the wait that finds it takes it from the
+    /// others, as a host's does.
+    #[derive(Clone)]
+    struct ModelBell(Arc<(wz_host_sync::Mutex<bool>, wz_host_sync::Condvar)>);
+
+    impl SessionWake for ModelBell {
+        fn on(&self) -> WaitOn {
+            WaitOn::Wake(1)
+        }
+
+        fn wake(&self) {
+            *self.0 .0.lock() = true;
+            self.0 .1.notify_one();
+        }
+
+        unsafe fn waker(&self) -> core::task::Waker {
+            unreachable!("the rooms ring their bell themselves")
+        }
+    }
+
+    /// A stack whose links never have room, and whose waits end on the bell.
+    #[derive(Clone)]
+    struct Belled(ModelBell);
+
+    impl LinkWaits for Belled {
+        type Wake = ModelBell;
+
+        fn wait(&self, on: &[LinkWait], timeout_us: u64) {
+            assert!(
+                on.iter().any(|wait| wait.input && wait.on == self.0.on()),
+                "a sleep in the stack's waits names the bell"
+            );
+            let (rung, changed) = &*self.0 .0;
+            let mut rung = rung.lock();
+            let mut ran_out = false;
+            while !*rung && !ran_out {
+                (rung, ran_out) = changed.wait_timeout_ms(rung, timeout_us / 1_000);
+            }
+            *rung = false;
+        }
+
+        fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+            true
+        }
+
+        fn bell(&self) -> Result<Option<ModelBell>, wz_session_core::link::HeapRefused> {
+            Ok(Some(self.0.clone()))
+        }
+    }
+
+    /// Sends that wait on one face, one for each of `named` and in the stack's waits, its link's
+    /// room among what they name, where that says so, look at `moved` and sleep again until it is
+    /// so, beside `moves`, which is handed what stands ahead of them in the line. The model's clock
+    /// says how long they slept past it.
+    fn sleep_beside(
+        named: &'static [bool],
+        moves: fn(&LinkRooms<Belled>, &AtomicBool, WaitingOnSet<'_, Belled>),
     ) {
         check(move || {
-            let answers = Answers::default();
-            let rooms = rooms(&answers);
-            rooms.hold(0, answers.face(10, false));
-            let owed = AtomicBool::new(!lined);
-            let ahead = lined.then(|| waiting_on(&rooms, &only(0)));
-            let waiting = waiting_on(&rooms, &only(0));
-            waiting.again().expect("it stood").tried_a_face(true);
+            let made = (
+                wz_host_sync::Mutex::new(false),
+                wz_host_sync::Condvar::new(),
+            );
+            let mut rooms = rooms(&Belled(ModelBell(Arc::new(made))));
+            rooms.hang_bell().expect("the stack makes one");
+            let rooms = &rooms;
+            rooms.hold(0, WaitOn::Socket(10));
+            let moved = &AtomicBool::new(false);
+            let ahead = waiting_on(rooms, &only(0));
             let began = now_ns();
             scope(|threads| {
-                threads.spawn(|| gone(&rooms, &owed, ahead));
-                let slept = waiting.slept_passed_over(HOUR_US, &|_| owed.load(Ordering::Acquire));
-                assert!(slept, "passed over on its one face");
+                for &named in named {
+                    let mut waiting = waiting_on(rooms, &only(0));
+                    threads.spawn(move || {
+                        assert!(waiting.begins(), "it passes once standing in the line");
+                        while !moved.load(Ordering::Acquire) {
+                            let mut on = NamedWaits::new_static();
+                            if named {
+                                let room = LinkWait::room(WaitOn::Socket(10));
+                                assert!(on.push(room).is_ok());
+                            }
+                            waiting.sleep(&mut on, HOUR_US);
+                        }
+                        // One that goes on leaves its lines, which rings the rest again.
+                        core::mem::forget(waiting);
+                    });
+                }
+                moves(rooms, moved, ahead);
             });
             assert_eq!(now_ns() - began, 0, "asleep past what held it back");
         });
     }
 
-    /// The send ahead of it leaves the line. Turned red by a leave that rings no one.
+    /// Each way a send sleeps.
+    const EITHER: [&[bool]; 2] = [&[false], &[true]];
+
+    /// The send ahead of it leaves the line. Turned red by a leave that rings no one, and by a sleep
+    /// begun after the look that found nothing with no regard to what rang since.
     #[test]
     fn a_send_behind_a_line_wakes_as_the_send_ahead_leaves() {
-        sleeps_beside(true, |_, _, ahead| drop(ahead));
+        for named in EITHER {
+            sleep_beside(named, |_, moved, ahead| {
+                moved.store(true, Ordering::Release);
+                drop(ahead);
+            });
+        }
     }
 
-    /// The answers its face's link is owed leave; that the write of the last of them rings is
-    /// `a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted`. Turned red by
-    /// a sleep that reads what holds it back before it takes the table's lock.
+    /// What the send waits for moves with no change to its line: the answers its face's link is owed
+    /// leave, or the session's reader writes what the link owes. Turned red by a sleep that reads
+    /// the rings after its look.
     #[test]
-    fn a_send_behind_owed_answers_wakes_as_they_leave() {
-        sleeps_beside(false, |rooms, owed, _| {
-            owed.store(false, Ordering::Release);
-            rooms.ring();
+    fn a_send_wakes_as_what_it_waits_for_moves() {
+        for named in EITHER {
+            sleep_beside(named, |rooms, moved, ahead| {
+                moved.store(true, Ordering::Release);
+                rooms.ring();
+                core::mem::forget(ahead);
+            });
+        }
+    }
+
+    /// CONTROL of the tests here: what moves and rings no one leaves the send asleep.
+    #[test]
+    #[should_panic(expected = "asleep past what held it back")]
+    fn a_send_no_one_rings_for_sleeps_to_its_bound() {
+        sleep_beside(&[false], |_, moved, ahead| {
+            moved.store(true, Ordering::Release);
+            core::mem::forget(ahead);
         });
     }
 
-    /// CONTROL of the test above: answers that leave and ring no one leave the send asleep.
+    /// CONTROL of the one above, for a send asleep in the stack's waits.
     #[test]
     #[should_panic(expected = "asleep past what held it back")]
-    fn a_send_behind_owed_answers_no_one_rings_for_sleeps_to_its_bound() {
-        sleeps_beside(false, |_, owed, _| owed.store(false, Ordering::Release));
+    fn a_send_in_the_stacks_waits_no_one_rings_for_sleeps_to_its_bound() {
+        sleep_beside(&[true], |_, moved, ahead| {
+            moved.store(true, Ordering::Release);
+            core::mem::forget(ahead);
+        });
     }
 
-    /// The face goes, the send ahead still in the line and the answers still owed. Turned red by
-    /// a face that goes and rings no one.
+    /// One ring wakes every send that sleeps, those in the stack's waits by the one bell, which the
+    /// first of them to wake takes from the other, and one on the lock's own wait beside them. Turned
+    /// red by a send that wakes and rings on no other.
+    #[test]
+    fn one_ring_wakes_every_send_that_sleeps() {
+        for named in [&[true, true][..], &[true, false]] {
+            sleep_beside(named, |rooms, moved, ahead| {
+                moved.store(true, Ordering::Release);
+                rooms.ring();
+                core::mem::forget(ahead);
+            });
+        }
+    }
+
+    /// The face goes, the send ahead still in the line. Turned red by a face that goes and rings no
+    /// one.
     #[test]
     fn a_send_passed_over_wakes_as_its_face_goes() {
-        for lined in [true, false] {
-            sleeps_beside(lined, |rooms, _, ahead| {
+        for named in EITHER {
+            sleep_beside(named, |rooms, moved, ahead| {
+                moved.store(true, Ordering::Release);
                 rooms.forget(0);
                 core::mem::forget(ahead);
             });
@@ -1175,47 +1285,13 @@ mod searches {
     /// says it to no sleeper, or a sleep that begins after it.
     #[test]
     fn a_send_passed_over_wakes_as_its_session_closes() {
-        for lined in [true, false] {
-            sleeps_beside(lined, |rooms, _, ahead| {
+        for named in EITHER {
+            sleep_beside(named, |rooms, moved, ahead| {
+                moved.store(true, Ordering::Release);
                 rooms.close();
                 core::mem::forget(ahead);
             });
         }
-    }
-
-    /// A pass that asked one face's link and passed over the others leaves something to look at: the
-    /// send does not sleep, whichever face came last. CONTROL: a pass that passed over each. Turned
-    /// red by a pass read by the last face it tried.
-    #[test]
-    fn a_send_whose_pass_asked_a_link_does_not_sleep_as_passed_over() {
-        let answers = Answers::default();
-        let rooms = rooms(&answers);
-        rooms.hold(0, answers.face(10, false));
-        let waiting = waiting_on(&rooms, &only(0));
-        for (tried, sleeps) in [
-            (&[true, true][..], true),
-            (&[false, true], false),
-            (&[true, false], false),
-            (&[], false),
-        ] {
-            for &behind in tried {
-                waiting.again().expect("it stood").tried_a_face(behind);
-            }
-            // Bounded at nothing, a sleep ends at once.
-            assert_eq!(
-                waiting.slept_passed_over(0, &|_| false),
-                sleeps,
-                "{tried:?}"
-            );
-        }
-    }
-
-    /// What does not go holds the send back for its whole wait, in one sleep. CONTROL of every
-    /// test here: the clock these read moves by the sleep's bound and nothing less.
-    #[test]
-    #[should_panic(expected = "left: 3600000000000")]
-    fn a_send_held_back_sleeps_its_whole_wait_at_once() {
-        sleeps_beside(true, |_, _, ahead| core::mem::forget(ahead));
     }
 }
 
@@ -4078,7 +4154,7 @@ mod stalled_link {
     /// A send that waits for a slot, no link owing its stack, passes the time of each look with input
     /// unread on the face it waits on: the read of that input names nothing the send waits for, and
     /// may stand behind the send's own thread. CONTROL: the input lay unread throughout. Turned red
-    /// by a look that waits on the face's input (`Session::look_for_room`), which ends at once.
+    /// by a look that waits on the face's input (`Session::sleep_for_room`), which ends at once.
     #[cfg(wz_behind_waiters)]
     #[test]
     fn a_look_for_a_slot_is_not_ended_by_input_unread() {
@@ -4100,6 +4176,119 @@ mod stalled_link {
             // The input comes within these.
             looks();
             assert!(looks() > 0, "no time passed in a send's looks for a slot");
+        });
+    }
+
+    /// The looks at the clock a send that sleeps `us` may make: one for each sleep the KeepAlives
+    /// bound, and those of the passes before the first and after the last.
+    #[cfg(feature = "listen")]
+    fn looks_for(us: u64) -> usize {
+        /// Under half the longest of those bounds, as a KeepAlive due inside one cuts it in two.
+        const KEEPS_US: u64 = 100_000;
+        usize::try_from(us / KEEPS_US).unwrap_or(usize::MAX) + 4
+    }
+
+    /// A publisher whose one link is full of blocking publishes, its peer's room withheld.
+    #[cfg(feature = "listen")]
+    fn full_of_blocking(sim: &Sim) -> EngineHold<IpEngine> {
+        let publisher = opened_on_a_stalling_link(sim, 0xbf);
+        sim.withhold_room(STAND_IN_AT);
+        fill_until_a_send_waits(sim, &publisher, 0);
+        // The room that ended that wait is taken up again.
+        let filled = Rc::new(std::cell::Cell::new(false));
+        let into = Rc::clone(&filled);
+        sim.beside_withheld_room(move || {
+            into.set(true);
+            super::super::sim::room_again(STAND_IN_AT);
+        });
+        for _ in 0..FILL_AT_MOST {
+            let came = blocking_on_stall(&publisher, b"fill");
+            assert!(came.is_ok(), "CONTROL: {came:?}");
+            sim.withhold_room(STAND_IN_AT);
+            if filled.get() {
+                return publisher;
+            }
+        }
+        panic!("CONTROL: a blocking publish waited for room within {FILL_AT_MOST}")
+    }
+
+    /// A send that waits for its link's room sleeps until the room comes, or for its whole wait where
+    /// none does, and looks at the clock for the KeepAlives alone. Turned red by a wait that looks at
+    /// its links every so often (`Session::sleep_for_room`): a thousand
+    /// looks for each second of it.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_send_asleep_for_room_looks_at_no_clock() {
+        use std::sync::atomic::Ordering::SeqCst;
+        const ROOM_US: u64 = 500_000;
+        for comes in [true, false] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let publisher = full_of_blocking(&sim);
+                let filled = (0..FILL_AT_MOST)
+                    .take_while(|_| publisher.links_owing() == 0)
+                    .all(|_| blocking_on_stall(&publisher, b"fill").is_ok());
+                assert!(filled, "CONTROL: the link owes");
+                let from_us = sim.clock().now_us();
+                if comes {
+                    sim.room_again_at(STAND_IN_AT, from_us + ROOM_US);
+                }
+                let looks = || publisher.takes.slot_waits_made.load(SeqCst);
+                let before = looks();
+                // Those the link's buffers take wait for nothing.
+                let answer = (0..FILL_AT_MOST)
+                    .map(|_| blocking_on_stall(&publisher, b"asleep"))
+                    .find(|answer| answer.is_err() || looks() > before)
+                    .expect("CONTROL: one of them waits");
+                let took_us = sim.clock().now_us() - from_us;
+                let made = looks() - before;
+                assert!(
+                    made <= looks_for(took_us),
+                    "{made} looks in {took_us} us, seed {seed:#x}"
+                );
+                if comes {
+                    assert_eq!((answer, took_us), (Ok(0), ROOM_US), "seed {seed:#x}");
+                } else {
+                    assert_eq!(answer, Err(FanoutError::Expired), "seed {seed:#x}");
+                    assert!(took_us > ROOM_US, "CONTROL: {took_us} us, seed {seed:#x}");
+                }
+            });
+        }
+    }
+
+    /// The session's reader writes what the link owes while a send sleeps for its room, and the stack
+    /// is full again before the send looks: the send goes on at once, with the room of the batch that
+    /// left. Turned red by a reader that rings no send for what it wrote (`LinkRooms::ring`): the send
+    /// sleeps on until the KeepAlives' next look, the stack telling it of no room.
+    #[cfg(all(wz_behind_waiters, feature = "listen"))]
+    #[test]
+    fn a_send_asleep_for_room_goes_on_as_the_reader_writes_what_the_link_owes() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let publisher = full_of_blocking(&sim);
+            let wrote_us = Rc::new(std::cell::Cell::new(None));
+            let (into, clock) = (Rc::clone(&wrote_us), sim.clock());
+            let reader = publisher.clone();
+            sim.beside_withheld_room(move || {
+                super::super::sim::room_for_one_write(STAND_IN_AT);
+                assert!(reader.links_owing() > 0, "CONTROL: the link owes");
+                let _ = wz_capi_port::SessionDrive::read(&*reader, false);
+                assert_eq!(reader.links_owing(), 0, "CONTROL: the reader wrote it");
+                into.set(Some(clock.now_us()));
+            });
+            for _ in 0..FILL_AT_MOST {
+                let came = blocking_on_stall(&publisher, b"asleep");
+                assert_eq!(came, Ok(0), "seed {seed:#x}");
+                if wrote_us.get().is_some() {
+                    break;
+                }
+            }
+            let wrote_us = wrote_us.get().expect("CONTROL: one of them waited");
+            let after_us = sim.clock().now_us() - wrote_us;
+            let most_us = wz_runtime_coop::session_drive::LOOK_US;
+            assert!(after_us < most_us, "{after_us} us, seed {seed:#x}");
         });
     }
 
@@ -4146,7 +4335,7 @@ mod stalled_link {
     /// it waits on nothing that moves), or one left counted in the line.
     #[test]
     fn a_blocking_publish_behind_a_line_that_does_not_move_expires_at_its_deadline() {
-        let tick_us = crate::engine::ROOM_LOOK_MS * 1_000;
+        let tick_us = wz_runtime_coop::session_drive::LOOK_US;
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
@@ -4420,7 +4609,7 @@ mod stalled_link {
                 let ceiling = (tx_queue.wait_before_drop_us
                     + tx_queue.max_wait_before_drop_fragments_us)
                     .min(left_us)
-                    + crate::engine::ROOM_LOOK_MS * 1_000;
+                    + wz_runtime_coop::session_drive::LOOK_US;
                 let dropped = droppable_chain_on_a_link(seed, tx_queue, ChainRoom::Never);
                 assert!(
                     (floor..=ceiling).contains(&dropped.took_us),

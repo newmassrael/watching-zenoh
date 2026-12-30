@@ -1357,6 +1357,10 @@ fn lay_link_told<S: MulticastSocket>(
             },
         )?;
     }
+    #[cfg(feature = "host-multicast")]
+    if !states_receive_buffer(cfg) {
+        widen_receive(&read.socket, &write.socket);
+    }
     // The link sends on this socket alone, so it alone is marked, as upstream's link marks its own.
     #[cfg(all(feature = "host-multicast", feature = "multicast-locator-keys"))]
     if let Some(dscp) = cfg.sends.dscp {
@@ -1378,6 +1382,52 @@ fn lay_link_told<S: MulticastSocket>(
         #[cfg(feature = "host-multicast")]
         stands,
     })
+}
+
+/// The bytes a group's joined socket is asked to hold where its locator states none: two of the
+/// longest message a session rejoins, as two members that each put one at the same moment send
+/// them, the socket hearing its own node's datagrams too. Each byte is counted twice, as a host
+/// charges a datagram for more than its bytes: Winsock's default (65,536) was measured full at 28
+/// datagrams of 1,441 bytes, so some 900 to 990 beside each, less than the bytes of a fragment that
+/// fills an Ethernet frame. A Linux host charges about as much, and doubles what it is asked for.
+#[cfg(feature = "host-multicast")]
+const GROUP_RECEIVE_BYTES: u32 = {
+    let two = wz_session_core::caps::PICO_FRAG_MAX_BYTES.saturating_mul(2);
+    let charged = two.saturating_mul(2);
+    if charged < i32::MAX as usize {
+        charged as u32
+    } else {
+        i32::MAX as u32
+    }
+};
+
+/// Whether `cfg` states the receive buffer of its joined socket, which is then the one it holds.
+#[cfg(feature = "host-multicast")]
+fn states_receive_buffer(cfg: &SocketConfig<'_>) -> bool {
+    #[cfg(feature = "stream-socket-buffers")]
+    {
+        cfg.buffers.receive.is_some()
+    }
+    #[cfg(not(feature = "stream-socket-buffers"))]
+    {
+        let _ = cfg;
+        false
+    }
+}
+
+/// Have the joined socket `read` hold [`GROUP_RECEIVE_BYTES`] where it holds less, or as much of
+/// them as the host allows. `write`, on which nothing is read, is asked first: a host whose bound on
+/// what a program may ask for is under its own default would leave `read` with less than it has.
+#[cfg(feature = "host-multicast")]
+fn widen_receive<S: MulticastSocket>(read: &S, write: &S) {
+    let held = read.receive_room().bytes;
+    if held >= GROUP_RECEIVE_BYTES {
+        return;
+    }
+    write.ask_receive_buffer(GROUP_RECEIVE_BYTES);
+    if write.receive_room().bytes > held {
+        read.ask_receive_buffer(GROUP_RECEIVE_BYTES);
+    }
 }
 
 /// Give `socket` the buffers a group's locator states, refused on a stack that sizes no socket: a key
@@ -4356,6 +4406,10 @@ mod tests {
             /// The code a membership is refused with, 0 for none.
             refuses: core::cell::Cell<c_int>,
             egress: core::cell::Cell<Option<GroupInterface>>,
+            /// The bytes its receive buffer holds, `None` for a host that does not say.
+            receives: core::cell::Cell<Option<u32>>,
+            /// The most it holds of what it is asked for, `None` for a host that refuses.
+            allows: Option<u32>,
         }
 
         std::thread_local! {
@@ -4398,6 +4452,12 @@ mod tests {
                 false
             }
 
+            fn receive_room(&self) -> wz_runtime_coop::udp_link::ReceiveRoom {
+                use wz_runtime_coop::udp_link::ReceiveRoom;
+                let bytes = self.receives.get();
+                bytes.map_or(ReceiveRoom::UNTOLD, |bytes| ReceiveRoom { bytes, beside: 1 })
+            }
+
             fn recv_waiting_by(
                 &self,
                 _right: wz_runtime_coop::read_right::ReadRight<'_>,
@@ -4437,6 +4497,8 @@ mod tests {
                     joins: core::cell::RefCell::default(),
                     refuses: core::cell::Cell::new(0),
                     egress: core::cell::Cell::new(None),
+                    receives: core::cell::Cell::new(None),
+                    allows: None,
                 })
             }
 
@@ -4462,6 +4524,12 @@ mod tests {
 
             fn source_toward(&self, _to: SocketAddr) -> Result<SocketAddr, PosixNetError> {
                 Ok(self.local())
+            }
+
+            fn ask_receive_buffer(&self, bytes: u32) {
+                if let Some(most) = self.allows {
+                    self.receives.set(Some(bytes.min(most)));
+                }
             }
 
             fn interface_family() -> PosixNetError {
@@ -4579,6 +4647,36 @@ mod tests {
                 let asked = half.read.as_ref().expect("the socket it had").joins.take();
                 let reached = if refuses == libc::ENODEV { 1 } else { every.len() };
                 assert_eq!(asked, every[..reached], "{case}");
+            }
+        }
+
+        /// A joined socket is widened to two of the longest messages, or to what its host allows of
+        /// them, and never to less than it has. Turned red by a socket left on a default that is
+        /// smaller, by one that loses a larger one, and by a refusal that changes what it holds.
+        #[test]
+        fn a_joined_socket_is_widened_to_two_messages_and_never_narrowed() {
+            let widened = |holds, allows| {
+                let [read, write] = [(); 2].map(|()| {
+                    let socket = NoHost::bind_shared(SocketAddr::from((GROUP, 7446)));
+                    NoHost {
+                        receives: core::cell::Cell::new(holds),
+                        allows,
+                        ..socket.expect("a socket of no host")
+                    }
+                });
+                widen_receive(&read, &write);
+                read.receives.get()
+            };
+            let (asked, small) = (GROUP_RECEIVE_BYTES, GROUP_RECEIVE_BYTES / 4);
+            for (holds, allows, held) in [
+                (Some(small), Some(u32::MAX), Some(asked)),
+                (Some(small), Some(2 * small), Some(2 * small)),
+                (Some(2 * small), Some(small), Some(2 * small)),
+                (Some(small), None, Some(small)),
+                (Some(2 * asked), Some(u32::MAX), Some(2 * asked)),
+                (None, None, None),
+            ] {
+                assert_eq!(widened(holds, allows), held, "{holds:?} {allows:?}");
             }
         }
 
@@ -4747,8 +4845,9 @@ mod tests {
 
     /// A link whose locator states the buffers of its sockets has its joined socket hold the receive
     /// buffer and its sender the send buffer, read back from the kernel, each other buffer left the
-    /// host's, as both are of a link that states none (the CONTROL). Turned red by a link that opens
-    /// on the host's buffers whatever its locator states.
+    /// host's, and one that states none holds no smaller receive buffer than a socket the host opens.
+    /// Turned red by a link that opens on the host's buffers whatever its locator states, and by one
+    /// widened past the receive buffer its locator states.
     #[cfg(feature = "stream-socket-buffers")]
     #[test]
     #[cfg_attr(
@@ -4769,8 +4868,17 @@ mod tests {
                     .map(|name| option(socket, libc::SOL_SOCKET, name, -1))
             })
         };
-        let host = held(StreamBuffers::NONE);
-        assert!(host.as_flattened().iter().all(|bytes| *bytes > 0));
+        let plain = PosixUdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .expect("a socket on the loopback");
+        let host = [libc::SO_RCVBUF, libc::SO_SNDBUF]
+            .map(|name| option(&plain, libc::SOL_SOCKET, name, -1));
+        assert!(host.iter().all(|bytes| *bytes > 0));
+        let [[unstated, read_sends], [_, write_sends]] = held(StreamBuffers::NONE);
+        assert_eq!([read_sends, write_sends], [host[1]; 2]);
+        assert!(
+            unstated >= host[0],
+            "{unstated} against the host's {host:?}"
+        );
         // A Linux host doubles what it is asked for, for the records it charges.
         let given = |asked: c_int| {
             if cfg!(any(target_os = "linux", target_os = "android")) {
@@ -4779,13 +4887,13 @@ mod tests {
                 asked
             }
         };
-        let [[_, read_sends], [write_receives, _]] = host;
+        let [host_receives, host_sends] = host;
         assert_eq!(
             held(StreamBuffers {
                 send: Some(16_384),
                 receive: Some(40_960),
             }),
-            [[given(40_960), read_sends], [write_receives, given(16_384)]]
+            [[given(40_960), host_sends], [host_receives, given(16_384)]]
         );
     }
 

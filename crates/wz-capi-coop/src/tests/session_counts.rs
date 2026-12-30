@@ -202,6 +202,7 @@ fn a_sessions_counts_keep_what_its_lost_links_counted() {
     feature = "push"
 ))]
 mod of_a_group {
+    use wz_capi_port::PeerLists;
     use wz_runtime_coop::udp_link::DatagramSocket;
     use wz_session_core::frame_encode::{build_fragment_wire, encode_frame_with_push};
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
@@ -259,6 +260,13 @@ mod of_a_group {
     fn frame(sn: u64, reliable: bool) -> Vec<u8> {
         let push = build_push_literal("demo/counted", b"v").expect("a put");
         encode_frame_with_push(sn, push, reliable)
+    }
+
+    /// A frame of one put of `value`, numbered `sn`.
+    #[cfg(feature = "queryable")]
+    fn frame_of(sn: u64, value: &[u8]) -> Vec<u8> {
+        let push = build_push_literal("demo/counted", value).expect("a put");
+        encode_frame_with_push(sn, push, true)
     }
 
     /// A member of the group under `rule`, which holds `members` others at most.
@@ -392,6 +400,133 @@ mod of_a_group {
                 3,
                 "one that left, and not met since",
             );
+            SessionDrive::close(&*member);
+        });
+    }
+
+    /// Each message of a member that the session let go of for its length is counted once: a put and a
+    /// query on a key one byte past the longest the session composes, named by a number and the rest of
+    /// the key, and a message in fragments past the longest it rejoins, whatever fragments of it follow
+    /// the one that took it past. The CONTROLs are a put on the longest key and a message in fragments
+    /// within the bound. Turned red by a drop that is told in the log alone (`dropped::tell` with no
+    /// `dropped::count`), or by one counted at each fragment.
+    #[cfg(feature = "queryable")]
+    #[test]
+    fn each_message_of_a_member_past_the_sessions_lengths_is_counted_once() {
+        use wz_session_core::caps::PEER_KEYEXPR_BYTES;
+        use wz_session_core::driver_loop::OwedToProjection;
+        use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_request};
+        use wz_session_core::push_build::build_push_aliased;
+        use wz_session_core::request_build::build_request_query;
+        use wz_session_core::wire_key::WireKey;
+        use wz_session_core_test_support as fx;
+        /// The longest message the session rejoins.
+        const LONGEST: usize = 3_000;
+        // A build that projects a message the lent form does not represent hands it.
+        if OwedToProjection::BUILT {
+            return;
+        }
+        let past = "k".repeat(PEER_KEYEXPR_BYTES - "demo/".len() - "/x".len());
+        let base = format!("demo/{past}");
+        let key = |rest| WireKey::from_parts(7, Some(rest)).expect("a key by its number");
+        // The records of a frame, behind its header and its number of one byte.
+        let message = |value: &[u8]| frame_of(0, value)[2..].to_vec();
+        let (within, over) = (message(&[1; LONGEST - 100]), message(&[2; 2 * LONGEST]));
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let member = open_member_under(
+                &sim,
+                SESSION_HOST,
+                0xa1,
+                |config| config.link_rx.max_message_size = LONGEST,
+                |_| {},
+            );
+            let mut node = Node::new(7);
+            let dropped = |what: &str, messages: u64| {
+                let counts = SessionApi::session_counts(&*member).expect("an open session");
+                let others = (counts.unread_key_dropped, counts.frames_missed);
+                assert_eq!(
+                    (counts.messages_dropped, others),
+                    (messages, (0, 0)),
+                    "{what} (seed {seed:#x})"
+                );
+            };
+            let join = node.join(0, 0);
+            node.sends(&sim, &member, &join);
+            let declares = fx::declare_envelope_decl_kexpr(fx::decl_kexpr(7, &base));
+            let declares = encode_frame_with_declare(0, fx::stamped(declares), true);
+            node.sends(&sim, &member, &declares);
+            let put = |sn, rest| {
+                let push = build_push_aliased(7, Some(rest), b"v").expect("a put");
+                encode_frame_with_push(sn, push, true)
+            };
+            let query = |sn, rest| {
+                let query = build_request_query(5, key(rest)).expect("a query");
+                encode_frame_with_request(sn, query, true)
+            };
+            for (what, datagram, messages) in [
+                ("a put on the longest key", put(1, "/x"), 0),
+                ("a put one byte past it", put(2, "/xx"), 1),
+                ("a query one byte past it", query(3, "/xx"), 2),
+            ] {
+                node.sends(&sim, &member, &datagram);
+                dropped(what, messages);
+            }
+            let mut sn = 4;
+            for (what, message, messages) in [
+                ("fragments within the bound", &within, 2),
+                ("fragments past the bound", &over, 3),
+                ("fragments past it again", &over, 4),
+            ] {
+                let parts: Vec<&[u8]> = message.chunks(1_000).collect();
+                for (at, part) in parts.iter().enumerate() {
+                    let more = at + 1 < parts.len();
+                    let fragment = build_fragment_wire(sn, part, true, more, at == 0, false, None);
+                    node.sends(&sim, &member, &fragment);
+                    sn += 1;
+                }
+                dropped(what, messages);
+            }
+            node.sends(&sim, &member, &frame(sn, true));
+            dropped("CONTROL: a put after them", 4);
+            SessionDrive::close(&*member);
+        });
+    }
+
+    /// Each frame and each fragment of a node the session let go of as its lease ran out is counted
+    /// until its next JOIN, whichever node came meanwhile. The CONTROL is the frame of a node never
+    /// met. Turned red by frames counted of a node the table turned away alone
+    /// (`MulticastDispatcher::turned_away_head`).
+    #[test]
+    fn each_frame_of_a_node_let_go_of_by_its_lease_is_counted_until_its_join() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let member = member(&sim, GroupJoinRule::Pico, 2);
+            let [mut silent, mut other] = [7, 8].map(Node::new);
+            let says = |node: &mut Node, datagram: &[u8], refused: u64, what: &str| {
+                node.sends(&sim, &member, datagram);
+                assert_eq!(unread(&member), (0, refused), "{what} (seed {seed:#x})");
+            };
+            let part = build_fragment_wire(2, b"a part", true, true, true, false, None);
+            let join = silent.join(0, 0);
+            says(&mut silent, &join, 0, "a node with a row");
+            says(&mut silent, &frame(0, true), 0, "its frame");
+            sim.advance_ms(params(7).lease_ms + 1_000);
+            sim.rest(&member);
+            assert_eq!(
+                member.group_member_zids().len(),
+                0,
+                "CONTROL: it is let go of"
+            );
+            says(&mut silent, &frame(1, true), 1, "its frame");
+            says(&mut silent, &part, 2, "its fragment");
+            says(&mut other, &frame(0, true), 2, "CONTROL: one not met yet");
+            let join = other.join(0, 0);
+            says(&mut other, &join, 2, "another node takes a row");
+            says(&mut silent, &frame(3, true), 3, "one more of its frames");
+            let join = silent.join(4, 0);
+            says(&mut silent, &join, 3, "it is back");
+            says(&mut silent, &frame(4, true), 3, "its frame is read");
             SessionDrive::close(&*member);
         });
     }

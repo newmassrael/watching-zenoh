@@ -231,7 +231,8 @@ fn a_run_of_callbacks_leaves_the_session_a_member_of_its_group() {
 
 /// What a group's member and a link's peer put is each heard within a round of the calls the other's
 /// values make, however many of those wait, in one datagram or each in its own, and long as each takes,
-/// and every one of those is handed. Turned red by a step of either that reads on past a call that took
+/// and every one of those is handed. A read makes passes over the rows while they hold more, and each
+/// pass is no longer. Turned red by a step of either that reads on past a call that took
 /// long (`Session::step_ends`), and by a group's datagram left at such a call and read again by no later
 /// step.
 #[cfg(wz_keeps_between)]
@@ -270,10 +271,13 @@ fn a_group_and_a_link_each_wait_for_one_call_of_the_others_values() {
             }
             let clock = sim.clock();
             let mut puts = Vec::new();
-            let (mut read_at, mut longest_us) = (clock.now_us(), 0);
+            // Each pass turns the group's row once.
+            let passes = || scene.own.takes.group_row_turns.load(Ordering::Relaxed) as u64;
+            let (mut read_at, mut passed, mut longest_us) = (clock.now_us(), passes(), 0);
             sim.reads_until(&scene.own, "every call", || {
-                longest_us = longest_us.max(clock.now_us() - read_at);
-                read_at = clock.now_us();
+                let made = (passes() - passed).max(1);
+                longest_us = longest_us.max((clock.now_us() - read_at) / made);
+                (read_at, passed) = (clock.now_us(), passes());
                 let all = heard.load(Ordering::SeqCst) == puts.len();
                 if called.load(Ordering::SeqCst) == CALLS {
                     return all;
@@ -290,7 +294,7 @@ fn a_group_and_a_link_each_wait_for_one_call_of_the_others_values() {
             // What came as the step began waits for all of it, whichever row is read first.
             assert!(
                 longest_us <= 2 * LASTS_MS * 1_000,
-                "a read of {longest_us} us under the calls of {from:?}, in one datagram: {together} \
+                "a pass of {longest_us} us under the calls of {from:?}, in one datagram: {together} \
                  (seed {seed:#x})"
             );
             let at = late_us.lock().unwrap();

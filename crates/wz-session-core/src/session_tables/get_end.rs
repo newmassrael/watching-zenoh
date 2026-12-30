@@ -119,7 +119,7 @@ impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
             GetFate::TimedOut => timeout_reply(rid),
             GetFate::Unasked => link_full_reply(rid),
             GetFate::Short => reply_lost_reply(rid),
-            GetFate::Holed => answer_cut_reply(rid),
+            GetFate::Holed | GetFate::HoledEarlier => answer_cut_reply(rid),
             GetFate::Unlinked => not_linked_reply(rid),
             _ => link_lost_reply(rid),
         })
@@ -169,7 +169,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             row.give_fate(stop);
         }
         let end = row.fate();
-        let expose = row.expose;
+        let expose = row.shows_time();
         let told = end.cut_short() && ender.tells_cut();
         #[cfg(feature = "storage-profile")]
         let held = {

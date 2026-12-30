@@ -43,6 +43,7 @@ typedef uint8_t zext_declaration_kind_t;
  * @arm(multi-threaded)
  * The example periodic.c runs it.
  * @arm-end
+ * The example group_cycle.c steps a member of a group that sends at set times.
  *
  *   1 open       z_open.
  * @arm(multi-threaded)
@@ -64,7 +65,8 @@ typedef uint8_t zext_declaration_kind_t;
  *   4 each cycle zp_batch_start, the cycle's puts, zp_batch_flush: the puts
  *                leave together at the flush, and the window stays open.
  * @arm(single-threaded)
- *                Then zp_spin_once, or zext_session_step where it is built.
+ *                Then zext_session_step with the milliseconds until the next
+ *                cycle, or zp_spin_once, which is told no time.
  * @arm-end
  * @arm(multi-threaded)
  *                In a session opened without the read task: then
@@ -160,13 +162,16 @@ typedef struct zext_session_step_report_t {
  *   while (ms_until_next() == 0) {
  *       send_the_value();
  *   }
+ *
+ * A program that sends often in a group steps so: each node reads the others
+ * between its own values, and none has more than what is due to send at once.
  * @arm(single-threaded)
- * zp_spin_once is told no such time: with nothing to read it waits as long as
- * the config has a read wait, 100 ms unless stated, and a value that falls due
- * meanwhile is late by as much. Where several nodes of a group are stepped so,
- * the first value of one wakes the others, and all send at once what each
- * owes: more than a node's receive buffer may hold, and its system drops the
- * rest.
+ * zp_spin_once is told no such time and keeps zenoh-pico's promise: with
+ * nothing to read it waits as long as the config has a read wait, 100 ms
+ * unless stated, and a value that falls due meanwhile is late by as much.
+ * Where several nodes of a group are stepped so, the first value of one wakes
+ * the others, and all send at once what each owes: more than a node's receive
+ * buffer may hold, and its system drops the rest.
  * @arm-end
  *
  * A reply its callbacks make waits for nothing under either drive: since
@@ -179,8 +184,9 @@ typedef struct zext_session_step_report_t {
  * its z_open_options_t, then a step each cycle where the read task would run.
  * @arm-end
  * @arm(single-threaded)
- * There is no read task: the step is zp_spin_once with a bound on its wait and
- * a report, and the program may use either.
+ * There is no read task, so no step answers ZEXT_ERR_READ_TASK_RUNS: the step
+ * is zp_spin_once with a bound on its wait and a report, and the program may
+ * use either.
  * @arm-end
  * Of steps made from two threads at once, one steps the session and the other
  * reads nothing and returns Z_OK at once, its report written, as a step made

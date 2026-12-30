@@ -15,9 +15,9 @@ use wz_session_core::bounded::ZeroEmpty;
 use wz_session_core::sink::SampleRef;
 
 use super::state::{numbered_key, sn_follows};
-use crate::advanced_cache::records::{at, back_of, give, set_back, set_next, take};
 #[cfg(feature = "advanced-history")]
-use crate::advanced_cache::records::{is_answered, mark_answered};
+use crate::advanced_cache::records::{answered, mark_answered, Answered};
+use crate::advanced_cache::records::{at, back_of, give, set_back, set_next, take};
 use crate::advanced_cache::records::{CacheTable, Chain, Record};
 
 /// The samples one source holds back, as a search tree of their records by their keys in the source's
@@ -631,24 +631,41 @@ impl Held {
         self.place_of(tree, order, key).is_some()
     }
 
-    /// An answer brought the sample at `time` that `tree` holds, whichever way it came first.
+    /// An answer brought the sample under `key` that `tree` holds in `order`, whichever way it came first,
+    /// having lost something right before it where `loose` says so, and `before` is what the answers said
+    /// of it until now: whether this is the first to say that nothing is missing there.
     #[cfg(feature = "advanced-history")]
-    pub(crate) fn answered(&mut self, tree: &Tree, time: u64) {
-        if let Some((_, id)) = self.place_of(tree, Order::Time, time) {
-            mark_answered(at(self.area, id), true);
-        }
+    pub(crate) fn answered(
+        &mut self,
+        tree: &Tree,
+        (order, key): (Order, u64),
+        loose: bool,
+        before: Option<Answered>,
+    ) -> bool {
+        let Some((_, id)) = self.place_of(tree, order, key) else {
+            return false;
+        };
+        let record = at(self.area, id);
+        let before = before.unwrap_or_else(|| answered(record));
+        let now = match before {
+            Answered::Linked => Answered::Linked,
+            _ if loose => Answered::Loose,
+            _ => Answered::Linked,
+        };
+        mark_answered(record, now);
+        before == Answered::Loose && now == Answered::Linked
     }
 
-    /// Each sample `tree` holds by its time is to be brought by an answer again ([`Self::answered`]).
+    /// Run `with` over each record `tree` holds, in `order`.
     #[cfg(feature = "advanced-history")]
-    pub(crate) fn unanswered(&mut self, tree: &Tree) {
-        let mut next = self.first(tree, Order::Time);
-        while let Some((time, id)) = next {
-            mark_answered(at(self.area, id), false);
+    fn each_held(&self, tree: &Tree, order: Order, mut with: impl FnMut(NonNull<Record>)) {
+        let mut next = self.first(tree, order);
+        while let Some((key, id)) = next {
+            with(at(self.area, id));
             let (mut below, mut after) = (tree.root, None);
             while let Some(id) = below {
-                let held = self.key_at(id, Order::Time);
-                below = if held > time {
+                let held = self.key_at(id, order);
+                below = if order.follows(key, held) {
                     after = Some((held, id));
                     back_of(self.area, id)
                 } else {
@@ -659,11 +676,32 @@ impl Held {
         }
     }
 
-    /// The time of the first record of `tree`, where an answer brought it ([`Self::answered`]).
+    /// Each sample `tree` holds by its time is to be brought by an answer again ([`Self::answered`]).
+    #[cfg(feature = "advanced-history")]
+    pub(crate) fn unanswered(&mut self, tree: &Tree) {
+        self.each_held(tree, Order::Time, |record| {
+            mark_answered(record, Answered::Not);
+        });
+    }
+
+    /// What the answers said of the samples `tree` holds, taken together: that something is missing before
+    /// one of them, or before none, or nothing where they brought none.
+    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
+    pub(crate) fn all_answered(&self, tree: &Tree, order: Order) -> Answered {
+        let mut all = Answered::Not;
+        self.each_held(tree, order, |record| match (all, answered(record)) {
+            (_, Answered::Not) | (Answered::Loose, _) => {}
+            (_, one) => all = one,
+        });
+        all
+    }
+
+    /// The time of the first record of `tree`, where an answer brought it and nothing is missing before it
+    /// ([`Self::answered`]).
     #[cfg(feature = "advanced-history")]
     pub(crate) fn first_answered(&self, tree: &Tree) -> Option<u64> {
         let (time, id) = self.first(tree, Order::Time)?;
-        is_answered(at(self.area, id)).then_some(time)
+        (answered(at(self.area, id)) == Answered::Linked).then_some(time)
     }
 
     /// Whether `name` is the first the notes from `first` on were given, and its samples came in the order
@@ -793,15 +831,21 @@ impl Held {
             None => before?,
         };
         #[cfg_attr(not(feature = "advanced-history"), allow(unused_mut))]
-        let mut answered = false;
+        let mut brought = false;
         if let Some(kept) = self.take_at(tree, order, goes) {
             #[cfg(feature = "advanced-history")]
             {
-                answered = is_answered(at(self.area, kept.0));
+                brought = self.answer_of(&kept) != Answered::Not;
             }
             self.let_go(kept);
         }
-        Some((goes, answered))
+        Some((goes, brought))
+    }
+
+    /// What the answers said of the record `kept` holds ([`Self::answered`]).
+    #[cfg(feature = "advanced-history")]
+    pub(crate) fn answer_of(&self, kept: &Kept) -> Answered {
+        answered(at(self.area, kept.0))
     }
 
     /// The key `order` reads off the record `kept` holds.

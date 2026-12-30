@@ -386,34 +386,6 @@ impl<'a> GroupsPass<'a> {
     }
 }
 
-/// What a put's legs on its groups leave to the legs beside them (`Session::put_on_group_rows`).
-#[cfg(all(wz_face_places, feature = "group"))]
-pub(super) struct GroupsLeft {
-    /// The groups that had no room for the put: those that refused one that may not be dropped, no
-    /// group having taken it, or, with a [`Self::sender`], those it is still to wait for.
-    pub(super) refused: DroppedOn,
-    /// Whether the put waits for its groups and its links together.
-    #[cfg(all(wz_send_waits, feature = "multicast-beside-unicast"))]
-    pub(super) beside: bool,
-    /// The name of the put's sends on the groups it is still to wait for, zero where it waits for none.
-    #[cfg(all(wz_send_waits, feature = "multicast-beside-unicast"))]
-    pub(super) sender: u64,
-}
-
-#[cfg(all(wz_face_places, feature = "group"))]
-impl GroupsLeft {
-    /// Of a put whose groups wait by themselves.
-    pub(super) fn alone() -> Self {
-        Self {
-            refused: DroppedOn::none(0),
-            #[cfg(all(wz_send_waits, feature = "multicast-beside-unicast"))]
-            beside: false,
-            #[cfg(all(wz_send_waits, feature = "multicast-beside-unicast"))]
-            sender: 0,
-        }
-    }
-}
-
 /// The groups a put waits for in the one wait of its links (`Session::pass_groups_behind`).
 #[cfg(all(
     wz_face_places,
@@ -426,11 +398,9 @@ pub(super) struct GroupsBehind<'a> {
     /// The links' wait.
     wait: &'a super::room_wait::SendWait,
     /// Those that had no room for the first pass.
-    pub(super) found: DroppedOn,
+    pub(super) found: &'a DroppedOn,
     /// What the groups came to.
     pub(super) sent: GroupsSent,
-    /// Those that refused the put once its wait there was spent.
-    pub(super) refused: DroppedOn,
 }
 
 #[cfg(all(
@@ -440,25 +410,24 @@ pub(super) struct GroupsBehind<'a> {
     feature = "multicast-beside-unicast"
 ))]
 impl<'a> GroupsBehind<'a> {
-    /// The groups `left` names, on which the first pass of `put` came to `sent`, waited for in `wait`.
+    /// The groups `found` names, on which the first pass of `put`, its sends named by `sender`, came to
+    /// `sent`, waited for in `wait`.
     pub(super) fn of(
         put: &'a GroupPut<'a>,
         reached: Option<&'a super::filter_scope::GroupPlaces>,
-        wait: &'a super::room_wait::SendWait,
-        left: &GroupsLeft,
-        sent: GroupsSent,
+        (wait, sender): (&'a super::room_wait::SendWait, u64),
+        (found, sent): (&'a DroppedOn, GroupsSent),
     ) -> Self {
         Self {
             legs: GroupLegs {
                 put,
                 reached,
                 drops: None,
-                sender: left.sender,
+                sender,
             },
             wait,
-            found: left.refused,
+            found,
             sent,
-            refused: DroppedOn::none(0),
         }
     }
 }
@@ -8532,6 +8501,10 @@ fn carries_datagrams<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engi
         .is_some_and(|kind| !kind.is_streamed())
 }
 
+/// What the links a wait reads on are told it, for the wait to name (`Session::read_on`).
+#[cfg(wz_reads_on)]
+type InputNames<'n> = &'n mut dyn FnMut(Option<wz_runtime_coop::session_drive::WaitOn>);
+
 /// The pump of the row `read`, `None` while none is written.
 #[inline(always)]
 fn pump_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
@@ -8541,6 +8514,24 @@ fn pump_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallback
     // SAFETY: the records are held exactly while the pump is written in its place
     // (`Session::place_link_session`, `drop_receive`).
     Some(unsafe { read.rx().link() })
+}
+
+/// A turn that reads the peer of the row `read` out, for its answer too where the link's session asked
+/// it (`SessionDatagramLink::read_out_turn`, `SessionDatagramLink::asking_turn`); one of no link has
+/// ended.
+#[inline]
+fn read_out_link<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    read: &RowRead<L, C, Abi>,
+    now_us: u64,
+) -> wz_runtime_coop::session_drive::CloseTurn {
+    use wz_runtime_coop::session_drive::{CloseTurn, SessionDatagramLink};
+    let Some(pump) = pump_of(read) else {
+        return CloseTurn::Ended;
+    };
+    match records_of(read).and_then(|records| records.actions.end_question()) {
+        Some(question) => pump.link().asking_turn(&question, true, now_us),
+        None => pump.link().read_out_turn(now_us),
+    }
 }
 
 /// The session of the link `actions` reach while it stands, as [`stands_of`] reads it: a face's
@@ -18249,9 +18240,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let by_rows = seat.is_some();
         if by_rows {
             self.close_rows(&mut HoldersWait::none(), |_, read| {
-                if let Some(pump) = pump_of(read) {
-                    self.read_out_turn(pump.link(), now_us);
-                }
+                self.read_out_turn(read, now_us);
                 true
             });
         } else if mine {
@@ -18334,7 +18323,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut reads = false;
         let whole = self.close_rows(wait, |_, read| {
             let still = pump_of(read).is_some_and(|pump| {
-                let turn = self.read_out_turn(pump.link(), now_us);
+                let turn = self.read_out_turn(read, now_us);
                 let still = matches!(turn, CloseTurn::Reads { .. });
                 #[cfg(wz_reads_out_beside)]
                 let still = still || matches!(turn, CloseTurn::Owes { .. });
@@ -18362,7 +18351,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .1
     }
 
-    /// A turn that reads the peer of `link` out (`SessionDatagramLink::read_out_turn`), its row's
+    /// A turn that reads the peer of the row `read` out ([`read_out_link`]), its row's
     /// read slot held by the caller. The turn writes on the link and ends it, and a session its
     /// links ended has rows a program's put or its close may be writing on beside this walk: where
     /// a link's send half keeps no hold of its own, the session's send lock, which each of those is
@@ -18370,12 +18359,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline]
     fn read_out_turn(
         &self,
-        link: &impl wz_runtime_coop::session_drive::SessionDatagramLink,
+        read: &RowRead<L, C, Abi>,
         now_us: u64,
     ) -> wz_runtime_coop::session_drive::CloseTurn {
         #[cfg(all(wz_send_lock, wz_in_place))]
         let _send = self.send_held();
-        link.read_out_turn(now_us)
+        read_out_link(read, now_us)
     }
 
     /// Close each row whose slot is free and which `keeps` answers `false` for
@@ -21811,6 +21800,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if router.is_some() && front.owed_write && !face.site.facts().owes_write() {
             self.owe_router_room();
         }
+        // Nor is a send that sleeps for the link's room told of it where the stack is full again by the
+        // time it looks. The wait of the read's own for what it owes asks what was taken itself, and
+        // rings (`Self::owed_until`).
+        #[cfg(all(wz_behind_waiters, wz_runtime_link_owes))]
+        if self.rooms.any_lined() {
+            cold_path();
+            #[cfg(wz_owes_answers)]
+            let asked = face.words.owes.word().waits_room();
+            #[cfg(not(wz_owes_answers))]
+            let asked = false;
+            if !asked
+                && pump_of(read).is_some_and(|pump| SessionDatagramLink::took_owed(pump.link()))
+            {
+                self.rooms.ring();
+            }
+        }
         // The router may hold back what the face's walk fed it: the face is not read again until
         // it is let go.
         #[cfg(feature = "router")]
@@ -22996,6 +23001,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let moved = pump_of(read).is_some_and(|pump| SessionDatagramLink::took_owed(pump.link()));
         #[cfg(not(wz_runtime_link_owes))]
         let moved = false;
+        #[cfg(all(wz_behind_waiters, wz_runtime_link_owes))]
+        if moved && self.rooms.any_lined() {
+            self.rooms.ring();
+        }
         face.mark_owed(now_us, self.owed_wait_on(read), moved, &|| {
             #[cfg(wz_runtime_link_owes)]
             if let Some(counts) =
@@ -23228,6 +23237,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(test)]
         self.takes.owed_place_waits.fetch_add(1, Ordering::Relaxed);
+        // Goes after the places are let go of, as it tells the other links' readers.
+        #[cfg(feature = "replay-cache")]
+        let wake = || self.wake_kept();
+        #[cfg(feature = "replay-cache")]
+        let takes;
         #[cfg(wz_place_waits)]
         let Some(turn) = self.try_place_turn() else {
             return;
@@ -23256,7 +23270,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // before that one.
         // One asked for from here on is left for the look its asker brings.
         #[cfg(feature = "replay-cache")]
-        let takes = (face.words.owes.asks_room()).then(|| self.answered.takes_room());
+        {
+            takes = (face.words.owes.asks_room()).then(|| self.answered.takes_room(&wake));
+        }
         #[cfg(feature = "replay-cache")]
         let asked = takes.is_some() && self.answers_owed.take_room(&face.words.owes);
         #[cfg(feature = "replay-cache")]
@@ -27047,10 +27063,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// reader of its own; where the thread is an owner, the others once every owner waits so
     /// (`OwnerPool::none_left_to_read`), and those of the pool's other sessions with them
     /// (`Self::read_owned_on`); and where it is none, those no owner holds.
+    ///
+    /// `names` is told, of each link looked at, what a wait for more of its input names, and `None`
+    /// where no wait finds that: its peer left, or another thread holds its read.
     #[cfg(wz_reads_on)]
     #[cold]
     #[inline(never)]
-    pub(super) fn read_on(&self, at: usize) {
+    pub(super) fn read_on(&self, at: usize, names: InputNames<'_>) {
         #[cfg(wz_owners)]
         let (alone, owner) = (self.pool().none_left_to_read(), self.owner_turns_here());
         #[cfg(wz_owners)]
@@ -27068,10 +27087,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(wz_owners))]
         let left = |_: usize| true;
-        self.read_links_on(at, &left);
+        self.read_links_on(at, &left, names);
         #[cfg(wz_owners)]
-        if alone && owner {
-            self.pool().read_others_on(self.pooled_at());
+        if alone && owner && self.pool().read_others_on(self.pooled_at()) {
+            // Another session's links, which this one's waits name none of.
+            names(None);
         }
     }
 
@@ -27089,7 +27109,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 true
             })
         };
-        self.read_links_on(usize::MAX, &left);
+        self.read_links_on(usize::MAX, &left, &mut |_| {});
     }
 
     /// Read on the link at place `at` and those of the faces `left` names. What comes lies in each
@@ -27099,7 +27119,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_reads_on)]
     #[cold]
     #[inline(never)]
-    fn read_links_on(&self, at: usize, left: &dyn Fn(usize) -> bool) {
+    fn read_links_on(&self, at: usize, left: &dyn Fn(usize) -> bool, names: InputNames<'_>) {
         let mut moved = false;
         for face in self.direct.walked() {
             let own = face.at() == at;
@@ -27113,11 +27133,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 RowKind::Group if !own => {
                     self.read_group_on(face);
+                    names(None);
                     continue;
                 }
                 _ => continue,
             }
-            if self.read_face_on(face) {
+            if self.read_face_on(face, names) {
                 moved = true;
                 // Another thread may wait on the link's stack, which holds the input no more.
                 #[cfg(feature = "threads")]
@@ -27145,19 +27166,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "query"
     ))]
     pub(crate) fn reads_on_beside(&self) {
-        self.read_on(usize::MAX);
+        self.read_on(usize::MAX, &mut |_| {});
     }
 
     /// Read the link of `face` ahead where the calling thread holds the face's read, or takes it for
     /// the look (`wz_runtime_coop::faces::read_row_ahead`): whether it holds input nobody was told of,
-    /// or the store some.
+    /// or the store some. A link whose buffer and store are full is one `names` is told nothing of: no
+    /// input is what goes on there.
     #[cfg(wz_reads_on)]
-    fn read_face_on(&self, face: &DirectFace<L, C, Abi>) -> bool {
+    fn read_face_on(&self, face: &DirectFace<L, C, Abi>, names: InputNames<'_>) -> bool {
         #[cfg(wz_leaders)]
         let _slot = if self.sole_reader || self.claim_room.claimed_here(face.at()) {
             None
         } else {
             let Some(slot) = face.try_slot() else {
+                names(None);
                 return false;
             };
             Some(slot)
@@ -27171,15 +27194,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "threads"))]
         let sits = true;
         if !sits {
+            names(None);
             return false;
         }
         let store = RowInput::of(self, face);
-        let told = {
+        let (told, more) = {
             let Some(_turn) = self.look_turn() else {
+                names(None);
                 return false;
             };
             wz_runtime_coop::faces::read_row_ahead(face, &store)
         };
+        match more {
+            Some(true) => names(face.site.facts().wait()),
+            Some(false) => {}
+            None => names(None),
+        }
         self.tell_kept(face, &store) || told
     }
 
@@ -27647,13 +27677,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .is_some_and(|face| self.answers_owed.take_room(&face.words.owes))
     }
 
+    /// A look for the room of a link, for an answer kept past the table, that is under way until what this
+    /// gives goes.
+    #[cfg(all(test, feature = "replay-cache", wz_owes_answers))]
+    pub(crate) fn looks_for_room<'a>(&'a self, went_on: &'a dyn Fn()) -> impl Drop + 'a {
+        self.answered.takes_room(went_on)
+    }
+
     /// Have the reader of each link whose Requests wait look at them again, a run that went on with an
     /// answer having returned. Not of a link whose room is asked for still, by an answer that goes on
     /// there: that room brings the look (`Self::ask_room`), and one before it finds the Requests waiting and
     /// runs the same answer again, which brings the next. Nor of one whose answer a run under way goes on
     /// with, this call inside it among them: its room is not asked for anew yet, and that run's end tells.
     #[cfg(all(feature = "replay-cache", wz_owes_answers))]
-    pub(super) fn wake_kept(&self) {
+    pub(crate) fn wake_kept(&self) {
         for (at, face) in self.direct.slots().enumerate() {
             let kept = u32::try_from(at).is_ok_and(|at| self.request_kept_at(at));
             if let Some(face) = face
@@ -28359,12 +28396,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and is refused where it had no room (`Self::groups_refuse`). Where every send ends in its call it
     /// waits there.
     ///
-    /// `left` names no group as it is lent, and none again but where the put was refused, one that may
-    /// not be dropped, and no group took it: it names those that refused it then, counted by none, for
-    /// the links beside the groups to say whether one took it (`Self::count_groups_refused`). A put that
-    /// waits for its groups `beside` its links comes back from the first pass, those that had no room
-    /// named with its sender: waited for one after the other, a peer at rest on each would hold it for
-    /// a wait each.
+    /// `refused` is empty as it is lent, and empty again but where the put was refused, one that may not
+    /// be dropped, and no group took it: it names those that refused it then, counted by none, for the
+    /// links beside the groups to say whether one took it (`Self::count_groups_refused`). A put that waits
+    /// for its groups `beside` its links comes back from the first pass, those that had no room in
+    /// `refused` and the name of its sends in `beside`, zero where it waits for none: waited for one
+    /// after the other, a peer at rest on each would hold it for a wait each.
     #[cfg(all(wz_face_places, feature = "group"))]
     #[inline(never)]
     pub(super) fn put_on_group_rows(
@@ -28372,9 +28409,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &GroupPut<'_>,
         droppable: bool,
         reached: Option<super::filter_scope::GroupPlaces>,
-        left: &mut GroupsLeft,
+        refused: &mut DroppedOn,
+        #[cfg(all(wz_send_waits, feature = "multicast-beside-unicast"))] beside: Option<&mut u64>,
     ) -> GroupsSent {
-        let refused = &mut left.refused;
         #[cfg(wz_send_waits)]
         let ask = RoomAsk::Tries;
         #[cfg(not(wz_send_waits))]
@@ -28418,8 +28455,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return self.groups_refuse(put, droppable, sent, refused);
             }
             #[cfg(feature = "multicast-beside-unicast")]
-            if left.beside && !self.waits_for_no_room() {
-                left.sender = first.sender;
+            if let Some(beside) = beside.filter(|_| !self.waits_for_no_room()) {
+                *beside = first.sender;
                 return sent;
             }
             return self.groups_lacked_room(
@@ -28623,7 +28660,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// A pass after the first over the groups of `groups`, made beside the pass over the put's links
-    /// that is handed `again` too, its wait `spent` or not: those with no room still put in `no_room`.
+    /// that is handed `again` too, its wait `spent` or not: those with no room still put in `no_room`, and
+    /// in `refused` those that refused the put once its wait there was spent.
     #[cfg(all(
         wz_face_places,
         wz_send_waits,
@@ -28633,6 +28671,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn pass_groups_behind(
         &self,
         groups: &mut GroupsBehind<'_>,
+        refused: &mut DroppedOn,
         spent: bool,
         again: &super::Again,
         no_room: &mut DroppedOn,
@@ -28644,7 +28683,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let (legs, sent) = (&groups.legs, groups.sent);
         let pass = GroupsPass::Waits(groups.wait, Some(again));
-        groups.sent = self.groups_again(legs, ask, pass, sent, no_room, &mut groups.refused);
+        groups.sent = self.groups_again(legs, ask, pass, sent, no_room, refused);
     }
 
     /// A pass of `legs` after the first, as `Self::group_pass` makes it.
@@ -31514,7 +31553,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 if let Some(pump) = pump_of(&held.0) {
                     if let wz_runtime_coop::session_drive::CloseTurn::Reads { due_us } =
-                        pump.link().read_out_turn(now_us)
+                        read_out_link(&held.0, now_us)
                     {
                         let on = pump.link().input_wait();
                         owed(

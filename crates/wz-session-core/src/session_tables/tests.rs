@@ -6566,6 +6566,69 @@ fn an_answer_takes_its_gets_call_or_a_place_beside_it_before_it_is_read() {
     ));
 }
 
+/// A reply let through after a message of the get's face was lost says so, whether it is handed at once or
+/// waited for a call of the get that ran, and no other does: not the one that call hands, nor the next.
+/// Turned red by a loss the waiting reply does not keep, or by one the call that hands what waited tells
+/// of each (`SessionTables::take_waiting`).
+#[cfg(feature = "reply-loss-marks")]
+#[test]
+fn a_loss_is_told_by_a_reply_whether_it_waited_or_not() {
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    if !MAY_TELL_CUT {
+        return;
+    }
+    let mut tables = keys_open(latched_tables());
+    let ask = PendingGetAsk {
+        kind: GetKind::Query,
+        accept: ReplyAcceptance::Any,
+        mode: ConsolidationMode::None,
+        deadline: u64::MAX,
+    };
+    let get = tables.begin_get(ask, latched(1)).unwrap().handle;
+    assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final));
+    let admit = |tables: &mut LatchedTables| {
+        let reply = ReplyRef::new(0, "k/0", ReplyKind::Put, b"1");
+        tables.admit_reply(get, GetKind::Query, ASKED_AT, &reply)
+    };
+    let passed = |tables: &mut LatchedTables| match admit(tables) {
+        ReplyAdmitted::Passed(Some(call)) => call,
+        _ => panic!("handed at once"),
+    };
+    let running = passed(&mut tables);
+    // SAFETY: the tables are not moved while a call runs, here and below.
+    assert!(!unsafe { running.row() }.after_loss(), "CONTROL: none lost");
+    tables.miss_replies(ASKED_AT, None, 0);
+    for _ in 0..2 {
+        assert!(matches!(admit(&mut tables), ReplyAdmitted::Held));
+    }
+    // SAFETY: as above.
+    assert!(!unsafe { running.row() }.after_loss(), "it came before");
+    // SAFETY: as above.
+    let _ = unsafe { running.finish() };
+    let mut said = Vec::new();
+    while let Some(waited) = tables.take_waiting() {
+        // SAFETY: as above, and the rows lent are read no more past their giving back.
+        unsafe {
+            assert!(!waited.call.row().after_loss());
+            waited
+                .held
+                .each(|reply| said.push(reply.record(0).after_loss));
+            let _ = waited.call.finish();
+            waited.held.give_back();
+        }
+    }
+    assert_eq!(said, [true, false], "the one after the loss alone");
+    tables.miss_replies(ASKED_AT, None, 0);
+    for after in [true, false] {
+        let call = passed(&mut tables);
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(call.row().after_loss(), after);
+            let _ = call.finish();
+        }
+    }
+}
+
 /// What the queries of a column were answered by one face is told of that face alone: whole once it owes
 /// none of them, whatever another owes or lost, and once no call hands or is waited for by a reply. One
 /// of another owner is not read. Turned red by an answer told of before each reply of it was handed, or

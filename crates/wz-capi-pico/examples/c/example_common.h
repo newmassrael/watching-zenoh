@@ -3,8 +3,10 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
  * What the C examples of the pico C ABI share: the check count, a port drawn from the
- * library's random source, the two ends of a session pair in one process, and a counter
- * a callback and the program's own thread both touch.
+ * library's random source, a put of a text, and the two ends of a session pair in one process.
+ * @arm(multi-threaded)
+ * And a counter a callback and the program's own thread both touch.
+ * @arm-end
  *
  * Each example is one translation unit that defines EXAMPLE_NAME and includes this file
  * after <zenoh-pico.h>. It is compiled against the package's headers and linked against
@@ -125,6 +127,7 @@ static inline z_result_t ex_put(const z_loaned_session_t *session, const char *k
     return z_put(session, z_view_keyexpr_loan(&ke), z_bytes_move(&payload), options);
 }
 
+#if Z_FEATURE_MULTI_THREAD == 1
 /* A count a callback raises on a session thread and the program reads on its own. */
 typedef struct {
     z_owned_mutex_t lock;
@@ -159,6 +162,8 @@ static inline int ex_wait_for(ex_counter_t *c, int at_least, int ms) {
     }
     return ex_counter_get(c) >= at_least;
 }
+
+#endif
 
 /* The text of a payload, cut to `cap - 1` bytes and NUL-terminated. */
 static inline void ex_payload_text(const z_loaned_bytes_t *payload, char *out, size_t cap) {
