@@ -4056,6 +4056,16 @@
 "wz-capi-coop:tests::link_sets:::76067d0d link-sets" = ""
 "wz-capi-coop:tests::link_sets:::76067d0d liveliness" = ""
 "wz-capi-coop:tests::link_sets:::76067d0d liveliness-get" = ""
+
+# What the log says of a link past the count its address states, each address counting its own
+# (`link-capacity`, `listen-set`, `tests::link_unplaced`), in the build of `tests::listen_entries`.
+"wz-capi-coop:tests::link_unplaced:::d058eb94" = "wz-capi-coop|hook|tests::link_unplaced::|"
+"wz-capi-coop:tests::link_unplaced:::d058eb94 accept-pending-close" = ""
+"wz-capi-coop:tests::link_unplaced:::d058eb94 host-locators" = ""
+"wz-capi-coop:tests::link_unplaced:::d058eb94 link-capacity" = ""
+"wz-capi-coop:tests::link_unplaced:::d058eb94 listen-set" = ""
+"wz-capi-coop:tests::link_unplaced:::d058eb94 query" = ""
+"wz-capi-coop:tests::link_unplaced:::d058eb94 queryable" = ""
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e" = "wz-capi-coop|hook|tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy|"
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e accept-pending-close" = ""
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e query" = ""

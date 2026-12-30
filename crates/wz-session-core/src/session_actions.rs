@@ -11674,6 +11674,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         });
     }
 
+    /// The count the admission this link has a place in refused it for, that of the listened endpoint
+    /// it was taken on ([`crate::link_admission::LinkAdmission::port_refused`]): read before the
+    /// link gives its place back. `None` for a link the node does not guard.
+    #[cfg(all(feature = "link-capacity", target_has_atomic = "ptr"))]
+    pub fn port_refused(&self) -> Option<crate::link_admission::PortFull> {
+        R::with_mutex_mut(&self.link.link_lease, |slot| {
+            slot.as_ref()
+                .and_then(crate::link_admission::LinkLease::port_refused)
+        })
+    }
+
     /// The node's answer to the remote's zid, once known; `true` for a link the node does not
     /// guard. See [`crate::link_admission::LinkAdmission::reserve`].
     // Called from the admission of a frame walk alone (`drive::decide_admitted`).
@@ -11933,12 +11944,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub(crate) fn refuse_link(&self) {
         let fin = self.params.policy.link_refusal() == crate::policy::LinkRefusal::Fin;
         #[cfg(feature = "link-capacity")]
-        let past_count = || {
-            R::with_mutex_mut(&self.link.link_lease, |slot| {
-                slot.as_ref()
-                    .is_some_and(crate::link_admission::LinkLease::port_refused)
-            })
-        };
+        let past_count = || self.port_refused().is_some();
         // No address of this build states a count.
         #[cfg(not(feature = "link-capacity"))]
         let past_count = || false;

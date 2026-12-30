@@ -28,6 +28,8 @@ use wz_session_core::bounded::{push_text, BoundedVec, Lent, SeqsGrow, Storage, Z
 use wz_session_core::bounded::{Arena, At, Laid};
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
+#[cfg(feature = "link-capacity")]
+use wz_session_core::diag::Doublings;
 use wz_session_core::face_table::{self, FaceTable};
 #[cfg(wz_link_owes)]
 use wz_session_core::link::LostCause;
@@ -4124,6 +4126,10 @@ struct Listening<T> {
     /// build without it lets such a port go, as zenoh-pico's accept task ends with its socket.
     #[cfg(feature = "listen-in-background")]
     pace: Option<RetryPace>,
+    /// How many links taken off the port were refused for the count its endpoint states, as the
+    /// log is told of them ([`LinkSupervisor::count_full`]).
+    #[cfg(feature = "link-capacity")]
+    full: Doublings,
     /// Whether the port is held apart from the others while the handshakes of its listener entry
     /// are as many as the entry admits (`listen-set`, [`LinkSupervisor::hold_rows`]).
     #[cfg(feature = "listen-set")]
@@ -5218,6 +5224,8 @@ impl<
             state,
             #[cfg(feature = "listen-in-background")]
             pace,
+            #[cfg(feature = "link-capacity")]
+            full: Doublings::new(),
             #[cfg(feature = "listen-set")]
             held_apart: false,
         });
@@ -5337,6 +5345,17 @@ impl<
     ) {
         if let Some(slot) = Self::port_row(rows, row) {
             *slot = PortRow::Apart { pace, at_us };
+        }
+    }
+
+    /// Count one more link of the port in `row` refused for the count of links its endpoint states:
+    /// how many were since the session listened on it, where the log is to be told
+    /// ([`Doublings::count`]).
+    #[cfg(feature = "link-capacity")]
+    pub fn count_full(&mut self, row: usize) -> Option<u32> {
+        match self.ports.edit().rows().get_mut(row)? {
+            PortRow::Held(listening) => listening.full.count(),
+            _ => None,
         }
     }
 
