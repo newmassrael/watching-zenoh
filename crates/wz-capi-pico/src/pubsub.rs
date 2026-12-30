@@ -6071,18 +6071,7 @@ unsafe fn bare_put(
             let word = || facts.word().load(Ordering::Relaxed);
             let sent = match (stated, held.flat()) {
                 (None, Some(run)) => engine.publish_kept(publisher.id(), run, facts),
-                (stated, _) => {
-                    let levels = stated.map_or(OwnLevels::NONE, |own| own.own_levels(word()));
-                    let own = KeptOwn::riding(levels);
-                    #[cfg(feature = "replay-cache")]
-                    let asks = stated.and_then(WriteStatements::asks);
-                    #[cfg(feature = "replay-cache")]
-                    let own = KeptOwn {
-                        asks: asks.as_ref(),
-                        ..own
-                    };
-                    put_run(engine, publisher.id(), held, facts, &own)
-                }
+                (stated, _) => put_run(engine, publisher.id(), held, facts, stated),
             };
             Some(sent.ok_or_else(|| PublisherBits(word()).fills(SampleKind::Put)))
         })
@@ -6101,17 +6090,29 @@ unsafe fn bare_put(
     }
 }
 
-/// [`bare_put`]'s send of a payload of several pieces, each read where it lies, or of one that
-/// brings `own`.
-// Out of line: the walk of the pieces is no part of the frame a put of one piece goes through.
+/// [`bare_put`]'s send of a payload of several pieces, each read where it lies, or of one `stated`
+/// lays levels over or asks what became of.
+// Out of line: the walk of the pieces and what a put asks are no part of the frame a put of one piece
+// that states nothing goes through.
 #[inline(never)]
 fn put_run(
     engine: &crate::session::EngineHold,
     filter: wz_capi_port::FilterId,
     held: &ByteBuf,
     facts: &FilterFacts,
-    own: &KeptOwn<'_>,
+    stated: Option<&WriteStatements>,
 ) -> Option<Result<usize, FanoutError>> {
+    let word = || facts.word().load(Ordering::Relaxed);
+    let levels = stated.map_or(OwnLevels::NONE, |own| own.own_levels(word()));
+    let own = KeptOwn::riding(levels);
+    #[cfg(any(feature = "replay-cache", feature = "publication-fallback"))]
+    let asks = stated.and_then(WriteStatements::asks);
+    #[cfg(any(feature = "replay-cache", feature = "publication-fallback"))]
+    let own = KeptOwn {
+        asks: asks.as_ref(),
+        ..own
+    };
+    let own = &own;
     ByteBuf::lend_run(Some(held), |run| {
         engine.publish_kept_own(filter, run, facts, own)
     })
