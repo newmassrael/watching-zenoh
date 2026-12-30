@@ -2012,7 +2012,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         reliable: bool,
         priority: wz_session_core::qos::Priority,
     ) -> super::parked::Origin {
-        let (at, link) = Session::<L, C, Abi>::line_of(self.row);
+        let (at, link) = Session::<L, C, Abi>::record_line(self.row);
         super::parked::Origin {
             at,
             link,
@@ -2026,7 +2026,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn line_holds(&self) -> bool {
         self.engine
             .records_kept
-            .line(Session::<L, C, Abi>::line_of(self.row))
+            .line(Session::<L, C, Abi>::record_line(self.row))
             .is_some_and(|line| line.holds)
     }
 
@@ -2123,7 +2123,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         use super::parked::{LentOf, Next};
         let engine = self.engine;
         let row = self.row;
-        let line = Session::<L, C, Abi>::line_of(row);
+        let line = Session::<L, C, Abi>::record_line(row);
         let mut lost = 0u32;
         // What stands behind one whose callback kept the hold of every link stays kept for the step
         // after its let go (`Session::goes_on`).
@@ -24222,7 +24222,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// link.
     #[cfg(wz_owes_answers)]
     #[inline(always)]
-    fn line_of(face: &DirectFace<L, C, Abi>) -> (usize, u16) {
+    fn record_line(face: &DirectFace<L, C, Abi>) -> (usize, u16) {
         (face.at(), face.words.gate.link())
     }
 
@@ -24253,7 +24253,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !debts.keeps_records() {
             return None;
         }
-        let Some(line) = self.records_kept.line(Self::line_of(face)) else {
+        let Some(line) = self.records_kept.line(Self::record_line(face)) else {
             // Nothing is kept any more, which the hand that looks for the first finds and says.
             return Some(Next::First);
         };
@@ -28951,7 +28951,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn request_kept_at(&self, place: u32) -> bool {
         self.direct.get(place as usize).is_some_and(|face| {
             let debts = face.words.owes.word();
-            let line = || self.records_kept.line(Self::line_of(face));
+            let line = || self.records_kept.line(Self::record_line(face));
             debts.leaves_one() || (debts.keeps_records() && line().is_some_and(|line| line.asks))
         })
     }

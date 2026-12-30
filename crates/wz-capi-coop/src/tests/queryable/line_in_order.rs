@@ -159,6 +159,7 @@ impl Waits {
     }
 
     /// Have the router say `what` where the session reads it not, or keeps it.
+    #[cfg(all(feature = "grow-with-peers", not(wz_one_lock)))]
     fn says_in_vain(&self, what: Command) {
         self.router.send(what);
         self.sim.turn();
