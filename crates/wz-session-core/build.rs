@@ -643,7 +643,7 @@ fn main() {
     }
 
     // Whether the message of a key expression's declaration leaves in one frame with the message of
-    // the entity made on it, and its retraction with the entity's (`session_actions::KeyBeside`):
+    // the entity made on it, and its retraction with the entity's (`session_tables::told::KeyBeside`):
     // a lend-only build, whose senders write a message from its parts into the frame, of a session
     // that declares key expressions and takes them back. Not where a send does more for each of the
     // two messages than write it: keeps it for a reconnect's replay, asks the egress gate of it,

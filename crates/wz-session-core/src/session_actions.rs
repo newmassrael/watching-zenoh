@@ -83,6 +83,15 @@ mod take_u32_id_tests {
 use crate::qos::Priority;
 #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
 use crate::query_sink::ReplyError;
+#[cfg(any(
+    feature = "alloc",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "liveliness-token"
+))]
+use crate::session_tables::told::KeyBeside;
 #[cfg(wz_data_send)]
 // `size_hint` is named by its path at each send: its senders' gates differ from this union.
 use crate::transport_tx::Conduit;
@@ -3212,95 +3221,6 @@ impl PutAsk {
             Self::Asked(PushAsk::Spent) => DispatchStage::SPENT,
             Self::Asked(PushAsk::SpentUncounted) => DispatchStage::SPENT_UNCOUNTED,
             Self::Promised(stage) => stage,
-        }
-    }
-}
-
-/// The message of a key expression the session declared, sent in one frame with that of the entity
-/// made on it ([`SessionLinkActions::send_declare_entity_in`],
-/// [`SessionLinkActions::send_undeclare_entity_beside`], [`SessionLinkActions::send_interest`]): its
-/// declaration ahead of the message that names the key by it, its retraction behind the one that
-/// let go of it, as each goes where the two are sent apart. A build whose senders do more for each
-/// message than write it makes none (`session_tables::told::KEY_BESIDE`), and sends each apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyBeside<'k> {
-    /// The declaration of `key` under `id`, in the envelope of the interest `interest` names.
-    #[cfg(wz_key_beside)]
-    Declared {
-        /// The id it is declared under.
-        id: core::num::NonZero<crate::wire_id::ExprId>,
-        /// The key expression.
-        key: &'k str,
-        /// The interest its envelope names.
-        interest: Option<u64>,
-    },
-    /// The retraction of the declaration under `id`.
-    #[cfg(wz_key_beside)]
-    Retracted {
-        /// The id it was declared under.
-        id: crate::wire_id::ExprId,
-    },
-    /// Never made.
-    #[cfg(not(wz_key_beside))]
-    Apart(core::convert::Infallible, core::marker::PhantomData<&'k ()>),
-}
-
-impl<'k> KeyBeside<'k> {
-    /// The declaration of `key` under `id`, in the envelope of the interest `interest` names:
-    /// `None` where the build sends it apart, or for `0`, which names no declaration.
-    #[inline(always)]
-    pub fn declared(
-        id: crate::wire_id::ExprId,
-        key: &'k str,
-        interest: Option<u64>,
-    ) -> Option<Self> {
-        #[cfg(wz_key_beside)]
-        {
-            let id = core::num::NonZero::new(id)?;
-            Some(Self::Declared { id, key, interest })
-        }
-        #[cfg(not(wz_key_beside))]
-        {
-            let _ = (id, key, interest);
-            None
-        }
-    }
-
-    /// The retraction of the declaration under `id`: `None` where the build sends it apart.
-    #[inline(always)]
-    pub fn retracted(id: crate::wire_id::ExprId) -> Option<Self> {
-        #[cfg(wz_key_beside)]
-        {
-            Some(Self::Retracted { id })
-        }
-        #[cfg(not(wz_key_beside))]
-        {
-            let _ = id;
-            None
-        }
-    }
-
-    /// Whether it goes ahead of the message it is sent with: the declaration does.
-    #[cfg(wz_key_beside)]
-    #[inline(always)]
-    fn goes_ahead(self) -> bool {
-        matches!(self, Self::Declared { .. })
-    }
-
-    /// The message as its writer takes it, and the interest its envelope names.
-    #[cfg(wz_key_beside)]
-    #[inline(always)]
-    fn declaration(self) -> (crate::lent_control::LentDeclaration<'k>, Option<u64>) {
-        use crate::lent_control::LentDeclaration;
-        match self {
-            Self::Declared { id, key, interest } => (
-                LentDeclaration::Keyexpr {
-                    mapping_id: id,
-                    suffix: key,
-                },
-                interest,
-            ),
-            Self::Retracted { id } => (LentDeclaration::UndeclareKeyexpr { mapping_id: id }, None),
         }
     }
 }
@@ -16180,8 +16100,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let Some(key) = beside else {
                 return alone.call(out);
             };
-            let (what, interest) = key.declaration();
-            let written = what.written_as(self.declare_form()).in_interest(interest);
+            let what = key.declaration();
+            let written = what.written_as(self.declare_form());
             if key.goes_ahead() {
                 written.write_wire(out)?;
                 alone.call(out)
@@ -16238,7 +16158,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.with_facts(|facts| {
             let keys = &mut facts.own_keyexprs;
             match *key {
-                KeyBeside::Declared { id, key, .. } => {
+                KeyBeside::Declared { id, key } => {
                     keys.told_declaration(id.get());
                     keys.sent_declaration(id.get(), key);
                 }
@@ -16562,8 +16482,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cold]
     #[inline(never)]
     fn send_key_alone(&self, key: &KeyBeside<'_>) -> Result<(), SendWireError> {
-        let (what, interest) = key.declaration();
-        let written = what.written_as(self.declare_form()).in_interest(interest);
+        let what = key.declaration();
+        let written = what.written_as(self.declare_form());
         let sent = self.dispatch_written(written, None);
         if sent.is_ok() || !key.goes_ahead() {
             self.key_sent(key);

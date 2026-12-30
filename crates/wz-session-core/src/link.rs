@@ -3439,9 +3439,8 @@ pub trait SessionRuntime: Runtime + Sized {
     const LINKS_HEAR_STAGED: bool = true;
 
     /// Whether a sender of this profile's hands a key expression's message to go in the frame of
-    /// the one made on it (`session_actions::KeyBeside`, a heap profile's alone, so named and not
-    /// linked): a profile whose owner tells each change by itself says `false`, and its senders
-    /// compile no pair.
+    /// the one made on it ([`KeyBeside`](crate::session_tables::told::KeyBeside)): a profile whose
+    /// owner tells each change by itself says `false`, and its senders compile no pair.
     const KEYS_GO_BESIDE: bool = true;
 }
 
