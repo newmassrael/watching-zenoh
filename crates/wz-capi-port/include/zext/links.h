@@ -1220,8 +1220,10 @@ typedef struct zext_session_counts_t {
                             - sent in fragments, with no buffer left to rejoin
                               it in, or past the longest the session rejoins;
                             - on a key, or with parameters or an attachment,
-                              longer than the session reads, or with a value in
-                              shared memory the library does not map;
+                              longer than the session reads, or a query with a
+                              value in shared memory the library does not map
+                              (a put with one ends its link, unless the library
+                              reads shared memory; then it is counted too);
                             - naming its key by a number the session cannot
                               read (unread_key_lost);
                             - a declaration, or the key of a number, past the
