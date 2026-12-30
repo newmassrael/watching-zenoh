@@ -8566,8 +8566,16 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
     // The TLS of the `quic/` links, of the material the config's keys name for its `tls/` links:
     // material that cannot make it fails the open, as a `tls/` link's does.
     #[cfg(feature = "transport-link-quic")]
-    let quic = wz_capi_coop::quic::quic_tls_of_session(&reading.tls)
-        .map_err(|_| crate::result::Z_EINVAL)?;
+    let quic = wz_capi_coop::quic::quic_tls_of_session(&reading.tls).map_err(|refused| {
+        crate::tls_config::tell_refused_material::<wz_capi_coop::tls::RustlsTls>(
+            cfg,
+            reading.open,
+            reading.endpoints,
+            reading.tls.session.refuse_empty_roots,
+            false,
+        );
+        material_refused(refused)
+    })?;
     // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
     // links the config chose, or over both, whose cells hold a link of either.
     #[cfg(feature = "app-transport")]
@@ -8662,7 +8670,17 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
     {
         Ok(clocked) => clocked,
         // Material that cannot make a link's channel, refused as its keys' malformed value is.
-        Err(code) => return Err(code),
+        Err(code) => {
+            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+            crate::tls_config::tell_refused_material::<wz_capi_coop::tls::DefaultChannel>(
+                cfg,
+                reading.open,
+                reading.endpoints,
+                reading.tls.session.refuse_empty_roots,
+                true,
+            );
+            return Err(code);
+        }
     };
     // A session the application drives only begins its dial: its steps complete the handshake.
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
@@ -9065,9 +9083,14 @@ impl Drop for HostChannels {
     }
 }
 
-/// The code of an open whose TLS material makes no channel, `refused` told in the library's log: the
-/// code is every such refusal's, so the log alone says which of the config's keys is at fault.
-#[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+/// The code of an open whose TLS material makes no channel, `refused` told in the library's log as the
+/// library says it: the code is every such refusal's. Which of the config's keys is at fault is told
+/// where the config is read (`crate::tls_config::tell_refused_material`).
+#[cfg(any(
+    feature = "tls-mbedtls",
+    feature = "transport-link-tls",
+    feature = "transport-link-quic"
+))]
 #[cold]
 #[inline(never)]
 fn material_refused(refused: impl core::fmt::Display) -> ZResult {
@@ -9132,14 +9155,11 @@ impl LinkSources<'_> {
         // is let go of where it lies.
         #[cfg(feature = "link-dtls")]
         {
-            let Some(dtls) = crate::coop_host::dtls(self.tls, clock) else {
+            let dtls = crate::coop_host::dtls(self.tls, clock).map_err(|refused| {
                 // SAFETY: written whole above, reached by nothing else, and read by nothing after.
-                #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-                unsafe {
-                    (*core::ptr::addr_of_mut!((*at).tls)).assume_init_drop()
-                };
-                return Err(crate::result::Z_EINVAL);
-            };
+                unsafe { (*core::ptr::addr_of_mut!((*at).tls)).assume_init_drop() };
+                material_refused(refused)
+            })?;
             // SAFETY: a field of the caller's place.
             unsafe { core::ptr::addr_of_mut!((*at).dtls).write(core::mem::MaybeUninit::new(dtls)) };
         }

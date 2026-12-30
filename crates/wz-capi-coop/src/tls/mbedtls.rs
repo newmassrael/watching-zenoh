@@ -47,7 +47,7 @@ use wz_tls_mbedtls::refusal::Unread;
 use wz_tls_mbedtls::stream::{ChainTrust, Keepable, Keeps, MbedPolicy};
 
 use super::shared::{Made, OpenMaterial};
-use super::{HostChannel, HostTlsError};
+use super::{HostChannel, HostTlsError, PemFault};
 
 /// The bytes a program's own memory is asked for the library's arena ([`ArenaSource::Asked`]), and the
 /// least the library's own block holds ([`HOST_ROOM`]). A held session takes about 36 KB of the
@@ -511,6 +511,22 @@ fn identity_of(chain: &[u8], key: &SecretBytes) -> Result<Identity, Refused> {
     })
 }
 
+/// The certificates of the PEM `pem`, the roots' or the chain this end presents, read and let go.
+fn certificates_read(pem: &[u8], of_roots: bool) -> Result<(), Refused> {
+    let text = c_string(pem)?;
+    let read = Trust::roots(&text, None).map(drop);
+    read.map_err(|refused| unread_or(refused, &text, of_roots))
+}
+
+/// `fault` of a PEM the library `refused`, but where it refused for a reason no PEM is at fault for.
+fn fault_of(fault: PemFault, refused: Refused) -> Option<(PemFault, Refused)> {
+    let of_library = matches!(
+        refused,
+        HostTlsError::Tls(TlsError::OutOfMemory | TlsError::State)
+    );
+    (!of_library).then_some((fault, refused))
+}
+
 /// The wall clock in seconds since the Unix epoch, which every certificate of a chain is held
 /// to; `None` for a clock set before the epoch, for which no date is a verdict. The host's own
 /// call (`wz_host_sync::wall_clock`: `CLOCK_REALTIME`, or Windows' precise system time), so the
@@ -593,6 +609,26 @@ impl HostChannel for MbedTls {
         // SAFETY: a box leaked above, which goes only as the library's image does, with no code of
         // it left to run (`let_go_at_unload`).
         Ok(unsafe { kept.as_ref() })
+    }
+
+    /// The library refuses a bundle of no certificate whatever its caller does.
+    fn roots_fault(roots: &[u8], _refuses_empty: bool) -> Option<(PemFault, Refused)> {
+        let refused = certificates_read(roots, true).err()?;
+        fault_of(PemFault::NoCertificate, refused)
+    }
+
+    // The chain is read apart first, so what is refused after it is the key or the two together.
+    fn pair_fault(chain: &[u8], key: &SecretBytes) -> Option<(PemFault, Refused)> {
+        if let Err(refused) = certificates_read(chain, false) {
+            return fault_of(PemFault::NoCertificate, refused);
+        }
+        let refused = identity_of(chain, key).err()?;
+        let fault = match refused {
+            LONG_CHAIN => PemFault::Unpresentable,
+            HostTlsError::Tls(error) if error.is_unpaired() => PemFault::NotAPair,
+            _ => PemFault::NoKey,
+        };
+        fault_of(fault, refused)
     }
 
     /// None: a host's Mbed TLS dial trusts only the roots its config names.
