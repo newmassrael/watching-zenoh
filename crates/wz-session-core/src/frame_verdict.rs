@@ -25,7 +25,7 @@ pub enum Status {
     CounterError,
     /// Not intact: see [`Verdict::failed`].
     Integrity,
-    /// Intact or not, of a sender no slot holds, so judged in no stream.
+    /// Intact, of a sender no slot holds, so judged in no stream.
     Unslotted,
     /// No frame: a cycle in which the stream received nothing (the receiver's
     /// `no_data`). It moves nothing; [`Verdict::timeout`] says whether the
