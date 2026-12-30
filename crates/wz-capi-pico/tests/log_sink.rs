@@ -992,13 +992,13 @@ fn a_document_refused_tells_the_sink_where_and_over_what() {
         ),
         (
             b"{\n  mode: \"client\",\n  a4711: 1\n}",
-            "the document is refused at line 3, column 8: the name or the value before that place \
-             is none this build takes",
+            "the document is refused at line 3, column 8: what stands there or just before is \
+             none this build takes",
         ),
         (
             b"{\n  mode: \"a4711\"\n}",
-            "the document is refused at line 2, column 16: the name or the value before that place \
-             is none this build takes",
+            "the document is refused at line 2, column 16: what stands there or just before is \
+             none this build takes",
         ),
     ] {
         let shown = String::from_utf8_lossy(text);
@@ -1095,6 +1095,7 @@ fn a_statement_of_a_link_never_opened_tells_the_sink_its_endpoint() {
         // SAFETY: a zeroed struct the library fills, and the open's own config, live for the call.
         unsafe {
             let mut settings: zext_link_settings_t = std::mem::zeroed();
+            settings.struct_size = std::mem::size_of::<zext_link_settings_t>();
             zext_link_settings_default(&mut settings);
             settings.lease_ms = 4_000;
             let elsewhere = c"tcp/192.0.2.9:7447".as_ptr();
@@ -1201,7 +1202,8 @@ fn a_client_whose_dial_is_refused_after_its_open_says_that_it_closes() {
     use wz_capi_pico::session_endpoint::{zext_endpoint_facts_t, zext_session_get_endpoint};
     use wz_capi_pico::session_step::zext_session_step;
     use wz_capi_pico::{
-        z_config_default, z_owned_config_t, z_owned_session_t, z_session_loan, Z_CONFIG_CONNECT_KEY,
+        z_config_default, z_owned_config_t, z_owned_session_t, z_session_loan,
+        Z_CONFIG_CONNECT_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY,
     };
 
     let _alone = alone();
@@ -1218,7 +1220,10 @@ fn a_client_whose_dial_is_refused_after_its_open_says_that_it_closes() {
             .open_with(
                 &world,
                 &mut cfg,
-                &[(Z_CONFIG_CONNECT_KEY, Streams::LOCATOR)],
+                &[
+                    (Z_CONFIG_CONNECT_KEY, Streams::LOCATOR),
+                    (Z_CONFIG_CONNECT_TIMEOUT_KEY, c"1000"),
+                ],
             )
             .expect("the open waits for no answer")
     };
