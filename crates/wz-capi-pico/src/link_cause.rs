@@ -96,6 +96,8 @@ pub const ZEXT_LINK_CAUSE_NO_SOCKET: zext_cause_kind_t = LinkCauseKind::NoSocket
 /// longer than its room, one or a priority the session did not agree to, or a missing number of the
 /// reliable channel.
 pub const ZEXT_LINK_CAUSE_PROTOCOL: zext_cause_kind_t = LinkCauseKind::Protocol as u8;
+/// The peer opened and its last answer to the handshake did not come.
+pub const ZEXT_LINK_CAUSE_ANSWER_LOST: zext_cause_kind_t = LinkCauseKind::AnswerLost as u8;
 /// The system or the memory provided had no room.
 #[cfg(feature = "call-cause")]
 pub const ZEXT_CAUSE_NO_MEMORY: zext_cause_kind_t = LinkCauseKind::NoMemory as u8;
@@ -468,6 +470,7 @@ mod tests {
             (ZEXT_LINK_CAUSE_ENDPOINT, LinkCauseKind::Endpoint),
             (ZEXT_LINK_CAUSE_NO_SOCKET, LinkCauseKind::NoSocket),
             (ZEXT_LINK_CAUSE_PROTOCOL, LinkCauseKind::Protocol),
+            (ZEXT_LINK_CAUSE_ANSWER_LOST, LinkCauseKind::AnswerLost),
             (ZEXT_LINK_CAUSE_OTHER, LinkCauseKind::Other),
         ] {
             assert_eq!(kind.code(), code);
