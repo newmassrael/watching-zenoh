@@ -4855,8 +4855,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What a put whose wait was spent behind those kept on the link of `actions` is answered: a drop
-    /// told as the queue profile tells one, and left to the put's report where it tells none, or the
-    /// expiry of one that may not be dropped, settled as the session settles it.
+    /// told as the queue profile tells one, or the expiry of one that may not be dropped, settled as
+    /// the session settles it. One whose answer does not say that it was dropped, by such a profile
+    /// or for a link the expiry ends, is left to the put's report.
     #[cfg(wz_keeps_puts)]
     fn spent_behind_kept(
         &self,
@@ -4874,7 +4875,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         match actions.settle_blocking_expiry() {
             TxExpiry::Kept => Some(FanoutError::Expired),
-            TxExpiry::Closing => leg_failure_on(actions, SendWireError::TransportUnavailable),
+            TxExpiry::Closing => {
+                #[cfg(wz_write_reports)]
+                actions.note_untold_drop();
+                leg_failure_on(actions, SendWireError::TransportUnavailable)
+            }
         }
     }
 

@@ -1077,9 +1077,9 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// sender that answers no error of its own (a reply's) leaves its owner this to learn it by.
     #[cfg(feature = "alloc")]
     room_refused: R::Flag,
-    /// Whether a message was dropped for want of room under a queue profile that tells its sender of
-    /// no drop, since the owner last asked ([`SessionLinkActions::take_untold_drop`]), written and
-    /// read as `room_once` is.
+    /// Whether a message was dropped for want of room by a send whose answer does not say so, since
+    /// the owner last asked ([`SessionLinkActions::take_untold_drop`]), written and read as
+    /// `room_once` is.
     #[cfg(feature = "link-report")]
     drop_untold: R::Flag,
     /// Whether a message that may be dropped is dropped where its link has no room, as zenoh's
@@ -7706,9 +7706,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         refused
     }
 
-    /// Note a message dropped for want of room whose sender the queue profile tells nothing of it
-    /// (`HeldDrop::tells`): it is answered as one that left, and the owner that reports what became
-    /// of each send reads the drop here ([`Self::take_untold_drop`]).
+    /// Note a message dropped for want of room whose answer does not say so: its queue profile tells
+    /// its sender nothing of it (`HeldDrop::tells`), and it is answered as one that left, or its
+    /// expiry ends the link, and it is answered as one that link's end failed. The owner that reports
+    /// what became of each send reads the drop here ([`Self::take_untold_drop`]).
     #[cfg(feature = "link-report")]
     pub fn note_untold_drop(&self) {
         crate::runtime_cell::FlagCell::store(&self.drop_untold, true, Ordering::Relaxed);
