@@ -4103,14 +4103,15 @@ pub(super) fn answer_link<
     };
     let to = InterestAnswer::over(&mut answer, LinkAnswer::<'_, '_, S>::step);
     let reach = AnswerReach::Link(link);
+    let ended = asked.by.is_ended();
     // A linked peer's answer names each entity's key whole or by the dictionary both ends hold, so
     // it is told no key expression.
     let read = ToldPasses::NONE
-        .with(DeclaredTable::Subscribers, asked.subscribers)
+        .with(DeclaredTable::Subscribers, asked.subscribers && !ended)
         // Aggregated, they are read whole as the answer ends.
         .with(
             DeclaredTable::Queryables,
-            asked.queryables && !asked.aggregate,
+            asked.queryables && !asked.aggregate && !ended,
         )
         .with(DeclaredTable::Tokens, asked.tokens);
     let from =
@@ -4119,7 +4120,8 @@ pub(super) fn answer_link<
                 || answer.sent == Err(wz_session_core::send_wire_error::SendWireError::NoRoom)
         });
     *turn = answer.turn;
-    answer.told_kept.whole = answer.sent.is_ok() && !answer.turn.waits();
+    // An ended Interest has no row to hold it: another kept under its id is another Interest.
+    answer.told_kept.whole = answer.sent.is_ok() && !answer.turn.waits() && !ended;
     (
         answer.told_kept,
         from.map(|from| AnswerProgress {
@@ -4531,6 +4533,17 @@ impl OwedAnswer {
         self.id
     }
 
+    /// Whether it answers the Interest `id`, whose end or asking again ends it: not one that takes back
+    /// what an ended Interest was told, whose id its asker may give another.
+    pub(super) fn answers(&self, id: u64) -> bool {
+        self.id == id && !self.by.is_ended()
+    }
+
+    /// Whether it takes back what an ended Interest was told ([`AggregateBy::Ended`]).
+    pub(super) fn takes_back(&self) -> bool {
+        self.by.is_ended()
+    }
+
     /// How far its answer went.
     pub(super) fn progress(&self) -> AnswerProgress {
         self.progress
@@ -4699,8 +4712,29 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
         }
     }
 
+    /// Take back what the peer was told by `id` for an Interest it ended
+    /// ([`AggregateBy::Ended`]): once each, as the end of an id it does not know ends zenoh-pico's
+    /// session (`vendor/zenoh-pico/src/session/interest.c` @ `if (prev_decl == NULL) {`).
+    fn take_back(&mut self, id: u64) {
+        if self.asked.subscribers && self.met.told & TOLD_SUBSCRIBERS == 0 {
+            let sent = self.sink.send_undeclare_subscriber_reply(id);
+            if !self.took(sent) {
+                return;
+            }
+            self.met.told |= TOLD_SUBSCRIBERS;
+        }
+        #[cfg(feature = "queryable")]
+        if self.asked.queryables {
+            let sent = self.sink.send_undeclare_queryable_reply(id);
+            let _ = self.took(sent);
+        }
+    }
+
     fn end(&mut self) {
         let (asked, sink) = (self.asked, self.sink);
+        if asked.by.is_ended() {
+            return self.take_back(u64::from(asked.by.id()));
+        }
         // An Interest that names no key is answered under the key every key meets.
         let own = match asked.key {
             LinkKey::Key(key) => key,
@@ -4928,7 +4962,7 @@ type AskingPeer<'v> =
 /// each declaration that answers an AGGREGATE one and says another thing for the change
 /// ([`settle_aggregates`]), then the change itself: a subscriber's where a plain one asks for it, or
 /// the peer is told every one, and every queryable's and token's. The end of a subscriber the peer
-/// may not have been told of ([`Itself::InPart`]) goes with
+/// may not have been told of ([`Itself::InPart`], [`Itself::Ended`]) goes with
 /// its declaration ahead: the end of an id it
 /// does not know ends zenoh-pico's session (`vendor/zenoh-pico/src/session/interest.c` @
 /// `if (prev_decl == NULL) {`), where a declaration of one it holds replaces it. Nothing is told past
@@ -4977,10 +5011,11 @@ pub(super) fn tell_asked<Abi: EngineCallbacks>(
         match itself {
             // Told nothing, which counts as taken.
             Itself::No => return Some(true),
+            Itself::Ended if moved.stands.is_some() => return Some(true),
             Itself::Asked | Itself::InPart => {}
-            Itself::Unasked => asked = false,
+            Itself::Unasked | Itself::Ended => asked = false,
         }
-        if let (None, Itself::InPart, Some(key)) =
+        if let (None, Itself::InPart | Itself::Ended, Some(key)) =
             (moved.stands, itself, NamedKey::literal(moved.key))
         {
             let took = tell(
