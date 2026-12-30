@@ -6705,7 +6705,7 @@ mod tests {
     #[test]
     fn a_plans_entry_tells_the_groups_what_the_change_told_them() {
         use super::super::group::{Asked, FilterAsk, Gone as GroupGone};
-        use super::super::plan::{OnFull, PlanRoom};
+        use super::super::plan::PlanRoom;
         use wz_session_control::Wire;
         use wz_session_core::session_tables::{FilterInterest, InterestKind, Plane};
 
@@ -6720,9 +6720,7 @@ mod tests {
         };
         // SAFETY: written whole above.
         let room = unsafe { place.assume_init() };
-        let mut slot = room
-            .take(OnFull::Block(Some(0)), || 0)
-            .expect("CONTROL: a free slot");
+        let mut slot = room.take().expect("CONTROL: a free slot");
         let plan = slot.plan_mut();
         let ask = FilterAsk {
             id: 9,
