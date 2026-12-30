@@ -279,7 +279,7 @@ fn closes_behind<R>(
         for more in LONGER {
             let case = format!("{case}, {more} longer");
             let member = Member::over(seed, Some(this_thread));
-            let _ = member.engine.step_reported(0).expect("the member steps");
+            hears(&member, &beacon(ASKS));
             let ready = readied(&member);
             let took = || member.stack.took.lock().unwrap();
             let before = took().len();
@@ -290,7 +290,6 @@ fn closes_behind<R>(
                     .collect()
             });
             assert_eq!(took().len(), before, "CONTROL: {case}");
-            println!("{case}: {answered:?}");
             SessionDrive::close(&*member.engine);
             within[usize::from(judge(&case, &answered, &took()[before..]))] = true;
             member.transport.end_drive(this_thread());
@@ -346,7 +345,6 @@ fn a_close_sends_the_group_each_reply_it_took_and_the_end_of_its_answer() {
     closes_behind(
         "replies",
         |member| {
-            hears(member, &beacon(ASKS));
             let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
             let slot = Arc::clone(&kept);
             let every = format!("{HEAD}**");
