@@ -2406,18 +2406,13 @@ wz_runtime_coop::with_heap_link_seams! {
     impl<S: MulticastSocket + 'static, L: RxBytes> wz_runtime_coop::group_transport::GroupSocket<S>
         for HostGroupTransport<S, L>
     {
-        // The socket was made to return at once, for a link that holds what it refuses.
+        // The socket returns at once, as the join made it ([`bind_link`]).
         fn open_link<O: wz_runtime_coop::group_transport::OverGroup<S>>(
             self,
-            holds: bool,
             over: O,
         ) -> Result<(), wz_session_core::transport_refusal::LinkOpenError> {
             use wz_session_core::transport_refusal::LinkOpenError;
-            let write = self.write.ok_or(LinkOpenError::Unsupported)?;
-            if !holds {
-                write.make_blocking().map_err(|_| LinkOpenError::Refused)?;
-            }
-            over.stack(write, self.group)
+            over.stack(self.write.ok_or(LinkOpenError::Unsupported)?, self.group)
         }
     }
 
@@ -4573,10 +4568,6 @@ mod tests {
                 Ok(())
             }
 
-            fn make_blocking(&self) -> Result<(), PosixNetError> {
-                Ok(())
-            }
-
             fn set_multicast_loopback(&self, _on: bool) -> Result<(), PosixNetError> {
                 Ok(())
             }
@@ -5240,13 +5231,12 @@ mod tests {
             );
         }
 
-        /// The socket a group's link is opened over holds its sender again on a link that keeps
-        /// nothing, and stays one that answers at once on a link that keeps what it refuses; a
-        /// group left opens none. Turned red by an `open_link` that leaves the first non-blocking,
-        /// which would lose a put a full socket did not take.
+        /// The socket a group's link is opened over answers each send at once, so an interface that
+        /// takes nothing holds no sender in the kernel; a group left opens none. Turned red by an
+        /// `open_link` that has the socket block, whose send never returns there.
         #[cfg(unix)]
         #[test]
-        fn the_links_socket_blocks_unless_the_link_holds() {
+        fn the_links_socket_never_blocks() {
             use wz_runtime_coop::group_transport::GroupSocket;
             use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -5281,18 +5271,14 @@ mod tests {
                 let joined = PosixUdpSocket::bind(loopback).expect("a joined socket");
                 halves_of(joined, write, loopback, None).transport
             };
-            for holds in [false, true] {
-                let mut blocks = None;
-                made()
-                    .open_link(holds, Blocks(&mut blocks))
-                    .expect("a link");
-                assert_eq!(blocks, Some(!holds), "holds: {holds}");
-            }
+            let mut blocks = None;
+            made().open_link(Blocks(&mut blocks)).expect("a link");
+            assert_eq!(blocks, Some(false));
             let mut left = made();
             left.close();
             let mut blocks = None;
             assert_eq!(
-                left.open_link(false, Blocks(&mut blocks)),
+                left.open_link(Blocks(&mut blocks)),
                 Err(LinkOpenError::Unsupported)
             );
         }
@@ -5340,15 +5326,13 @@ mod tests {
             assert_eq!(buffers(), stated, "as laid again");
         }
 
-        /// The sender a link laid again leaves by waits for room as the link's first one did, and one
-        /// that keeps what it refuses answers at once still, though both sockets are made to
-        /// answer at once. Turned red by a socket put in the place of another in its own mode
-        /// (`PosixUdpSocket::take_number`), whose link would refuse a put its host has no room
-        /// for.
+        /// The sender a link laid again leaves by answers at once, as the link's first one did.
+        /// Turned red by one that blocks, whose send an interface that takes nothing would hold in
+        /// the kernel.
         #[cfg(all(target_os = "linux", feature = "host-multicast"))]
         #[test]
         #[cfg_attr(miri, ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have")]
-        fn a_link_laid_again_waits_for_room_as_it_did() {
+        fn a_link_laid_again_never_blocks_as_it_did_not() {
             use wz_runtime_coop::group_transport::GroupSocket;
             use wz_session_core::group_locator::parse_group_locator;
             use wz_session_core::locator_grammar::PairRule;
@@ -5380,38 +5364,33 @@ mod tests {
             let named = parse_group_locator(&text, PairRule::OF_THE_BUILD).expect("a group");
             let group = named.udp().expect("a udp group");
             let cfg = SocketConfig::of_group(group, false, Loopback::OsDefault);
-            for holds in [false, true] {
-                let link =
-                    bind_link::<PosixUdpSocket>(group.group().ip(), group.group().port(), &cfg)
-                        .expect("a link on the loopback");
-                let mut stands = link.stands.expect("a link on an interface");
-                // No interface of the host: the loopback is another than the link was laid on.
-                stands.index = u32::MAX;
-                let GroupHalves { transport, mut receive } =
-                    halves_of(link.read, link.write, group.group(), None);
-                receive.stand_on(Some(stands));
-                let mut sender = None;
-                transport
-                    .open_link(holds, Keeps(&mut sender))
-                    .expect("a link");
-                let sender = sender.expect("the link's sender");
-                let blocks = || {
-                    // SAFETY: the socket's own descriptor, open for the call; no memory is passed.
-                    let flags = unsafe { libc::fcntl(sender.fd(), libc::F_GETFL) };
-                    assert!(flags >= 0, "the sender is open");
-                    flags & libc::O_NONBLOCK == 0
-                };
-                assert_eq!(blocks(), !holds, "CONTROL: as joined, holds: {holds}");
-                let was = receive.own;
-                let looked = receive.look_at_interface(InterfaceLook {
-                    group: Some(group),
-                    refused: true,
-                    lays_again: true,
-                });
-                assert!(matches!(looked, LookedAt::LaidAgain(_)), "{looked:?}");
-                assert_ne!(receive.own, was, "a sender of its own port");
-                assert_eq!(blocks(), !holds, "as laid again, holds: {holds}");
-            }
+            let link = bind_link::<PosixUdpSocket>(group.group().ip(), group.group().port(), &cfg)
+                .expect("a link on the loopback");
+            let mut stands = link.stands.expect("a link on an interface");
+            // No interface of the host: the loopback is another than the link was laid on.
+            stands.index = u32::MAX;
+            let GroupHalves { transport, mut receive } =
+                halves_of(link.read, link.write, group.group(), None);
+            receive.stand_on(Some(stands));
+            let mut sender = None;
+            transport.open_link(Keeps(&mut sender)).expect("a link");
+            let sender = sender.expect("the link's sender");
+            let blocks = || {
+                // SAFETY: the socket's own descriptor, open for the call; no memory is passed.
+                let flags = unsafe { libc::fcntl(sender.fd(), libc::F_GETFL) };
+                assert!(flags >= 0, "the sender is open");
+                flags & libc::O_NONBLOCK == 0
+            };
+            assert!(!blocks(), "as joined");
+            let was = receive.own;
+            let looked = receive.look_at_interface(InterfaceLook {
+                group: Some(group),
+                refused: true,
+                lays_again: true,
+            });
+            assert!(matches!(looked, LookedAt::LaidAgain(_)), "{looked:?}");
+            assert_ne!(receive.own, was, "a sender of its own port");
+            assert!(!blocks(), "as laid again");
         }
 
         /// A buffer the session lent goes back with the receive half made apart from the group, as

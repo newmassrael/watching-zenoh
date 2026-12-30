@@ -207,7 +207,7 @@ impl WindowsTcpSocket {
         if unsafe { ws::connect(socket, peer.as_ptr(), peer.size()) } != 0 {
             return Err(WindowsNetError::Connect(last_error()));
         }
-        set_nonblocking(socket, true).map_err(WindowsNetError::NonBlocking)?;
+        set_nonblocking(socket).map_err(WindowsNetError::NonBlocking)?;
         this.local = name_of(socket, ws::getsockname).map_err(WindowsNetError::SockName)?;
         this.peer = name_of(socket, ws::getpeername).map_err(WindowsNetError::PeerName)?;
         Ok(this)
@@ -269,7 +269,7 @@ impl WindowsTcpSocket {
         stated_options(socket, &to, buffers, &place)?;
         set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).map_err(WindowsNetError::NoDelay)?;
         keep_alive(socket, keepalive)?;
-        set_nonblocking(socket, true).map_err(WindowsNetError::NonBlocking)?;
+        set_nonblocking(socket).map_err(WindowsNetError::NonBlocking)?;
         if let Some(local) = place.local() {
             bind_at(socket, local)?;
         }
@@ -514,7 +514,7 @@ impl WindowsTcpListener {
         keep_alive(socket, keepalive)?;
         // The listener never waits: a pass of the node's loop asks, and nothing queued is an
         // answer.
-        set_nonblocking(socket, true).map_err(WindowsNetError::NonBlocking)?;
+        set_nonblocking(socket).map_err(WindowsNetError::NonBlocking)?;
         set_flag(socket, ws::SOL_SOCKET, ws::SO_REUSEADDR).map_err(WindowsNetError::ReuseAddr)?;
         bind_at(socket, at)?;
         // SAFETY: value arguments on this listener's own socket.
@@ -610,7 +610,7 @@ impl WindowsTcpListener {
         // each is given the mode a dialled one is: its reads do not wait, and a write is tried
         // first.
         let set = keep_from_children(socket)
-            && set_nonblocking(socket, true).is_ok()
+            && set_nonblocking(socket).is_ok()
             && set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).is_ok()
             && keep_alive(socket, self.keepalive).is_ok();
         let named = set.then(|| {

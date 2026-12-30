@@ -133,11 +133,6 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     #[cfg(feature = "host-multicast")]
     fn make_nonblocking(&self) -> Result<(), Self::Error>;
 
-    /// Make a send of the socket that finds no room wait for it again, as a socket is made and as
-    /// zenoh-pico's group send does, where [`Self::make_nonblocking`] made it return at once.
-    #[cfg(feature = "host-multicast")]
-    fn make_blocking(&self) -> Result<(), Self::Error>;
-
     /// Ask the host for a receive buffer of `bytes` bytes: one it holds to less, or refuses, leaves the
     /// socket as open as it was, and what it holds is read back ([`DatagramSocket::receive_room`]).
     /// The provided form asks nothing.
@@ -527,11 +522,6 @@ impl MulticastSocket for PosixUdpSocket {
     #[cfg(feature = "host-multicast")]
     fn make_nonblocking(&self) -> Result<(), PosixNetError> {
         PosixUdpSocket::make_nonblocking(self)
-    }
-
-    #[cfg(feature = "host-multicast")]
-    fn make_blocking(&self) -> Result<(), PosixNetError> {
-        PosixUdpSocket::make_blocking(self)
     }
 
     #[cfg(feature = "host-multicast")]

@@ -1037,9 +1037,9 @@ query-replies-with-final = [
 # `multicast-send-hold`: a group's link keeps a datagram its socket had no room for in the link's
 # ring and the send returns, the next send offering it first and waiting for the socket within its
 # own wait (`wz-runtime-coop`'s `stream_link`). A behaviour of a group's sends that
-# zenoh-pico's does not have. Off, a send waits on the socket until it takes the datagram, as
-# zenoh-pico's group send blocks on its socket, and nothing is kept. A session's group keeps
-# only while its policy of the same name is on (`engine::direct`'s `place_group_link`), whose
+# zenoh-pico's does not have. Off, a send waits for the socket to take the datagram within its own
+# wait and is a congestion drop past it, where zenoh-pico's group send blocks on its socket for as
+# long as that takes nothing, and nothing is kept. A session's group keeps only while its policy of the same name is on (`engine::direct`'s `place_group_link`), whose
 # `on` this feature puts in the policy's domain (`wz-session-core`'s
 # `carries-multicast-send-hold`): the build carries the hold's code, so a session of it, a test's
 # among them, may turn it on. It changes nothing in a build that joins no group.

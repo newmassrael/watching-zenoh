@@ -65,11 +65,6 @@ impl MulticastSocket for WindowsUdpSocket {
     }
 
     #[cfg(feature = "host-multicast")]
-    fn make_blocking(&self) -> Result<(), WindowsNetError> {
-        WindowsUdpSocket::make_blocking(self)
-    }
-
-    #[cfg(feature = "host-multicast")]
     fn ask_receive_buffer(&self, bytes: u32) {
         WindowsUdpSocket::ask_receive_buffer(self, bytes);
     }

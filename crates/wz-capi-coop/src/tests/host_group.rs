@@ -454,11 +454,7 @@ mod counted_when_lost {
 
     /// Its link is over a socket of its own bound on the loopback, which no other reads.
     impl GroupSocket<host::UdpSocket> for Sender {
-        fn open_link<O: OverGroup<host::UdpSocket>>(
-            self,
-            _holds: bool,
-            over: O,
-        ) -> Result<(), LinkOpenError> {
+        fn open_link<O: OverGroup<host::UdpSocket>>(self, over: O) -> Result<(), LinkOpenError> {
             if let Some(refused) = self.1 {
                 return Err(refused);
             }

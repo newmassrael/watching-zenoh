@@ -465,7 +465,7 @@ fn main() {
     // (`send_place::SendPlace::offer_held`): a build whose link places write in lent slots, the
     // one way a link answers that it has no room for a frame yet (`BoxedLinkDriver::tx_offer`).
     // A place keeps one where a build carries a group's `multicast-send-hold` too
-    // (`wz_place_keeps`; without it a group's send waits on its socket): the condition of the kept
+    // (`wz_place_keeps`; without it a group's send waits for its socket): the condition of the kept
     // batch's state and of every step that offers it again, stated once.
     //
     // Not the lend-only build, the pico preset's: zenoh-pico keeps no batch its link did not take.
