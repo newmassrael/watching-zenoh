@@ -525,9 +525,10 @@ where
         if let Some(qos) = self.owes.take() {
             let err = self.err_first(qos);
             if let Some(err) = &err {
-                let _ = push.refusal_taken(err);
+                let _ = push.reply(err);
             }
-            if (err.is_some() || !self.short.get()) && push.final_taken(self.rid, qos) {
+            if err.is_some() || !self.short.get() {
+                push.last_reply(self.rid, qos);
                 self.final_left();
             }
         }

@@ -4206,7 +4206,8 @@ fn a_token_alone_is_handed_with_room_to_be_lent_in() {
 /// An Interest a link answers none of (a build without `interest-answer`, or the session's policy
 /// of that name off, the default) is read and handed to nobody, and the declaration behind it is
 /// heard. The CONTROL is the count of the Interests passed, none in a build that counts its records.
-/// Turned red by a walk that hands one its
+/// Over datagrams, which may lose the declaration of a key, one may ask for that key, so each is
+/// handed. Turned red by a walk that hands one its
 /// link answers nothing of (`DirectSink::passes_interests`), or by a link that answers under the
 /// policy off.
 #[cfg(wz_initial_final)]
@@ -4215,17 +4216,25 @@ fn an_interest_a_link_answers_none_of_is_handed_to_nobody() {
     use wz_session_core::driver_loop::RecordKind;
 
     const INTEREST: u64 = 41;
-    each_seed(|seed| {
+    let of = |seed, stream: bool| {
         let sim = Sim::new(seed);
         // A node asks no peer it stands north of (`extbound::LinkEnds::stands_north`), so the
         // Interest comes from a stand-in that announces itself as the client the session is.
-        let peer = sim.stand_in_announcing(
-            STAND_IN_AT,
-            super::ROUTER_ZID,
-            wz_session_core::WhatAmI::Client,
-            CatchAll::None,
-        );
-        let engine = sim.open(sim.config());
+        let client = wz_session_core::WhatAmI::Client;
+        let (peer, config, counts) = if stream {
+            (
+                sim.tcp_stand_in_announcing(STAND_IN_AT, super::ROUTER_ZID, client, CatchAll::None),
+                sim.stream_config(),
+                super::PASSED_AND_HANDED,
+            )
+        } else {
+            (
+                sim.stand_in_announcing(STAND_IN_AT, super::ROUTER_ZID, client, CatchAll::None),
+                sim.config(),
+                (0, 1),
+            )
+        };
+        let engine = sim.open_ip(config);
         let hands = |kind| engine.takes.record_hands[kind as usize].load(Ordering::SeqCst);
         let read = || {
             (
@@ -4240,11 +4249,11 @@ fn an_interest_a_link_answers_none_of_is_handed_to_nobody() {
         sim.reads_until(&engine, "the declaration behind it", || {
             hands(RecordKind::Declare) > declares
         });
-        assert_eq!(
-            read(),
-            super::PASSED_AND_HANDED,
-            "an Interest passed was handed"
-        );
+        assert_eq!(read(), counts, "stream {stream} (seed {seed:#x})");
+    };
+    each_seed(|seed| {
+        of(seed, true);
+        of(seed, false);
     });
 }
 

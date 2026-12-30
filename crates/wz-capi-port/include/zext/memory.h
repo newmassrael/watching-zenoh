@@ -1058,8 +1058,9 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * history's max_samples bounds what each cache gives of such a source, not
  * what is held of it meanwhile.
  *
- * Where no answer came for a second as the bytes are full, nor a query was
- * asked, nothing is taken to be on its way (a node that went): what the source
+ * Where no sample came for a second as the bytes are full, an answer's or a
+ * live one, nor a query was asked, nothing is taken to be on its way (a node
+ * that went): what the source
  * that holds the most holds is delivered in order and its later samples as they
  * come. Under ZEXT_HISTORY_REFUSE_NEW this is so of a timestamped source alone.
  * An older sample that comes yet is not delivered: the miss listeners are told

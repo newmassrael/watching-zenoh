@@ -1747,3 +1747,315 @@ fn a_node_that_stands_at_two_addresses_is_heard_at_both() {
         }
     });
 }
+
+/// How many gets the tests of a full group ask past the one kept: no more than the group has places to
+/// keep the end of.
+#[cfg(all(
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_owes_answers
+))]
+const PAST: usize = if cfg!(feature = "group-host") {
+    200
+} else {
+    24
+};
+
+/// How many of them come in each turn.
+#[cfg(all(
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_owes_answers
+))]
+const A_TURN: usize = 5;
+
+/// Two members of a group, the second with one row for the Finals of its queries, taken by a query it
+/// keeps, so it refuses each asked of it past that one.
+#[cfg(all(
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_owes_answers
+))]
+struct Refusing {
+    turns: Turns,
+    network: Arc<Network>,
+    first: EngineHold<WorldMember>,
+    second: EngineHold<WorldMember>,
+    kept: Arc<Mutex<Vec<wz_capi_port::QueryRow>>>,
+    /// The samples the second heard.
+    samples: Arc<Mutex<usize>>,
+    // Of the query kept, which does not end.
+    _held: Arc<()>,
+}
+
+#[cfg(all(
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_owes_answers
+))]
+impl Refusing {
+    fn of(seed: u64) -> Self {
+        use wz_capi_port::{PeerLists, QblId, QueryRow, QueryableSink, SubscriberSink};
+        use wz_session_core::limit_binding::Quota;
+        use wz_session_core::locality::Locality;
+        use wz_session_core::query_sink::QueryRef;
+        use wz_session_core::sink::SampleRef;
+
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        // The ends leave in more datagrams at once than a link of the world queues.
+        network.keeps.store(true, Ordering::SeqCst);
+        let first = turns
+            .open(&network, 1, member_config(1, GROUP))
+            .expect("the first joins");
+        let limits =
+            super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
+        let config = member_config(2, GROUP).under(limits);
+        let second = turns.open(&network, 2, config).expect("the second joins");
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let slot = Arc::clone(&kept);
+        let reach = EngineHold::downgrade(&second);
+        let keeps = QueryableSink::shared(
+            move |_query: &QueryRef<'_>, row: QueryRow, _queryable: QblId| {
+                let engine = reach.upgrade().expect("the session answering its query");
+                let held = engine.keep_query(row).expect("room to keep the query");
+                slot.lock().unwrap().extend(held);
+            },
+        );
+        second
+            .declare_entity_on_wire(
+                "demo/group/**",
+                WireKey::literal(),
+                None,
+                ListenerAsk::queryable(Locality::Remote, false, false, keeps),
+            )
+            .expect("the engine has queryables in this build");
+        let samples: Arc<Mutex<usize>> = Arc::default();
+        let into = Arc::clone(&samples);
+        second
+            .declare_entity_on_wire(
+                "demo/said",
+                WireKey::literal(),
+                None,
+                ListenerAsk::subscriber(
+                    Locality::Remote,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| *into.lock().unwrap() += 1),
+                ),
+            )
+            .expect("a session with ids left declares");
+        turns.until("the members to meet", || {
+            [&first, &second]
+                .iter()
+                .all(|member| member.group_member_zids().len() == 1)
+        });
+        let held = Self::asks(&first, 0);
+        turns.until("the second to keep a query", || {
+            kept.lock().unwrap().len() == 1
+        });
+        Self {
+            turns,
+            network,
+            first,
+            second,
+            kept,
+            samples,
+            _held: held,
+        }
+    }
+
+    /// A get of `session` on its `at`th key, which ends as what this answers is held once.
+    fn asks(session: &WorldMember, at: usize) -> Arc<()> {
+        use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::query_options::QueryOptions;
+        use wz_session_core::reply_sink::ReplyRef;
+
+        let heard = Arc::new(());
+        let into = Arc::clone(&heard);
+        let mut opts = QueryOptions::get();
+        opts.allowed_destination = Locality::Remote;
+        opts.timeout_ms = 60_000;
+        let issued = session.issue_get(
+            &GetOrder::plain(
+                &format!("demo/group/{at}"),
+                &WireKey::literal(),
+                GetOf::Query(opts.ask()),
+            ),
+            None,
+            ReplyCallback::shared(move |_view: &ReplyRef<'_>| {
+                let _ = &into;
+            }),
+        );
+        assert_eq!(issued, Ok(1), "one leg: the group");
+        heard
+    }
+
+    /// `member` puts a sample.
+    fn puts(member: &WorldMember, key: &str) {
+        let options = wz_session_core::publish_options::PublishOptions::put()
+            .with_locality(wz_session_core::locality::Locality::Remote);
+        let _ = member.publish_on_wire_all(key, &WireKey::literal(), b"said", &options);
+    }
+
+    /// `count` gets asked while the second member's socket takes no datagram, [`A_TURN`] a turn, the
+    /// first putting a sample behind each.
+    fn ask_while_full(&self, count: usize) -> Vec<Arc<()>> {
+        self.network.full.lock().unwrap().push(2);
+        let mut heard = Vec::new();
+        for at in 0..count {
+            heard.push(Self::asks(&self.first, 2 + at));
+            Self::puts(&self.first, "demo/said");
+            if at % A_TURN == A_TURN - 1 {
+                self.turns.turn();
+            }
+        }
+        self.turns.for_ms(4 * TURN_MS);
+        heard
+    }
+
+    /// The second member's socket takes datagrams again, and its link is told so: its session reads that
+    /// at the next turn.
+    fn takes_again(&self) {
+        self.network.full.lock().unwrap().clear();
+        self.network.writable(2);
+    }
+
+    /// [`Self::takes_again`], and the turns pass.
+    fn has_room(&self) {
+        self.takes_again();
+        self.turns.for_ms(500);
+    }
+
+    /// The messages of each datagram the second sent past the first `sent` of the network, that
+    /// carries one.
+    fn said_past(&self, sent: usize) -> Vec<Vec<NetworkMessage>> {
+        let datagrams = self.network.datagrams.lock().unwrap();
+        datagrams[sent..]
+            .iter()
+            .filter(|(member, _)| *member == 2)
+            .map(|(_, datagram)| {
+                let mut said = Vec::new();
+                walk_datagram(datagram, |message| said.extend(message));
+                said
+            })
+            .filter(|said| !said.is_empty())
+            .collect()
+    }
+
+    /// How many datagrams the network carried.
+    fn sent(&self) -> usize {
+        self.network.datagrams.lock().unwrap().len()
+    }
+
+    /// How many of `heard` ended.
+    fn ended(heard: &[Arc<()>]) -> usize {
+        heard
+            .iter()
+            .filter(|heard| Arc::strong_count(heard) == 1)
+            .count()
+    }
+
+    fn close(self) {
+        for row in std::mem::take(&mut *self.kept.lock().unwrap()) {
+            self.second.release_query(row);
+        }
+        SessionDrive::close(&*self.first);
+        SessionDrive::close(&*self.second);
+    }
+}
+
+/// Each member that asks a query of a group's member with no row for it left hears that query end,
+/// however many are refused while the member's group socket takes nothing, once the socket takes
+/// datagrams again: no get waits out its own timeout. Their ends leave together, many in each datagram,
+/// and the group is read on meanwhile, every sample another member puts heard. The CONTROL is a get
+/// refused with room and ended at once, and that none ends while the socket is full. Turned red by an
+/// end with no place to be kept in (`owed_finals::OWED_FINALS`), by one datagram for each end
+/// (`OwedFinals::together`), and by a read that stops while the group owes one
+/// (`DirectSink::stops_for_room`).
+#[cfg(all(
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_owes_answers
+))]
+#[test]
+fn every_query_refused_while_the_groups_socket_is_full_ends_once_it_has_room() {
+    each_seed(|seed| {
+        let group = Refusing::of(seed);
+        let with_room = [Refusing::asks(&group.first, 1)];
+        group.turns.until("CONTROL: the refused get to end", || {
+            Refusing::ended(&with_room) == 1
+        });
+
+        let heard = group.ask_while_full(PAST);
+        assert_eq!(
+            (
+                group.second.queries_refused(),
+                Refusing::ended(&heard),
+                *group.samples.lock().unwrap()
+            ),
+            (PAST as u64 + 1, 0, PAST),
+            "read on, every sample heard, and CONTROL: nothing leaves, seed {seed:#x}"
+        );
+        let sent = group.sent();
+        group.has_room();
+        assert_eq!(
+            Refusing::ended(&heard),
+            PAST,
+            "each get refused ended, seed {seed:#x}"
+        );
+        let carried = group
+            .said_past(sent)
+            .iter()
+            .filter(|said| {
+                said.iter()
+                    .any(|of| matches!(of, NetworkMessage::ResponseFinal(_)))
+            })
+            .count();
+        assert!(
+            carried * 8 <= PAST,
+            "{carried} datagrams for {PAST} ends, seed {seed:#x}"
+        );
+        group.close();
+    });
+}
+
+/// The ends a group owes leave before what its program puts as the socket takes datagrams again, so a
+/// program that puts without a pause takes none of the room they wait for. The CONTROL is the put, which
+/// leaves behind them. Turned red by a put sent before the ends owed (`GroupTx::send`).
+#[cfg(all(
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_owes_answers
+))]
+#[test]
+fn what_a_group_owes_leaves_before_what_its_program_puts() {
+    each_seed(|seed| {
+        let group = Refusing::of(seed);
+        let heard = group.ask_while_full(3);
+        let sent = group.sent();
+        group.takes_again();
+        Refusing::puts(&group.second, "demo/own");
+        let said: Vec<_> = group.said_past(sent).into_iter().flatten().collect();
+        let ends = said
+            .iter()
+            .take_while(|of| !matches!(of, NetworkMessage::Push(_)))
+            .filter(|of| matches!(of, NetworkMessage::ResponseFinal(_)))
+            .count();
+        assert_eq!(
+            ends,
+            heard.len(),
+            "before the put, seed {seed:#x}: {said:?}"
+        );
+        assert!(
+            matches!(said.last(), Some(NetworkMessage::Push(_))),
+            "CONTROL: the put left, seed {seed:#x}"
+        );
+        group.close();
+    });
+}
