@@ -8733,21 +8733,19 @@
 "wz-capi-pico:models::a_callback_that_blocks_past_the_lease_leaves:107b7a7d time-base" = ""
 
 # A reply made on one thread while another closes the session, searched (`model`): it reaches the
-# peer or is told of the close. The build of `models::own_lease::` below.
-"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:107b7a7d" = "wz-capi-pico|hook|models::a_reply_beside_a_close_is_sent_or_told_of_it|"
-"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:107b7a7d advanced" = ""
-"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:107b7a7d app-transport" = ""
-"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:107b7a7d config-drive" = ""
-"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:107b7a7d config-policy" = ""
-"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:107b7a7d lease-beside-read" = ""
-"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:107b7a7d liveliness" = ""
-"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:107b7a7d model" = ""
-"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:107b7a7d peer" = ""
-"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:107b7a7d placed-channels" = ""
-"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:107b7a7d query" = ""
-"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:107b7a7d queryable" = ""
-"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:107b7a7d session-step" = ""
-"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:107b7a7d time-base" = ""
+# peer or is told of the close. The file's own features and no more: a lease's thread beside each
+# read (`lease-beside-read`) gives the search more schedules than its runs.
+"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe" = "wz-capi-pico|hook|models::a_reply_beside_a_close_is_sent_or_told_of_it|"
+"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe advanced" = ""
+"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe app-transport" = ""
+"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe config-drive" = ""
+"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe liveliness" = ""
+"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe model" = ""
+"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe peer" = ""
+"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe query" = ""
+"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe queryable" = ""
+"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe session-step" = ""
+"wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe time-base" = ""
 
 # A replay cache dropped beside the read tasks of its sessions, searched (`model`): the drop waits
 # for the room a link is about to have (`models::dropped_cache::`).
