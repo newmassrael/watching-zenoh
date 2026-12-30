@@ -812,6 +812,14 @@ impl Attempt {
         self.0 = (self.0 + 1) & Self::NEED;
     }
 
+    /// The need is asked anew for what the gets out left of it, whose ends say nothing from here on,
+    /// asked again as often as it was.
+    fn left_by_the_others(&mut self) {
+        let step = self.0 & !(Self::NEED | Self::ANY);
+        self.over();
+        self.0 |= step;
+    }
+
     /// The need is about to be asked once more.
     fn again(&mut self) {
         self.0 &= !Self::ANY;
@@ -829,7 +837,8 @@ impl Attempt {
 
     /// A get of the need ended as `end` says with `out` of it counted, itself among them: how many
     /// are to be counted as the machine takes the end, `None` where the others out still answer for
-    /// it. An answer that may have a hole ([`GetOutcome::Holed`]) leaves the need to them.
+    /// it. An answer that may have a hole ([`GetOutcome::Holed`]) leaves the need to them, but where it
+    /// is asked for again ([`State::takes_end`]).
     fn ended(&mut self, out: usize, end: GetOutcome) -> Option<usize> {
         if self.0 & Self::ANY == 0 {
             return Some(out);
@@ -927,11 +936,27 @@ pub(super) enum EverySilent {
     Over,
 }
 
+/// What comes of a need whose get ended with an answer that may have a hole ([`State::asks_holed`]).
+#[cfg(feature = "engine-host")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Holed {
+    /// It is over.
+    Over,
+    /// It is asked for once more, for what the answer left.
+    Ask,
+    /// It stands as if its get were out: asked for once more as it falls silent.
+    Stands,
+}
+
 /// A source's need asked for once more ([`State::asks_silent`]).
 #[cfg(feature = "engine-host")]
 pub(super) enum AskedMore {
-    /// What follows the last sample handed on.
+    /// What follows the last sample handed on, or what comes before the least held of a source nothing
+    /// was handed on of.
     Hole(RecoveryRequest),
+    /// Nothing: the least held is the first its publisher put, so what is held goes on, and what it
+    /// lacks is asked for as a hole.
+    Nothing,
     /// Its history, nothing of which was handed on; the asking is counted beside the get.
     History(SourceKey),
 }
@@ -998,6 +1023,14 @@ impl SourceState {
     /// ([`State::count_unheard`]).
     #[cfg(feature = "engine-host")]
     const UNHEARD: Marks = Marks(1 << 3);
+    /// An answer brought a new sample of this sequenced source since it was last asked for again
+    /// ([`State::asks_holed`]): a mark of the timestamped sources' alone otherwise.
+    #[cfg(feature = "engine-host")]
+    const BRINGS: Marks = Marks(1 << 5);
+    /// What this sequenced source holds back waits for a hole known already, by `owed_by`, which no
+    /// answer nor another get of it moves on ([`State::brought_new`], [`State::note_asking`]).
+    #[cfg(feature = "engine-host")]
+    const WAITED: Marks = Marks(1 << 6);
     /// Nothing more of this timestamped source goes on for the room while it waits ([`Self::passes`]): an
     /// answer came that nothing tells from one that comes again, or that its notes have no room for.
     #[cfg(feature = "advanced-history")]
@@ -1340,6 +1373,30 @@ impl SourceState {
         }
     }
 
+    /// Whether this source is numbered, as `source` says, and what it holds back waits by an instant
+    /// that stands ([`Self::WAITED`]).
+    #[cfg(feature = "engine-host")]
+    fn waited(&self, source: &SourceKey) -> bool {
+        matches!(source, SourceKey::Sequenced(_))
+            && self.went.has(Self::WAITED)
+            && self.held.len() != 0
+    }
+
+    /// Whether the sample an answer brought of this sequenced source under `key` came past one it did
+    /// not bring: the number before it was neither handed on nor is held, and is no older than what the
+    /// source has of them.
+    #[cfg(feature = "engine-host")]
+    fn leaves_hole(&self, held: &Held, key: u64) -> bool {
+        let before = sn_of(key).wrapping_sub(1);
+        let first = match self.last_sn() {
+            Some(last) => last == before || last == sn_of(key),
+            None => held
+                .first(&self.held, Order::Sn)
+                .is_none_or(|(first, _)| sn_of(first) == sn_of(key)),
+        };
+        !first && !held.holds_key(&self.held, Order::Sn, u64::from(before))
+    }
+
     /// A get of the source is over: whether none is out from here on.
     #[cfg(feature = "advanced-recovery")]
     fn one_less(&mut self) -> bool {
@@ -1444,6 +1501,7 @@ impl SourceState {
         #[cfg(feature = "engine-host")]
         {
             self.marks.set(Self::ASKED_FIRST, false);
+            self.went.set(Self::WAITED, false);
         }
     }
 
@@ -3649,6 +3707,12 @@ impl State {
             && state
                 .last_sn()
                 .is_none_or(|last| sn_of(key) == last.wrapping_add(1));
+        // The hole it waited on begins to fill, or nothing waits on it: the next one has a time of its
+        // own.
+        #[cfg(feature = "engine-host")]
+        if state.delivers() && (in_run || state.held.len() == 0) {
+            state.went.set(SourceState::WAITED, false);
+        }
         // An answer to a source ordered by time that waits, noted once it is held or let go of.
         #[cfg(feature = "advanced-history")]
         let notes = matches!(source, SourceKey::Timestamped(_))
@@ -3764,7 +3828,7 @@ impl State {
                         None => {
                             #[cfg(feature = "engine-host")]
                             if !live {
-                                self.brought_new(tag, now_ms);
+                                self.brought_new(tag, key, now_ms);
                             }
                             Handed::IfGoes(tag, key)
                         }
@@ -3797,7 +3861,7 @@ impl State {
         // Of an answer nothing follows: it starts no job and asks no recovery.
         #[cfg(feature = "engine-host")]
         if brings {
-            self.brought_new(tag, now_ms);
+            self.brought_new(tag, key, now_ms);
             return run;
         }
         // What follows is a sequenced source's: a timestamped one runs no job and asks no
@@ -3854,9 +3918,17 @@ impl State {
         // handlers' drop on `global_pending_queries == 0`, advanced_subscriber.rs:1368).
         #[cfg(feature = "advanced-history")]
         let history_pending = self.global_pending_queries != 0;
-        let Some((_, state)) = self.sources.tagged_mut(tag) else {
+        // Its first sample waited, so the hole it leaves has what is left of that wait.
+        #[cfg(feature = "engine-host")]
+        let watched = self.silence_ms != 0;
+        let Some((source, state)) = self.sources.tagged_mut(tag) else {
             return Run::NONE;
         };
+        #[cfg(feature = "engine-host")]
+        let waited = matches!(source, SourceKey::Sequenced(_))
+            .then(|| watched && !state.delivers() && state.held.len() != 0);
+        #[cfg(not(feature = "engine-host"))]
+        let _ = source;
         let may_flush = state.one_less();
         // One that waited a whole get before this one waits for no other's.
         #[cfg(feature = "engine-host")]
@@ -3864,6 +3936,10 @@ impl State {
         #[cfg(feature = "advanced-history")]
         let may_flush = may_flush && !history_pending;
         if may_flush {
+            #[cfg(feature = "engine-host")]
+            if let Some(waited) = waited {
+                state.went.set(SourceState::WAITED, waited);
+            }
             state.marks.set(SourceState::SECOND_GET, false);
             state.went.set(SourceState::FILLS, false);
             if !answered {
@@ -3924,6 +4000,8 @@ impl State {
             return;
         }
         #[cfg(feature = "engine-host")]
+        let (waited, by) = (self.marks.has(Self::WATCHED), self.every_by.0);
+        #[cfg(feature = "engine-host")]
         {
             self.marks.set(Self::WATCHED, false);
             self.every_attempt.rest();
@@ -3936,6 +4014,16 @@ impl State {
                 state.marks.set(SourceState::SECOND_GET, false);
             }
             if let SourceKey::Sequenced(_) = key {
+                #[cfg(feature = "engine-host")]
+                if waited
+                    && state.pending_queries == 0
+                    && !state.delivers()
+                    && state.held.len() != 0
+                    && !state.went.has(SourceState::WAITED)
+                {
+                    state.went.set(SourceState::WAITED, true);
+                    state.owed_by = by;
+                }
                 // Each source met while the history was out asks for its periodic job now, as
                 // zenoh-pico's history end spawns the job of each source that has none
                 // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
@@ -4614,11 +4702,13 @@ impl State {
         self.nodes_at_ask
     }
 
-    /// An answer brought a new sample of the source `tag` names at `now_ms`: what a node that goes
-    /// leaves held waits for the next a get's time from there, and, where answers fall silent, what is
-    /// out for that source and for every publisher's history does.
+    /// An answer brought a new sample of the source `tag` names, under `key`, at `now_ms`: what a node
+    /// that goes leaves held waits for the next a get's time from there, and, where answers fall silent,
+    /// what is out for that source and for every publisher's history does. Not once its numbers leave a
+    /// hole ([`SourceState::leaves_hole`]), nor once it was asked for again: that is waited for by one
+    /// instant, a get's time after the hole was seen, past which only what comes still is.
     #[cfg(feature = "engine-host")]
-    fn brought_new(&mut self, tag: SourceTag, now_ms: u64) {
+    fn brought_new(&mut self, tag: SourceTag, key: u64, now_ms: u64) {
         let (silence_ms, patience_ms) = (self.silence_ms, self.patience_ms);
         self.heard_by = now_ms.saturating_add(u64::from(patience_ms));
         self.unheard.set(Self::BRINGS, true);
@@ -4626,17 +4716,37 @@ impl State {
             return;
         }
         let by = self.heard_by as u32;
-        if self.marks.has(Self::WATCHED) {
-            let silent = silent_after(now_ms, silence_ms, self.every_attempt, by);
-            self.every_by = (by, silent);
-        }
-        if let Some((_, state)) = self.sources.tagged_mut(tag) {
-            if state.pending_queries != 0 {
-                state.owed_by = by;
+        let comes_by = now_ms.saturating_add(u64::from(silence_ms));
+        let mut waited = false;
+        if let Some((source, state)) = self.sources.tagged_mut(tag) {
+            waited = state.waited(source);
+            if matches!(source, SourceKey::Sequenced(_)) {
+                state.went.set(SourceState::BRINGS, true);
+                if !waited && self.held.is_some_and(|held| state.leaves_hole(&held, key)) {
+                    state.went.set(SourceState::WAITED, true);
+                    state.owed_by = by;
+                }
+            }
+            if state.attempt.step() == 0 {
+                if waited {
+                    state.owed_by = no_sooner(comes_by, state.owed_by);
+                } else if state.pending_queries != 0 {
+                    state.owed_by = by;
+                }
             }
             if state.owed == Owes::Answer {
                 state.silent_by = silent_after(now_ms, silence_ms, state.attempt, state.owed_by);
             }
+        }
+        if self.marks.has(Self::WATCHED) {
+            if self.every_attempt.step() == 0 {
+                self.every_by.0 = if waited {
+                    no_sooner(comes_by, self.every_by.0)
+                } else {
+                    by
+                };
+            }
+            self.every_by.1 = silent_after(now_ms, silence_ms, self.every_attempt, self.every_by.0);
         }
     }
 
@@ -4945,10 +5055,10 @@ impl State {
     ) -> u64 {
         self.silence_ms = silence_ms;
         self.note_get();
-        let Some((_, state)) = self.sources.tagged_mut(tag) else {
+        let Some((source, state)) = self.sources.tagged_mut(tag) else {
             return by_ms;
         };
-        let by_ms = if state.attempt.step() == 0 {
+        let by_ms = if state.attempt.step() == 0 && !state.waited(source) {
             by_ms
         } else {
             no_later(by_ms, state.owed_by)
@@ -5022,7 +5132,13 @@ impl State {
             }
             let debt = usize::from(self.marks.has(Self::HISTORY_OWED));
             let out = self.global_pending_queries.saturating_sub(debt);
-            let takes = self.every_attempt.ended(out, end);
+            let left = end == GetOutcome::Holed && self.every_attempt.step() != 0;
+            let takes = if left {
+                self.every_attempt.left_by_the_others();
+                Some(1)
+            } else {
+                self.every_attempt.ended(out, end)
+            };
             #[cfg(feature = "link-history-gate")]
             if self.every_attempt.need() != need {
                 self.links_asked = 0;
@@ -5031,9 +5147,10 @@ impl State {
             return takes.is_some();
         };
         let watched = self.silence_ms != 0;
-        let Some((_, state)) = self.sources.tagged_mut(tag) else {
+        let Some((source, state)) = self.sources.tagged_mut(tag) else {
             return true;
         };
+        let is_numbered = matches!(source, SourceKey::Sequenced(_));
         if state.attempt.need() != need {
             return false;
         }
@@ -5041,7 +5158,16 @@ impl State {
             state.marks.set(SourceState::GOES_ON, true);
         }
         let out = usize::from(state.pending_queries);
-        let takes = state.attempt.ended(out, end);
+        // What it left is asked for at once, but for a hole the get beside it may fill.
+        let left = end == GetOutcome::Holed
+            && state.attempt.step() != 0
+            && (!is_numbered || !state.delivers() || state.went.has(SourceState::BRINGS));
+        let takes = if left {
+            state.attempt.left_by_the_others();
+            Some(1)
+        } else {
+            state.attempt.ended(out, end)
+        };
         if takes.is_some_and(|counted| counted != out) {
             state.owed = Owes::Nothing;
         }
@@ -5095,6 +5221,7 @@ impl State {
             self.global_pending_queries = debt;
         }
         self.every_attempt.again();
+        self.unheard.set(Self::BRINGS, false);
         self.global_pending_queries += 2;
         Some(EverySilent::Ask)
     }
@@ -5103,15 +5230,25 @@ impl State {
     /// at this, counted. The gets of more than one need are given up for it, as
     /// [`Self::silent_every`] gives up every publisher's.
     #[cfg(feature = "engine-host")]
-    pub(super) fn asks_silent(&mut self, tag: SourceTag) -> Option<AskedMore> {
-        let (_, state) = self.sources.tagged_mut(tag)?;
+    pub(super) fn asks_silent(&mut self, tag: SourceTag, bounded: bool) -> Option<AskedMore> {
+        let (source, state) = self.sources.tagged_mut(tag)?;
+        if matches!(source, SourceKey::Sequenced(_)) {
+            state.went.set(SourceState::BRINGS, false);
+        }
         if state.pending_queries > 1 && state.attempt.step() == 0 {
             state.attempt.over();
             state.pending_queries = 0;
         }
         state.attempt.again();
         state.pending_queries += 1;
-        self.asked_more(tag)
+        let asked = self.asked_more(tag, bounded);
+        if let (Some(AskedMore::Nothing), Some((_, state))) = (&asked, self.sources.tagged_mut(tag))
+        {
+            state.attempt.left_by_the_others();
+            state.pending_queries = 1;
+            state.marks.set(SourceState::GOES_ON, true);
+        }
+        asked
     }
 
     /// A get of a history ended whose answer may lack a sample no number tells
@@ -5121,9 +5258,10 @@ impl State {
     /// a hole of a source with numbers, which they tell. The gets of more than one need are given up for
     /// the one asked, as [`Self::silent_every`] gives them up; that of every publisher's is counted.
     #[cfg(feature = "engine-host")]
-    pub(super) fn asks_holed(&mut self, of: Option<SourceTag>) -> bool {
+    pub(super) fn asks_holed(&mut self, of: Option<SourceTag>, now_ms: u64) -> Holed {
         let debt = usize::from(self.marks.has(Self::HISTORY_OWED));
-        let brought = self.unheard.has(Self::BRINGS);
+        let mut brought = self.unheard.has(Self::BRINGS);
+        let (recovers, watched) = (self.retransmission, self.silence_ms != 0);
         let attempt = match of.map(|tag| self.sources.tagged_mut(tag)) {
             None => &mut self.every_attempt,
             Some(Some((source, state)))
@@ -5133,13 +5271,32 @@ impl State {
                     state.attempt.over();
                     state.pending_queries = 1;
                 }
+                if matches!(source, SourceKey::Sequenced(_)) {
+                    brought = state.went.take(SourceState::BRINGS);
+                }
                 &mut state.attempt
             }
-            _ => return false,
+            Some(Some((_, state)))
+                if recovers
+                    && state.pending_queries == 1
+                    && state.held.len() != 0
+                    && !is_come(state.owed_by, now_ms) =>
+            {
+                if state.went.take(SourceState::BRINGS) {
+                    state.attempt.again();
+                    return Holed::Ask;
+                }
+                return if watched && state.owed == Owes::Answer {
+                    Holed::Stands
+                } else {
+                    Holed::Over
+                };
+            }
+            _ => return Holed::Over,
         };
         if attempt.step() != 0 && !brought {
             self.count_unheard();
-            return false;
+            return Holed::Over;
         }
         if of.is_none() {
             if self.global_pending_queries > debt + 1 && attempt.step() == 0 {
@@ -5155,7 +5312,7 @@ impl State {
         }
         attempt.again();
         self.unheard.set(Self::BRINGS, false);
-        true
+        Holed::Ask
     }
 
     /// What is asked again for the source `tag` names, a get of its own not having reached the node
@@ -5165,23 +5322,44 @@ impl State {
     pub(super) fn asks_unasked(&mut self, tag: SourceTag) -> Option<AskedMore> {
         let (_, state) = self.sources.tagged_mut(tag)?;
         let recovers = self.retransmission || state.went.has(SourceState::FILLS);
-        self.asked_more(tag)
+        self.asked_more(tag, true)
             .filter(|asked| recovers || matches!(asked, AskedMore::History(_)))
     }
 
     /// What the source `tag` names lacks: what follows its last sample by its number, or its whole
-    /// history where nothing of it was handed on.
+    /// history where nothing of it was handed on. Of the latter, where the subscriber recovers holes and
+    /// its history is not `bounded`, what comes before the least sample held: the numbers of what is held
+    /// tell the rest, which is asked for once that sample went on.
     #[cfg(feature = "engine-host")]
-    pub(super) fn asked_more(&mut self, tag: SourceTag) -> Option<AskedMore> {
+    pub(super) fn asked_more(&mut self, tag: SourceTag, bounded: bool) -> Option<AskedMore> {
+        let (held, recovers) = (self.held, self.retransmission && !bounded);
         let (source, state) = self.sources.tagged_mut(tag)?;
-        Some(match source {
-            SourceKey::Sequenced(source) if state.delivers() => AskedMore::Hole(RecoveryRequest {
-                source: *source,
-                tag,
-                from_sn: state.asks(true),
-                to_sn: None,
-            }),
-            source => AskedMore::History(source.clone()),
+        let least = held
+            .filter(|_| recovers && !state.delivers())
+            .and_then(|held| held.first(&state.held, Order::Sn))
+            .map(|(least, _)| sn_of(least));
+        Some(match (source, least) {
+            (SourceKey::Sequenced(_), Some(0)) => AskedMore::Nothing,
+            (SourceKey::Sequenced(source), Some(least)) => {
+                let from_sn = state.asks(false);
+                AskedMore::Hole(RecoveryRequest {
+                    source: *source,
+                    tag,
+                    from_sn,
+                    to_sn: Some(least - 1),
+                })
+            }
+            (source, _) => match source {
+                SourceKey::Sequenced(source) if state.delivers() => {
+                    AskedMore::Hole(RecoveryRequest {
+                        source: *source,
+                        tag,
+                        from_sn: state.asks(true),
+                        to_sn: None,
+                    })
+                }
+                source => AskedMore::History(source.clone()),
+            },
         })
     }
 
