@@ -172,6 +172,47 @@ impl MulticastReply<'_> {
     }
 }
 
+#[cfg(all(feature = "group-key-form", wz_data_send))]
+impl MulticastReply<'_> {
+    /// Whether the reply declares an entry of the list `ids`, which the group's nodes hold already.
+    pub fn declares_entry(&self, ids: &crate::shared_key_ids::KeyIds) -> bool {
+        match self {
+            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
+            Self::Declaration(LentDeclaration::KeyexprReply { mapping_id, .. }, _) => {
+                ids.reserves(mapping_id.get())
+            }
+            _ => false,
+        }
+    }
+
+    /// [`Self::encoded`] of the reply with its key named by the list `ids`, which the group's nodes
+    /// share, where an entry of it names the key for less.
+    #[inline(always)]
+    pub fn encoded_by<R>(
+        self,
+        ids: &crate::shared_key_ids::KeyIds,
+        f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
+    ) -> Option<R> {
+        match self {
+            #[cfg(feature = "codec-response")]
+            Self::Parts(parts) => crate::multicast_tx::multicast_tx_reply_named(parts, ids, f),
+            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
+            Self::Declaration(declaration, form) => match declaration.answer_by(ids) {
+                Some((named, interest)) => {
+                    Some(crate::multicast_tx::multicast_tx_declaration_behind(
+                        None,
+                        named.written_as(form).in_interest(Some(interest)),
+                        f,
+                    ))
+                }
+                None => self.encoded(f),
+            },
+            #[allow(unreachable_patterns)]
+            _ => self.encoded(f),
+        }
+    }
+}
+
 /// The backing one staged multicast reply is enqueued onto for the drive loop to
 /// frame + multicast — the only per-profile difference between the AP loop (a
 /// `tokio::sync::mpsc` sender) and the MCU loop (an `Rc<RefCell<VecDeque>>`).

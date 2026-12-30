@@ -1002,6 +1002,59 @@ fn tell_given_up(src: SocketAddr) {
     );
 }
 
+/// Which list of keys a member's JOIN said it names keys by, beside the session's own
+/// (`group-key-form`).
+#[cfg(feature = "group-key-form")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaidList {
+    /// The row holds no member that was asked yet.
+    Unheard,
+    /// The list the session reads its members by.
+    Same,
+    /// Another list, or one where the session reads its members by none.
+    Other,
+    /// None: held to share the list, as a node opened with the list its deployment holds and with no
+    /// word of it in its JOIN does; one that names keys whole is told apart from it by nothing.
+    Silent,
+}
+
+#[cfg(feature = "group-key-form")]
+impl SaidList {
+    fn of(told: Option<u64>, list: Option<&crate::shared_key_ids::GroupList>) -> Self {
+        match told {
+            None => Self::Silent,
+            Some(told) if list.is_some_and(|list| list.is(told)) => Self::Same,
+            Some(_) => Self::Other,
+        }
+    }
+
+    /// Whether a number of the member that it declared no key by is read in the session's list.
+    fn is_read(self) -> bool {
+        match self {
+            Self::Same | Self::Silent => true,
+            Self::Unheard | Self::Other => false,
+        }
+    }
+}
+
+/// Say in the log that the member at `src` holds another list than this node's, or says none.
+#[cfg(feature = "group-key-form")]
+#[cold]
+#[inline(never)]
+fn tell_list(src: SocketAddr, said: SaidList) {
+    match said {
+        SaidList::Unheard | SaidList::Same => {}
+        SaidList::Other => crate::diag_warn!(
+            "group member {src}: it numbers keys by a list this node does not read its group by: \
+             no such number of it is read here, and it reads none this node's list gives"
+        ),
+        SaidList::Silent => crate::diag_warn!(
+            "group member {src}: it says no list of keys and is held to share this node's: its key \
+             numbers are read by it, and one that holds none reads no number this node sends"
+        ),
+    }
+}
+
 /// The first instant after an ask made at `now_ms` a JOIN counts towards the next.
 fn pause_after(now_ms: u64, config: &MulticastConfig) -> u64 {
     crate::dues::deadline_after(now_ms, config.lease_ms / NodeDebt::PAUSE_OF_LEASE)
@@ -1291,6 +1344,9 @@ struct PeerSlot<W: MemberRow> {
     /// zenoh LEAKS the `mcast_faces` shell (`router.rs:239`, write-only Vec).
     #[cfg(feature = "multicast-declarations")]
     remote_subs: core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>,
+    /// Which list of keys the member's last JOIN said it names keys by.
+    #[cfg(feature = "group-key-form")]
+    said: SaidList,
 }
 
 impl<W: MemberRow> PeerSlot<W> {
@@ -1324,6 +1380,8 @@ impl<W: MemberRow> PeerSlot<W> {
                     keyexpr_table: _,
                 #[cfg(feature = "multicast-declarations")]
                     remote_subs: _,
+                #[cfg(feature = "group-key-form")]
+                    said: _,
             } = free;
         };
         // SAFETY: `at` points at storage for one slot that holds no value. The machine is built
@@ -1356,6 +1414,8 @@ impl<W: MemberRow> PeerSlot<W> {
             #[cfg(feature = "multicast-declarations")]
             addr_of_mut!((*at).remote_subs)
                 .write(core::cell::RefCell::new(hashbrown::HashMap::new()));
+            #[cfg(feature = "group-key-form")]
+            addr_of_mut!((*at).said).write(SaidList::Unheard);
             &mut *at
         };
         // W3C SCXML 3.3: enter the initial `Free` leaf.
@@ -1566,6 +1626,11 @@ impl<W: MemberRow> PeerSlot<W> {
             // forwarder union-refcount then withdraws a keyexpr no live peer holds).
             *self.remote_subs.get_mut() = hashbrown::HashMap::new();
         }
+        // The next member of the row is read by no list before its own JOIN says which.
+        #[cfg(feature = "group-key-form")]
+        {
+            self.said = SaidList::Unheard;
+        }
         owed
     }
 }
@@ -1660,6 +1725,9 @@ pub struct MulticastDispatcher<
     /// [`Self::set_ingress_gate`].
     #[cfg(feature = "multicast-ingress-gate")]
     ingress_gate: Option<MulticastIngressGate>,
+    /// The list the numbers of the group's members are read by ([`Self::set_key_list`]).
+    #[cfg(feature = "group-key-form")]
+    key_list: Option<crate::shared_key_ids::GroupList>,
     /// No member lapses before this ([`Self::first_lapse_ms`]): the one due the members share,
     /// raised by the walk that reads them ([`Self::sweep_one`]) and brought down by a member
     /// admitted or restating its lease (`Self::hold_lapse`). A receipt only moves a lapse later and
@@ -2278,6 +2346,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     namespace: _,
                 #[cfg(feature = "multicast-ingress-gate")]
                     ingress_gate: _,
+                #[cfg(feature = "group-key-form")]
+                    key_list: _,
                 first_lapse_ms: _,
                 #[cfg(feature = "transport-keepalive")]
                     least_lease_ms: _,
@@ -2324,6 +2394,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             addr_of_mut!((*at).namespace).write(None);
             #[cfg(feature = "multicast-ingress-gate")]
             addr_of_mut!((*at).ingress_gate).write(None);
+            #[cfg(feature = "group-key-form")]
+            addr_of_mut!((*at).key_list).write(None);
             addr_of_mut!((*at).first_lapse_ms).write(0);
             #[cfg(feature = "transport-keepalive")]
             addr_of_mut!((*at).least_lease_ms).write(u64::MAX);
@@ -2360,7 +2432,52 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         feature = "storage-profile"
     ))]
     pub(crate) fn member_sender(&self, peer_idx: usize) -> Option<u64> {
-        self.config.scope_members.then(|| self.sender_at(peer_idx))
+        let sender = self.config.scope_members.then(|| self.sender_at(peer_idx));
+        // A member whose numbers are not read in the session's list says so beside its tag, which
+        // every reader of its keys is handed.
+        #[cfg(feature = "group-key-form")]
+        if let (Some(_), Some(slot)) = (&self.key_list, self.peers.get(peer_idx)) {
+            if !slot.said.is_read() {
+                return sender.map(|sender| sender | crate::wire_id::HOLDS_NO_LIST);
+            }
+        }
+        sender
+    }
+
+    /// The list the session reads the numbers of this group's members by, and what of a member it
+    /// asks for that (call on the owned dispatcher before the drive loop spins, as
+    /// [`Self::set_namespace`] is). `None`: no member is judged by the list it says.
+    #[cfg(feature = "group-key-form")]
+    pub fn set_key_list(&mut self, list: Option<crate::shared_key_ids::GroupList>) {
+        self.key_list = list;
+    }
+
+    /// The member at `src` said in its JOIN that it names keys by the list of the digest `told`, or
+    /// said none. One that holds another list than the session reads its group by is written to the
+    /// log once, and so is one that says none to a session that reads its group by one.
+    #[cfg(feature = "group-key-form")]
+    pub(crate) fn hear_list(&mut self, src: SocketAddr, told: Option<u64>) {
+        let said = SaidList::of(told, self.key_list.as_ref());
+        let Some(slot) = self
+            .find_by_src(src)
+            .and_then(|idx| self.peers.get_mut(idx))
+        else {
+            return;
+        };
+        if slot.said != said {
+            slot.said = said;
+            if said == SaidList::Other || self.key_list.is_some() {
+                tell_list(src, said);
+            }
+        }
+    }
+
+    /// Whether the member at row `row` numbers its keys by a list this node does not read it by: a
+    /// number it says is unknown here however often it is asked, so none is worth an ask.
+    #[cfg(feature = "group-key-form")]
+    pub fn holds_another_list(&self, row: usize) -> bool {
+        self.standing_at(row)
+            .is_some_and(|peer| peer.said == SaidList::Other)
     }
 
     /// Install the admission gate over this group's inbound messages (call on the owned
@@ -3265,6 +3382,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             namespace,
             #[cfg(feature = "multicast-ingress-gate")]
             ingress_gate,
+            #[cfg(feature = "group-key-form")]
+            key_list,
             first_lapse_ms,
             #[cfg(feature = "transport-keepalive")]
             least_lease_ms,
@@ -3300,6 +3419,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         #[cfg(feature = "routing-namespace")]
         {
             *namespace = None;
+        }
+        #[cfg(feature = "group-key-form")]
+        {
+            *key_list = None;
         }
         #[cfg(feature = "multicast-ingress-gate")]
         {
@@ -4772,6 +4895,54 @@ mod tests {
         );
         // SAFETY: the place was made in `slot` above and is dropped once.
         unsafe { slot.assume_init_drop() };
+    }
+
+    /// Whether a member's numbers are read by the session's list follows what the last JOIN of the
+    /// member said, and is said beside its tag, which stays the row's: the same list is read, another
+    /// is not, one that says none is, and one that was heard say nothing yet is not, the next member of
+    /// its row among them. The CONTROL is the group with no
+    /// list, whose tags carry no mark. Turned red by a row that keeps what its last member said
+    /// (`PeerSlot::leave`), or by a member read before it said (`SaidList::Unheard`).
+    #[cfg(feature = "group-key-form")]
+    #[test]
+    fn a_member_is_read_by_the_list_only_as_its_last_join_says() {
+        use crate::shared_key_ids::{GroupList, KeyIds};
+        use crate::wire_id::{sender_tag, HOLDS_NO_LIST};
+        let ids = KeyIds::new([(1, "lab/listed")]).expect("a valid list");
+        let digest = ids.digest().expect("a list that says itself");
+        for names in [false, true] {
+            let mut d = running_with::<2>(MulticastConfig::new(5_000).scoping_members());
+            assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+            let row = d.peer_index_by_src(SRC_A).expect("A's row");
+            let marked = |d: &MulticastDispatcher<2>| {
+                let sender = d.member_sender(row).expect("members kept apart");
+                assert_eq!(sender_tag(sender), d.sender_at(row), "the row's own tag");
+                sender & HOLDS_NO_LIST != 0
+            };
+            d.hear_list(SRC_A, Some(digest));
+            assert!(!marked(&d), "CONTROL: a group of no list marks nobody");
+            d.set_key_list(Some(GroupList::new(ids.clone(), names)));
+            assert!(marked(&d), "it said nothing since the list came");
+            for (told, reads) in [
+                (Some(digest), true),
+                (Some(digest ^ 1), false),
+                (None, true),
+                (Some(digest), true),
+            ] {
+                d.hear_list(SRC_A, told);
+                assert_eq!(!marked(&d), reads, "{told:?}");
+                assert_eq!(d.holds_another_list(row), told == Some(digest ^ 1));
+            }
+            d.hear_list(SRC_B, Some(digest));
+            assert!(!marked(&d), "what a stranger says is no member's");
+            assert!(d.close_by_src(SRC_A));
+            assert_eq!(
+                d.ingest_join(ZID_B, SRC_B, sn0(), 10),
+                JoinOutcome::Admitted
+            );
+            assert_eq!(d.peer_index_by_src(SRC_B), Some(row), "CONTROL: A's row");
+            assert!(marked(&d), "B has not said a list");
+        }
     }
 
     /// A row the index names for an address is read as the member's only where the row holds
