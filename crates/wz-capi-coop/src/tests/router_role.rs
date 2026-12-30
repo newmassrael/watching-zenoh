@@ -2960,35 +2960,43 @@ mod routed_queries {
 
     /// Whoever asks through the router is told once that an answer is not whole, before it ends: where the
     /// program that keeps the query gives the answer up, however often, which takes no other reply from
-    /// there, and where a reply was refused for its size, after which the answer takes others. What waits
-    /// for the end is told the same. The CONTROL is the answer that is whole, of which nobody is told
-    /// anything. Turned red by an answer given up that takes a reply (`LocalFace::answer_reply`), an Err
-    /// told as it is given up and again as it ends, or a wait that reads either as whole
-    /// (`Session::release_routed`).
+    /// there, and where a reply was refused for its size, or as one whose own bytes cannot be written,
+    /// after which the answer takes others: at its end, as whoever asks on the session's own link is.
+    /// What waits for the end is told the same. The CONTROL is the answer that is whole, of which nobody
+    /// is told anything. Turned red by an answer given up that takes a reply (`Session::send_reply`), an
+    /// Err told in the place of the reply and again as the answer ends, or a wait that reads any of them
+    /// as whole (`Session::answer`).
     #[cfg(feature = "replay-cache")]
     #[test]
     fn whoever_asks_the_router_is_told_once_of_an_answer_cut() {
         use wz_capi_port::{AfterAnswer, Awaited};
         use wz_session_core::limit_binding::Quota;
+        use wz_session_core::policy::UnwritableReply;
         use wz_session_core::query_sink::{AnswerParts, ReplyError, ReplyFrom};
         #[derive(Clone, Copy, Debug, PartialEq)]
         enum Cut {
             No,
             GivenUp,
             BySize,
+            Unwritable,
         }
         unsafe extern "C" fn nothing(_: *mut core::ffi::c_void) {}
         each_seed(|seed| {
-            for how in [Cut::No, Cut::GivenUp, Cut::BySize] {
+            for how in [Cut::No, Cut::GivenUp, Cut::BySize, Cut::Unwritable] {
                 let node = AfterAnswer::awaiting(nothing, core::ptr::null_mut(), Awaited::Over);
                 let limits = crate::tests::entity_tables::lowered(|l| {
                     l.select_max_reply_payload_bytes(Quota::at_most(2))
                 });
+                let config = node_config().under(limits);
+                let mut policy = crate::engine::resolve_policy(&config);
+                policy
+                    .select_unwritable_reply(UnwritableReply::Refuse)
+                    .expect("policy-selection keeps every value in the test build's domain");
                 let sim = Sim::new(seed);
-                let (hub, hub_at) = handed_hub(
-                    &sim,
-                    sim.open_ip_on(hub_host(), node_config().under(limits)),
-                );
+                let opened = sim
+                    .open_ip_keyed(hub_host(), config, policy, crate::OpenKeyIds::none())
+                    .expect("the session opens");
+                let (hub, hub_at) = handed_hub(&sim, opened);
                 let b = client(&sim, 3, 0xb2, &hub_at);
                 sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
                 assert_eq!(hub.route_faces(), 1, "the router holds the face");
@@ -3013,10 +3021,10 @@ mod routed_queries {
                 // SAFETY: the node outlives the session, which runs it as the answer ends below.
                 let waits = unsafe { hub.after_answer(row, core::ptr::NonNull::from(&node)) };
                 assert_eq!(waits, Ok(()));
-                let reply = |payload: &[u8]| {
-                    let answer = AnswerParts::keyed(ASKED, payload);
+                let made = |answer: AnswerParts<'_>| {
                     hub.reply_query(row, ASKED, &(&answer).into(), ReplyFrom::default())
                 };
+                let reply = |payload: &[u8]| made(AnswerParts::keyed(ASKED, payload));
                 assert_eq!(reply(b"ab"), Ok(()), "{how:?}");
                 match how {
                     Cut::No => assert_eq!(reply(b"cd"), Ok(())),
@@ -3029,6 +3037,18 @@ mod routed_queries {
                         assert_eq!(reply(b"abc"), Err(ReplyError::PayloadTooLarge));
                         assert_eq!(reply(b"cd"), Ok(()));
                     }
+                    // A schema past the length its field carries.
+                    Cut::Unwritable => {
+                        let schema = "s".repeat(300);
+                        let answer = AnswerParts::keyed_encoded_parts(
+                            ASKED,
+                            b"ab",
+                            (5 << 1) | 1,
+                            Some(&schema),
+                        );
+                        assert_eq!(made(answer), Err(ReplyError::Unwritable));
+                        assert_eq!(reply(b"cd"), Ok(()));
+                    }
                 }
                 hub.release_query(row);
                 sim.turns_to_rest();
@@ -3037,10 +3057,102 @@ mod routed_queries {
                 let expected: &[ReplyKind] = match how {
                     Cut::No => &[put, put],
                     Cut::GivenUp => &[put, err],
-                    Cut::BySize => &[put, err, put],
+                    Cut::BySize | Cut::Unwritable => &[put, put, err],
                 };
                 assert_eq!(*told.lock().unwrap(), expected, "{how:?}: the asker");
             }
+        });
+    }
+
+    /// A query the router hands a session that answers as many as it may (`MAX_PENDING_FINALS`) is
+    /// refused as one of the session's own link is: no callback runs for it, and whoever asked is told
+    /// why before the end. A kept query let go of gives its row back. The CONTROL is the kept query,
+    /// whose get waits. Turned red by a routed query that takes no row of the session's
+    /// (`Session::hand_routed_query`), or by a refusal that is not told.
+    #[test]
+    fn a_routed_query_past_the_rows_is_refused_and_told() {
+        use wz_session_core::limit_binding::Quota;
+        type Told = Arc<Mutex<Vec<(ReplyKind, Vec<u8>)>>>;
+        each_seed(|seed| {
+            let limits = crate::tests::entity_tables::lowered(|l| {
+                l.select_max_pending_finals(Quota::at_most(1))
+            });
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = handed_hub(
+                &sim,
+                sim.open_ip_on(hub_host(), node_config().under(limits)),
+            );
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let kept = keeping(&hub);
+            sim.turns_to_rest();
+            // What a get of B's is told: its one other holder, the callback, goes as the get ends.
+            let ask = || {
+                let told = Told::default();
+                let into = told.clone();
+                b.issue_get(
+                    &wz_capi_port::GetOrder::plain(
+                        ASKED,
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::Query(unconsolidated().ask()),
+                    ),
+                    None,
+                    ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                        into.lock()
+                            .unwrap()
+                            .push((reply.kind, reply.payload.to_vec()));
+                    }),
+                )
+                .expect("the engine asks a get");
+                told
+            };
+            let held = ask();
+            sim.turns_until("the hub's keep", || kept.lock().unwrap().len() == 1);
+            let refused = ask();
+            sim.turns_until("the refused get to end", || {
+                Arc::strong_count(&refused) == 1
+            });
+            assert_eq!(
+                *refused.lock().unwrap(),
+                [(ReplyKind::Err, b"query past the limits".to_vec())],
+                "why nothing answers it"
+            );
+            assert_eq!(kept.lock().unwrap().len(), 1, "its callback never ran");
+            assert_eq!(Arc::strong_count(&held), 2, "CONTROL: the kept one waits");
+            let row = kept.lock().unwrap().pop().expect("the kept query");
+            hub.release_query(row);
+            sim.turns_until("the kept query's get to end", || {
+                Arc::strong_count(&held) == 1
+            });
+            let next = ask();
+            sim.turns_until("the next keep", || kept.lock().unwrap().len() == 1);
+            assert_eq!(Arc::strong_count(&next), 2, "the row was given back");
+        });
+    }
+
+    /// A close that refuses while the program keeps a query past its callback counts one the router
+    /// handed as one of the session's own link. The CONTROL is the same close once the query was let go
+    /// of. Turned red by a routed query kept by nothing the close reads (`FinalHolds::keeps_a_query`).
+    #[cfg(feature = "held-close")]
+    #[test]
+    fn a_close_refuses_for_a_routed_query_the_program_keeps() {
+        use crate::{CloseRefusing, CloseWithin, HoldCloseRefused};
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let kept = keeping(&hub);
+            sim.turns_to_rest();
+            let (_replies, _ended) = asking(&b, ASKED);
+            sim.turns_until("the hub's keep", || !kept.lock().unwrap().is_empty());
+            let close = || hub.hold_close(CloseRefusing::KeptQueries, CloseWithin::Ms(50));
+            assert_eq!(close().err(), Some(HoldCloseRefused::Unsettled));
+            let row = kept.lock().unwrap().pop().expect("the kept query");
+            hub.release_query(row);
+            assert!(close().is_ok(), "CONTROL: nothing kept");
         });
     }
 
