@@ -866,7 +866,11 @@ fn an_owner_woken_for_a_given_face_takes_it_in_that_turn() {
                 note.borrow_mut().push((turns, steps() > before));
             }
         });
-        let _peer = before.unwrap_or_else(peer);
+        let peer = before.unwrap_or_else(peer);
+        if up_before {
+            // A step that waits for nothing walks no row while nothing came since the last.
+            put(&peer, KEY, b"for the pass");
+        }
         sim.turns_until("CONTROL: the face owned", || owned(&listener) == 1);
         assert_eq!(
             seen.borrow().first(),
