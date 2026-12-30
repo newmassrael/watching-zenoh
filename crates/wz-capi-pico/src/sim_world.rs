@@ -672,11 +672,16 @@ impl World {
     /// its own times reads, as the sessions do.
     #[cfg(all(
         not(wz_additional_apart),
-        feature = "transfer-endpoint",
-        feature = "publication-fallback",
-        feature = "face-send-places",
-        feature = "link-peer",
-        feature = "config-policy"
+        any(
+            feature = "replay-cache",
+            all(
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer",
+                feature = "config-policy"
+            )
+        )
     ))]
     pub(crate) fn time_base(&self) -> *const crate::time_base::zext_loaned_time_base_t {
         self.time.loan()

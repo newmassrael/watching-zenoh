@@ -2701,8 +2701,9 @@ help = "Supervise the reception of periodic streams: a deadline per stream, a lo
 # the subscriber's round are wz-session-core's. How deep a ring is is the REPLAY_DEPTH_MAX limit;
 # the answer's shape, whether serving holds the message's sends and whether live samples wait for
 # the replay are the three replay-* policies. The subscriber hears a publisher's queryable through
-# the declaration watch, asks it with a get and judges the answers with the receiving judge, so
-# the capability implies both ends of a query, the watch and the judge; a frame put live goes out in
+# the declaration watch, asks it with a get, told by the get's end whether its deadline ended it, and
+# judges the answers with the receiving judge, so the capability implies both ends of a query, the
+# get's options, the watch and the judge; a frame put live goes out in
 # pieces under the `segmented` shape, whose puts are read as segment-sender's are.
 [[capability]]
 id = "replay-cache"
@@ -2711,7 +2712,7 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["unstable-api", "query", "queryable", "get-to-peer", "remote-declaration-watch", "e2e-receiver", "publication-options"]
+implies = ["unstable-api", "query", "queryable", "get-to-peer", "get-options", "remote-declaration-watch", "e2e-receiver", "publication-options"]
 help = "Replay what each publisher last sent to a subscriber that arrives later: a ring of sent frames per instance, answered on a suffixed key, asked of each publisher as it appears and merged with live data in one stated order (zext_replay_*, wz-own doors)."
 
 # The message catalog: one JSON5 declaration of a deployment's messages (key expression, id, the
