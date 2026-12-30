@@ -5528,16 +5528,25 @@
 "wz-capi-coop:tests::session_counts:::1fc3de55 tls-rustls" = ""
 
 # What a session counted since its open, kept past the links of clients that came and went
-# (`session-counts`, `tests::session_counts::`, whose listening end needs `listen`), and of the frames
-# a group's members sent that it did not read (`group`, whose nodes the test writes).
+# (`session-counts`, `tests::session_counts::`, whose listening end needs `listen`).
 "wz-capi-coop:tests::session_counts:::21c3a5c7" = "wz-capi-coop|hook|tests::session_counts::|"
-"wz-capi-coop:tests::session_counts:::21c3a5c7 app-transport" = ""
-"wz-capi-coop:tests::session_counts:::21c3a5c7 group" = ""
 "wz-capi-coop:tests::session_counts:::21c3a5c7 listen" = ""
-"wz-capi-coop:tests::session_counts:::21c3a5c7 liveliness" = ""
-"wz-capi-coop:tests::session_counts:::21c3a5c7 multicast-beside-unicast" = ""
-"wz-capi-coop:tests::session_counts:::21c3a5c7 push" = ""
 "wz-capi-coop:tests::session_counts:::21c3a5c7 session-counts" = ""
+
+# The frames a group's members sent that a session did not read (`session-counts`), whose nodes the test
+# writes. One build with the leg of the group's key form.
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1" = "wz-capi-coop|hook|tests::session_counts::of_a_group::|"
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 -default" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 app-transport" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 group-key-form" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 listen" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 liveliness" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 push" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 query" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 queryable" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 session-counts" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 std" = ""
 
 # The session lifecycle queries over the engine's links (`tests::session_lifecycle::`,
 # `session-close-ingress`): a commander whose link proved its zid reads and closes a peer's links,
