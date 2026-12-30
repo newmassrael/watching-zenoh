@@ -966,7 +966,8 @@ where
 
 /// Read `records`, those of a frame at `place` the member in row `row` of `table` sent, for what they
 /// show of the list of keys the session names its group's by (`MulticastDispatcher::hear_shown`), as
-/// far as they decode. They are handed to no one here. Whether they show that the member lacks it.
+/// far as they decode. They are handed to no one here. Whether the group is to be named every key in
+/// full by them.
 #[cfg(wz_hears_lists)]
 #[cold]
 #[inline(never)]
@@ -3261,7 +3262,7 @@ mod batch_walk_tests {
     #[test]
     fn what_a_member_says_shows_whether_it_holds_the_sessions_list() {
         use crate::peer_list::Shown;
-        use crate::shared_key_ids::{GroupForms, GroupList, KeyIds};
+        use crate::shared_key_ids::{GroupForms, GroupList, KeyIds, ListHolders};
         const KEY: &[u8] = b"lab/listed";
         let frame = |sn: u8, reliable: bool, records: &[&[u8]]| {
             let mut unit = frame_at(sn, reliable);
@@ -3296,7 +3297,7 @@ mod batch_walk_tests {
             room[..len.expect("a JOIN in 256 bytes")].to_vec()
         };
         let local = params(&[0x11; 4]);
-        let run = |list: Option<u64>, sent: u8, units: &[Vec<u8>]| {
+        let run_of = |stated: bool, list: Option<u64>, sent: u8, units: &[Vec<u8>]| {
             let mut d =
                 MulticastDispatcher::<4>::new(MulticastConfig::new(5_000).scoping_members());
             assert!(d.create().open());
@@ -3306,7 +3307,14 @@ mod batch_walk_tests {
                 reads_silent: true,
                 asks_keys: true,
             };
-            d.set_key_list(Some(GroupList::new(ids.clone(), forms)));
+            let holders = match stated {
+                // The member's zid, [0x22; 4].
+                true => alloc::vec![0x2222_2222],
+                false => Vec::new(),
+            };
+            d.set_key_list(Some(
+                GroupList::new(ids.clone(), forms).held_by(ListHolders::new(holders)),
+            ));
             assert_eq!(d.names_by_list(1, 10), Some(false), "it just joined");
             let mut told = Vec::new();
             let joined = join(&[0x22; 4], list, sent);
@@ -3331,12 +3339,17 @@ mod batch_walk_tests {
             assert_eq!(d.names_by_list(5_501, 10), Some(shown == Shown::Holds));
             assert!(d.close_by_src(PEER));
             assert_eq!(d.names_by_list(5_502, 10), Some(false), "nobody hears it");
-            match list == digest && digest.is_some() {
+            let held_to = stated && list.is_none();
+            // Said once: by the JOIN of a member that is not held to the list, or by what shows that
+            // one the deployment states to hold it does not.
+            match (list == digest && digest.is_some()) || held_to {
+                true if held_to && shown == Shown::Lacks => assert_eq!(told, ["arrived", "full"]),
                 true => assert_eq!(told, ["arrived"]),
                 false => assert_eq!(told, ["full", "arrived"]),
             }
             shown
         };
+        let run = |list: Option<u64>, sent: u8, units: &[Vec<u8>]| run_of(false, list, sent, units);
         let first = |record: &[u8]| run(None, 0, &[frame(0, true, &[record])]);
 
         assert_eq!(run(digest, 7, &[]), Shown::Holds);
@@ -3360,6 +3373,9 @@ mod batch_walk_tests {
             Shown::Lacks,
             "a number it declared"
         );
+        let stated = |record: &[u8]| run_of(true, None, 0, &[frame(0, true, &[record])]);
+        assert_eq!(stated(put), Shown::Holds, "stated to hold it");
+        assert_eq!(stated(&in_full(token)), Shown::Lacks, "against the word");
         assert_eq!(run(None, 0, &[frame(0, false, &[put])]), Shown::Unknown);
         assert_eq!(run(None, 0, &[frame(1, true, &[put])]), Shown::Unknown);
         assert_eq!(run(None, 7, &[frame(7, true, &[put])]), Shown::Unknown);

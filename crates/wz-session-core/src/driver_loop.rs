@@ -489,7 +489,8 @@ pub enum IterationEvent<'a, 'f> {
     MulticastPeerReturned,
     /// The group is to be named every key in full from here on: a member heard by a JOIN has not
     /// shown that it holds the list of keys the session names the group's by
-    /// (`crate::peer_list`). Told ahead of all else its JOIN brings, so that nothing the host
+    /// (`crate::peer_list`), or one the deployment states to hold it has shown that it does not.
+    /// Told ahead of all else its JOIN, or the frame that showed it, brings, so that nothing the host
     /// answers the member with names a key by number. Ungated, as the others. `Copy`.
     MulticastKeysInFull,
     /// A node's JOIN was turned away for want of a row in the group's member table
