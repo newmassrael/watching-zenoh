@@ -45,7 +45,7 @@ typedef uint8_t zext_transfer_outcome_t;
 #define ZEXT_TRANSFER_NOT_INTACT ((zext_transfer_outcome_t)8)
 /* intact, and its payload is not a segment of the profile */
 #define ZEXT_TRANSFER_NOT_SEGMENT ((zext_transfer_outcome_t)9)
-/* of a sender no slot of the protection holds */
+/* intact, of a sender no slot of the protection holds */
 #define ZEXT_TRANSFER_UNSLOTTED ((zext_transfer_outcome_t)10)
 
 /* Why a segment was refused; nothing moved. */
@@ -222,7 +222,8 @@ typedef struct zext_transfer_counts_t {
   uint64_t refused;     /* segments refused */
   uint64_t not_intact;  /* frames the protection judged not intact */
   uint64_t not_segment; /* intact frames whose payload is no segment */
-  uint64_t unslotted;   /* frames of a sender no slot holds */
+  uint64_t unslotted;   /* intact frames of a sender no slot
+                           holds */
 } zext_transfer_counts_t;
 
 /* One transfer completed or let go, as the closure reads it: 56 bytes on a

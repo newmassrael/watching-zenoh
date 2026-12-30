@@ -73,7 +73,7 @@ typedef uint8_t zext_e2e_status_t;
 #define ZEXT_E2E_COUNTER_ERROR ((zext_e2e_status_t)4)
 /* not intact: failed says which check */
 #define ZEXT_E2E_INTEGRITY ((zext_e2e_status_t)5)
-/* of a sender no slot holds */
+/* intact, of a sender no slot holds: unslotted says why */
 #define ZEXT_E2E_UNSLOTTED ((zext_e2e_status_t)6)
 /* no frame in the cycle (zext_e2e_receiver_judge_no_data). Since revision
  * @abi-revision(e2egaps-1207). */
@@ -143,9 +143,9 @@ typedef uint8_t zext_e2e_has_t;
  * per stream, and under the build's e2e-supervision-notify policy last-value a
  * byte area of one cell per slot, where the last payload of each stream is
  * kept for the loss to hand back. The supervisor writes both when it is made
- * and owns them until it is dropped. How many streams one supervisor holds is
- * at most the process's E2E_SUPERVISED_STREAMS
- * (zext_runtime_limits_apply_document), itself at most the build's.
+ * and owns them until it is dropped. The slots are at most the process's
+ * E2E_SUPERVISED_STREAMS (zext_runtime_limits_apply_document), itself at most
+ * the build's: a longer array is refused when it is given.
  *
  * TIME is milliseconds in 32 bits that wrap, which the library derives from
  * the program's time base given at creation (zext/node.h), or reads from its
@@ -218,7 +218,8 @@ typedef struct zext_moved_stream_supervisor_t {
  * last-value, or a dropped time base; ZEXT_ERR_UNSUPPORTED for a time base
  * in a build without the time base's functions; Z_EINVAL for a slot_count of 0
  * or past 2^32 - 1, a start delay past 2147483647, or under last-value a
- * value_cell of 0. */
+ * value_cell of 0; ZEXT_ERR_OVERFLOW for a slot_count past the process's
+ * E2E_SUPERVISED_STREAMS. */
 #if defined(ZEXT_FEATURE_E2E_SUPERVISION) && ZEXT_FEATURE_E2E_SUPERVISION == 1
 ZEXT_API z_result_t ZEXT_CALL zext_stream_supervisor_new(
     zext_owned_stream_supervisor_t *this_, zext_stream_slot_t *slots,
@@ -232,7 +233,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_stream_supervisor_new(
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL or dropped supervisor; Z_EINVAL for a
  * period or factor of 0, or a deadline past 2147483646 ms; ZEXT_ERR_OVERFLOW when
- * the table is full. */
+ * every slot has its stream. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_stream_supervisor_add(zext_loaned_stream_supervisor_t *this_,
                            uint32_t period_ms, uint16_t factor, uint32_t sender,
@@ -354,8 +355,10 @@ ZEXT_API bool ZEXT_CALL zext_internal_stream_supervisor_check(
  * named by the program (one per message or instance), or, with the
  * e2e-sender-demux capability, kept one per sender, chosen by the sender
  * identity of the profile's message cell: slots taken in arrival order by
- * intact frames, or bound to a list of senders. A frame of a sender no slot
- * holds is judged in no stream and counted.
+ * intact frames, or bound to a list of senders. An intact frame of a sender no
+ * slot holds is judged in no stream and counted. One that fails a check is
+ * ZEXT_E2E_INTEGRITY whichever sender it names, as that number may be what is
+ * damaged; it is judged in a stream where a slot holds the number.
  *
  * A profile whose counter states "judge": false has the counter read and not
  * judged: the verdict reports it and its step, the stream keeps it as its last
@@ -575,7 +578,8 @@ typedef struct zext_e2e_verdict_t {
 #endif
 } zext_e2e_verdict_t;
 
-/* What a receiver judged in no slot, by reason (e2e-sender-demux). */
+/* The intact frames a receiver judged in no slot, by reason
+ * (e2e-sender-demux). */
 typedef struct zext_e2e_receiver_counts_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
