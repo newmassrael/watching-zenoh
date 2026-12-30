@@ -9178,6 +9178,16 @@
 "wz-capi-pico:session_counts:::c5a16dbd session-step" = ""
 "wz-capi-pico:session_counts:::c5a16dbd time-base" = ""
 
+# What the caches of a session's advanced publishers lost, in the session's memory and in a program's
+# (`advanced-lent-storage`), counted exactly.
+"wz-capi-pico:session_counts::history_tests:::a133e924" = "wz-capi-pico|hook|session_counts::history_tests::|"
+"wz-capi-pico:session_counts::history_tests:::a133e924 advanced-lent-storage" = ""
+"wz-capi-pico:session_counts::history_tests:::a133e924 app-transport" = ""
+"wz-capi-pico:session_counts::history_tests:::a133e924 config-drive" = ""
+"wz-capi-pico:session_counts::history_tests:::a133e924 session-counts" = ""
+"wz-capi-pico:session_counts::history_tests:::a133e924 session-step" = ""
+"wz-capi-pico:session_counts::history_tests:::a133e924 time-base" = ""
+
 # The rows of a session in several groups and their join at the open (`session_groups::`,
 # the document's rows behind `config-document` too), in the build that has them.
 "wz-capi-pico:session_groups:::8437c704" = "wz-capi-pico|hook|session_groups::|"
@@ -9551,6 +9561,10 @@
 "wz-ext-pubsub:*:a910869d pubsub-encoding" = ""
 "wz-ext-pubsub:*:a910869d pubsub-qos" = ""
 "wz-ext-pubsub:*:a910869d transport-shm" = ""
+
+# What a cache of samples never kept, counted for its session (`history-counts`).
+"wz-ext-pubsub:advanced_cache::tests::a_sample_is_counted_never_kept:9294869f" = "wz-ext-pubsub|hook|advanced_cache::tests::a_sample_is_counted_never_kept|"
+"wz-ext-pubsub:advanced_cache::tests::a_sample_is_counted_never_kept:9294869f history-counts" = ""
 
 # The advanced publisher hosted on an engine (`publisher-host`, `engine-host`): the order its parts
 # go up and down in, its beacon and its cache's replies.
@@ -11584,6 +11598,10 @@
 # A table of the allocator's buffers that grow as they are written (`growing-chains`).
 "wz-session-core:byte_cells::tests:::d0d5d718" = "wz-session-core|hook|byte_cells::tests::|"
 "wz-session-core:byte_cells::tests:::d0d5d718 growing-chains" = ""
+
+# What the caches of a session lost, counted for it by the arena they lie in (`history-counts`).
+"wz-session-core:cache_arena::tests::an_arenas_losses_:9294869f" = "wz-session-core|hook|cache_arena::tests::an_arenas_losses_|"
+"wz-session-core:cache_arena::tests::an_arenas_losses_:9294869f history-counts" = ""
 
 # The endpoint list a node dials (`connect_endpoints::`, a module built with `connect-endpoints`
 # alone): a group's count of its entries and the bounds that refuse on every backing.

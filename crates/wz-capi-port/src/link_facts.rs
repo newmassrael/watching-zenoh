@@ -238,9 +238,12 @@ pub struct SessionCounts {
     pub frames_missed: u64,
     /// The frames received of a group's nodes the session turned away.
     pub frames_refused: u64,
-    /// The samples of a history a cache let go of before its subscriber heard them.
+    /// The samples the caches of the session's publishers kept and let go of for want of room, below
+    /// their depth, so a subscriber that asks later does not hear them. Of what the session sent, so
+    /// nothing in common with [`Self::messages_dropped`]. Written by the ABI whose places hold the
+    /// caches ([`AbiPlaces::write_counts`](crate::AbiPlaces::write_counts)), as the one after it.
     pub history_dropped: u64,
-    /// The puts a cache sent and did not keep.
+    /// The samples those publishers put that no cache had room to keep at all.
     pub history_not_kept: u64,
 }
 
