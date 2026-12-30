@@ -636,7 +636,7 @@ struct NetState {
             feature = "push",
             feature = "query",
             feature = "queryable",
-            feature = "threads",
+            any(feature = "threads", feature = "link-facts"),
             feature = "udp-listen"
         ),
         all(
@@ -3878,7 +3878,7 @@ pub(super) enum SocketRefused {
             feature = "push",
             feature = "query",
             feature = "queryable",
-            feature = "threads",
+            any(feature = "threads", feature = "link-facts"),
             feature = "udp-listen"
         ),
         all(
@@ -3897,7 +3897,7 @@ pub(super) enum SocketRefused {
         feature = "push",
         feature = "query",
         feature = "queryable",
-        feature = "threads",
+        any(feature = "threads", feature = "link-facts"),
         feature = "udp-listen"
     ),
     all(
@@ -4007,7 +4007,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                 feature = "push",
                 feature = "query",
                 feature = "queryable",
-                feature = "threads",
+                any(feature = "threads", feature = "link-facts"),
                 feature = "udp-listen"
             ),
             all(
@@ -4060,7 +4060,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                     feature = "push",
                     feature = "query",
                     feature = "queryable",
-                    feature = "threads",
+                    any(feature = "threads", feature = "link-facts"),
                     feature = "udp-listen"
                 ),
                 all(
@@ -4080,7 +4080,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                     feature = "push",
                     feature = "query",
                     feature = "queryable",
-                    feature = "threads",
+                    any(feature = "threads", feature = "link-facts"),
                     feature = "udp-listen"
                 ),
                 all(
@@ -7423,7 +7423,7 @@ impl Sim {
             feature = "push",
             feature = "query",
             feature = "queryable",
-            feature = "threads",
+            any(feature = "threads", feature = "link-facts"),
             feature = "udp-listen"
         ),
         all(
