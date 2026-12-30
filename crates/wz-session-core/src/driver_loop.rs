@@ -6099,6 +6099,8 @@ mod staying_walk_tests {
     }
 
     fn walk(payload: &[u8], may_stop: bool, host: &mut Host) -> (usize, bool) {
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
         let mut walk = LentWalk::new(
             crate::ext_admit::ChainRules::PICO,
             payload,
@@ -6106,6 +6108,8 @@ mod staying_walk_tests {
             1,
             crate::qos::Priority::Data,
             may_stop,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            &mut uncounted,
         );
         host.walk_lent(&mut walk).expect("the payload walks")
     }
