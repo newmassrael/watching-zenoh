@@ -12,7 +12,9 @@ use std::vec::Vec;
 
 use wz_session_core::byte_cells::ByteCells;
 use wz_session_core::entropy::EntropyUnavailable;
-use wz_session_core::link::{BoxedLinkDriver, LinkEndsText, LinkSendOutcome, LostCause};
+use wz_session_core::link::{
+    BoxedLinkDriver, LinkCause, LinkCauseKind, LinkEndsText, LinkSendOutcome, LostCause,
+};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::ws_link::{
     accept_value, client_key, read_request, write_request, write_response, RequestRead,
@@ -307,9 +309,9 @@ static HELD_RX: ByteCells<512, 1> = ByteCells::new();
 static HELD_TX: ByteCells<64, 1> = ByteCells::new();
 
 /// A `ws/` dial waits for its connection no longer than its dialler gave a link to open
-/// (`Bind::hold_dials_to`), refused then and its buffers back, and has no bound where it was given
-/// none. Turned red by a `ws/` dial that waits for its stream with another bound than the one its
-/// stack was told (`made_within`).
+/// (`Bind::hold_dials_to`), refused then for the time run out and its buffers back, and has no bound
+/// where it was given none. Turned red by a `ws/` dial that waits for its stream with another bound
+/// than the one its stack was told (`made_within`), or one refused with another cause.
 #[test]
 fn a_ws_dial_is_held_to_the_time_its_dialler_gives() {
     let clock = Clock::default();
@@ -320,7 +322,9 @@ fn a_ws_dial_is_held_to_the_time_its_dialler_gives() {
             .with_ws(Source(Rc::clone(&clock)));
     let mut waited = || {
         let made: Result<Link, _> = stack.bind(Locator::ws(ROUTER));
-        assert!(matches!(made, Err(LinkOpenError::Refused)));
+        // Told by its kind, in a build that keeps one (`call-cause`).
+        let run_out = LinkOpenError::Refused.told_by(|| LinkCause::new(LinkCauseKind::Timeout, 0));
+        assert_eq!(made.err(), Some(run_out));
         stack.hold_dials_to(2_500);
         net.waited_us.take()
     };
