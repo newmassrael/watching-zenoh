@@ -344,7 +344,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             };
             last = Some(at);
-            self.hand_gone_token(held, &news, at);
+            self.hand_unsaid_token(held, &news, at);
         }
     }
 
@@ -365,15 +365,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             }
             core.matching.wrote();
-            self.hand_gone_token(held, &news, at);
+            self.hand_unsaid_token(held, &news, at);
         }
     }
 
-    /// Hand the `Delete` `news` tells of, of a token let go of under `held` with no word of its node
-    /// over the link of the face at `at`: nothing of one on a key another link still says it over.
+    /// Hand the liveliness subscribers the tokens of the group's member tagged `member`, of the face at
+    /// `at`, that its loss told gone, as ones that are there again: it goes on in the life it said them
+    /// in, and did not answer what became of them in the time it had.
+    #[cfg(all(feature = "liveliness", feature = "group"))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn hand_let_go_tokens(&self, at: usize, member: u64) {
+        let mut news = TokenNews::default();
+        while let Some(mut held) = self.live() {
+            let core = &mut held.0;
+            news.read_after(tables(&core.app).last_entity_id());
+            let Some(place) = core.faces.get_mut(at) else {
+                return;
+            };
+            let Some(told) = place.row.peer.tokens_mut().take_let_go(member, &mut news) else {
+                return;
+            };
+            core.matching.wrote();
+            if told {
+                self.hand_unsaid_token(held, &news, at);
+            }
+        }
+    }
+
+    /// Hand `news` of a token that went, or is there again, under `held` with no word of its node
+    /// over the link of the face at `at`: nothing of one on a key another link says it over.
     #[cfg(feature = "liveliness")]
     #[inline]
-    fn hand_gone_token(&self, mut held: LiveCore<'_, L, C, Abi>, news: &TokenNews, at: usize) {
+    fn hand_unsaid_token(&self, mut held: LiveCore<'_, L, C, Abi>, news: &TokenNews, at: usize) {
         let core = &mut held.0;
         #[cfg(feature = "liveliness-by-key")]
         let holders = core.news_holders(news, at);
