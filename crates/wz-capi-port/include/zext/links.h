@@ -220,9 +220,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * zext_declare_queryable, zext_declare_querier, zext_declare_publisher and
  * zext_liveliness_declare_token says how the entity's set is read; zero, the
  * member's default and what a struct_size ending before it states, reads it
- * as before: a face is on the set where the link it came through, or the slot
- * a table of peers (zext_config_set_peer_slots) gives the node at its end, is
- * named.
+ * as before: a node is on the set where the link it is reached by, or the slot
+ * a table of peers (zext_config_set_peer_slots) gives it, is named.
  * PATH_AND_PEERS makes them two conditions that must both hold: the link of
  * the set, and a peer the table names on the set's links or one it does not
  * name at all. A set that names no link's slot limits no link, and one that
@@ -415,12 +414,12 @@ zext_config_set_link_sets(z_loaned_config_t *config,
  *
  * A table of a config that gives a node, named by its zid, a slot of its own
  * besides the slot of the link it came through (a connect row's, a port's, a
- * group's): a set that names the slot reaches that node's face alone, on
+ * group's): a set that names the slot reaches that node alone, on
  * whichever port its link came in and whichever end dialled, so a publisher, a
  * subscriber, a queryable, a querier, a liveliness token, a put and a get are
- * limited to chosen nodes by the set they already state. A face is named when
- * its link comes up, before anything is told or sent over it, and loses the
- * name when its link goes. An answer that names links by slot names the slot of
+ * limited to chosen nodes by the set they already state. A node has its slot
+ * once its link comes up, before anything is told or sent over it, and until
+ * its link goes. An answer that names links by slot names the slot of
  * the link, not the node's.
  *
  * A row: zid holds the node's zid in its first zid_len bytes (1 to 16, not all

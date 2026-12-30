@@ -522,9 +522,7 @@ impl core::fmt::Display for Refusal {
             Refusal::GroupBesideLinks => f.write_str("a group beside unicast links is not built"),
             Refusal::SecondGroup => f.write_str("a second group is not built"),
             Refusal::SessionClosed => f.write_str("the session is closed"),
-            Refusal::FacesFull => {
-                f.write_str("the session holds as many faces as max_faces admits")
-            }
+            Refusal::FacesFull => f.write_str("the session holds as many links as it takes"),
             Refusal::TextTooLong => write!(
                 f,
                 "the endpoint is longer than MAX_LOCATOR_LEN ({} bytes): raise the build's \

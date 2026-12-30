@@ -104,7 +104,7 @@ fn refused(why: OpenRefused) -> Refused {
         #[cfg(feature = "link-settings")]
         OpenRefused::LinkSettings(_) => {
             "what it states for one link names no endpoint of it, \
-             does not fit the session's width, or is what the build's engine does not open"
+             does not fit the session's width, or is what this build does not open"
         }
         OpenRefused::NoLocator => "it names no locator and does not scout",
         OpenRefused::Flags(_) => {
@@ -142,10 +142,7 @@ fn refused(why: OpenRefused) -> Refused {
         OpenRefused::KeySet(code) if code == crate::result::Z_ERR_CONFIG_INVALID_VALUE => {
             "it states a key set and its session's key-set is open"
         }
-        OpenRefused::KeySet(_) => {
-            "its session's key-set is one this build or engine does \
-             not install"
-        }
+        OpenRefused::KeySet(_) => "its session's key-set is one this build does not install",
         #[cfg(feature = "peer-slots")]
         OpenRefused::PeerSlots => {
             "it gives nodes slots of links and its session's \
@@ -316,7 +313,7 @@ fn refused_reading(why: wz_session_core::transport_refusal::DialRefused) -> Refu
              address, so it dials addresses alone"
         }
         DialRefused::BadValue => "an endpoint states a value its key does not take",
-        _ => "the engine reads no address it can open in an endpoint",
+        _ => "an endpoint holds no address this library can open",
     };
     (crate::result::Z_ERR_TRANSPORT_OPEN_FAILED, reason)
 }
