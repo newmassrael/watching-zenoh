@@ -866,7 +866,7 @@ RELEASE_BEHAVIOURS = (
     "accept-cookie", "accept-pending-close", "advanced-node-clock",
     "advanced-source-retention", "advanced-time-grammar", "concurrent-reads",
     "dial-address-reader", "ext-body-rules", "face-send-places",
-    "group-link-once", "handshake-regions",
+    "group-key-form", "group-link-once", "handshake-regions",
     "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
     "keep-alive-after-send", "lease-beside-read",
     "listen-in-background", "multicast-loopback", "multicast-send-hold",
