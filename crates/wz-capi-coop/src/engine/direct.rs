@@ -1977,6 +1977,39 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
+    /// Name the key of `message`, which `record` lent, by its text where the member that sent it
+    /// named it by a number: the router's tables hold the numbers of no member and no list of keys. A
+    /// number that names no key here is left, and the router reads none by it either.
+    #[cfg(all(feature = "group", feature = "router"))]
+    fn name_whole(
+        &mut self,
+        record: &InPlaceRecord<'_, '_>,
+        message: &mut wz_session_core::network_message::NetworkMessage,
+    ) {
+        use wz_session_core::judged::JudgedKey;
+        use wz_session_core::network_message::NetworkMessage;
+        let facts = wz_session_core::judged::JudgedFacts::of_record(record);
+        let Some(key @ JudgedKey::Wire { id: 1.., .. }) = facts.key() else {
+            return;
+        };
+        let (face, sender) = (self.records.face, record.sender());
+        let mut text = None;
+        self.under_hold(|core| text = core.hand().member_key(face, sender, key));
+        let Some(text) = text else {
+            return;
+        };
+        // Refused only for a text past what a wireexpr holds, which no table of the session keeps.
+        let _ = match message {
+            NetworkMessage::Push(push) => {
+                wz_session_core::push_build::set_push_keyexpr_literal(push, &text)
+            }
+            NetworkMessage::Request(request) => {
+                wz_session_core::request_build::set_request_keyexpr_literal(request, &text)
+            }
+            _ => Ok(()),
+        };
+    }
+
     /// Route `record` where it is a Push or a Request a member sent on a group the engine's router
     /// holds (`Session::routes_groups`), as the router routes what its multicast face brings in
     /// (`FaceRouter::route_mcast_ingress` and `route_mcast_ingress_request`): to the session it
@@ -2003,9 +2036,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let Some(router) = engine.router() else {
             return false;
         };
-        let Some(message) = record.to_message() else {
+        let Some(mut message) = record.to_message() else {
             return true;
         };
+        self.name_whole(record, &mut message);
         #[cfg(feature = "threads")]
         self.let_go();
         match &message {
@@ -2448,7 +2482,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
             };
             if group.notes.note_answered(sender, id, unsaid) {
-                group.answered = u32::try_from(sender).unwrap_or_default();
+                group.answered =
+                    u32::try_from(wz_session_core::wire_id::sender_tag(sender)).unwrap_or_default();
             }
         }
     }
