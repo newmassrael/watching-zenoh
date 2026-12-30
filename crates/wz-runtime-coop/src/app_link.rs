@@ -6031,7 +6031,8 @@ mod tests {
         waits.wake = wait::Waits::heap();
         let on = WaitOn::AppLink(stream.held.handle);
         assert!(!waits.wait_room(on, LONG_MS * 1_000));
-        waits.wait(&[LinkWait::input(on)], LONG_MS * 1_000);
+        let mut asked = [LinkWait::input(on)];
+        assert_eq!(waits.wait_ready(&mut asked, LONG_MS * 1_000), 0);
     }
 
     /// The handle the program was asked to open for a port of `kind`.
