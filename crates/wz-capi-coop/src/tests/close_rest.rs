@@ -395,16 +395,25 @@ fn scene_a_a_close_behind_a_refused_put_waits_for_a_peer_that_speaks() {
 #[cfg(feature = "liveliness")]
 const TOKENS: usize = 60;
 
+/// The tokens the stand-in was told.
+#[cfg(feature = "liveliness")]
+fn tokens_told(peer: &StandIn) -> usize {
+    peer.seen(|seen| {
+        let changes = seen.entity_changes.iter();
+        changes.filter(|(change, _)| *change == "token").count()
+    })
+}
+
 /// Scene B: the session's link, whose peer said the lease `lease_ms`, takes no more, and [`TOKENS`]
 /// tokens declared behind it wait in the session, which its program's steps drive where `driven`. A
-/// send's wait for room is short beside every wait of the close. The peer, the session, and the puts and
-/// the declarations the peer is to read.
+/// send's wait for room is short beside every wait of the close. The peer, the session, and the puts the
+/// link took.
 #[cfg(feature = "liveliness")]
 fn tokens_behind_a_full_link(
     sim: &Sim,
     lease_ms: u64,
     driven: bool,
-) -> (Rc<StandIn>, EngineHold<IpEngine>, Vec<u32>, usize) {
+) -> (Rc<StandIn>, EngineHold<IpEngine>, Vec<u32>) {
     let (router, engine) = dialled_with(sim, lease_ms, queued_for_slow_peers);
     if driven {
         engine.driven_by_program();
@@ -416,7 +425,6 @@ fn tokens_behind_a_full_link(
         .take_while(|&n| put(&engine, n, 700, &blocking()))
         .count();
     assert!((1..MOST).contains(&took), "CONTROL: {took} taken");
-    let before = router.seen(|seen| seen.declares);
     for nth in 0..TOKENS {
         let key = format!("demo/close/token/{nth}");
         engine
@@ -424,7 +432,7 @@ fn tokens_behind_a_full_link(
             .expect("a session refuses no token");
     }
     assert_eq!(engine.faces_up(), 1, "CONTROL: the link stands");
-    (router, engine, (0..).take(took).collect(), before + TOKENS)
+    (router, engine, (0..).take(took).collect())
 }
 
 /// Scene B of a close behind a full link: the tokens declared behind it reach the peer once it reads
@@ -441,7 +449,7 @@ fn scene_b_a_close_tells_every_token_behind_a_full_link() {
         let case = format!("driven {driven}");
         warnings::keep();
         let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
-        let (router, engine, puts, declares) = tokens_behind_a_full_link(&sim, 4_000, driven);
+        let (router, engine, puts) = tokens_behind_a_full_link(&sim, 4_000, driven);
         let _reads = read_again(&sim, vec![Rc::clone(&router)], STOPS_MS);
         let _ = warnings::take_of_links();
         let took_ms = closed_in_ms(&sim.clock(), &engine);
@@ -449,7 +457,7 @@ fn scene_b_a_close_tells_every_token_behind_a_full_link() {
         sim.turns_to_rest();
         let of = format!("{case}, closed in {took_ms} ms");
         assert_eq!(heard(&router), puts, "{of}");
-        assert_eq!(router.seen(|seen| seen.declares), declares, "{of}");
+        assert_eq!(tokens_told(&router), TOKENS, "{of}");
         assert!(router.seen(|seen| seen.read_a_close), "{of}");
         assert!((STOPS_MS..LINGER_MS).contains(&took_ms), "{of}");
         assert_eq!(told, Vec::<String>::new(), "{of}");
@@ -472,14 +480,14 @@ fn a_close_waits_once_for_what_the_session_and_its_link_hold() {
         let case = format!("driven {driven}, speaks {speaks}");
         warnings::keep();
         let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
-        let (router, engine, _, declares) = tokens_behind_a_full_link(&sim, LEASE_MS, driven);
+        let (router, engine, _) = tokens_behind_a_full_link(&sim, LEASE_MS, driven);
         let _speaks = speaks.then(|| speaks_on(&sim, STAND_IN_AT, 200));
         let _runs = read_again(&sim, vec![], 0);
         let _ = warnings::take_of_links();
         let took_ms = closed_in_ms(&sim.clock(), &engine);
         let told = warnings::take_of_links();
         let of = format!("{case}, closed in {took_ms} ms, told {told:?}");
-        assert_ne!(router.seen(|seen| seen.declares), declares, "CONTROL: {of}");
+        assert_eq!(tokens_told(&router), 0, "CONTROL: {of}");
         let holds_ms = if speaks { LINGER_MS } else { LEASE_MS };
         let waited = holds_ms - PUT_WAIT_MS..holds_ms + LOOKS_MS;
         assert!(waited.contains(&took_ms), "{of}");
