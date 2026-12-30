@@ -137,6 +137,12 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
     fn joined_beside(&mut self) -> Option<bool> {
         None
     }
+    /// Whether the group is named keys by the numbers of the session's list from here on
+    /// (`crate::peer_list`), told at each step of a session that names any so, ahead of its sends.
+    #[cfg(feature = "group-key-form")]
+    fn names_by_list(&mut self, by_number: bool) {
+        let _ = by_number;
+    }
     /// Offer the socket what it refused at an earlier step: whether it still holds some back, which
     /// the beacon waits behind (it advertises the numbers those datagrams carry).
     fn offer_held<R: MulticastStatsRecorder + ?Sized>(&mut self, link: &mut L, stats: &R) -> bool;
@@ -1090,6 +1096,11 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         }
         if host.spent() {
             return Some(MulticastOutcome::IterationLimit);
+        }
+        #[cfg(feature = "group-key-form")]
+        if let Some(by_number) = (table.exclusive(held)).names_by_list(now, params.join_interval_ms)
+        {
+            host.names_by_list(by_number);
         }
         if let Some(to_all) = host.joined_beside() {
             let dispatcher = table.exclusive(held);

@@ -2907,6 +2907,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let Some(held) = &mut taken else {
             return false;
         };
+        #[cfg(feature = "group-key-form")]
+        if let Some(group) = &self.group {
+            group.notes.hear_shown(record);
+        }
         #[cfg(feature = "group")]
         self.heard_returned(&held.0, declare);
         let moved = if declare.of_key() {
@@ -4276,6 +4280,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 _ => {}
             }
+        }
+        #[cfg(feature = "group-key-form")]
+        if matches!(event, IterationEvent::MulticastKeysInFull) {
+            #[cfg(feature = "threads")]
+            self.hold();
+            if let Some(group) = &self.group {
+                group.notes.name_in_full();
+            }
+            return;
         }
         // A group's event is noted against the group under the lock its step is made under, and
         // dispatched with that lock let go of, as every record's dispatch takes it itself.
