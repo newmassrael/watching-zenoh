@@ -4760,6 +4760,21 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             })
     }
 
+    /// Whether the link keeps a datagram its socket has no room for still, offered it once more here.
+    #[cfg(feature = "multicast-send-hold")]
+    fn keeps_refused(&self) -> bool {
+        use wz_session_core::link::{BoxedLinkDriver, LinkRoom, RoomWait};
+        if self.actions.link_pace_due_ms().is_none() {
+            return false;
+        }
+        let now = RoomWait::Drop { wait_us: 0 };
+        let link = self.actions.link.tx.hold();
+        link.is_some_and(|link| {
+            BoxedLinkDriver::wait_for_room(&*link, Priority::DEFAULT, now).room
+                == LinkRoom::Congested
+        })
+    }
+
     /// Send what the link keeps that came due, and a frame a message left open: ahead of the group's
     /// own sends, through the row's send place its caller holds. None is owed after it.
     fn drive_held(&self) {
@@ -7388,6 +7403,44 @@ impl<
     /// member's answer through once a step is made (`Session::group_step`).
     pub(super) fn notes(&self) -> GroupNotes<K, C, G, Abi> {
         GroupNotes::of(self.row.slot)
+    }
+
+    /// Whether the group's session, which a close had told all it had room for, waits for its link's
+    /// room to be told the rest: a declaration it was never told ([`HELD`]), or a datagram its link
+    /// keeps, offered again here (`GroupTx::keeps_refused`) under the row's send place, which `key`
+    /// names and is waited for. None on a link that carries nothing any more.
+    pub(super) fn waits_for_room(&self, key: PlaceKey<'_>) -> bool {
+        if !self.holds_session() || !self.place().carries() {
+            return false;
+        }
+        #[cfg(not(wz_told_at_once))]
+        let owes = |owed: u32| owed & HELD != 0;
+        // The walk of all that stands is what tells it there, and one of what a member's answer left
+        // out is told again.
+        #[cfg(wz_told_at_once)]
+        let owes = |owed: u32| owed & WALK_PLACE != 0 && owed & DECLARATIONS_ALONE == 0;
+        let notes = self.notes();
+        if owes(notes.cells().untold.load(Ordering::Acquire)) {
+            return true;
+        }
+        #[cfg(feature = "multicast-send-hold")]
+        {
+            let mut keeps = false;
+            notes.hold_row(key, LendTx::new(&mut |tx| keeps = tx.keeps_refused()));
+            keeps
+        }
+        #[cfg(not(feature = "multicast-send-hold"))]
+        {
+            let _ = key;
+            false
+        }
+    }
+
+    /// Whether the group's link lies on a transport of the program's, whose room comes of the
+    /// program's own calls.
+    pub(super) fn by_the_program(&self) -> bool {
+        let input = self.place().receive().and_then(|rx| rx.input_wait());
+        matches!(input, Some(WaitOn::AppLink(_)))
     }
 
     /// Whether the group owes its members anything (`GroupNotes::owes_members`), which

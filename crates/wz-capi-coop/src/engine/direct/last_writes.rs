@@ -10,11 +10,12 @@
 //! for the end of the answer. The links take them a batch at a time, so they are written for as long as
 //! a link takes more.
 //!
-//! The room of a host's link comes while the close waits. The whole close waits for its links once, for
+//! The room of a host's link, or of its group's, comes while the close waits. The whole close waits for its links once, for
 //! the linger of a link's close (`LINK_CLOSE_LINGER_US`), whatever a send before it waited for in vain
 //! and whatever its link's `wait_before_close` is, which bounds one send's wait: what these writes leave
 //! of it is the drain's after them (`Session::drain_links`). It ends sooner where each peer still owed
-//! something is gone or was silent for the lease it said. The room of a link the program carries comes of
+//! something is gone or was silent for the lease it said, and no group waits, whose members say no
+//! word of what they took. The room of a link the program carries comes of
 //! the program's own calls after this one, and that of a link to a session this same thread steps of that
 //! one's steps, so each is offered what it takes now and waited for never.
 //!
@@ -53,6 +54,8 @@ pub(in crate::engine) struct LinksWait {
     heard_us: u64,
     /// Whether a look was made: what the links take at once they are offered whatever is left.
     looked: bool,
+    /// The groups that wait for their links' room, as the last writes left them ([`Session::write_debts`]).
+    groups: usize,
 }
 
 /// What a look at the links finds the close to do ([`Session::look_at_owed`]).
@@ -75,6 +78,7 @@ impl LinksWait {
             seen: None,
             heard_us: 0,
             looked: false,
+            groups: 0,
         }
     }
 
@@ -112,7 +116,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut wait = LinksWait::begun_at(self.read_out_clock_us(), given_us);
         loop {
             self.offer_rows();
-            if wait.looked && !self.links_owe() {
+            if wait.looked && wait.groups == 0 && !self.links_owe() {
                 break;
             }
             match self.look_at_owed(&mut wait) {
@@ -123,11 +127,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 NextLook::Never => {
                     #[cfg(not(feature = "link-facts"))]
-                    self.leave_unwritten();
+                    self.leave_unwritten(wait.groups);
                     break;
                 }
             }
-            self.write_debts();
+            wait.groups = self.write_debts();
         }
         #[cfg(all(feature = "group", feature = "link-facts"))]
         self.count_untold_groups();
@@ -181,6 +185,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if took {
             return NextLook::Now;
+        }
+        // A group's room comes by itself, and says no word of the wait that a lease could be read of.
+        if wait.groups != 0 {
+            return after;
         }
         if !self.room_comes() {
             return NextLook::Never;
@@ -277,14 +285,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Write what the links and the groups are owed past their batches, as far as each has room now.
-    fn write_debts(&self) {
+    /// Write what the links and the groups are owed past their batches, as far as each has room now, and
+    /// how many groups wait for more, whose room comes without the program's own calls.
+    fn write_debts(&self) -> usize {
+        #[cfg(not(feature = "group"))]
+        let waiting = 0;
+        #[cfg(feature = "group")]
+        let mut waiting = 0_usize;
         #[cfg(feature = "group")]
         if self.joins_groups {
             if let Some(_seat) = self.seat.sit(self) {
                 for (_, face) in self.direct.group_rows() {
                     if let Some(pump) = face.hold_slot().0.rx().group() {
                         self.answer_owed(&pump.notes());
+                        if !(self.program_drives() && pump.by_the_program()) {
+                            let waits = pump.waits_for_room(self.place_turn().key());
+                            waiting = waiting.saturating_add(usize::from(waits));
+                        }
                     }
                 }
             }
@@ -305,6 +322,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_owes_answers)]
         self.send_answers_owed();
+        waiting
     }
 
     /// What the links that are owed something came to (`Owing`). Each is read under its link's send
@@ -393,10 +411,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Let go of what no link takes any more of what was held for it, whose callers were told that it
-    /// went, and say in the log that the close left something.
+    /// went, and say in the log that the close left something, the `groups` that waited for room among
+    /// the links.
     #[cfg(not(feature = "link-facts"))]
-    fn leave_unwritten(&self) {
-        let mut links = 0_usize;
+    fn leave_unwritten(&self, groups: usize) {
+        let mut links = groups;
         let mut messages = 0_u32;
         for (at, face) in self.owed_rows() {
             links = links.saturating_add(1);
