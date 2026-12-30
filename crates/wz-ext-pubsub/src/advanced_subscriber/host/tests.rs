@@ -7798,6 +7798,86 @@ fn a_sample_two_answers_bring_too_late_is_counted_once() {
     }
 }
 
+/// A sample too late to go on that one answer lost and another brings is counted as the ones beside it are,
+/// whichever of the two gets lost it, whether it came before the rest of the other answer or behind it, and
+/// in whichever order the cache answers. Turned red by all that lies between two samples that came taken
+/// for come (`Held::note`).
+#[test]
+fn a_late_sample_an_answer_lost_is_counted_as_another_brings_it() {
+    const KEPT: u8 = 10;
+    const PUT: u8 = 240;
+    const LOST: u8 = 5;
+    let live_of = |v: u8| {
+        let mut live = sample(0, v);
+        live.payload = RxBytes::from(vec![v; 2000]);
+        live.source_info = None;
+        live.timestamp = Some(TimestampHint::new(u64::from(v) << 32, &[0x02]).unwrap());
+        live
+    };
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let mut wrong = Vec::new();
+    for lossy in [0, 1] {
+        for beside in [false, true] {
+            for latest_first in [false, true] {
+                let run =
+                    format!("get {lossy} lost it, beside {beside}, latest first {latest_first}");
+                counting_in(64 * 1024, &options, |script, delivered, losses| {
+                    let token = timestamped_token();
+                    script.token_callback(0)(LivelinessSample {
+                        kind: LivelinessSampleKind::Put,
+                        keyexpr: &token,
+                        token_id: 1,
+                    });
+                    assert_eq!(script.get_count(), 2, "CONTROL: a get of its own, {run}");
+                    for v in KEPT + 1..=PUT {
+                        script.callback(0)(&live_of(v).record());
+                    }
+                    assert!(!delivered.lock().unwrap().is_empty(), "CONTROL: {run}");
+                    let mut cache: Vec<u8> = (1..=KEPT).collect();
+                    if latest_first {
+                        cache.reverse();
+                    }
+                    let lost = cache.iter().position(|&v| v == LOST).unwrap();
+                    let answers = |get, at: usize| {
+                        let v = cache[at];
+                        if get != lossy {
+                            script.reply_after(get, &stamped(v), false);
+                        } else if v != LOST {
+                            script.reply_after(get, &stamped(v), at == lost + 1);
+                        }
+                    };
+                    if beside {
+                        for at in 0..cache.len() {
+                            // The other answer is one sample behind.
+                            answers(lossy, at);
+                            if let Some(before) = at.checked_sub(1) {
+                                answers(1 - lossy, before);
+                            }
+                        }
+                        answers(1 - lossy, cache.len() - 1);
+                    } else {
+                        (0..cache.len()).for_each(|at| answers(lossy, at));
+                    }
+                    script.calling(lossy, 0).note_end(GetOutcome::HoledEarlier);
+                    script.end_leg(lossy, 0);
+                    // What is still out, and what is asked for once more, is given whole.
+                    while let Some(get) = script.gets_out().next() {
+                        assert!(script.get_count() < 6, "{run}: asked without end");
+                        for &v in &cache {
+                            script.reply_after(get, &stamped(v), false);
+                        }
+                        script.answer_leg(get, 0);
+                    }
+                    let counted = losses.load(Ordering::SeqCst);
+                    wrong.extend((counted != u64::from(KEPT)).then(|| format!("{run}: {counted}")));
+                });
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The answers to one history that each lost something say together whether anything is missing: each
 /// sample one of them brought with nothing lost before it, and the end one of them told with nothing lost
 /// before that, leave no place for another. Such a history is asked for no more and counted by none. Where
