@@ -5,6 +5,7 @@
 //! to it are bounded by the one rest of that peer, whichever of them finds it over, and each is
 //! waited for whole again once the peer took more.
 
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -17,9 +18,10 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::sample::QosLevel;
 use wz_session_core::session_init_params::TxQueueConf;
+use wz_session_core::WhatAmI;
 
 use super::super::sim::{each_seed, IpEngine, Sim, StandIn, SESSION_HOST, STAND_IN_AT};
-use super::super::{config_zid, CatchAll, Command, ROUTER_LEASE_MS, ROUTER_ZID};
+use super::super::{config_zid, listened, CatchAll, Command, ROUTER_LEASE_MS, ROUTER_ZID};
 use super::{declare, heard_of, lowered, reply_own, Quota};
 use crate::{CoopConfig, EngineHold};
 
@@ -334,6 +336,9 @@ const ROWS: usize = 8;
 struct Filled {
     sim: Sim,
     peer: StandIn,
+    /// Where the peer's end of the link is, and the session's.
+    at: SocketAddr,
+    own: SocketAddr,
     engine: EngineHold<IpEngine>,
     handed: Arc<Mutex<Vec<u32>>>,
     kept: Arc<Mutex<Vec<QueryRow>>>,
@@ -344,9 +349,15 @@ struct Filled {
 }
 
 impl Filled {
-    fn open(seed: u64, keeps: usize) -> Self {
+    /// Over a link the session dials, or, where it `listens`, over one its peer dials.
+    fn open(seed: u64, keeps: usize, listens: bool) -> Self {
         let sim = Sim::new(seed);
-        let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let dialled = (!listens).then(|| sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held));
+        let (dials, port) = if listens {
+            (None, Some(format!("tcp/{SESSION_HOST}:0")))
+        } else {
+            (Some(format!("tcp/{STAND_IN_AT}")), None)
+        };
         let engine = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
@@ -362,10 +373,19 @@ impl Filled {
                     },
                     ..config
                 })
+                .with(|config| CoopConfig {
+                    whatami: if listens {
+                        WhatAmI::Peer
+                    } else {
+                        config.whatami
+                    },
+                    ..config
+                })
                 .under(lowered(|l| {
                     l.select_max_pending_finals(Quota::at_most(ROWS))
                 }))
-                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+                .dial(dials)
+                .listen(port),
         );
         let handed: Arc<Mutex<Vec<u32>>> = Arc::default();
         let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
@@ -386,13 +406,38 @@ impl Filled {
                 let _ = reply_own(engine, query, row, &[0x5a; 300]);
             }
         });
+        let (peer, at, own) = dialled.map_or_else(
+            || {
+                let port = listened(&engine).pop().expect("one port is bound");
+                let port = port
+                    .trim_start_matches("tcp/")
+                    .parse()
+                    .expect("its address");
+                let host = STAND_IN_AT.ip();
+                let peer = sim.tcp_stand_in_dialling_with(
+                    host,
+                    port,
+                    ROUTER_ZID,
+                    WhatAmI::Peer,
+                    CatchAll::Held,
+                );
+                let at = sim.dialled_from(host, port).expect("the peer dials");
+                (peer, at, port)
+            },
+            |peer| {
+                let own = sim.dialled_from(SESSION_HOST, STAND_IN_AT);
+                (peer, STAND_IN_AT, own.expect("the session dials"))
+            },
+        );
         sim.steps_until(&engine, 0, "the peer to see the queryable", || {
             peer.seen(|s| s.declares) >= 1
         });
         sim.rest(&engine);
-        sim.withhold_room(STAND_IN_AT);
+        sim.withhold_room(at);
         Self {
             sim,
+            at,
+            own,
             peer,
             engine,
             handed,
@@ -440,7 +485,7 @@ impl Filled {
     /// The peer takes what it is sent again: each query it asked is handed, in the order asked, or
     /// refused, and each ends once.
     fn ends_each(&self, of: &str) {
-        self.sim.give_room(STAND_IN_AT);
+        self.sim.give_room(self.at);
         self.sim.rest(&self.engine);
         assert_eq!(
             self.ends(),
@@ -479,7 +524,7 @@ fn queries_behind_more_ends_than_the_rows_hold_are_handed_and_each_ends() {
                         "{before} before, {behind} behind, wait spent {spent}, reads first \
                          {reads_first}, seed {seed:#x}"
                     );
-                    let mut filled = Filled::open(seed, 0);
+                    let mut filled = Filled::open(seed, 0, false);
                     for rid in 1..=before as u32 {
                         filled.ask(rid);
                     }
@@ -488,7 +533,7 @@ fn queries_behind_more_ends_than_the_rows_hold_are_handed_and_each_ends() {
                     }
                     assert_eq!(filled.ends(), vec![0; before], "CONTROL: {of}");
                     if reads_first {
-                        filled.sim.give_room(STAND_IN_AT);
+                        filled.sim.give_room(filled.at);
                     }
                     for nth in 0..behind {
                         filled.ask((before + 1 + nth) as u32);
@@ -518,7 +563,7 @@ fn a_query_behind_ends_that_do_not_follow_one_another_still_ends() {
         for first in 0..next_to.len() {
             for behind in [0, 12] {
                 let of = format!("the {first}th first, {behind} behind, seed {seed:#x}");
-                let mut filled = Filled::open(seed, 0);
+                let mut filled = Filled::open(seed, 0, false);
                 for nth in 1..=ROWS as u32 {
                     filled.ask(nth * APART);
                 }
@@ -554,7 +599,7 @@ fn queries_wait_unread_only_while_the_program_keeps_every_row() {
     each_seed(|seed| {
         for keeps in [ROWS - 3, ROWS] {
             let of = format!("{keeps} kept, seed {seed:#x}");
-            let mut filled = Filled::open(seed, keeps);
+            let mut filled = Filled::open(seed, keeps, false);
             for rid in 1..=keeps as u32 {
                 filled.ask(rid);
             }
@@ -609,6 +654,20 @@ fn queries_wait_unread_only_while_the_program_keeps_every_row() {
 #[cfg(feature = "connectivity")]
 #[test]
 fn queries_read_before_their_links_end_are_handed_before_it_is_told() {
+    queries_kept_as_their_link_ends(false);
+}
+
+/// [`queries_read_before_their_links_end_are_handed_before_it_is_told`], of queries the program makes
+/// no reply to: the first one's end alone has no room, and holds the others back.
+#[cfg(feature = "connectivity")]
+#[test]
+fn queries_behind_an_end_alone_are_handed_before_their_links_end_is_told() {
+    queries_kept_as_their_link_ends(true);
+}
+
+/// The queries kept behind the first as their link ends, the program making no reply where `silent`.
+#[cfg(feature = "connectivity")]
+fn queries_kept_as_their_link_ends(silent: bool) {
     use wz_capi_port::{ListenerAsk, SessionApi, SubscriberSink};
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
     use wz_session_core::sink::SampleRef;
@@ -624,9 +683,13 @@ fn queries_read_before_their_links_end_are_handed_before_it_is_told() {
         numbers
     };
     each_seed(|seed| {
-        for (closes, silent) in [(true, false), (true, true), (false, false), (false, true)] {
-            let of = format!("its peer closes {closes}, no reply {silent}, seed {seed:#x}");
-            let mut filled = Filled::open(seed, 0);
+        for case in 0..4 {
+            let [closes, listens] = [1, 2].map(|bit| case & bit != 0);
+            let of = format!(
+                "its peer closes {closes}, no reply {silent}, its peer dials {listens}, seed \
+                 {seed:#x}"
+            );
+            let mut filled = Filled::open(seed, 0, listens);
             filled.silent.store(silent, Ordering::Relaxed);
             let puts: Arc<Mutex<Vec<u32>>> = Arc::default();
             let into = Arc::clone(&puts);
@@ -674,11 +737,19 @@ fn queries_read_before_their_links_end_are_handed_before_it_is_told() {
                 filled.sim.turn();
             }
             // The session reads its peer's end and is told by no write that failed.
-            let session = filled.sim.dialled_from(SESSION_HOST, STAND_IN_AT);
-            filled.sim.end_sends_to(session.expect("the link stands"));
-            filled
-                .sim
-                .steps_until_closed(&filled.engine, "the session's one link to end");
+            filled.sim.end_sends_to(filled.own);
+            // A session that dialled its one link is over with it.
+            if listens {
+                filled
+                    .sim
+                    .steps_until(&filled.engine, 0, "the link's end to be told", || {
+                        !told.lock().unwrap().is_empty()
+                    });
+            } else {
+                filled
+                    .sim
+                    .steps_until_closed(&filled.engine, "the session's one link to end");
+            }
             let all = Vec::from_iter(1..=1 + BEHIND);
             assert_eq!(*filled.handed.lock().unwrap(), all, "each in order, {of}");
             assert_eq!(*puts.lock().unwrap(), all[1..], "each put, {of}");
