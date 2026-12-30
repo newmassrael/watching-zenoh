@@ -9464,6 +9464,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Each step blocks in the read of the session's links, so the loop waits there and spins
         // nowhere; it ends once the engine starts another run or the session's read fails.
         while running() {
+            // A callback the task ran kept the hold of every link. The task reads nothing under it,
+            // as any read of the thread that keeps it, and asks again soon whether its run is over.
+            #[cfg(wz_transmit_hold)]
+            if self.engine.keeps_transmit() {
+                if self.engine.shut().is_some() {
+                    break;
+                }
+                os::sleep_ms(1);
+                continue;
+            }
             let read = match seat.as_deref_mut() {
                 Some(own) => self.engine.read_on_task(own, self.run),
                 #[cfg(wz_leaders)]
@@ -9474,10 +9484,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The pass is over and the task holds nothing of the session: what the library's log
             // kept meanwhile is handed on here, on the task's thread.
             wz_session_core::diag::flush();
-            if read.is_err() {
+            if read.is_err() && !self.engine.keeps_transmit() {
                 break;
             }
         }
+        // No callback runs on this thread again to let go of the hold it keeps.
+        #[cfg(wz_transmit_hold)]
+        let _ = self.engine.let_go_transmit();
         // A close from inside a call of the session's waits for no task: one that found this
         // thread in the seat left it the session's links.
         drop(seat);
@@ -23236,7 +23249,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let done = core.0.engine.tickers.rearm(id, tick, goes_on, now_ms);
                         done.map(|done| (id, done))
                     });
-                    (done, core.0.engine.tickers.take_next_due(started_ms))
+                    // A job that kept the hold of every link leaves the jobs still due to the read
+                    // after its let go: one of the session's own writes on the links
+                    // (`direct::Session::goes_on`).
+                    let next = if self.keeps_transmit() {
+                        None
+                    } else {
+                        core.0.engine.tickers.take_next_due(started_ms)
+                    };
+                    (done, next)
                 }
                 // The session closed during the run: the job is its runner's to let go of.
                 None => (ran.map(|(id, tick, _)| (id, tick)), None),
@@ -28238,6 +28259,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "replay-cache")]
     #[inline(never)]
     fn run_waiting(&self, query: Option<wz_capi_port::QueryRow>, quiet: bool) {
+        // What a run sends waits for the hold of every link this thread keeps: those a link's answer is
+        // named by come with its let go (`Self::hold_transmit`). The end of one no link brought names
+        // it once, here.
+        if query.is_none() && self.keeps_transmit() {
+            return;
+        }
         let names = |row: wz_capi_port::QueryRow| match query {
             Some(query) => row == query,
             None => !is_of_no_link(row),
@@ -32397,10 +32424,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_transmit_hold)]
     pub fn hold_transmit(&self, hold: bool, most_ms: u32) -> Result<(), TransmitHoldRefused> {
         if hold {
-            self.keep_transmit(most_ms)
-        } else {
-            self.let_go_transmit()
+            return self.keep_transmit(most_ms);
         }
+        self.let_go_transmit()?;
+        #[cfg(feature = "replay-cache")]
+        self.run_answered(None);
+        Ok(())
     }
 
     /// The session's [`SessionApi::write_filter_links`].
