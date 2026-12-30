@@ -854,14 +854,15 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * names a key by an id of the dictionary it did not declare is taken to hold it
  * from there on: its keys go by the ids alone over either kind of link, as they
  * do to one the document states to hold it (zext/key-ids/holders, below).
- * declared is upstream's form
- * there too: a declaration lost leaves the peer without the key of its id
- * until the link ends. State declared for the endpoint of a peer that numbers its own keys: a declaration of its
- * lost on the way cannot be told from one it did not need to send, and its id
- * would name the dictionary's key. A count of 0 takes back a dictionary handed before.
- * The config's document may state the same as zext/key-ids
- * (zext_config_apply_document): a dictionary handed here replaces the
- * document's, a form stated for an endpoint here replaces the document's
+ * declared is upstream's form there too: a declaration lost leaves the peer
+ * without the key of its id until the link ends.
+ *
+ * State declared for the endpoint of a peer that numbers its own keys: a
+ * declaration of its lost on the way cannot be told from one it did not need
+ * to send, and its id would name the dictionary's key. A count of 0 takes back
+ * a dictionary handed before. The config's document may state the same as
+ * zext/key-ids (zext_config_apply_document): a dictionary handed here replaces
+ * the document's, a form stated for an endpoint here replaces the document's
  * for that endpoint, and what is not stated here is the document's.
  *
  * In a build with group-key-form the document alone states, as
