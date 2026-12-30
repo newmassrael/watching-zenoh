@@ -15083,8 +15083,8 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// `push`, the group's send part as the read's hold of the group's row's send place reaches it,
     /// with the session taken after that place (`Session::look`): the members' keyexprs, where the
     /// group is told the session's, and the tokens of each of the session's liveliness
-    /// subscribers. What the session announced is not told again: neither upstream tells a group
-    /// that comes up of the entities a session already holds. Asked once the join's first JOIN has
+    /// subscribers. Of what the session announced its tokens alone are told again
+    /// (`GroupTx::owe_tokens`): the members ask for the rest themselves. Asked once the join's first JOIN has
     /// left: every member drops a frame of a session whose JOIN it has not heard.
     #[cfg(feature = "group")]
     fn ask_group(&mut self, at: usize, push: &group::GroupTx<SinkOf<L>, C>)
@@ -15101,10 +15101,11 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// liveliness subscriber hears them: a member that answers none such has its tokens held as they
     /// were last heard, and ends them with itself or with a word of its own. The tokens that stand are
     /// asked for with the rest only in the stead of a subscriber's ask for its history that had no
-    /// answer, and of a member that answers none such and goes on in the life it was let go of in
-    /// (`MulticastDispatcher::owes_tokens`), and by neither while a member that may leave the group for
-    /// it holds none (`GroupFace::asks_tokens`): every member answers such an ask to the whole group, and a
-    /// zenoh-pico member that cannot take a token said in answer ends its transport of the group for it
+    /// answer, and of a member that answers none such and goes on in the life this node heard of it
+    /// (`MulticastDispatcher::owes_tokens`), a node that opens saying its own itself
+    /// ([`Self::ask_group`]), and by neither while a member that may leave the group for it holds none
+    /// (`GroupFace::asks_tokens`): every member answers such an ask to the whole group, and a zenoh-pico
+    /// member that cannot take a token said in answer ends its transport of the group for it
     /// (`vendor/zenoh-pico/src/transport/multicast/read.c` @
     /// `_Z_WARN("Multicast read task failed");`). A subscriber that asks for the history and a get ask
     /// for theirs as they are declared.
@@ -15413,6 +15414,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             self.hold_on_group(at, nth);
             if let Some(group) = group_at(&self.faces, at) {
                 group.tell_held(push, tables_mut(&mut self.app));
+            }
+        }
+        // None on a group no member asks for them, whose dialect answers no Interest.
+        #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+        if let Some(group) =
+            group_at(&self.faces, at).filter(|group| group.declarations().answers_interests())
+        {
+            let mut held = tables(&self.app).tokens().iter();
+            if held.any(|(_, row)| link_sets::reaches_group(row.links(), group.nth())) {
+                push.owe_tokens();
             }
         }
     }

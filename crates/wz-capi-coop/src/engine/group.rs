@@ -5305,6 +5305,28 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         self.arm_row();
     }
 
+    /// Owe the group the tokens the session holds as it joins, told by the row's next walk as they were
+    /// made, answering no Interest: a member that let go of this one, or held it at another address, is
+    /// told them by nothing else, as zenoh-pico tells what it declared again over a transport it opened
+    /// anew (`vendor/zenoh-pico/src/net/session.c` @
+    /// `_z_network_message_slist_t *iter = s->_declaration_cache;`). One that holds a token holds it once. Under the row's send place and the
+    /// session's lock.
+    #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+    pub(super) fn owe_tokens(&self) {
+        let untold = &self.cells().untold;
+        let owed = untold.load(Ordering::Relaxed);
+        let left_out = (u32::from(!InterestKinds::TOKENS.bits()) << LEAVES_OUT_AT) & LEAVES_OUT;
+        // A walk under way begins again, of all it tells.
+        let marks = if owed & WALK_PLACE == 0 {
+            DECLARATIONS_ALONE | left_out
+        } else {
+            owed & (DECLARATIONS_ALONE | left_out)
+        };
+        let behind = owed & (NEWCOMERS | HELD | ANSWERED);
+        untold.store(walk_place_past(0) | marks | behind, Ordering::Release);
+        self.arm_row();
+    }
+
     /// `send`, a send of a message of the session, whose frame is left open for the messages after
     /// it where the group coalesces (`Self::coalesces`), and the session's next step owed it then.
     #[inline(always)]
