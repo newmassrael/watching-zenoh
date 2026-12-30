@@ -3514,7 +3514,7 @@ mod tests {
             assert!(peer.bind(&keys, kind, id, key, said).is_some(), "{key}");
         }
         assert!(peer.hand_over(&keys, 1, 2, false));
-        let held = |kind| {
+        let held = |peer: &RemoteDeclPeer<Profile>, kind| {
             let mut held: Vec<_> = peer
                 .iter_declared(&keys, kind)
                 .map(|(id, key)| (id >> 32, id & u64::from(u32::MAX), String::from(key)))
@@ -3524,7 +3524,7 @@ mod tests {
         };
         let of = |sender, id, key: &str| (sender, id, String::from(key));
         assert_eq!(
-            held(sub),
+            held(&peer, sub),
             [
                 of(2, 4, "one/4"),
                 of(2, 5, "two/5"),
@@ -3533,13 +3533,13 @@ mod tests {
             ]
         );
         assert_eq!(
-            held(token),
+            held(&peer, token),
             [of(1, 4, "one/token"), of(1, 6, "one/back")],
             "a token stays, not asked for"
         );
         assert!(peer.hand_over(&keys, 1, 2, true), "and goes where it is");
         assert_eq!(
-            held(token),
+            held(&peer, token),
             [of(1, 6, "one/back"), of(2, nameless(4), "one/token")]
         );
         assert!(
