@@ -16629,14 +16629,14 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     #[cfg(any(feature = "listen", feature = "group"))]
     fn left_due_us(&self) -> u64;
 
-    /// How long from now the session can go unstepped before something other than input is due,
-    /// in microseconds of its clock: `u64::MAX` for nothing due. What a program that steps the
+    /// How long from `now_us`, its clock as the caller read it, the session can go unstepped before
+    /// something other than input is due, in microseconds: `u64::MAX` for nothing due. What a program that steps the
     /// session sleeps for ([`Session::step_reported`]) and a read's wait is bounded by where no
     /// hold writes the session's due as it lets go (`direct::SessionDue`). `faces_due_us`: when
     /// the faces a read steps itself are next due, on the session's clock in microseconds,
     /// `u64::MAX` for none, as their rows hold it (`direct`): the session keeps no copy of it.
     #[cfg(not(any(feature = "listen", feature = "group")))]
-    fn left_us(&mut self, faces_due_us: u64) -> u64;
+    fn left_us(&mut self, faces_due_us: u64, now_us: u64) -> u64;
 
     /// Put the session's own entries of a read's wait in `rows`, after the faces'
     /// (`Session::seat_wait`, `Session::one_face_rows`): the ports' (held first by the caller
@@ -16806,7 +16806,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(not(any(feature = "listen", feature = "group")))]
-    fn left_us(&mut self, faces_due_us: u64) -> u64 {
+    fn left_us(&mut self, faces_due_us: u64, now_us: u64) -> u64 {
         // What is due other than input, the earliest of it in microseconds of the session's clock:
         // a get whose deadline comes first is swept when it is due, not up to a whole wait late
         // (read from the gets' due time with no walk; a get that ended may leave it early, and the
@@ -16829,7 +16829,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         .into_iter()
         .flatten()
         .min();
-        due_us.map_or(u64::MAX, |due_us| due_us.saturating_sub(self.now_us()))
+        due_us.map_or(u64::MAX, |due_us| due_us.saturating_sub(now_us))
     }
 
     fn own_waits(
@@ -21968,7 +21968,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn dues_left_ms(&self) -> u32 {
         let mut held = self.lock();
         #[cfg(not(any(feature = "listen", feature = "group")))]
-        let left_us = held.0.left_us(u64::MAX);
+        let left_us = {
+            let now_us = held.0.now_us();
+            held.0.left_us(u64::MAX, now_us)
+        };
         #[cfg(any(feature = "listen", feature = "group"))]
         let left_us = {
             let core = &mut held.0;
