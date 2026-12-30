@@ -302,9 +302,9 @@ fn members_that_open_together_say_no_join_for_each_ask() {
     });
 }
 
-/// What a get heard: the kind of each reply, and whether it ended.
+/// What a get heard: the kind and the payload of each reply, and whether it ended.
 #[cfg(all(feature = "query", feature = "queryable"))]
-type Heard = Arc<Mutex<(Vec<wz_session_core::reply_sink::ReplyKind>, bool)>>;
+type Heard = Arc<Mutex<(Vec<(wz_session_core::reply_sink::ReplyKind, Vec<u8>)>, bool)>>;
 
 /// Issue the get of `of` on `key` from `session`.
 #[cfg(all(feature = "query", feature = "queryable"))]
@@ -320,7 +320,7 @@ fn get(session: &WorldMember, key: &str, of: wz_capi_port::GetOf<'_>) -> Heard {
     let ends = Ends(Arc::clone(&heard));
     let reply = wz_capi_port::ReplyCallback::shared(
         move |heard: &wz_session_core::reply_sink::ReplyRef<'_>| {
-            ends.0.lock().unwrap().0.push(heard.kind);
+            (ends.0.lock().unwrap().0).push((heard.kind, heard.payload.to_vec()));
         },
     );
     let wire = WireKey::literal();
@@ -396,15 +396,193 @@ fn nodes_that_join_together_each_have_their_first_gets_answered() {
                 asked.iter().flatten().all(|heard| heard.lock().unwrap().1)
             });
             for (nth, heard) in asked.iter().enumerate() {
-                for (heard, what) in heard.iter().zip(["the get", "the tokens' get"]) {
+                let expected = [("the get", &b"served"[..]), ("the tokens' get", b"")];
+                for (heard, (what, payload)) in heard.iter().zip(expected) {
                     assert_eq!(
                         heard.lock().unwrap().0,
-                        [wz_session_core::reply_sink::ReplyKind::Put],
+                        [(
+                            wz_session_core::reply_sink::ReplyKind::Put,
+                            payload.to_vec()
+                        )],
                         "{what} of node {nth} of {count}, {apart_ms} ms apart"
                     );
                 }
             }
             for session in nodes.iter().chain(&members) {
+                SessionDrive::close(&**session);
+            }
+        }
+    });
+}
+
+/// A get a reply of which a group lost is told that its answer was cut short, after the reply that
+/// came and before its end, which came from the member too; the next get, all of whose answer came,
+/// is told nothing. Turned red by a member's jump that no get is told of
+/// (`DirectSink::answers_missed`). Run under each seed of `SEEDS`.
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_reply_a_group_lost_is_told_to_its_get() {
+    use wz_session_core::query_sink::{AnswerParts, QueryRef, ReplyOut};
+    use wz_session_core::reply_sink::ReplyKind;
+    /// What the member answers on: the reply on the first is lost once.
+    const KEYS: [&str; 2] = ["demo/served/a", "demo/served/b"];
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let members = open_members(&turns, &network, 2, 0, 2_500);
+        let lossy = Arc::clone(&network);
+        let loses = std::sync::atomic::AtomicBool::new(true);
+        let answer = move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+            assert_eq!(query.keyexpr, "demo/served/*");
+            for key in KEYS {
+                if key == KEYS[0] && loses.swap(false, Ordering::SeqCst) {
+                    lossy.unheard.lock().unwrap().push((2, 1));
+                }
+                (out.send(AnswerParts::keyed(key, key.as_bytes())))
+                    .expect("a reply on a key of the query");
+                lossy.unheard.lock().unwrap().clear();
+            }
+        };
+        members[1]
+            .declare_entity_on_wire(
+                "demo/served/*",
+                WireKey::literal(),
+                None,
+                ListenerAsk::queryable(
+                    wz_session_core::locality::Locality::Remote,
+                    false,
+                    false,
+                    super::answering(&members[1], answer),
+                ),
+            )
+            .expect("the engine has queryables");
+        turns.for_ms(1_000);
+        let heard = || {
+            let mut opts = wz_session_core::query_options::QueryOptions::get();
+            opts.allowed_destination = wz_session_core::locality::Locality::Remote;
+            opts.timeout_ms = 3_000;
+            let asked = wz_capi_port::GetOf::Query(opts.ask());
+            let heard = get(&members[0], "demo/served/*", asked);
+            turns.until("the get to end", || heard.lock().unwrap().1);
+            let replies = core::mem::take(&mut heard.lock().unwrap().0);
+            replies
+        };
+        let put = |key: &str| (ReplyKind::Put, key.as_bytes().to_vec());
+        let cut = (ReplyKind::Err, b"the answer was cut short".to_vec());
+        assert_eq!(heard(), [put(KEYS[1]), cut]);
+        assert_eq!(heard(), KEYS.map(put), "CONTROL: none lost");
+        for session in &members {
+            SessionDrive::close(&**session);
+        }
+    });
+}
+
+/// A get is told of the losses of the members that owe it their answer alone: a message lost of the
+/// member whose Final came, or of one that joined after the get was asked, cuts nothing of it while
+/// another member still owes its own, and so does the first of these gone and come back; one lost of
+/// that other member does. Turned red by a group's loss told
+/// to every get the group owes (`SessionTables::miss_replies` reading no row), by a Final that leaves
+/// its member owing (`SessionTables::end_member`), or by a member taken as asked before it came
+/// (`SessionTables::member_came`). Run under each seed of `SEEDS`.
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_get_is_told_of_the_losses_of_the_members_that_owe_it_alone() {
+    use wz_session_core::query_sink::{AnswerParts, ReplyFrom};
+    use wz_session_core::reply_sink::ReplyKind;
+    const KEY: &str = "demo/served";
+    /// The member that answers at once, the one that keeps its query, and the one that joins late.
+    const ANSWERS: u8 = 2;
+    const KEEPS: u8 = 3;
+    const JOINS: u8 = 4;
+    each_seed(|seed| {
+        for (loses, returns, told) in [
+            (ANSWERS, false, false),
+            (ANSWERS, true, false),
+            (JOINS, false, false),
+            (KEEPS, false, true),
+        ] {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let mut members = open_members(&turns, &network, 3, 0, 2_500);
+            let kept: Arc<Mutex<Option<wz_capi_port::QueryRow>>> = Arc::default();
+            for member in [ANSWERS, KEEPS] {
+                let session = &members[usize::from(member) - 1];
+                let (handle, slot) = (EngineHold::downgrade(session), Arc::clone(&kept));
+                let answer = wz_capi_port::QueryableSink::shared(move |_query, row, _queryable| {
+                    let session = handle.upgrade().expect("the session asked");
+                    if member == KEEPS {
+                        *slot.lock().unwrap() = session.keep_query(row).expect("room to keep it");
+                        return;
+                    }
+                    let answer = AnswerParts::keyed(KEY, b"at once");
+                    let parts = (&answer).into();
+                    (session.reply_query(row, KEY, &parts, ReplyFrom::default()))
+                        .expect("a reply on the query's own key");
+                });
+                session
+                    .declare_entity_on_wire(
+                        KEY,
+                        WireKey::literal(),
+                        None,
+                        ListenerAsk::queryable(
+                            wz_session_core::locality::Locality::Remote,
+                            false,
+                            false,
+                            answer,
+                        ),
+                    )
+                    .expect("the engine has queryables");
+            }
+            turns.for_ms(1_000);
+            let mut opts = wz_session_core::query_options::QueryOptions::get();
+            opts.allowed_destination = wz_session_core::locality::Locality::Remote;
+            opts.consolidation = Some(wz_session_core::query_mode::ConsolidationMode::None);
+            opts.timeout_ms = 60_000;
+            let heard = get(&members[0], KEY, wz_capi_port::GetOf::Query(opts.ask()));
+            turns.until("the query kept", || kept.lock().unwrap().is_some());
+            let late = turns
+                .open(&network, JOINS, member_config(JOINS, GROUP))
+                .expect("the node joins");
+            members.push(late);
+            turns.for_ms(1_000);
+            if returns {
+                let nth = usize::from(ANSWERS) - 1;
+                SessionDrive::close(&*members[nth]);
+                turns.for_ms(100);
+                members[nth] = turns
+                    .open(&network, ANSWERS, member_config(ANSWERS, GROUP))
+                    .expect("the node joins again");
+                turns.for_ms(1_000);
+            }
+            let loser = &members[usize::from(loses) - 1];
+            network.unheard.lock().unwrap().push((loses, 1));
+            says(loser, "demo/alive/lost");
+            turns.for_ms(5);
+            network.unheard.lock().unwrap().clear();
+            says(loser, "demo/alive/heard");
+            turns.for_ms(100);
+            assert!(!heard.lock().unwrap().1, "CONTROL: a member owes it");
+            let keeps = &members[usize::from(KEEPS) - 1];
+            let row = kept.lock().unwrap().take().expect("the query kept");
+            let answer = AnswerParts::keyed(KEY, b"late");
+            let parts = (&answer).into();
+            (keeps.reply_query(row, KEY, &parts, ReplyFrom::default()))
+                .expect("a reply on the query's own key");
+            keeps.release_query(row);
+            turns.until("the get to end", || heard.lock().unwrap().1);
+            let mut expected = vec![
+                (ReplyKind::Put, b"at once".to_vec()),
+                (ReplyKind::Put, b"late".to_vec()),
+            ];
+            if told {
+                expected.push((ReplyKind::Err, b"the answer was cut short".to_vec()));
+            }
+            assert_eq!(
+                heard.lock().unwrap().0,
+                expected,
+                "of {loses}, returns {returns}"
+            );
+            for session in &members {
                 SessionDrive::close(&**session);
             }
         }
