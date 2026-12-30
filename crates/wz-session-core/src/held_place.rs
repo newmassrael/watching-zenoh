@@ -771,8 +771,9 @@ mod tests {
         const OWN: usize = 64 * 1024;
         const MOST: usize = CacheTable::BORROWS_UP_TO;
         let stride = PLACE.layout().size();
-        let past = MOST / stride + 1;
-        for (count, borrows) in [(past - 2, true), (past, false)] {
+        // The arena's own bytes count too, but for its control, which is shorter than a place.
+        let most = (MOST - OWN) / stride;
+        for (count, borrows) in [(most, true), (most + 2, false)] {
             let layout = Layout::from_size_align(count * stride + OWN, 64).expect("a layout");
             // SAFETY: a layout of some bytes; the places and the arena past them lie in the block, which
             // outlives both and these alone reach.
