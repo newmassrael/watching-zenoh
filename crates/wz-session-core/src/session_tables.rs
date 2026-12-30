@@ -6890,6 +6890,39 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         keyexpr_row_by_id(self.keyexprs(), id).map(|(handle, _)| handle)
     }
 
+    /// Hand `say` the key the peer over the link `face` was told under `number`, then those it was
+    /// told under the numbers next after it: what one lost frame took with it. Up to the first
+    /// `say` refuses. Whether `number` stands for a key that peer was told; nothing is handed
+    /// where it does not.
+    #[cfg(feature = "session-unicast")]
+    #[cold]
+    pub fn say_keys_from(
+        &self,
+        number: ExprId,
+        face: told::ToldFace,
+        say: &mut dyn FnMut(ExprId, &str) -> bool,
+    ) -> bool {
+        /// How many numbers past the one asked for are said with it: a frame of declarations holds
+        /// about as many.
+        const BESIDE: ExprId = 31;
+        let told =
+            |row: &KeyexprRow<'_, P::Key, P::KeyLen>| row.told() && face.hears(row.told_on());
+        let asked = keyexpr_row_by_id(self.keyexprs(), number).filter(|(_, row)| told(row));
+        let Some((_, asked)) = asked else {
+            return false;
+        };
+        if !say(number, asked.key()) {
+            return true;
+        }
+        for (_, row) in self.keyexpr_rows() {
+            let past = row.id().saturating_sub(number);
+            if (1..=BESIDE).contains(&past) && told(&row) && !say(row.id(), row.key()) {
+                break;
+            }
+        }
+        true
+    }
+
     /// The form of an entity's key whose wire names the declaration `mapping_id` (`0` for none):
     /// named by that declaration while it stands, which the entity's row then holds, and retracted
     /// naming what `retraction` says beside the id.
