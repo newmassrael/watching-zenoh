@@ -9847,13 +9847,36 @@ pub(crate) mod listen_row_tests {
         }
     }
 
-    /// What a stand-in names the interface a group's endpoint leaves open.
+    /// What a stand-in names the interface a group's endpoint leaves open, in the builds of the links
+    /// whose tests wrap one.
+    #[cfg(any(
+        feature = "serial",
+        feature = "ws",
+        feature = "unixpipe",
+        feature = "quic",
+        all(feature = "dtls", feature = "udp-listen"),
+        all(
+            feature = "app-link",
+            any(feature = "unixsock-stream", feature = "vsock")
+        )
+    ))]
     pub(crate) fn names_beside(group: &mut wz_session_core::group_locator::UdpGroup) -> bool {
         group.name_iface("beside0")
     }
 
     /// The interface a group's endpoint leaves open is named by the stack beside `links`, whose
     /// stand-in names it with [`names_beside`].
+    #[cfg(any(
+        feature = "serial",
+        feature = "ws",
+        feature = "unixpipe",
+        feature = "quic",
+        all(feature = "dtls", feature = "udp-listen"),
+        all(
+            feature = "app-link",
+            any(feature = "unixsock-stream", feature = "vsock")
+        )
+    ))]
     pub(crate) fn the_stack_beside_names_the_interface(links: &impl SessionLinks) {
         let mut group = wz_session_core::group_locator::parse_group_locator(
             "udp/239.1.2.3:7447#iface=auto",
