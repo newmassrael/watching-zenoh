@@ -1192,6 +1192,252 @@ fn tls_material_that_cannot_be_read_tells_the_sink_its_key() {
     unset();
 }
 
+/// A `tls/` link's material that is read and holds nothing the TLS library takes refuses the open by
+/// the code every fault of it has, and the log names the key it was given by, of the session's or of
+/// the endpoint's own config, and what it does not hold, with the library's number after it: a
+/// certificate as text of no PEM, as a PEM broken inside, base64-wrapped, and holding a NUL byte; a
+/// private key, whose path is not shown; and a pair that is none, by both its keys. Turned red by a
+/// refusal that names no key, or another one than the one key at fault.
+#[cfg(all(feature = "peer", feature = "tls-mbedtls"))]
+#[test]
+fn tls_material_that_holds_nothing_tells_the_sink_its_key() {
+    use wz_capi_pico::result::Z_EINVAL;
+    use wz_capi_pico::{
+        Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY,
+        Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY, Z_CONFIG_TLS_ENABLE_MTLS_KEY,
+        Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
+        Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY,
+    };
+
+    const NOT_X509: &str = "(tls library: Code(-8576))";
+    const NOT_A_KEY: &str = "(tls library: Code(-15616))";
+    const NO_PAIR: &str = "(tls library: Code(-16128))";
+    const NUL: &str = "(tls config: a PEM holds a NUL byte)";
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let files = scratch::Scratch::new("tls-material-holds-nothing");
+    let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
+    let (_, other) = wz_host_test_support::localhost_cert_key_pem();
+    let (chain, own) = (files.file("chain.pem", &cert), files.file("4711.pem", &key));
+    let (chain, own) = (chain.as_c_str(), own.as_c_str());
+    let other = files.file("4711-other.pem", &other);
+    let text = files.file("text.pem", "a note, and no PEM");
+    let secret = files.file("4711-text.pem", "a note, and no PEM");
+    let (secret, text) = (secret.as_c_str(), text.as_c_str());
+    let nul = files.file("nul.pem", "a note\0and no PEM");
+    let begin = "-----BEGIN CERTIFICATE-----";
+    let broken = files.file(
+        "broken.pem",
+        &cert.replacen(begin, &format!("{begin}\nAAAA"), 1),
+    );
+    let shown = |path: &CStr| path.to_str().expect("a path of the test's own").to_owned();
+    let (at, listens) = (c"tls/127.0.0.1:7447", Z_CONFIG_LISTEN_KEY);
+    let roots = Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY;
+    let (presents, proves) = (
+        Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY,
+        Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
+    );
+    let mutual = |certificate, private| {
+        vec![
+            (Z_CONFIG_CONNECT_KEY, at),
+            (roots, chain),
+            (Z_CONFIG_TLS_ENABLE_MTLS_KEY, c"true"),
+            (Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY, certificate),
+            (Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY, private),
+        ]
+    };
+    let holds_none = |key: &str, path: &CStr, why: &str| {
+        let path = shown(path);
+        format!(
+            "the key {key} names a file that holds no certificate the library reads {why}: {path}"
+        )
+    };
+    let no_key = |key: &str| {
+        format!(
+            "the key {key} names a file that holds no private key the library reads {NOT_A_KEY}"
+        )
+    };
+    let no_pair = |key: &str, chain: &str| {
+        format!(
+            "the key {key} names a file that holds a private key that is not the certificate's of {chain} {NO_PAIR}"
+        )
+    };
+    let in_locator = std::ffi::CString::new(format!(
+        "tls/127.0.0.1:7447#root_ca_certificate={}",
+        shown(text)
+    ))
+    .expect("no NUL in it");
+    let listener = std::ffi::CString::new(format!(
+        "tls/127.0.0.1:7447#listen_certificate={};listen_private_key={}",
+        shown(chain),
+        shown(secret)
+    ))
+    .expect("no NUL in it");
+    for (settings, line) in [
+        (
+            vec![(Z_CONFIG_CONNECT_KEY, at), (roots, text)],
+            holds_none("root_ca_certificate", text, NOT_X509),
+        ),
+        (
+            vec![(Z_CONFIG_CONNECT_KEY, at), (roots, broken.as_c_str())],
+            holds_none("root_ca_certificate", &broken, NOT_X509),
+        ),
+        (
+            vec![(Z_CONFIG_CONNECT_KEY, at), (roots, nul.as_c_str())],
+            holds_none("root_ca_certificate", &nul, NUL),
+        ),
+        (
+            vec![
+                (Z_CONFIG_CONNECT_KEY, at),
+                (
+                    Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
+                    c"YSBub3RlLCBhbmQgbm8gUEVN",
+                ),
+            ],
+            format!(
+                "the key root_ca_certificate_base64 holds no certificate the library reads {NOT_X509}"
+            ),
+        ),
+        (
+            vec![(listens, at), (presents, text), (proves, own)],
+            holds_none("listen_certificate", text, NOT_X509),
+        ),
+        (
+            vec![(listens, at), (presents, chain), (proves, secret)],
+            no_key("listen_private_key"),
+        ),
+        (
+            vec![(listens, at), (presents, chain), (proves, other.as_c_str())],
+            no_pair("listen_private_key", "listen_certificate"),
+        ),
+        (
+            mutual(text, own),
+            holds_none("connect_certificate", text, NOT_X509),
+        ),
+        (mutual(chain, secret), no_key("connect_private_key")),
+        (
+            mutual(chain, other.as_c_str()),
+            no_pair("connect_private_key", "connect_certificate"),
+        ),
+        (
+            vec![(Z_CONFIG_CONNECT_KEY, in_locator.as_c_str())],
+            holds_none("root_ca_certificate", text, NOT_X509),
+        ),
+        (
+            vec![(listens, listener.as_c_str())],
+            no_key("listen_private_key"),
+        ),
+    ] {
+        let before = kept.messages("session").len();
+        assert_eq!(open_of(&settings), Z_EINVAL, "{line}");
+        #[cfg(feature = "call-cause")]
+        assert_eq!(cause(), (73, 0), "{line}");
+        let told = kept.messages("session").split_off(before);
+        let named: Vec<_> = told
+            .iter()
+            .map(|(_, said)| said)
+            .filter(|said| said.starts_with("the key "))
+            .collect();
+        assert_eq!(named, [&line], "{told:?}");
+        assert!(
+            !told.iter().any(|(_, said)| said.contains("4711")),
+            "{told:?}"
+        );
+    }
+    unset();
+}
+
+/// A `tls/` link whose material the config leaves out is refused as one the build has no link for,
+/// and the log names each key it is not made without, by the session's keys and by an endpoint's own:
+/// the roots of a dial, a listener's certificate and private key, the one of the two that is missing,
+/// the roots a listener asks its clients' certificates by, and a client's pair under `enable_mtls`.
+/// Turned red by a key not named, or by one named that the link has or does not read.
+#[cfg(all(feature = "peer", feature = "tls-mbedtls"))]
+#[test]
+fn tls_material_the_config_leaves_out_tells_the_sink_its_key() {
+    use wz_capi_pico::{
+        Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_TLS_ENABLE_MTLS_KEY,
+        Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
+        Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY,
+    };
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let files = scratch::Scratch::new("tls-material-left-out");
+    let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
+    let (chain, own) = (files.file("chain.pem", &cert), files.file("own.pem", &key));
+    let (chain, own) = (chain.as_c_str(), own.as_c_str());
+    let presents = Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY;
+    let (at, mutual) = (c"tls/127.0.0.1:1", (Z_CONFIG_TLS_ENABLE_MTLS_KEY, c"true"));
+    for (settings, keys, end) in [
+        (
+            vec![(Z_CONFIG_CONNECT_KEY, at)],
+            vec!["root_ca_certificate"],
+            "dials",
+        ),
+        (
+            vec![(
+                Z_CONFIG_CONNECT_KEY,
+                c"tls/127.0.0.1:1#verify_name_on_connect=0",
+            )],
+            vec!["root_ca_certificate"],
+            "dials",
+        ),
+        (
+            vec![(Z_CONFIG_LISTEN_KEY, at)],
+            vec!["listen_certificate", "listen_private_key"],
+            "listens",
+        ),
+        (
+            vec![(Z_CONFIG_LISTEN_KEY, at), (presents, chain)],
+            vec!["listen_private_key"],
+            "listens",
+        ),
+        (
+            vec![
+                (Z_CONFIG_LISTEN_KEY, at),
+                (presents, chain),
+                (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, own),
+                mutual,
+            ],
+            vec!["root_ca_certificate"],
+            "listens",
+        ),
+        (
+            vec![
+                (Z_CONFIG_CONNECT_KEY, at),
+                (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, chain),
+                mutual,
+            ],
+            vec!["connect_certificate", "connect_private_key"],
+            "dials",
+        ),
+    ] {
+        let before = kept.messages("session").len();
+        assert_ne!(open_of(&settings), Z_OK, "{keys:?}");
+        let told = kept.messages("session").split_off(before);
+        let named: Vec<_> = told
+            .iter()
+            .map(|(_, said)| said.clone())
+            .filter(|said| said.starts_with("the key "))
+            .collect();
+        let wanted: Vec<_> = keys
+            .iter()
+            .map(|key| {
+                format!(
+                    "the key {key} is not given: a secure link that {end} is not made without it"
+                )
+            })
+            .collect();
+        assert_eq!(named, wanted, "{told:?}");
+    }
+    unset();
+}
+
 /// An open refused over what the config states of a link apart from the session's is told of by the
 /// endpoint the statement names, whose link the session never opens. Turned red by a refusal with no
 /// record or one that does not name the endpoint.

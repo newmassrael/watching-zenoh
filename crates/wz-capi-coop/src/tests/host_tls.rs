@@ -32,7 +32,7 @@ use wz_session_core::WhatAmI;
 
 use super::sim::{Sim, SimTcpDial, SESSION_HOST};
 use super::{client_config, config_zid, tls_material, warnings};
-use crate::tls::{DefaultChannel, HostChannel, HostTls, HostTlsError};
+use crate::tls::{DefaultChannel, HostChannel, HostTls, HostTlsError, PemFault};
 use crate::{ComposedLinks, CoopConfig, EngineHold, Session};
 
 /// The host's links with their `tls/` links over the secure channel of the build.
@@ -619,6 +619,14 @@ impl HostChannel for Full {
 
     fn public_roots() -> Result<Option<&'static ()>, HostTlsError<()>> {
         Ok(None)
+    }
+
+    fn roots_fault(_roots: &[u8], _refuses_empty: bool) -> Option<(PemFault, HostTlsError<()>)> {
+        None
+    }
+
+    fn pair_fault(_chain: &[u8], _key: &SecretBytes) -> Option<(PemFault, HostTlsError<()>)> {
+        None
     }
 
     fn chain(
