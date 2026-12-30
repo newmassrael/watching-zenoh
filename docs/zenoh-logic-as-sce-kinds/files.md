@@ -604,6 +604,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/publish_fallback.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/put_targets.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/queryable.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/queryable/line_in_order.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/queryable/stopped_peer.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/reader_room.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/redial_heap.rs` | excluded: test | Test-only file by its name. |

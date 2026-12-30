@@ -282,14 +282,16 @@ its peer's read: a reader that stops at its first owed answer makes its own room
 
 ### The invariant
 
-A link that owes answers is read on while the Requests read past them fit one batch. Every record
-but a Request is handed as it is read: a peer's answers to this session's gets, its declarations,
-its Interests, its data. None of them makes an answer this link is owed, so none waits for the link's
-room, and none is dropped; an answer to a get may wait for the program instead (section 8). A Request read while its link owes, or while Requests read before it are still
-kept, is kept undispatched (`KeptRequests`, `crates/wz-capi-coop/src/engine/parked.rs`): its bytes
-as the frame held them, its key resolved as it was read, and the channel and priority of its frame.
-Once the link owes nothing its walk hands the kept Requests in the order they came, before it reads
-its input, until the link owes again.
+A link that owes answers is read on while the Requests read past them fit one batch. A Request read
+while its link owes is kept undispatched in the link's line (`KeptRecords`,
+`crates/wz-capi-coop/src/engine/parked.rs`): its bytes as the frame held them, its key resolved as
+it was read, and the channel and priority of its frame. What is no Request makes no answer this link
+is owed, so it is handed as it is read while no Request waits before it: a peer's answers to this
+session's gets, its declarations, its Interests, its data. Behind one that waits it is kept in the
+same line, undecoded, with its frame's sequence number, so the program is handed what a peer sent in
+the order it sent it ("The line of a link, and the one way past it"). An answer to a get may wait for the program besides (section 8).
+Once the link owes nothing its walk hands the line in the order it came, before it reads its input,
+until the link owes again.
 
 ### A Request read before the end of the declarations
 
@@ -348,8 +350,9 @@ and either:
 - the Requests kept take more than one batch of the build (`caps::PICO_UNICAST_BATCH_BYTES`); or
 - the Final of a Request refused for want of a row waits in its face's send place, no row having a
   place for it; or
-- the Request it came to has no room in the store below (`KeptRequests::room_for`): other links'
-  Requests take it, or it is longer than the store.
+- the record it came to has no room in the store below (`KeptRecords::room_for`,
+  `KeptRecords::room_for_record`) and nothing of the line can make some: other links' Requests take
+  it, or it is a Request longer than the store.
 
 The record it would read next stays where the link holds it, in its stream or in the datagram its
 receive keeps (`UnicastRx::resumes_datagram`). The face is told so (`ReadFacts::reads_stopped`)
@@ -387,8 +390,10 @@ shared by every face; a Request longer than that, which a build whose chains gro
 `transport/link/rx/max_message_size` may rejoin (`growing-chains`), is kept nowhere: while its link
 owes answers, or Requests read before it are kept, its last fragment stays in the stream
 and the fragments before it in their chain, and it is handed whole
-in its turn. Only a Request is left for the link's room, known by the first byte of its chain, so the read of the
-peer's answers goes on past one of any length. zenoh waits in the same place, its receive task in
+in its turn. A message in fragments of another kind, known by the first byte of its chain, takes its
+room in the line before its last fragment is taken, and one longer than the store is handed once
+nothing but Requests is kept before it, so the read of the peer's answers goes on past one of any
+length. zenoh waits in the same place, its receive task in
 the send of the answer before the Request (section 2), and its requester is answered late and not
 with nothing. The store holds each kept Request with its face's link (`FaceGate::link`). Those kept as the link's own
 read finds its session over are handed first, in the order they came, and then the program is told that
@@ -416,33 +421,67 @@ drops a reply.
 ### Why the frame of queries is still answered whole
 
 The test of ruling D1 reads a frame of queries while its link has no room. The first query's
-answers fill the link and are held; the read goes on through the frame, and each later query of it
+answers fill the link and are held; the read goes on through the frame, and each later record of it
 is kept, in order, since a frame is never past a batch. Once the link takes bytes again the held
 answers leave, then each kept query is handed and answered, its replies and its Final in the order
 the frame asked them.
 
-### What passes a Request kept, and what is to change
+### The line of a link, and the one way past it
 
-A Request kept is handed after the records the same link brought behind it: a Push, a Declare, a
-Response and its Final each go as they are read. Nothing is lost, and the asker may be answered from a
-value its node put after it asked. A group and a session of datagram links alone keep no Request, so
-nothing passes one there. The header of the callbacks tells the program so
-(`crates/wz-capi-port/include/zext/handles.h`, "A QUERY MAY COME LATE").
+The records of a link are handed to the program in the order its peer sent them, whatever their
+kind: from the first Request that waits on, each is kept in the link's line, in the one store, and
+`DirectSink::hand_kept` hands the line from its first. Both upstreams read a link in one line, so a
+program written to them reads that order, and a queryable that answers from what its subscriber was
+handed answers a query with what was sent before it.
 
-Decided: the order is to be kept, together with the new structure of the sends and not before it. The
-read then leaves the first Request that has to wait where it lies, and takes everything behind it
-off the link as bytes into the store it has now (`KeptRequests::keep_input`), as it does while a reply
-waits in a callback (section 6), so every record is handed in the order it came. To keep a Push
-alone behind the Request is not enough: a Declare, a Response or a Final would then pass that Push.
+A line that could never be passed would stop two sessions for good. A Request handed makes messages
+the other way, so where each session's stream is full of what the other has to read first, neither
+goes on: the message-dependent deadlock of request and reply over one bounded channel (Song and
+Pinkston, IEEE TPDS 14(3), 2003). With a bounded store, order and progress cannot both be promised
+whole. What is promised is progress always, and order wherever the store has room:
 
-- The bodies that keep a Request apart go with it: `DirectSink::keep_request`,
-  `DirectSink::keep_long` and `DirectSink::hand_kept`. No room is added.
-- A link's data and its answers wait with the Request until the link has room or that wait is spent.
-- Past one batch the read of a stream stops, as it does now for Requests alone. A datagram link of
-  a session that has streams loses what is past its socket's queue.
-- Whether two sessions that fill each other's stream still both finish where an answer owed is longer
-  than a batch is to be shown before it is built.
-  `tests::queryable::two_sessions_that_fill_each_others_stream_with_answers_both_finish` is to hold.
+- where the store has no room for what the link brings next, the first record of the line that is no
+  Request goes past the Requests before it (`Session::line_next`, `Next::Past`), and so on until
+  there is room. Such a record waits for nothing of the peer's, so the way past always empties: it
+  is the escape channel of Duato's condition (IEEE TPDS 4(12), 1993);
+- a Request with no room has the records of every link go past, as those of another link may take it
+  (`Session::want_room`), and none is kept again until all of them went;
+- records that are no Request keep their order among themselves, always, and so do Requests. An
+  answer so never goes before a put its peer sent before it, which a subscriber that takes the
+  history of a key by a get counts on: the values put meanwhile come before the end of that history.
+
+Each record that goes past a Request is counted (`KeptRecords::pass`) and noted at the first and at
+each doubling. The program is told of it
+(`crates/wz-capi-port/include/zext/handles.h`, "A QUERY WAITS, AND WHAT FOLLOWS IT WAITS BEHIND IT").
+
+The rule is modelled in `docs/formal/line-in-order`: what is handed stays in order among its own
+kind, a record passes a Request only where the store has no room, and everything sent is handed; a
+configuration without the way past finds the two sessions standing still.
+
+Decided so, and not otherwise, by what the other rules lose:
+
+| Rule | What it loses |
+|---|---|
+| The line is never passed; the read stops where the store is full | two sessions that each owe the other more than a stream and a store stand still, where they end today |
+| Answers pass at once, puts and declarations wait | the same stop, once the puts behind a Request take the store; and an answer goes before a put sent before it, which loses a value to a subscriber that takes a history |
+| Everything but a Request is handed as it is read | the order, with room to keep it |
+
+What a peer declares a key's number to be is the session's own table, and a Request's key is resolved
+as it is read, so a declaration of a number is handed as it is read where no record is kept before
+it that can name the number (`DirectSink::keep_in_line`). One that gives a number another key waits
+until none is kept. A record that is kept is counted against the frame it came in as it is read, so
+nothing of the link's own order (its sequence numbers, its lease) waits with it.
+
+The records behind the Requests take what the store has past the batch a read stops at
+(`KeptRecords::room_for_record`), so they stop no read sooner than Requests alone do. A group and a
+session of datagram links alone keep no Request, so no line stands there: a group's records are
+handed as they come, and a datagram link's Request is left in its datagram with what follows it.
+
+The tests are `tests::queryable::line_in_order` (`crates/wz-capi-coop`): what comes behind a Request
+that waits is handed behind it, whatever its kind; puts past the room go before it, oldest first,
+and are counted; a Request with no room has the puts before it go first, whichever link brought them.
+`tests::queryable::two_sessions_that_fill_each_others_stream_with_answers_both_finish` holds the way
+past.
 
 ### The cycle that remains, and how it ends
 
@@ -464,7 +503,7 @@ each datagram whole and at once (`StreamFlow::wait_for_room` over a datagram soc
 session whose links are datagrams alone (`arena::PlanShape::streams` false: it dials and listens
 on `udp/` and learns no locator as it runs, or its build carries no stream link) stops its read at
 the first answer it owes, and its room still comes back. It keeps no Request, so it has no store:
-the bytes of `KeptRequests` are a place of the session's plan (`PlaceRows`), laid out for a
+the bytes of `KeptRecords` are a place of the session's plan (`PlaceRows`), laid out for a
 session that may open a stream and for no other. A session of streams is as the sections above
 say.
 
@@ -590,8 +629,9 @@ made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_re
 | A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), a store for each place of the faces where the block is the system's pages, one per session elsewhere | `UNSENT_ROWS` replies a store, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | waited with where it is made ("A reply longer than the store"); that wait spent, or where its maker may not wait, refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`), an Err before its query's Final; the session stays |
 | A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Owed`) | the rows, `MAX_PENDING_FINALS` a session, one for up to 256 Finals numbered one after another once none is free | no row is taken past them: the next Request is refused, answered by an Err and its Final (next rows) |
 | A put past one frame, or behind one kept, made before its link was told the end of its declarations | the same store, in a form with one for each place and a send place for each face | `PUT_ROWS` puts and `PUT_BYTES` bytes a link, beside the replies' | as a put the link has no room for: refused to a program that drives the session, waited with or dropped past its wait elsewhere; one of more than `PUT_BYTES` waits for the end itself, its wait counted from there |
-| A Request read while its link owes | `KeptRequests` (`engine/parked.rs`), one per session that may open a stream; none of datagram links alone | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream, or in its datagram where none is kept (section 5) |
-| What a link brings while a reply waits in a callback, past the link's own buffer | `KeptRequests`, beside the Requests | of a stream, what the batch of the row above leaves; a datagram, or a group's, is let in as a Request is, while no more than that batch is kept | the link alone is left to its stack: a stream's peer waits, a datagram socket's queue goes on taking until it is full |
+| A Request read while its link owes | `KeptRecords` (`engine/parked.rs`), one per session that may open a stream; none of datagram links alone | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream, or in its datagram where none is kept (section 5) |
+| What is no Request, read behind one that waits | `KeptRecords`, in the order it came among them | what the row above has past its batch | the oldest of them goes past the Requests before it, counted, and room is made (section 5, "The line of a link, and the one way past it") |
+| What a link brings while a reply waits in a callback, past the link's own buffer | `KeptRecords`, beside the Requests | of a stream, what the batch of the row above leaves; a datagram, or a group's, is let in as a Request is, while no more than that batch is kept | the link alone is left to its stack: a stream's peer waits, a datagram socket's queue goes on taking until it is full |
 | A refused Request's Final | a link's in the rows, as above, and with no place there in its face's send place (`RowSend::refused`); a group's in the group's row (`engine/owed_finals.rs`) | of the send place, a link's one (`LINK_REFUSED_FINALS`); a group's `OWED_FINALS` (256 on a host, 32 elsewhere) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |
 
 What the store holds is sent once the link has room, in the order held. Its wait is the one wait
@@ -622,7 +662,7 @@ and the longer of a batch and `caps::PICO_FRAG_MAX_BYTES`, 4096: 4362 bytes), an
   cycle of two sessions that each send the other a few gets comes back. The test that holds
   section 5 is `two_sessions_that_fill_each_others_stream_with_answers_both_finish`; it was not
   run against the smaller store.
-- The two stops are one rule. "Kept bytes past `B`" (`KeptRequests::takes_another`) and "less
+- The two stops are one rule. "Kept bytes past `B`" (`KeptRecords::takes_another`) and "less
   than `R` free" are the same test at `S = B + R`, so the store as built is already the least that
   keeps both "no Request refused" and section 5. It stays at `B + R`.
 - All of this is a stream's. A session of datagram links alone has no cycle to break, and keeps

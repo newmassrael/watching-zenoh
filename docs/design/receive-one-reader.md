@@ -1130,7 +1130,7 @@ Deleted by E2: `Session::owes_of` and `Session::finals_owed_at`, the plane's not
 Finals (`QueryPlane::unsent`, `note_unsent`, `unsent_noted`, `take_unsent_note`), which was the
 session's where the bit is the face's, the rows' own walk for the places owed
 (`FinalHolds::owed_place`, `FinalHolds::owes_at`) beside the walk of the marks, the store's
-question of the Requests kept in the walk (`KeptRequests::holds_at` twice a read) and
+question of the records kept in the walk (`KeptRecords::holds_at` twice a read) and
 `OwesMark::holds_final` as a question of its own. The second `send_answers_owed` stays: with no
 face marked it is one load of the count, and it sends what the step's own writes made room for.
 Estimated, not measured: 100 to 170 a read.

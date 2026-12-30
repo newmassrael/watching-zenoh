@@ -210,7 +210,7 @@ zenoh-pico's whole query plane in the twin is 26,405 B: `_z_trigger_queryables` 
   the step is not the contract but its holders. On the reader-stops lane's tip (`nrt-read-on`)
   the reader's debts lie in four places, each with its own writer: the replies in `OwedAnswers`'
   fixed bytes (a head each, moved down on release); the Requests kept undispatched in
-  `KeptRequests`' fixed bytes (one batch, a head each, moved down on release, `engine/parked.rs`);
+  `KeptRecords`' fixed bytes (one batch, a head each, moved down on release, `engine/parked.rs`);
   the Finals of refused Requests in each face's send place (`RowSend::refused`, four a face); a
   Final its link had no room for in its query's row (stage `Unsent`). The two byte stores already
   have one layout, and the order rules between the four (a Final after its replies, no Request
@@ -250,7 +250,7 @@ zenoh-pico's whole query plane in the twin is 26,405 B: `_z_trigger_queryables` 
     2026-12-10): nr-tests' S2-0 keeps a declaration's state in its row (told, owes), a face is due
     when it owes a read's debt or a row owes it, and one due turn writes the read's debts and then
     the rows' owed declarations. The log's head form has no kind for a change.
-  - Estimate -3,000 to -5,000 B of the 8,342 (whole bodies at R2, before `KeptRequests` existed):
+  - Estimate -3,000 to -5,000 B of the 8,342 (whole bodies at R2, before `KeptRecords` existed):
     one writer for four and one store layout for two. It is read again on the reader-stops lane's
     tip, whose bodies R2 does not hold, before any code. R2 read the plan form; R3, the send-lock
     form main builds for the twin, held none of `engine::owed` when it was read, its cfg then set
@@ -276,7 +276,7 @@ report written 2026-12-09, each body's lines summed over its owners:
   `Session::send_answers_owed` 2,784, `OwedAnswers` 3,740 (`next_place` 1,444, `first_at` 573,
   `owes_at` 484, `with` 471, `release` 360, `holds_for` 255, `count_expired` 153),
   `direct::send_owed` 1,249, `send_owed_before` 1,119, `direct::keep_final` 356: 9,248 B, of
-  which the session job holds most and the codec job 34. `KeptRequests`' bodies are inlined into
+  which the session job holds most and the codec job 34. `KeptRecords`' bodies are inlined into
   their callers. The plan above stands unchanged (AX-2a'-1 the log in place of the two byte stores,
   AX-2a'-2 the Finals as entries, AX-2a'-3 the one writer), each measured against one base and
   reverted if it does not shrink; the estimate stays -3,000 to -5,000 B. Its files are the get
@@ -326,7 +326,7 @@ at C6a's measured tip; AX-2b starts after C6a and after C8's record walk, whose 
 **AX-2a' as written, and the bound of the Finals (lane `sizeget2-1210`, 2026-12-11).**
 
 - *AX-2a'-1* (`765b081c5b`): one `DebtLog` in `engine/owed.rs` in place of `OwedAnswers` and
-  `KeptRequests` (`parked.rs` goes). Both kinds share one lock, one entry head (a place, a
+  `KeptRecords` (`parked.rs` goes). Both kinds share one lock, one entry head (a place, a
   link's generation, the length of a first part and of a second, flags and a priority: 12 bytes,
   as a reply's message needs a length past 16 bits), one walk and one move down. Each kind keeps
   its own part of the bytes, the kept Requests' `KEPT_BYTES` and the replies' bytes of one

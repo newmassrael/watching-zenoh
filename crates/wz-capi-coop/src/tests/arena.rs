@@ -3405,10 +3405,10 @@ const POOL_PARTS: [&str; 3] = [
     "peer interest pool",
 ];
 
-/// The parts of an arena only a session that may open a stream lays out: the Requests its reader
-/// keeps.
+/// The parts of an arena only a session that may open a stream lays out: the lines of the
+/// links that owe answers.
 #[cfg(all(feature = "listen", not(wz_link_pipeline)))]
-const KEPT_PARTS: [&str; 1] = ["kept requests"];
+const KEPT_PARTS: [&str; 1] = ["kept records"];
 
 /// The parts of an arena held once for each link: its transmit ring.
 #[cfg(all(feature = "listen", not(wz_link_pipeline)))]

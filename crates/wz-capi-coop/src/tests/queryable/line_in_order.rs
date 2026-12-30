@@ -16,7 +16,7 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::sink::SampleRef;
 
 use super::super::sim::{each_seed, IpEngine, Sim, StandIn, STAND_IN_AT};
-use super::super::{config_zid, CatchAll, Command, ROUTER_ZID};
+use super::super::{config_zid, CatchAll, Command, Stated, ROUTER_ZID};
 use super::{declare, reply_own};
 use crate::{CoopConfig, EngineHold};
 
@@ -43,6 +43,8 @@ struct Waits {
     heard: Arc<Mutex<Vec<Heard>>>,
     /// The query that waits.
     kept: u32,
+    /// The links the session is on.
+    links: usize,
 }
 
 /// The payload of the put of `number`, `len` bytes long.
@@ -57,19 +59,36 @@ fn put(number: u32, key: &str) -> Heard {
     Heard::Put(number, key.into())
 }
 
+/// What has the router put `number` in `len` bytes.
+fn put_of(number: u32, len: usize) -> Command {
+    let push = wz_session_core::push_build::build_push_literal(PUT, &payload(number, len))
+        .expect("a put on a short key");
+    Command::Tell(NetworkMessage::Push(Box::new(push)))
+}
+
 impl Waits {
     /// The scene once `before` ran, while the link has room still.
     fn after(seed: u64, before: impl FnOnce(&Sim, &StandIn, &EngineHold<IpEngine>)) -> Self {
+        Self::of(
+            seed,
+            |_, config| config.dial(vec![format!("tcp/{STAND_IN_AT}")]),
+            before,
+        )
+    }
+
+    /// [`Self::after`] of the session `opens` states.
+    fn of(
+        seed: u64,
+        opens: impl FnOnce(&Sim, Stated) -> Stated,
+        before: impl FnOnce(&Sim, &StandIn, &EngineHold<IpEngine>),
+    ) -> Self {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let engine = sim.open_ip(
-            sim.config()
-                .with(|config| CoopConfig {
-                    zid: config_zid(0xf7),
-                    ..config
-                })
-                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
-        );
+        let config = sim.config().with(|config| CoopConfig {
+            zid: config_zid(0xf7),
+            ..config
+        });
+        let engine = sim.open_ip(opens(&sim, config));
         let heard: Arc<Mutex<Vec<Heard>>> = Arc::default();
         let into = heard.clone();
         declare(&engine, ASKED, move |engine, query, row| {
@@ -102,6 +121,7 @@ impl Waits {
         heard.lock().unwrap().clear();
         sim.withhold_room(STAND_IN_AT);
         let mut waits = Self {
+            links: engine.faces_up(),
             sim,
             router,
             engine,
@@ -127,13 +147,26 @@ impl Waits {
         Self::after(seed, |_, _, _| {})
     }
 
-    /// Have the router say `what`, and the session read it, or stop its read.
+    /// Have the router say `what`, and the session read it.
     fn says(&self, what: Command) {
         self.router.send(what);
         self.sim.turn();
+        // A message left for want of room lies in the link and not in the stream.
         self.sim
             .steps_until(&self.engine, 0, "what the router said to be read", || {
-                self.read_all() || self.engine.reads_stopped_for_room()
+                self.read_all() && !self.engine.leaves_a_record()
+            });
+    }
+
+    /// Have the router say `what` where the session reads it not, or keeps it.
+    fn says_in_vain(&self, what: Command) {
+        self.router.send(what);
+        self.sim.turn();
+        let mut left = 20;
+        self.sim
+            .steps_until(&self.engine, 0, "steps with a link stopped", || {
+                left -= 1;
+                left == 0
             });
     }
 
@@ -144,9 +177,7 @@ impl Waits {
 
     /// Have the router put `number` in `len` bytes.
     fn puts(&self, number: u32, len: usize) {
-        let push = wz_session_core::push_build::build_push_literal(PUT, &payload(number, len))
-            .expect("a put on a short key");
-        self.says(Command::Tell(NetworkMessage::Push(Box::new(push))));
+        self.says(put_of(number, len));
     }
 
     /// What the program was handed since the query that waits came.
@@ -158,7 +189,7 @@ impl Waits {
     fn frees(&self) -> Vec<Heard> {
         self.sim.give_room(STAND_IN_AT);
         self.sim.rest(&self.engine);
-        assert_eq!(self.engine.faces_up(), 1, "the link stays up");
+        assert_eq!(self.engine.faces_up(), self.links, "each link stays up");
         assert_eq!(self.engine.queries_refused(), 0, "no query is refused");
         self.heard()
     }
@@ -219,7 +250,7 @@ fn a_put_in_fragments_behind_a_query_that_waits_is_heard_whole_after_it() {
 /// The key a put behind a query that waits names by a number is the one the number stood for as it was
 /// sent: a number told behind the query is known to the put behind it, and one given to another key
 /// after the put is of no matter to it. Each put is heard once, and each query. Turned red by a number
-/// told that waits while what names it does not (`DirectSink::keep_behind`), or by one bound again
+/// told that waits while what names it does not (`EventSink::keep_in_line`), or by one bound again
 /// before the puts that name the key it stood for.
 #[cfg(all(feature = "listen", feature = "query"))]
 #[test]
@@ -246,22 +277,19 @@ fn a_put_behind_a_query_that_waits_is_heard_on_the_key_its_number_stood_for() {
 /// However many puts a peer sends behind a query that waits, each is read, so what the peer owes the
 /// session is not held up in the stream; the query is handed no earlier for it, and once the store is
 /// full the oldest puts are handed before it. No put is handed before another: they are heard once each,
-/// in the order sent, and the newest behind the query. The CONTROLs are that some were heard before
-/// the query and that they take more than the store. Turned red by a read that stops for the puts it
-/// keeps (`parked::KeptRecords::takes_another`), or by the newest handed past those kept.
+/// in the order sent, and the newest behind the query, and the session counts those that went before it.
+/// The CONTROLs are that some were heard before the query and that they take more than the store. Turned
+/// red by a read that stops for the puts it keeps (`parked::KeptRecords::takes_another`), or by the
+/// newest handed past those kept.
 #[test]
 fn puts_past_the_room_for_what_waits_go_before_the_query_oldest_first() {
     /// The payload of each.
     const LEN: usize = 200;
     each_seed(|seed| {
         let waits = Waits::new(seed);
-        let sent = u32::try_from(3 * crate::engine::KEPT_REQUEST_BYTES / LEN).expect("a count");
+        let sent = u32::try_from(3 * crate::engine::KEPT_RECORD_BYTES / LEN).expect("a count");
         for number in 1..=sent {
             waits.puts(number, LEN);
-            assert!(
-                waits.read_all() && !waits.engine.reads_stopped_for_room(),
-                "seed {seed:#x}: put {number} stays in the stream"
-            );
         }
         let before = waits.heard();
         assert!(
@@ -271,6 +299,11 @@ fn puts_past_the_room_for_what_waits_go_before_the_query_oldest_first() {
         assert!(
             before.iter().all(|heard| matches!(heard, Heard::Put(..))),
             "seed {seed:#x}: the query is handed with no room for its answer"
+        );
+        assert_eq!(
+            waits.engine.records_passed() as usize,
+            before.len(),
+            "seed {seed:#x}: each counted"
         );
         let mut heard = waits.frees();
         let at = heard
@@ -285,6 +318,132 @@ fn puts_past_the_room_for_what_waits_go_before_the_query_oldest_first() {
         heard.remove(at);
         let each_once: Vec<_> = (1..=sent).map(|number| put(number, "put")).collect();
         assert_eq!(heard, each_once, "seed {seed:#x}");
+    });
+}
+
+/// A query a peer sends that finds no room to wait in has the puts read before it go first, and stays in
+/// the stream once none is left; a put behind it stays with it. Each query is answered once the link has
+/// room, and nothing goes before what the peer sent before it but those puts. Turned red by a read that
+/// stops at the query with the puts kept (`Session::line_next` that asks nothing of a record left).
+#[cfg(all(feature = "grow-with-peers", not(wz_one_lock)))]
+#[test]
+fn a_query_with_no_room_to_wait_has_the_puts_before_it_go_first() {
+    each_seed(|seed| {
+        let waits = Waits::new(seed);
+        let kept = waits.kept;
+        waits.puts(1, 8);
+        waits.puts(2, 8);
+        assert_eq!(waits.heard(), [], "CONTROL: seed {seed:#x}");
+        waits.router.send(Command::QueryLong(
+            kept + 1,
+            ASKED,
+            crate::engine::KEPT_RECORD_BYTES + 1,
+        ));
+        waits.sim.turn();
+        waits
+            .sim
+            .steps_until(&waits.engine, 0, "the puts to give way", || {
+                waits.heard().len() == 2
+            });
+        waits.says_in_vain(put_of(3, 8));
+        assert!(
+            waits.engine.reads_stopped_for_room(),
+            "seed {seed:#x}: the query stays where its link holds it"
+        );
+        let gone = [put(1, "put"), put(2, "put")];
+        assert_eq!(waits.heard(), gone, "seed {seed:#x}: the puts alone");
+        assert_eq!(waits.engine.records_passed(), 2, "seed {seed:#x}");
+        let behind = [Heard::Asked(kept), Heard::Asked(kept + 1), put(3, "put")];
+        assert_eq!(
+            waits.frees(),
+            [&gone[..], &behind].concat(),
+            "seed {seed:#x}"
+        );
+    });
+}
+
+/// The puts that wait behind the query of one peer hold no room a query of another peer has none for: they
+/// go first, and what the first peer sends after that waits as before. Once the links have room each
+/// peer's queries are answered in their order, its puts kept behind them. The CONTROL is that they waited
+/// until the other peer's query came. Turned red by a query that only asks for the room its own link's
+/// records have (`Session::want_room`), whose link two sessions could then stop for good.
+#[cfg(all(feature = "listen", feature = "grow-with-peers", not(wz_one_lock)))]
+#[test]
+fn a_query_with_no_room_has_the_puts_of_another_peer_go_first() {
+    const BESIDE_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+        7447,
+    );
+    /// Past every query id of the first peer.
+    const FROM: u32 = 2 * MOST;
+    each_seed(|seed| {
+        let mut beside = None;
+        let waits = Waits::of(
+            seed,
+            |sim, config| {
+                beside = Some(sim.tcp_stand_in(BESIDE_AT, 0xc8, CatchAll::None));
+                config
+                    .with(|config| CoopConfig {
+                        whatami: wz_session_core::WhatAmI::Peer,
+                        dial_set: crate::DialSet::Every,
+                        ..config
+                    })
+                    .dial([STAND_IN_AT, BESIDE_AT].map(|at| format!("tcp/{at}")))
+            },
+            |sim, _, engine| {
+                sim.steps_until(engine, 0, "both links to be up", || engine.faces_up() == 2);
+            },
+        );
+        let beside = beside.expect("the second peer");
+        waits.sim.withhold_room(BESIDE_AT);
+        let mut asked = FROM;
+        while waits.heard().len() == (asked - FROM) as usize {
+            assert!(asked < FROM + MOST, "a link of no room has a query wait");
+            asked += 1;
+            beside.send(Command::Query(asked, ASKED));
+            waits.sim.turn();
+            waits
+                .sim
+                .steps_until(&waits.engine, 0, "the query to be read", || {
+                    waits.read_all()
+                });
+        }
+        waits.heard.lock().unwrap().clear();
+        waits.puts(1, 8);
+        waits.puts(2, 8);
+        assert_eq!(waits.heard(), [], "CONTROL: seed {seed:#x}");
+        let long = crate::engine::KEPT_RECORD_BYTES + 1;
+        beside.send(Command::QueryLong(asked + 1, ASKED, long));
+        waits.sim.turn();
+        waits
+            .sim
+            .steps_until(&waits.engine, 0, "the puts to give way", || {
+                waits.heard().len() == 2
+            });
+        assert_eq!(waits.heard(), [put(1, "put"), put(2, "put")]);
+        waits.says_in_vain(put_of(3, 8));
+        assert_eq!(waits.heard().len(), 2, "seed {seed:#x}: the third waits");
+        waits.sim.give_room(BESIDE_AT);
+        let heard = waits.frees();
+        let of = |theirs: bool| -> Vec<Heard> {
+            let from = |heard: &&Heard| matches!(heard, Heard::Asked(rid) if *rid > FROM);
+            heard
+                .iter()
+                .filter(|heard| from(heard) == theirs)
+                .cloned()
+                .collect()
+        };
+        assert_eq!(of(true), [Heard::Asked(asked), Heard::Asked(asked + 1)]);
+        assert_eq!(
+            of(false),
+            [
+                put(1, "put"),
+                put(2, "put"),
+                Heard::Asked(waits.kept),
+                put(3, "put")
+            ],
+            "seed {seed:#x}"
+        );
     });
 }
 
@@ -351,7 +510,7 @@ fn a_history_behind_a_query_that_waits_takes_no_value_put_before_its_end() {
     /// The payload of the puts that fill the store first.
     const LEN: usize = 200;
     each_seed(|seed| {
-        for fills in [0, 2 * crate::engine::KEPT_REQUEST_BYTES / LEN] {
+        for fills in [0, 2 * crate::engine::KEPT_RECORD_BYTES / LEN] {
             let delivered: Arc<Mutex<Vec<u8>>> = Arc::default();
             let into = delivered.clone();
             let mut asked = None;

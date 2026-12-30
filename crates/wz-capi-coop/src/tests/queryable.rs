@@ -1835,7 +1835,7 @@ fn a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole() {
 /// has room every query reaches the callback and is answered, in the order sent, none refused.
 /// CONTROL: with no room the first query reaches the callback and the datagrams behind it wait.
 /// Turned red by a read that goes on past the query that left the link owing
-/// (`KeptRequests::takes_another` of a session that keeps none), which refuses the next one for
+/// (`KeptRecords::takes_another` of a session that keeps none), which refuses the next one for
 /// want of a row, and by a run of reads that goes on over the datagram kept
 /// (`DirectSink::reads_on`), which never ends.
 #[cfg(wz_owes_answers)]
@@ -2554,7 +2554,7 @@ fn a_long_query_waits_its_turn(under: fn(SessionPolicy) -> SessionPolicy) {
             });
         }
         let handed = vec![0; answered as usize];
-        let long = crate::engine::KEPT_REQUEST_BYTES + 1;
+        let long = crate::engine::KEPT_RECORD_BYTES + 1;
         router.send(Command::Query(answered + 1, "demo/long/a"));
         router.send(Command::QueryLong(answered + 2, "demo/long/a", long));
         router.send(Command::Query(answered + 3, "demo/long/a"));
