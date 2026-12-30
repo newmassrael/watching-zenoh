@@ -8809,6 +8809,7 @@ mod tests {
     /// (`crate::dial::begin`).
     #[test]
     fn a_dial_begins_at_an_address_or_refuses_a_name_it_cannot_reach() {
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
         use wz_session_core::transport_refusal::DialRefused;
 
         let (_, v4) = loopbacks();
@@ -8824,10 +8825,10 @@ mod tests {
         assert_eq!(*hosts.dialled.borrow(), vec![v4]);
 
         let nowhere = Hosts::new(&[]);
-        assert_eq!(
-            named_dial(&nowhere).err(),
-            Some(Refusal::Link(LinkOpenError::Refused))
-        );
+        // The refusal alone in a build that tells no cause (`LinkOpenError::told_by`).
+        let not_found =
+            LinkOpenError::Refused.told_by(|| LinkCause::new(LinkCauseKind::NameNotFound, 0));
+        assert_eq!(named_dial(&nowhere).err(), Some(Refusal::Link(not_found)));
         assert!(nowhere.dialled.borrow().is_empty());
 
         let hosts = Hosts::new(&[(v4, Says::UnderWay)]);
