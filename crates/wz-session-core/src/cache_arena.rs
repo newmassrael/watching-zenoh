@@ -8,11 +8,15 @@
 use core::num::NonZeroU32;
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
+#[cfg(feature = "history-counts")]
+use core::sync::atomic::Ordering::Relaxed;
 
 #[cfg(wz_rows_late)]
 use wz_heap::late_commit::LateRows;
 use wz_heap::tlsf::{Tlsf, GRANULE, LEAST_BLOCK};
 
+#[cfg(feature = "history-counts")]
+use crate::atomic64::AtomicU64;
 use crate::diag::Doublings;
 use crate::held_place::SpareAt;
 
@@ -43,6 +47,55 @@ impl CacheLate {
     }
 }
 
+/// `history-counts` — what the caches of a session lost since it opened, over every arena told of it
+/// ([`CacheTable::count_in`]), those let go of among them. Each is raised under the lock of the arena
+/// that lost the sample, and read under none.
+#[cfg(feature = "history-counts")]
+#[derive(Debug, Default)]
+pub struct HistoryCounts {
+    dropped: AtomicU64,
+    not_kept: AtomicU64,
+}
+
+#[cfg(feature = "history-counts")]
+impl HistoryCounts {
+    /// Nothing lost yet.
+    pub const fn new() -> Self {
+        Self {
+            dropped: AtomicU64::new(0),
+            not_kept: AtomicU64::new(0),
+        }
+    }
+
+    /// The samples a cache kept and let go of for want of room, below its depth.
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Relaxed)
+    }
+
+    /// The samples no room was found for, so none was kept.
+    pub fn not_kept(&self) -> u64 {
+        self.not_kept.load(Relaxed)
+    }
+
+    /// One more in `count`, which stays at the most it can say.
+    // Raised by arenas under locks of their own, so in one step.
+    fn raise(count: &AtomicU64) {
+        let _ = count.try_update(Relaxed, Relaxed, |counted| counted.checked_add(1));
+    }
+}
+
+/// The counts an arena raises, by their address.
+#[cfg(feature = "history-counts")]
+#[derive(Clone, Copy, Debug)]
+struct CountsAt(NonNull<HistoryCounts>);
+
+// SAFETY: the counts are atomic words, reached through a shared reference alone.
+#[cfg(feature = "history-counts")]
+unsafe impl Send for CountsAt {}
+// SAFETY: as `Send`.
+#[cfg(feature = "history-counts")]
+unsafe impl Sync for CountsAt {}
+
 /// An arena of kept samples: a session's caches', a subscriber's own, or one over bytes a program
 /// lent a cache or a subscriber.
 #[derive(Debug)]
@@ -56,6 +109,9 @@ pub struct CacheTable {
     lost: Doublings,
     /// The samples no cache had room to keep at all.
     unkept: Doublings,
+    /// The counts of the session its caches are of ([`Self::count_in`]).
+    #[cfg(feature = "history-counts")]
+    counts: Option<CountsAt>,
     /// How far the column the arena ends is committed.
     #[cfg(wz_rows_late)]
     late: LateRows,
@@ -112,6 +168,8 @@ impl CacheTable {
             holders: None,
             lost: Doublings::new(),
             unkept: Doublings::new(),
+            #[cfg(feature = "history-counts")]
+            counts: None,
             #[cfg(wz_rows_late)]
             late: late.rows,
             #[cfg(wz_rows_late)]
@@ -273,15 +331,34 @@ impl CacheTable {
         self.holders = first;
     }
 
+    /// `history-counts` — Raise `counts` too for each sample its caches lose from here on.
+    ///
+    /// # Safety
+    /// The counts stand where they are while the arena does.
+    #[cfg(feature = "history-counts")]
+    pub unsafe fn count_in(&mut self, counts: NonNull<HistoryCounts>) {
+        self.counts = Some(CountsAt(counts));
+    }
+
     /// Count a sample a cache of the arena's lost for want of room, and answer how many were where
     /// the log is to be told ([`Doublings::count`]).
     pub fn count_lost(&mut self) -> Option<u32> {
+        #[cfg(feature = "history-counts")]
+        if let Some(CountsAt(counts)) = self.counts {
+            // SAFETY: `Self::count_in`'s: the counts stand while the arena does.
+            HistoryCounts::raise(unsafe { &counts.as_ref().dropped });
+        }
         self.lost.count()
     }
 
     /// [`Self::count_lost`] of a sample its cache had no room for, which was never kept: apart, so
     /// the many a full cache lets go of in turn hide none.
     pub fn count_unkept(&mut self) -> Option<u32> {
+        #[cfg(feature = "history-counts")]
+        if let Some(CountsAt(counts)) = self.counts {
+            // SAFETY: as in [`Self::count_lost`].
+            HistoryCounts::raise(unsafe { &counts.as_ref().not_kept });
+        }
         self.unkept.count()
     }
 }
@@ -367,6 +444,31 @@ pub const fn first_bytes_borrowing() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each loss of an arena raises the one count it is of, in the counts the arena was told of, and a
+    /// count at the most it can say stays there; an arena told of none counts in none. Turned red by a
+    /// loss counted as the other, or a count that starts again at none.
+    #[cfg(feature = "history-counts")]
+    #[test]
+    fn an_arenas_losses_raise_the_counts_it_was_told_of() {
+        let mut memory = [0u128; 64];
+        let start = NonNull::new(memory.as_mut_ptr().cast::<u8>()).expect("an array");
+        // SAFETY: the span is the array, used by nothing else while the arena lives.
+        let mut table = unsafe { CacheTable::over(start, 1024) }.expect("an arena");
+        let counts = HistoryCounts::new();
+        table.count_lost();
+        table.count_unkept();
+        assert_eq!((counts.dropped(), counts.not_kept()), (0, 0));
+        // SAFETY: the counts stand to the end of the test, as the arena does.
+        unsafe { table.count_in(NonNull::from(&counts)) };
+        table.count_lost();
+        table.count_lost();
+        table.count_unkept();
+        assert_eq!((counts.dropped(), counts.not_kept()), (2, 1));
+        counts.dropped.store(u64::MAX, Relaxed);
+        table.count_lost();
+        assert_eq!((counts.dropped(), counts.not_kept()), (u64::MAX, 1));
+    }
 
     /// A span is laid in whole granules and holds the control and a least block, or nothing. Turned
     /// red by a partial granule counted, or an arena of no block given bytes.

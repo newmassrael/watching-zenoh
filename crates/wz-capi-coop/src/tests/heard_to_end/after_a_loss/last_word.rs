@@ -133,6 +133,14 @@ fn the_last_word_of_a_quiet_link_is_asked_for_though_it_was_lost() {
             assert_eq!(told_so_far(&told), [true], "CONTROL: it was lost, {what}");
             passes(&sim, LONG_MS);
             assert_eq!(told_so_far(&told), expected, "{what}");
+            // One frame, whose number the keep-alives lost with it said again; under `off` they say
+            // none, and nothing the node said after it shows the loss.
+            #[cfg(feature = "session-counts")]
+            assert_eq!(
+                (listens.session_counts()).map(|counts| counts.frames_missed),
+                Some(u64::from(gap != Off)),
+                "{what}"
+            );
             assert_eq!((listens.faces_up(), dials.faces_up()), (1, 1), "{what}");
         }
     });

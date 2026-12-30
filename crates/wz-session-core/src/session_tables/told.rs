@@ -1984,18 +1984,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         from: &mut usize,
         said: &mut Option<X>,
     ) -> Option<DeclaredRow> {
-        let told = |table: ToldTable, handle: RawHandle| {
-            self.told_row(table, handle)
-                .is_some_and(|told| told.has(at))
-        };
         self.next_declared(
             from,
             ToldPasses::EVERY,
             |on| face.hears(on),
             telling,
-            |table, handle| !told(table, handle),
+            |table, handle| !self.holds(table, handle, at),
             said,
         )
+    }
+
+    /// Whether the face at `at` was told the row `handle` names of `table`, as a walk of the rows that
+    /// stand asks it ([`Self::next_declared`]).
+    pub fn holds(&self, table: ToldTable, handle: RawHandle, at: usize) -> bool {
+        self.told_row(table, handle)
+            .is_some_and(|told| told.has(at))
     }
 
     /// The place of the row `row` names in the order a face is told the rows that stand
@@ -2361,6 +2364,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         if let Some(told) = self.told_row(table, handle) {
             told.mark(at, matches!(owed, Owed::Declared(_)));
+            let left = told.left();
+            self.told_moved(table, handle, left);
+        }
+    }
+
+    /// The face at `at` was not told the declaration `row` names after all, which it is held as told
+    /// ([`Self::settle_owed`]) and whose link had no room for it: it owes no retraction to that face.
+    // Out of line: reached by a refusal alone.
+    #[cold]
+    #[inline(never)]
+    pub fn unsettle(&mut self, at: usize, row: DeclaredRow) {
+        let Some((table, handle)) = told_slot(row).filter(|_| Self::TOLD_KEPT) else {
+            return;
+        };
+        if let Some(told) = self.told_row(table, handle) {
+            told.mark(at, false);
             let left = told.left();
             self.told_moved(table, handle, left);
         }

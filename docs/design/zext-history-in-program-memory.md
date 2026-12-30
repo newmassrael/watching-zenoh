@@ -134,7 +134,7 @@ other member of the bundle must then be zero.
   each brings what follows the last delivered straight through, so what the cache has no more alone is
   a miss. A timestamped source, under either, waits while its history is out, as every
   such publisher of one node shares it and their caches answer one after another. Once the bytes are full
-  the oldest of what the answers brought is delivered for the room, so each publisher's samples keep their
+  the oldest held is delivered for the room where an answer brought it, so each publisher's samples keep their
   order and the order of time across them is given up; a history that fits keeps it. Each
   publisher's first and latest time that came are noted in the bytes, twenty-four of them a publisher and a
   little, up to half of them, by its key and by the entity its cache's answer names, so one an answer brings
@@ -147,8 +147,14 @@ other member of the bundle must then be zero.
   too. The live ones wait for the last answer. One that finds no room, or an answer once the notes have
   none, is let go of, the newest but the last first, and the history is then asked for again,
   under the subscriber's own bounds, and what was delivered is dropped as it comes, until an answer
-  brings back none of what went; that is counted lost. The get names no range of time, as a cache reads
-  one by its own clock. The history's `max_samples` lets nothing of such a source go early, as it is
+  brings back none of what went; that is counted lost. The get asks from the first sample that went, by
+  the time the samples bear, as a range counted back from now is read by the clock of the cache's node:
+  `_since`, the NTP64 word, for a wz cache under either upstream's reading, and `_time` from that instant,
+  which zenoh's cache reads and zenoh-pico's does not, so that one answers with all it has. What went is no
+  earlier than the last sample the first cache to answer brought, as it answers in their order and another
+  that answers after it holds all it put by then; so where one publisher of a node puts while its history is out,
+  each sample is brought at most twice, live and by one answer. Of several, what the others put meanwhile
+  may come once more. The history's `max_samples` lets nothing of such a source go early, as it is
   each publisher's bound and the source is all of its node's.
 - The staging queue never fills, however many walks a round owes, because what it keeps is bounded
   by kind (`kept_outs` in `advanced_subscriber/state.rs`): held samples and the keys a get is asked

@@ -471,6 +471,9 @@ fn routes_between_its_group_holding(
     turns.until("the link between the node and the client", || {
         node.faces_up() >= 1 && client.faces_up() >= 1
     });
+    // A member that names keys by a list does once its opening passed.
+    turns.passes(5_500);
+    turns.for_ms(200);
     let up_at_client = hear(&client, "demo/grp/up");
     let up_at_node = hear(&node, "demo/grp/up");
     let down_at_member = hear(&member, "demo/grp/down");

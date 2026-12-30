@@ -174,13 +174,12 @@ impl MulticastReply<'_> {
 
 #[cfg(all(feature = "group-key-form", wz_data_send))]
 impl MulticastReply<'_> {
-    /// Whether the reply declares an entry of the list `ids`, which the group's nodes hold already.
-    pub fn declares_entry(&self, ids: &crate::shared_key_ids::KeyIds) -> bool {
+    /// Whether the reply declares a key expression, which a session that names its group's keys by a
+    /// list tells it none of ([`crate::shared_key_ids::GroupList::name`]).
+    pub fn declares_keyexpr(&self) -> bool {
         match self {
             #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            Self::Declaration(LentDeclaration::KeyexprReply { mapping_id, .. }, _) => {
-                ids.reserves(mapping_id.get())
-            }
+            Self::Declaration(LentDeclaration::KeyexprReply { .. }, _) => true,
             _ => false,
         }
     }

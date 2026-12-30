@@ -51,6 +51,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wait_us = self.close_wait_us();
         let bound_us = wait_us.max(LOOK_US);
         let mut taken = None;
+        let mut passed = false;
         let ended = loop {
             // The send this close is made inside of holds its link's place, which is waited for below.
             #[cfg(feature = "app-transport")]
@@ -59,12 +60,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             self.offer_rows();
             let now_us = clock.at(self.read_out_clock_us());
-            if taken.is_some() && !self.links_owe() {
+            if passed && !self.links_owe() {
                 break LastWrites::Took;
             }
+            // A link another thread sends on now says nothing: the next look reads it, within the
+            // same bound, as its place comes free whoever makes the link's room.
             let took = self.taken_of_owing();
-            if taken == Some(took) {
-                if !self.room_comes() {
+            if took.is_none() || taken == took {
+                if took.is_some() && !self.room_comes() {
                     break LastWrites::Left;
                 }
                 let left_us = wait_us.saturating_sub(now_us);
@@ -77,7 +80,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else if now_us >= bound_us {
                 break LastWrites::Spent;
             }
-            taken = Some(took);
+            taken = took.or(taken);
+            passed = true;
             self.write_debts();
         };
         self.leave_unwritten(ended);
@@ -190,13 +194,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.send_answers_owed();
     }
 
-    /// A count that moves with each frame the links that are owed something take, and wraps.
-    fn taken_of_owing(&self) -> u32 {
-        let held = self.lock_called();
-        let taken = |at| self.of_waited_link(&held.0, at, |link| link.frames_numbered());
-        self.owed_rows()
-            .filter_map(|(at, _)| taken(at))
-            .fold(0, u32::wrapping_add)
+    /// A count that moves with each frame the links that are owed something take, and wraps. Each is
+    /// read under its link's send place, which keeps what the count is read of from the sends: `None`
+    /// while another thread has one, which is not waited for.
+    fn taken_of_owing(&self) -> Option<u32> {
+        #[cfg(any(wz_reads_on, wz_keeps_between))]
+        let _turn = self.look_turn()?;
+        #[cfg(all(wz_one_lock, not(any(wz_reads_on, wz_keeps_between))))]
+        let _core = self.lock_called();
+        let mut taken = 0_u32;
+        for (_, face) in self.owed_rows() {
+            let mut held = match hold_written(face, false) {
+                Lend::Lent(held) => held,
+                Lend::Held => return None,
+                Lend::Empty => continue,
+            };
+            if let Some(wire) = held.tx().and_then(|tx| tx.wire()) {
+                taken = taken.wrapping_add(wire.actions.frames_numbered());
+            }
+        }
+        Some(taken)
     }
 
     /// Whether the room of a link that is owed something comes without the program's own calls.

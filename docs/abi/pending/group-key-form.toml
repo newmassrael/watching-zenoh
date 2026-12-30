@@ -1,12 +1,14 @@
 summary = '''
 A session whose policy `group-key-form` is `shared` names each key of the list its nodes hold
-(`zext/key-ids`) to its groups by the key's number and what follows it: in a put, a get and its reply,
-and a declaration, with no declaration of the key first. Its JOIN says the digest of the list, and the
-numbers of a member that says another list are read as no key. Every member of the group is to hold
-the list: a member that does not reads none of the listed keys this session names, zenoh-pico's and
-zenoh's among them, and is said once in the log. An open under `shared` with no list is refused with
-`ZEXT_ERR_UNSUPPORTED`. The policy is `whole` where a program states none, and every key goes to a
-group as before.
+(`zext/key-ids`) to its groups by the key's number and what follows it, in a put, a get and its reply,
+and a declaration, with no declaration of the key first, while every member of the group has shown that
+it holds the same list: its JOIN says the digest of the list, or it names a key by a number of the list
+it did not declare. Every key goes in full while a member has not, zenoh-pico and zenoh among them, for
+the first seconds of a join of the group, and where the list does not name it. The session's JOIN says
+the digest of its list, and the numbers of a member that says another list are read as no key. An open
+under `shared` with no list is refused with `Z_EINVAL`, as one of `key-wire-form` is, and with
+`ZEXT_ERR_UNSUPPORTED` in a build without the capability. The policy is `whole` where a program states
+none, and every key goes to a group as before.
 '''
 change = "addition"
 adds = ["group-key-form"]

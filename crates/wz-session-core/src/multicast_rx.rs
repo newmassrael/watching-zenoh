@@ -615,6 +615,8 @@ where
                     let lost = (crate::session_tables::MAY_TELL_CUT
                         && table.join_shows_loss(src, &heard.terms))
                     .then(|| table.row_of(src).map_or(0, |row| table.sender_at(row)));
+                    #[cfg(wz_group_counts_loss)]
+                    let missed = table.frames_missed_by(&heard);
                     let met = dispatcher.exclusive(on_event.hold()).meet_join_seated(
                         heard,
                         &mut *on_evict,
@@ -622,10 +624,16 @@ where
                     );
                     // Every JOIN says the list, so no frame of a member is read before its own did.
                     #[cfg(feature = "group-key-form")]
-                    if matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed) {
-                        dispatcher
+                    if matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed)
+                        && dispatcher
                             .exclusive(on_event.hold())
-                            .hear_list(src, crate::multicast_join::join_list(&view));
+                            .hear_list(src, crate::multicast_join::join_list(&view))
+                    {
+                        on_event.event(IterationEvent::MulticastKeysInFull);
+                    }
+                    #[cfg(wz_group_counts_loss)]
+                    if missed != 0 {
+                        on_event.miss_frames(missed);
                     }
                     if let Some(lost) = met.left {
                         on_event.event(IterationEvent::MulticastPeerLost(lost));
@@ -813,18 +821,28 @@ where
             .get(on_event.hold())
             .admit_head_of(peer_idx, head, now_ms);
         match judged.verdict() {
-            Some(crate::sn::RxAdmit::Gap { .. })
-                if crate::session_tables::MAY_TELL_CUT && reliable =>
-            {
-                let table = dispatcher.get(on_event.hold());
-                let member = peer_idx.and_then(|row| table.peer_zid(row)).copied();
-                let sender = peer_idx.map_or(0, |row| table.sender_at(row));
-                on_event.miss_answers(member, sender);
+            Some(crate::sn::RxAdmit::Gap { missing }) => {
+                #[cfg(wz_group_counts_loss)]
+                on_event.miss_frames(missing);
+                #[cfg(not(wz_group_counts_loss))]
+                let _ = missing;
+                if crate::session_tables::MAY_TELL_CUT && reliable {
+                    let table = dispatcher.get(on_event.hold());
+                    let member = peer_idx.and_then(|row| table.peer_zid(row)).copied();
+                    let sender = peer_idx.map_or(0, |row| table.sender_at(row));
+                    on_event.miss_answers(member, sender);
+                }
             }
             Some(verdict) if verdict != crate::sn::RxAdmit::Stale => {}
             // A frame the SN gate refused, or of no member, ends the walk with its records unread;
             // the message under way on its channel is as it was.
-            _ => return FrameRead::ended(MulticastRxNext::Done, bytes),
+            _ => {
+                #[cfg(wz_group_counts_loss)]
+                if dispatcher.get(on_event.hold()).turned_away_head(judged) {
+                    on_event.event(IterationEvent::FrameTurnedAway);
+                }
+                return FrameRead::ended(MulticastRxNext::Done, bytes);
+            }
         }
     }
     let records_at = resume.unwrap_or(payload_at).min(bytes.len());
@@ -872,6 +890,15 @@ where
     let (reliable, sn, priority) = place;
     #[cfg(not(all(feature = "transport-stats", feature = "alloc")))]
     let _ = stats;
+    // A member that has not shown whether it holds the session's list is read for that first, ahead
+    // of what its records are handed to.
+    #[cfg(wz_hears_lists)]
+    if let Some(row) = peer_idx.filter(|_| reliable) {
+        let table = dispatcher.get(on_event.hold());
+        if table.awaits_shown(row) {
+            hear_what_shows(table, row, records, place);
+        }
+    }
     let member = peer_idx
         .and_then(|row| dispatcher.get(on_event.hold()).peer_zid(row))
         .copied();
@@ -935,6 +962,47 @@ where
     let on_event = &mut gated;
     let mut walk = walk;
     on_event.walk_lent(&mut walk)
+}
+
+/// Read `records`, those of a frame at `place` the member in row `row` of `table` sent, for what they
+/// show of the list of keys the session names its group's by (`MulticastDispatcher::hear_shown`), as
+/// far as they decode. They are handed to no one here.
+#[cfg(wz_hears_lists)]
+#[cold]
+#[inline(never)]
+fn hear_what_shows<Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
+    table: &MulticastDispatcher<MAX_PEERS, Grow, W>,
+    row: usize,
+    records: &[u8],
+    (reliable, sn, priority): (bool, u64, crate::qos::Priority),
+) {
+    struct Hears<H>(H);
+    impl<H: FnMut(&crate::driver_loop::InPlaceRecord<'_, '_>)> EventSink for Hears<H> {
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn record(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+            (self.0)(&record);
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
+    }
+    #[cfg(feature = "transport-stats")]
+    let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+    let mut walk = crate::driver_loop::LentWalk::new(
+        table.chain_rules(),
+        records,
+        reliable,
+        sn,
+        priority,
+        false,
+        #[cfg(feature = "transport-stats")]
+        &mut uncounted,
+    );
+    let mut hears = Hears(|record: &crate::driver_loop::InPlaceRecord<'_, '_>| {
+        table.hear_shown(row, record);
+    });
+    // One that does not decode ends the walk that hands them out too, where it is told.
+    let _ = hears.walk_lent(&mut walk);
 }
 
 /// The reassembly-aware RX dispatch: [`dispatch_multicast_inbound`] PLUS the
@@ -3176,6 +3244,123 @@ mod batch_walk_tests {
                 _ => {}
             }
         }
+    }
+
+    /// What the records a member sends show of the session's list, over the group's own receive: a
+    /// member that says the list or another in its JOIN, one that says none and names a key by a
+    /// number it declared none of, on each message that names one, and one that declares as a node
+    /// of no list does, whichever comes first. The number shows nothing on the best-effort channel, after a
+    /// gap on the reliable one, or of a member whose JOIN says it had spoken. The group is named keys by
+    /// number once its opening passed and every member holds the list, and in full from the JOIN that
+    /// brings one that has not shown it, which the walk tells ahead of the arrival. Turned red by a
+    /// frame's records read for nobody (`hear_what_shows`), by a gap that takes nothing back
+    /// (`PeerList::missed`), or by an event told behind the arrival.
+    #[cfg(wz_hears_lists)]
+    #[test]
+    fn what_a_member_says_shows_whether_it_holds_the_sessions_list() {
+        use crate::peer_list::Shown;
+        use crate::shared_key_ids::{GroupForms, GroupList, KeyIds};
+        const KEY: &[u8] = b"lab/listed";
+        let frame = |sn: u8, reliable: bool, records: &[&[u8]]| {
+            let mut unit = frame_at(sn, reliable);
+            records
+                .iter()
+                .for_each(|record| unit.extend_from_slice(record));
+            unit
+        };
+        // A Declare of the body `body`: a KeyExpr, a Subscriber, a Queryable or a Token under id 1.
+        let declare = |header: u8, id: u8, text: &[u8]| {
+            let mut record = alloc::vec![0x1e, header, 1, id];
+            if !text.is_empty() {
+                record.push(text.len() as u8);
+                record.extend_from_slice(text);
+            }
+            record
+        };
+        let numbered = |kind: u8| declare(kind | 0x40, 5, &[]);
+        let in_full = |kind: u8| declare(kind | 0x20, 0, KEY);
+        let put: &[u8] = &[0x1d | 0x40, 5, 0x01, 1, b'v'];
+        let asks: &[u8] = &[0x19 | 0x20, 9, 0x10 | 0x40 | 0x02, 5];
+        let ids = KeyIds::new([(5, "lab/listed")]).expect("a valid list");
+        let digest = ids.digest();
+        let join = |from: &[u8], list: Option<u64>, sent: u8| {
+            let local = params(from);
+            let mut tx = MulticastTxConduits::new(sn::mask_from_res(local.seq_num_res));
+            for _ in 0..sent {
+                tx.mint(crate::qos::Priority::DEFAULT, true);
+            }
+            let mut room = [0; 256];
+            let len = crate::multicast_join::encode_join_of_list(&local, &tx, list, &mut room);
+            room[..len.expect("a JOIN in 256 bytes")].to_vec()
+        };
+        let local = params(&[0x11; 4]);
+        let run = |list: Option<u64>, sent: u8, units: &[Vec<u8>]| {
+            let mut d =
+                MulticastDispatcher::<4>::new(MulticastConfig::new(5_000).scoping_members());
+            assert!(d.create().open());
+            assert!(!d.notify_link_ready().release());
+            let forms = GroupForms {
+                names: true,
+                reads_silent: true,
+                asks_keys: true,
+            };
+            d.set_key_list(Some(GroupList::new(ids.clone(), forms)));
+            assert_eq!(d.names_by_list(1, 10), Some(false), "it just joined");
+            let mut told = Vec::new();
+            let joined = join(&[0x22; 4], list, sent);
+            for unit in core::iter::once(&joined).chain(units) {
+                dispatch_multicast_inbound(
+                    &mut d,
+                    &local,
+                    unit,
+                    PEER,
+                    1,
+                    &mut |event: IterationEvent<'_, '_>| match event {
+                        IterationEvent::MulticastKeysInFull => told.push("full"),
+                        IterationEvent::MulticastPeerArrived(_) => told.push("arrived"),
+                        _ => {}
+                    },
+                    &(),
+                );
+            }
+            let row = d.peer_index_by_src(PEER).expect("the member's row");
+            let shown = d.shown_at(row).expect("a member");
+            assert_eq!(d.names_by_list(5_500, 10), Some(false), "still opening");
+            assert_eq!(d.names_by_list(5_501, 10), Some(shown == Shown::Holds));
+            assert!(d.close_by_src(PEER));
+            assert_eq!(d.names_by_list(5_502, 10), Some(false), "nobody hears it");
+            match list == digest && digest.is_some() {
+                true => assert_eq!(told, ["arrived"]),
+                false => assert_eq!(told, ["full", "arrived"]),
+            }
+            shown
+        };
+        let first = |record: &[u8]| run(None, 0, &[frame(0, true, &[record])]);
+
+        assert_eq!(run(digest, 7, &[]), Shown::Holds);
+        assert_eq!(run(digest.map(|digest| digest ^ 1), 0, &[]), Shown::Lacks);
+        assert_eq!(run(None, 0, &[]), Shown::Unknown);
+        let (keyexpr, subscriber, queryable, token) = (0x00, 0x02, 0x04, 0x06);
+        for record in [
+            put,
+            asks,
+            &numbered(subscriber),
+            &numbered(queryable),
+            &numbered(token),
+        ] {
+            assert_eq!(first(record), Shown::Holds, "{record:x?}");
+        }
+        for kind in [keyexpr, subscriber, queryable, token] {
+            assert_eq!(first(&in_full(kind)), Shown::Lacks, "{kind:x}");
+        }
+        assert_eq!(
+            run(None, 0, &[frame(0, true, &[&in_full(keyexpr), put])]),
+            Shown::Lacks,
+            "a number it declared"
+        );
+        assert_eq!(run(None, 0, &[frame(0, false, &[put])]), Shown::Unknown);
+        assert_eq!(run(None, 0, &[frame(1, true, &[put])]), Shown::Unknown);
+        assert_eq!(run(None, 7, &[frame(7, true, &[put])]), Shown::Unknown);
     }
 
     /// Every mode of `reliable-gap-reconnect`. The policy reopens a unicast link; a group has no

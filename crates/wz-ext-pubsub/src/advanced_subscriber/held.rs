@@ -16,6 +16,8 @@ use wz_session_core::sink::SampleRef;
 
 use super::state::{numbered_key, sn_follows};
 use crate::advanced_cache::records::{at, back_of, give, set_back, set_next, take};
+#[cfg(feature = "advanced-history")]
+use crate::advanced_cache::records::{is_answered, mark_answered};
 use crate::advanced_cache::records::{CacheTable, Chain, Record};
 
 /// The samples one source holds back, as a search tree of their records by their keys in the source's
@@ -629,6 +631,52 @@ impl Held {
         self.place_of(tree, order, key).is_some()
     }
 
+    /// An answer brought the sample at `time` that `tree` holds, whichever way it came first.
+    #[cfg(feature = "advanced-history")]
+    pub(crate) fn answered(&mut self, tree: &Tree, time: u64) {
+        if let Some((_, id)) = self.place_of(tree, Order::Time, time) {
+            mark_answered(at(self.area, id), true);
+        }
+    }
+
+    /// Each sample `tree` holds by its time is to be brought by an answer again ([`Self::answered`]).
+    #[cfg(feature = "advanced-history")]
+    pub(crate) fn unanswered(&mut self, tree: &Tree) {
+        let mut next = self.first(tree, Order::Time);
+        while let Some((time, id)) = next {
+            mark_answered(at(self.area, id), false);
+            let (mut below, mut after) = (tree.root, None);
+            while let Some(id) = below {
+                let held = self.key_at(id, Order::Time);
+                below = if held > time {
+                    after = Some((held, id));
+                    back_of(self.area, id)
+                } else {
+                    Chain::next(self.area, id)
+                };
+            }
+            next = after;
+        }
+    }
+
+    /// The time of the first record of `tree`, where an answer brought it ([`Self::answered`]).
+    #[cfg(feature = "advanced-history")]
+    pub(crate) fn first_answered(&self, tree: &Tree) -> Option<u64> {
+        let (time, id) = self.first(tree, Order::Time)?;
+        is_answered(at(self.area, id)).then_some(time)
+    }
+
+    /// Whether `name` is the first the notes from `first` on were given, and its samples came in the order
+    /// of their times, one publisher's alone.
+    #[cfg(feature = "advanced-history")]
+    pub(crate) fn is_first_noted(&self, first: NonZeroU32, name: u64) -> bool {
+        // SAFETY: the first block's first note, written with its count, read alone.
+        unsafe {
+            let words = self.notes_at(first);
+            words.add(1).read() as u32 != 0 && words.add(NOTES_HEAD).read() & !NONE_WENT == name
+        }
+    }
+
     /// Hold `sample` in `tree`, after every record of it whose key read in `order` is at most its own:
     /// `false` when the arena has no block free that holds it.
     pub(crate) fn hold_in(
@@ -717,13 +765,14 @@ impl Held {
 
     /// Let go of the newest sample but one of those `tree` holds, read in `order`, and the one under
     /// `key`, where one is named, which it does not hold: the key of what went, `key` itself where
-    /// that is the one. `None` where there is no such sample.
+    /// that is the one, and whether an answer had brought it ([`Self::answered`]), as which none of
+    /// `key` is told. `None` where there is no such sample.
     pub(crate) fn let_go_newest_but_one(
         &mut self,
         tree: &mut Tree,
         order: Order,
         key: Option<u64>,
-    ) -> Option<u64> {
+    ) -> Option<(u64, bool)> {
         let (mut before, mut last) = (None, tree.root?);
         while let Some(after) = Chain::next(self.area, last) {
             (before, last) = (Some(last), after);
@@ -743,10 +792,16 @@ impl Held {
                 .unwrap_or(key),
             None => before?,
         };
+        #[cfg_attr(not(feature = "advanced-history"), allow(unused_mut))]
+        let mut answered = false;
         if let Some(kept) = self.take_at(tree, order, goes) {
+            #[cfg(feature = "advanced-history")]
+            {
+                answered = is_answered(at(self.area, kept.0));
+            }
             self.let_go(kept);
         }
-        Some(goes)
+        Some((goes, answered))
     }
 
     /// The key `order` reads off the record `kept` holds.
@@ -924,7 +979,9 @@ mod tests {
                 for sn in order {
                     assert!(hold(&mut held, &mut tree, &numbered(sn)));
                 }
-                let gone = held.let_go_newest_but_one(&mut tree, Order::Sn, key);
+                let gone = held
+                    .let_go_newest_but_one(&mut tree, Order::Sn, key)
+                    .map(|(gone, _)| gone);
                 assert_eq!(gone, went, "{numbers:?} and {key:?}");
                 let stays = numbers.iter().map(|sn| u64::from(*sn));
                 let stays: Vec<u64> = stays.filter(|sn| went != Some(*sn)).collect();

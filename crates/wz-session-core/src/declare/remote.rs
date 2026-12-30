@@ -3552,7 +3552,7 @@ mod tests {
     }
 
     /// The mark of a row unheard changes nothing the row states, of either kind at the ends of its
-    /// room, and a token its node took back carries none. Turned red by a mark that lies in a bit one
+    /// room, and a token told gone, whichever way, carries none. Turned red by a mark that lies in a bit one
     /// of them reaches (`UNHEARD`), or by the last token marked read as one taken back.
     #[test]
     fn a_mark_unheard_changes_nothing_a_row_states() {
@@ -3577,11 +3577,14 @@ mod tests {
             );
             assert_eq!(marked.marked(false), said);
         }
-        let taken = RowSaid::TAKEN_BACK;
-        for unheard in [true, false] {
-            assert_eq!(taken.marked(unheard), taken);
+        for gone in [RowSaid::TAKEN_BACK, RowSaid::LET_GO] {
+            for unheard in [true, false] {
+                assert_eq!(gone.marked(unheard), gone);
+            }
+            assert!(gone.is_gone() && !gone.unheard(), "{gone:?}");
         }
-        assert!(!taken.unheard());
+        assert!(!RowSaid::LET_GO.taken_back(), "each its own");
+        assert!(!RowSaid::token(LAST_GIVEN).is_gone(), "CONTROL: the last");
     }
 
     /// The mark of an entity's row said in answer changes nothing the row states, at the ends of its

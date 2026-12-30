@@ -159,7 +159,7 @@ mod held {
     /// sent while it has none, and a token that stands heard dead by nobody. Turned red by an end the
     /// full group refused left owed to nobody (`Session::tell_groups_ends`), by one told behind
     /// what stands (`GroupNotes::tell_untold`), or by the token declared again told ahead of it
-    /// (`GroupFace::owe_behind_ends`).
+    /// (`GroupFace::holds_back`).
     #[cfg(not(wz_told_at_once))]
     #[test]
     fn a_tokens_end_a_full_group_had_no_room_for_is_told_once_it_has() {
@@ -280,7 +280,7 @@ mod held {
     }
 }
 
-/// A group owed what stands, whose socket refuses the telling too and keeps none of it, leaves its
+/// A group owed a declaration, whose socket refuses the telling too and keeps none of it, leaves its
 /// row due on the row's tick, and is told it within that tick of the socket's room. The CONTROLs
 /// are the row due later than the tick while its members are owed nothing, the token told as it was
 /// declared, and nothing taken while the socket is full. Turned red by a row whose due leaves out
@@ -295,7 +295,8 @@ fn a_telling_the_full_socket_refuses_again_is_told_within_the_rows_tick() {
 
     use super::{each_seed, Sim};
 
-    const KEY: &str = "demo/untold/standing";
+    /// The token told with room, and the one declared while there is none.
+    const KEYS: [&str; 2] = ["demo/untold/standing", "demo/untold/refused"];
     /// How far a turn moves the clock, in milliseconds.
     const STEP_MS: u64 = 10;
     each_seed(|seed| {
@@ -309,18 +310,22 @@ fn a_telling_the_full_socket_refuses_again_is_told_within_the_rows_tick() {
         };
         let told = || {
             let took = socket.took.lock().unwrap();
-            let names = |datagram: &&Vec<u8>| {
-                datagram
-                    .windows(KEY.len())
-                    .any(|bytes| bytes == KEY.as_bytes())
-            };
-            took.iter().filter(names).count()
+            KEYS.map(|key| {
+                let names = |datagram: &&Vec<u8>| {
+                    let mut texts = datagram.windows(key.len());
+                    texts.any(|bytes| bytes == key.as_bytes())
+                };
+                took.iter().filter(names).count()
+            })
         };
-        member
-            .declare_entity_on_wire(KEY, WireKey::literal(), None, ListenerAsk::token(()))
-            .expect("the token is declared");
+        let declare = |key: &str| {
+            member
+                .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
+                .expect("the token is declared");
+        };
+        declare(KEYS[0]);
         step();
-        assert_eq!(told(), 1, "CONTROL: told as it was declared");
+        assert_eq!(told(), [1, 0], "CONTROL: told as it was declared");
         let tick = u64::from(crate::engine::GROUP_TICK_MS) * 1_000;
         let due_on_tick = || {
             let due = member.group_row_due_us().expect("the group's row");
@@ -328,19 +333,23 @@ fn a_telling_the_full_socket_refuses_again_is_told_within_the_rows_tick() {
         };
         assert!(!due_on_tick(), "CONTROL: a row owed nothing");
         socket.full.store(true, SeqCst);
-        member.owe_groups_telling();
+        declare(KEYS[1]);
         step();
-        assert_eq!(told(), 1, "CONTROL: the full socket takes nothing");
+        assert_eq!(told(), [1, 0], "CONTROL: the full socket takes nothing");
         assert!(due_on_tick(), "the row is due while its members are owed");
         socket.full.store(false, SeqCst);
         let link = socket.link.lock().unwrap().expect("the group was joined");
         let _ = transport.event(link, ProgramEvent::Writable);
         let room = sim.clock().now_us();
-        while told() == 1 && sim.clock().now_us() - room <= tick {
+        while told() == [1, 0] && sim.clock().now_us() - room <= tick {
             sim.advance_ms(STEP_MS);
             step();
         }
-        assert_eq!(told(), 2, "told again within the row's tick");
+        assert_eq!(
+            told(),
+            [1, 1],
+            "told within the row's tick, and none told again"
+        );
         SessionDrive::close(&*member);
     });
 }

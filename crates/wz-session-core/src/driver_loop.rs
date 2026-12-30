@@ -487,6 +487,11 @@ pub enum IterationEvent<'a, 'f> {
     /// ended (`crate::multicast_dispatch::MulticastDispatcher::ends_ask`), no member owing it an
     /// answer. Ungated, as the others. `Copy`.
     MulticastPeerReturned,
+    /// The group is to be named every key in full from here on: a member heard by a JOIN has not
+    /// shown that it holds the list of keys the session names the group's by
+    /// (`crate::peer_list`). Told ahead of all else its JOIN brings, so that nothing the host
+    /// answers the member with names a key by number. Ungated, as the others. `Copy`.
+    MulticastKeysInFull,
     /// A node's JOIN was turned away for want of a row in the group's member table
     /// (`crate::multicast_dispatch::JoinRefuse::PeerTableFull`): nothing the node sends is heard
     /// until a member leaves and it announces itself again. Told only in a build whose log is
@@ -595,6 +600,17 @@ pub enum IterationEvent<'a, 'f> {
     /// before ([`IterationEvent::MulticastSource`]), and its records' tag is carried here
     /// ([`InPlaceRecord::sender`]), 0 for a link's peer. `Copy`.
     AnswersMissed(u64),
+    /// So many numbers of a channel of the peer, or of a member of the group, were jumped over, each
+    /// that of a `Frame` or a `Fragment` this node did not read: one the link lost, or one that comes
+    /// behind the one read after it. Told as the jump is seen, once for each number: by the next
+    /// `Frame` or `Fragment` of the channel, or by a member's JOIN where its rule seeds the channel
+    /// anew. Numbers a sender says it left out itself are not among them. `Copy`.
+    #[cfg(feature = "received-loss-count")]
+    FramesMissed(u32),
+    /// A `Frame` or a `Fragment` came from an address no member holds while the group's table turns
+    /// nodes away for want of room (`MulticastDispatcher::turns_away`), and was not read. `Copy`.
+    #[cfg(feature = "received-loss-count")]
+    FrameTurnedAway,
 }
 
 /// Which ids of a link's records, that no declaration names, are read in the dictionary the session was

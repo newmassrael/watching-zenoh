@@ -887,8 +887,9 @@ config WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES
 	  (MAX_ADVANCED_SOURCES) lie there too. A sample that finds no room has the
 	  oldest wait given up for it: the hole that the publisher holding the most waits on
 	  is reported as a miss and what follows it goes on, in order, until there is room.
-	  A publisher whose history is still on its way gives up its newest samples
-	  instead, but for the last.
+	  A publisher whose history began to come gives up its newest samples instead,
+	  but for the last. One none of whose history came by then is waited for no
+	  more: all that is held of it goes on, and that history is lost.
 	  An open reserves the addresses of as many as the
 	  session admits subscribers (MAX_ADVANCED_SUBSCRIBERS) and writes none of them,
 	  and a declaration writes the first page alone: the others are taken as samples

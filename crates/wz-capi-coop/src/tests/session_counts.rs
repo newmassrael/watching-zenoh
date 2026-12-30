@@ -108,8 +108,10 @@ fn read_as_kept(counts: &SessionCounts, case: &str) {
             counts.messages_dropped,
             counts.dispatch_dropped,
             counts.unread_key_dropped,
+            counts.frames_missed,
+            counts.frames_refused,
         ],
-        [0; 5],
+        [0; 7],
         "{case}: {counts:?}"
     );
     assert_eq!(
@@ -189,4 +191,208 @@ fn a_sessions_counts_keep_what_its_lost_links_counted() {
             "seed {seed:#x}: a closed session reads none"
         );
     });
+}
+
+/// The frames of a group's nodes that a member did not read, each written by the test.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast",
+    feature = "push"
+))]
+mod of_a_group {
+    use wz_runtime_coop::udp_link::DatagramSocket;
+    use wz_session_core::frame_encode::{build_fragment_wire, encode_frame_with_push};
+    use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
+    use wz_session_core::multicast_join::encode_join;
+    use wz_session_core::multicast_params::MulticastParams;
+    use wz_session_core::policy::{GroupJoinRule, SessionPolicy};
+    use wz_session_core::push_build::build_push_literal;
+    use wz_session_core::qos::Priority;
+    use wz_session_core::session_zid::SessionZid;
+    use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
+
+    use super::super::group_wire::params;
+    use super::super::sim::SimUdpSocket;
+    use super::super::world_group::{open_member_under, MemberEngine, GROUP_AT};
+    use super::*;
+    use crate::EngineHold;
+
+    /// A node of the group, which says what the test has it say.
+    struct Node {
+        socket: SimUdpSocket,
+        zid: u8,
+    }
+
+    impl Node {
+        fn new(zid: u8) -> Self {
+            let host = IpAddr::V4(Ipv4Addr::new(10, 0, 1, zid));
+            let socket = SimUdpSocket::bind(SocketAddr::new(host, 7_500)).expect("a free port");
+            socket.send_to_group_of(GROUP_AT, false);
+            Self { socket, zid }
+        }
+
+        /// The node's datagram, read by `member`.
+        fn sends(&mut self, sim: &Sim, member: &EngineHold<MemberEngine>, datagram: &[u8]) {
+            let _ = self.socket.send_to(GROUP_AT, datagram);
+            sim.rest(member);
+        }
+
+        /// The node's JOIN, which says it sends `reliable` and `best_effort` next.
+        fn join(&self, reliable: u64, best_effort: u64) -> Vec<u8> {
+            let params = MulticastParams {
+                zid: SessionZid::from_array([self.zid; 4]),
+                ..params(self.zid)
+            };
+            let mut next = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
+            for (channel, count) in [(true, reliable), (false, best_effort)] {
+                for _ in 0..count {
+                    next.mint(Priority::DEFAULT, channel);
+                }
+            }
+            encode_join(&params, &next)
+        }
+    }
+
+    /// A frame of one put, numbered `sn`.
+    fn frame(sn: u64, reliable: bool) -> Vec<u8> {
+        let push = build_push_literal("demo/counted", b"v").expect("a put");
+        encode_frame_with_push(sn, push, reliable)
+    }
+
+    /// A member of the group under `rule`, which holds `members` others at most.
+    fn member(sim: &Sim, rule: GroupJoinRule, members: usize) -> EngineHold<MemberEngine> {
+        open_member_under(
+            sim,
+            SESSION_HOST,
+            0xa1,
+            |config| config.groups[0].profile.max_sessions = Some(members),
+            |policy| {
+                policy
+                    .select_group_join_rule(rule)
+                    .expect("a test build carries every value");
+            },
+        )
+    }
+
+    /// The frames missed and refused, with nothing counted that was received and let go of.
+    fn unread(member: &EngineHold<MemberEngine>) -> (u64, u64) {
+        let counts = SessionApi::session_counts(&**member).expect("an open session");
+        assert_eq!(
+            (counts.messages_dropped, counts.unread_key_dropped),
+            (0, 0),
+            "{counts:?}"
+        );
+        (counts.frames_missed, counts.frames_refused)
+    }
+
+    /// Each number of a member's two channels that never came is counted once, by the frame, the
+    /// fragment or the JOIN that shows it, and none that came, came late, or was left out by its
+    /// sender. Under zenoh's rule a JOIN shows none, and the frame after it does. Turned red by a gap
+    /// of the best-effort channel passed over, by one counted at the JOIN and at the frame behind it
+    /// (`MulticastDispatcher::frames_missed_by`), or by a member that began again read as one that
+    /// lost what it had sent.
+    #[test]
+    fn each_frame_a_member_sent_and_the_group_lost_is_counted_once() {
+        each_seed(|seed| {
+            for rule in [GroupJoinRule::Pico, GroupJoinRule::Zenoh] {
+                // A build that holds the rule at one value tests that value alone.
+                if SessionPolicy::defaults()
+                    .select_group_join_rule(rule)
+                    .is_err()
+                {
+                    assert_eq!(rule, GroupJoinRule::Zenoh, "zenoh-pico's is in every build");
+                    continue;
+                }
+                let sim = Sim::new(seed);
+                let member = member(&sim, rule, 2);
+                let mut node = Node::new(7);
+                let joined = u64::from(rule == GroupJoinRule::Pico) * 4;
+                let fragment =
+                    |sn, first| build_fragment_wire(sn, b"a part", true, first, first, false, None);
+                let left_out = build_fragment_wire(8, &[], true, false, false, true, None);
+                let steps = [
+                    ("its first JOIN", node.join(0, 0), 0),
+                    ("its first frame", frame(0, true), 0),
+                    ("two lost before it", frame(3, true), 2),
+                    ("one that came late", frame(1, true), 2),
+                    ("two best-effort ones lost", frame(2, false), 4),
+                    ("a first fragment", fragment(4, true), 4),
+                    ("a fragment lost before it", fragment(6, false), 5),
+                    ("one its sender left out", left_out, 5),
+                    ("a JOIN past two of each", node.join(11, 5), 5 + joined),
+                    (
+                        "the reliable one behind it",
+                        frame(11, true),
+                        7 + joined / 2,
+                    ),
+                    ("the best-effort one behind it", frame(5, false), 9),
+                    ("a JOIN that shows none", node.join(12, 6), 9),
+                    ("one that began again", node.join(0, 0), 9),
+                    ("its first frame again", frame(0, true), 9),
+                ];
+                for (what, datagram, missed) in steps {
+                    node.sends(&sim, &member, &datagram);
+                    let what = format!("{what}, {rule:?} (seed {seed:#x})");
+                    assert_eq!(unread(&member), (missed, 0), "{what}");
+                }
+                SessionDrive::close(&*member);
+            }
+        });
+    }
+
+    /// Each frame and each fragment of a node the group's table turned away is counted, also once a
+    /// row is free and until the node is a member; a JOIN is none, nor is a frame of a node whose JOIN
+    /// did not come while the table turns nobody away. Turned red by a count of the nodes turned
+    /// away or of their JOINs, or by one that ends as a member leaves
+    /// (`MulticastDispatcher::turns_away`).
+    #[test]
+    fn each_frame_of_a_node_turned_away_is_counted_until_it_is_a_member() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let member = member(&sim, GroupJoinRule::Pico, 2);
+            let [mut first, mut second, mut third] = [7, 8, 9].map(Node::new);
+            let says = |node: &mut Node, datagram: &[u8], refused: u64, what: &str| {
+                node.sends(&sim, &member, datagram);
+                assert_eq!(unread(&member), (0, refused), "{what} (seed {seed:#x})");
+            };
+            let mut close = [0; 8];
+            let len = encode_multicast_close_into_slice(&mut close).expect("a close");
+            let close = &close[..len];
+            let part = build_fragment_wire(1, b"a part", true, true, true, false, None);
+            for node in [&mut first, &mut second] {
+                let join = node.join(0, 0);
+                says(node, &join, 0, "a node with a row");
+                says(node, &frame(0, true), 0, "its frame");
+            }
+            says(&mut third, &frame(0, true), 0, "one not met yet");
+            let join = third.join(0, 0);
+            says(&mut third, &join, 0, "one turned away");
+            says(&mut third, &frame(0, true), 1, "its frame");
+            says(&mut third, &part, 2, "its fragment");
+            says(&mut third, &join, 2, "turned away again");
+            says(&mut first, close, 2, "a member that leaves");
+            says(
+                &mut third,
+                &frame(2, true),
+                3,
+                "a row is free, and it is no member",
+            );
+            let join = third.join(3, 0);
+            says(&mut third, &join, 3, "it takes the row");
+            says(&mut third, &frame(3, true), 3, "its frame is read");
+            says(&mut second, close, 3, "a member that leaves");
+            says(&mut third, close, 3, "the other leaves");
+            let join = second.join(1, 0);
+            says(&mut second, &join, 3, "one back, and room for another");
+            says(
+                &mut first,
+                &frame(1, true),
+                3,
+                "one that left, and not met since",
+            );
+            SessionDrive::close(&*member);
+        });
+    }
 }
