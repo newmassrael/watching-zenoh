@@ -1007,6 +1007,8 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     /// what the holder holds back leaves, then the Close where the session tells its peers (its
     /// queue's `TxQueueConf::tells_its_end`), and its link goes; it ends the session, so nothing
     /// is read. A session that ended before answers its stop as it ended.
+    // Out of line: the reads after it, which wait in the socket's receive, hold none of its frame.
+    #[inline(never)]
     pub fn begin<L, H, Q, R, const MAX_PEERS: usize, G, W2>(
         &mut self,
         params: &MulticastParams,

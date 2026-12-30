@@ -1223,7 +1223,7 @@ impl Keeping {
         buf: &mut [u8],
     ) -> Result<Option<Received>, S::Error> {
         let got = if self.judges::<S>() {
-            socket.try_recv_to(buf)?.map(|arrival| self.judge(&arrival))
+            self.read_judged(socket, buf, false)?
         } else if S::COMPLETES_INTO_BUFFER {
             // SAFETY: the buffer is handed to every receive of the socket as above, which is the
             // contract a receive posted into it holds the caller to; the socket's drop ends the
@@ -1242,13 +1242,30 @@ impl Keeping {
         buf: &mut [u8],
     ) -> Result<Option<Received>, S::Error> {
         let got = if self.judges::<S>() {
-            socket
-                .recv_waiting_to(buf)?
-                .map(|arrival| self.judge(&arrival))
+            self.read_judged(socket, buf, true)?
         } else {
             socket.recv_waiting(buf)?
         };
         Ok(self.counted(got))
+    }
+
+    /// One read of `socket` into `buf` with the datagram's arrival, waiting for the socket's
+    /// receive timeout where `wait`, the datagram judged by it ([`Self::judge`]).
+    // Out of line: a link that judges none waits in its socket's receive with no room for an
+    // arrival under it.
+    #[inline(never)]
+    fn read_judged<S: MulticastSocket>(
+        &mut self,
+        socket: &mut S,
+        buf: &mut [u8],
+        wait: bool,
+    ) -> Result<Option<Received>, S::Error> {
+        let arrival = if wait {
+            socket.recv_waiting_to(buf)
+        } else {
+            socket.try_recv_to(buf)
+        }?;
+        Ok(arrival.map(|arrival| self.judge(&arrival)))
     }
 }
 
@@ -1977,6 +1994,22 @@ impl<S: MulticastSocket, L: RxBytes> Drop for HostGroupReceive<S, L> {
     }
 }
 
+#[cfg(feature = "host-multicast")]
+impl<S: MulticastSocket, L: RxBytes> HostGroupReceive<S, L> {
+    /// A receive of the joined socket failed with `error`: the group's link ends.
+    // Out of line: the note's text is written in its frame, not under the receive that waits.
+    #[cold]
+    #[inline(never)]
+    fn failed_receive(&self, error: &S::Error) {
+        wz_session_core::diag_warn!(
+            "the group on port {}: its socket failed a receive: {}",
+            self.read.as_ref().map_or(0, |read| read.local().port()),
+            CallText(*error)
+        );
+        self.carrier.fail();
+    }
+}
+
 // A build without `group-rx-burst` reads a datagram a call into the whole buffer, the one body
 // zenoh-pico's group read is.
 #[cfg(all(feature = "host-multicast", not(feature = "group-rx-burst")))]
@@ -2062,12 +2095,7 @@ impl<S: MulticastSocket, L: RxBytes> HostGroupReceive<S, L> {
             // Nothing queued, the time ran out, or a signal cut the read short.
             Ok(None) => SocketRead::Nothing,
             Err(e) => {
-                wz_session_core::diag_warn!(
-                    "the group on port {}: its socket failed a receive: {}",
-                    socket.local().port(),
-                    CallText(e)
-                );
-                self.carrier.fail();
+                self.failed_receive(&e);
                 SocketRead::Failed
             }
         }
@@ -2268,16 +2296,6 @@ impl<S: MulticastSocket, L: RxBytes> HostGroupReceive<S, L> {
             len: got.len,
             from: got.from,
         })
-    }
-
-    /// A receive of the joined socket failed with `error`: the group's link ends.
-    fn failed_receive(&self, error: &S::Error) {
-        wz_session_core::diag_warn!(
-            "the group on port {}: its socket failed a receive: {}",
-            self.read.as_ref().map_or(0, |read| read.local().port()),
-            CallText(*error)
-        );
-        self.carrier.fail();
     }
 }
 
