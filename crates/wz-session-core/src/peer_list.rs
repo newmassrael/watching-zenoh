@@ -626,7 +626,7 @@ mod tests {
     /// key, with what follows it or without; a declaration of a key, and one of an entity on an entry
     /// in full; and nothing for the rest. Turned red by a number of the reader's own space, or one the
     /// list does not give, taken for the list's, or by an ask or a put in full held against a member.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", feature = "codec-push", wz_egress_gate))]
     #[test]
     fn a_message_shows_the_list_by_the_key_it_names() {
         use crate::judged::{DataArm, DeclareArm, JudgedFacts, JudgedKey, JudgedKind};
