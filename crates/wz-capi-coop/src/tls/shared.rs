@@ -66,9 +66,9 @@ unsafe impl<T: Send + Sync> Send for Row<T> {}
 
 /// The values the open sessions hold, by what each was made of; none until the first is asked for,
 /// so a static of it is zero, and a library's file holds none of its bytes.
-pub(crate) struct OpenMaterial<T: 'static>(Mutex<Option<OpenRows<T>>>);
+pub(crate) struct OpenMaterial<T: 'static>(Mutex<Option<ValueRows<T>>>);
 
-type OpenRows<T> = Block<Vec<Row<T>>>;
+type ValueRows<T> = Block<Vec<Row<T>>>;
 
 impl<T> OpenMaterial<T> {
     pub(crate) const fn new() -> Self {
