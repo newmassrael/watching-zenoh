@@ -13,7 +13,7 @@ use std::sync::Arc;
 use wz_host_sync::{Mutex, MutexGuard, RwLock};
 use wz_runtime_core::{Runtime, RuntimeError, TimeSource, TimeoutElapsed};
 use wz_session_core::link::{
-    BoxedLinkDriver, HeapRefused, LinkSendOutcome, LocalHeld, OwnLocked, SessionRuntime,
+    BoxedLinkDriver, HeapRefused, LinkKind, LinkSendOutcome, LocalHeld, OwnLocked, SessionRuntime,
     ShareValues,
 };
 use wz_session_core::owned_row::OwnedRow;
@@ -230,9 +230,20 @@ pub(crate) type TestRouter = FaceRouter<TestFace, TestLocks>;
 #[derive(Default)]
 pub(crate) struct RecordingLinkDriver {
     frames: Mutex<Vec<(Vec<u8>, Reliability)>>,
+    /// What the link says it is; one that says nothing is taken for one that may lose what it
+    /// carries.
+    kind: Option<LinkKind>,
 }
 
 impl RecordingLinkDriver {
+    /// The recorder of a link of `kind`.
+    pub(crate) fn of_kind(kind: LinkKind) -> Self {
+        Self {
+            kind: Some(kind),
+            ..Self::default()
+        }
+    }
+
     /// The frames handed so far.
     pub(crate) fn frame_count(&self) -> usize {
         self.held().len()
@@ -267,6 +278,10 @@ impl BoxedLinkDriver for RecordingLinkDriver {
     fn open_blocking(&self) {}
 
     fn close(&self, _: wz_session_core::link::CloseWait) {}
+
+    fn link_kind(&self) -> Option<LinkKind> {
+        self.kind
+    }
 }
 
 /// The params every test session is made with: zenoh's own policy, a fixed identity, and the
