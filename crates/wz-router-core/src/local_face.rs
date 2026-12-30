@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use wz_host_sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use wz_host_sync::{Mutex, MutexGuard};
-use wz_session_core::query_sink::{QueryRef, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyError, ReplyOut};
 use wz_session_core::reply::ReplyReceive;
 use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::DeclaredRow;
@@ -152,6 +152,16 @@ pub enum AnswerRelease {
     Keep,
 }
 
+/// The end of the answer to a query the router handed, once nothing holds the query.
+pub struct AnswerEnd {
+    /// What answers it, whose drop lets the router send the query's Final.
+    pub reply: RoutedReply,
+    /// Whether every reply made to it went to its requester.
+    pub whole: bool,
+    /// Whether its requester is still to be told that the answer is not whole, before the Final.
+    pub owes_err: bool,
+}
+
 impl<H> LocalFace<H> {
     /// Keep `sample`, which the router handed the subscriber of `row`.
     pub fn owe(&self, row: DeclaredRow, sample: Sample) {
@@ -215,6 +225,8 @@ impl<H> LocalFace<H> {
             reply,
             holds: 1,
             kept: 0,
+            cut: false,
+            given_up: false,
         });
     }
 
@@ -233,15 +245,36 @@ impl<H> LocalFace<H> {
         AnswerKeep::Kept
     }
 
-    /// What answers the query answered under `rid`, `None` for a query neither a callback runs on
-    /// nor the program keeps. Called outside the hold of the answers, as a reply is routed under
-    /// the router's tables.
-    pub fn answer_reply(&self, rid: RequestId) -> Option<RoutedReply> {
-        self.answering
-            .lock()
-            .iter()
-            .find(|answer| answer.rid == rid)
-            .map(|answer| Arc::clone(&answer.reply))
+    /// What answers the query answered under `rid`: [`ReplyError::NoQuery`] for a query neither a
+    /// callback runs on nor the program keeps, and [`ReplyError::NoRoom`] for one whose answer is
+    /// given up ([`Self::give_up_answer`]), which takes no other reply. Called outside the hold of the
+    /// answers, as a reply is routed under the router's tables.
+    pub fn answer_reply(&self, rid: RequestId) -> Result<RoutedReply, ReplyError> {
+        let answering = self.answering.lock();
+        match answering.iter().find(|answer| answer.rid == rid) {
+            None => Err(ReplyError::NoQuery),
+            Some(answer) if answer.given_up => Err(ReplyError::NoRoom),
+            Some(answer) => Ok(Arc::clone(&answer.reply)),
+        }
+    }
+
+    /// The query answered under `rid` was told an Err in the place of a reply of its queryable's: its
+    /// answer is not whole, and it takes others.
+    pub fn answer_cut(&self, rid: RequestId) {
+        let mut answering = self.answering.lock();
+        if let Some(answer) = answering.iter_mut().find(|answer| answer.rid == rid) {
+            answer.cut = true;
+        }
+    }
+
+    /// The program gives up the answer to the query answered under `rid`: it takes no other reply, and
+    /// the last let go of its holds is told whether an Err is owed before the Final
+    /// ([`AnswerEnd::owes_err`]).
+    pub fn give_up_answer(&self, rid: RequestId) {
+        let mut answering = self.answering.lock();
+        if let Some(answer) = answering.iter_mut().find(|answer| answer.rid == rid) {
+            answer.given_up = true;
+        }
     }
 
     /// Whether the query answered under `rid` is held still, by its callback or a keep: read with
@@ -251,10 +284,10 @@ impl<H> LocalFace<H> {
     }
 
     /// Let go of what `release` names of the query answered under `rid`. The last let go of
-    /// returns what answers it, for the caller to drop outside the hold of the answers, which lets
+    /// returns the end of its answer, for the caller to drop outside the hold of the answers, which lets
     /// the router send the query's Final; `None` while anything holds it, for a keep given back
     /// twice, and for a query not answered.
-    pub fn release_answer(&self, rid: RequestId, release: AnswerRelease) -> Option<RoutedReply> {
+    pub fn release_answer(&self, rid: RequestId, release: AnswerRelease) -> Option<AnswerEnd> {
         let mut answering = self.answering.lock();
         let at = answering.iter().position(|answer| answer.rid == rid)?;
         let answer = answering.get_mut(at)?;
@@ -264,8 +297,15 @@ impl<H> LocalFace<H> {
             AnswerRelease::Keep => return None,
         }
         answer.holds = answer.holds.saturating_sub(1);
-        let gone = answer.holds == 0;
-        gone.then(|| answering.swap_remove(at).reply)
+        if answer.holds != 0 {
+            return None;
+        }
+        let gone = answering.swap_remove(at);
+        Some(AnswerEnd {
+            whole: !gone.cut && !gone.given_up,
+            owes_err: gone.given_up && !gone.cut,
+            reply: gone.reply,
+        })
     }
 
     /// Let go of every query kept and answered, each hold of the router's dropped outside the
@@ -438,6 +478,10 @@ struct RoutedAnswer {
     reply: RoutedReply,
     holds: u32,
     kept: u32,
+    /// Whether its requester was told an Err in the place of a reply.
+    cut: bool,
+    /// Whether the program gave its answer up.
+    given_up: bool,
 }
 
 /// One answer of the router's that [`MatchAnswers`] keeps.
@@ -1116,7 +1160,7 @@ mod tests {
         face.begin_answer(4, finals(&count));
         assert_eq!(face.keep_answer(5), AnswerKeep::NotAnswering);
         assert_eq!(face.keep_answer(4), AnswerKeep::Kept);
-        assert!(face.answer_reply(4).is_some());
+        assert!(face.answer_reply(4).is_ok());
         assert!(
             face.release_answer(4, AnswerRelease::Hold).is_none(),
             "kept still"
@@ -1130,7 +1174,11 @@ mod tests {
             1,
             "the Final once the last hold goes"
         );
-        assert!(face.answer_reply(4).is_none(), "answered no more");
+        assert_eq!(
+            face.answer_reply(4).err(),
+            Some(ReplyError::NoQuery),
+            "answered no more"
+        );
         face.begin_answer(6, finals(&count));
         assert!(
             face.release_answer(6, AnswerRelease::Keep).is_none(),
@@ -1152,6 +1200,35 @@ mod tests {
         drop(face.release_answer(4, AnswerRelease::Hold));
         assert_eq!(count.load(Ordering::Relaxed), 1, "CONTROL: its Final");
         assert!(!face.answers(4));
+    }
+
+    /// The end of an answer says whether it is whole and whether an Err is owed: one given up owes it
+    /// and takes no reply from there, one its requester was told an Err of takes others and owes none,
+    /// given up later or not. The CONTROL is the answer neither befell. Turned red by a given-up answer
+    /// that takes a reply (`LocalFace::answer_reply`), or an end that reads one of the two for the
+    /// other (`LocalFace::release_answer`).
+    #[test]
+    fn the_end_of_an_answer_says_what_its_requester_is_owed() {
+        let face = LocalFace::<u8>::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        for (cut, given_up) in [(false, false), (false, true), (true, false), (true, true)] {
+            face.begin_answer(4, finals(&count));
+            if cut {
+                face.answer_cut(4);
+            }
+            if given_up {
+                face.give_up_answer(4);
+            }
+            let refused = face.answer_reply(4).err();
+            assert_eq!(refused, given_up.then_some(ReplyError::NoRoom));
+            let end = face.release_answer(4, AnswerRelease::Hold);
+            let end = end.map(|end| (end.whole, end.owes_err));
+            assert_eq!(
+                end,
+                Some((!cut && !given_up, given_up && !cut)),
+                "cut {cut}, given up {given_up}"
+            );
+        }
     }
 
     /// A keep past its count's end is refused and keeps nothing. Turned red by
