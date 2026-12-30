@@ -11,4 +11,4 @@ than this version's, where they wrote the struct of an earlier minor version up 
 '''
 change = "break"
 reason = '''the interface is given the form it would have been designed in before a release holds it: a fact stands beside the facts of its kind, and nothing dead is kept. The major is the name of a function a library built apart imports, so one built over the former layout is not loaded over this one.'''
-approved_by = "the owner, 2026-12-30"
+approved_by = "the owner's delegate, 2026-12-30"
