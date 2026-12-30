@@ -280,14 +280,14 @@ mod held {
     }
 }
 
-/// A group owed a declaration, whose socket refuses the telling too and keeps none of it, leaves its
-/// row due on the row's tick, and is told it within that tick of the socket's room. The CONTROLs
-/// are the row due later than the tick while its members are owed nothing, the token told as it was
-/// declared, and nothing taken while the socket is full. Turned red by a row whose due leaves out
-/// what its members are owed (`GroupPump::due_us`).
+/// A group owed a declaration, whose program's socket refuses the telling too and keeps none of it, is
+/// told it by the first step after the program says the socket has room, the clock standing, and its
+/// row asks for no look of the socket before that. The CONTROLs are the token told as it was declared,
+/// and nothing taken while the socket is full. Turned red by a row that is due again on its tick
+/// while the socket has no room, or whose wait leaves the room out (`GroupPump::due_us`).
 #[cfg(feature = "app-transport")]
 #[test]
-fn a_telling_the_full_socket_refuses_again_is_told_within_the_rows_tick() {
+fn a_telling_the_full_socket_refuses_again_is_told_at_its_room() {
     use std::sync::atomic::Ordering::SeqCst;
     use wz_capi_port::{ListenerAsk, SessionDrive, WireKey};
     use wz_runtime_coop::ClockSource;
@@ -297,8 +297,6 @@ fn a_telling_the_full_socket_refuses_again_is_told_within_the_rows_tick() {
 
     /// The token told with room, and the one declared while there is none.
     const KEYS: [&str; 2] = ["demo/untold/standing", "demo/untold/refused"];
-    /// How far a turn moves the clock, in milliseconds.
-    const STEP_MS: u64 = 10;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (socket, transport, member) = super::open_on_program_socket(&sim, false);
@@ -331,25 +329,22 @@ fn a_telling_the_full_socket_refuses_again_is_told_within_the_rows_tick() {
             let due = member.group_row_due_us().expect("the group's row");
             due <= sim.clock().now_us() + tick
         };
-        assert!(!due_on_tick(), "CONTROL: a row owed nothing");
+        assert!(!due_on_tick(), "a row owed nothing");
         socket.full.store(true, SeqCst);
         declare(KEYS[1]);
         step();
         assert_eq!(told(), [1, 0], "CONTROL: the full socket takes nothing");
-        assert!(due_on_tick(), "the row is due while its members are owed");
+        assert!(!due_on_tick(), "the row waits for the room");
         socket.full.store(false, SeqCst);
         let link = socket.link.lock().unwrap().expect("the group was joined");
         let _ = transport.event(link, ProgramEvent::Writable);
-        let room = sim.clock().now_us();
-        while told() == [1, 0] && sim.clock().now_us() - room <= tick {
-            sim.advance_ms(STEP_MS);
+        step();
+        assert_eq!(told(), [1, 1], "told at the room");
+        for _ in 0..3 {
+            sim.advance_ms(tick / 1_000);
             step();
         }
-        assert_eq!(
-            told(),
-            [1, 1],
-            "told within the row's tick, and none told again"
-        );
+        assert_eq!(told(), [1, 1], "and none told again");
         SessionDrive::close(&*member);
     });
 }
@@ -495,7 +490,10 @@ fn an_asks_end_the_full_socket_refuses_is_told_within_the_rows_tick() {
     feature = "interest-answer",
     feature = "push",
     feature = "query",
-    any(feature = "threads", feature = "multicast-beside-unicast")
+    any(
+        feature = "threads",
+        all(feature = "listen", feature = "multicast-beside-unicast")
+    )
 ))]
 #[test]
 fn a_group_with_no_room_is_waited_for_and_not_looked_at() {
@@ -539,6 +537,7 @@ fn a_group_with_no_room_is_waited_for_and_not_looked_at() {
                     .expect("a test build takes the interval");
             });
         let step = || SessionDrive::step_once(&*member, 0).expect("the session steps");
+        let waits_room = || member.group_waits().iter().any(|wait| wait.room);
         // How often the stack took each key.
         let told = || {
             let took = socket.took.lock().unwrap();
@@ -578,6 +577,10 @@ fn a_group_with_no_room_is_waited_for_and_not_looked_at() {
         }
         let begun = told();
         assert_ne!(begun, [2; 4], "CONTROL: its walk goes on in turns");
+        assert!(
+            !waits_room(),
+            "CONTROL: a stack with room is not waited for"
+        );
 
         socket.full.store(true, SeqCst);
         let sent = socket.took.lock().unwrap().len();
@@ -606,6 +609,10 @@ fn a_group_with_no_room_is_waited_for_and_not_looked_at() {
             sent,
             "CONTROL: the stack took nothing"
         );
+        assert!(
+            waits_room(),
+            "seed {seed:#x}: a read's wait ends at the room"
+        );
 
         socket.full.store(false, SeqCst);
         let _ = transport.event(link, ProgramEvent::Writable);
@@ -624,6 +631,7 @@ fn a_group_with_no_room_is_waited_for_and_not_looked_at() {
             [2; 4],
             "seed {seed:#x}: each once more, in its turn"
         );
+        assert!(!waits_room(), "seed {seed:#x}: nothing is owed");
         SessionDrive::close(&*member);
     });
 }

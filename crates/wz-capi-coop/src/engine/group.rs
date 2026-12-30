@@ -1338,12 +1338,13 @@ fn held_alone<'h>() -> (Hold<'h>, ReadSlot<'h>) {
 pub(super) struct RowCells {
     /// Whether the group's socket may hold a datagram not yet read ([`GroupFace::took_input`]).
     took: UnderLock<Cell<bool>>,
-    /// Whether the group's link keeps a datagram for its program's room as the session's last step
-    /// left it: written as the row's due is made (`GroupPump::due_us`), and what the wait for the
-    /// group's input waits for beside it ([`GroupFace::input`]). A send that has the link keep one
-    /// after that leaves the row due at once (`GroupTx::send_on_link`), so no wait is made on it.
+    /// Whether the group has something to send that waits for its program's room as the session's last
+    /// step left it, a datagram its link keeps or what its members are owed: written as the row's due
+    /// is made (`GroupPump::due_us`), and what the wait for the group's input waits for beside it
+    /// ([`GroupFace::input`]). A send that leaves the group more after that leaves the row due at once
+    /// (`GroupTx::send_on_link`, `GroupTx::owe_telling`), so no wait is made on it.
     /// Written in the read slot with the session's lock let go of, and read under that lock.
-    #[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
+    #[cfg(feature = "app-transport")]
     for_room: crate::atomic::AtomicBool,
     /// Whether the group's session ended, written by the step that ended it (`GroupPlace::walk_ends`,
     /// or its begin where the member table is gone, `GroupPlace::walk_begins`) and
@@ -1436,7 +1437,7 @@ impl RowCells {
     fn new() -> Self {
         Self {
             took: UnderLock::new(Cell::new(false)),
-            #[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
+            #[cfg(feature = "app-transport")]
             for_room: crate::atomic::AtomicBool::new(false),
             end: JoinEnd::new(),
             #[cfg(wz_group_senders)]
@@ -3175,14 +3176,14 @@ impl<
     }
 
     /// What a read waits on for the group socket's next datagram, while the group's session runs
-    /// and its stack gives one; and for the program's room beside it while the group's link keeps a
-    /// datagram for that (`RowCells::for_room`), both sides of the one link the program opened.
+    /// and its stack gives one; and for the program's room beside it while the group has something to
+    /// send that waits for that (`RowCells::for_room`), both sides of the one link the program opened.
     pub(super) fn input(&self) -> Option<LinkWait> {
         if self.has_ended() {
             return None;
         }
         let on = self.facts().input?;
-        #[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
+        #[cfg(feature = "app-transport")]
         if self.cells().for_room.load(Ordering::Acquire) {
             return Some(LinkWait::input_or_room(on));
         }
@@ -7414,11 +7415,14 @@ impl<
     /// frame a message left open is owed a step whose try of the row's place found it held
     /// (`RowCells::owes_drive`), or while another holder of that place keeps the due of what the link keeps
     /// from being read ([`KeptDue::Held`]). A link that keeps its frame for its program's room asks for no
-    /// time, nor does what waits behind that frame: the wait for the group's input ends at the room
-    /// (`RowCells::for_room`).
+    /// time, nor does what waits behind that frame, nor what the members are owed while the program's
+    /// stack has no room, as `has_room` answers of the link's entry: the wait for the group's input
+    /// ends at the room (`RowCells::for_room`), so no look of the row's before it finds any. A stack
+    /// of the system's says no such thing, and is offered what is owed on the tick.
     pub(super) fn due_us(
         &self,
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))] kept: KeptDue,
+        has_room: impl FnOnce(LinkWait) -> bool,
     ) -> u64 {
         if self.came == Came::Ended {
             return 0;
@@ -7437,16 +7441,29 @@ impl<
             KeptDue::At(kept_us) => due_us.min(kept_us),
             KeptDue::Nothing | KeptDue::Held => due_us,
         };
+        let owes_members = self.owes_members();
         // What the group had no room for goes behind what its link keeps, so the program's room is
         // what both wait for.
-        #[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
+        #[cfg(feature = "app-transport")]
         let for_room = {
-            let for_room = matches!(kept, KeptDue::At(wz_session_core::due_word::NO_DUE));
-            (self.row.slot.row().cells().for_room).store(for_room, Ordering::Release);
+            #[cfg(feature = "multicast-send-hold")]
+            let keeps = matches!(kept, KeptDue::At(wz_session_core::due_word::NO_DUE));
+            #[cfg(not(feature = "multicast-send-hold"))]
+            let keeps = false;
+            let row = self.row.slot.row();
+            let for_room = keeps
+                || owes_members
+                    && (row.facts().input)
+                        .filter(|on| matches!(on, WaitOn::AppLink(_)))
+                        .is_some_and(|on| !has_room(LinkWait::room(on)));
+            row.cells().for_room.store(for_room, Ordering::Release);
             for_room
         };
-        #[cfg(not(all(feature = "app-transport", feature = "multicast-send-hold")))]
-        let for_room = false;
+        #[cfg(not(feature = "app-transport"))]
+        let for_room = {
+            let _ = has_room;
+            false
+        };
         #[cfg(wz_tx_coalesce)]
         let drive_owed = self.row.slot.row().cells().owes_drive();
         #[cfg(not(wz_tx_coalesce))]
@@ -7459,7 +7476,7 @@ impl<
         };
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
         let drive_owed = drive_owed || matches!(kept, KeptDue::Held);
-        if !(self.owes_members() && !for_room || drive_owed) {
+        if !(owes_members && !for_room || drive_owed) {
             return due_us;
         }
         #[cfg(feature = "interest-answer")]
