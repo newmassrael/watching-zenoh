@@ -512,6 +512,8 @@ struct StreamEnd {
     peer_shut: bool,
     /// The bytes of its writes that reached its peer's stack, which acknowledges each as it comes.
     acked: u32,
+    /// Those whose acknowledgement never came ([`Sim::lose_acknowledgements`]).
+    held: u32,
 }
 
 impl StreamEnd {
@@ -526,6 +528,7 @@ impl StreamEnd {
             shut: false,
             peer_shut: false,
             acked: 0,
+            held: 0,
         }
     }
 
@@ -592,16 +595,12 @@ pub(super) struct DialCount {
     pub(super) after_made: usize,
 }
 
-/// A socket that sends to a multicast group: the group, and what the socket does with a datagram
-/// it has no room for.
+/// A socket that sends to a multicast group: the group, and what a full one still takes. A
+/// datagram it has no room for is refused at once, as a host's non-blocking send is.
 #[cfg(feature = "group")]
 #[derive(Clone, Copy)]
 struct GroupSends {
     group: SocketAddr,
-    /// The link over the socket keeps what it refuses: a send is refused at once, as a host's
-    /// non-blocking send is. A socket of no such link holds its sender until it takes the
-    /// datagram, as a host's blocking send does.
-    refuses: bool,
     /// The bytes of the longest datagram a full one still takes.
     fits: usize,
     /// The host the socket is on.
@@ -794,6 +793,9 @@ struct NetState {
     /// it (`Sim::reset_takes_unread`).
     #[cfg(feature = "push")]
     reset_takes_unread: bool,
+    /// Whether no acknowledgement of what a stream writes comes back
+    /// ([`Sim::lose_acknowledgements`]).
+    acknowledgements_lost: bool,
     /// How often a stream was read, whether or not anything waited on it (`Sim::stream_reads`).
     stream_reads: usize,
     /// The stream ends whose next write reaches the other end only in the bytes beside each,
@@ -1291,6 +1293,17 @@ impl NetState {
         until.is_some_and(|&until| self.clock.shown_us() < until)
     }
 
+    /// How long the group the socket `id` sends to is full for yet, and for ever for a socket whose
+    /// group is not: what such a one waits for no time gives.
+    #[cfg(feature = "group")]
+    fn group_full_for_us(&self, id: usize) -> u64 {
+        (self.senders.get(&id))
+            .and_then(|sender| self.full_groups.get(&sender.group))
+            .map(|until| until.saturating_sub(self.clock.shown_us()))
+            .filter(|&left_us| left_us > 0)
+            .unwrap_or(u64::MAX)
+    }
+
     /// Whether the datagram sockets of `host` are full (`Sim::fill_datagrams_of`).
     #[cfg(any(
         all(feature = "push", wz_atomic_tx, feature = "udp-listen"),
@@ -1693,7 +1706,12 @@ impl NetState {
         }
         let bytes = &bytes[..went];
         if let Some(end) = self.streams.get_mut(&id) {
-            end.acked = end.acked.wrapping_add(went as u32);
+            let count = if self.acknowledgements_lost {
+                &mut end.held
+            } else {
+                &mut end.acked
+            };
+            *count = count.wrapping_add(went as u32);
         }
         if let Some(end) = self.streams.get(&id) {
             if self.recorded_from == Some(end.local.ip()) {
@@ -4143,15 +4161,13 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
         });
     }
 
-    /// The socket sends to `group` from here on, and `refuses` a datagram it has no room for
-    /// where its link keeps it ([`GroupSends`]).
+    /// The socket sends to `group` from here on ([`GroupSends`]).
     #[cfg(feature = "group")]
-    pub(super) fn send_to_group_of(&self, group: SocketAddr, refuses: bool) {
+    pub(super) fn send_to_group_of(&self, group: SocketAddr) {
         uncounted(|| {
             let mut state = self.net.state();
             let sends = GroupSends {
                 group,
-                refuses,
                 fits: 0,
                 #[cfg(all(
                     feature = "group",
@@ -4167,24 +4183,14 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
         });
     }
 
-    /// Whether the socket takes a datagram of `bytes` for its group now. A socket that holds its sender spends
-    /// the world's clock until the group has room.
+    /// Whether the socket takes a datagram of `bytes` for its group now.
     #[cfg(feature = "group")]
     fn takes_for_group(&self, bytes: usize) -> bool {
         let Some(sender) = self.net.state().senders.get(&self.id).copied() else {
             return true;
         };
-        let full = || self.net.state().group_is_full(sender.group);
-        if full() && bytes > sender.fits {
-            if sender.refuses {
-                return false;
-            }
-            let mut waits = 0;
-            while full() {
-                self.net.spend_us(1_000);
-                waits += 1;
-                assert!(waits < SPINS, "nothing gave the group its room back");
-            }
+        if bytes > sender.fits && self.net.state().group_is_full(sender.group) {
+            return false;
         }
         uncounted(|| {
             let mut state = self.net.state();
@@ -4327,12 +4333,10 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         false
     }
 
-    // Room its group or its host has not is a wait that spends its whole bound and finds none, after
-    // what the test set beside it; asked with no bound, a look.
-    #[cfg(any(
-        all(feature = "group", feature = "multicast-send-hold"),
-        all(feature = "push", wz_atomic_tx)
-    ))]
+    // Room its group or its host has not is a wait that spends its bound and finds none, after what
+    // the test set beside it, or ends as the time its group is full for does; asked with no bound,
+    // a look.
+    #[cfg(any(feature = "group", all(feature = "push", wz_atomic_tx)))]
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
         #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
         let full = || self.net.state().host_is_full(self.local.ip());
@@ -4348,8 +4352,10 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                 return (true, 0);
             }
         }
+        #[cfg(feature = "group")]
+        let timeout_us = timeout_us.min(self.net.state().group_full_for_us(self.id));
         self.net.spend_us(timeout_us);
-        (false, timeout_us)
+        (room(), timeout_us)
     }
 
     fn recv_waiting_by(
@@ -4594,7 +4600,7 @@ impl StreamSocket for SimStream {
             return None;
         }
         let end = state.streams.get(&self.id);
-        let (acked, held) = (end.map_or(0, |end| end.acked), 0);
+        let (acked, held) = end.map_or((0, 0), |end| (end.acked, end.held));
         #[cfg(wz_owes_answers)]
         let (acked, held) = state
             .full_stack
@@ -4627,7 +4633,8 @@ impl StreamSocket for SimStream {
     // nothing tells elsewhere.
     #[cfg(feature = "push")]
     fn holds_sent(&self) -> bool {
-        !self.net.state().reset_takes_unread
+        let state = self.net.state();
+        !state.reset_takes_unread || state.streams.get(&self.id).is_some_and(|end| end.held != 0)
     }
 
     // A wait on an end that takes no more writes, its own side having shut it or its stream ended,
@@ -7414,6 +7421,19 @@ impl Sim {
         self.net.state().reset_takes_unread = true;
     }
 
+    /// From now on what a stream writes reaches its peer, and the peer's stack is heard to acknowledge
+    /// none of it, as over a path that carries one way alone.
+    #[cfg(all(
+        feature = "link-facts",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(super) fn lose_acknowledgements(&self) {
+        self.net.state().acknowledgements_lost = true;
+    }
+
     /// The node whose stream end is bound at `at` keeps that socket once the session over it ended,
     /// reading and writing it no more, as zenoh-pico does the socket of a peer it dialled
     /// (`vendor/zenoh-pico/src/transport/peer.c` @ `_owns_socket`): its stack takes what comes, and
@@ -7808,8 +7828,8 @@ impl Sim {
         state.full_groups.insert(group, until);
     }
 
-    /// [`Self::fill_group_for`], of the session's host alone, each datagram longer than `fits` refused
-    /// at once and none held in its send, as a host's socket answers that it has no room (`EAGAIN`).
+    /// [`Self::fill_group_for`], of the session's host alone, each datagram longer than `fits`
+    /// refused and every other taken.
     #[cfg(all(
         feature = "group",
         feature = "push",
@@ -7826,18 +7846,18 @@ impl Sim {
             .filter(|sender| sender.group == group)
             .for_each(|sender| {
                 let ours = sender.from == SESSION_HOST;
-                (sender.refuses, sender.fits) = (true, if ours { fits } else { usize::MAX });
+                sender.fits = if ours { fits } else { usize::MAX };
             });
     }
 
     /// [`Self::fill_group_for`], until the group is given its room back.
-    #[cfg(all(feature = "group", feature = "multicast-send-hold"))]
+    #[cfg(feature = "group")]
     pub(super) fn fill_group(&self, group: SocketAddr) {
         self.fill_group_for(group, u64::MAX);
     }
 
     /// Give the sockets that send to `group` the room back [`Self::fill_group`] took.
-    #[cfg(all(feature = "group", feature = "multicast-send-hold"))]
+    #[cfg(feature = "group")]
     pub(super) fn drain_group(&self, group: SocketAddr) {
         self.net.state().full_groups.remove(&group);
     }

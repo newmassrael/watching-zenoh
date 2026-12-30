@@ -375,8 +375,9 @@ fragment-pacing = ["session-unicast", "wz-session-core/fragment-pacing"]
 # later frame waits, and offers it again once its session tells it a time (`stream_link::paced`):
 # the queue is the one a link that paces its fragments keeps them in, so the feature brings
 # `fragment-pacing`. A group's link keeps one where its session asks it, and a unicast link over
-# the program's transport always (`app-link`, which names this). Off by default: without it the
-# socket holds its sender until it takes the datagram, as zenoh-pico's does.
+# the program's transport always (`app-link`, which names this). Off by default: without it a
+# group's link waits in the send for the socket's room, as long as the message's sender may, and
+# loses the datagram past that, where zenoh-pico's socket holds its sender for good.
 multicast-send-hold = ["fragment-pacing"]
 
 # A session whose close tells each link's peer with a Close, over stream links: the link keeps a
@@ -488,7 +489,7 @@ lifetime-counts = ["link-loss-count", "dep:wz-session-core"]
 link-loss-detail = ["link-loss-count"]
 
 # A session that reassembles stages its fragments into the slots of a
-# `reassembly_pool_mcu` table of its own (`reassembly_rx::InPlaceReassembly`), a
+# `reassembly_pool_mcu` table of its own (`reassembly_rx::ReassemblyArena`), a
 # fragment copied once from where the link holds it into its slot and the
 # completed message read in that slot, in place of chains grown on the heap. A
 # selector for the fixed-memory MCU profile, off by default.

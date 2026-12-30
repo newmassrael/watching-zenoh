@@ -2860,12 +2860,12 @@ impl DispatchStage {
 
     /// A message of the group this link sends to, its sender asking for room as `ask` says. It holds
     /// the group's send place and no other lock, so one that waits has its link wait for the room in
-    /// place whatever the links of its runtime do (`SessionRuntime::LINKS_WAIT_FOR_ROOM`), as
-    /// zenoh-pico's multicast put blocks on its socket. One that tries is a probe where its sender is
+    /// place whatever the links of its runtime do (`SessionRuntime::LINKS_WAIT_FOR_ROOM`), within
+    /// the message's own wait, where zenoh-pico's multicast put blocks on its socket for as long as
+    /// that takes nothing. One that tries is a probe where its sender is
     /// `named` and so comes back for a chain cut (`SessionLinkActions::set_chain_sender`), else sent
     /// as one whose wait was spent, since a probe that names none begins no chain. Where every send
-    /// ends in its call, each waits for its room there, as zenoh-pico's group send waits in its
-    /// socket's write. A message that finds no room is told its sender and closes nothing, blocking
+    /// ends in its call, each waits for its room there. A message that finds no room is told its sender and closes nothing, blocking
     /// or not, as a multicast transport deletes nothing for one
     /// (`io/zenoh-transport/src/multicast/tx.rs` @ `fn schedule_on_link(&self, msg: NetworkMessageRef) -> ZResult<bool> {`).
     #[cfg(all(feature = "session-multicast", feature = "alloc"))]

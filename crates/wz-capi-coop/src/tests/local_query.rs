@@ -1740,6 +1740,93 @@ fn a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer() {
     });
 }
 
+/// A buffer the maker of an answer, a sample or an error, gives with it is the session's own get's alone while its callback
+/// runs, in the last call that reads it, as upstream moves a reply's payload to the callback
+/// (`zenoh/src/api/session.rs` @ `payload: mem::take(&mut put.payload).into(),`). The CONTROLs are a
+/// buffer the maker gives and keeps another reference to, and one it lends, whose handle it holds
+/// while the callback runs. Turned red by an own get handed a reply its engine still holds the handle
+/// of (`Session::give_own_get`).
+#[cfg(feature = "transport-shm")]
+#[test]
+fn a_buffer_given_in_an_answer_is_its_own_gets_one_holder() {
+    each_seed(|seed| {
+        use wz_session_core::extshm::ShmSendHandle;
+        use wz_session_core::query_sink::{ErrParts, ReplyFrom, ReplyMeta};
+        use wz_shm_host::shm_buffer::IssuedBuffer;
+
+        const KEY: &str = "demo/shm/a";
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_delivering();
+        declare(
+            &engine,
+            "demo/shm/**",
+            Locality::SessionLocal,
+            |engine, _query, row| {
+                let buffer = || {
+                    let mut issued = IssuedBuffer::alloc(3).expect("the host gives a buffer");
+                    issued.write(b"own");
+                    Arc::new(issued)
+                };
+                let gives = |given: ShmSendHandle| {
+                    let answer = AnswerParts::keyed(KEY, b"");
+                    let from = ReplyFrom {
+                        buffer: Some(given),
+                        ..ReplyFrom::default()
+                    };
+                    engine
+                        .reply_query(row, KEY, &(&answer).into(), from)
+                        .expect("a reply on the query's own key");
+                };
+                gives(IssuedBuffer::into_send_handle(buffer()));
+                let kept = buffer();
+                gives(kept.send_handle());
+                drop(kept);
+                let lent = IssuedBuffer::into_send_handle(buffer());
+                let meta = ReplyMeta::new().with_shared(Some(&lent));
+                let answer = AnswerParts::keyed_meta(KEY, b"", meta);
+                engine
+                    .reply_query(row, KEY, &(&answer).into(), ReplyFrom::default())
+                    .expect("a reply on the query's own key");
+                let error = ErrParts::new(None, None, b"");
+                let from = ReplyFrom {
+                    buffer: Some(IssuedBuffer::into_send_handle(buffer())),
+                    ..ReplyFrom::default()
+                };
+                engine
+                    .reply_query(row, KEY, &(&error).into(), from)
+                    .expect("an error reply");
+            },
+        );
+        type Handed = (Vec<u8>, bool, bool);
+        let handed: Arc<Mutex<Vec<Handed>>> = Arc::default();
+        let into = handed.clone();
+        let asked = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                KEY,
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(get_for(Locality::SessionLocal).ask()),
+            ),
+            None,
+            ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                let alone = reply
+                    .payload_shared
+                    .and_then(|bytes| bytes.shm_chunk().map(|view| view.is_unique()))
+                    .unwrap_or(false);
+                into.lock()
+                    .unwrap()
+                    .push((reply.payload.to_vec(), alone, reply.last_call));
+            }),
+        );
+        assert_eq!(asked, Ok(1));
+        assert_eq!(
+            *handed.lock().unwrap(),
+            [true, false, false, true].map(|alone| (b"own".to_vec(), alone, true)),
+            "given; CONTROL: given and kept, and lent; given with an error"
+        );
+    });
+}
+
 /// What a get's callback saw, in order: each reply's kind and payload, and how often the callback
 /// was dropped, which is the get's end.
 #[derive(Default)]

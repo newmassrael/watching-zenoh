@@ -546,6 +546,11 @@ pub mod internal {
     /// ([`Session::start_plugin`](crate::Session::start_plugin)).
     #[cfg(feature = "plugins")]
     pub mod plugins {
+        /// What a plugin states of itself and of the plugins it runs, by the names upstream's
+        /// `zenoh-plugin-trait` gives them.
+        pub use crate::api::plugin_control::{
+            PluginControl, PluginReport, PluginReportLevel, PluginState, PluginStatusRec,
+        };
         /// Where a node places a storage added without a volume
         /// ([`Session::place_unnamed_storages`](crate::Session::place_unnamed_storages)).
         #[cfg(feature = "storage-placement")]

@@ -1263,15 +1263,12 @@ where
         holds: bool,
         place: &mut dyn BodyPlace<Self::Body>,
     ) -> Result<(), LinkOpenError> {
-        sender.open_link(
+        sender.open_link(GroupLinkIn {
+            shape: &self.shape,
+            groups: &self.group_rx,
             holds,
-            GroupLinkIn {
-                shape: &self.shape,
-                groups: &self.group_rx,
-                holds,
-                place,
-            },
-        )
+            place,
+        })
     }
 
     fn choose_group_interface(
@@ -2654,6 +2651,10 @@ mod tests {
         type Error = ();
         type Carried = crate::erased_socket::Present;
 
+        fn lost_cause_of(_: &()) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
+
         /// The node's own end, of the peer's family, and the peer's.
         fn ends(&self) -> StreamEnds<'_> {
             let local = match self.0 {
@@ -2700,6 +2701,10 @@ mod tests {
     impl StreamSocket for Channel {
         type Error = ();
         type Carried = crate::erased_socket::Present;
+
+        fn lost_cause_of(_: &()) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
 
         fn ends(&self) -> StreamEnds<'_> {
             self.0.ends().speaking(LinkProto::Tls)
@@ -3054,6 +3059,10 @@ mod tests {
     impl StreamSocket for Silent {
         type Error = ();
         type Carried = crate::erased_socket::Present;
+
+        fn lost_cause_of(_: &()) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
 
         fn ends(&self) -> StreamEnds<'_> {
             self.0.ends()
@@ -3793,11 +3802,7 @@ mod tests {
             }
         }
         impl<U, L: RxBytes> GroupSocket<U> for Held<L> {
-            fn open_link<O: OverGroup<U>>(
-                self,
-                _holds: bool,
-                _over: O,
-            ) -> Result<(), LinkOpenError> {
+            fn open_link<O: OverGroup<U>>(self, _over: O) -> Result<(), LinkOpenError> {
                 Err(LinkOpenError::Unsupported)
             }
         }
@@ -3955,11 +3960,7 @@ mod tests {
             }
         }
         impl<U> GroupSocket<U> for Quiet {
-            fn open_link<O: OverGroup<U>>(
-                self,
-                _holds: bool,
-                _over: O,
-            ) -> Result<(), LinkOpenError> {
+            fn open_link<O: OverGroup<U>>(self, _over: O) -> Result<(), LinkOpenError> {
                 Err(LinkOpenError::Unsupported)
             }
         }
@@ -4217,6 +4218,10 @@ mod tests {
         impl StreamSocket for Handshaking {
             type Error = ();
             type Carried = crate::erased_socket::Present;
+
+            fn lost_cause_of(_: &()) -> wz_session_core::link::LostCause {
+                wz_session_core::link::LostCause::OsError(0)
+            }
 
             fn ends(&self) -> StreamEnds<'_> {
                 self.channel.ends()
@@ -5349,6 +5354,10 @@ mod tests {
             type Error = ();
             type Carried = crate::erased_socket::Present;
 
+            fn lost_cause_of(_: &()) -> wz_session_core::link::LostCause {
+                wz_session_core::link::LostCause::OsError(0)
+            }
+
             fn ends(&self) -> StreamEnds<'_> {
                 self.0.ends()
             }
@@ -5592,6 +5601,10 @@ mod tests {
         impl StreamSocket for Open {
             type Error = ();
             type Carried = crate::erased_socket::Present;
+
+            fn lost_cause_of(_: &()) -> wz_session_core::link::LostCause {
+                wz_session_core::link::LostCause::OsError(0)
+            }
 
             fn ends(&self) -> StreamEnds<'_> {
                 self.0.ends().speaking(LinkProto::Tls)

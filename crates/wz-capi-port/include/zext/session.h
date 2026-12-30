@@ -848,13 +848,22 @@ zext_session_start(const z_loaned_session_t *session);
  * over what the session holds and what its links were handed alike, and less
  * where the peer says nothing for its lease or the link ends. That wait is not
  * a put's own, transport/link/tx/queue/congestion_control/block/
- * wait_before_close, which has no part in a close. What was not written then
- * is said in the library's log, in one line of level WARN for the whole close:
- * how many messages, and their bytes. The line says as well, by itself where
- * all was written, "the peer did not read to the end within <N> ms: what it had
- * not read may be lost" of a peer that lived when that limit came and had not
- * ended its stream. No line is said where every peer read to the end. No
- * function reads that number once the session is closed. That a message
+ * wait_before_close, which has no part in a close. What is left then is said in
+ * the library's log, in one line of level WARN for the whole close, and the
+ * code is the same. The line tells three things apart:
+ *   never left              the messages, and their bytes, that never left this
+ *                           end, however the wait ended: they are lost.
+ *   were not acknowledged   the bytes the link's stream took and the host of a
+ *                           peer that lived when that limit came had not
+ *                           acknowledged: whether they reach it is not known.
+ *                           Where the system counts none, the line says that
+ *                           nothing tells.
+ *   did acknowledge         what that host did acknowledge, which the peer's
+ *                           program may not have read. It is said with the one
+ *                           before it alone: no number tells it, and where a
+ *                           host acknowledged every byte no line is said of its
+ *                           peer, though its program may be reading still.
+ * No function reads these numbers once the session is closed. That a message
  * arrived is known by an answer of the peer's alone.
  * ZEXT_ERR_NULL for a NULL session or a NULL array of a count; Z_EINVAL for an
  * ext whose struct_size is short of the struct (its base is the struct

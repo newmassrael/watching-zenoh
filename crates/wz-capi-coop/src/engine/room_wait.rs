@@ -2688,7 +2688,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 on.clear();
                 unnamed = true;
             }
-            #[cfg(all(wz_atomic_tx, feature = "multicast-send-hold"))]
+            #[cfg(feature = "group")]
             if self.joins_groups {
                 on.clear();
                 unnamed = true;
@@ -3212,9 +3212,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(core) if core.0.engine.policy.datagram_fragment_pacing() => left_us.min(1_000),
             _ => left_us,
         };
-        // Nor does it end at the room of a group's link, whose kept frames the session writes at its
-        // next step, as no wait names a group's link.
-        #[cfg(all(wz_atomic_tx, feature = "multicast-send-hold"))]
+        // Nor does it end at the room of a group's link, whose socket refuses what it has none for
+        // and whose kept frames the session writes at its next step: no wait names it.
+        #[cfg(feature = "group")]
         let left_us = if self.joins_groups {
             left_us.min(1_000)
         } else {

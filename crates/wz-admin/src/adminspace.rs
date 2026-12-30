@@ -542,6 +542,10 @@ impl AdminPluginState {
 /// program, so they report this path, as the same plugins of upstream's node do.
 pub const WZ_STATIC_PLUGIN_PATH: &str = "__static_lib__";
 
+/// The path of a plugin that is named and not loaded, as upstream's plugins manager reports one
+/// (`plugins/zenoh-plugin-trait/src/manager/dynamic_plugin.rs` @ `"__not_loaded__"`).
+pub const NOT_LOADED_PLUGIN_PATH: &str = "__not_loaded__";
+
 /// One leaf of a plugin's OWN admin sub-tree, below
 /// `@/<zid>/<whatami>/status/plugins/<id>` — the wz analogue of a single
 /// `Response` a zenoh plugin returns from `PluginControl::adminspace_getter`,
@@ -613,6 +617,9 @@ pub struct AdminPlugin {
     pub path: String,
     /// Compiled-in / activated state.
     pub state: AdminPluginState,
+    /// The plugin's report (zenoh `PluginStatus::report`), already serialized. `None`, of a
+    /// plugin that reports nothing, is written as zenoh's default report, `{"level":"Info"}`.
+    pub report: Option<String>,
     /// This plugin's OWN admin sub-tree (surface C below `__path__`) — the wz
     /// analogue of what zenoh's `adminspace_getter` returns for this plugin. Empty
     /// for a subsystem that publishes no state of its own, which is the honest
@@ -621,6 +628,13 @@ pub struct AdminPlugin {
     /// Served only when the plugin is [`Started`](AdminPluginState::Started), the
     /// same gate `__path__` is behind.
     pub status_leaves: Vec<AdminPluginStatusLeaf>,
+    /// The record of each plugin this one runs in turn, as a storage manager runs its volumes:
+    /// replied beside this one's, at the sub-plugin's id (the leaf's suffix) in place of this
+    /// plugin's, as zenoh's plugins manager lists them
+    /// (`plugins/zenoh-plugin-trait/src/manager.rs` @
+    /// `// for running plugins append their subplugins prepended with the running plugin name`).
+    /// The node's own document and `status/plugins/**` name no sub-plugin.
+    pub subplugins: Vec<AdminPluginStatusLeaf>,
 }
 
 /// The plugin registry of a node with no allocator: a type with no values, so the
@@ -645,8 +659,22 @@ impl AdminPlugin {
             long_version: None,
             path: String::from(WZ_STATIC_PLUGIN_PATH),
             state,
+            report: None,
             status_leaves: Vec::new(),
+            subplugins: Vec::new(),
         }
+    }
+
+    /// State the plugin's report, already serialized.
+    pub fn with_report(mut self, report: String) -> Self {
+        self.report = Some(report);
+        self
+    }
+
+    /// Attach the records of the plugins this one runs.
+    pub fn with_subplugins(mut self, subplugins: Vec<AdminPluginStatusLeaf>) -> Self {
+        self.subplugins = subplugins;
+        self
     }
 
     /// Attach this plugin's admin sub-tree (surface C). Builder-form rather than a
@@ -680,9 +708,8 @@ impl AdminPlugin {
     /// macro): `name, id, version?, long_version, path, state, report`
     /// (`plugin.rs:92-102`). `version` is OMITTED when `None`
     /// (`skip_serializing_if`), while `long_version` is emitted as `null`
-    /// (asymmetric — only `version` is skipped). `report` is the default `{"level":"Info"}` (zenoh
-    /// `PluginReport::default`; `messages` skipped when empty) — wz subsystems
-    /// surface no health report (an extension point).
+    /// (asymmetric — only `version` is skipped). `report` is the one the plugin states, and
+    /// zenoh's `PluginReport::default`, `{"level":"Info"}`, of one that states none.
     #[cfg(test)]
     fn to_status_json(&self) -> String {
         let mut out = String::new();
@@ -710,7 +737,9 @@ impl AdminPlugin {
         wz_session_core::json::escape_into(&self.path, out);
         out.push_str(",\"state\":");
         wz_session_core::json::escape_into(self.state.as_str(), out);
-        out.push_str(",\"report\":{\"level\":\"Info\"}}");
+        out.push_str(",\"report\":");
+        out.push_str(self.report.as_deref().unwrap_or("{\"level\":\"Info\"}"));
+        out.push('}');
     }
 }
 
@@ -3344,6 +3373,13 @@ where
                     Ok(())
                 },
             );
+            for sub in &p.subplugins {
+                run.serve_text(
+                    AdminLegEncoding::Json,
+                    |k| write_admin_plugin_key(k, zid_hex, whatami, &sub.suffix),
+                    Ok(&sub.json_body),
+                );
+            }
         }
         // Surface C — `@/<zid>/<whatami>/status/plugins/<id>/**`: for each STARTED
         // plugin, the `__path__` leg (text/plain, the plugin path) followed by the
@@ -8980,6 +9016,45 @@ mod tests {
                 .iter()
                 .any(|(k, v)| k == "@/a1b2/peer/plugins/rest"
                     && v == rest_started().to_status_json().as_bytes()));
+        }
+
+        /// The plugins a plugin runs are listed at their own ids, after its record, by the queries
+        /// that reach them, and neither the node's own document nor `status/plugins/**` names one.
+        /// The record carries the report the plugin states. Turned red by a sub-plugin replied
+        /// under its plugin's key, or by a report that stays the default.
+        #[test]
+        fn a_plugins_own_plugins_are_listed_beside_it_and_nowhere_else() {
+            let nesting = rest_started()
+                .with_report(String::from(r#"{"level":"Error","messages":["down"]}"#))
+                .with_subplugins(vec![AdminPluginStatusLeaf::new(
+                    "inner",
+                    r#"{"name":"rest/inner"}"#,
+                )]);
+            let plugins = [nesting];
+            let asked = |query: &str| {
+                let view = admin_view(query);
+                let mut out = RecordingReply::default();
+                let _ =
+                    answer_admin_query(&view, &mut out, &admin_ctx(true), &[], &[], &plugins, "{}");
+                out.replies
+                    .into_iter()
+                    .map(|(key, body)| (key, String::from_utf8(body).expect("a text")))
+                    .collect::<Vec<_>>()
+            };
+            let inner = (
+                String::from("@/a1b2/peer/plugins/inner"),
+                String::from(r#"{"name":"rest/inner"}"#),
+            );
+            let every = asked("@/a1b2/peer/plugins/**");
+            assert_eq!(every.len(), 2);
+            assert_eq!(every[0].0, "@/a1b2/peer/plugins/rest");
+            assert!(every[0]
+                .1
+                .ends_with(r#""report":{"level":"Error","messages":["down"]}}"#));
+            assert_eq!(every[1], inner);
+            assert_eq!(asked("@/a1b2/peer/plugins/inner"), [inner]);
+            assert!(asked("@/a1b2/peer/status/plugins/inner/**").is_empty());
+            assert!(!asked("@/a1b2/peer")[0].1.contains("inner"));
         }
 
         #[test]

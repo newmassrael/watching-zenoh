@@ -14,9 +14,9 @@
 //! connect fails and the dial is refused.
 //!
 //! Neither a write nor a read blocks: each asks `poll` (with a zero timeout) whether the stack
-//! takes bytes or holds some, rather than read `EAGAIN` off the call, because `errno` is out of
-//! the FFI's reach, as [`net`] does for datagrams. A write takes what the stack has room for
-//! and the link owes the rest, which it waits for room to write outside the write
+//! takes bytes or holds some, rather than read `EAGAIN` off the call, so a call that fails is a
+//! failure of the connection, whose `errno` the link is lost for. A write takes what the stack
+//! has room for and the link owes the rest, which it waits for room to write outside the write
 //! ([`StreamSocket::wait_writable`]), so a peer that reads slowly holds up no read and no other
 //! link of the thread. `TCP_NODELAY` is set, as zenoh and zenoh-pico
 //! set it on every TCP link, and `SO_KEEPALIVE` as the build's `tcp-keepalive` states
@@ -32,20 +32,21 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use wz_runtime_coop::session_drive::LinkProto;
 use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket, Taken};
+use wz_session_core::link::LostCause;
 use wz_session_core::policy::TcpKeepalive;
 use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::session_init_params::{TcpConnection, TcpMss};
 use wz_session_core::transport_refusal::LinkOpenError;
 use zephyr_sys::errno::EINPROGRESS;
 use zephyr_sys::socket::{
-    accept, bind, connect, getpeername, getsockname, listen, recv, shutdown, PollFd, SockLen,
+    accept, bind, connect, getpeername, getsockname, listen, shutdown, PollFd, SockLen,
     IPPROTO_TCP, MSG_DONTWAIT, POLLIN, POLLOUT, SHUT_WR, SOCK_STREAM, SOL_SOCKET, SO_ERROR,
     SO_KEEPALIVE, SO_REUSEADDR, TCP_NODELAY,
 };
 
-use crate::calls::{getsockopt, poll, send, setsockopt};
+use crate::calls::{errno, getsockopt, poll, recv, send, setsockopt};
 use crate::net::{
-    name_of, open_socket, wz_net_errno, wz_net_set_nonblocking, RawAddr, ZephyrNetError,
+    cause_of_errno, name_of, open_socket, wz_net_set_nonblocking, RawAddr, ZephyrNetError,
 };
 
 /// One connected TCP socket on Zephyr's net stack, of the family of the address it connected to
@@ -173,8 +174,7 @@ impl ZephyrTcpSocket {
         set_nonblocking(this.fd, true)?;
         // SAFETY: `peer` is a live socket address of the length passed.
         let rc = unsafe { connect(this.fd, peer.as_ptr(), peer.size()) };
-        // SAFETY: reads the calling thread's `errno`, set by the `connect` above.
-        if rc != 0 && unsafe { wz_net_errno() } != EINPROGRESS {
+        if rc != 0 && errno() != EINPROGRESS {
             return Err(ZephyrNetError::Connect(rc));
         }
         Ok(this)
@@ -272,7 +272,7 @@ fn connect_ended(fd: c_int) -> Result<bool, ZephyrNetError> {
         )
     };
     if rc != 0 {
-        return Err(ZephyrNetError::ConnectEnded(rc));
+        return Err(ZephyrNetError::ConnectEnded(errno()));
     }
     if error != 0 {
         return Err(ZephyrNetError::ConnectEnded(error));
@@ -305,7 +305,7 @@ fn poll_for(
     // SAFETY: one live `pollfd`; the timeout bounds the wait.
     let ready = unsafe { poll(&mut pfd, 1, timeout_ms) };
     if ready < 0 {
-        return Err(ZephyrNetError::Poll(ready));
+        return Err(ZephyrNetError::Poll(errno()));
     }
     // Any event on the descriptor (the one asked, the end, an error) is something the call that
     // follows reports.
@@ -315,6 +315,17 @@ fn poll_for(
 impl StreamSocket for ZephyrTcpSocket {
     type Error = ZephyrNetError;
     type Carried = wz_runtime_coop::erased_socket::Present;
+
+    fn lost_cause_of(error: &ZephyrNetError) -> LostCause {
+        match *error {
+            ZephyrNetError::SendRefused(code)
+            | ZephyrNetError::RecvRefused(code)
+            | ZephyrNetError::Poll(code)
+            | ZephyrNetError::ConnectEnded(code) => cause_of_errno(code),
+            // A call that keeps no `errno`.
+            _ => LostCause::OsError(0),
+        }
+    }
 
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Ip {
@@ -354,7 +365,7 @@ impl StreamSocket for ZephyrTcpSocket {
             )
         };
         if sent < 0 {
-            return Err(ZephyrNetError::Send(sent));
+            return Err(ZephyrNetError::SendRefused(errno()));
         }
         Ok(sent.unsigned_abs())
     }
@@ -401,7 +412,7 @@ impl StreamSocket for ZephyrTcpSocket {
         // SAFETY: `buf` is live and writable for its length. `poll` said a read will not block.
         let got = unsafe { recv(self.fd, buf.as_mut_ptr() as *mut c_void, buf.len(), 0) };
         if got < 0 {
-            return Err(ZephyrNetError::Recv(got));
+            return Err(ZephyrNetError::RecvRefused(errno()));
         }
         // 0 is the end of the stream.
         Ok(Some(got as usize))
@@ -498,8 +509,7 @@ fn dial_refused(e: ZephyrNetError) -> LinkOpenError {
 /// handshake runs between the accept and the link, as it runs after a connect for a dial.
 ///
 /// An accept never blocks: the listener is asked by `poll` (with a zero timeout) whether a
-/// connection waits, as a read is, because `errno` is out of the FFI's reach and a would-block
-/// cannot be told from a failure by the return value alone.
+/// connection waits, as a read is, so an accept that fails is a failure and never a quiet port.
 pub struct ZephyrTcpListener {
     fd: c_int,
     local: SocketAddr,
@@ -572,8 +582,8 @@ impl StreamListen for ZephyrTcpListener {
     }
 
     /// The connection waiting, if one does. A connection the stack could not give a descriptor
-    /// to, and one whose peer left before it was taken, fail the same way (`errno` is out of
-    /// reach), and both are [`Taken::NoRoom`]: the first stays queued and the next call tries
+    /// to, and one whose peer left before it was taken, fail the same way,
+    /// and both are [`Taken::NoRoom`]: the first stays queued and the next call tries
     /// again, and the second is gone, so the next call finds the port quiet.
     fn accept(&self, into: &mut Option<ZephyrTcpSocket>) -> Taken {
         match poll_in(self.fd, 0) {
@@ -619,7 +629,11 @@ impl StreamListen for ZephyrTcpListener {
 mod tests {
     use super::*;
 
-    use crate::calls::in_memory::{end_connect, keeps_alive, last_poll, make_room, stream};
+    use wz_session_core::link::{LinkCause, LinkCauseKind};
+
+    use crate::calls::in_memory::{
+        break_stream, end_connect, fail_polls, keeps_alive, last_poll, make_room, stream,
+    };
 
     /// A connected socket of the stack in memory with `room` bytes of room, which it closes.
     fn connected(room: usize) -> ZephyrTcpSocket {
@@ -708,6 +722,50 @@ mod tests {
         make_room(socket.fd, 100);
         assert_eq!(socket.wait_writable(20_000), (true, 0), "the peer read");
         assert_eq!(socket.write(b"after"), Ok(5));
+    }
+
+    /// A stream whose write, read or wait fails is lost for the `errno` its stack gave, read in
+    /// Zephyr's own numbers: a reset (104), a connection timed out (116), a network gone (115), and
+    /// a number no kind names as it is. Turned red by a failed call that keeps its return value, or
+    /// a number read as a host's.
+    #[test]
+    fn a_stream_is_lost_for_the_errno_of_the_call_that_failed() {
+        let stated = |kind, code| LostCause::Stated(LinkCause::new(kind, code));
+        let socket = connected(10);
+        break_stream(socket.fd, 104);
+        let written = socket.write(b"x").expect_err("the connection broke");
+        assert_eq!(written, ZephyrNetError::SendRefused(104));
+        assert_eq!(
+            ZephyrTcpSocket::lost_cause_of(&written),
+            stated(LinkCauseKind::Reset, 104)
+        );
+
+        break_stream(socket.fd, 116);
+        let read = socket
+            .try_read(&mut [0u8; 4])
+            .expect_err("the connection broke");
+        assert_eq!(read, ZephyrNetError::RecvRefused(116));
+        assert_eq!(
+            ZephyrTcpSocket::lost_cause_of(&read),
+            stated(LinkCauseKind::Timeout, 116)
+        );
+
+        fail_polls(9);
+        let waited = socket.write(b"x").expect_err("the poll failed");
+        fail_polls(0);
+        assert_eq!(waited, ZephyrNetError::Poll(9));
+        assert_eq!(
+            ZephyrTcpSocket::lost_cause_of(&waited),
+            LostCause::OsError(9)
+        );
+        assert_eq!(
+            ZephyrTcpSocket::lost_cause_of(&ZephyrNetError::ConnectEnded(115)),
+            stated(LinkCauseKind::Unreachable, 115)
+        );
+        assert_eq!(
+            ZephyrTcpSocket::lost_cause_of(&ZephyrNetError::PeerName(-1)),
+            LostCause::OsError(0)
+        );
     }
 
     /// A connection begun without waiting is under way while its socket has no room, and has ended
