@@ -724,7 +724,7 @@ impl ArenaPart {
             Self::GossipHeard => (c"gossip heard", c"HEARD"),
             Self::GossipOwed => (c"gossip owed", c"MAX_GOSSIP_NODES + 1, MAX_GOSSIP_LOCATORS"),
             Self::GossipDials => (c"gossip dials", c"MAX_FACES + 1"),
-            Self::FaceSeats => (c"face change seats", c"MAX_FACES + 1, MAX_GROUP_MEMBERS"),
+            Self::FaceSeats => (c"link change seats", c"MAX_FACES + 1, MAX_GROUP_MEMBERS"),
             Self::LinkCells => (c"link cells", LINK_BASIS),
             Self::AbiPlaceRecords => (c"ABI place records", c""),
             Self::AbiPlaces(per) => (c"ABI places", places_basis(per)),

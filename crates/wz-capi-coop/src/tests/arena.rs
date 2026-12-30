@@ -3939,7 +3939,7 @@ fn a_session_is_lent_seats_for_its_own_faces_and_groups() {
     use crate::engine::told::face_seats;
     let seats = |plan: &ArenaPlan| {
         plan.rows()
-            .find(|row| row.part() == "face change seats")
+            .find(|row| row.part() == "link change seats")
             .map(|row| row.count)
     };
     let alone = dialer_client(1)
