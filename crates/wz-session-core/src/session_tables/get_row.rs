@@ -284,7 +284,8 @@ impl MembersOver {
 
     /// Where the bit of the member tagged `sender` lies: past the bits for a tag that has none.
     fn at(sender: u64) -> (usize, u8) {
-        let row = sender.checked_sub(1).map(usize::try_from);
+        let row = crate::wire_id::sender_tag(sender).checked_sub(1);
+        let row = row.map(usize::try_from);
         let row = row.and_then(Result::ok).unwrap_or(usize::MAX);
         (row / 8, 1 << (row % 8))
     }
