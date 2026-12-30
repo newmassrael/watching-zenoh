@@ -615,6 +615,13 @@ where
                         &mut *on_evict,
                         || on_event.room_for_member(),
                     );
+                    // Every JOIN says the list, so no frame of a member is read before its own did.
+                    #[cfg(feature = "group-key-form")]
+                    if matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed) {
+                        dispatcher
+                            .exclusive(on_event.hold())
+                            .hear_list(src, crate::multicast_join::join_list(&view));
+                    }
                     if let Some(lost) = met.left {
                         on_event.event(IterationEvent::MulticastPeerLost(lost));
                     }

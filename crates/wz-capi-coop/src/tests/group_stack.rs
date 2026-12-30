@@ -559,7 +559,8 @@ impl Turns {
             feature = "multicast-beside-unicast",
             feature = "threads"
         ),
-        all(feature = "shared-key-ids", feature = "threads", feature = "push")
+        all(feature = "shared-key-ids", feature = "threads", feature = "push"),
+        all(feature = "group-key-form", feature = "multicast-beside-unicast")
     ))]
     pub(super) fn open_links_begun(
         &self,
@@ -620,6 +621,22 @@ impl Turns {
         key_ids: crate::OpenKeyIds,
     ) -> Result<EngineHold<WorldMember>, OpenError> {
         let policy = crate::engine::resolve_policy(&config);
+        self.open_holding_under(network, member, config, policy, key_ids)
+    }
+
+    /// [`Self::open`] under `policy`, the session holding `key_ids`.
+    #[cfg(any(
+        all(feature = "shared-key-ids", feature = "threads", feature = "push"),
+        all(feature = "group-key-form", feature = "multicast-beside-unicast")
+    ))]
+    pub(super) fn open_holding_under(
+        &self,
+        network: &Arc<Network>,
+        member: u8,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+        key_ids: crate::OpenKeyIds,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
         self.open_links_begun(
             member_links(network, member, &config),
             config,
