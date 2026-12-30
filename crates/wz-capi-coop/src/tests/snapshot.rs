@@ -410,6 +410,199 @@ fn a_snapshot_is_handed_a_key_its_session_answered_once() {
     });
 }
 
+/// A peer's answer another thread reads while the issue runs is handed after every token of the
+/// session's own the snapshot is answered with, and each key once: read before the issue knows what
+/// its links made of the request, and read between two of the session's own tokens as the issue
+/// hands them. The CONTROL is the peer's other token, read inside the issue each time. Turned red by
+/// a peer's answer handed ahead of the session's own (`Session::hand_token`), by a token both
+/// threads hand, or by one neither does (`GetRow::own_tokens_ahead`).
+#[cfg(all(feature = "liveliness-to-self", feature = "std"))]
+#[test]
+fn a_peers_answer_read_inside_the_issue_comes_after_the_own_tokens_once() {
+    for between_own_tokens in [false, true] {
+        each_seed(|seed| {
+            let case = format!("seed {seed:#x}, between two own tokens: {between_own_tokens}");
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
+                liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
+                ..config
+            }));
+            for key in ["demo/snap/a", "demo/snap/b", "demo/snap/both"] {
+                engine
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::token(()),
+                    )
+                    .expect("the engine has liveliness");
+            }
+            router.send(Command::HoldToken(10, "demo/snap/both"));
+            router.send(Command::HoldToken(11, "demo/snap/peer"));
+            sim.reads_until(&engine, "the router to hold its tokens", || {
+                router.seen(|s| s.held == 2)
+            });
+            let handed =
+                |engine: &Session<_, _>| engine.takes.pinned_replies.load(Ordering::SeqCst);
+            let before = handed(&engine);
+            let session = crate::EngineHold::downgrade(&engine);
+            let read_inside = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let told = read_inside.clone();
+            let reads = Box::new(move || {
+                /// The reads that bring the peer's answer at most.
+                const READS: usize = 64;
+                let engine = session.upgrade().expect("the test holds the session");
+                for _ in 0..READS {
+                    if handed(&engine) > before {
+                        break;
+                    }
+                    let _ = SessionDrive::read(&*engine, false);
+                }
+                told.store(handed(&engine) > before, Ordering::SeqCst);
+            });
+            if between_own_tokens {
+                engine.takes.mid_known_tokens.set(reads);
+            } else {
+                engine.takes.mid_issue.set(reads);
+            }
+            let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
+            assert_eq!(issued, Ok(2), "{case}: the peer and the session itself");
+            assert!(read_inside.load(Ordering::SeqCst), "CONTROL: {case}");
+            sim.reads_until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
+            let leg = leg.lock().unwrap();
+            let handed: Vec<&str> = leg.replies.iter().map(|(_, key, _)| key.as_str()).collect();
+            assert_eq!(
+                handed,
+                [
+                    "demo/snap/a",
+                    "demo/snap/b",
+                    "demo/snap/both",
+                    "demo/snap/peer"
+                ],
+                "{case}"
+            );
+        });
+    }
+}
+
+/// A snapshot whose links refuse it and whose group takes nothing is refused, its callback handed no
+/// token: a group with no member is asked nothing. Where a member is asked the call is taken, and the
+/// session's own tokens are handed before it returns, the member's after them. Turned red by own tokens
+/// handed while the groups are still to be asked (`answered_by_tables`), or by ones handed to none once
+/// a group took it.
+#[cfg(all(
+    feature = "liveliness-to-self",
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "push"
+))]
+#[test]
+fn own_tokens_wait_for_the_group_where_every_link_refuses() {
+    use super::sim::{SESSION_HOST, STAND_IN_AT};
+    use super::world_group::open_member_under;
+    use std::net::{IpAddr, Ipv4Addr};
+    use wz_capi_port::PeerLists;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::session_init_params::TxQueueConf;
+
+    const WAIT_US: u64 = 50_000;
+    /// The puts that fill the link at most.
+    const FILLS: usize = 4_096;
+    each_seed(|seed| {
+        for member_joined in [false, true] {
+            let case = format!("seed {seed:#x}, a member joined: {member_joined}");
+            let sim = Sim::new(seed);
+            let _router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
+            let engine = open_member_under(
+                &sim,
+                SESSION_HOST,
+                0xa1,
+                |config| {
+                    let stated = core::mem::replace(config, super::client_config());
+                    *config = stated
+                        .dial(vec![format!("tcp/{STAND_IN_AT}")])
+                        .with(|config| CoopConfig {
+                            liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
+                            tx_queue: TxQueueConf {
+                                wait_before_close_us: WAIT_US,
+                                wait_before_drop_us: WAIT_US,
+                                no_progress_us: None,
+                                expiry_keeps_session: true,
+                                ..config.tx_queue
+                            },
+                            ..config
+                        });
+                },
+                |_| {},
+            );
+            let _turned = sim.beside(&engine);
+            let declare = |engine: &Session<_, _>, key: &str| {
+                engine
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::token(()),
+                    )
+                    .expect("the engine has liveliness");
+            };
+            declare(&engine, "demo/snap/own");
+            let member = member_joined.then(|| {
+                let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+                let member = open_member_under(&sim, at, 0xc5, |_| {}, |_| {});
+                declare(&member, "demo/snap/member");
+                member
+            });
+            let _member_turned = member.as_ref().map(|member| sim.beside(member));
+            sim.turns_until("the link and the member", || {
+                engine.faces_up() == 1
+                    && engine.group_member_zids().len() == usize::from(member_joined)
+            });
+            sim.turns_to_rest();
+            sim.withhold_room(STAND_IN_AT);
+            let full = (0..FILLS).any(|_| {
+                let from_us = sim.clock().now_us();
+                let _ = engine.publish_on_wire_all(
+                    "demo/fill",
+                    &WireKey::literal(),
+                    &[b'f'; 512],
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Drop),
+                );
+                sim.clock().now_us() != from_us
+            });
+            assert!(full, "CONTROL: {case}: a put waits for the full link");
+            let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
+            if !member_joined {
+                assert_eq!(issued, Err(Refusal::Unavailable), "{case}");
+                let leg = leg.lock().unwrap();
+                assert!(leg.ended, "{case}: over as the call returns");
+                assert_eq!(leg.replies, [], "{case}: told by the call alone");
+                continue;
+            }
+            assert_eq!(issued, Ok(2), "{case}: the group and the session itself");
+            assert_eq!(
+                keys(&leg),
+                ["demo/snap/own"],
+                "{case}: before the call returns"
+            );
+            sim.turns_until("the snapshot to end", || leg.lock().unwrap().ended);
+            let leg = leg.lock().unwrap();
+            let handed: Vec<&str> = leg
+                .replies
+                .iter()
+                .filter(|(kind, ..)| *kind == ReplyKind::Put)
+                .map(|(_, key, _)| key.as_str())
+                .collect();
+            assert_eq!(handed, ["demo/snap/own", "demo/snap/member"], "{case}");
+        }
+    });
+}
+
 /// A build that addresses no get to one node refuses a snapshot addressed to one by name, asks
 /// nobody and lets the callback go in the call: it never asks every node instead. The CONTROL is
 /// the same snapshot addressed to none, which is asked. Turned red by a node the engine drops
