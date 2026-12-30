@@ -25,7 +25,7 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::wire_id::EntityId;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP, TURN_MS};
-use super::group_wire::{beacon, beacon_at, hand_in, walk_datagram};
+use super::group_wire::{asks_what_stands, beacon, beacon_at, hand_in, walk_datagram};
 use super::sim::{each_seed, Sim};
 use super::{rejoined_after, CatchAll};
 use crate::EngineHold;
@@ -151,17 +151,20 @@ fn watch_alive(session: &WorldMember, key: &str) -> Arc<Mutex<Vec<bool>>> {
 
 /// How many times `member` asked the group for all its members declared.
 fn asks_of(network: &Network, member: u8) -> usize {
-    asks_like(network, member, |current, future| current && future)
+    asks_like(network, member, asks_what_stands)
 }
 
 /// How many times `member` asked the group for any of what its members declared and hold.
 fn asks_that_stand_of(network: &Network, member: u8) -> usize {
-    asks_like(network, member, |current, _| current)
+    asks_like(network, member, |asked| asked.c())
 }
 
-/// How many of the Interests `member` sent the group are `like` so, by whether each asks for what
-/// stands and whether for what is to come.
-fn asks_like(network: &Network, member: u8, like: impl Fn(bool, bool) -> bool) -> usize {
+/// How many of the Interests `member` sent the group are `like` so.
+fn asks_like(
+    network: &Network,
+    member: u8,
+    like: impl Fn(&wz_session_core::transport_profile::owned::InterestOwned) -> bool,
+) -> usize {
     let mut asks = 0;
     for (from, datagram) in &*network.datagrams.lock().unwrap() {
         if *from != member {
@@ -169,7 +172,7 @@ fn asks_like(network: &Network, member: u8, like: impl Fn(bool, bool) -> bool) -
         }
         walk_datagram(datagram, |message| {
             if let Some(NetworkMessage::Interest(asked)) = message {
-                asks += usize::from(like(asked.c(), asked.f()));
+                asks += usize::from(like(&asked));
             }
         });
     }
