@@ -109,6 +109,60 @@ impl Heard {
     }
 }
 
+/// A callback an owner runs keeps the hold of every link's transmit: the owner turns no other face
+/// of the session until the hold is let go of, keeps both, and then hands what each held. Turned
+/// red by an owner's pass that goes on past the call (`Session::own_pass`), which hands the other
+/// face's sample under the hold, or one that ends as a closed session's and gives its faces back.
+#[cfg(wz_transmit_hold)]
+#[test]
+fn an_owner_whose_callback_keeps_the_hold_turns_no_face_until_the_let_go() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        let near = world_client(&sim, &endpoint, 3, 0xd3);
+        let far = world_client(&sim, &endpoint, 4, 0xd4);
+        sim.turns_until("CONTROL: both faces owned", || owned(&listener) == 2);
+        let engine = Mutex::new(Some(listener.engine_hold()));
+        let heard = Arc::new(AtomicUsize::new(0));
+        let count = heard.clone();
+        listener
+            .declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        if let Some(engine) = engine.lock().unwrap().take() {
+                            assert_eq!(SessionDrive::hold_transmit(&*engine, true, 0), Ok(()));
+                        }
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        sim.turns_to_rest();
+        put(&near, KEY, b"near");
+        put(&far, KEY, b"far");
+        // What the far face holds stays ready, so the world does not rest while the hold is kept.
+        for _ in 0..16 {
+            sim.turn();
+        }
+        assert_eq!(heard.load(Ordering::SeqCst), 1, "seed {seed:#x}");
+        assert_eq!(owned(&listener), 2, "seed {seed:#x}: the owner keeps both");
+        // The world turns the owner on this thread, so the hold is this thread's to let go of.
+        assert_eq!(
+            SessionDrive::hold_transmit(&*listener, false, 0),
+            Ok(()),
+            "seed {seed:#x}"
+        );
+        sim.turns_until("the other face's sample", || {
+            heard.load(Ordering::SeqCst) == 2
+        });
+        assert_eq!(listener.faces_up(), 2, "seed {seed:#x}");
+    });
+}
+
 /// A session closed from inside a subscriber's call in an owner's turn, one of its links with no room
 /// for its Close: while that close waits for the room, a turn of the session's driver, as another
 /// worker makes it, takes the session's lock and gives its worker back with a wait, and a second

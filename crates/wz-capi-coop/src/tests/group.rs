@@ -11576,6 +11576,60 @@ mod in_place {
         SessionDrive::close(&*session);
     }
 
+    /// A callback of a group's record keeps the hold of every link's transmit: the step hands no
+    /// record after it and answers as one of the holding thread, and the steps after the let go hand
+    /// the rest of the datagram, once each and in order. Turned red by a group's step that reads on
+    /// past the call (`DirectSink::takes_another`), whose answers wait for its own thread's hold.
+    #[cfg(wz_transmit_hold)]
+    #[test]
+    fn a_groups_record_whose_callback_keeps_the_hold_is_the_last_of_its_step() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+        use wz_capi_port::{StepRefused, SubscriberSink};
+        use wz_session_core::sink::SampleRef;
+
+        const KEYS: [&str; 3] = ["demo/kept/a", "demo/kept/b", "demo/kept/c"];
+        let network = Arc::new(Network::default());
+        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+        // The records handed, a digit each in the order they came: the place of its key, from 1.
+        let handed = Arc::new(AtomicUsize::new(0));
+        let (into, reach) = (Arc::clone(&handed), crate::EngineHold::downgrade(&session));
+        session
+            .declare_entity_on_wire(
+                "demo/kept/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let place = KEYS.iter().position(|key| *key == sample.keyexpr);
+                        let digit = place.expect("a key of the datagram") + 1;
+                        into.store(into.load(SeqCst) * 10 + digit, SeqCst);
+                        if digit == 1 {
+                            let engine = reach.upgrade().expect("the session of its callback");
+                            assert_eq!(SessionDrive::hold_transmit(&*engine, true, 0), Ok(()));
+                        }
+                    }),
+                ),
+            )
+            .expect("a session with ids left declares");
+        let mut datagram = beacon(7);
+        datagram.extend_from_slice(&frame_of_puts(0, &KEYS));
+        hand_in(&network, 1, 7, &datagram);
+        let refused = (0..200).find_map(|_| SessionDrive::step_once(&*session, 0).err());
+        assert_eq!(refused, Some(StepRefused::ReadUnderWay));
+        assert_eq!(handed.load(SeqCst), 1, "no record after the call");
+        assert_eq!(SessionDrive::hold_transmit(&*session, false, 0), Ok(()));
+        for _ in 0..200 {
+            if handed.load(SeqCst) >= 100 {
+                break;
+            }
+            SessionDrive::step_once(&*session, 0).expect("the session steps");
+        }
+        assert_eq!(handed.load(SeqCst), 123, "each record once, in order");
+        SessionDrive::close(&*session);
+    }
+
     /// A member's datagrams of samples hand none of the face's tables out to a write: the member
     /// the walk names ahead of each datagram's records is read by no plane and is not dispatched,
     /// so a stream of samples leaves every answer read off the peers' declarations standing and

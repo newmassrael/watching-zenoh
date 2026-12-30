@@ -3209,12 +3209,14 @@
 
 # The same module with the two ends of a query (`tests::group::asked::`, compiled with `query`
 # and `queryable`): a get of the group is answered by a member's queryable and ends with its
-# Final, and one asked while the group holds no member asks nobody.
+# Final, and one asked while the group holds no member asks nobody. A record whose callback keeps
+# the hold of every link's transmit (`transmit-hold`) is the last of its step.
 "wz-capi-coop:tests::group:::5925a59e" = "wz-capi-coop|hook|tests::group::|"
 "wz-capi-coop:tests::group:::5925a59e app-transport" = ""
 "wz-capi-coop:tests::group:::5925a59e group" = ""
 "wz-capi-coop:tests::group:::5925a59e query" = ""
 "wz-capi-coop:tests::group:::5925a59e queryable" = ""
+"wz-capi-coop:tests::group:::5925a59e transmit-hold" = ""
 
 # The multicast groups a session joins (`tests::group::`), compiled with `group` beside
 # `app-transport`, whose links over a transport the program supplies are what the module's
@@ -3889,6 +3891,22 @@
 "wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb replay-cache" = ""
 "wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb std" = ""
 "wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb threads" = ""
+
+# What a run of them left as a callback keeps the hold of every link's transmit (`transmit-hold`).
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941" = "wz-capi-coop|hook|tests::held_puts::puts_left_as_a_callback_keeps_the_hold|"
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 -default" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 key-matching-listener" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 link-facts" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 listen" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 local-queryable" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 push" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 query" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 queryable" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 reader-never-waits" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 replay-cache" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 std" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 threads" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 transmit-hold" = ""
 
 # A publisher gated on each link by its history (`link-history-gate`), in the world: the links
 # that come up after the gate, opened by an answer over the link or by the wait, and a put the
@@ -4885,7 +4903,7 @@
 # What the seat of a read team leaves to the pool's owners, and what each end of an owned face
 # makes them do, the team turned by the simulated world (`tests::owned_faces`), in the team's
 # form whose owners a driver turns (`driven-reader`), with the periodic jobs one of them runs
-# (`ticker`).
+# (`ticker`) and the hold of every link's transmit an owner's callback keeps (`transmit-hold`).
 "wz-capi-coop:tests::owned_faces:::1e8d5006" = "wz-capi-coop|hook|tests::owned_faces::|"
 "wz-capi-coop:tests::owned_faces:::1e8d5006 driven-reader" = ""
 "wz-capi-coop:tests::owned_faces:::1e8d5006 listen" = ""
@@ -4893,6 +4911,7 @@
 "wz-capi-coop:tests::owned_faces:::1e8d5006 queryable" = ""
 "wz-capi-coop:tests::owned_faces:::1e8d5006 read-team" = ""
 "wz-capi-coop:tests::owned_faces:::1e8d5006 ticker" = ""
+"wz-capi-coop:tests::owned_faces:::1e8d5006 transmit-hold" = ""
 "wz-capi-coop:tests::owned_faces:::1e8d5006 wz-session-core/limits-zenoh" = ""
 
 # Whom an answer that waits for the room of a link another reader waits on wakes (`replay-cache`,
@@ -5996,6 +6015,16 @@
 # (`wz_transmit_hold`), the form of the defaults; a build without it runs the refusal there.
 "wz-capi-coop:tests::transmit_hold:::706d3397" = "wz-capi-coop|hook|tests::transmit_hold::|"
 "wz-capi-coop:tests::transmit_hold:::706d3397 transmit-hold" = ""
+
+# The same module in the form whose rows are more than the dial role's: a pass over two faces, a
+# face's arrival told to a watcher, a query's Final and the periodic jobs, each after a callback
+# that keeps the hold.
+"wz-capi-coop:tests::transmit_hold:::71d17541" = "wz-capi-coop|hook|tests::transmit_hold::|"
+"wz-capi-coop:tests::transmit_hold:::71d17541 connectivity" = ""
+"wz-capi-coop:tests::transmit_hold:::71d17541 listen" = ""
+"wz-capi-coop:tests::transmit_hold:::71d17541 queryable" = ""
+"wz-capi-coop:tests::transmit_hold:::71d17541 ticker" = ""
+"wz-capi-coop:tests::transmit_hold:::71d17541 transmit-hold" = ""
 "wz-capi-coop:tests::transport_mode:::5a689b87" = "wz-capi-coop|hook|tests::transport_mode::|"
 "wz-capi-coop:tests::transport_mode:::5a689b87 connectivity" = ""
 "wz-capi-coop:tests::transport_mode:::5a689b87 listen" = ""
