@@ -56,7 +56,13 @@ pub(crate) use handle_word::{behind, bytes_arg, free_held, locked, utf8_arg};
 ))]
 pub(crate) use wz_host_sync::ThreadsMutex;
 
-pub(crate) use crate::refusal_slot::{clear_refusal, write_refusal};
+pub(crate) use crate::refusal_slot::clear_refusal;
+#[cfg(any(
+    feature = "instance-key",
+    feature = "message-payload",
+    feature = "transfer-endpoint"
+))]
+pub(crate) use crate::refusal_slot::write_refusal;
 
 /// The value a lock held, the lock gone, as [`locked`] reads it.
 #[cfg(any(
