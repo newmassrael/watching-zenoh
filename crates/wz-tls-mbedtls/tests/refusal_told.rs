@@ -281,8 +281,8 @@ fn a_peer_that_refuses_this_ends_certificate_after_the_dial_is_told_once() {
     }
     assert_eq!(
         TOLD.take(),
-        ["tls: the peer refused this end with alert 48"],
-        "told of its unknown authority"
+        ["tls: the peer refused this end with alert 51"],
+        "the two roots share a name, so the peer finds its own and the signature wrong"
     );
 }
 
