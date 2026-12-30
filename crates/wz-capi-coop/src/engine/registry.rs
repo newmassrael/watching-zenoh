@@ -2014,7 +2014,12 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         if let Some(interest_id) = ended {
             core::hint::cold_path();
             let interest_id = wz_session_core::wire_id::interest_id_as_read(interest_id);
-            self.end_snapshot_leg(face, interest_id);
+            self.end_snapshot_leg(
+                face,
+                #[cfg(feature = "group")]
+                declare.sender(),
+                interest_id,
+            );
             // The last leg ends the get, which the hold's end hands out.
             came = came | DeclareCame::MOVED;
         }
@@ -2092,6 +2097,8 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         if let Some(response_final) = record.response_final() {
             self.end_get_leg(
                 face,
+                #[cfg(feature = "group")]
+                record.sender(),
                 #[cfg(wz_group_senders)]
                 sender,
                 #[cfg(feature = "group")]
@@ -2111,10 +2118,15 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     fn end_get_leg(
         &mut self,
         face: HeldFace,
+        #[cfg(feature = "group")] tag: u64,
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         rid: wz_session_core::wire_id::RequestId,
     ) {
         if let Some(get) = wz_session_core::session_tables::get_of_request(rid) {
+            #[cfg(feature = "group")]
+            if tag != 0 {
+                self.app.tables.end_member(get, face.at(), tag);
+            }
             // A get already ended or retired has no leg left to end: nothing to say. A get that
             // takes one member's answers alone is ended by that member's Final alone.
             #[cfg(wz_group_senders)]
@@ -2135,11 +2147,16 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     fn end_snapshot_leg(
         &mut self,
         face: HeldFace,
+        #[cfg(feature = "group")] tag: u64,
         interest_id: wz_session_core::wire_id::InterestId,
     ) {
         let tables = &mut self.app.tables;
         // An Interest of another kind (a subscriber's, a filter's) is no snapshot's.
         if let Some(get) = tables.snapshot_get(interest_id) {
+            #[cfg(feature = "group")]
+            if tag != 0 {
+                tables.end_member(get, face.at(), tag);
+            }
             // A Final of a face the snapshot was not asked of is stray: nothing to say.
             let _ = tables.answer_leg(get, face.at());
         }

@@ -18,7 +18,8 @@ use super::{
 };
 use crate::bounded::Storage;
 use crate::reply_sink::{
-    link_full_reply, link_lost_reply, not_linked_reply, reply_lost_reply, timeout_reply, ReplyRef,
+    answer_cut_reply, link_full_reply, link_lost_reply, not_linked_reply, reply_lost_reply,
+    timeout_reply, ReplyRef,
 };
 use crate::slot_map::Removal;
 use crate::wire_id::RequestId;
@@ -109,8 +110,8 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
 impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
     /// What the get is handed where it ended short of a Final it was owed, after what it held and
     /// before its end, once: zenoh's timeout reply where its deadline ended it, else the word of what
-    /// cut it first, that a link of it ended or did not take its request or that a reply of it was
-    /// lost, else that a link was still to be opened where nobody answered it. `None` for a get every Final and reply of came, for one a pick
+    /// cut it first, that a link of it ended or did not take its request, that a reply of it was
+    /// lost or that a message lost may have been one, else that a link was still to be opened where nobody answered it. `None` for a get every Final and reply of came, for one a pick
     /// stopped, and in a session that tells none. `rid` is the get's id ([`super::request_of`]),
     /// which its caller made for what the get held.
     pub fn cut_reply(&self, rid: RequestId) -> Option<ReplyRef<'static>> {
@@ -118,6 +119,7 @@ impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
             GetFate::TimedOut => timeout_reply(rid),
             GetFate::Unasked => link_full_reply(rid),
             GetFate::Short => reply_lost_reply(rid),
+            GetFate::Holed => answer_cut_reply(rid),
             GetFate::Unlinked => not_linked_reply(rid),
             _ => link_lost_reply(rid),
         })

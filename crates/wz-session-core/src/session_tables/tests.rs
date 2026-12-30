@@ -6725,6 +6725,101 @@ fn a_get_is_told_of_a_reply_lost_by_a_face_that_owes_it() {
     }
 }
 
+/// Every standing get a face owes an answer is told at its end that a reply was lost where the face
+/// lost messages nobody knows the kind of; a get it was not asked, or whose answer it ended already,
+/// is not. Turned red by a loss that marks the first get it finds alone, or one the face owes nothing
+/// (`SessionTables::miss_replies`).
+#[cfg(feature = "storage-profile")]
+#[test]
+fn each_get_a_face_owes_is_told_of_messages_it_lost() {
+    let mut tables = keys_open(latched_tables());
+    let mut begin = |n: u32, at: usize| {
+        let get = tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::None,
+                    deadline: u64::MAX,
+                },
+                latched(n),
+            )
+            .unwrap()
+            .handle;
+        assert!(tables.owe_leg(get, at, crate::get_legs::LegOwes::Final));
+        get
+    };
+    let gets = [
+        (begin(1, ASKED_AT), ASKED_AT),
+        (begin(2, ASKED_AT + 1), ASKED_AT + 1),
+        (begin(3, ASKED_AT), ASKED_AT),
+    ];
+    tables.miss_replies(ASKED_AT, None, 0);
+    let told = gets.map(|(get, at)| {
+        assert_eq!(tables.answer_leg(get, at), Some(LegEnded::Over));
+        tables.miss_replies(at, None, 0);
+        let claim = tables.take_ended_gets().expect("the get ended");
+        let taken = tables
+            .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
+            .expect("no call of it runs");
+        taken
+            .cut_reply(request_of(get))
+            .map(|reply| flat_bytes(&reply.payload))
+    });
+    let cut = crate::session_tables::get_row::MAY_TELL_CUT;
+    let cut = cut.then(|| b"the answer was cut short".to_vec());
+    assert_eq!(told, [cut.clone(), None, cut]);
+}
+
+/// A loss of a group's member cuts the gets that member still owes alone: not one its Final came for,
+/// nor one asked before it came, though the group owes it for another. A member of a row past those
+/// told apart is taken to owe while its group does, and the members of a group asked in another get's
+/// row owe that one. Turned red by a member's Final or its coming that marks no row
+/// (`SessionTables::end_member`, `SessionTables::member_came`), by a mark of one member read as
+/// another's, or by one past the row's bits read as one of them (`MembersOver::at`).
+#[cfg(all(feature = "storage-profile", feature = "session-multicast"))]
+#[test]
+fn a_members_loss_cuts_the_gets_it_owes_alone() {
+    use crate::get_legs::LegOwes;
+    /// The rows of the group's members are counted from one.
+    const ENDS: u64 = 1;
+    const OWES: u64 = 2;
+    const COMES: u64 = 3;
+    const FAR: u64 = 25;
+    let mut told = Vec::new();
+    for loses in [ENDS, COMES, OWES, FAR] {
+        let mut tables = keys_open(latched_tables());
+        let begin = |tables: &mut LatchedTables, n: u32| {
+            let ask = PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                deadline: u64::MAX,
+            };
+            let get = tables.begin_get(ask, latched(n)).unwrap().handle;
+            assert!(tables.owe_leg(get, ASKED_AT, LegOwes::Members(2)));
+            get
+        };
+        let get = begin(&mut tables, 1);
+        tables.end_member(get, ASKED_AT, ENDS);
+        assert_eq!(tables.answer_leg(get, ASKED_AT), Some(LegEnded::Owed));
+        tables.member_came(ASKED_AT, COMES);
+        let after = begin(&mut tables, 2);
+        tables.miss_replies(ASKED_AT, None, loses);
+        let cut = [get, after].map(|get| {
+            let row = tables.kept_pending_get(get).expect("the get stands");
+            row.over() == GetFate::Holed
+        });
+        told.push(cut);
+    }
+    let may = crate::session_tables::get_row::MAY_TELL_CUT;
+    assert_eq!(
+        told,
+        [[false, may], [false, may], [may, may], [may, may]],
+        "of the get asked first and of the one after"
+    );
+}
+
 /// A get of a claim a call of which runs is not taken but left to that call: its row stands, what it
 /// held with it, the call's end answers that it is owed more, and a take of what was left then
 /// hands its callback back, what it held lent whole and its timeout told. The lent rows stay out of
