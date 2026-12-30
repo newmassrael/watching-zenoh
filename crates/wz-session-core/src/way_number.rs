@@ -34,7 +34,7 @@ use core::num::NonZeroU16;
 
 use wz_heap::Block;
 
-use crate::ext_nodeid::EXT_ENC_Z64;
+use crate::ext_header::EXT_ENC_Z64;
 
 /// The extension's header, with no other extension after it on its chain.
 pub const WAY_NUMBER_EXT_HEADER: u8 = 0x0b | EXT_ENC_Z64;

@@ -80,10 +80,10 @@ class ElfError(Exception):
 
 
 class Section:
-    __slots__ = ("name", "kind", "offset", "size", "link", "flags", "addr")
+    __slots__ = ("name", "kind", "offset", "size", "link", "flags", "addr", "align")
 
     def __init__(self, name: str, kind: int, offset: int, size: int, link: int, flags: int = 0,
-                 addr: int = 0) -> None:
+                 addr: int = 0, align: int = 1) -> None:
         self.name = name
         self.kind = kind
         self.offset = offset
@@ -93,6 +93,8 @@ class Section:
         # (SHF_COMPRESSED), and where it is loaded.
         self.flags = flags
         self.addr = addr
+        # sh_addralign, whose 0 the format reads as 1.
+        self.align = max(align, 1)
 
 
 class Note:
@@ -128,12 +130,12 @@ def sections(data: bytes) -> list[Section]:
         head = _span(data, 0, 64, "the ELF header")
         (shoff,) = struct.unpack_from(end + "Q", head, 0x28)
         shentsize, shnum, shstrndx = struct.unpack_from(end + "HHH", head, 0x3A)
-        shdr = end + "IIQQQQI"
+        shdr = end + "IIQQQQIIQ"
     else:
         head = _span(data, 0, 52, "the ELF header")
         (shoff,) = struct.unpack_from(end + "I", head, 0x20)
         shentsize, shnum, shstrndx = struct.unpack_from(end + "HHH", head, 0x2E)
-        shdr = end + "IIIIIII"
+        shdr = end + "IIIIIIIII"
     if shnum == 0:
         return []
     need = struct.calcsize(shdr)
@@ -143,18 +145,18 @@ def sections(data: bytes) -> list[Section]:
     for i in range(shnum):
         entry = _span(data, shoff + i * shentsize, need, f"section header {i}")
         fields = struct.unpack_from(shdr, entry, 0)
-        # name, type, flags, addr, offset, size, link
-        raw.append((fields[0], fields[1], fields[4], fields[5], fields[6], fields[2], fields[3]))
+        # name, type, flags, addr, offset, size, link, info, addralign
+        raw.append((fields[0], fields[1], fields[4], fields[5], fields[6], fields[2], fields[3], fields[8]))
     if shstrndx >= len(raw):
         raise ElfError("the section name table index is outside the section headers")
     names = _span(data, raw[shstrndx][2], raw[shstrndx][3], "the section name table")
     out = []
-    for name_off, kind, offset, size, link, flags, addr in raw:
+    for name_off, kind, offset, size, link, flags, addr, align in raw:
         stop = names.find(b"\x00", name_off)
         if name_off >= len(names) or stop < 0:
             raise ElfError("a section name is outside the name table")
         out.append(Section(names[name_off:stop].decode("utf-8", "replace"), kind, offset, size, link,
-                           flags, addr))
+                           flags, addr, align))
     return out
 
 
@@ -722,6 +724,10 @@ def _selftest() -> int:
         got = describe(elf)
         expect(f"{label}: the header facts", got["class"] == cls and got["machine"] == "aarch64")
         expect(f"{label}: needed in order", got["needed"] == ["libc.so.6", "libm.so.6"])
+        # Red if another field of a section's header is read as its alignment, or its 0 as none.
+        expect(f"{label}: a section's alignment",
+               {s.name: s.align for s in sections(elf) if s.name in ("", ".dynstr", ".shstrtab")}
+               == {"": 1, ".dynstr": 4, ".shstrtab": 1})
         expect(f"{label}: soname, runpath, rpath",
                (got["soname"], got["runpath"], got["rpath"]) == ("libx.so", "$ORIGIN", "/r"))
         expect(f"{label}: interpreter", got["interpreter"] == "/lib/ld-linux-aarch64.so.1")

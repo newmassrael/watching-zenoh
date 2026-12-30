@@ -6660,8 +6660,12 @@ mod alive {
                 }
                 assert_eq!(taken(&heard), [], "a later frame: {later_frame}");
                 assert_eq!(asked().len(), 2, "heard whole, asked no more");
-                assert_eq!(token_asks_of(&network, 1), [], "nor for tokens");
-                assert_eq!(asks_of(&network, 1, false), [], "nor is any ended");
+                assert_eq!(token_asks_of(&network, 1), [] as [u64; 0], "nor for tokens");
+                assert_eq!(
+                    asks_of(&network, 1, false),
+                    [] as [u64; 0],
+                    "nor is any ended"
+                );
                 let says = fx::declare_envelope_decl_token(fx::decl_token(5, 0, Some(OF_TWO)));
                 let says = encode_frame_with_declare(after.into(), fx::stamped(says), true);
                 hand_in(&network, 1, MEMBER, &says);
@@ -6729,7 +6733,11 @@ mod alive {
                 turns.for_ms(PAST_LEASE_MS);
                 let told = [(Put, SHARED.to_owned()), (Delete, SHARED.to_owned())];
                 assert_eq!(taken(&heard), told, "CONTROL: {case}");
-                assert_eq!(token_asks_of(&network, 1), [], "CONTROL: {case}");
+                assert_eq!(
+                    token_asks_of(&network, 1),
+                    [] as [u64; 0],
+                    "CONTROL: {case}"
+                );
 
                 let mut next = match sent {
                     Sent::Nothing | Sent::BackBehindTheJoin => 1,
@@ -7128,7 +7136,7 @@ mod alive {
                             u8::try_from(answer(&network, MEMBER, ask, next.into(), &[])).unwrap();
                     }
                 }
-                assert_eq!(token_asks_of(&network, 1), [], "{case}");
+                assert_eq!(token_asks_of(&network, 1), [] as [u64; 0], "{case}");
                 assert_eq!(taken(&heard), [], "{case}");
                 SessionDrive::close(&*session);
             }
@@ -7281,7 +7289,11 @@ mod alive {
                 turns.for_ms(2_500);
             }
             assert_eq!(taken(&heard), [(Put, SHARED.to_owned())]);
-            assert_eq!(token_asks_of(&network, 1), [], "asked for none it says");
+            assert_eq!(
+                token_asks_of(&network, 1),
+                [] as [u64; 0],
+                "asked for none it says"
+            );
             opens_anew(&network, ANOTHER, 0, &[(4, SHARED)]);
             turns.for_ms(50);
             assert_eq!(taken(&heard), [(Put, SHARED.to_owned())], "CONTROL");
@@ -7338,7 +7350,7 @@ mod alive {
                     turns.for_ms(JOIN_MS);
                 }
                 assert_eq!(taken(&heard), [(Delete, OF_TWO.to_owned())], "{answers}");
-                assert_eq!(token_asks_of(&network, 1), [], "{answers}");
+                assert_eq!(token_asks_of(&network, 1), [] as [u64; 0], "{answers}");
                 turns.for_ms(8 * JOIN_MS);
                 let gone = [(Delete, SHARED.to_owned())];
                 assert_eq!(taken(&heard), gone, "CONTROL: {answers}");
@@ -7411,7 +7423,11 @@ mod alive {
             }
             let by_the_lease = [1, 3, 5, 7, 15, 23, 31, 39, 47, 55, 63, 71, 79];
             assert_eq!(asked_at, by_the_lease, "seed {seed:#x}");
-            assert_eq!(asks_of(&network, 1, false), [], "none is to be ended");
+            assert_eq!(
+                asks_of(&network, 1, false),
+                [] as [u64; 0],
+                "none is to be ended"
+            );
             turns.for_ms(8 * EIGHTH_MS as u64);
             let asks = asked().len();
             turns.for_ms(24 * EIGHTH_MS as u64);

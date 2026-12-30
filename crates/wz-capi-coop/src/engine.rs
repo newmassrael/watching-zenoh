@@ -3357,6 +3357,35 @@ fn session_zid(
     }
 }
 
+/// Whether the session's entities are numbered from a place its opening draws
+/// (`wz_session_core::wire_id::RequestNames::entities_from`), so that no id of theirs is another's.
+///
+/// Where its zid is not one the opening drew, the config's own or one derived of the node's address, a
+/// session of the node before this one may have had it. What names an entity to a peer is the zid and
+/// its id, so with ids from 1 again a publisher that started again is, to every subscriber, the one
+/// before with its numbers gone back: the id is to say which life of the node it is of, as an
+/// incarnation number does.
+///
+/// Where the session joins a group too: a zenoh-pico member keeps what every member declared in one
+/// table, by the id alone (`vendor/zenoh-pico/src/session/liveliness.c` @
+/// `ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;`).
+#[cfg(any(feature = "group", feature = "advanced"))]
+fn counts_apart(
+    config: &CoopConfig,
+    policy: &SessionPolicy,
+    endpoints: &OpenEndpoints<'_>,
+) -> bool {
+    let drew = matches!(
+        policy.zid_derivation(),
+        wz_session_core::policy::ZidDerivation::Random
+    );
+    #[cfg(feature = "group")]
+    let joins = !endpoints.groups.is_empty();
+    #[cfg(not(feature = "group"))]
+    let (joins, _) = (false, endpoints);
+    config.zid.is_some() || !drew || joins
+}
+
 /// The bound of the node clock the session opened with `config`, whose zid is `zid`, asks for,
 /// resolved before the open takes anything ([`write_node_clock`] builds the clock over it where the
 /// engine keeps it); none where it asks for no clock. Refused where the clock's bound is one it
@@ -4146,6 +4175,9 @@ impl Standing {
     /// that ran still where that close waits for none.
     #[cfg(feature = "threads")]
     const ENDED: u8 = 2;
+    /// The last stage: the session was released, no call of it runs and no row of it holds a link,
+    /// which stays so, as a released session begins none. A close from here on returns at its door.
+    const OVER: u8 = 7;
 
     fn new() -> Self {
         #[cfg(feature = "app-transport")]
@@ -4165,6 +4197,12 @@ impl Standing {
         #[cfg(feature = "app-transport")]
         let word = StandingWord::stage(word);
         word
+    }
+
+    /// Whether no close of the session has anything left to do ([`Self::OVER`]).
+    #[inline(always)]
+    fn over(&self) -> bool {
+        self.stage() == Self::OVER
     }
 
     /// Whether the session's close is under way ([`Self::CLOSING`]) and did not release it yet:
@@ -4382,20 +4420,21 @@ fn walk_hold() -> Option<Box<dyn FnOnce()>> {
 
 #[cfg(all(test, wz_host_listen_tests))]
 std::thread_local! {
-    /// What the next step of a link on this thread runs once it read what its face owes
+    /// What the next step of a link or a group on this thread runs once it read what its row owes
     /// ([`hold_debts_with`]).
     static DEBTS_HOLD: core::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { core::cell::RefCell::new(None) };
 }
 
-/// Have the next step of a link on this thread run `hold` once, between its read of what the face
-/// owes and the due it leaves (`direct::Session::walk`): where a cause on another thread may come.
+/// Have the next step of a link or a group on this thread run `hold` once, between its read of what
+/// the row owes and the due it leaves (`direct::Session::walk`, `direct::Session::group_step`): where
+/// a cause on another thread may come.
 #[cfg(all(test, wz_host_listen_tests))]
 pub(crate) fn hold_debts_with(hold: impl FnOnce() + 'static) {
     DEBTS_HOLD.with(|held| *held.borrow_mut() = Some(Box::new(hold)));
 }
 
-/// Run the hold a test set for the step of a link under way ([`hold_debts_with`]).
+/// Run the hold a test set for the step under way ([`hold_debts_with`]).
 #[cfg(all(test, wz_host_listen_tests))]
 fn run_debts_hold() {
     if let Some(hold) = DEBTS_HOLD.with(|held| held.borrow_mut().take()) {
@@ -4541,6 +4580,8 @@ pub(crate) struct Takes {
     /// The turns of a close's drain that left it waiting for a link's room (`Session::drain_links`).
     #[cfg(all(feature = "std", any(feature = "listen", feature = "group")))]
     pub(crate) drain_waits: core::sync::atomic::AtomicUsize,
+    /// The closes that found something left of the session to close (`Standing::OVER`).
+    pub(crate) closes_run: core::sync::atomic::AtomicUsize,
     /// The times a close offered its links and groups what they hold, and looked at what they are owed
     /// past that (`Session::write_rows_left`).
     pub(crate) last_offers: core::sync::atomic::AtomicUsize,
@@ -4891,14 +4932,6 @@ pub(crate) struct Takes {
     /// of two peers' sends.
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     pub(crate) owes_every_face: core::sync::atomic::AtomicBool,
-    /// Set by a test so that a read that leads a pass whose wait found a link's input holds it in
-    /// the seat until cleared (`direct`), before the pass claims a face.
-    #[cfg(all(
-        feature = "std",
-        wz_leaders,
-        any(feature = "listen", feature = "group")
-    ))]
-    pub(crate) holds_input_passes: core::sync::atomic::AtomicBool,
     /// The passes of the read task that ended, their faces turned and the session's own entry
     /// served (`direct::Session::end_pass`): what a pass counted is read whole once it ended.
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -4914,13 +4947,6 @@ pub(crate) struct Takes {
     /// for it (`direct`).
     #[cfg(all(feature = "std", feature = "udp-listen"))]
     pub(crate) ports_kept_out: core::sync::atomic::AtomicBool,
-    /// Whether a pass was held so (`Takes::holds_input_passes`).
-    #[cfg(all(
-        feature = "std",
-        wz_leaders,
-        any(feature = "listen", feature = "group")
-    ))]
-    pub(crate) input_pass_held: core::sync::atomic::AtomicBool,
     /// The faces the seat gave to a thread of the read team (`owners`).
     #[cfg(wz_owners)]
     pub(crate) faces_owned: core::sync::atomic::AtomicUsize,
@@ -15680,6 +15706,10 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// Whether some peer of the session is a router, as its face's facts name it.
     fn has_router_peer(&self) -> bool;
 
+    /// Whether a row of the session holds a link still.
+    #[cfg(any(feature = "threads", feature = "link-facts"))]
+    fn holds_a_link(&self) -> bool;
+
     /// The Router of a face past the dial role's, over the session's chain buffers, made where the
     /// face's read slot is made at its place's first face or its group's join
     /// (`make_face_row`); `None` where the session's policy rejoins in the links' own buffers.
@@ -15810,6 +15840,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn has_router_peer(&self) -> bool {
         router_among(&self.faces)
+    }
+
+    #[cfg(any(feature = "threads", feature = "link-facts"))]
+    fn holds_a_link(&self) -> bool {
+        (self.faces.placed()).any(|(_, place)| place.link.placed().is_some())
     }
 
     #[cfg(all(
@@ -19170,15 +19205,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // takes its cell, and of the texts to listen on as the open writes them below.
         let mut entropy = entropy;
         let wire = session_zid(config, policy, endpoints, &mut entropy)?;
-        // Where a session that joins a group counts its entities from: a zenoh-pico member keeps what
-        // every member declared in one table, by the id alone
-        // (`vendor/zenoh-pico/src/session/liveliness.c` @
-        // `ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;`), so the
-        // members' ids are to be apart, and those of a node that opens again under its zid from the
-        // ones it gave before. A source that gives nothing leaves the place the zid's alone. A
-        // session of links alone counts from 1.
-        #[cfg(feature = "group")]
-        let entities_from = (!endpoints.groups.is_empty()).then(|| {
+        // Where the session counts its entities from, one that counts apart (`counts_apart`). A source
+        // that gives nothing leaves the place the zid's alone. Any other counts from 1.
+        #[cfg(any(feature = "group", feature = "advanced"))]
+        let entities_from = counts_apart(config, policy, endpoints).then(|| {
             let drawn = entropy.try_next_u64().map_or(0, |drawn| drawn as u32);
             wz_session_core::wire_id::RequestNames::entities_from(wire.as_slice(), drawn)
         });
@@ -19443,7 +19473,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let seeded = tables_mut(&mut app).seed_generations(row.floor());
             debug_assert!(seeded, "the session declared nothing before its tables");
         }
-        #[cfg(feature = "group")]
+        #[cfg(any(feature = "group", feature = "advanced"))]
         if entities_from.is_some() {
             tables_mut(&mut app).entity_ids_from(entities_from);
         }
@@ -25840,16 +25870,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// callbacks hold once the close returned, as zenoh-pico's waits for its session's callbacks to
     /// be dropped (`vendor/zenoh-pico/src/session/utils.c` @
     /// `_z_sync_group_wait(&zn->_callback_drop_sync_group);`). One made inside an undeclaration's
-    /// drop waits for no such drop, its own among them; at once inside a delivery.
+    /// drop waits for no such drop, its own among them; at once inside a delivery. Whether it waited
+    /// for everything.
     #[cfg(feature = "threads")]
-    fn join_rest(&self) {
+    fn join_rest(&self) -> bool {
         // One of them may wait for what the frames below hold.
         if self.is_in_program_call() || !self.joins() {
-            return;
+            return false;
         }
         // What the thread in the reader's seat would wait for may wait for that seat.
         if self.seat.sits_here() {
-            return self.join_owed();
+            self.join_owed();
+            return false;
         }
         let drops = self.drops_here();
         self.join(&mut || self.deliveries.owes() || (!drops && !self.releases().settled()));
@@ -25858,12 +25890,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         while !self.deliveries.at_rest() {
             sleep_us(direct::READER_LOOK_US);
         }
+        !drops
     }
-
-    /// See the build with threads: everything runs on the one thread.
-    #[cfg(not(feature = "threads"))]
-    #[inline(always)]
-    fn join_rest(&self) {}
 
     /// Return once no let-go of the session is owed on another thread ([`Deliveries::owes`]): a
     /// get its deadline or its answer retired whose last call or drop still runs, a job's hold its
@@ -26750,7 +26778,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     owner,
                     owed,
                     #[cfg(feature = "pubsub-ts-stack")]
-                    by.arrival,
+                    by.arrival.into(),
+                    // A build without this crate's own feature hands none, whatever the core's says.
+                    #[cfg(not(feature = "pubsub-ts-stack"))]
+                    Default::default(),
                 );
                 core.engine.ledger.owe_leg_due(ask.deadline);
                 // The engine took the get: its callback, let go of with no end noted from here, is
@@ -31738,6 +31769,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's [`SessionDrive::close`].
     pub fn close(&self) {
+        if self.standing.over() {
+            return;
+        }
+        #[cfg(test)]
+        self.takes.closes_run.fetch_add(1, Ordering::Relaxed);
         // From here on nothing new is declared or asked (`Self::is_closing`), whatever the close
         // still waits for.
         self.closing.store(true, Ordering::Release);
@@ -31761,13 +31797,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // be in a call that waits for this one. Each task is told below, once the session is
         // closed, and lets go of what it holds as it ends.
         #[cfg(feature = "threads")]
-        if joins {
+        let stopped = joins && {
             #[cfg(not(feature = "task-deadlines"))]
-            let _ = self.stop_reader();
+            let stopped = self.stop_reader();
             // The close waits as long as the task takes, what a stop that gave up left too.
             #[cfg(feature = "task-deadlines")]
-            let _ = self.stop_reader(None);
-        }
+            let stopped = self.stop_reader(None);
+            stopped.is_ok()
+        };
         let _left_us = self.write_rows_left(left_us);
         // Whether the close may wait for a reader or for a close before it: one from inside a call of
         // the session's, or by the thread that sits in the reader's seat, may be what they wait for.
@@ -31844,7 +31881,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(send);
             #[cfg(feature = "threads")]
             if waits && !self.drops_here() {
-                self.close_again();
+                self.close_again(stopped);
             }
             return;
         }
@@ -31891,6 +31928,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(guard);
         #[cfg(all(wz_send_lock, wz_in_place))]
         drop(send);
+        // On one thread a close after this one, one from a callback let go of below among them, has
+        // no call to wait for, and what this one leaves is a read's, whose frame lies below it.
+        #[cfg(not(feature = "threads"))]
+        self.raise(Standing::OVER);
         // A get still pending, or ended and not yet handed out, ends with its session as a
         // cancellation ends it: nothing more of it is handed out, and its row is dropped here with
         // no lock held, after a call of it in flight on another thread, as zenoh-pico's close waits
@@ -31981,7 +32022,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.answered.close();
         // Last, what runs of the program's on other threads: a get its deadline retired whose last
         // call runs, a column's let-go deferred behind a delivery in flight, an undeclaration's drop.
-        self.join_rest();
+        #[cfg(feature = "threads")]
+        let over = self.is_over(stopped);
         // No call of the session runs any more where this close waited for them; elsewhere one does,
         // below this close, and the engine's last holder takes it out (`Drop`).
         #[cfg(all(feature = "query", feature = "threads"))]
@@ -31990,7 +32032,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A close beside this one returns from here on, and its program may let go of the session.
         #[cfg(feature = "threads")]
-        self.raise(self.standing.stage().saturating_add(Standing::ENDED));
+        self.raise(if over {
+            Standing::OVER
+        } else {
+            self.standing.stage().saturating_add(Standing::ENDED)
+        });
     }
 
     /// The watches of the peers' declarations end with the session, which its close released: each
@@ -32093,14 +32139,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A close of a session another close of it closed or is closing, from outside the session's own
     /// calls: it returns once the first ended, as if it had let go of the session itself, the rows the
     /// first left to a reader that went since let go of here. A first made inside a callback waited
-    /// for no call: this one waits for those that run still, and for what they let go of.
+    /// for no call: this one waits for those that run still, and for what they let go of. `stopped`
+    /// is whether it saw the read task end.
     #[cfg(feature = "threads")]
-    fn close_again(&self) {
+    fn close_again(&self, stopped: bool) {
         while !self.standing.ended() {
             sleep_us(direct::READER_LOOK_US);
         }
         self.let_go_link(u64::MAX, &mut direct::HoldersWait::new());
-        self.join_rest();
+        // No stage lower is written after the end read above.
+        if self.is_over(stopped) {
+            self.raise(Standing::OVER);
+        }
+    }
+
+    /// Whether the released session came to its end ([`Standing::OVER`]), once this close waited for
+    /// what of the program's runs ([`Self::join_rest`]) and, where it `stopped` it, for the read task.
+    #[cfg(feature = "threads")]
+    fn is_over(&self, stopped: bool) -> bool {
+        self.join_rest() && stopped && !self.lock_called().0.holds_a_link()
     }
 
     /// The session's close where it owes the program nothing it asked for

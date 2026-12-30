@@ -1607,7 +1607,7 @@ mod after_a_loss {
                 );
                 assert_eq!(
                     *told.lock().unwrap(),
-                    [],
+                    [] as [bool; 0],
                     "nothing is known to match, {what}"
                 );
                 SessionDrive::close(&*engine);
@@ -1671,7 +1671,7 @@ mod after_a_loss {
                 sim.rest(&engine);
                 assert_eq!(
                     *told.lock().unwrap(),
-                    [],
+                    [] as [bool; 0],
                     "CONTROL: nothing matches, {what}"
                 );
                 // The frame of the lost declaration is numbered and never sent; the next shows it.

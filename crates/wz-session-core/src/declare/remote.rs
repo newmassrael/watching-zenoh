@@ -735,7 +735,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
         kind: DeclKind,
         ids: core::ops::RangeInclusive<u64>,
     ) -> Option<u64> {
-        crate::id_map::least_bound(Self::declared_ref(&self.declared, keys, kind), ids)
+        self.rows(keys, kind)
+            .least(ids, &mut |_| true)
+            .map(|(id, _)| id)
     }
 
     /// Hold what `from` declared as `to` did from here on, two senders the ids of the rows name
@@ -1032,20 +1034,21 @@ impl<P: Storage> RemoteDeclPeer<P> {
         }
     }
 
-    /// The lowest id of a row of `kind` said in answer to an Interest alone that no filter `asks` for.
+    /// The lowest of `ids` a row of `kind` said in answer to an Interest alone that no filter `asks` for
+    /// is held under.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn least_unasked_answer(
         &self,
         keys: &P::Keys,
         kind: DeclKind,
+        ids: core::ops::RangeInclusive<u64>,
         asks: &dyn Fn(&str) -> bool,
     ) -> Option<u64> {
         self.rows(keys, kind)
-            .into_entries()
-            .filter_map(|(id, row)| {
-                (row.said.answers() && !asks(row.keyexpr.as_ref())).then_some(id)
+            .least(ids, &mut |row| {
+                row.said.answers() && !asks(row.keyexpr.as_ref())
             })
-            .min()
+            .map(|(id, _)| id)
     }
 
     /// The greatest id past [`NAMELESS`] the rows of `kind` hold nothing of the member `sender` under.
@@ -1076,15 +1079,13 @@ impl<P: Storage> RemoteDeclPeer<P> {
         keyexpr: &str,
     ) -> bool {
         use crate::id_map::IdMap;
-        use crate::wire_id::entity_sender;
-        let rows = self.rows(keys, kind).into_entries();
-        let before = rows
-            .filter(|(at, row)| {
-                entity_sender(*at) == entity_sender(id)
-                    && at & u64::from(u32::MAX) >= NAMELESS
-                    && row.said.unheard()
-            })
-            .find_map(|(at, row)| (row.keyexpr.as_ref() == keyexpr).then_some(at));
+        use crate::wire_id::{entity_sender, sender_entity_id};
+        let sender = entity_sender(id);
+        let nameless = sender_entity_id(sender, NAMELESS)..=sender_entity_id(sender, u64::MAX);
+        let before = self.rows(keys, kind).least(nameless, &mut |row| {
+            row.said.unheard() && row.keyexpr.as_ref() == keyexpr
+        });
+        let before = before.map(|(at, _)| at);
         let Some(before) = before.and_then(|at| self.unbind(keys, kind, at)) else {
             return false;
         };
@@ -1151,17 +1152,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
         ids: core::ops::RangeInclusive<u64>,
     ) -> Option<u64> {
         self.rows(keys, DeclKind::Token)
-            .into_entries()
-            .filter_map(|(id, row)| {
-                (row.said == RowSaid::LET_GO && ids.contains(&id)).then_some(id)
-            })
-            .min()
-    }
-
-    /// The lowest id of a row of `kind` marked unheard still.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub(super) fn first_unheard(&self, keys: &P::Keys, kind: DeclKind) -> Option<u64> {
-        self.least_unheard(keys, kind, 0..=u64::MAX)
+            .least(ids, &mut |row| row.said == RowSaid::LET_GO)
+            .map(|(id, _)| id)
     }
 
     /// The lowest of `ids` a row of `kind` marked unheard still is held under.
@@ -1173,9 +1165,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
         ids: core::ops::RangeInclusive<u64>,
     ) -> Option<u64> {
         self.rows(keys, kind)
-            .into_entries()
-            .filter_map(|(id, row)| (row.said.unheard() && ids.contains(&id)).then_some(id))
-            .min()
+            .least(ids, &mut |row| row.said.unheard())
+            .map(|(id, _)| id)
     }
 
     /// The peer said again all it declares of `kind`: the rows miss nothing, unless they missed one
@@ -2294,8 +2285,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             local: local_matching,
             watches: Watches::every(),
         };
-        while let Some(id) = peer.first_unheard(keys, kind) {
+        let mut from = Some(0);
+        while let Some(id) = from.and_then(|from| peer.least_unheard(keys, kind, from..=u64::MAX)) {
             self.apply_undeclared(kind, peer, keys, id, reads);
+            from = id.checked_add(1);
         }
         if peer.answered(kind) {
             #[cfg(feature = "session-matching")]
@@ -2317,7 +2310,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         asks: &dyn Fn(&str) -> bool,
     ) -> bool {
         let mut went = false;
-        while let Some(id) = peer.least_unasked_answer(keys, kind, asks) {
+        let mut from = Some(0);
+        while let Some(id) =
+            from.and_then(|from| peer.least_unasked_answer(keys, kind, from..=u64::MAX, asks))
+        {
+            from = id.checked_add(1);
             // As `Self::let_go_unheard` reads them.
             let reads = Reads {
                 local: local_matching,

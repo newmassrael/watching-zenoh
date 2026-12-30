@@ -1213,11 +1213,11 @@ impl SourceState {
     }
 
     /// Whether the late sample `of` names, by the name of who put it and its time, came late for the first
-    /// time ([`Self::came_late`]), so that it is lost once however many answers bring it. Noted for as
-    /// long as the source is silent, as one asked later may bring it too; one there is no room to note
-    /// is new each time.
+    /// time ([`Self::came_late`]), so that it is lost once however many answers bring it, to a get of the
+    /// source's `own` or not. Noted for as long as the source is silent, as one asked later may bring it
+    /// too; one there is no room to note is new each time.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    fn late_is_new(&mut self, held: &mut Held, of: (u64, u64)) -> bool {
+    fn late_is_new(&mut self, held: &mut Held, of: (u64, u64), own: bool) -> bool {
         if self.noted().is_none() {
             self.began = held.first_notes().map_or(0, core::num::NonZeroU32::get);
         }
@@ -1226,9 +1226,7 @@ impl SourceState {
             return true;
         };
         let new = held.seen(noted, of, false, false) == Seen::New;
-        if new {
-            let _ = held.note(noted, of, true, true);
-        }
+        let _ = held.note(noted, of, own, true, true);
         new
     }
 
@@ -1328,11 +1326,11 @@ impl SourceState {
         latest
     }
 
-    /// Note that the sample at `time` that `name` names came by an answer while this timestamped source
-    /// waits, for the answer that brings it again once it went on: one of the gets that are out
-    /// beside each other (`repeats`), or one asked later.
+    /// Note that the sample at `time` that `name` names came by an answer to a get of this timestamped
+    /// source's `own` or another while it waits, for the answer that brings it again once it went on: one of
+    /// the gets that are out beside each other (`repeats`), or one asked later.
     #[cfg(feature = "advanced-history")]
-    fn note_came(&mut self, held: &mut Held, of: (u64, u64), repeats: bool) {
+    fn note_came(&mut self, held: &mut Held, of: (u64, u64), (own, repeats): (bool, bool)) {
         let Some(noted) = self.noted() else {
             self.went.set(Self::KEEPS_ALL, true);
             return;
@@ -1341,7 +1339,7 @@ impl SourceState {
         if repeats && of.0 as u32 == 0 && !held.notes(noted, of.0) {
             self.went.set(Self::KEEPS_ALL, true);
         }
-        if !held.note(noted, of, repeats, self.went.has(Self::KEEPS_ALL)) {
+        if !held.note(noted, of, own, repeats, self.went.has(Self::KEEPS_ALL)) {
             let lacks = if repeats {
                 Self::KEEPS_ALL
             } else {
@@ -3908,6 +3906,8 @@ impl State {
         let ordered = ordered_by(&sample);
         #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
         let own = self.losses.has(Self::OWN);
+        #[cfg(all(not(feature = "engine-host"), feature = "advanced-history"))]
+        let own = false;
         #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
         let after_loss = match &ordered {
             // Its get is asked for that source's samples alone.
@@ -3958,6 +3958,15 @@ impl State {
             state.links.set(SourceState::AFTER_LOSS, after);
             if !own {
                 state.links.set(SourceState::LOST, stays);
+            }
+            // What the answer brings from here on follows none it brought before.
+            if after || !state.links.has(speaks) {
+                let noted = state
+                    .noted()
+                    .filter(|_| matches!(source, SourceKey::Timestamped(_)));
+                if let (Some(noted), Some(held)) = (noted, out.held.as_mut()) {
+                    held.breaks(noted, own);
+                }
             }
             // Whatever life it is of, the next is not the first its answer lost nothing before.
             if after {
@@ -4114,7 +4123,7 @@ impl State {
                 if state.last_delivered().is_some_and(|last| key <= last) {
                     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
                     if let (true, Some(held)) = (!live && state.came_late(key), out.held.as_mut()) {
-                        let new = state.late_is_new(held, (name, key));
+                        let new = state.late_is_new(held, (name, key), own);
                         self.lost = self.lost.saturating_add(u64::from(new));
                     }
                     return run;
@@ -4188,7 +4197,7 @@ impl State {
                 #[cfg(feature = "advanced-history")]
                 Hold::Held | Hold::Again if notes => {
                     if let Some(held) = out.held.as_mut() {
-                        state.note_came(held, (name, key), repeats);
+                        state.note_came(held, (name, key), (own, repeats));
                     }
                 }
                 Hold::Held | Hold::Again if state.held.len() >= depth => {
@@ -4243,7 +4252,7 @@ impl State {
                                     if let (true, Some((_, state))) =
                                         (notes, sources.tagged_mut(tag))
                                     {
-                                        state.note_came(held, (name, key), repeats);
+                                        state.note_came(held, (name, key), (own, repeats));
                                     }
                                     return run;
                                 }
@@ -4270,7 +4279,7 @@ impl State {
                         }
                         state.let_go(key);
                         if let (true, Some(held)) = (notes, out.held.as_mut()) {
-                            state.note_came(held, (name, key), repeats);
+                            state.note_came(held, (name, key), (own, repeats));
                         }
                         return run;
                     }

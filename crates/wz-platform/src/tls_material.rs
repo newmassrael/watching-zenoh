@@ -12,7 +12,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::secret_bytes::SecretBytes;
+use crate::secret_bytes::{copy_of, SecretBytes};
 
 /// The TLS material a C-ABI `z_open` carries, already RESOLVED to PEM bytes.
 ///
@@ -37,7 +37,15 @@ use crate::secret_bytes::SecretBytes;
 /// `Debug` is written out and never prints a PEM: the two private-key fields are secrets, and
 /// the certificate fields are shown by size only so that the output of a logged config stays
 /// the same shape whether or not a field is public.
-#[derive(Default, Clone)]
+///
+/// It has no `Clone`, which ends the program where the heap has no room for a block of the copy, and
+/// so neither has what holds it: a copy is asked for with [`Self::try_clone`].
+///
+/// ```compile_fail,E0277
+/// fn copied<T: Clone>() {}
+/// copied::<wz_platform::tls_material::CapiTlsConfig>();
+/// ```
+#[derive(Default)]
 pub struct CapiTlsConfig {
     /// The trust bundle a `tls/...` DIAL verifies the peer's server cert
     /// against (pico `Z_CONFIG_TLS_ROOT_CA_CERTIFICATE{,_BASE64}_KEY`). `None`
@@ -85,7 +93,7 @@ pub struct CapiTlsConfig {
 
 /// The pre-shared key of a link's material, when one is stated ([`CapiTlsConfig::psk`]): with
 /// `tls-psk`, the key or none; without it, nothing, and of no bytes.
-#[derive(Default, Clone, PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 pub struct PskMaterial(#[cfg(feature = "tls-psk")] Option<TlsPsk>);
 
 impl PskMaterial {
@@ -93,6 +101,21 @@ impl PskMaterial {
     #[cfg(feature = "tls-psk")]
     pub fn of(psk: TlsPsk) -> Self {
         Self(Some(psk))
+    }
+
+    /// A copy of the key stated, if one is; `None` where the heap has no room for it.
+    fn try_clone(&self) -> Option<Self> {
+        #[cfg(feature = "tls-psk")]
+        {
+            let Some(psk) = &self.0 else {
+                return Some(Self(None));
+            };
+            psk.try_clone().map(Self::of)
+        }
+        #[cfg(not(feature = "tls-psk"))]
+        {
+            Some(Self())
+        }
     }
 
     /// Whether a key is stated.
@@ -132,7 +155,7 @@ impl core::fmt::Debug for PskMaterial {
 ///
 /// `Debug` shows the length of the key and never its bytes.
 #[cfg(feature = "tls-psk")]
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct TlsPsk {
     /// The key's bytes, [`Self::KEY_MIN`] to [`Self::KEY_MAX`] of them.
     pub key: SecretBytes,
@@ -152,6 +175,15 @@ impl TlsPsk {
     pub const KEY_MAX: usize = 32;
     /// The most bytes of an identity, the buffer a secure channel holds it in.
     pub const IDENTITY_MAX: usize = 128;
+
+    /// A copy of the key and its name; `None` where the heap has no room for one of them.
+    pub fn try_clone(&self) -> Option<Self> {
+        Some(Self {
+            key: self.key.try_clone()?,
+            identity: copy_of(&self.identity)?,
+            takes_tls12: self.takes_tls12,
+        })
+    }
 }
 
 #[cfg(feature = "tls-psk")]
@@ -213,7 +245,7 @@ pub enum TlsRole {
 
 /// The material of one endpoint whose locator states TLS keys of its own, already laid over the
 /// session's by the edge that holds the key spellings.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct EndpointTls {
     /// The endpoint's text as the engine is handed it: what its dial or its listen names it by.
     pub endpoint: String,
@@ -258,7 +290,7 @@ pub enum SessionDial {
 /// alike, so an endpoint's material differs from its neighbour's only by what its own locator
 /// states. The merge is the edge's, which knows the key spellings; an engine only asks which
 /// material a link of an endpoint is made of ([`Self::for_link`]).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct SessionTls {
     /// The material the session's keys state: what a link of an endpoint without keys of its own
     /// is made of, and every link of an endpoint the session found rather than was told.
@@ -309,6 +341,31 @@ impl From<CapiTlsConfig> for SessionTls {
 }
 
 impl CapiTlsConfig {
+    /// A copy of the material, each part in a block of its own and each key's wiped as the first is;
+    /// `None`, and nothing kept, where the heap has no room for one of them.
+    pub fn try_clone(&self) -> Option<Self> {
+        let pem = |held: &Option<Vec<u8>>| match held {
+            Some(pem) => copy_of(pem).map(Some),
+            None => Some(None),
+        };
+        let key = |held: &Option<SecretBytes>| match held {
+            Some(key) => key.try_clone().map(Some),
+            None => Some(None),
+        };
+        Some(Self {
+            root_ca_pem: pem(&self.root_ca_pem)?,
+            verify_name_on_connect: self.verify_name_on_connect,
+            connect_cert_pem: pem(&self.connect_cert_pem)?,
+            connect_key_pem: key(&self.connect_key_pem)?,
+            listen_cert_pem: pem(&self.listen_cert_pem)?,
+            listen_key_pem: key(&self.listen_key_pem)?,
+            require_client_auth: self.require_client_auth,
+            refuse_empty_roots: self.refuse_empty_roots,
+            close_link_on_expiration: self.close_link_on_expiration,
+            psk: self.psk.try_clone()?,
+        })
+    }
+
     /// Whether any certificate, private key or pre-shared key is stated, whichever end it is for.
     // Every field is named, so one added is judged here.
     fn states_material(&self) -> bool {
@@ -398,7 +455,8 @@ mod tests {
             close_link_on_expiration: true,
             ..CapiTlsConfig::default()
         };
-        assert!(!SessionTls::from(switches.clone()).states_material());
+        let switches = SessionTls::from(switches);
+        assert!(!switches.states_material());
         let pem = || Some(b"pem".to_vec());
         let key = || Some(SecretBytes::from(b"key".to_vec()));
         let one_each = [
@@ -433,13 +491,10 @@ mod tests {
             },
         ];
         for stated in one_each {
-            assert!(
-                SessionTls::from(stated.clone()).states_material(),
-                "{stated:?}"
-            );
+            let shown = format!("{stated:?}");
+            assert!(SessionTls::from(stated).states_material(), "{shown}");
         }
         let own = SessionTls {
-            session: switches,
             endpoints: alloc::vec![EndpointTls {
                 endpoint: "tls/127.0.0.1:7447".into(),
                 row: 0,
@@ -448,7 +503,7 @@ mod tests {
                 dials: true,
                 handshake_timeout_ms: None,
             }],
-            ..SessionTls::default()
+            ..switches
         };
         assert!(own.states_material(), "an endpoint with keys of its own");
     }

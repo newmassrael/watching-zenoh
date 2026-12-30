@@ -79,12 +79,15 @@ pub struct RxHead {
 ///
 /// Laid out as declared (`repr(C)`), the gates each frame is judged by last (`peer_row`, "Lines").
 #[repr(C)]
-pub struct PeerCommon<W: WordCell = core::cell::Cell<u64>> {
+pub struct PeerCommon<W: WordCell = core::cell::Cell<u64>, N = ()> {
     /// The peer's zenoh id; `None` while the row holds no peer, but for one it remembers
     /// ([`Self::remember`]).
     zid: Option<SessionZid>,
     /// The peer's role, as its Init or JOIN stated it; `None` while the row holds no peer.
     whatami: Option<WhatAmI>,
+    /// What the peer's table notes of it beside what every transport keeps: up to four bytes, which
+    /// lie in those the id and the role leave ahead of the words. Nothing of a link's peer.
+    noted: N,
     /// The millisecond the peer was last heard in, on the session's monotonic clock.
     heard_ms: W,
     /// The lease the peer is held to, in milliseconds: the one it stated, before the transport's
@@ -97,7 +100,13 @@ pub struct PeerCommon<W: WordCell = core::cell::Cell<u64>> {
     gates: RxConduitWords<W>,
 }
 
-impl<W: WordCell> PeerCommon<W> {
+// The id, the role and a noted number end where the words of a 64-bit alignment begin.
+const _: () = assert!(
+    core::mem::offset_of!(PeerCommon<core::cell::Cell<u64>, u32>, heard_ms) == 24,
+    "what a table notes of a peer takes bytes of its own"
+);
+
+impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
     /// A row that holds no peer, its gates on the ring of `mask`.
     pub fn new(mask: Sn) -> Self {
         let mut row = MaybeUninit::uninit();
@@ -121,6 +130,7 @@ impl<W: WordCell> PeerCommon<W> {
             PeerCommon {
                 zid: None,
                 whatami: None,
+                noted: N::default(),
                 gates: RxConduitWords::new(mask),
                 heard_ms: W::new(0),
                 lease_ms: W::new(0),
@@ -149,6 +159,17 @@ impl<W: WordCell> PeerCommon<W> {
         self.lease_ms.store(0, Ordering::Relaxed);
         self.patch
             .store(u64::from(crate::extpatch::NO_PATCH), Ordering::Relaxed);
+    }
+
+    /// Note `noted` of the peer. It outlasts the peer: [`Self::clear`] leaves it to the row that
+    /// remembers one.
+    pub fn note(&mut self, noted: N) {
+        self.noted = noted;
+    }
+
+    /// What [`Self::note`] was given last, the default before any.
+    pub fn noted(&self) -> N {
+        self.noted
     }
 
     /// Name `zid` in a row that holds no peer: the peer it held, let go of while it may still
@@ -371,6 +392,20 @@ mod common_tests {
         assert!(peer.honours_fragment_markers());
         peer.clear();
         assert!(!peer.honours_fragment_markers());
+    }
+
+    /// What a table notes of a peer outlasts the peer, for the row that remembers one let go of.
+    /// Turned red by a clear that writes it, or a note that is not kept.
+    #[test]
+    fn what_is_noted_of_a_peer_outlasts_it() {
+        let mut peer = PeerCommon::<core::cell::Cell<u64>, u32>::new(mask_from_res(2));
+        assert_eq!(peer.noted(), 0, "nothing noted yet");
+        peer.admit([1, 2, 3, 4].into(), WhatAmI::Peer, 100, 10);
+        peer.note(7);
+        peer.clear();
+        assert_eq!(peer.noted(), 7);
+        peer.remember([1, 2, 3, 4].into(), 5);
+        assert_eq!((peer.noted(), peer.remembered_at()), (7, 5));
     }
 
     /// A reopen leaves the gates admitting the first frame they see on the ring it names, the

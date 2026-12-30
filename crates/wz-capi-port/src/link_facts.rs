@@ -405,9 +405,11 @@ mod tests {
                 accepted_synced: 1,
                 frames_lost_this_life: 5,
                 messages_lost_this_life: 10,
-                #[cfg(feature = "link-loss-detail")]
-                framed_data_lost_this_life: 15,
-                ..SessionLinkCounts::default()
+                framed_data_lost_this_life: if cfg!(feature = "link-loss-detail") {
+                    15
+                } else {
+                    SessionLinkCounts::UNREAD
+                },
             }
         );
     }
