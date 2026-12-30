@@ -305,6 +305,8 @@ mod held {
                 let mut reader = SimUdpSocket::bind(SocketAddr::new(host, GROUP_AT.port()))
                     .expect("a host of its own");
                 reader.receive_group(GROUP_AT);
+                // Each look of the close takes its millisecond of the clock, as a host's does.
+                sim.waits_block();
                 sim.spend_idle_waits();
                 sim.fill_group_for(GROUP_AT, full_us);
                 let sent = sim.sent_to_group(GROUP_AT);
