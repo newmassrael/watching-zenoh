@@ -4701,8 +4701,8 @@ impl State {
     }
 
     /// The next source, from the slot `from` on, that holds back for a get of every publisher's history
-    /// that is out, or whose token waits for it to bring its own ([`Self::joins_every`]), and whose node
-    /// is not known to have given all of its answer: with the nodes the engine had come to reach as the
+    /// that is out and whose node is not known to have given all of its answer, or whose token waits for
+    /// it to bring its own ([`Self::joins_every`]): with the nodes the engine had come to reach as the
     /// last such get was asked, by which its host asks the engine whether it did
     /// ([`Self::node_answered`]). None while such a history is owed, which every node is asked.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
@@ -4716,8 +4716,10 @@ impl State {
                 SourceKey::Sequenced(_) => state.went.has(SourceState::LET_GO),
                 SourceKey::Timestamped(_) => state.let_go_from().is_some(),
             };
-            let waits = state.held.len() != 0 || let_go || state.owed == Owes::Every;
-            if waits && state.behind(source.order(), true) {
+            // The token of another publisher of a node heard already waits for no other node's.
+            let owed = state.owed == Owes::Every;
+            let waits = state.held.len() != 0 || let_go;
+            if owed || waits && state.behind(source.order(), true) {
                 return Some((tag, source.clone(), self.nodes_at_ask));
             }
         }
