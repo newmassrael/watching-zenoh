@@ -2312,7 +2312,7 @@ fn group_list<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: Engi
 /// The interface a group is joined on where its endpoint leaves it to the stack (`#iface=auto`):
 /// named in the group's row ahead of its join, so the join, each join after it and what reads the
 /// group's endpoint have the name as if it were written there.
-#[cfg(feature = "group-host")]
+#[cfg(feature = "group-interface-auto")]
 pub(super) trait GroupInterface {
     /// Have the stack name the interface of the config's group `row`, about to be joined, where its
     /// endpoint leaves it to the stack and no join of it was kept: whether it named one, whose join
@@ -2326,7 +2326,7 @@ pub(super) trait GroupInterface {
 }
 
 // Out of line, so nothing of the choice lies on the frame the join runs under.
-#[cfg(feature = "group-host")]
+#[cfg(feature = "group-interface-auto")]
 impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> GroupInterface
     for super::EngineState<L, C, Abi>
 {

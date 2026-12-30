@@ -359,6 +359,7 @@ transport_tcp = ["zenoh-config/transport_tcp"]
 transport_udp = [
     "wz-capi-coop?/udp-listen",
     "wz-capi-coop?/group-host",
+    "wz-capi-coop?/group-interface-auto",
     "wz-capi-coop?/multicast-beside-unicast",
     "wz-capi-coop?/multicast-declarations",
 ]

@@ -3908,6 +3908,23 @@ implies = ["multicast-transport", "shared-key-ids"]
 basis = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."
 help = "The shared value of the group-key-form policy (wz-own): what a session says to its groups names a key of the list its nodes share by its number, with no declaration ahead of it, while every member has shown that it holds the same list, and in full otherwise; its JOIN says which list the session holds. Off, a session opened with shared is refused, and a group is named each key whole or by a declaration, as zenoh-pico names it there."
 
+# The word `auto` of a group's `#iface=`: the first interface of the host the group is carried on,
+# chosen as the group is first joined and kept from then on. zenoh and zenoh-pico have no such word:
+# each reads what the key names as an interface's name or address
+# (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+# `unsigned long addrlen = __get_ip_from_iface(iface, rep._iptcp->ai_family, &lsockaddr);`). It acts
+# only where an endpoint of the program writes the word, so it has no policy.
+[[capability]]
+id = "group-interface-auto"
+kconfig = "WZ_CAP_GROUP_INTERFACE_AUTO"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["multicast-transport"]
+basis = "use: A node installed on hosts whose interfaces have other names is given one endpoint for all of them."
+help = "A udp/ group whose endpoint states #iface=auto is joined on the first interface, in the order the host lists them, that is up with a carrier, carries multicast, is not a loopback and holds an address of the group's family, and keeps to it; a scout whose locator states it asks by the same (wz-own). Off, the word is the name of an interface, as zenoh-pico reads it, and a host with none of that name refuses it."
+
 # Two groups of a session on one port, told apart by where each datagram was sent. A host that
 # binds each group's socket on the port's wildcard hands it the datagrams of every group joined on
 # that port; with this, each group's link over the host's sockets reads the address each datagram

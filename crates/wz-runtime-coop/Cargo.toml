@@ -723,6 +723,9 @@ link-admission = ["listen", "dep:wz-session-core", "wz-session-core/link-admissi
 # held one until its lease ends it, as zenoh-pico's peer keeps each link.
 link-takeover = ["listen", "dep:wz-session-core", "wz-session-core/carries-link-takeover"]
 group = []
+# A group whose endpoint leaves its interface to the joiner (`#iface=auto`) is on one that may be any
+# other group's, so the two are not told apart by it. A build without it reads the word as a name.
+group-interface-auto = ["group", "dep:wz-session-core", "wz-session-core/group-interface-auto"]
 key-wire-forms = ["dep:wz-session-core", "wz-session-core/key-wire-forms"]
 link-settings = ["dep:wz-session-core", "wz-session-core/link-settings"]
 # The times a link states apart from the session's (`wz-session-core`'s `link-times`): its wait for
@@ -883,6 +886,7 @@ listen-set = "use: An address whose handshakes are as many as it admits takes no
 placed-reads = "use: A stream that holds what it received in memory of its own has its link read it there, and only a batch split between two pieces is copied."
 reader-never-waits = "use: A link that keeps what its peer has not taken says how long that peer has taken nothing, so its session can bound it."
 link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
+group-interface-auto = "use: A node installed on hosts whose interfaces have other names is given one endpoint for all of them."
 call-cause = "use: A program whose datagram the network refused learns the stack's own number for it, though the link stands and tells nothing."
 link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 

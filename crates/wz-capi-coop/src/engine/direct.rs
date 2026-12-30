@@ -1486,6 +1486,16 @@ fn passed_over(event: &IterationEvent<'_, '_>) -> bool {
     )
 }
 
+/// What the get of a reply that is not whole is told of it (`DirectSink::of_answered`).
+#[cfg(feature = "query")]
+enum AnswerNews {
+    /// It is lost.
+    Lost,
+    /// A part of it that is not its last came, read `at` this microsecond.
+    #[cfg(feature = "advanced")]
+    Part { at: u64 },
+}
+
 /// What a Request's query is read off (`DirectSink::request_in`).
 #[cfg(feature = "queryable")]
 enum AskedAt<'q> {
@@ -2430,9 +2440,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         // What was taken to hand it by is another answer's to take.
         #[cfg(wz_leaves_answers)]
         self.let_go_answer();
-        self.of_answered(answered, |tables, get, answers, at, member| {
-            tables.lose_reply(get, answers, at, member);
-        });
+        self.of_answered(answered, AnswerNews::Lost);
     }
 
     /// A part of a reply to the get `answered` names came, and is not its last: a subscriber's own get
@@ -2441,25 +2449,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cold]
     #[inline(never)]
     fn answer_comes(&mut self, answered: wz_session_core::network_message::Answered) {
-        let read_us = self.read_us;
-        self.of_answered(answered, |tables, get, answers, at, member| {
-            tables.hear_part(get, answers, at, member, read_us);
-        });
+        let at = self.read_us;
+        self.of_answered(answered, AnswerNews::Part { at });
     }
 
-    /// Run `with` over the tables of the get `answered` names, if any, with what it is, the place of
-    /// this face and the member of a group there that answers.
+    /// Tell the get `answered` names, if any, `news` of its answer: of this face, or of the member of a
+    /// group there that answers.
     #[cfg(feature = "query")]
+    #[inline(never)]
     fn of_answered(
         &mut self,
         answered: wz_session_core::network_message::Answered,
-        with: impl FnOnce(
-            &mut super::CoopTables<Abi>,
-            wz_session_core::session_tables::PendingGetHandle,
-            wz_session_core::session_tables::GetKind,
-            usize,
-            Option<&[u8]>,
-        ),
+        news: AnswerNews,
     ) {
         use wz_session_core::network_message::Answered;
         use wz_session_core::session_tables::GetKind;
@@ -2491,8 +2492,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             let member = sender.as_ref().map(|zid| zid.as_slice());
             #[cfg(not(wz_group_senders))]
             let member = None;
-            if let Some(get) = get {
-                with(tables, get, answers, at, member);
+            let Some(get) = get else {
+                return;
+            };
+            match news {
+                AnswerNews::Lost => tables.lose_reply(get, answers, at, member),
+                #[cfg(feature = "advanced")]
+                AnswerNews::Part { at: now } => tables.hear_part(get, answers, at, member, now),
             }
         });
     }
@@ -13086,7 +13092,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let ringer = None;
         #[cfg(wz_place_waits)]
         let placing = &mut *self.placing;
-        #[cfg(feature = "group-host")]
+        #[cfg(feature = "group-interface-auto")]
         let chosen = super::group::GroupInterface::choose_interface(state, row);
         let joined = state.join_group(
             HeldFace::new(at, id),
@@ -13114,7 +13120,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 )
             },
         );
-        #[cfg(feature = "group-host")]
+        #[cfg(feature = "group-interface-auto")]
         if chosen {
             super::group::GroupInterface::settle_interface(state, row, joined.is_ok());
         }

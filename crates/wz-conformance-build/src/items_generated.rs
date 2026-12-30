@@ -207,6 +207,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("connect-joins-group", &["core", "pico"]),
     ("group-link-once", &["core", "pico"]),
     ("group-key-form", &["core", "pico"]),
+    ("group-interface-auto", &["core", "pico"]),
     ("group-shared-port", &["core", "pico"]),
     ("session-groups", &["core", "pico"]),
     ("udp-listen", &["core", "pico"]),

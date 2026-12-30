@@ -134,7 +134,8 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * ZEXT_ERR_TRANSPORT_OPEN_FAILED whatever else the config names and whatever
  * exit_on_failure states, by a key, a document or zext_config_group alike,
  * since no later try finds it; one that no host has now is waited for. So on
- * POSIX hosts, but for a link the program's transport carries. A udp/ group
+ * POSIX hosts, but for a link the program's transport carries. In a library
+ * with the group-interface-auto capability a udp/ group
  * whose endpoint states #iface=auto, in lower case, listened on or dialled,
  * leaves the interface to the library: it is joined on the first interface, in
  * the order the host lists them (getifaddrs, GetAdaptersAddresses on Windows),
@@ -154,7 +155,10 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * other. Since revision @abi-revision(scout-interface-auto) the locator of a
  * scout, z_scout's and the one a z_open looks its node up by, reads the word
  * the same, and each scout chooses anew: where no interface is fit, z_scout
- * answers as for an interface no host has, and the open finds nobody.
+ * answers as for an interface no host has, and the open finds nobody. In a
+ * library without the capability, a capability since revision
+ * @abi-revision(group-interface-auto-switch), the word is a name as any other,
+ * and is refused or waited for as one no interface has.
  * A member zenoh has and a zenoh-pico session has no counterpart of
  * (transport/unicast, connect/retry, scouting/delay,
  * timestamping/drop_future_timestamp, adminspace, routing, ...) is stepped

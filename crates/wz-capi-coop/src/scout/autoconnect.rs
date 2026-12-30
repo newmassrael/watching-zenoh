@@ -27,7 +27,7 @@ use wz_session_core::credential_identity::{canonical_zid, zid_from_wire};
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::scouting_host::ScoutedHello;
 
-use super::{survey_until, AskSockets, DATAGRAM_BYTES};
+use super::{survey_until, AskSockets, OfLocator, DATAGRAM_BYTES};
 use crate::{CoopLinks, EngineHold, Session};
 
 /// The threads that scout for the nodes a session connects to.
@@ -101,7 +101,7 @@ impl Connecting {
                     ask,
                     AskSockets {
                         interface: sockets.interface.as_deref(),
-                        of_locator: false,
+                        of_locator: OfLocator::NO,
                         ttl: sockets.ttl,
                         loopback: sockets.loopback,
                     },

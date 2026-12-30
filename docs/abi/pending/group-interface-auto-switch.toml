@@ -1,0 +1,7 @@
+summary = '''
+What the word `auto` of a udp/ group's `#iface=`, and of a scout's locator, does is a capability of the
+library, `group-interface-auto`: with it the group is joined on the first interface of the host that
+carries it and the scout asks by the same, as before.
+'''
+change = "addition"
+adds = ["group-interface-auto"]

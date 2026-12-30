@@ -218,7 +218,8 @@
  * interfaces.
  * Never told apart: one address, a group's own or in its #join= list, where a
  * locator names no #iface=, both name one, one names it by a name and the
- * other by an address, or either leaves it to the library (#iface=auto). */
+ * other by an address, or either leaves it to the library (#iface=auto, in a
+ * library with the group-interface-auto capability). */
 #define ZEXT_ERR_GROUP_DESTINATION_UNKNOWN (-31)
 
 /* ---- -33 to -40: a closed key set --------------------------------------- */

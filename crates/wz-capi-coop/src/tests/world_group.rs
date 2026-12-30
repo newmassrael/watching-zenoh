@@ -644,7 +644,7 @@ fn a_member_asks_for_its_interfaces_name_at_each_beacon() {
 /// and while the host has it no more it is that one the group waits for. What the group is asked
 /// and told by is the interface's name. Turned red by a choice made at each join, by one the row does
 /// not keep, or by a rejoin that moves to an interface it was not joined on.
-#[cfg(feature = "group-host")]
+#[cfg(feature = "group-interface-auto")]
 #[test]
 fn a_group_left_to_the_host_keeps_the_interface_it_was_first_joined_on() {
     use wz_capi_port::SessionDrive;
@@ -706,6 +706,43 @@ fn left_to_the_host(config: &mut crate::tests::Stated) {
     config.limits = crate::tests::rejoined_after(1_000);
 }
 
+/// In a build without `group-interface-auto` the word `auto` is the name of an interface as any other:
+/// the host, asked to join by it, has none of that name though it lists one that is fit, and the open
+/// is refused, naming the group. CONTROL: with one called so the group is joined. Turned red by an
+/// interface chosen for the word, or by a join that leaves the interface out.
+#[cfg(all(feature = "group-host", not(feature = "group-interface-auto")))]
+#[test]
+fn a_group_left_to_the_host_is_refused_by_the_word_in_a_build_that_leaves_none() {
+    use wz_capi_port::SessionDrive;
+
+    use super::sim::{each_seed, SESSION_HOST};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let open = |listed: &[&'static str], id| {
+            let lan: &'static Lan = Box::leak(Box::default());
+            lan.list(listed);
+            let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
+            let none = crate::OpenKeyIds::none();
+            let opened = try_open_member_by(&sim, groups, id, left_to_the_host, |_| {}, none);
+            (opened, lan.tried.lock().unwrap().clone())
+        };
+        let (opened, tried) = open(&["lan1"], 0xb7);
+        let why = opened.err().map(|why| format!("{why:?}"));
+        assert_eq!(tried, ["auto"], "{seed:#x}");
+        assert!(
+            why.as_deref()
+                .is_some_and(|why| why.contains("Group(0)") && why.contains("Refused")),
+            "{why:?} ({seed:#x})"
+        );
+
+        let (opened, tried) = open(&["lan1", "auto"], 0xb8);
+        let member = opened.expect("joined on the interface called so");
+        assert_eq!(tried, ["auto"], "CONTROL: {seed:#x}");
+        SessionDrive::close(&*member);
+    });
+}
+
 /// An interface called `auto` is the one `#iface=auto` names, and stays the one the group waits for
 /// once it is gone, though the host lists another by then. Turned red by a choice made for a group
 /// that was joined.
@@ -747,7 +784,7 @@ fn a_group_on_an_interface_called_auto_stays_on_it() {
 /// interface whose join was refused is chosen anew at the next try. Turned red by a choice made once,
 /// at the open, or by an interface kept that the group was never joined on.
 #[cfg(all(
-    feature = "group-host",
+    feature = "group-interface-auto",
     feature = "multicast-beside-unicast",
     feature = "listen-in-background",
     feature = "query",

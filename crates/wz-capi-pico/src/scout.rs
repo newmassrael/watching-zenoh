@@ -231,7 +231,7 @@ mod window {
     pub(super) fn leaving<'a>(iface: Option<&'a str>, policy: &SessionPolicy) -> Leaving<'a> {
         wz_capi_coop::scout::AskSockets {
             interface: iface,
-            of_locator: true,
+            of_locator: wz_capi_coop::scout::OfLocator::YES,
             ttl: None,
             loopback: policy.multicast_loopback(),
         }
@@ -937,7 +937,7 @@ pub(crate) fn look_ask<'p>(
             ),
             sockets: wz_capi_coop::look_up::LookSockets {
                 interface: locator.iface().map(alloc::string::String::from),
-                of_locator: true,
+                of_locator: wz_capi_coop::scout_port::OfLocator::YES,
                 ttl: None,
                 loopback: policy.multicast_loopback(),
             },
@@ -971,9 +971,10 @@ pub(crate) fn look_ask<'p>(
 /// text names no `udp/` address is refused as `z_open` refuses an endpoint of that text, nothing
 /// sent. One that reads and opens no socket, its interface absent or down, the host with none to
 /// ask by or with no descriptor left, is `Z_ERR_TRANSPORT_OPEN_FAILED`, which a later scout may
-/// not answer, and `zext_call_get_cause` tells which of them it was. `#iface=auto` leaves the
-/// interface to the library, the one a group of that locator is joined on, and with none it is
-/// refused as an interface that is absent; an open's lookup asks by the same.
+/// not answer, and `zext_call_get_cause` tells which of them it was. With
+/// `group-interface-auto`, `#iface=auto` leaves the interface to the library, the one a group of
+/// that locator is joined on, and with none, as in a build without it, it is refused as an interface
+/// that is absent; an open's lookup asks by the same.
 ///
 /// The bytes the window reads each datagram into lie in this call's frame
 /// (`WindowFrame`), and no Hello is kept past its callback, where zenoh-pico

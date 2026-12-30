@@ -206,6 +206,8 @@ fn no_step_of_the_session_holds_a_blocking_put_past_its_limit() {
                         .reads_until(&scene.member, "the mate to be a member", || {
                             scene.member.group_member_zids().len() == 1
                         });
+                    // In any other build no reply of a callback waits, whoever reads.
+                    #[cfg(wz_replies_wait)]
                     scene.sim.reads_for_itself(true);
                     if link {
                         scene.fill_links();

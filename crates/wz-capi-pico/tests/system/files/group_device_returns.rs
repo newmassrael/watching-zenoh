@@ -733,7 +733,11 @@ fn a_member_sends_from_the_ipv6_address_its_device_holds_now() {
 
 /// A group left to the host: the endpoint of the member that leaves it, that of the one that names
 /// the device it is joined on, and the addresses of the devices there are.
-#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+#[cfg(all(
+    feature = "config-policy",
+    feature = "group-interface-auto",
+    feature = "listen-in-background"
+))]
 struct Left {
     endpoint: &'static CStr,
     by_name: &'static CStr,
@@ -750,7 +754,11 @@ struct Left {
 /// device, and its link names it too. The session opens under `listen-in-background`
 /// whichever device there is, so an open that answers tells nothing of it. Turned red by a word read
 /// as the name of a device the host has not, and by a device taken that is not fit or is behind.
-#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+#[cfg(all(
+    feature = "config-policy",
+    feature = "group-interface-auto",
+    feature = "listen-in-background"
+))]
 #[test]
 #[ignore = "builds a network of its own (Layer M runs it)"]
 fn a_group_left_to_the_host_is_joined_on_its_first_fit_device() {
@@ -831,7 +839,11 @@ fn a_group_left_to_the_host_is_joined_on_its_first_fit_device() {
 /// policy, which answers where there is no fit device what it answers of a name no device has.
 /// Turned red by a device chosen at the open alone, by one chosen anew at each join, and by the word
 /// read ahead of a device's name.
-#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+#[cfg(all(
+    feature = "config-policy",
+    feature = "group-interface-auto",
+    feature = "listen-in-background"
+))]
 #[test]
 #[ignore = "builds a network of its own (Layer M runs it)"]
 fn a_group_left_to_the_host_waits_for_a_fit_device_and_stays_on_it() {
@@ -878,7 +890,11 @@ fn a_group_left_to_the_host_waits_for_a_fit_device_and_stays_on_it() {
 
 /// What the open of a peer in the group `endpoint` names answers where nothing goes on without it
 /// (`listen-in-background` off).
-#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+#[cfg(all(
+    feature = "config-policy",
+    feature = "group-interface-auto",
+    feature = "listen-in-background"
+))]
 fn open_answer(endpoint: &CStr) -> ZResult {
     // SAFETY: every value is made here and handed on by move, and the drop of a session no open
     // made is none.
@@ -892,13 +908,21 @@ fn open_answer(endpoint: &CStr) -> ZResult {
 }
 
 /// Whether the device `name` is in the group of address `group`, as the host tells it.
-#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+#[cfg(all(
+    feature = "config-policy",
+    feature = "group-interface-auto",
+    feature = "listen-in-background"
+))]
 fn is_joined(name: &str, group: &str) -> bool {
     told("maddr", name).contains(group)
 }
 
 /// What the host tells of the device `name` as `object`: its link, or the groups it is in.
-#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+#[cfg(all(
+    feature = "config-policy",
+    feature = "group-interface-auto",
+    feature = "listen-in-background"
+))]
 fn told(object: &str, name: &str) -> String {
     let told = Command::new("ip")
         .args([object, "show", "dev", name])

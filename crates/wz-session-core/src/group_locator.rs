@@ -53,7 +53,8 @@ use crate::locator_grammar::{SO_RCVBUF, SO_SNDBUF};
 pub const IFACE_KEY: &str = "iface";
 /// `iface=auto`, of a group: the first interface of the host a group is heard and sent on, chosen as
 /// the group is first joined, whose name the endpoint names from then on ([`UdpGroup::name_iface`]).
-/// An interface that has this name is the one it names.
+/// An interface that has this name is the one it names, and so it is alone in a build without
+/// `group-interface-auto`.
 pub const IFACE_AUTO: &str = "auto";
 /// `join=<group>|<group>...` (zenoh `UDP_MULTICAST_JOIN`): one list, the value the reader takes.
 const JOIN_KEY: &str = "join";
@@ -181,9 +182,10 @@ impl UdpGroup {
         (!iface.is_empty()).then_some(iface)
     }
 
-    /// Whether the endpoint leaves its interface to the joiner ([`IFACE_AUTO`]).
+    /// Whether the endpoint leaves its interface to the joiner ([`IFACE_AUTO`]): never in a build
+    /// without `group-interface-auto`, where the word is the name of an interface as any other.
     pub fn iface_is_auto(&self) -> bool {
-        self.iface() == Some(IFACE_AUTO)
+        cfg!(feature = "group-interface-auto") && self.iface() == Some(IFACE_AUTO)
     }
 
     /// Name `name` where the endpoint names its interface, in its text as in [`Self::iface`]: whether
@@ -1121,8 +1123,8 @@ mod tests {
     /// An endpoint that leaves its interface to the joiner is named the one chosen, in its text and
     /// in what is read of it, whatever stands beside the key, and the word is written back as it was.
     /// CONTROLS: another word, an address and an endpoint without the key leave nothing to the
-    /// joiner. Turned red by a name that does not move the view of it, or that takes a byte of what
-    /// lies beside it.
+    /// joiner, nor does any in a build without `group-interface-auto`. Turned red by a name that does
+    /// not move the view of it, or that takes a byte of what lies beside it.
     #[test]
     fn a_chosen_interface_is_named_where_the_endpoint_left_it_open() {
         let read = |endpoint: &str| {
@@ -1136,7 +1138,8 @@ mod tests {
         ] {
             let written = alloc::format!("{head}auto{tail}");
             let mut group = read(&written);
-            assert!(group.iface_is_auto(), "{written}");
+            let left = cfg!(feature = "group-interface-auto");
+            assert_eq!(group.iface_is_auto(), left, "{written}");
             for name in ["enp0s31f6", "e0", "{6B29FC40-CA47-1067-B31D-00DD010662DA}"] {
                 assert!(group.name_iface(name));
                 assert_eq!(group.endpoint(), alloc::format!("{head}{name}{tail}"));

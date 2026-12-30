@@ -225,11 +225,6 @@ const INSTANT_BYTES: usize = "1970-01-01T00:00:00.123456789Z".len();
 fn instant_text(time: u64) -> wz_session_core::text_out::FixedText<INSTANT_BYTES> {
     use wz_session_core::text_out::TextOut as _;
     let mut text = wz_session_core::text_out::FixedText::new();
-    let two = |text: &mut wz_session_core::text_out::FixedText<INSTANT_BYTES>, n: u32, before| {
-        text.push(before);
-        text.push_u64(u64::from(n / 10));
-        text.push_u64(u64::from(n % 10));
-    };
     let (secs, fraction) = ((time >> 32) as u32, time & u64::from(u32::MAX));
     // The day in the Gregorian calendar's cycle of 400 years, which begins on a 1 March, as its leap
     // day then ends a year (Hinnant, "chrono-Compatible Low-Level Date Algorithms"). A word's seconds
@@ -241,18 +236,25 @@ fn instant_text(time: u64) -> wz_session_core::text_out::FixedText<INSTANT_BYTES
     let month = (5 * day + 2) / 153;
     let past_new_year = month >= 10;
     text.push_u64(u64::from(cycle * 400 + year + u32::from(past_new_year)));
-    two(
-        &mut text,
-        if past_new_year { month - 9 } else { month + 3 },
-        '-',
-    );
-    two(&mut text, day - (153 * month + 2) / 5 + 1, '-');
-    two(&mut text, secs / 3_600 % 24, 'T');
-    two(&mut text, secs / 60 % 60, ':');
-    two(&mut text, secs % 60, ':');
+    let month_of_year = if past_new_year { month - 9 } else { month + 3 };
+    push_two(&mut text, '-', month_of_year);
+    push_two(&mut text, '-', day - (153 * month + 2) / 5 + 1);
+    push_two(&mut text, 'T', secs / 3_600 % 24);
+    push_two(&mut text, ':', secs / 60 % 60);
+    push_two(&mut text, ':', secs % 60);
     text.push_fraction((fraction * 1_000_000_000) >> 32, 1_000_000_000);
     text.push('Z');
     text
+}
+
+/// Write `before` and the two digits of `n`, which is below 100.
+#[cfg(feature = "advanced-history")]
+#[inline(never)]
+fn push_two(text: &mut wz_session_core::text_out::FixedText<INSTANT_BYTES>, before: char, n: u32) {
+    use wz_session_core::text_out::TextOut as _;
+    text.push(before);
+    text.push_u64(u64::from(n / 10));
+    text.push_u64(u64::from(n % 10));
 }
 
 /// The selector parameters of one get the subscriber asks, in the text of its contract, written

@@ -63,6 +63,7 @@
 "class group" = "wire"
 "class group-answer-resume" = "wire"
 "class group-host" = "wire"
+"class group-interface-auto" = "none"
 "class group-join-retry" = "wire"
 "class group-key-form" = "wire"
 "class group-link-once" = "wire"

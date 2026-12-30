@@ -30,7 +30,7 @@ use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::scouting_host::held_hello::HeldHello;
 use wz_session_core::transport_refusal::LinkOpenError;
 
-use crate::scout_port::{AskSockets, LookupSockets, Taker};
+use crate::scout_port::{AskSockets, LookupSockets, OfLocator, Taker};
 
 /// Read the datagrams `socket` holds into `buffer`, handing each to `on_datagram` while it answers
 /// `true`, one longer than the buffer as the head of it the buffer took, told cut. A read that
@@ -134,7 +134,7 @@ pub fn scout_window<U: DatagramSocket<Net = ()> + Send + 'static, C: ClockSource
     // zenoh-pico's unbound socket.
     let sockets = AskSockets {
         interface: None,
-        of_locator: false,
+        of_locator: OfLocator::NO,
         ttl: None,
         loopback: MulticastLoopback::OsDefault,
     };

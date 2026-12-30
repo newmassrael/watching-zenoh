@@ -819,7 +819,7 @@ THREAD_WORDS = {True: capi_headers.MULTI_THREADED, False: capi_headers.SINGLE_TH
 # A capability whose code acts only where a config or an endpoint the program writes asks for it is
 # a door of the package beside the `zext_*` ones: it changes nothing a session of zenoh-pico's
 # default does until asked, as a door changes nothing until called. `config-limits` (a config's
-# limits key), `multicast-locator-keys` (an endpoint's keys), `udp-listen` (a `udp/` listen
+# limits key), `multicast-locator-keys` (an endpoint's keys), `group-interface-auto` (a word of one), `udp-listen` (a `udp/` listen
 # endpoint) and `serialize-quota` (a quota the process's runtime limits state, through
 # `zext_runtime_limits_apply_document`; it exports nothing) are such, and so is `tx-expiry-run`, held as a door since before the package carried
 # a behaviour, whose run only the `tx-expiry-keeps-session` policy asks for; their rows state no
@@ -848,7 +848,7 @@ RELEASE_DOORS = (
     "declarations-synced-event", "device-requires",
     "e2e-cell-expect", "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision",
     "encoding-parts",
-    "entity-link-rules", "entity-link-table", "entropy-source", "event-ring", "get-options", "get-to-peer", "group-port-kept",
+    "entity-link-rules", "entity-link-table", "entropy-source", "event-ring", "get-options", "get-to-peer", "group-interface-auto", "group-port-kept",
     "instance-key",
     "key-set-closed", "key-wire-forms", "keyexpr-on-links", "link-capacity", "link-dtls",
     "link-event-cause", "link-facts",

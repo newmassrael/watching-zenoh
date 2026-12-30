@@ -21,7 +21,7 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::WhatAmI;
 
 use super::{client_config, config_zid, host_links, Engine, LOOPBACK};
-use crate::scout::{survey, AskSockets};
+use crate::scout::{survey, AskSockets, OfLocator};
 use crate::scout_answer::ScoutAnswerCounts;
 use crate::{CoopConfig, EngineHold, OpenError, ScoutAnswerAsk};
 
@@ -116,7 +116,7 @@ fn heard((group, port): (IpAddr, u16), what: u8, budget_ms: u64) -> Option<(What
     };
     let sockets = AskSockets {
         interface: Some("127.0.0.1"),
-        of_locator: false,
+        of_locator: OfLocator::NO,
         ttl: None,
         loopback: MulticastLoopback::On,
     };

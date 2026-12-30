@@ -628,6 +628,7 @@ multicast-transport = [
     "link-udp",
     "peer",
     "wz-capi-coop?/group-host",
+    "wz-capi-coop?/group-interface-auto",
     "wz-capi-coop?/multicast-beside-unicast",
 ]
 # The traffic policy held to a session's multicast groups too (`govern-multicast`), beyond

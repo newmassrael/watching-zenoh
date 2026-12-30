@@ -1616,6 +1616,11 @@ group-key-form = [
     "wz-capi-coop?/group-key-form",
     "wz-session-core/carries-group-key-form",
 ]
+# `group-interface-auto`: the word `auto` of a group's `#iface=`, and of a scout's locator, left to the
+# library, which takes the first interface of the host the group is carried on (`wz-capi-coop`'s
+# feature of that name). Off, the word is an interface's name, as zenoh-pico reads it, and the open or
+# the scout is refused as for a name no interface has.
+group-interface-auto = ["multicast-transport", "wz-capi-coop?/group-interface-auto"]
 # `rx-key-plans`: the receive key plans (`wz-capi-coop`'s `rx-key-plans`): a Push that names a key
 # its peer declared reaches the subscribers the plan in the alias's row names, compiled again only
 # after a subscriber came or went, and matches no subscriber's key. Off, as zenoh-pico matches each
@@ -2230,6 +2235,7 @@ pinning-lock = [
     "multicast-beside-unicast",
     "group-link-once",
     "group-key-form",
+    "group-interface-auto",
     "connect-joins-group",
     "group-shared-port",
     "session-groups",
