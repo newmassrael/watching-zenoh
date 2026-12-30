@@ -1898,6 +1898,62 @@ fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
     });
 }
 
+/// A token whose end the group lost, one on its key told gone after it, and a third there whose own
+/// datagram the group loses too: once the member is asked, the subscriber is told the key alive last,
+/// as the third stands. So it is whether or not one came and went between. The CONTROLs are the ends
+/// told before. Turned red by the third held as the first under another id, which tells nothing
+/// (`RemoteDeclPeer::heard_as`), as only one its member said in a life that is over is. Run under each
+/// seed of `SEEDS`.
+#[test]
+fn a_token_on_the_key_of_one_whose_end_was_lost_is_told() {
+    const KEY: &str = "demo/alive/again";
+    const JOIN_MS: u64 = 1_000;
+    each_seed(|seed| {
+        for between in [true, false] {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let members = open_members(&turns, &network, 2, 0, JOIN_MS);
+            turns.for_ms(3 * JOIN_MS + 300);
+            let told = watch_alive(&members[0], KEY);
+            turns.for_ms(50);
+            let says = |heard: bool| {
+                if !heard {
+                    network.unheard.lock().unwrap().push((2, 1));
+                }
+                let token = members[1]
+                    .declare_entity_on_wire(KEY, WireKey::literal(), None, ListenerAsk::token(()))
+                    .expect("the engine has liveliness");
+                turns.for_ms(5);
+                network.unheard.lock().unwrap().clear();
+                token.id
+            };
+            let first = says(true);
+            assert_eq!(*told.lock().unwrap(), [true], "CONTROL: the first is told");
+            network.unheard.lock().unwrap().push((2, 1));
+            members[1].undeclare_entity(first);
+            turns.for_ms(5);
+            network.unheard.lock().unwrap().clear();
+            if between {
+                let second = says(true);
+                members[1].undeclare_entity(second);
+                turns.for_ms(5);
+            }
+            let ended = told.lock().unwrap().last() == Some(&false);
+            assert_eq!(
+                ended, between,
+                "CONTROL: the second's end is told, the first's not"
+            );
+            says(false);
+            turns.for_ms(8 * JOIN_MS);
+            let told = told.lock().unwrap();
+            assert_eq!(told.last(), Some(&true), "between {between}: {told:?}");
+            for session in &members {
+                SessionDrive::close(&**session);
+            }
+        }
+    });
+}
+
 /// A subscriber that asks for the tokens that stand is told them though the group loses the one
 /// datagram of its ask, or of the answer, whether it is declared as its session joins or once that
 /// stood: soon, and once. One that asks for none is told nothing of what stood by the ask made again.
