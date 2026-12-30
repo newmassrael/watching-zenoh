@@ -5073,7 +5073,8 @@
 "wz-capi-coop:tests::put_targets:::4276d381 queryable" = ""
 
 # Puts to sets and to lists of nodes with their sends reported and retried where each face has a send
-# place of its own (`face-send-places`), whose retry passes the faces apart.
+# place of its own (`face-send-places`), whose retry passes the faces apart. `transport-stats` counts
+# the puts that find no room.
 "wz-capi-coop:tests::put_targets:::5295080a" = "wz-capi-coop|hook|tests::put_targets::|"
 "wz-capi-coop:tests::put_targets:::5295080a admission-retry" = ""
 "wz-capi-coop:tests::put_targets:::5295080a face-send-places" = ""
@@ -5084,9 +5085,11 @@
 "wz-capi-coop:tests::put_targets:::5295080a publish-target" = ""
 "wz-capi-coop:tests::put_targets:::5295080a query" = ""
 "wz-capi-coop:tests::put_targets:::5295080a queryable" = ""
+"wz-capi-coop:tests::put_targets:::5295080a transport-stats" = ""
 
 # Puts to sets and to lists of nodes (`TargetNodes::reached`) with their sends reported and retried,
-# in the send-lock form: each link's outcome noted as the put's legs settle it.
+# in the send-lock form: each link's outcome noted as the put's legs settle it, and the puts that
+# find no room counted (`transport-stats`).
 "wz-capi-coop:tests::put_targets:::8cb79542" = "wz-capi-coop|hook|tests::put_targets::|"
 "wz-capi-coop:tests::put_targets:::8cb79542 admission-retry" = ""
 "wz-capi-coop:tests::put_targets:::8cb79542 link-report" = ""
@@ -5096,6 +5099,7 @@
 "wz-capi-coop:tests::put_targets:::8cb79542 publish-target" = ""
 "wz-capi-coop:tests::put_targets:::8cb79542 query" = ""
 "wz-capi-coop:tests::put_targets:::8cb79542 queryable" = ""
+"wz-capi-coop:tests::put_targets:::8cb79542 transport-stats" = ""
 
 # Where a send waits for its links' room with nothing held (`reader-never-waits`): a put that loses
 # one of several links it waits for is told that link's slot (`link-sets`) and its end
