@@ -117,9 +117,13 @@ pub const ZEXT_CAUSE_STALE_HANDLE: zext_cause_kind_t = LinkCauseKind::StaleHandl
 /// The system gave no thread.
 #[cfg(feature = "call-cause")]
 pub const ZEXT_CAUSE_NO_THREAD: zext_cause_kind_t = LinkCauseKind::NoThread as u8;
-/// A key the call states is longer than the session holds.
+/// What the call states is longer than the library carries: a key past what the session holds, or
+/// bytes past what a message does.
 #[cfg(feature = "call-cause")]
 pub const ZEXT_CAUSE_TOO_LONG: zext_cause_kind_t = LinkCauseKind::TooLong as u8;
+/// No random bytes were given to open the session or a link with.
+#[cfg(feature = "call-cause")]
+pub const ZEXT_CAUSE_NO_ENTROPY: zext_cause_kind_t = LinkCauseKind::NoEntropy as u8;
 /// Another failure; its number says which.
 pub const ZEXT_LINK_CAUSE_OTHER: zext_link_cause_kind_t = LinkCauseKind::Other as u8;
 
@@ -484,6 +488,7 @@ mod tests {
             (ZEXT_CAUSE_STALE_HANDLE, LinkCauseKind::StaleHandle),
             (ZEXT_CAUSE_NO_THREAD, LinkCauseKind::NoThread),
             (ZEXT_CAUSE_TOO_LONG, LinkCauseKind::TooLong),
+            (ZEXT_CAUSE_NO_ENTROPY, LinkCauseKind::NoEntropy),
         ] {
             assert_eq!(kind.code(), code);
         }
