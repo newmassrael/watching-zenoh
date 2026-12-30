@@ -4228,6 +4228,7 @@ impl StreamDial for SimTcpDial {
 
     // The connections and their bytes are the world's: what they allocate is not the session's.
     fn dial(&self, to: SocketAddr) -> Result<SimStream, LinkOpenError> {
+        super::redial_heap::link_memory()?;
         let net = WORLD.with(World::net);
         let (id, local) = uncounted(|| net.state().connect(self.host, to))?;
         Ok(SimStream {
@@ -4241,6 +4242,7 @@ impl StreamDial for SimTcpDial {
     wz_runtime_coop::with_heap_link_seams! {
         // Port 0 is given a port of the dynamic range nobody holds, as a host's stack gives one.
         fn listen(&self, at: SocketAddr) -> Result<SimTcpListener, LinkOpenError> {
+            crate::tests::redial_heap::link_memory()?;
             let net = WORLD.with(World::net);
             let claim = if at.port() == 0 {
                 Claim::Ephemeral(at.ip())
