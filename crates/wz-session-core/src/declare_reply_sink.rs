@@ -135,6 +135,19 @@ pub trait DeclareReplySink {
         Ok(())
     }
 
+    /// The queryables' twin of [`send_undeclare_subscriber_reply`](Self::send_undeclare_subscriber_reply):
+    /// the end of a declaration made by [`send_declare_queryable_reply`](Self::send_declare_queryable_reply).
+    /// A default body that sends nothing, as that one's.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "declare-queryable",
+        feature = "declare-undeclare"
+    ))]
+    fn send_undeclare_queryable_reply(&self, queryable_id: u64) -> ReplySent {
+        let _ = queryable_id;
+        Ok(())
+    }
+
     /// Open a window in which the declarations of one Interest's answer and its `Final` leave
     /// together as one frame, and say whether this call opened it (to be handed back to
     /// [`Self::end_answer`]): an answer is several messages, and a datagram each costs a system
@@ -190,6 +203,14 @@ impl<S: DeclareReplySink + ?Sized> DeclareReplySink for &S {
     ) -> ReplySent {
         (**self).send_declare_queryable_reply(queryable_id, keyexpr, complete, interest_id)
     }
+    #[cfg(all(
+        feature = "alloc",
+        feature = "declare-queryable",
+        feature = "declare-undeclare"
+    ))]
+    fn send_undeclare_queryable_reply(&self, queryable_id: u64) -> ReplySent {
+        (**self).send_undeclare_queryable_reply(queryable_id)
+    }
     fn begin_answer(&self) -> bool {
         (**self).begin_answer()
     }
@@ -235,6 +256,14 @@ impl<S: DeclareReplySink + ?Sized> DeclareReplySink for alloc::sync::Arc<S> {
         interest_id: u64,
     ) -> ReplySent {
         (**self).send_declare_queryable_reply(queryable_id, keyexpr, complete, interest_id)
+    }
+    #[cfg(all(
+        feature = "alloc",
+        feature = "declare-queryable",
+        feature = "declare-undeclare"
+    ))]
+    fn send_undeclare_queryable_reply(&self, queryable_id: u64) -> ReplySent {
+        (**self).send_undeclare_queryable_reply(queryable_id)
     }
     fn begin_answer(&self) -> bool {
         (**self).begin_answer()
@@ -338,6 +367,14 @@ impl DeclareReplySink for Recorder {
         self.push(format_args!(
             "queryable {queryable_id} {keyexpr} {interest_id}"
         ))
+    }
+    #[cfg(all(
+        feature = "alloc",
+        feature = "declare-queryable",
+        feature = "declare-undeclare"
+    ))]
+    fn send_undeclare_queryable_reply(&self, queryable_id: u64) -> ReplySent {
+        self.push(format_args!("unqueryable {queryable_id}"))
     }
 }
 

@@ -168,7 +168,7 @@ In `crates/wz-runtime-coop/src/app_link.rs`:
 - Datagram and group links (`AppDatagramSocket::send_to`,
   `AppGroupTransport::send_to_group`, `try_send_to_group`) go whole or not at all, and the
   remainder is a byte stream with no datagram boundaries. Off the drive thread their send is not
-  made and is counted (5.7), until the table keeps a queue of whole datagrams for them.
+  made: the link keeps the datagram for the next step (5.7).
 
 ### 5.3 What this does not change
 
@@ -298,11 +298,13 @@ re-enter a step or a door that holds the session, so it is refused at once with 
 
 A datagram sent off the drive thread is refused there and kept by its link, which offers it again at
 the drive thread's next step, as it does one the program would block on (`stream_link/paced.rs`). A
-group's link keeps one where its session's policy holds it (`multicast-send-hold`); one it does not
-keep is counted beside the wake the links of its session share
-(`LinkWaits::take_sends_not_made`), and that session's step report hands the count since its last
-report to the application (`sends_not_made`, 6.2), so a lost datagram is always seen, and by the
-session that lost it where several share the transport.
+group's link does so as a link to one peer does, whatever its session's policy
+(`multicast-send-hold`) has it make of a full program where the library drives. What a call was
+answered `Z_OK` for so leaves in the next step, in its order, and a message there is no room for
+behind what is kept is refused to its sender and counted once. A datagram handed off the drive
+thread to a joined group itself (`AppGroupTransport`), which keeps nothing, is counted beside the
+wake the links of its session share (`LinkWaits::take_sends_not_made`), and that session's step
+report hands the count since its last report to the application (`sends_not_made`, 6.2).
 
 ### 5.8 What the application does while the session is opening
 
@@ -449,7 +451,7 @@ they did is read, no sleep decides an outcome.
 | `a_step_report_tells_the_next_due_the_links_up_and_the_writes_refused` (coop), `the_step_report_tells_the_application_its_link_and_what_was_not_sent` (pico) | the write refused while opening reported once; with the link up and at rest, `next_due_ms` above 0 and within the lease | a due computed apart from the wait |
 | `no_call_waits_for_a_transport_event` | in a world whose program transport delivers its events (connected, received, writable) only between the test's steps, never from inside a call of the library: `z_open` returns with `faces_up` 0, the steps that follow bring the link up, a put past the link's quota answers `Z_ERR_TRANSPORT_TX_FAILED` at once, `z_close` returns; a watchdog fails the test if any call has not returned after a bound of wall time (a hang detector only; nothing passes by time) | any wait for a program event on the drive thread: the open's handshake loop, a put's wait for room, the close's write |
 | `a_step_from_inside_a_transport_call_is_refused` | the recording transport's `send` calls `zext_session_step`, with and without a report: both answer `ZEXT_ERR_STEP_REENTERED` and the outer step completes; the same from inside a subscriber's callback | a missing re-entry mark |
-| `a_datagram_off_the_drive_thread_is_refused_for_its_link_to_keep`, `a_group_datagram_off_the_drive_thread_is_counted_where_it_is_lost` (`app_link.rs`) | a datagram sent on a joined thread records no `send`; it is counted on a group's link that does not keep it, and on no other | a datagram dropped with no count, and one counted that is sent later |
+| `a_datagram_off_the_drive_thread_is_refused_for_its_link_to_keep`, `a_group_datagram_off_the_drive_thread_is_counted_where_it_is_lost` (`app_link.rs`) | a datagram sent on a joined thread records no `send`; its link keeps it, a group's as a peer's, and it is counted where nothing keeps it, on no other session | a group's link that keeps none for the step, a datagram dropped with no count, and one counted that is sent later |
 | `an_application_driven_open_that_would_scout_is_refused` | a config with no locator: `z_open` answers `ZEXT_ERR_UNSUPPORTED` and calls no transport | an open that waits on a scout |
 | `a_listener_the_program_reports_up_after_the_open_takes_a_dial_and_carries_samples` (pico, stream and datagram) | the program answers the listener's open `ZEXT_LINK_WOULD_BLOCK`: `z_open` returns `Z_OK`, a step answers `Z_OK` with no face; after `CONNECTED` a session dials it, its face comes up on the listener, and a put on each side is heard on the other | an open that refuses a listener under way (`app_link::open_port`); a listener never asked for a connection once it listens (`LinkSupervisor::accept_at`) |
 | `a_listener_the_program_reports_failed_after_the_open_ends_the_session` (pico, stream and datagram) | after `CLOSED` on a required listener the step and the next answer `Z_ERR_SESSION_CLOSED`; CONTROL: `Z_OK` before the report | a failed listener passed over whatever the open required (`Core::port_refused`); a failure no step judges |
@@ -495,8 +497,8 @@ this lane does not run.
 The review of the first version of this note (from the integrator's side) added 5.5 and 5.6 as
 blocking, and agreed the rest for a first landing, with 5.7 in place of a silent drop:
 
-1. **Datagram and group links off the drive thread** are not sent and are counted (5.7) until the
-   table keeps whole datagrams.
+1. **Datagram and group links off the drive thread** are not sent there: their link keeps
+   them for the next step (5.7).
 2. **The host's sockets** keep writes of other application threads on those threads (5.4). P is
    stated for the program's transport only.
 3. **`z_close` and the step doors off the drive thread are refused**, not deferred (4). A

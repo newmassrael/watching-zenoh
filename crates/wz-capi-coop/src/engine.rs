@@ -4448,6 +4448,11 @@ pub(crate) struct Takes {
     /// between two of the issue's holds.
     #[cfg(all(feature = "query", feature = "std"))]
     pub(crate) mid_issue: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
+    /// Set by a test: what a walk that hands a snapshot the tokens the session knows runs once after
+    /// the first it handed (`Session::hand_known_tokens`), with no lock held, as another thread may
+    /// between two of them.
+    #[cfg(all(feature = "liveliness-get", feature = "std"))]
+    pub(crate) mid_known_tokens: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
     /// Set by a test: what a look that found the first dials answered runs once before it notes the
     /// opening over (`Session::settle_opening`), with no lock held, as another thread may ask a get
     /// then.
@@ -25762,6 +25767,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     _ => true,
                 };
+                let snapshot_accepts = self.reply_keys.snapshot_accepts();
+                // A session told each token reads its own on the key the snapshot's row keeps, on the
+                // thread that reads a peer's answer too (`Session::hand_own_tokens`).
+                #[cfg(wz_own_snapshot)]
+                let snapshot_accepts = match core.engine.config.liveliness_to_self {
+                    Some(LivelinessToSelf::EachToken) => {
+                        wz_session_core::reply_acceptance::ReplyKeyExpr::MatchingQuery
+                    }
+                    _ => snapshot_accepts,
+                };
                 let ask = PendingGetAsk {
                     kind: if query.is_some() {
                         GetKind::Query
@@ -25770,7 +25785,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     },
                     accept: ReplyAcceptance::for_query(
                         keyexpr,
-                        request.map_or(self.reply_keys.snapshot_accepts(), |request| {
+                        request.map_or(snapshot_accepts, |request| {
                             request.accepts_in(self.reply_keys)
                         }),
                     ),
@@ -26103,9 +26118,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 // A snapshot the session answers itself, as its first hold noted.
-                #[cfg(all(wz_own_snapshot, feature = "get-to-peer"))]
+                #[cfg(wz_own_snapshot)]
                 if owes_own {
-                    tables_mut(&mut core.app).answer_by_own_tokens(get);
+                    tables_mut(&mut core.app).answer_by_own_tokens(get, Some(0));
                 }
                 #[cfg(feature = "router")]
                 if routes {
@@ -26242,13 +26257,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 issued = issued.saturating_add(1);
             }
             // What a snapshot asks no link for, the session's own tables answer
-            // (`answered_by_tables`), once the links were asked: none where no face was noted.
+            // (`answered_by_tables`), once the links were asked: none where no face was noted. The legs
+            // left to answer once a group took it, where every link refused it.
+            #[cfg(all(feature = "liveliness-get", feature = "group"))]
+            let mut later = registry::LinkLegs::NONE;
             #[cfg(feature = "liveliness-get")]
             if query.is_none() && notes.any() {
-                let goes_on = issued > 0;
+                let known = answered_by_tables(&notes, &given_back, issued > 0);
+                // Every link asked refused it, and the groups may take it yet: what the tables answer
+                // waits for them, as the call answers the refusal where they take nothing.
                 #[cfg(feature = "group")]
-                let goes_on = goes_on || asks_groups;
-                let known = answered_by_tables(&notes, &given_back, goes_on);
+                if asks_groups && issued == 0 && known.is_empty() {
+                    later = answered_by_tables(&notes, &given_back, true);
+                    given_back = given_back.less(&later);
+                }
                 if !known.is_empty() {
                     // Its legs there stay among those the round below gives back, which ends them
                     // with the others in its one hold.
@@ -26469,11 +26491,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
                                 let asked = ask();
                                 #[cfg(all(wz_send_waits, not(wz_one_link)))]
-                                if asked == group::GroupAsked::NoRoom {
+                                if asked == group::GroupAsked::NoRoom && room == RoomAsk::Tries {
                                     if over {
                                         #[cfg(wz_owes_answers)]
                                         tx.asks_no_more(sender);
-                                        return group::GroupAsked::Unwritten;
+                                        return asked;
                                     }
                                     again = true;
                                     if asking.is_none() {
@@ -26483,11 +26505,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 }
                                 asked
                             });
-                        // The get no group took by its own deadline is refused as one no link took.
-                        #[cfg(all(wz_send_waits, not(wz_one_link)))]
-                        if over && made == group::GroupAsked::Unwritten {
-                            unsent = Some(unsent_refusal(None));
-                        }
                         // The issue ends by the get's deadline while it waits for a group too.
                         #[cfg(all(wz_send_waits, not(wz_one_link)))]
                         if let Some(wait) = asking.as_mut().filter(|_| again) {
@@ -26520,7 +26537,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         } else if owed {
                             // A get the rules keep from the group is told of no peer left out, as one
                             // a link's gate refused is not.
-                            if made == group::GroupAsked::Unwritten {
+                            #[cfg(all(wz_send_waits, not(wz_one_link)))]
+                            let full = made == group::GroupAsked::NoRoom && !again;
+                            #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
+                            let full = made == group::GroupAsked::NoRoom;
+                            if full {
+                                // Refused where no other leg goes out, as one no link took by its
+                                // own deadline or within its wait is.
+                                unsent = Some(unsent_refusal(None));
+                            }
+                            if full || made == group::GroupAsked::Unwritten {
                                 send.cut_by(GetFate::Unasked);
                             }
                             // Nothing was queued: the leg goes back with the hold's others, and with it
@@ -26551,6 +26577,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 {
                     unsettled = row.is_some();
+                }
+                // Every group was asked: a snapshot one took is answered by the tables next, with
+                // nothing held, and settled in a round after that; one none took is refused in this
+                // hold with what they were to answer.
+                #[cfg(all(feature = "liveliness-get", feature = "group"))]
+                let answers_later = !unsettled && !later.is_empty() && issued > 0;
+                #[cfg(all(feature = "liveliness-get", feature = "group"))]
+                if answers_later {
+                    unsettled = true;
+                } else if !unsettled {
+                    back.owe_links(later.words());
                 }
                 #[cfg(not(feature = "group"))]
                 {
@@ -26611,6 +26648,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !stands {
                     break 'legs Ok(issued);
                 }
+                #[cfg(all(feature = "liveliness-get", feature = "group"))]
+                if answers_later {
+                    #[cfg(wz_own_snapshot)]
+                    if answers_itself {
+                        issued = issued.saturating_add(1);
+                    }
+                    self.hand_known_tokens(get, send.rid.get(), keyexpr, &later);
+                    given_back = core::mem::replace(&mut later, registry::LinkLegs::NONE);
+                }
             }
             // The rows of a session a link's end closed stand until the program's close: what the issue
             // still owes the get goes back there, and the get ends refused where the call answers the
@@ -26627,6 +26673,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         wz_issue_waits
                     )))]
                     let back = given_back;
+                    #[cfg(all(feature = "liveliness-get", feature = "group"))]
+                    back.owe_links(later.words());
                     #[cfg(any(feature = "group", wz_issue_waits))]
                     let _ = back.owe(
                         registry::ISSUE_PLACE,
@@ -27935,15 +27983,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut walk = registry::KnownWalk::new();
         while let Some(mut held) = self.live() {
             let core = &mut held.0;
-            if !walk.step(&core.app, &core.faces, known) {
+            // Read on from where the snapshot's row says, which the thread that reads a peer's answer
+            // moves too (`Self::hand_own_tokens`), and move it on in this same hold.
+            #[cfg(wz_own_snapshot)]
+            let own = own && walk.reads_own();
+            #[cfg(wz_own_snapshot)]
+            if own {
+                let row = tables(&core.app).kept_pending_get(get);
+                walk.own_from(row.and_then(|row| row.own_tokens_ahead()));
+            }
+            let read = walk.step(&core.app, &core.faces, known);
+            #[cfg(wz_own_snapshot)]
+            if own {
+                let past = walk.own_past().filter(|_| read);
+                tables_mut(&mut core.app).answer_by_own_tokens(get, past);
+            }
+            if !read {
                 return;
             }
             let reply =
                 wz_session_core::declare::liveliness_get::token_reply(interest_id, walk.key());
-            let call = core.hand().admit_known_token(get, walk.at(), &reply);
+            let call = core.hand().admit_known_token(
+                get,
+                walk.at(),
+                &reply,
+                #[cfg(wz_leaves_answers)]
+                &mut None,
+            );
             drop(held);
             if let Some(call) = call {
                 self.call_get(pinned::GetHand::Reply(&reply, call));
+            }
+            #[cfg(all(test, feature = "std"))]
+            if let Some(run) = self.takes.mid_known_tokens.take() {
+                run();
             }
         }
     }

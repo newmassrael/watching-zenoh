@@ -1,8 +1,10 @@
 summary = '''
 `config.h`, `links.h` and `session.h` said that a message waits until the peer took nothing for its wait.
 They say now that it waits until the peer's host took no byte for it: the host of a program that stopped
-reading may take a few bytes more, and the wait counts again from the last of them. The wait and what it
-counts are what they were.
+reading may take a few bytes more, and the wait counts again from the last of them. `config.h` says
+too when that wait begins: with the first message that finds no room there, not with the last byte the host
+took before it, and it runs on whether or not a message still waits. The wait and what it counts are what
+they were.
 '''
 change = "meaning"
 reason = '''

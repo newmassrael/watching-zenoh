@@ -24,6 +24,18 @@ use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
 
 use super::{CLOSE_WAIT, DROP_WAIT};
+
+// What another thread than the program's sends past what the group's link holds.
+#[cfg(all(
+    feature = "listen",
+    feature = "link-facts",
+    feature = "liveliness",
+    feature = "query",
+    feature = "queryable",
+    any(feature = "threads", feature = "multicast-beside-unicast")
+))]
+mod held;
+
 use crate::tests::group_stack::{member_config, GROUP};
 use crate::tests::sim::{each_seed, SeededEntropy, SetClock, Sim};
 use crate::tests::{app_links, client_config, AppLinks};

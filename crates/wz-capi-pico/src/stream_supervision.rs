@@ -769,9 +769,9 @@ pub unsafe extern "C" fn zext_stream_supervisor_get_notify(
 /// `zext_stream_supervisor_stop_task` or the drop.
 ///
 /// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_EINVAL` for a period of 0
-/// or when a task already polls this supervisor; `Z_ERR_GENERIC` when the host gave no thread, or
-/// from the callback or the time base while another thread starts or stops the task, which is not
-/// waited for there; `Z_OK` otherwise.
+/// or when a task already polls this supervisor; `Z_ERR_SYSTEM_TASK_FAILED` when the host gave no
+/// thread, as `z_task_init` answers; `Z_ERR_GENERIC` from the callback or the time base while another
+/// thread starts or stops the task, which is not waited for there; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or a loaned supervisor.
@@ -809,7 +809,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_start_task(
                 *task = Some(Task { stop, thread });
                 Z_OK
             }
-            None => Z_ERR_GENERIC,
+            None => crate::os::answers::NO_THREAD,
         }
     })
 }
