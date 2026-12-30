@@ -121,29 +121,36 @@ fn publishes(
         .is_ok()
 }
 
-/// Two puts of a thousand bytes, five of three hundred and four hundred of five, more than a batch
-/// each: those the session took leave in the next step, and the ones past the batch alone are
+/// Two puts of a thousand bytes, five of three hundred, four hundred of five and a dozen under long
+/// keys, more than a batch each: those the session took leave in the next step, and the ones past the batch alone are
 /// refused. Turned red by a put refused for want of room that lets go of the batch its link holds
 /// (`AppGroupSocket::new` that keeps none for the program's step).
 #[test]
 fn puts_of_another_thread_past_a_batch_leave_the_group_what_it_took() {
-    for (bytes, many) in [(1_000, 2), (300, 5), (5, 400)] {
+    for (bytes, many, more) in [(1_000, 2, 0), (300, 5, 0), (5, 400, 0), (5, MANY, LONG)] {
         for (congestion, ..) in CLASSES {
             stepped(|member| {
                 let case = format!("{many} of {bytes} bytes, {congestion:?}");
                 let payload = vec![0x2e; bytes];
                 what_was_taken_leaves(member, many, &case, &|engine, nth| {
-                    publishes(engine, nth, 0, &payload, PublishOptions::put(), congestion)
+                    publishes(
+                        engine,
+                        nth,
+                        more,
+                        &payload,
+                        PublishOptions::put(),
+                        congestion,
+                    )
                 });
             });
         }
     }
 }
 
-/// How many messages of each other kind are sent, and how many bytes longer their keys are, so they
-/// fill more than a batch.
-const MANY: usize = 14;
-const LONG: usize = 100;
+/// How many messages of each kind are sent under long keys, and how many bytes longer their keys are,
+/// so they fill more than a batch.
+const MANY: usize = 12;
+const LONG: usize = 116;
 
 /// Deletes and gets past a batch, as the puts above.
 #[test]
