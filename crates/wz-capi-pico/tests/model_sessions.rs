@@ -115,6 +115,7 @@ mod models {
 
     use super::streams::{Answers, Handed, Streams};
 
+    mod close_awaited;
     #[cfg(all(feature = "config-limits", feature = "reader-never-waits"))]
     mod overlapping_sends;
     #[cfg(feature = "config-limits")]
@@ -204,16 +205,27 @@ mod models {
         key: u8,
         state: impl FnOnce(&mut z_owned_config_t),
     ) -> z_owned_session_t {
+        // SAFETY: the caller's.
+        unsafe { open_at(streams, key, Streams::LOCATOR, state) }
+    }
+
+    /// [`open_with`], `locator` under `key` in place of the streams' own.
+    ///
+    /// # Safety
+    /// As [`open`].
+    #[cfg(feature = "link-tcp")]
+    unsafe fn open_at(
+        streams: &Arc<Streams>,
+        key: u8,
+        locator: &CStr,
+        state: impl FnOnce(&mut z_owned_config_t),
+    ) -> z_owned_session_t {
         // SAFETY: each object is the test's own, made here before it is used.
         unsafe {
             let mut config: z_owned_config_t = std::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             assert_eq!(
-                zp_config_insert(
-                    z_config_loan_mut(&mut config),
-                    key,
-                    Streams::LOCATOR.as_ptr()
-                ),
+                zp_config_insert(z_config_loan_mut(&mut config), key, locator.as_ptr()),
                 Z_OK
             );
             state(&mut config);
@@ -531,10 +543,8 @@ mod models {
     /// What a probe's callback reads and writes. It is leaked, so a delivery after the closure's
     /// drop would read it still and be counted instead of reading freed memory.
     struct Probe {
-        plane: Plane,
         handle: *mut c_void,
-        /// Whether the callback undeclares; a calibration's does not.
-        undeclares: bool,
+        inside: Inside,
         /// Set once the declare has written the handle: a delivery before it, which the declare
         /// may make, finds no handle to undeclare and is not the probe's.
         published: AtomicBool,
@@ -546,10 +556,40 @@ mod models {
         drops: AtomicUsize,
         /// The thread the callback ran on, by the number `wz_host_sync::current_thread` gives it.
         dispatcher: AtomicUsize,
+        /// Whether a callback that waits for its session's close read the session closed.
+        read_closed: AtomicBool,
     }
 
-    /// A delivery to a probe's callback: the first after the handle is written undeclares the
-    /// entity from inside the call, each after it is counted.
+    /// What a probe's first call does inside.
+    #[derive(Clone, Copy)]
+    enum Inside {
+        /// Nothing: a calibration's.
+        Nothing,
+        /// Undeclares the plane's own entity.
+        Undeclares(Plane),
+        /// Goes on until the session reads closed.
+        AwaitsClose(*const z_owned_session_t),
+    }
+
+    impl Probe {
+        /// A probe of the entity whose handle is `handle`, leaked.
+        fn leaked(handle: *mut c_void, inside: Inside) -> &'static Self {
+            Box::leak(Box::new(Self {
+                handle,
+                inside,
+                published: AtomicBool::new(false),
+                entered: AtomicBool::new(false),
+                returned: AtomicBool::new(false),
+                after: AtomicUsize::new(0),
+                drops: AtomicUsize::new(0),
+                dispatcher: AtomicUsize::new(0),
+                read_closed: AtomicBool::new(false),
+            }))
+        }
+    }
+
+    /// A delivery to a probe's callback: the first after the handle is written does what the probe
+    /// says inside the call ([`Inside`]), each after it is counted.
     ///
     /// # Safety
     /// `context` is a probe's.
@@ -566,9 +606,15 @@ mod models {
         probe
             .dispatcher
             .store(wz_host_sync::current_thread(), Ordering::SeqCst);
-        if probe.undeclares {
+        match probe.inside {
+            Inside::Nothing => {}
             // SAFETY: the handle is the plane's, written by its declare.
-            unsafe { probe.plane.undeclare(probe.handle) };
+            Inside::Undeclares(plane) => unsafe { plane.undeclare(probe.handle) },
+            Inside::AwaitsClose(session) => {
+                // SAFETY: the session's place outlives every call of the probe's.
+                let closed = until(|| unsafe { z_session_is_closed(z_session_loan(session)) });
+                probe.read_closed.store(closed, Ordering::SeqCst);
+            }
         }
         probe.returned.store(true, Ordering::SeqCst);
     }
@@ -606,17 +652,12 @@ mod models {
         unsafe {
             let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
             let dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
-            let probe: &'static Probe = Box::leak(Box::new(Probe {
-                plane,
-                handle: plane.handle(),
-                undeclares,
-                published: AtomicBool::new(false),
-                entered: AtomicBool::new(false),
-                returned: AtomicBool::new(false),
-                after: AtomicUsize::new(0),
-                drops: AtomicUsize::new(0),
-                dispatcher: AtomicUsize::new(0),
-            }));
+            let inside = if undeclares {
+                Inside::Undeclares(plane)
+            } else {
+                Inside::Nothing
+            };
+            let probe = Probe::leaked(plane.handle(), inside);
             plane.declare(&dialler, probe);
             probe.published.store(true, Ordering::SeqCst);
             assert!(
@@ -2150,84 +2191,6 @@ mod models {
                 );
                 let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
                 z_publisher_drop(z_publisher_move(&mut (*context).publisher));
-                z_session_drop(z_session_move(&mut dialler));
-                close(listener);
-            }
-        });
-    }
-
-    /// What the callback that waits for its session's close shares with the program.
-    struct Awaiting {
-        session: *const z_owned_session_t,
-        /// The callback runs, and the close is the program's next call.
-        entered: AtomicBool,
-        /// Whether the callback read the session closed before it gave up.
-        read_closed: Mutex<Option<bool>>,
-    }
-
-    /// The first sample's call waits until its session reads closed, as a callback that loops for as
-    /// long as its session is open does.
-    unsafe extern "C" fn on_wait_for_the_close(
-        _sample: *const z_loaned_sample_t,
-        context: *mut c_void,
-    ) {
-        // SAFETY: the context the test made, leaked, whose session outlives the subscriber.
-        unsafe {
-            let awaiting = &*context.cast::<Awaiting>();
-            if awaiting.entered.swap(true, Ordering::SeqCst) {
-                return;
-            }
-            let closed = until(|| z_session_is_closed(z_session_loan(&*awaiting.session)));
-            *awaiting.read_closed.lock() = Some(closed);
-        }
-    }
-
-    /// A callback that goes on until its session reads closed ends by the session's close, which
-    /// waits for that callback: the session is closed from the moment its close is called, in every
-    /// schedule of the close against the callback, and the close returns once the callback has. The
-    /// CONTROL is the session before its close, open. Turned red by a session that reads closed only
-    /// once its close is past that wait (`Session::close` raising no `Standing::BEGUN`), where the
-    /// close and the callback wait for each other.
-    #[test]
-    fn a_callback_that_waits_for_its_sessions_close_reads_it_closed_as_the_close_waits() {
-        model::check_with(SEARCH, || {
-            let streams = Streams::new();
-            // SAFETY: every object is the test's own, alive while it is used; the context is
-            // leaked, and the session outlives the subscriber that reads it.
-            unsafe {
-                let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
-                let mut dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
-                let awaiting: &'static Awaiting = Box::leak(Box::new(Awaiting {
-                    session: &dialler,
-                    entered: AtomicBool::new(false),
-                    read_closed: Mutex::new(None),
-                }));
-                let mut subscriber = subscriber_on(
-                    &dialler,
-                    c"closing/a",
-                    on_wait_for_the_close,
-                    core::ptr::from_ref(awaiting).cast_mut().cast(),
-                );
-                assert!(
-                    until(|| {
-                        put(&listener, c"closing/a", c"a");
-                        awaiting.entered.load(Ordering::SeqCst)
-                    }),
-                    "CONTROL: the callback was not called"
-                );
-                assert!(
-                    !z_session_is_closed(z_session_loan(&dialler)),
-                    "CONTROL: open before its close"
-                );
-                let closed = z_close(z_session_loan_mut(&mut dialler), std::ptr::null());
-                assert_eq!(closed, Z_OK);
-                assert_eq!(
-                    *awaiting.read_closed.lock(),
-                    Some(true),
-                    "what the callback read before the close that waited for it returned"
-                );
-                assert!(z_session_is_closed(z_session_loan(&dialler)), "closed");
-                let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
                 z_session_drop(z_session_move(&mut dialler));
                 close(listener);
             }

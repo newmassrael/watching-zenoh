@@ -7037,7 +7037,7 @@ layer_c1mc_model_checked_sessions() {
     _runci_leg round-trips -- _runci_guarded_test "C1mc round-trips" \
         cargo test -p wz-capi-pico --features "$features,config-limits" --test model_sessions -- round_trip --test-threads=1
     _runci_leg close-refuses-writes -- _runci_guarded_test "C1mc close-refuses-writes" \
-        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session models::a_callback_that_waits_for_its_sessions_close_reads_it_closed_as_the_close_waits models::a_reply_beside_a_close_is_sent_or_told_of_it --test-threads=1
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session models::a_reply_beside_a_close_is_sent_or_told_of_it --test-threads=1
     _runci_leg teardown -- _runci_guarded_test "C1mc teardown" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_session_whose_dial models::puts_behind_a_peer_that_stopped_reading_all_arrive_before_a_close_ends --test-threads=1
     _runci_leg get-timeout-listening -- _runci_guarded_test "C1mc get-timeout-listening" \
