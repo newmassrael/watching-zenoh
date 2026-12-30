@@ -24,14 +24,18 @@ const OLD: &str = "demo/alive/old";
 const NEW: &str = "demo/alive/new";
 const OLD_AT: &str = "udp/198.51.100.7:40001";
 const NEW_AT: &str = "udp/198.51.100.7:40002";
+/// The lease of the scene whose steps are walked, and zenoh-pico's own.
 const LEASE_MS: u64 = 1_000;
+const PICO_LEASE_MS: u64 = 10_000;
 const NODE: u8 = 11;
 
 /// How often a member says a JOIN: past the lease, so what keeps the node in it is its KeepAlives,
 /// and what waits for its next JOIN waits longer than the test allows.
 const JOIN_MS: u64 = 2_500;
-/// How long after the session read the first of the new life, with the old address over, the two are
-/// told: the wait of one JOIN for the last and a few steps, and nothing the node beacons by.
+/// How long after the old life's lease ended, or the session read the new life where that is later,
+/// the old one is told gone at the latest.
+const GONE_MS: u64 = 200;
+/// How long after the session read it the new token is told: a few steps.
 const SOON_MS: u64 = 25;
 /// How long past the lease's end the session may not have stepped as the new life is read.
 const STEPLESS_MS: u64 = 4;
@@ -49,10 +53,10 @@ enum Comes {
     InTwoReads,
 }
 
-/// The JOIN of the node, whose next number is `next`.
-fn join(next: u64) -> Vec<u8> {
+/// The JOIN of the node, of the lease `lease_ms`, whose next number is `next`.
+fn join(lease_ms: u64, next: u64) -> Vec<u8> {
     let mut stated = params(NODE);
-    stated.lease_ms = LEASE_MS;
+    stated.lease_ms = lease_ms;
     let mask = wz_session_core::sn::mask_from_res(stated.seq_num_res);
     let conduits = wz_session_core::sn::MulticastTxConduits::new(mask);
     let mut join = wz_session_core::multicast_join::encode_join(&stated, &conduits);
@@ -80,12 +84,21 @@ fn token(sn: u64, (id, key): (u64, &str), asked: Option<u64>) -> Vec<u8> {
 
 /// What the session was told of from the end of the old life on, its new life read from `new_at`
 /// `past_ms` after the old one was heard last, its token of the id `id` where it says one, the old
-/// life's being of 1, the session stepped `steps` times each millisecond.
-fn runs(new_at: &str, comes: Comes, past_ms: u64, id: Option<u64>, steps: usize) -> Told {
+/// life's being of 1, both and the session of the lease `lease_ms`, the session stepped `steps` times
+/// each millisecond.
+fn runs(
+    lease_ms: u64,
+    new_at: &str,
+    comes: Comes,
+    past_ms: u64,
+    id: Option<u64>,
+    steps: usize,
+) -> Told {
+    let join = |next| join(lease_ms, next);
     let turns = Turns::new(1);
     let network = Arc::new(Network::default());
     let mut config = member_config(1, GROUP);
-    config.groups[0].profile.lease_ms = LEASE_MS;
+    config.groups[0].profile.lease_ms = lease_ms;
     config.groups[0].profile.join_interval_ms = JOIN_MS;
     let session = turns.open(&network, 1, config).expect("the member joins");
     let told: Arc<Mutex<Told>> = Arc::default();
@@ -117,10 +130,10 @@ fn runs(new_at: &str, comes: Comes, past_ms: u64, id: Option<u64>, steps: usize)
     );
     // Up to three before it the session is stepped as time passes, and not from there, but of one
     // that comes long after the lease ended.
-    let unread_ms = if past_ms > LEASE_MS + STEPLESS_MS {
+    let unread_ms = if past_ms > lease_ms + STEPLESS_MS {
         past_ms
     } else {
-        past_ms.min(LEASE_MS) - 3
+        past_ms.min(lease_ms) - 3
     };
     for _ in 0..unread_ms {
         turns.turn_of(steps, 1);
@@ -144,14 +157,16 @@ fn runs(new_at: &str, comes: Comes, past_ms: u64, id: Option<u64>, steps: usize)
             if comes == Comes::InTwoReads {
                 turns.turn_of(1, 0);
             }
-            hand_in_from(&network, 1, new_at, &first);
+            if !first.is_empty() {
+                hand_in_from(&network, 1, new_at, &first);
+            }
         }
     }
     if id.is_none() {
         next = 0;
     }
     // The new life goes on: it answers what it is asked, and keeps its lease.
-    for ms in 0..2 * JOIN_MS + 500 {
+    for ms in 0..2 * JOIN_MS + lease_ms {
         turns.turn_of(steps, 1);
         *now.lock().unwrap() += 1;
         let mut asked = Vec::new();
@@ -195,58 +210,54 @@ fn runs(new_at: &str, comes: Comes, past_ms: u64, id: Option<u64>, steps: usize)
 }
 
 /// The old life's token is told gone and the new one's there, each once, whether the new life comes
-/// at the old one's address or at another, long before its lease ends, after it, or as it does, and
-/// whichever of the JOIN, that end and the new token the session reads in one step, and in which
-/// order: the clock its steps read is the test's, so each order is one run. A new life at the old
-/// address, and a token of the old one's id, say that the old life is over, so its token is told gone
-/// then, ahead of the new one of its id; elsewhere nothing but the end of the old address does. The
-/// node is asked then, and not at its next JOIN, which comes past the lease. Turned red by a token of
-/// the address that ended held at the new one with no ask made for it
-/// (`MulticastDispatcher::note_handed_on`), by a life begun again where the old one was asked of at a
-/// JOIN alone (`DirectSink::hear_anew`), or by the old one's id said on another key read as the old
-/// one said again (`registry::name_token`).
+/// at the old one's address or at another, long before its lease ends, after it, or as it does, says
+/// a token or none, and whichever of the JOIN, that end and the new token the session reads in one
+/// step, and in which order: the clock its steps read is the test's, so each order is one run. The
+/// old one is told gone by the end of its lease and the ask made then, whose answer waits for no JOIN
+/// of the node, and ahead of the new one of its id. Turned red by a token of the address that ended
+/// held at the new one with no ask made for it (`MulticastDispatcher::note_handed_on`), by a life
+/// begun again where the old one was asked of at a JOIN alone (`DirectSink::hear_anew`), or by the
+/// old one's id said on another key read as the old one said again (`registry::name_token`).
 #[test]
 fn a_node_that_starts_again_as_its_lease_ends_is_told_gone_and_there() {
     let mut wrong = Vec::new();
-    let as_it_ends = LEASE_MS - 2..=LEASE_MS + STEPLESS_MS;
-    let past: Vec<_> = as_it_ends
-        .chain([3, LEASE_MS / 3, LEASE_MS / 2, LEASE_MS * 2])
-        .collect();
-    let mut judge = |new_at, comes, past_ms, id: Option<u64>, steps| {
-        let told = runs(new_at, comes, past_ms, id, steps);
+    let mut judge = |lease_ms, new_at, comes, past_ms: u64, id: Option<u64>, steps| {
+        let told = runs(lease_ms, new_at, comes, past_ms, id, steps);
         let of = |kind, key: &str| {
             let mut of = told.iter().filter(|(_, was, on)| *was == kind && on == key);
             let at = of.next().map(|(at, _, _)| *at);
             at.filter(|_| of.next().is_none())
         };
         let (gone, there) = (of(Delete, OLD), of(Put, NEW));
-        let over_ms = if past_ms > LEASE_MS + STEPLESS_MS {
-            LEASE_MS
-        } else if new_at == OLD_AT || id == Some(1) {
-            past_ms
-        } else {
-            past_ms.max(LEASE_MS)
-        };
         let right = told.len() == 1 + usize::from(id.is_some())
-            && gone.is_some_and(|at| at <= over_ms + SOON_MS)
+            && gone.is_some_and(|at| at <= lease_ms + GONE_MS)
             && there.is_some() == id.is_some()
             && there.is_none_or(|at| at <= past_ms + SOON_MS)
             && (id != Some(1) || told[0].1 == Delete);
         if !right {
             wrong.push(format!(
-                "{new_at}, {comes:?}, {past_ms} ms, id {id:?}, {steps} steps: {told:?}"
+                "{lease_ms}: {new_at}, {comes:?}, {past_ms} ms, id {id:?}, {steps} steps: {told:?}"
             ));
         }
     };
+    /// How long a node is down, from its last word to the first of its next life.
+    const DOWN_MS: [u64; 4] = [3, 300, 700, 2_000];
+    let as_it_ends = LEASE_MS - 2..=LEASE_MS + STEPLESS_MS;
+    let past: Vec<_> = as_it_ends.chain(DOWN_MS).collect();
     for new_at in [OLD_AT, NEW_AT] {
         for &past_ms in &past {
             for steps in [1, 3] {
-                judge(new_at, Comes::InOneDatagram, past_ms, None, steps);
+                judge(LEASE_MS, new_at, Comes::InTwo, past_ms, None, steps);
                 for comes in [Comes::InOneDatagram, Comes::InTwo, Comes::InTwoReads] {
                     for id in [1, 2] {
-                        judge(new_at, comes, past_ms, Some(id), steps);
+                        judge(LEASE_MS, new_at, comes, past_ms, Some(id), steps);
                     }
                 }
+            }
+        }
+        for past_ms in DOWN_MS {
+            for id in [None, Some(1), Some(2)] {
+                judge(PICO_LEASE_MS, new_at, Comes::InTwo, past_ms, id, 1);
             }
         }
     }
