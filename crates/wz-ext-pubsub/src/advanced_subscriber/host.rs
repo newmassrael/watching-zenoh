@@ -460,6 +460,12 @@ impl<E: SubscriberHost> Shared<E> {
         core::ptr::from_ref(self).cast_mut().cast::<c_void>()
     }
 
+    /// Whom the machine's gets are asked for: the column at the part's place, which waits on each for as
+    /// long as its timeout.
+    fn gets_owner(&self) -> wz_capi_port::GetsOwner {
+        wz_capi_port::GetsOwner::of_column(self.place(), self.timeout_ms)
+    }
+
     /// The life of the part as the column's place, for what the engine notes there of the column's gets.
     fn life(&self) -> &ColumnLife {
         // SAFETY: it lies in the part, and is reached through a shared borrow alone for as long as the
@@ -1435,10 +1441,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
                 return Err(refused);
             }
         };
-        rows.gets = Some(wz_capi_port::GetsOwner::of_column(
-            shared.place(),
-            shared.timeout_ms,
-        ));
+        rows.gets = Some(shared.gets_owner());
         // SAFETY: the field is inside the place and is written once, the rows having been above.
         unsafe { addr_of_mut!((*at).id).write(id) };
         // Every field is named here, so a field added to the subscriber and not written above fails
@@ -1880,10 +1883,7 @@ fn asked<'a, E: SubscriberHost>(
         }
         .composed(),
         // The subscriber's part owns each of its gets, which its teardown ends by it.
-        owner: Some(wz_capi_port::GetsOwner::of_column(
-            shared.place(),
-            shared.timeout_ms,
-        )),
+        owner: Some(shared.gets_owner()),
         ..QueryAsk::PLAIN
     }
 }
@@ -3177,6 +3177,8 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         Entry::GetRoom { last: true } => RoomWord::Over,
         _ => RoomWord::None,
     };
+    // The node a reply is of is still to say that it was its last.
+    let replies = matches!(entry, Entry::Reply { .. });
     // SAFETY (each arm): the caller's: in the column's turn, no borrow of the state standing, as
     // none stands across a call the machine's host makes.
     match entry {
@@ -3250,8 +3252,40 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
     }
     // SAFETY: as above.
     unsafe {
+        if !replies {
+            hear_nodes(shared, now);
+        }
         pay_recoveries(shared, now, room);
         ask_rests(shared, now);
+    }
+}
+
+/// Hand on what each source holds back whose node gave all of its answer to every history it was asked,
+/// while another node is still to give its own ([`State::next_unheard`]): what a node that says nothing
+/// holds back is its own publishers' alone.
+///
+/// # Safety
+/// As [`decide`]'s.
+// Out of line: every walk but a reply's ends here, and hardly any finds a history out.
+#[inline(never)]
+unsafe fn hear_nodes<E: SubscriberHost>(shared: &Shared<E>, now: u64) {
+    let mut from = 0;
+    // SAFETY: the caller's.
+    while let Some((tag, source, nodes)) =
+        unsafe { decide(shared, |state| state.next_unheard(&mut from)) }
+    {
+        let Some(engine) = E::upgrade(&shared.engine) else {
+            return;
+        };
+        if engine.node_answered(shared.gets_owner(), source.node(), nodes) {
+            // SAFETY: the caller's.
+            unsafe {
+                let run = decide(shared, |state| state.node_answered(tag));
+                hand_run(shared, run, None, now);
+                // What it did not bring of one whose token stood is asked for by itself.
+                ask_detected(shared, tag, now);
+            }
+        }
     }
 }
 
