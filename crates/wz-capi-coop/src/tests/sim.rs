@@ -7574,8 +7574,8 @@ impl Sim {
         state.full_groups.insert(group, until);
     }
 
-    /// [`Self::fill_group_for`], each datagram longer than `fits` refused at once and
-    /// none held in its send, as a host's socket answers that it has no room (`EAGAIN`).
+    /// [`Self::fill_group_for`], of the session's host alone, each datagram longer than
+    /// `fits` refused at once and none held in its send, as a host's socket answers that it has no room (`EAGAIN`).
     #[cfg(all(
         feature = "group",
         feature = "push",
@@ -7589,8 +7589,11 @@ impl Sim {
         let mut state = self.net.state();
         let senders = state.senders.values_mut();
         senders
-            .filter(|sender| sender.group == group && sender.from == SESSION_HOST)
-            .for_each(|sender| (sender.refuses, sender.fits) = (true, fits));
+            .filter(|sender| sender.group == group)
+            .for_each(|sender| {
+                let ours = sender.from == SESSION_HOST;
+                (sender.refuses, sender.fits) = (true, if ours { fits } else { usize::MAX });
+            });
     }
 
     /// [`Self::fill_group_for`], until the group is given its room back.
