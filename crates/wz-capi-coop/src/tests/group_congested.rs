@@ -291,6 +291,65 @@ fn what_a_group_lost_stays_in_the_count_since_the_open() {
     });
 }
 
+/// A group whose socket ends under a session that stands says in one line what its open window held,
+/// answered as sent, and the close after it says nothing more. The CONTROL is that nothing is said while
+/// the window holds it. Turned red by a join let go of with what it held said nowhere
+/// (`Ending::end_join`), or said once more by the close.
+#[cfg(all(
+    feature = "link-facts",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "udp-listen"
+))]
+#[test]
+fn a_groups_end_says_what_its_window_held() {
+    use wz_capi_port::BatchStep;
+
+    use crate::tests::warnings;
+
+    /// EBADF, which ends the socket, as Linux numbers it.
+    const ENDS: i32 = 9;
+    const PUTS: usize = 3;
+    each_seed(|seed| {
+        warnings::keep();
+        let sim = Sim::new(seed);
+        let member = open_member_under(&sim, SESSION_HOST, 0xa1, |_| {}, |_| {});
+        for _ in 0..8 {
+            let _ = SessionDrive::step_once(&*member, 0);
+        }
+        assert_eq!(member.batch_all(BatchStep::Start), 1, "CONTROL: the window");
+        for _ in 0..PUTS {
+            let took = member.publish_on_wire_all(
+                "demo/group/x",
+                &WireKey::literal(),
+                b"held",
+                &PublishOptions::put().with_locality(Locality::Remote),
+            );
+            assert!(took.is_ok(), "CONTROL: seed {seed:#x}: {took:?}");
+        }
+        let said = || {
+            let mut said = warnings::take_of_links();
+            said.retain(|line| line.contains("never left"));
+            said
+        };
+        assert_eq!(said(), Vec::<String>::new(), "CONTROL: it holds them");
+        sim.refuse_next_datagram_of(SESSION_HOST, 0, ENDS);
+        let _ = member.batch_all(BatchStep::Flush);
+        for _ in 0..8 {
+            let _ = SessionDrive::step_once(&*member, 0);
+        }
+        let told = said();
+        let line = format!("{PUTS} messages of ");
+        assert!(
+            told.len() == 1 && told[0].contains(&line),
+            "seed {seed:#x}: {told:?}"
+        );
+        SessionDrive::close(&*member);
+        assert_eq!(said(), Vec::<String>::new(), "said once: seed {seed:#x}");
+    });
+}
+
 /// [`open_filling`] under the policy on, whose group holds what its full socket refuses.
 #[cfg(feature = "multicast-send-hold")]
 fn open_holding(seed: u64) -> (Sim, EngineHold<MemberEngine>) {
