@@ -446,3 +446,97 @@ fn a_close_waits_for_room_with_nothing_held_and_a_read_beside_it_lets_go_of_no_l
         assert_eq!(heard(&router), 1, "seed {seed:#x}: the put owed written");
     });
 }
+
+/// The lines of the links' log that say what never left, of those this thread wrote since the last
+/// ask.
+#[cfg(all(wz_runtime_link_owes, feature = "link-facts"))]
+fn said_unwritten() -> Vec<String> {
+    let mut said = super::warnings::take_of_links();
+    said.retain(|line| line.contains("never left"));
+    said
+}
+
+/// How the link of a put that is answered as sent, and that its stream never took, comes to end.
+#[cfg(all(wz_runtime_link_owes, feature = "link-facts"))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ends {
+    /// By the session's close, so many puts having waited for the link's room and been refused.
+    Closed { waited: usize },
+    /// By its peer's silence past the lease, read by a session that stands and closes after.
+    Lease,
+    /// As its peer leaves the stream, read by a session that stands and closes after.
+    Left(super::sim::Leaves),
+}
+
+/// A put answered as sent that never leaves is told to the log in one line, by its number and its
+/// bytes, and counted among the messages the session's links lost, however its link ends: by a close
+/// that gives up on the peer's room, whether or not the lease ran out in it, by the lease of a session
+/// that stands, and by the stream's end. The CONTROL is a peer that reads again, whose put arrives and
+/// is told of by no line. Turned red by a link that lets go of what it holds and says so for one of
+/// its ends alone (`StreamFlow::discard` in `wz-runtime-coop`).
+#[cfg(all(wz_runtime_link_owes, feature = "link-facts"))]
+#[test]
+fn a_put_answered_as_sent_that_never_leaves_is_told_however_its_link_ends() {
+    use wz_capi_port::SessionApi;
+    super::warnings::keep();
+    let lost = |engine: &IpEngine| SessionApi::session_link_counts(engine).messages_lost_since_open;
+    let mut wrong = Vec::new();
+    for (tells, whatami) in CASES {
+        for ends in [
+            Ends::Closed { waited: 0 },
+            Ends::Closed { waited: 1 },
+            Ends::Closed { waited: 2 },
+            Ends::Lease,
+            Ends::Left(super::sim::Leaves::CloseThenEnd),
+            Ends::Left(super::sim::Leaves::End),
+            Ends::Left(super::sim::Leaves::Reset),
+        ] {
+            let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+            let (router, engine) = opened(&sim, tells, whatami);
+            let _ = said_unwritten();
+            sim.withhold_room(STAND_IN_AT);
+            assert!(put(&engine, 0).is_ok(), "CONTROL: the put accepted");
+            assert!(engine.owes_write(), "CONTROL: the stream owes the put");
+            match ends {
+                Ends::Closed { waited } => {
+                    for n in 0..waited {
+                        assert!(put(&engine, 1 + n).is_err(), "CONTROL: no room");
+                    }
+                }
+                Ends::Lease => {
+                    router.freeze();
+                    sim.advance_ms(sim.config().lease_ms + 1);
+                    sim.reads_until(&engine, "the lease's end", || engine.faces_up() == 0);
+                }
+                Ends::Left(leaves) => {
+                    super::sim::leave_stream_beside(STAND_IN_AT, leaves);
+                    sim.reads_until(&engine, "the stream's end", || engine.faces_up() == 0);
+                }
+            }
+            SessionDrive::close(&*engine);
+            sim.turns_to_rest();
+            assert_eq!(heard(&router), 0, "CONTROL: {ends:?}");
+            let refused = match ends {
+                Ends::Closed { waited } => waited as u64,
+                _ => 0,
+            };
+            let (said, counted) = (said_unwritten(), lost(&engine));
+            if said.len() != 1 || counted != 1 + refused {
+                wrong.push(format!(
+                    "told {tells} as {whatami:?}, {ends:?}: counted {counted}, said {said:?}"
+                ));
+            }
+        }
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (router, engine) = opened(&sim, tells, whatami);
+        sim.withhold_room(STAND_IN_AT);
+        assert!(put(&engine, 0).is_ok(), "CONTROL: the put accepted");
+        sim.beside_withheld_room(|| room_again(STAND_IN_AT));
+        SessionDrive::close(&*engine);
+        sim.turns_to_rest();
+        assert_eq!(heard(&router), 1, "CONTROL: a peer that reads again");
+        assert_eq!(said_unwritten(), Vec::<String>::new(), "CONTROL: it left");
+        assert_eq!(lost(&engine), 0, "CONTROL: it left");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
