@@ -1021,6 +1021,65 @@ fn the_one_row_of_a_table_of_gets_is_answered_past_its_last_name() {
     each_get_is_answered_past_a_rows_names(&sim, sim.config().under(limits));
 }
 
+/// A query whose link agreed on request ids of `code`'s size ends at its deadline unanswered, and
+/// `ids` more, one for each id of the size, are each ended by a Final of their own; the answer to the
+/// first comes only then. No get is handed it, and its Final gives its id back.
+fn a_late_answer_reaches_no_later_get(sim: &Sim, code: u8, ids: usize) {
+    let router = sim.stand_in_with_ids(code);
+    let engine = sim.open(sim.config());
+    settle(sim, &router, &engine, Command::Silence);
+    let asked = || {
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1));
+        sim.rest(&engine);
+        let rid = router
+            .seen(|seen| seen.request_ids.last().copied())
+            .expect("the stand-in holds the query");
+        (leg, rid)
+    };
+    let answered = |late: Option<u32>| {
+        let (leg, rid) = asked();
+        if let Some(late) = late {
+            router.send(Command::ReplyBatch(late, "demo/g/a", 1));
+        }
+        router.send(Command::EndReplies(rid));
+        sim.reads_until(&engine, "the get to end", || ended(&leg));
+        let replies = leg.lock().unwrap().replies.len();
+        (replies, rid)
+    };
+    let (first, unanswered) = asked();
+    engine.time_out_every_get();
+    assert!(ended(&first), "CONTROL: its deadline ended it");
+    for at in 1..ids {
+        assert_ne!(answered(None).1, unanswered, "get {at}");
+    }
+    assert_eq!(
+        answered(Some(unanswered)).0,
+        0,
+        "the value of a query that ended {ids} gets ago"
+    );
+    router.send(Command::EndReplies(unanswered));
+    sim.rest(&engine);
+    assert!(
+        (0..ids).any(|_| answered(None).1 == unanswered),
+        "its Final came, so its id is asked under again"
+    );
+}
+
+/// Turned red by an id asked under again while its answer may still come
+/// (`SessionTables::reserve_get`): the 255th get after the one that timed out carries its id, and
+/// is handed its value.
+#[test]
+fn a_late_answer_reaches_no_get_asked_under_eight_bit_ids_after_it() {
+    each_seed(|seed| a_late_answer_reaches_no_later_get(&Sim::new(seed), 0, 0xFF));
+}
+
+/// The same of ids of sixteen bits, whose 65,280th get after it carries its id.
+#[test]
+fn a_late_answer_reaches_no_get_asked_under_sixteen_bit_ids_after_it() {
+    a_late_answer_reaches_no_later_get(&Sim::new(1), 1, 0xFF00);
+}
+
 /// A get nobody answers ends at its deadline with zenoh's timeout reply, swept by the step that
 /// comes due, not one idle wait later. The clock moves 10 ms a step. The CONTROL is the leg
 /// halfway: it is still open.
@@ -2466,6 +2525,109 @@ fn a_third_nodes_value_is_heard_within_a_round_of_a_flooded_gets_calls() {
     });
 }
 
+/// As the test above, where the program's one thread steps the session: however many replies a frame
+/// carries, a third node's value is heard within a round of the calls of a get two peers flood, and
+/// the get is handed every reply. Turned red by a step that reads its link on past a call that took
+/// long (`DirectSink::judge_step`): 4.8 s for frames of ten replies or more.
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "queryable",
+    not(feature = "threads")
+))]
+#[test]
+fn a_third_nodes_value_is_heard_within_a_round_on_one_thread() {
+    use core::net::{Ipv4Addr, SocketAddr};
+    use wz_session_core::query_mode::ConsolidationMode;
+
+    const LASTS_MS: u64 = 12;
+    const REPLIES: u8 = 200;
+    const THIRD: &str = "demo/third";
+    each_seed(|seed| {
+        for per_frame in [1, 10, REPLIES] {
+            let case = format!("seed {seed:#x}, {per_frame} a frame");
+            let sim = Sim::new(seed);
+            let hosts = [(3, 0xc1), (5, 0xc2), (7, 0xc3)]
+                .map(|(n, zid)| (SocketAddr::from((Ipv4Addr::new(10, 0, 0, n), 7447)), zid));
+            let peers = hosts.map(|(at, zid)| sim.tcp_stand_in(at, zid, CatchAll::None));
+            let engine = sim.open_ip(
+                sim.config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        dial_set: crate::DialSet::Every,
+                        lease_ms: 60_000,
+                        ..config
+                    })
+                    .dial(hosts.map(|(at, _)| format!("tcp/{at}"))),
+            );
+            sim.steps_until(&engine, 0, "the links", || engine.faces_up() == 3);
+            let (heard, clock) = (Arc::new(Mutex::new(Vec::new())), sim.clock());
+            let into = heard.clone();
+            engine
+                .declare_entity_on_wire(
+                    THIRD,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            into.lock().unwrap().push(clock.now_us());
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            for peer in &peers {
+                peer.send(Command::Silence);
+            }
+            sim.rest(&engine);
+
+            let mut opts = remote_get().with_consolidation(ConsolidationMode::None);
+            opts.timeout_ms = 60_000;
+            let clock = sim.clock();
+            let inside: Inside = Arc::new(move || clock.advance_ms(LASTS_MS));
+            let (issued, leg) = ask_running(&engine, "demo/g/*", &opts, None, Some(inside));
+            assert_eq!(issued, Ok(3), "{case}");
+            sim.rest(&engine);
+            let rids = peers.each_ref().map(|peer| {
+                peer.seen(|s| s.request_ids.last().copied())
+                    .expect("the peer holds the query")
+            });
+            for (at, key) in ["demo/g/a", "demo/g/b"].into_iter().enumerate() {
+                for _ in 0..REPLIES / per_frame {
+                    peers[at].send(Command::ReplyBatch(rids[at], key, per_frame));
+                }
+                peers[at].send(Command::EndReplies(rids[at]));
+            }
+            peers[2].send(Command::EndReplies(rids[2]));
+            let clock = sim.clock();
+            let mut puts = Vec::new();
+            let mut steps = 0;
+            while !ended(&leg) || heard.lock().unwrap().len() < puts.len() {
+                steps += 1;
+                assert!(steps < 20_000, "{case}: the get ends and every value comes");
+                if heard.lock().unwrap().len() == puts.len() {
+                    peers[2].send(Command::Push(THIRD, b"v"));
+                    puts.push(clock.now_us());
+                }
+                sim.turn();
+                SessionDrive::step_once(&*engine, 0).expect("the session steps");
+            }
+            assert_eq!(
+                leg.lock().unwrap().replies.len(),
+                2 * usize::from(REPLIES),
+                "{case}: nothing lost"
+            );
+            let heard = heard.lock().unwrap();
+            let late = heard.iter().zip(&puts).map(|(at, put)| at - put);
+            let worst = late.max().unwrap_or_default();
+            assert!(
+                worst <= 2 * LASTS_MS * 1_000,
+                "{case}: a value is {worst} us late"
+            );
+        }
+    });
+}
+
 /// A get asked of two peers that loses the link of one before that one's Final ends as the peers
 /// left to it have answered, long before its deadline, however the link goes: closed by the peer,
 /// its stream ended or reset, or silent for its lease. Where no other peer was asked, or the other
@@ -2892,6 +3054,11 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
 
         let (refused, unsent) = ask(&engine, "demo/g/b", &remote_get(), None);
         assert_eq!(refused, Err(Refusal::Unavailable), "the get is told why");
+        #[cfg(feature = "call-cause")]
+        assert_eq!(
+            super::entity_tables::noted(),
+            Some(super::entity_tables::WRITER_GONE)
+        );
         {
             let seen = unsent.lock().unwrap();
             assert_eq!(seen.minted, 1, "one callback for the get");

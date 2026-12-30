@@ -31,7 +31,9 @@ use wz_capi_port::{FanoutError, WireKey};
 use wz_runtime_coop::group_transport::GroupOpen;
 #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
 use wz_runtime_coop::group_transport::{on_one_port, GroupsApart};
-use wz_runtime_coop::group_transport::{GroupReceive, GroupTransport, JoinedGroup, SplitGroup};
+use wz_runtime_coop::group_transport::{
+    GroupReceive, GroupTransport, InterfaceLook, JoinedGroup, LookedAt, SplitGroup,
+};
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, WaitOn};
 use wz_runtime_coop::transport::{GroupPlan, GroupRecord};
 use wz_runtime_coop::ClockSource;
@@ -253,8 +255,9 @@ pub(super) struct GroupSlot<
     /// The group as the open was handed it, its endpoint read once into what each join is opened
     /// from ([`JoinsToRead::read_into`]): the session's one copy of the group, its endpoint's text as written
     /// in the plan, which a member's row is reported by too (`GroupEndpoints`), or why the
-    /// endpoint names no group.
-    join: ReadJoin,
+    /// endpoint names no group. Written after the open only by the join that names the interface the
+    /// endpoint leaves to it (`EngineState::choose_interface`), and read through [`Self::join`].
+    join: core::cell::UnsafeCell<ReadJoin>,
     /// The port the group's first join was joined on, kept for every join after it
     /// ([`JoinedGroup`]); `None` before the first join the stack kept. A build whose joiners
     /// keep no port (no `group-port-kept`, no program's transport) holds none.
@@ -292,7 +295,10 @@ impl<
             core::ptr::addr_of_mut!((*at).stats)
                 .write(core::cell::UnsafeCell::new(GroupStats::default()));
             core::ptr::addr_of_mut!((*at).row_place).write(Cell::new(None));
-            joins.read_into(join, core::ptr::addr_of_mut!((*at).join));
+            joins.read_into(
+                join,
+                core::cell::UnsafeCell::raw_get(core::ptr::addr_of!((*at).join)),
+            );
             #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
             core::ptr::addr_of_mut!((*at).port).write(Cell::new(None));
             MemberPlace::init_in_keyed(
@@ -312,10 +318,18 @@ impl<
         }
     }
 
+    /// The group as the open was handed it.
+    fn join(&self) -> &ReadJoin {
+        // SAFETY: the join lies whole in the row, written over only as the group is joined, under
+        // the session's lock and with the row's read slot held (`EngineState::choose_interface`);
+        // what reads it holds one of the two while the reference lives.
+        unsafe { &*self.join.get() }
+    }
+
     /// The UDP group the row's endpoint names, as the open read it; `None` for an endpoint of
     /// another kind or one that names no group.
     fn udp(&self) -> Option<&wz_session_core::group_locator::UdpGroup> {
-        self.join.endpoint.as_ref().ok()?.locator().udp()
+        self.join().endpoint.as_ref().ok()?.locator().udp()
     }
 }
 
@@ -922,7 +936,7 @@ impl<
 
     /// The group the session joins by row `row`, as its open was handed it; `None` past the rows.
     pub(super) fn join(self, row: usize) -> Option<&'a ReadJoin> {
-        self.row(row).map(|slot| &slot.join)
+        self.row(row).map(GroupSlot::join)
     }
 
     /// What the joins of the group `row` are opened from; `None` past the rows, or for an
@@ -1081,6 +1095,10 @@ const JOIN_AWAITED: usize = 16;
 const JOIN_UNTOLD: usize = 32;
 /// Beside [`JOIN_AWAITED`]: the next message takes the JOIN ahead however lately the last left.
 const JOIN_SOON: usize = 64;
+/// The group's read left a Request in the datagram its transport keeps, no place free for the Final
+/// of one refused (`Session::group_leaves_request`): the row is due on the group's tick, and no wait
+/// is made on the group's input, which nothing reads meanwhile. Written by the row's read alone.
+const READ_STOPPED: usize = 128;
 /// `GROUP_TICK_MS` on the session's clock, in microseconds: a product the build evaluates, so
 /// one that did not fit a `u64` would not compile.
 const GROUP_TICK_US: u64 = GROUP_TICK_MS as u64 * 1_000;
@@ -1367,6 +1385,25 @@ impl RowCells {
         self.awaits.load(Ordering::Acquire) & what != 0
     }
 
+    /// Whether the group's read stands at a Request it left ([`READ_STOPPED`]).
+    #[inline(always)]
+    fn read_stopped(&self) -> bool {
+        cfg!(wz_owes_answers) && self.awaits(READ_STOPPED)
+    }
+
+    /// Say whether the group's read stands at a Request it left.
+    #[cfg(wz_owes_answers)]
+    fn stop_read(&self, stops: bool) {
+        if self.read_stopped() == stops {
+            return;
+        }
+        if stops {
+            self.await_join(READ_STOPPED);
+        } else {
+            self.take_awaits(READ_STOPPED);
+        }
+    }
+
     /// Unmark `what`: what of it was marked.
     fn take_awaits(&self, what: usize) -> usize {
         self.awaits.fetch_and(!what, Ordering::AcqRel) & what
@@ -1594,11 +1631,11 @@ struct JoinFacts {
         all(feature = "admin-space", feature = "listen")
     ))]
     listed_at: Option<SocketAddr>,
-    /// The address the group is sent to from, as the stack said at the join: this node's end of
-    /// the link a member is reported on. `None` from a stack that names none, or that chooses the
+    /// The address the group is sent to from, as the stack said at the join, or as its link was
+    /// laid again (`GroupPump::sent_from`): this node's end of the link a member is reported on. `None` from a stack that names none, or that chooses the
     /// address at each send.
     #[cfg(feature = "connectivity")]
-    sent_from: Option<SocketAddr>,
+    sent_from: Cell<Option<SocketAddr>>,
     /// How many keepalives the group sends in a lease where its endpoint states it
     /// (`link-times`), told the session's step as it is opened.
     #[cfg(feature = "link-times")]
@@ -1978,6 +2015,71 @@ pub(super) trait GroupFaces<
     fn group_shm(&self, row: usize) -> Option<&crate::SessionShm>;
 }
 
+/// The interface a group is joined on where its endpoint leaves it to the stack (`#iface=auto`):
+/// named in the group's row ahead of its join, so the join, each join after it and what reads the
+/// group's endpoint have the name as if it were written there.
+#[cfg(feature = "group-host")]
+pub(super) trait GroupInterface {
+    /// Have the stack name the interface of the config's group `row`, about to be joined, where its
+    /// endpoint leaves it to the stack and no join of it was kept: whether it named one, whose join
+    /// [`Self::settle_interface`] is told the end of. Called with the row's read slot held.
+    fn choose_interface(&mut self, row: usize) -> bool;
+
+    /// The join of the config's group `row` on the interface [`Self::choose_interface`] named came
+    /// to a link, `joined`, or to none. The group keeps the interface it was joined on, and says so
+    /// in the log; one it was not joined on is let go of, and chosen again at the next join.
+    fn settle_interface(&mut self, row: usize, joined: bool);
+}
+
+// Out of line, so nothing of the choice lies on the frame the join runs under.
+#[cfg(feature = "group-host")]
+impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> GroupInterface
+    for super::EngineState<L, C, Abi>
+{
+    #[inline(never)]
+    fn choose_interface(&mut self, row: usize) -> bool {
+        let Some(slot) = super::groups_of(&self.faces).row(row) else {
+            return false;
+        };
+        // Joined on an interface called `auto`, which the group stays on.
+        #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
+        if slot.port.get().is_some() {
+            return false;
+        }
+        if !slot.udp().is_some_and(|group| group.iface_is_auto()) {
+            return false;
+        }
+        // SAFETY: the state is the lock's, the caller holds the read slot, and the reference made
+        // above is gone, so nothing else reads the join (`GroupSlot::join`).
+        let join = unsafe { &mut *slot.join.get() };
+        join.endpoint
+            .as_mut()
+            .is_ok_and(|plan| self.engine.transport.choose_group_interface(plan))
+    }
+
+    #[inline(never)]
+    fn settle_interface(&mut self, row: usize, joined: bool) {
+        let Some(slot) = super::groups_of(&self.faces).row(row) else {
+            return;
+        };
+        // The stack joined it, whatever became of its link: the next join is of the same group.
+        #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
+        let joined = joined || slot.port.get().is_some();
+        if joined {
+            wz_session_core::diag_info!(
+                "group {}: joined on the first interface of the host that carries it (#iface=auto)",
+                slot.udp().map_or("", |group| group.endpoint())
+            );
+            return;
+        }
+        // SAFETY: as in `Self::choose_interface`.
+        if let Ok(plan) = &mut unsafe { &mut *slot.join.get() }.endpoint {
+            // No longer than the text the name took the place of.
+            let _ = plan.name_iface(wz_session_core::group_locator::IFACE_AUTO);
+        }
+    }
+}
+
 impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
     GroupFaces<L, C, Abi> for super::EngineState<L, C, Abi>
 {
@@ -2153,7 +2255,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             ))]
             listed_at,
             #[cfg(feature = "connectivity")]
-            sent_from,
+            sent_from: Cell::new(sent_from),
             #[cfg(feature = "link-times")]
             keep_alives,
             #[cfg(feature = "transport-shm")]
@@ -2763,7 +2865,7 @@ impl<
     /// The address the group is sent to from, where its stack named one.
     #[cfg(feature = "connectivity")]
     fn sent_from(&self) -> Option<SocketAddr> {
-        self.facts().sent_from
+        self.facts().sent_from.get()
     }
 
     /// Whether the group's socket may hold a datagram not yet read, since this was last asked:
@@ -2780,9 +2882,10 @@ impl<
 
     /// What a read waits on for the group socket's next datagram, while the group's session runs
     /// and its stack gives one; and for the program's room beside it while the group's link keeps a
-    /// datagram for that (`RowCells::for_room`), both sides of the one link the program opened.
+    /// datagram for that (`RowCells::for_room`), both sides of the one link the program opened. None
+    /// while the group's read stands at a Request it left (`RowCells::read_stopped`).
     pub(super) fn input(&self) -> Option<LinkWait> {
-        if self.has_ended() {
+        if self.has_ended() || self.cells().read_stopped() {
             return None;
         }
         let on = self.facts().input?;
@@ -2809,7 +2912,7 @@ impl<
     /// itself (`GroupPump::await_input`): the session runs, on a half whose receive waits.
     #[cfg(not(feature = "multicast-beside-unicast"))]
     pub(super) fn awaits_receive(&self) -> bool {
-        !self.has_ended() && self.facts().awaited.is_some()
+        !self.has_ended() && !self.cells().read_stopped() && self.facts().awaited.is_some()
     }
 
     /// Whether the group's session runs over a stack that gives no wait for its input, so that it
@@ -2833,6 +2936,18 @@ impl<
         // another (`TableRef`). The reference is let go of before this face's caller lets the lock
         // go.
         unsafe { self.slot.members().read() }
+    }
+
+    /// The group's member table, for `engine::Session::group_read`.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "app-transport",
+        feature = "liveliness",
+        feature = "multicast-beside-unicast"
+    ))]
+    pub(super) fn table_read(&self) -> Option<&MemberTable> {
+        self.table()
     }
 
     /// How many rows the group's member table has, held or free; none before a session built it.
@@ -3868,6 +3983,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
+    /// Send what other threads left the program's step (`SessionLinkActions::step_writes`), through
+    /// the row's send place its caller holds.
+    #[cfg(feature = "app-transport")]
+    pub(super) fn step_writes(&self) {
+        self.actions.step_writes();
+    }
+
     /// Send what the link keeps that came due, and a frame a message left open: ahead of the group's
     /// own sends, through the row's send place its caller holds. None is owed after it.
     fn drive_held(&self) {
@@ -4604,6 +4726,16 @@ where
             .then(|| !self.shared.awaits(JOIN_AWAITED))
     }
 
+    // Read on once the group's tick came, or once a place for a Final is free
+    // (`Session::group_step`).
+    fn kept_due_ms(&mut self, now_ms: u64) -> u64 {
+        if self.shared.read_stopped() {
+            now_ms.saturating_add(u64::from(GROUP_TICK_MS))
+        } else {
+            wz_session_core::due_word::DUE_READ_ANEW
+        }
+    }
+
     // A row's place the step could not reach is another sender's: the beacon waits for a step that
     // reaches it.
     fn offer_held<R: MulticastStatsRecorder + ?Sized>(
@@ -5088,21 +5220,33 @@ impl<
     pub(super) fn beside(&self, addr: core::net::SocketAddr) -> Option<(u64, u64)> {
         let table = self.member_table()?;
         let row = table.row_of(addr)?;
-        Some((member_tag(row)?, member_tag(table.row_beside(row)?)?))
+        Some((member_tag(row)?, member_tag(table.row_beside(row, None)?)?))
+    }
+
+    /// Whether the node of the member tagged `sender` stands at another address too. Under the session's
+    /// lock.
+    #[inline(always)]
+    pub(super) fn stands_beside(&self, sender: u64) -> bool {
+        self.next_beside(sender, 0).is_some()
+    }
+
+    /// The tag past `after` of another address the node of the member tagged `sender` stands at
+    /// (`MulticastDispatcher::row_beside`). Under the session's lock.
+    #[cold]
+    pub(super) fn next_beside(&self, sender: u64, after: u64) -> Option<u64> {
+        let table = self.member_table()?;
+        member_tag(table.row_beside(member_row(sender)?, member_row(after))?)
+    }
+
+    /// The tag of the member that sends from `addr`. Under the session's lock.
+    pub(super) fn tag_at(&self, addr: core::net::SocketAddr) -> Option<u64> {
+        member_tag(self.member_table()?.row_of(addr)?)
     }
 
     /// The tag of the member what the node `zid` declared at an address that ended goes on as
     /// (`MulticastDispatcher::heir_of`). Under the session's lock.
     pub(super) fn heir_of(&self, zid: &wz_session_core::session_zid::SessionZid) -> Option<u64> {
         member_tag(self.member_table()?.heir_of(zid)?)
-    }
-
-    /// The member tagged `sender` holds what its node declared at an address that ended, and is
-    /// owed asking for (`MulticastDispatcher::note_unread`). Under the session's lock.
-    pub(super) fn note_handed(&self, sender: u64) {
-        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
-            table.note_unread(row);
-        }
     }
 
     /// Whether the member whose records are handed under the tag `sender` had been let go of while
@@ -5132,6 +5276,13 @@ impl<
             self.cells().member_awaits_join(soon);
         }
         self.cells().awaits(JOIN_AWAITED)
+    }
+
+    /// Say whether the group's read left the Request it came to in the datagram its transport keeps
+    /// (`Session::group_leaves_request`).
+    #[cfg(wz_owes_answers)]
+    pub(super) fn stop_read(&self, stops: bool) {
+        self.cells().stop_read(stops);
     }
 
     /// Owe `what` behind that JOIN ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]).
@@ -5191,11 +5342,22 @@ impl<
     }
 
     /// The member whose records are handed under the tag `sender` declared something by the number of
-    /// a key it was not heard to say (`MulticastDispatcher::note_unread`). Under the session's lock.
+    /// a key it was not heard to say, or holds what its node declared at an address that ended
+    /// (`MulticastDispatcher::note_unread`). Under the session's lock.
     #[cold]
     pub(super) fn note_unread(&self, sender: u64) {
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
             table.note_unread(row);
+        }
+    }
+
+    /// The member whose records are handed under the tag `sender` declared a token by the id of
+    /// another it held, or goes on where its node said nothing of what it holds
+    /// (`MulticastDispatcher::note_owed`). Under the session's lock.
+    #[cold]
+    pub(super) fn note_owed(&self, sender: u64) {
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.note_owed(row);
         }
     }
 
@@ -5573,6 +5735,10 @@ pub(super) struct GroupPump<
     came: Came,
     /// When what became of the interface of the join the slot holds is asked next.
     looks: Looks,
+    /// Whether the join's link was laid again since the owner of the row last asked
+    /// (`Self::take_laid_again`).
+    #[cfg(wz_owners)]
+    laid_again: bool,
 }
 
 /// When what became of a group's interface is asked, once the host refused the group a send
@@ -5720,6 +5886,8 @@ impl<
             row,
             came: Came::Nothing,
             looks: Looks::default(),
+            #[cfg(wz_owners)]
+            laid_again: false,
         }
     }
 
@@ -5765,18 +5933,25 @@ impl<
 
     /// What a wait waits on for the group socket's input while the slot holds a session past its
     /// join: the receive half's own entry, which a thread of the read team holds in its set where
-    /// the row is given to it. `None` where the stack gives none or the join is under way.
+    /// the row is given to it. `None` where the stack gives none, the join is under way, or the read
+    /// stands at a Request it left, which has the row go back to the seat for as long.
     #[cfg(wz_owners)]
     pub(super) fn input_on(&self) -> Option<WaitOn> {
-        if !self.holds_session() {
+        if !self.holds_session() || self.read_stopped() {
             return None;
         }
         self.place().receive().and_then(|rx| rx.input_wait())
     }
 
-    /// Whether the group's receive half waits in its receive (`Self::await_input`).
+    /// Whether the group's read stands at a Request it left (`RowCells::read_stopped`).
+    pub(super) fn read_stopped(&self) -> bool {
+        self.row.slot.row().cells().read_stopped()
+    }
+
+    /// Whether the group's receive half waits in its receive (`Self::await_input`): not for input
+    /// behind a Request the read left.
     pub(super) fn awaits_input(&self) -> bool {
-        self.place().receive().is_some_and(|rx| rx.awaits_input())
+        !self.read_stopped() && self.place().receive().is_some_and(|rx| rx.awaits_input())
     }
 
     /// Name the group's input to a wait over the session's links again, after a read waited in
@@ -5863,20 +6038,27 @@ impl<
     /// of the interface the group was joined by (`GroupReceive::look_at_interface`), where one of
     /// two owes it: the session's beacon is due and the group's endpoint names an interface, or the
     /// host refused the group a send, or found the interface away, and the time to ask is come
-    /// (`Looks`). One another took the place of has the half's carrier down, which ends the session
-    /// at the step made next, and the group's life joins again. One that is away leaves the group
-    /// as it is, and its return is told the members by a JOIN at this step: they heard nothing of
-    /// the session meanwhile.
-    pub(super) fn look_at_interface(&mut self, now_us: u64) {
+    /// (`Looks`). Where another took its place the half lays the link again there, and the address it
+    /// sends from now is answered: the session goes on as it is, its members, numbers and
+    /// declarations its own still. Where the half laid none its carrier is down, which ends the
+    /// session at the step made next, and the group's life joins again; as it does of a group whose
+    /// rules judge it by the interface it was joined on. One that is away leaves the group as it is.
+    /// A link laid again and one whose interface is back are told the members by a JOIN at this
+    /// step: they heard nothing of the session meanwhile.
+    pub(super) fn look_at_interface(&mut self, now_us: u64) -> Option<SocketAddr> {
         let now_ms = self.row.clock.ms_at(now_us);
         let row = self.row.slot;
-        let iface = row.slot().udp().and_then(|group| group.iface());
+        let group = row.slot().udp();
         let refused = self.looks.are_due(now_us, self.has_refused_send());
-        let beacon = iface.is_some()
+        let beacon = group.is_some_and(|group| group.iface().is_some())
             && (self.place().step.as_ref()).is_some_and(|step| step.owes_beacon(now_ms));
         if !(beacon || refused) {
-            return;
+            return None;
         }
+        #[cfg(feature = "access-acl-multicast")]
+        let lays_again = !row.row().cells().governs();
+        #[cfg(not(feature = "access-acl-multicast"))]
+        let lays_again = true;
         let place = self.place_mut();
         // Taken ahead of the question, so a send refused after it has it asked again.
         if refused {
@@ -5884,13 +6066,40 @@ impl<
                 transport.actions.take_refused_send();
             }
         }
-        let Some(receive) = place.receive_mut() else {
-            return;
+        let looked = place.receive_mut()?.look_at_interface(InterfaceLook {
+            group,
+            refused,
+            lays_again,
+        });
+        let away = looked == LookedAt::Away;
+        let back = self.looks.told(away, now_us, self.row.looks_apart_us);
+        let laid = match looked {
+            LookedAt::LaidAgain(from) => Some(from),
+            LookedAt::Stands | LookedAt::Away => None,
         };
-        let away = receive.look_at_interface(iface, refused);
-        if self.looks.told(away, now_us, self.row.looks_apart_us) {
+        #[cfg(wz_owners)]
+        {
+            self.laid_again |= laid.is_some();
+        }
+        if back || laid.is_some() {
             row.row().cells().ask_join();
         }
+        laid
+    }
+
+    /// Say that the group is sent to from `from`, the address its link was laid again on
+    /// (`Self::look_at_interface`). Under the session's lock, as every reader of it is.
+    #[cfg(feature = "connectivity")]
+    pub(super) fn sent_from(&self, from: SocketAddr) {
+        let named = Some(from).filter(|from| !from.ip().is_unspecified());
+        self.row.slot.row().facts().sent_from.set(named);
+    }
+
+    /// Whether the link was laid again since this was last asked: a set that waits on the group's
+    /// socket forgot the one closed, whose number the new one has.
+    #[cfg(wz_owners)]
+    pub(super) fn take_laid_again(&mut self) -> bool {
+        core::mem::take(&mut self.laid_again)
     }
 
     /// Whether the host refused the group a send its interface was not asked for yet.
@@ -5919,6 +6128,10 @@ impl<
         }
         self.came = Came::Nothing;
         self.looks = Looks::default();
+        #[cfg(wz_owners)]
+        {
+            self.laid_again = false;
+        }
         self.place_mut().leave();
         self.take_due_back();
     }
@@ -8561,7 +8774,7 @@ mod place_tests {
             ))]
             listed_at: None,
             #[cfg(feature = "connectivity")]
-            sent_from: None,
+            sent_from: Cell::new(None),
             #[cfg(feature = "link-times")]
             keep_alives: None,
             #[cfg(feature = "transport-shm")]

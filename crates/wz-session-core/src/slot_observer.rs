@@ -619,8 +619,9 @@ pub trait ObserverTables: LocalSubscribers + Sized {
         kind: crate::declare::remote::DeclKind,
         key: &str,
         link: crate::link_restriction::FaceLink,
+        aggregates: bool,
     ) -> bool {
-        let _ = (kind, key, link);
+        let _ = (kind, key, link, aggregates);
         true
     }
 
@@ -1006,8 +1007,9 @@ impl<F: RowCallbacks, P: Storage> ObserverTables for SessionTables<F, P> {
         kind: crate::declare::remote::DeclKind,
         key: &str,
         link: crate::link_restriction::FaceLink,
+        aggregates: bool,
     ) -> bool {
-        SessionTables::asks_peers_for(self, None, kind, key, link)
+        SessionTables::asks_peers_for(self, None, kind, key, link, aggregates)
     }
 
     fn filter_moves(&self) -> crate::declare::remote::FilterMoves {
@@ -2439,7 +2441,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// An Interest of the session's ended: each subscriber and queryable the peer said in answer to
     /// one alone (`TableViewMut::mark_answer`) that none left asks its link for is taken as undeclared,
     /// and the matching watches are re-evaluated so, as [`Self::let_go_unheard_among`] re-evaluates
-    /// them. Whether anything went. The tokens stand: zenoh retracts one it said in answer after the
+    /// them. An aggregated Interest is read as the peer reads one (`aggregates`,
+    /// `SessionTables::asks_peers_for`). Whether anything went. The tokens stand: zenoh retracts one it said in answer after the
     /// Interest's end too (`zenoh/src/net/routing/hat/peer/token.rs` @
     /// `ext_wire_expr: WireExprType::null(),`).
     #[cold]
@@ -2448,6 +2451,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         &mut self,
         peers: &mut PeerTables<T>,
         others: &O,
+        aggregates: bool,
     ) -> bool {
         #[allow(unused_mut)]
         let mut went = false;
@@ -2464,7 +2468,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             went |= self.remote_subscribers.let_go_answers_of_kind(
                 peers.remote_subscribers_mut(),
                 crate::declare::remote::LocalMatch::new(&own),
-                &|key| own_tables.asks_peers_for(DeclKind::Subscriber, key, link),
+                &|key| own_tables.asks_peers_for(DeclKind::Subscriber, key, link, aggregates),
             );
         }
         #[cfg(feature = "declare-queryable")]
@@ -2472,10 +2476,10 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             went |= self.remote_queryables.let_go_answers_of_kind(
                 peers.remote_queryables_mut(),
                 crate::declare::remote::LocalMatch::new(&own),
-                &|key| own_tables.asks_peers_for(DeclKind::Queryable, key, link),
+                &|key| own_tables.asks_peers_for(DeclKind::Queryable, key, link, aggregates),
             );
         }
-        let _ = (peers, others);
+        let _ = (peers, others, aggregates);
         went
     }
 

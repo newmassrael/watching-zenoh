@@ -6523,7 +6523,7 @@ mod alive {
     /// The CONTROL is a member met by a JOIN of the first number, as zenoh-pico's and this crate's
     /// are, which is asked for none. Turned red by a JOIN met with no look at its number
     /// (`MulticastDispatcher::meet_join_seated`), or by tokens asked for with each ask
-    /// (`Return::owes_tokens`). Run under each seed of `SEEDS`.
+    /// (`NodeDebt::owes_tokens`). Run under each seed of `SEEDS`.
     #[test]
     fn a_member_met_past_its_first_number_is_asked_for_its_tokens_once() {
         use LivelinessSampleKind::Put;
@@ -6584,13 +6584,15 @@ mod alive {
     /// A token a member says again with each of its JOINs is told once, whether the repeat answers no
     /// Interest, the initial one, this session's ask or its subscriber's, and one another member
     /// says on the same key, under the same id or its own, is told for that member. The same id said
-    /// on another key is told to no subscriber and once to the log. The CONTROL is that key said
-    /// under an id of its own. Turned red by a repeat of an id bound anew
+    /// on another key is a token of its own, of a member that started again: it is told, and the one
+    /// the id named is told gone where no other says its key, at once, or, said in an answer, once
+    /// the answer ends without it: said again by another id before, it stood all along and is told
+    /// of to nobody. The CONTROL is that key said by an id of its own once it was told gone. Turned red by a repeat of an id bound anew, or by the first key kept
     /// (`RemoteTokens::told_declared`). Run under each seed of `SEEDS`.
     #[test]
     fn a_token_a_member_says_again_with_each_join_is_told_once() {
         use crate::tests::warnings;
-        use LivelinessSampleKind::Put;
+        use LivelinessSampleKind::{Delete, Put};
         const MEMBER: u8 = 9;
         const NEXT: u8 = 10;
         const OTHER: &str = "demo/alive/other";
@@ -6661,13 +6663,23 @@ mod alive {
                 drop(warnings::take());
                 says(MEMBER, 6, 4, OTHER);
                 turns.for_ms(50);
-                assert_eq!(taken(&heard), [], "another key under the id, {answers:?}");
-                let mut told = warnings::take();
-                told.retain(|line| line.contains("again on another key"));
-                assert_eq!(told.len(), 1, "{told:?}");
-                says(MEMBER, 7, 6, OTHER);
+                let other = (Put, OTHER.to_owned());
+                assert_eq!(taken(&heard), core::slice::from_ref(&other), "{answers:?}");
+                says(MEMBER, 7, 4, OF_THREE);
                 turns.for_ms(50);
-                assert_eq!(taken(&heard), [(Put, OTHER.to_owned())], "CONTROL");
+                let mut told = vec![(Delete, OTHER.to_owned()), (Put, OF_THREE.to_owned())];
+                let ends_later = matches!(answers, Answers::Ask | Answers::Subscriber);
+                if ends_later {
+                    told.remove(0);
+                }
+                assert_eq!(taken(&heard), told, "{answers:?}");
+                let mut kept = warnings::take();
+                kept.retain(|line| line.contains("again on another key"));
+                assert_eq!(kept.len(), 0, "{kept:?}");
+                says(MEMBER, 8, 6, OTHER);
+                turns.for_ms(50);
+                let anew = if ends_later { vec![] } else { vec![other] };
+                assert_eq!(taken(&heard), anew, "{answers:?}");
                 SessionDrive::close(&*session);
             }
         });
@@ -6695,7 +6707,7 @@ mod alive {
     /// and each token is told once and never gone, for longer than its lease. The CONTROL is another
     /// member's token on the same key, told for itself. Turned red by a member met at another
     /// address whose token is told for itself (`pinned::said_by_node`), or by its tokens
-    /// asked for as it is met (`Return::new`), which would have it open anew again where two
+    /// asked for as it is met (`NodeDebt::moved`), which would have it open anew again where two
     /// others' tokens have one id. Run under each seed of `SEEDS`.
     #[test]
     fn a_member_that_opens_its_transport_anew_has_its_tokens_told_once() {
@@ -9083,10 +9095,10 @@ mod cut {
         SessionDrive::close(&*first);
     }
 
-    /// A group's Requests are never kept for room, so where its socket has no room for the Final of
-    /// a Request refused for want of a row, the Final waits in the group's row, and a Request
-    /// refused while the row's places are taken has its Final dropped and counted as a reply the
-    /// group's congestion drops. The CONTROL is the first refused Request,
+    /// Where a group's socket has no room for the Final of a Request refused for want of a row, the
+    /// Final waits in the group's row, and with the wait of its read for a place there spent (none
+    /// here) a Request refused while the row's places are taken has its Final dropped and counted as
+    /// a reply the group's congestion drops. The CONTROL is the first refused Request,
     /// whose Final the row keeps and nothing counts dropped. Turned red by a second Final that is
     /// not counted (`GroupTx::count_reply_drop` left out of `Session::send_owed_at`),
     /// or one kept in the place of the first.
@@ -9106,6 +9118,7 @@ mod cut {
             config.limits = super::super::entity_tables::lowered(|l| {
                 l.select_max_pending_finals(Quota::at_most(2))
             });
+            config.tx_queue.wait_before_close_us = 0;
         });
         SessionDrive::start_read_task(&*second.engine).expect("the second's read task starts");
         let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();

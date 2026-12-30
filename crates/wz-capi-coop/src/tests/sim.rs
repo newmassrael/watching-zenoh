@@ -135,7 +135,7 @@ use super::redial_heap::uncounted;
 use super::ROUTER_TX_SLOTS;
 use super::{
     client_config, CatchAll, Command, Seen, StandInNode, StandInSession, ROUTER_LEASE_MS,
-    ROUTER_ZID,
+    ROUTER_ZID, STAND_IN_IDS,
 };
 use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
@@ -5249,7 +5249,27 @@ impl Sim {
 
     /// Have each stand-in made from here on hold `ids`, as its handshake announces: a node of the
     /// deployment that names keys by them, and not a stock one.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(all(
+        feature = "shared-key-ids",
+        any(
+            wz_push_runs,
+            all(
+                feature = "listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "threads"
+            ),
+            all(
+                feature = "push",
+                feature = "listen",
+                feature = "declare",
+                any(
+                    not(wz_told_at_once),
+                    all(feature = "query", feature = "queryable", feature = "liveliness-get")
+                )
+            )
+        )
+    ))]
     pub(super) fn stand_ins_hold(&self, ids: wz_session_core::shared_key_ids::KeyIds) {
         WORLD.with(|world| *world.dictionary.borrow_mut() = Some(ids));
     }
@@ -6305,6 +6325,19 @@ impl Sim {
             StandInNode {
                 lease_ms,
                 ..stand_in_node(zid, WhatAmI::Router, catch_all)
+            },
+        )
+    }
+
+    /// [`Self::stand_in`] whose INIT states the size of a request id by `code`, as a peer of a small
+    /// device keeps its own to eight bits or sixteen.
+    #[cfg(feature = "query")]
+    pub(super) fn stand_in_with_ids(&self, code: u8) -> StandIn {
+        self.stand_in_of(
+            STAND_IN_AT,
+            StandInNode {
+                req_id_res: code,
+                ..stand_in_node(ROUTER_ZID, WhatAmI::Router, CatchAll::None)
             },
         )
     }
@@ -8489,6 +8522,7 @@ impl Dialler {
                 role: SessionRole::Initiator,
                 catch_all,
                 lease_ms: self.lease_ms,
+                req_id_res: STAND_IN_IDS,
                 #[cfg(feature = "shared-key-ids")]
                 dictionary: stand_in_dictionary(),
             },
@@ -8531,6 +8565,7 @@ impl Dialler {
                 role: SessionRole::Initiator,
                 catch_all: CatchAll::None,
                 lease_ms: self.lease_ms,
+                req_id_res: STAND_IN_IDS,
                 #[cfg(feature = "shared-key-ids")]
                 dictionary: stand_in_dictionary(),
             },
@@ -8645,6 +8680,13 @@ impl HandedSession {
             feature = "query",
             feature = "queryable",
             feature = "threads"
+        ),
+        all(
+            wz_owes_answers,
+            feature = "push",
+            feature = "listen",
+            feature = "query",
+            feature = "link-facts"
         ),
         all(
             feature = "gossip",
@@ -9182,6 +9224,7 @@ fn stand_in_node(zid: u8, whatami: WhatAmI, catch_all: CatchAll) -> StandInNode 
         role: SessionRole::Acceptor,
         catch_all,
         lease_ms: ROUTER_LEASE_MS,
+        req_id_res: STAND_IN_IDS,
         #[cfg(feature = "shared-key-ids")]
         dictionary: stand_in_dictionary(),
     }

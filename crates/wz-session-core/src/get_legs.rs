@@ -390,6 +390,13 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
     /// the get's while it does.
     fn owes(&self, at: usize) -> bool;
 
+    /// The places the column has.
+    const PLACES: usize;
+
+    /// The first place from `from` on of a link whose face owes the get its Final, `None` past the
+    /// last: a group's place is passed over.
+    fn next_link(&self, from: usize) -> Option<usize>;
+
     /// Whether no face owes the get anything.
     fn is_empty(&self) -> bool;
 
@@ -418,6 +425,18 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
 impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROUPS> {
     fn owes(&self, at: usize) -> bool {
         bit_set(rows_of(&self.owed), at)
+    }
+
+    const PLACES: usize = WORDS.saturating_mul(u64::BITS as usize);
+
+    fn next_link(&self, mut from: usize) -> Option<usize> {
+        loop {
+            let at = self.next_owed(from)?;
+            if self.group_finals(at) == 0 {
+                return Some(at);
+            }
+            from = at.saturating_add(1);
+        }
     }
 
     fn is_empty(&self) -> bool {

@@ -25,8 +25,10 @@ use core::net::SocketAddr;
 use wz_capi_port::ScoutAsk;
 use wz_runtime_coop::udp_link::{unspecified_like, DatagramSocket, ReadDatagram};
 use wz_runtime_coop::ClockSource;
+use wz_session_core::link::LinkCause;
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::scouting_host::held_hello::HeldHello;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::scout_port::{AskSockets, LookupSockets, Taker};
 
@@ -72,10 +74,12 @@ pub struct LookSocket<U> {
 }
 
 impl<U: DatagramSocket<Net = ()> + Send + 'static> LookupSockets for LookSocket<U> {
-    fn open(ask: &ScoutAsk, _sockets: &AskSockets<'_>) -> Option<Self> {
+    fn open(ask: &ScoutAsk, _sockets: &AskSockets<'_>) -> Result<Self, LinkOpenError> {
         let group = SocketAddr::new(ask.group, ask.port);
-        let socket = U::bind(&(), scout_bind(group)).ok()?;
-        Some(Self {
+        // The stack's error has no number every stack writes alike.
+        let socket = U::bind(&(), scout_bind(group))
+            .map_err(|_| LinkOpenError::Exhausted.told_by(|| LinkCause::UNSTATED))?;
+        Ok(Self {
             socket,
             group,
             lost: false,
@@ -113,8 +117,8 @@ fn scout_bind(group: SocketAddr) -> SocketAddr {
 /// zenoh-pico's scout runs `_z_scout_inner`, the socket held on this call's frame and read by the
 /// one stepped scout (`crate::scout_port`): each datagram read into the first `longest` of
 /// `bytes`, over the one before it, and each Hello handed to `on_hello` as it is read, with the
-/// bytes past it for its call. A socket that cannot be bound is a window nobody answers. Whether it
-/// was bound.
+/// bytes past it for its call. A socket that cannot be bound is a window nobody answers, and why is
+/// answered.
 ///
 /// `ask.zid` is the asker the Scout names, `None` for none; a configured zid that is not one is
 /// the ABI's to refuse before it scouts. The window opens its own socket by the host's calls, so
@@ -125,7 +129,7 @@ pub fn scout_window<U: DatagramSocket<Net = ()> + Send + 'static, C: ClockSource
     bytes: &mut [u8],
     longest: usize,
     on_hello: impl FnMut(HeldHello<'_>, &mut [u8]),
-) -> bool {
+) -> Result<(), LinkOpenError> {
     // The socket asks by no interface and sets no option: the stack picks both, as it does for
     // zenoh-pico's unbound socket.
     let sockets = AskSockets {

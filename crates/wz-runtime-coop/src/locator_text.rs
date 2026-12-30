@@ -628,11 +628,11 @@ fn reading(endpoint: &str, opens: bool) -> Reading<'_> {
 /// read it (`reading`): the values the dial or the listener of the link applies, read with the
 /// rest of the text and not again apart from it. A link of another kind, a text of no link here
 /// (a dial of no endpoint among them) and one no link here opens state none; a value its key's row refuses is that reading's refusal,
-/// [`DialRefused::BadAddress`].
+/// [`DialRefused::BadValue`], as an address it does not read is.
 pub fn link_config(endpoint: &str) -> Result<LinkConfigRow, DialRefused> {
     match reading(endpoint, true) {
         Reading::Ip(_, _, row) => Ok(row),
-        Reading::Read(Err(DialRefused::BadAddress)) => Err(DialRefused::BadAddress),
+        Reading::Read(Err(why @ (DialRefused::BadAddress | DialRefused::BadValue))) => Err(why),
         Reading::Read(_) => Ok(LinkConfigRow::default()),
     }
 }
@@ -641,8 +641,9 @@ pub fn link_config(endpoint: &str) -> Result<LinkConfigRow, DialRefused> {
 /// values its link reads of it: its `?metadata` span, read on every scheme ([`metadata_part`]) or,
 /// in a build that honours no key of it, by its form as the build's rule judges it
 /// ([`metadata_malformed`]), and a `#config` span, read in one walk
-/// (`wz_session_core::locator_grammar::read_link_config`). A span the rule refuses and a value a
-/// key's row refuses name no link ([`DialRefused::BadAddress`]). A key the link does not read
+/// (`wz_session_core::locator_grammar::read_link_config`). A span the rule refuses names no link
+/// ([`DialRefused::BadAddress`]), and a value a key's row refuses opens none
+/// ([`DialRefused::BadValue`]). A key the link does not read
 /// ([`link_keys`]) is passed over, which the open tells ([`admits_keys`]), but on a sealed link,
 /// where it is [`DialRefused::Unsupported`]: the open refuses such a text before it is read here,
 /// and a text learned from a node is read here first. A key that places a socket is read where the
@@ -677,7 +678,7 @@ fn take_parts(
         metadata_part(view.metadata, metadata_reader(link))?;
     }
     if read.bad.is_some() || bad_mark(&read) {
-        return Err(DialRefused::BadAddress);
+        return Err(DialRefused::BadValue);
     }
     let placed = read.words.get(LinkKey::Iface).is_some() || states_a_place(&read);
     if (read.left && view.scheme.is_sealed()) || (placed && !opens) {
@@ -689,7 +690,7 @@ fn take_parts(
 }
 
 /// Whether `read` holds a `dscp` its links refuse as no mark, in a build that marks a link's packets
-/// (`link-socket-place`): the text names no link then, as a buffer its row refuses names none.
+/// (`link-socket-place`): the text opens no link then, as a buffer its row refuses opens none.
 fn bad_mark(read: &LinkConfigRead<'_>) -> bool {
     cfg!(feature = "link-socket-place")
         && read.words.get(LinkKey::Dscp).is_some_and(|written| {
@@ -938,7 +939,7 @@ enum KeyTaker {
 /// and the keys the link itself reads (`MetadataReader`). A build with the QoS metadata of a
 /// link (`session-extqos`) reads the band and the class as the session core reads them
 /// (`wz_session_core::extqos::qos_link_from_metadata`): a value upstream refuses is
-/// [`DialRefused::BadAddress`]; `rel=1` on `udp/`, which names upstream's reliable UDP link,
+/// [`DialRefused::BadValue`]; `rel=1` on `udp/`, which names upstream's reliable UDP link,
 /// which this engine does not carry, is [`DialRefused::Unsupported`]. A build without it refuses a
 /// span that states a band, or a class a link does not read itself, as
 /// [`DialRefused::Unsupported`]: its link would offer another band or class than the one the text
@@ -984,7 +985,7 @@ fn metadata_part(metadata: &str, reader: MetadataReader) -> Result<(), DialRefus
     {
         use wz_session_core::reliability::Reliability;
         let stated = wz_session_core::extqos::qos_link_from_metadata(metadata)
-            .map_err(|_| DialRefused::BadAddress)?;
+            .map_err(|_| DialRefused::BadValue)?;
         if reader == MetadataReader::Udp
             && stated.and_then(|stated| stated.reliability) == Some(Reliability::Reliable)
         {
@@ -1108,7 +1109,7 @@ fn socket_addr<const IPV6: bool>(
 /// ([`quic_keys`]) is [`DialRefused::Unsupported`], its TLS material reaching the
 /// dial apart from the text, as is a link of datagrams in a build without them
 /// (`quic-datagram`), as upstream refuses `rel=0` without `transport_quic_datagram`. A value
-/// upstream refuses is [`DialRefused::BadAddress`], the text naming no link either reads.
+/// upstream refuses is [`DialRefused::BadValue`], the text opening no link either reads.
 #[cfg(feature = "quic")]
 fn quic_carriage(
     view: &EndpointView<'_>,
@@ -1123,7 +1124,7 @@ fn quic_carriage(
             return Err(DialRefused::Unsupported);
         }
         if bad_mark(&read) {
-            return Err(DialRefused::BadAddress);
+            return Err(DialRefused::BadValue);
         }
         if !opens && (read.words.get(LinkKey::Iface).is_some() || states_a_place(&read)) {
             return Err(DialRefused::Unsupported);
@@ -1137,14 +1138,14 @@ fn quic_carriage(
     let best_effort = match config_span_value(view.metadata, "rel").map(str::parse::<u8>) {
         None | Some(Ok(1)) => false,
         Some(Ok(0)) => true,
-        Some(_) => return Err(DialRefused::BadAddress),
+        Some(_) => return Err(DialRefused::BadValue),
     };
     if best_effort || datagrams {
         return quic_datagrams();
     }
     QuicStreams::from_metadata(view.metadata)
         .map(QuicCarriage::Streams)
-        .map_err(|_| DialRefused::BadAddress)
+        .map_err(|_| DialRefused::BadValue)
 }
 
 /// The keys of a `#config` span this build reads on a `quic/` text: those its link's statement
@@ -1169,7 +1170,9 @@ fn quic_datagrams() -> Result<QuicCarriage, DialRefused> {
 }
 
 /// A `serial/` endpoint's text read into its locator, its `#config` by the build's rule with the
-/// keys its link reads ([`serial_keys`]). A line that cannot be read, a span the rule refuses, or a
+/// keys its link reads ([`serial_keys`]). A line that cannot be read, its rate with it as
+/// zenoh-pico's validator reads both (`vendor/zenoh-pico/src/link/transport/upper/serial_protocol.c`
+/// @ `z_result_t _z_serial_endpoint_valid(`), a span the rule refuses, or a
 /// device path longer than a row of the build names ([`SerialPath`]), is
 /// [`DialRefused::BadAddress`]; a `?metadata` span is read as on every scheme here
 /// ([`metadata_part`]). A listener
@@ -1204,9 +1207,10 @@ fn serial_endpoint(endpoint: &str) -> Result<Locator, DialRefused> {
     }))
 }
 
-/// A `unixpipe/` endpoint's text read into its locator. An empty path, a path longer than a row of
-/// the build names with the suffix of a link's end ([`UnixpipePath`]), or a `file_mask` that is no
-/// decimal `u32` is [`DialRefused::BadAddress`]; a `?metadata` span is read as on every scheme
+/// A `unixpipe/` endpoint's text read into its locator. An empty path, or a path longer than a row
+/// of the build names with the suffix of a link's end ([`UnixpipePath`]), is
+/// [`DialRefused::BadAddress`], and a `file_mask` that is no decimal `u32`
+/// [`DialRefused::BadValue`]; a `?metadata` span is read as on every scheme
 /// here ([`metadata_part`]). A listener reads the same text: a
 /// path has no port for the stack to choose. Handed only a text whose scheme the reading's tag
 /// named `unixpipe/`; another scheme would be one no link here carries.
@@ -1214,7 +1218,8 @@ fn serial_endpoint(endpoint: &str) -> Result<Locator, DialRefused> {
 fn unixpipe_endpoint(endpoint: &str) -> Result<Locator, DialRefused> {
     let read = read_unixpipe_locator(endpoint).map_err(|refused| match refused {
         UnixpipeTextError::NotUnixpipeScheme => DialRefused::Unsupported,
-        UnixpipeTextError::EmptyPath | UnixpipeTextError::BadFileMask(_) => DialRefused::BadAddress,
+        UnixpipeTextError::EmptyPath => DialRefused::BadAddress,
+        UnixpipeTextError::BadFileMask(_) => DialRefused::BadValue,
     })?;
     if !read.metadata.is_empty() {
         metadata_part(read.metadata, MetadataReader::Link)?;
@@ -2208,7 +2213,7 @@ mod tests {
 
     /// A build with the QoS metadata of a link reads an IP endpoint's `prio` and `rel` and the
     /// address before them, for a dial, a host name handed on and a port to listen on alike; a
-    /// value upstream refuses names no link, `rel=1` on `udp/` names the reliable UDP link this
+    /// value upstream refuses opens no link, `rel=1` on `udp/` names the reliable UDP link this
     /// engine does not carry, and an empty span or a config part is refused as before; a key no
     /// reader knows beside them is passed over. Turned red by a reader that refuses the band, or
     /// that takes a value upstream refuses, or a config key no link here honours beside it.
@@ -2240,9 +2245,9 @@ mod tests {
         );
         std::assert!(read_dial_host("tcp/127.0.0.1:7447?prio=2").is_ok());
         for (text, why) in [
-            ("tcp/127.0.0.1:7447?prio=5-2", DialRefused::BadAddress),
-            ("tcp/127.0.0.1:7447?prio=8", DialRefused::BadAddress),
-            ("tcp/127.0.0.1:7447?rel=2", DialRefused::BadAddress),
+            ("tcp/127.0.0.1:7447?prio=5-2", DialRefused::BadValue),
+            ("tcp/127.0.0.1:7447?prio=8", DialRefused::BadValue),
+            ("tcp/127.0.0.1:7447?rel=2", DialRefused::BadValue),
             ("udp/127.0.0.1:7447?rel=1", DialRefused::Unsupported),
         ] {
             std::assert_eq!(parse_locator(text), Err(why), "{text}");
@@ -2405,7 +2410,7 @@ mod tests {
             );
             std::assert_eq!(
                 parse_locator("tcp/127.0.0.1:7447#so_rcvbuf=x;tout=5"),
-                Err(DialRefused::BadAddress)
+                Err(DialRefused::BadValue)
             );
             std::assert_eq!(
                 parse_locator("tls/127.0.0.1:7447#tout=5;so_rcvbuf=1"),
@@ -2520,12 +2525,12 @@ mod tests {
                 let text = std::format!("{scheme}/127.0.0.1:7447#{config}");
                 std::assert_eq!(
                     read_dial_host(&text).map(|_| ()),
-                    Err(DialRefused::BadAddress),
+                    Err(DialRefused::BadValue),
                     "{text}"
                 );
                 std::assert_eq!(
                     parse_listen_locator(&text),
-                    Err(DialRefused::BadAddress),
+                    Err(DialRefused::BadValue),
                     "{text}"
                 );
             }
@@ -2596,14 +2601,22 @@ mod tests {
         );
         std::assert!(read_dial_host("tcp/127.0.0.1:7447#so_rcvbuf=1").is_ok());
         for (text, why) in [
-            ("tcp/127.0.0.1:7447#so_rcvbuf=big", DialRefused::BadAddress),
-            ("tcp/127.0.0.1:7447#so_sndbuf=", DialRefused::BadAddress),
+            ("tcp/127.0.0.1:7447#so_rcvbuf=big", DialRefused::BadValue),
+            ("tcp/127.0.0.1:7447#so_sndbuf=", DialRefused::BadValue),
             (
                 "tls/127.0.0.1:7447#so_rcvbuf=4294967296",
-                DialRefused::BadAddress,
+                DialRefused::BadValue,
             ),
-            ("tcp/127.0.0.1:7447#so_rcvbuf", DialRefused::BadAddress),
-            ("udp/127.0.0.1:7447#so_rcvbuf=big", DialRefused::BadAddress),
+            (
+                "tcp/127.0.0.1:7447#so_rcvbuf",
+                // A word alone is no pair to zenoh-pico's rule and a key with no value to zenoh's.
+                if PairRule::OF_THE_BUILD.is_pico() {
+                    DialRefused::BadAddress
+                } else {
+                    DialRefused::BadValue
+                },
+            ),
+            ("udp/127.0.0.1:7447#so_rcvbuf=big", DialRefused::BadValue),
         ] {
             std::assert_eq!(parse_locator(text), Err(why), "{text}");
             std::assert_eq!(read_dial_host(text).map(|_| ()), Err(why), "{text}");
@@ -2690,7 +2703,7 @@ mod tests {
             "tls/127.0.0.1:7447#so_sndbuf=4294967296",
             "udp/127.0.0.1:7447#so_rcvbuf=-1",
         ] {
-            std::assert_eq!(link_config(text), Err(DialRefused::BadAddress), "{text}");
+            std::assert_eq!(link_config(text), Err(DialRefused::BadValue), "{text}");
         }
     }
 
@@ -2793,11 +2806,11 @@ mod tests {
         for (text, why) in [
             (
                 "tcp/127.0.0.1:7447?prio=9#so_rcvbuf=1",
-                DialRefused::BadAddress,
+                DialRefused::BadValue,
             ),
             (
                 "tcp/127.0.0.1:7447?prio=1#so_rcvbuf=x",
-                DialRefused::BadAddress,
+                DialRefused::BadValue,
             ),
         ] {
             std::assert_eq!(parse_locator(text), Err(why), "{text}");
@@ -2986,13 +2999,10 @@ mod tests {
                 "quic/127.0.0.1:7447#root_ca_certificate=x",
                 DialRefused::Unsupported,
             ),
-            ("quic/127.0.0.1:7447?rel=2", DialRefused::BadAddress),
-            ("quic/127.0.0.1:7447?rel=yes", DialRefused::BadAddress),
-            (
-                "quic/127.0.0.1:7447?multistream=yes",
-                DialRefused::BadAddress,
-            ),
-            ("quic/127.0.0.1:7447?mixed_rel=2", DialRefused::BadAddress),
+            ("quic/127.0.0.1:7447?rel=2", DialRefused::BadValue),
+            ("quic/127.0.0.1:7447?rel=yes", DialRefused::BadValue),
+            ("quic/127.0.0.1:7447?multistream=yes", DialRefused::BadValue),
+            ("quic/127.0.0.1:7447?mixed_rel=2", DialRefused::BadValue),
             ("quic/127.0.0.1:0", DialRefused::BadAddress),
             ("quic/router.local:7447", DialRefused::BadAddress),
         ] {
@@ -3042,8 +3052,8 @@ mod tests {
             std::assert_eq!(read, parse_locator(without), "{text}");
         }
         for (text, why) in [
-            ("quic/127.0.0.1:7447?prio=8", DialRefused::BadAddress),
-            ("quic/127.0.0.1:7447?prio=5-2", DialRefused::BadAddress),
+            ("quic/127.0.0.1:7447?prio=8", DialRefused::BadValue),
+            ("quic/127.0.0.1:7447?prio=5-2", DialRefused::BadValue),
         ] {
             std::assert_eq!(parse_locator(text), Err(why), "{text}");
         }
@@ -3081,7 +3091,7 @@ mod tests {
         }
         std::assert_eq!(
             read_dial_host("quic/router.example:7447?multistream=x"),
-            Err(DialRefused::BadAddress)
+            Err(DialRefused::BadValue)
         );
     }
 
@@ -3311,7 +3321,7 @@ mod tests {
         use crate::session_drive::UNIXPIPE_PATH_LEN;
         for (text, why) in [
             ("unixpipe/", DialRefused::BadAddress),
-            ("unixpipe//tmp/p#file_mask=0o600", DialRefused::BadAddress),
+            ("unixpipe//tmp/p#file_mask=0o600", DialRefused::BadValue),
             ("unixpipe//tmp/p?=1", DialRefused::BadAddress),
         ] {
             std::assert_eq!(parse_locator(text), Err(why), "{text}");

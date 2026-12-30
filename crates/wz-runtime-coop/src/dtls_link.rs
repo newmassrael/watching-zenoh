@@ -364,6 +364,18 @@ where
         self.links.group_link_in(sender, holds, place)
     }
 
+    fn choose_group_interface(
+        &self,
+        group: &mut wz_session_core::group_locator::UdpGroup,
+        #[cfg(feature = "link-settings")] carrier: wz_session_core::link_settings::LinkCarrier,
+    ) -> bool {
+        self.links.choose_group_interface(
+            group,
+            #[cfg(feature = "link-settings")]
+            carrier,
+        )
+    }
+
     fn groups_apart(&self) -> crate::group_transport::GroupsApart {
         self.links.groups_apart()
     }

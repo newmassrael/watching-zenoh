@@ -346,6 +346,14 @@ impl SessionLinks for NoLinks {
         crate::group_transport::GroupsApart::ByAddress
     }
 
+    fn choose_group_interface(
+        &self,
+        group: &mut wz_session_core::group_locator::UdpGroup,
+        #[cfg(feature = "link-settings")] _: wz_session_core::link_settings::LinkCarrier,
+    ) -> bool {
+        crate::session_drive::listen_row_tests::names_beside(group)
+    }
+
     fn waits(&self) -> NoWaits {
         NoWaits
     }
@@ -405,6 +413,15 @@ fn the_links_tell_groups_apart_as_the_stack_beside_does() {
         links(&TestOpen::default()).groups_apart(),
         crate::group_transport::GroupsApart::ByAddress
     );
+}
+
+/// An interface a group's endpoint leaves open is named by the stack beside. Turned red by links
+/// that name none.
+#[test]
+fn the_stack_beside_names_a_groups_interface() {
+    crate::session_drive::listen_row_tests::the_stack_beside_names_the_interface(&links(
+        &TestOpen::default(),
+    ));
 }
 
 /// The text a link reports as the end it writes to.

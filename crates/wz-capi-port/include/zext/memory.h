@@ -940,8 +940,11 @@ typedef struct zext_advanced_subscriber_losses_t {
 #endif
   uint64_t unattributed; /* samples of no source lost since the subscriber
                             was declared, and of holes no miss listener was
-                            told of yet; saturates. The holes since revision
-                            @abi-revision(history-kept-beside-live). */
+                            told of yet, and one for each history that came
+                            short with nothing to tell how many it left out;
+                            saturates. The holes since revision
+                            @abi-revision(history-kept-beside-live), the
+                            histories since @abi-revision(history-past-its-time). */
 } zext_advanced_subscriber_losses_t;
 
 #if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
@@ -1056,6 +1059,13 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * history's max_samples bounds what each cache gives of such a source, not
  * what is held of it meanwhile.
  *
+ * The queries of an advanced subscriber end once no answer came for
+ * query_timeout_ms, counted from the last answer that did: a history or a
+ * recovery that goes on coming is heard whole, however long it takes. One its
+ * link was cut from is asked for again of the next node that comes. The
+ * timeout of z_get stays the time of the whole query. Since revision
+ * @abi-revision(history-past-its-time).
+ *
  * With link_history, each link that comes up after the declaration has the
  * history of the node at its far end asked of that node alone, and the live
  * samples that link carries are DROPPED until that get ends, by its final or
@@ -1093,6 +1103,15 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_subscriber(
  * have none of, so they stay counted. The latter are told to the first
  * listener declared after, one miss a source, before its declaration
  * returns, and are then counted here no more.
+ *
+ * A history that came short counts one: no new sample of it came for the
+ * whole of query_timeout_ms, its end unheard, or a link that carried it went
+ * and none came to ask over. It is one history of sub that counts, not one of
+ * its queries: where sub asked every cache and one it came to know, and
+ * neither ended, it counts one. Where the publishers number their samples and
+ * those numbers tell all that is missing, the miss listeners are told it and
+ * this counts none. A history asked for later (of a publisher that comes late,
+ * of a link that is back) that comes short too is another, and counts one more.
  *
  * Z_OK and the count; ZEXT_ERR_NULL for a NULL out or sub; Z_EINVAL for a
  * struct_size short of the struct. A refusal writes nothing.

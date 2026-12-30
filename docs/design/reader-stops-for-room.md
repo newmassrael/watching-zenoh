@@ -143,19 +143,34 @@ walk reads on, and the face is waited on for its input or its room.
   with no parts. The store counts the marked faces, so the senders walk the marks only while one
   is.
 
-### A group's read is not stopped
+### A group's read stops at a Request
 
-A group's walk could stop the same way: it already stops before a record its hand takes no
+A group's walk can stop as a link's does: it stops before a record its hand takes no
 other of and walks the kept datagram on from there (`GroupStep::read_one`, `ReadOne::Kept`, on
-a transport that keeps its input). It is not used for room, by decision. A group is one socket
+a transport that keeps its input). It is not used for a reply's room. A group is one socket
 read for every member, over datagrams: a stopped read slows no sender, as a stream's does, and the
 socket's buffer drops what every member sends past it, the members' JOINs (their leases) and
-their reliable data among it. A stop for one Final's room would turn the group's send congestion
-into loss on every member's receive. A group therefore answers as its congestion does every other
-reply (`GroupTx::count_reply_drop`, and upstream's multicast, which drops on congestion and
-closes nothing): its read goes on, the refused Request's Final waits in the group's row while the
-socket has no room, and one refused while those places are taken is dropped and counted among the
-group's dropped replies (`CoopEngine::keep_refused_final`). A link whose read cannot stop
+their reliable data among it. A stop for each reply's room would turn the group's send congestion
+into loss on every member's receive. A group therefore drops a reply its socket has no room for and
+counts it (`GroupTx::count_reply_drop`, and upstream's multicast, which drops on congestion and
+closes nothing), and a refused Request's Final waits in the group's row while the socket has no room.
+
+A Final is not a reply: one lost has its requester wait out its own time, however soon the socket has
+room again. So the read stops in one case, at a Request met while each of the row's
+`REFUSED_FINALS` places is taken (`Session::group_leaves_request`): the Request stays in the datagram
+the transport keeps, and nothing before it does. The stop is bounded, takes no memory and turns nothing
+idle:
+
+- It lasts until the first of those Finals leaves, and for the session's `wait_before_close` at most.
+  Past that the read goes on, and a Final with no place is dropped and counted among the group's
+  dropped replies, until one leaves.
+- No member is let go of while a datagram is kept: its lease is judged once the socket was read
+  (`StepReads::judge_owed`).
+- The row is due on the group's tick and not at once (`GroupHost::kept_due_ms`), and at once where a
+  Final of it left. The group's input is in no wait meanwhile (`GroupFace::input`), as it would end
+  each at once, and a thread of the read team that held the row gives it back to the seat.
+
+A transport that keeps no input reads on, and drops and counts such a Final. A link whose read cannot stop
 inside a unit counts such a Final with the replies the store had no place for
 (`OwedAnswers::unheld`).
 
@@ -356,9 +371,9 @@ A link's Request is refused only for want of a row, as it is dispatched, and onl
 link owes nothing before is dispatched. The refused one's Final, unsent, makes the link owe and
 stops its read until it is sent, so a link's send place keeps one refused Final at most
 (`LINK_REFUSED_FINALS`, tied to `REFUSED_FINALS` by a constant assertion); the place's overflow
-is unreachable for a link (a debug assertion, and a count where it is not built). A group's read
-never stops for room: its place keeps `REFUSED_FINALS` and its congestion drops past them, as it
-drops a reply.
+is unreachable for a link (a debug assertion, and a count where it is not built). A group's place
+keeps `REFUSED_FINALS`, and its read stops at a Request met once they are taken (section 4, "A
+group's read stops at a Request").
 
 ### Why the frame of queries is still answered whole
 
@@ -516,7 +531,7 @@ made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_re
 | A put past one frame, or behind one kept, made before its link was told the end of its declarations | the same store, in a form with one for each place and a send place for each face | `PUT_ROWS` puts and `PUT_BYTES` bytes a link, beside the replies' | as a put the link has no room for: refused to a program that drives the session, waited with or dropped past its wait elsewhere; one of more than `PUT_BYTES` waits for the end itself, its wait counted from there |
 | A Request read while its link owes | `KeptRequests` (`engine/parked.rs`), one per session that may open a stream; none of datagram links alone | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream, or in its datagram where none is kept (section 5) |
 | What a link brings while a reply waits in a callback, past the link's own buffer | `KeptRequests`, beside the Requests | of a stream, what the batch of the row above leaves; a datagram, or a group's, is let in as a Request is, while no more than that batch is kept | the link alone is left to its stack: a stream's peer waits, a datagram socket's queue goes on taking until it is full |
-| A refused Request's Final | its face's send place (`RowSend::refused`) | a link's one (`LINK_REFUSED_FINALS`), a group's `REFUSED_FINALS` (four) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |
+| A refused Request's Final | its face's send place (`RowSend::refused`) | a link's one (`LINK_REFUSED_FINALS`), a group's `REFUSED_FINALS` (four) | a link's: not reached, its read stops while its one Final waits; a group's: its read stops at the next Request for `wait_before_close` at most, and past that it is dropped and counted among its dropped replies; the session stays |
 
 What the store holds is sent once the link has room, in the order held. Its wait is the one wait
 in all of this: a link that stays full for `wait_before_close` (`owed_wait_us`), its peer reading
@@ -728,7 +743,8 @@ a message lost with no word are faults of the reference, not a contract a progra
 (`docs/upstream-parity.md`, section 7). A link to a peer waits for its room as a client's does, where
 zenoh-pico drops what the socket did not take, because that drop leaves a torn batch on the stream,
 past which the peer reads nothing right. A message to a group is a datagram and tears nothing: a
-reply or a Final the group's socket has no room for is dropped and counted.
+reply the group's socket has no room for is dropped and counted, and a Final is once its wait is
+spent (section 4, "A group's read stops at a Request").
 
 What the third row comes to was measured on 2026-12-14 with the pinned zenoh-pico on both ends: four
 sessions, three dialling the fourth, each putting with `Z_CONGESTION_CONTROL_BLOCK` and asking gets

@@ -327,6 +327,15 @@ impl GroupPlan {
         &self.locator
     }
 
+    /// Name `name` where the group's endpoint names its interface
+    /// ([`UdpGroup::name_iface`](wz_session_core::group_locator::UdpGroup::name_iface)): whether it
+    /// does.
+    pub fn name_iface(&mut self, name: &str) -> bool {
+        self.locator
+            .udp_mut()
+            .is_some_and(|group| group.name_iface(name))
+    }
+
     /// The statement made for the group's endpoint, which states nothing where none was made.
     #[cfg(feature = "link-settings")]
     pub fn stated(&self) -> &LinkSettings {
@@ -1019,6 +1028,24 @@ impl<T: TransportFaces> TransportState<T> {
         LinkRecord::with_router_in(place, fields, |router| {
             crate::session_drive::MakeRouter::make_in(stage, router)
         })
+    }
+
+    /// Have the stack that joins the group `plan` names choose the interface its endpoint leaves to
+    /// it (`#iface=auto`), and `plan` name it from here on
+    /// ([`GroupJoiner::choose_interface`](crate::group_transport::GroupJoiner::choose_interface)):
+    /// whether one was named.
+    #[cfg(feature = "group")]
+    pub fn choose_group_interface(&self, plan: &mut GroupPlan) -> bool {
+        #[cfg(feature = "link-settings")]
+        let carrier = plan.stated.carrier();
+        let Some(group) = plan.locator.udp_mut() else {
+            return false;
+        };
+        self.links.links().choose_group_interface(
+            group,
+            #[cfg(feature = "link-settings")]
+            carrier,
+        )
     }
 
     /// Open the link of the group `plan` names, read once at the session's open

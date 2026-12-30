@@ -582,6 +582,46 @@ fn a_put_made_as_the_link_had_ended_is_answered_as_one_made_after() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A client's call whose message is the first over a link its peer reset, before the session read the
+/// end, tells the reset, and a declaration made next, refused for the same link, tells it too. Turned
+/// red by a call that notes no link, or by a next one that waits for the read to say why.
+#[cfg(all(feature = "call-cause", feature = "query"))]
+#[test]
+fn the_calls_after_a_links_reset_tell_it_before_the_session_reads_it() {
+    use wz_capi_port::SessionApi as _;
+    use wz_session_core::link::LinkCauseKind;
+    let kind =
+        || wz_session_core::write_failure::take().map(|noted| (noted.links, noted.cause.kind));
+    let reset = Some((1, LinkCauseKind::Reset));
+    each_seed(|seed| {
+        for asks in [false, true] {
+            let sim = Sim::new(seed);
+            let (router, engine) = session_of(&sim, Session::Client, SendWithoutLink::Refuse);
+            router.freeze();
+            leave_stream_beside(STAND_IN_AT, Leaves::Reset);
+            wz_session_core::write_failure::forget();
+            let refused = if asks {
+                let options = super::get::remote_get();
+                super::get::ask(&engine, KEY, &options, None).0.is_err()
+            } else {
+                engine.acquire_keyexpr("demo/first").is_err()
+            };
+            assert!(refused, "asks {asks}, seed {seed:#x}");
+            assert_eq!(kind(), reset, "asks {asks}, seed {seed:#x}");
+            if engine.declaration_unlinked() {
+                engine.note_refusing_links();
+            } else {
+                assert!(
+                    asks,
+                    "a declaration its link refused leaves none to tell the next"
+                );
+                assert!(engine.acquire_keyexpr("demo/next").is_err());
+            }
+            assert_eq!(kind(), reset, "the next, asks {asks}, seed {seed:#x}");
+        }
+    });
+}
+
 /// Every way a peer leaves.
 const LEAVES: [Leaves; 4] = [
     Leaves::Close,
