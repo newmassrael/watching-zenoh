@@ -940,7 +940,7 @@ fn a_member_that_comes_back_under_another_id_is_another_member() {
 /// CONTROLs are the same with no other member: the token its member says no more is told gone, once, and one said again stands; and the key told gone at last, as every member closes. Turned red by a
 /// token its node did not say again told gone whoever else says its key
 /// (`DirectSink::let_go_unsaid`), or by a member that began again at its address asked for nothing
-/// (`Return::began_again`). Run under each seed of `SEEDS`.
+/// (`NodeDebt::began_again`). Run under each seed of `SEEDS`.
 #[test]
 fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1191,8 +1191,8 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
 /// history, and at a JOIN each second and at zenoh-pico's interval alike. The CONTROL is nothing told
 /// before that JOIN. Turned red by a JOIN's number read past
 /// (`MulticastDispatcher::meet_join_seated`), by an ask that names no token
-/// (`Return::owes_tokens`), or by one lost before the member answered read as one that stood before
-/// the session joined (`Return::lost`). Run under each seed of `SEEDS`.
+/// (`NodeDebt::owes_tokens`), or by one lost before the member answered read as one that stood before
+/// the session joined (`NodeDebt::lost`). Run under each seed of `SEEDS`.
 #[test]
 fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
     const LOST: &str = "demo/alive/lost";
@@ -1234,7 +1234,7 @@ fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
 /// answer, both it and the one that stood are told, once: the answer names the two alike, and
 /// zenoh-pico tells either so of every token it did not know. The group is asked no more for the loss.
 /// The CONTROL is the member that lost nothing. Turned red by a loss that leaves the answer a
-/// history's (`Return::lost`), or by an answer that is news with nothing lost (`Return::news`). Run
+/// history's (`NodeDebt::lost`), or by an answer that is news with nothing lost (`NodeDebt::news`). Run
 /// under each seed of `SEEDS`.
 #[test]
 fn what_stood_is_told_late_where_its_member_lost_something_alone() {
@@ -1294,6 +1294,115 @@ fn what_stood_is_told_late_where_its_member_lost_something_alone() {
             asks[1] <= asks[0],
             "asks with nothing lost, and with: {asks:?}"
         );
+    });
+}
+
+/// A member that comes to a group after a subscriber was declared, and whose value is heard before
+/// anything it declared is, as one that tells its declarations late has it, is asked for its own
+/// history first: the older value of its cache is handed before the newer one, and each once, though
+/// its token is told behind them, at its next JOIN. The CONTROL is the value of the member the
+/// subscriber was declared beside, handed at once. Turned red by a member that came since read as one
+/// asked with the group (`Session::may_declare`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "advanced",
+    feature = "query",
+    feature = "queryable",
+    feature = "push"
+))]
+#[test]
+fn a_late_members_value_heard_before_its_token_waits_for_its_history() {
+    use wz_ext_pubsub::advanced_contract::AdvancedContract;
+    use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
+    use wz_ext_pubsub::advanced_subscriber::{
+        AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig,
+    };
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::query_sink::{AnswerParts, ReplyMeta};
+    use wz_session_core::sample::SourceInfo;
+
+    const JOIN_MS: u64 = 1_000;
+    let publish = |member: &WorldMember, id: u8, number: u32, payload: &[u8]| {
+        let options = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_source_info(SourceInfo::new(&[id; 4], 7, number));
+        member
+            .publish_on_wire_all("demo/data", &WireKey::literal(), payload, &options)
+            .expect("a put the group carries");
+    };
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let mut members = open_members(&turns, &network, 2, 0, JOIN_MS);
+        turns.for_ms(3 * JOIN_MS);
+        let heard: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let into = Arc::clone(&heard);
+        let options = AdvancedSubscriberOptions::default()
+            .with_history(HistoryConfig::new().detect_late_publishers());
+        let _subscriber =
+            EngineSubscriber::declare(&members[1], "demo/data", options, move |sample| {
+                into.lock()
+                    .unwrap()
+                    .push(sample.with_view(|view| view.payload.to_vec()));
+            })
+            .expect("the subscriber declares on the cooperative engine");
+        turns.for_ms(200);
+        publish(&members[0], 1, 5, b"standing");
+        turns.for_ms(50);
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [b"standing"],
+            "CONTROL: seed {seed:#x}"
+        );
+
+        let mut config = member_config(3, GROUP);
+        config.groups[0].profile.join_interval_ms = JOIN_MS;
+        config.groups[0].profile.lease_ms = JOIN_MS * 4;
+        let late = turns
+            .open(&network, 3, config)
+            .expect("the late member joins");
+        turns.for_ms(50);
+        let mut node = String::new();
+        AdvancedContract::default().write_zid(&[3; 4], &mut node);
+        let cache = publisher_adv_ke("demo/data", &node, "7", None);
+        network.unheard.lock().unwrap().push((3, 2));
+        late.declare_entity_on_wire(
+            &cache,
+            WireKey::literal(),
+            None,
+            ListenerAsk::queryable(
+                Locality::Remote,
+                false,
+                false,
+                super::answering(&late, |_query, out| {
+                    let source = SourceInfo::new(&[3; 4], 7, 0);
+                    out.send(AnswerParts::keyed_meta(
+                        "demo/data",
+                        b"older",
+                        ReplyMeta::new().with_source_info(Some(&source)),
+                    ))
+                    .expect("a reply the query accepts");
+                }),
+            ),
+        )
+        .expect("the engine has queryables");
+        says(&late, &cache);
+        turns.for_ms(5);
+        network.unheard.lock().unwrap().clear();
+        publish(&late, 3, 1, b"newer");
+        turns.until("the late member's value", || {
+            heard.lock().unwrap().len() >= 2
+        });
+        turns.for_ms(4 * JOIN_MS);
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [b"standing".to_vec(), b"older".to_vec(), b"newer".to_vec()],
+            "seed {seed:#x}"
+        );
+        members.push(late);
+        for session in &members {
+            SessionDrive::close(&**session);
+        }
     });
 }
 

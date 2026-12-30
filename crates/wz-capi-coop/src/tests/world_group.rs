@@ -14,7 +14,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 use wz_runtime_coop::group_transport::{
     GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupReceive, GroupSocket, GroupTransport,
-    JoinedGroup, OverGroup, RxBytes, SplitGroup,
+    InterfaceLook, JoinedGroup, LookedAt, OverGroup, RxBytes, SplitGroup,
 };
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::session_drive::WaitOn;
@@ -108,18 +108,46 @@ impl SplitGroup for Sender {
     type Receive = Receiver;
 }
 
+/// The address a link a half laid again sends from ([`Lan::lays_again`]).
+const LAID_AGAIN_ON: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 77)), 7_700);
+
 /// What a test holds of the interface a member's endpoint names: the names the member asked it
-/// by, whether the name moved since, which the next ask finds once, whether the interface is away,
-/// and how often the member joined by it.
+/// by, whether the name moved since, which the next ask finds once, whether the half then lays its
+/// link again beneath the session, whether the interface is away, and how often the member joined
+/// by it.
 #[derive(Debug, Default)]
 struct Lan {
     asked: std::sync::Mutex<Vec<String>>,
     moved: std::sync::atomic::AtomicBool,
+    lays_again: std::sync::atomic::AtomicBool,
     away: std::sync::atomic::AtomicBool,
     joins: std::sync::atomic::AtomicUsize,
     /// The one number each join's socket is waited on by, as a host gives a socket the number of
     /// one closed before it; 0 for the number the world gives.
     number: usize,
+    /// The interfaces of the member's host that carry a group, as the host lists them, by which its
+    /// joins are refused or not; `None` where a join is by whatever name.
+    listed: std::sync::Mutex<Option<Vec<&'static str>>>,
+    /// Whether each join is refused, whatever interface it names.
+    busy: std::sync::atomic::AtomicBool,
+    /// The interface each join named, the refused ones among them.
+    tried: std::sync::Mutex<Vec<String>>,
+}
+
+impl Lan {
+    /// The interfaces the host lists from here on.
+    fn list(&self, listed: &[&'static str]) {
+        *self.listed.lock().unwrap() = Some(listed.to_vec());
+    }
+
+    /// Whether a join by `iface` stands, which is noted.
+    fn takes(&self, iface: Option<&str>) -> bool {
+        let iface = iface.unwrap_or_default();
+        self.tried.lock().unwrap().push(iface.to_owned());
+        let listed = self.listed.lock().unwrap();
+        !self.busy.load(std::sync::atomic::Ordering::Relaxed)
+            && listed.as_ref().is_none_or(|listed| listed.contains(&iface))
+    }
 }
 
 /// The half that receives, its socket let go of at its close. It keeps the datagram it lent last
@@ -138,14 +166,25 @@ impl GroupReceive for Receiver {
         self.gone
     }
 
-    fn look_at_interface(&mut self, iface: Option<&str>, _refused: bool) -> bool {
+    fn look_at_interface(&mut self, look: InterfaceLook<'_>) -> LookedAt {
+        use std::sync::atomic::Ordering::Relaxed;
+
         let Some(lan) = self.lan else {
-            return false;
+            return LookedAt::Stands;
         };
-        let iface = iface.unwrap_or_default().to_owned();
-        lan.asked.lock().unwrap().push(iface);
-        self.gone |= lan.moved.swap(false, std::sync::atomic::Ordering::Relaxed);
-        lan.away.load(std::sync::atomic::Ordering::Relaxed)
+        let iface = look.group.and_then(|group| group.iface());
+        (lan.asked.lock().unwrap()).push(iface.unwrap_or_default().to_owned());
+        if lan.moved.swap(false, Relaxed) {
+            if look.lays_again && lan.lays_again.load(Relaxed) {
+                return LookedAt::LaidAgain(LAID_AGAIN_ON);
+            }
+            self.gone = true;
+        }
+        if lan.away.load(Relaxed) {
+            LookedAt::Away
+        } else {
+            LookedAt::Stands
+        }
     }
 
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
@@ -198,6 +237,16 @@ impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
     #[cfg(feature = "fragment-pacing")]
     const HOLDS: bool = true;
 
+    // The rule of a host's joiner, over the interfaces the test lists.
+    fn choose_interface(&self, group: &mut wz_session_core::group_locator::UdpGroup) -> bool {
+        let Some(lan) = self.lan else {
+            return false;
+        };
+        let listed = lan.listed.lock().unwrap();
+        let listed = listed.as_deref().unwrap_or_default();
+        !listed.contains(&"auto") && listed.first().is_some_and(|name| group.name_iface(name))
+    }
+
     fn join(
         &self,
         group: &GroupLocator,
@@ -205,7 +254,11 @@ impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
         _rx: GroupBuffer<L>,
         joined: &JoinedGroup<'_>,
     ) -> Result<GroupHalves<Sender>, LinkOpenError> {
-        let group = group.udp().ok_or(LinkOpenError::Unsupported)?.group();
+        let group = group.udp().ok_or(LinkOpenError::Unsupported)?;
+        if self.lan.is_some_and(|lan| !lan.takes(group.iface())) {
+            return Err(LinkOpenError::Refused);
+        }
+        let group = group.group();
         if joined
             .port_of(wz_runtime_coop::group_transport::GroupsApart::ByNothing)?
             .is_none()
@@ -456,6 +509,188 @@ fn a_member_asks_for_its_interfaces_name_at_each_beacon() {
     });
 }
 
+/// A group whose endpoint leaves its interface to the host is joined on the first the host lists and
+/// stays on it: joined again it is by the same name, though another is listed ahead of it by then,
+/// and while the host has it no more it is that one the group waits for. What the group is asked
+/// and told by is the interface's name. Turned red by a choice made at each join, by one the row does
+/// not keep, or by a rejoin that moves to an interface it was not joined on.
+#[cfg(feature = "group-host")]
+#[test]
+fn a_group_left_to_the_host_keeps_the_interface_it_was_first_joined_on() {
+    use wz_capi_port::SessionDrive;
+
+    use super::sim::{each_seed, SESSION_HOST};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let lan: &'static Lan = Box::leak(Box::default());
+        lan.list(&["lan1", "lan2"]);
+        let groups = WorldGroups {
+            host: SESSION_HOST,
+            lan: Some(lan),
+        };
+        let member = open_member_on(&sim, groups, 0xb4, left_to_the_host, |_| {});
+        let turns = |wanted: usize| {
+            for _ in 0..wanted {
+                sim.advance_ms(1_000);
+                for _ in 0..4 {
+                    assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
+                }
+            }
+        };
+        let tried = || lan.tried.lock().unwrap().clone();
+        turns(1);
+        assert_eq!(tried(), ["lan1"], "the first the host lists ({seed:#x})");
+        #[cfg(feature = "connectivity")]
+        assert_eq!(
+            member.read_group(0, str::to_owned).as_deref(),
+            Some("udp/239.7.7.7:7447#iface=lan1")
+        );
+
+        lan.list(&["lan0", "lan1"]);
+        lan.moved.store(true, std::sync::atomic::Ordering::Relaxed);
+        turns(4);
+        assert_eq!(tried(), ["lan1", "lan1"], "joined again ({seed:#x})");
+        let joins = || lan.joins.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(joins(), 2, "CONTROL: {seed:#x}");
+
+        lan.list(&["lan0"]);
+        lan.moved.store(true, std::sync::atomic::Ordering::Relaxed);
+        turns(4);
+        assert!(tried().len() > 2, "CONTROL: joined meanwhile ({seed:#x})");
+        assert_eq!(joins(), 2, "CONTROL: it is away ({seed:#x})");
+        lan.list(&["lan0", "lan1"]);
+        turns(4);
+        assert_eq!(joins(), 3, "it is back ({seed:#x})");
+        assert!(tried().iter().all(|name| name == "lan1"), "{:?}", tried());
+        assert!(
+            (lan.asked.lock().unwrap().iter()).all(|name| name == "lan1"),
+            "asked for by its name ({seed:#x})"
+        );
+        SessionDrive::close(&*member);
+    });
+}
+
+/// The config of a member whose group leaves its interface to the host, joined again a second after
+/// each join that did not stand.
+#[cfg(feature = "group-host")]
+fn left_to_the_host(config: &mut crate::tests::Stated) {
+    config.groups[0].endpoint = "udp/239.7.7.7:7447#iface=auto".to_owned();
+    config.limits = crate::tests::rejoined_after(1_000);
+}
+
+/// An interface called `auto` is the one `#iface=auto` names, and stays the one the group waits for
+/// once it is gone, though the host lists another by then. Turned red by a choice made for a group
+/// that was joined.
+#[cfg(all(
+    feature = "group-host",
+    any(feature = "group-port-kept", feature = "app-transport")
+))]
+#[test]
+fn a_group_on_an_interface_called_auto_stays_on_it() {
+    use wz_capi_port::SessionDrive;
+
+    use super::sim::{each_seed, SESSION_HOST};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let lan: &'static Lan = Box::leak(Box::default());
+        lan.list(&["lan1", "auto"]);
+        let groups = WorldGroups {
+            host: SESSION_HOST,
+            lan: Some(lan),
+        };
+        let member = open_member_on(&sim, groups, 0xb5, left_to_the_host, |_| {});
+        assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
+        assert!(member.has_transport(), "CONTROL: joined ({seed:#x})");
+        lan.list(&["lan1"]);
+        lan.moved.store(true, std::sync::atomic::Ordering::Relaxed);
+        for _ in 0..4 {
+            sim.advance_ms(1_000);
+            for _ in 0..4 {
+                assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
+            }
+        }
+        let tried = lan.tried.lock().unwrap().clone();
+        assert!(tried.len() > 1, "CONTROL: joined again ({seed:#x})");
+        assert!(tried.iter().all(|name| name == "auto"), "{tried:?}");
+        SessionDrive::close(&*member);
+    });
+}
+
+/// Under `listen-in-background` a group whose endpoint leaves its interface to the host waits while
+/// the host lists none, as one whose interface is away, and is joined on the first that comes. An
+/// interface whose join was refused is chosen anew at the next try. Turned red by a choice made once,
+/// at the open, or by an interface kept that the group was never joined on.
+#[cfg(all(
+    feature = "group-host",
+    feature = "multicast-beside-unicast",
+    feature = "listen-in-background",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push"
+))]
+#[test]
+fn a_group_left_to_the_host_waits_for_its_first_interface() {
+    use wz_capi_port::SessionDrive;
+    use wz_session_core::link_life::OpenRetry;
+    use wz_session_core::policy::ListenInBackground;
+
+    use super::sim::{each_seed, SESSION_HOST};
+    use crate::OpenPersistence;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.spend_idle_waits();
+        sim.waits_block();
+        let lan: &'static Lan = Box::leak(Box::default());
+        lan.list(&[]);
+        let groups = WorldGroups {
+            host: SESSION_HOST,
+            lan: Some(lan),
+        };
+        let member = open_member_on(
+            &sim,
+            groups,
+            0xb6,
+            |config| {
+                left_to_the_host(config);
+                config.persistence = OpenPersistence {
+                    listen: OpenRetry::For { ms: 60_000 },
+                    listen_required: false,
+                    ..config.persistence
+                };
+            },
+            |policy| {
+                policy
+                    .select_listen_in_background(ListenInBackground::On)
+                    .expect("a build carrying listen-in-background admits it");
+            },
+        );
+        let again = || {
+            // No wait of the pace is longer, so a try is due after each.
+            sim.advance_ms(1_000);
+            for _ in 0..4 {
+                assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
+            }
+            member.has_transport()
+        };
+        let last = || lan.tried.lock().unwrap().last().cloned();
+        assert!(!again(), "CONTROL: the host has none ({seed:#x})");
+        assert_eq!(last().as_deref(), Some("auto"), "{seed:#x}");
+        lan.busy.store(true, std::sync::atomic::Ordering::Relaxed);
+        lan.list(&["lan3"]);
+        assert!(!again(), "CONTROL: its join is refused ({seed:#x})");
+        assert_eq!(last().as_deref(), Some("lan3"), "{seed:#x}");
+        lan.busy.store(false, std::sync::atomic::Ordering::Relaxed);
+        lan.list(&["lan2", "lan3"]);
+        assert!(again(), "joined on the first there is ({seed:#x})");
+        assert_eq!(last().as_deref(), Some("lan2"), "{seed:#x}");
+        SessionDrive::close(&*member);
+    });
+}
+
 /// A member the host refused a send stays in its group while its interface is away, asks for it a
 /// twentieth of a second apart for a second and then no more than its joins are tried, and tells the
 /// group of itself as it comes back; it joins again where another took the interface's place. The
@@ -563,8 +798,9 @@ fn a_refused_send_keeps_the_member_in_its_group_until_its_interface_is_back() {
 /// its socket: the set forgot the socket the turn closed, so the new one goes back to the seat,
 /// which gives it to a set anew, and the number is let go of by nobody. CONTROL: a turn that joins
 /// nothing keeps the row, and a row whose hold is of the link it has now is not held again. Turned
-/// red by an owner that tells its row's socket by its number alone (`Owned::is_of`): it would wait
-/// on a set that never finds the group ready, and read it at the group's own dues.
+/// red by an owner that tells its row's socket by its number alone (`Owned::is_of`), or that is not
+/// told of a link laid again beneath the session (`GroupPump::take_laid_again`): it would wait on a
+/// set that never finds the group ready, and read it at the group's own dues.
 #[cfg(all(
     wz_owners,
     feature = "std",
@@ -652,7 +888,145 @@ fn a_group_joined_again_on_a_socket_of_the_same_number_is_held_anew() {
         assert_eq!(turn(), (false, held), "held as given again ({seed:#x})");
         assert_eq!(counts[0].load(Relaxed), 1, "the new socket ({seed:#x})");
         assert_eq!(counts[1].load(Relaxed), 0, "a number that may be another's");
+        lan.lays_again.store(true, Relaxed);
+        lan.moved.store(true, Relaxed);
+        assert_eq!(turn(), (true, None), "another under its number ({seed:#x})");
+        assert_eq!(lan.joins.load(Relaxed), 2, "CONTROL: joined in no turn");
+        assert_eq!(turn(), (false, held), "held as given again ({seed:#x})");
+        assert_eq!(turn(), (false, held), "CONTROL: told once ({seed:#x})");
+        assert_eq!(counts[0].load(Relaxed), 2, "the socket laid ({seed:#x})");
+        assert_eq!(counts[1].load(Relaxed), 0, "a number that is another's");
         SessionDrive::close(&*member);
+    });
+}
+
+/// A group the session's rules govern is joined again where another device took its interface's
+/// place, by a half that would lay the link again too: the rules judge it by the interface it was
+/// joined on, which is read at the join. CONTROL: the member whose group no rule governs is joined
+/// once. Turned red by a pump that lets a governed group's link be laid again
+/// (`GroupPump::look_at_interface`).
+#[cfg(all(
+    feature = "access-acl-multicast",
+    feature = "multicast-beside-unicast",
+    feature = "udp-listen"
+))]
+#[test]
+fn a_governed_groups_link_is_joined_again_and_not_laid_again() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use wz_capi_port::SessionDrive;
+    use wz_session_core::policy::GovernMulticast;
+
+    use super::sim::{each_seed, SESSION_HOST};
+
+    each_seed(|seed| {
+        for (govern, joins) in [(GovernMulticast::Off, 1), (GovernMulticast::On, 2)] {
+            let sim = Sim::new(seed);
+            let lan: &'static Lan = Box::leak(Box::default());
+            let groups = WorldGroups {
+                host: SESSION_HOST,
+                lan: Some(lan),
+            };
+            let member = open_member_on(
+                &sim,
+                groups,
+                0xb7,
+                |_| {},
+                |policy| {
+                    policy
+                        .select_govern_multicast(govern)
+                        .expect("a build carrying access-acl-multicast admits either");
+                },
+            );
+            lan.lays_again.store(true, Relaxed);
+            lan.moved.store(true, Relaxed);
+            for _ in 0..8 {
+                sim.advance_ms(500);
+                assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
+            }
+            assert!(!lan.moved.load(Relaxed), "CONTROL: asked ({seed:#x})");
+            assert_eq!(lan.joins.load(Relaxed), joins, "{govern:?} ({seed:#x})");
+            SessionDrive::close(&*member);
+        }
+    });
+}
+
+/// A member whose interface another took the place of goes on in its group where its half lays the
+/// link again: the group is told of it by a JOIN at once, it is joined by nothing, the peer it knew
+/// is its peer still, on the link it was, and that link's row says the address the member sends from
+/// now. CONTROL: before, the row says the address the member joined from. Turned red by a pump that
+/// ends the session of a link laid again, or that tells the group at its next beacon alone
+/// (`GroupPump::look_at_interface`), or a row that keeps the join's address
+/// (`GroupPump::sent_from`).
+#[cfg(all(
+    feature = "connectivity",
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push",
+    feature = "udp-listen"
+))]
+#[test]
+fn a_link_laid_again_keeps_the_members_session_and_its_peers() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use wz_capi_port::SessionDrive;
+
+    use super::sim::{each_seed, SESSION_HOST};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let lan: &'static Lan = Box::leak(Box::default());
+        let groups = WorldGroups {
+            host: SESSION_HOST,
+            lan: Some(lan),
+        };
+        let member = open_member_on(&sim, groups, 0xb6, |_| {}, |_| {});
+        let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+        let peer = open_member(&sim, other, 0xa1, |_| {});
+        let turn = |ms| {
+            sim.advance_ms(ms);
+            for _ in 0..3 {
+                for session in [&member, &peer] {
+                    assert_eq!(SessionDrive::step_once(&**session, 0), Ok(()), "{seed:#x}");
+                }
+            }
+        };
+        let link = || {
+            let faces = member.face_snapshots();
+            let link = faces.first()?.links.first()?;
+            Some((link.src.to_string(), link.dst.to_string()))
+        };
+        for _ in 0..4 {
+            turn(1_000);
+        }
+        let (from, to) = link().expect("CONTROL: the member knows its peer");
+        assert!(from.starts_with(&format!("udp/{SESSION_HOST}:")), "{from}");
+        lan.lays_again.store(true, Relaxed);
+        lan.moved.store(true, Relaxed);
+        turn(0);
+        assert!(
+            lan.moved.load(Relaxed),
+            "CONTROL: nothing asked ({seed:#x})"
+        );
+        let sent = sim.sent_to_group(GROUP_AT);
+        sim.refuse_next_datagram_of(SESSION_HOST, 0, libc::ENETUNREACH);
+        // The member's next word is refused, and the one after is the JOIN of the link laid again.
+        for _ in 0..4 {
+            turn(500);
+        }
+        assert!(!lan.moved.load(Relaxed), "asked and laid ({seed:#x})");
+        assert!(sim.sent_to_group(GROUP_AT) > sent, "it speaks ({seed:#x})");
+        assert_eq!(lan.joins.load(Relaxed), 1, "joined once ({seed:#x})");
+        assert_eq!(
+            link(),
+            Some((format!("udp/{LAID_AGAIN_ON}"), to)),
+            "one peer, on one link (seed {seed:#x})"
+        );
+        SessionDrive::close(&*member);
+        SessionDrive::close(&*peer);
     });
 }
 

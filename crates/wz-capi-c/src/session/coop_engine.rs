@@ -507,26 +507,23 @@ impl SessionHandle {
     pub(crate) fn step(&self, timeout_ms: u32) -> Result<crate::session_step::Stepped, ZResult> {
         let step = |by| self.drive.engine_ref().step_reported_by(timeout_ms, by);
         #[cfg(feature = "config-drive")]
-        let (stepped, sends_not_made) = match self.drive_thread.as_ref() {
+        let stepped = match self.drive_thread.as_ref() {
             Some(drive_thread) => {
                 if let Some(code) = drive_thread.refuses_step() {
                     return Err(code);
                 }
-                (
-                    drive_thread.step(|| step(drive_thread.thread_word())),
-                    drive_thread.take_sends_not_made(),
-                )
+                drive_thread.step(|| step(drive_thread.thread_word()))
             }
-            None => (step(None), 0),
+            None => step(None),
         };
         #[cfg(not(feature = "config-drive"))]
-        let (stepped, sends_not_made) = (step(None), 0);
+        let stepped = step(None);
         stepped
             .map(|done| crate::session_step::Stepped {
                 next_due_ms: done.next_due_ms,
                 faces_up: done.faces_up,
                 writes_not_sent: done.writes_not_sent,
-                sends_not_made,
+                sends_not_made: done.sends_not_made,
             })
             .map_err(|refused| {
                 // The step a session with no drive thread is refused inside its transport's call,

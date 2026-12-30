@@ -60,6 +60,8 @@
 
 #[cfg(not(wz_told_at_once))]
 use core::hint::cold_path;
+#[cfg(feature = "interest-answer")]
+use core::num::NonZeroU16;
 
 use wz_capi_port::EngineCallbacks;
 
@@ -122,9 +124,11 @@ use wz_session_core::response_sink::ResponseSink;
 #[cfg(any(wz_told_at_once, feature = "interest-answer", feature = "group", test))]
 use wz_session_core::session_actions::DeclaredKind;
 use wz_session_core::session_actions::{InterestAsk, KeyBeside, RoomAsk};
+#[cfg(not(wz_told_at_once))]
+use wz_session_core::session_tables::told::ToldFace;
 #[cfg(any(wz_told_at_once, test))]
 use wz_session_core::session_tables::told::ToldOn;
-#[cfg(any(feature = "interest-answer", feature = "group"))]
+#[cfg(any(feature = "interest-answer", feature = "group", not(wz_told_at_once)))]
 use wz_session_core::session_tables::told::ToldPasses;
 use wz_session_core::session_tables::told::{MadeSays, Telling};
 #[cfg(not(wz_told_at_once))]
@@ -389,12 +393,14 @@ pub(super) struct OwedWalked {
     turn: bool,
     /// Whether the link took a change of it.
     told: bool,
-    /// How many changes the link took, counted only where a pace of the build can count the end of
-    /// a transfer in its burst: what that burst was spent by.
+    /// How many changes the link took, counted only where a session of the build can be paced: what
+    /// the turn's burst was spent by.
     #[cfg(wz_initial_final)]
     sent: usize,
     /// Whether the changes wait in the link's frame for the end behind them ([`Reach::gather`]).
     gathered: bool,
+    /// The declarations a paced turn gathered.
+    turned: Turned,
     /// Whether a stream refused a change with its sends ended: they stay so.
     sends_ended: bool,
     /// Whether the face was owed the operation's change as the walk began.
@@ -406,6 +412,72 @@ pub(super) struct OwedWalked {
     refused: bool,
     /// The time the write is paced at (`Replay::paced_at`).
     now_ms: u64,
+}
+
+/// The places, in the tables' order, of the first and the last declaration a paced turn gathered in
+/// the link's frame (`SessionTables::told_place`), which are told again
+/// where that frame is lost ([`Self::untell`]): what the turns before it told stands. In no byte where
+/// no session of the build is paced.
+#[cfg(not(wz_told_at_once))]
+#[derive(Clone, Copy, Default)]
+struct Turned {
+    first: [Option<usize>; ReplayPacing::REACHABLE as usize],
+    last: [usize; ReplayPacing::REACHABLE as usize],
+}
+
+#[cfg(not(wz_told_at_once))]
+impl Turned {
+    /// The turn offers its link the declaration at `place`: whether it is the first it does.
+    fn offers(&mut self, place: Option<usize>) -> bool {
+        let ([first, ..], [last, ..], Some(place)) =
+            (&mut self.first[..], &mut self.last[..], place)
+        else {
+            return false;
+        };
+        *last = place;
+        let is_first = first.is_none();
+        first.get_or_insert(place);
+        is_first
+    }
+
+    /// Hold the face at `at`, told as `face` is, as told none of the turn's declarations: whether the
+    /// turn gathered any.
+    // Out of line, for the walk's frame: only a frame its link lost has it called.
+    #[cold]
+    #[inline(never)]
+    fn untell<Abi: EngineCallbacks>(
+        self,
+        tables: &mut super::CoopTables<Abi>,
+        at: usize,
+        face: ToldFace,
+    ) -> bool {
+        let ([Some(first), ..], [last, ..]) = (&self.first[..], &self.last[..]) else {
+            return false;
+        };
+        let (mut from, last) = (*first, *last);
+        // The face first: a mark of a row made in a quiet spell would be let go of with it.
+        tables.owe_face(at);
+        while from <= last {
+            let next = tables.next_declared(
+                &mut from,
+                ToldPasses::EVERY,
+                |on| face.hears(on),
+                Telling::Again,
+                |_, _| true,
+                &mut None::<Delta<'_>>,
+            );
+            let turned = next.filter(|row| {
+                super::CoopTables::<Abi>::told_place(*row).is_some_and(|place| place <= last)
+            });
+            let Some(row) = turned else {
+                break;
+            };
+            // The face holds it no more, as one that took its retraction does.
+            tables.settle_owed(at, Owed::Retraction(row));
+            tables.owe(Owed::Declared(row), &Default::default());
+        }
+        true
+    }
 }
 
 /// What a declaration sends a link, handed to the walks of the faces by reference: whether the link
@@ -514,7 +586,9 @@ pub(super) struct Replay {
     /// no link is established.
     under_way: bool,
     /// Not before this time, in milliseconds on the session's clock, does the next turn tell
-    /// anything: `None` for one that waits on no time, which goes on as the link has room.
+    /// anything: `None` for one that waits on no time, which goes on as the link has room. With no
+    /// replay under way, the time an answer to the peer's Interest goes on at, whose turns the
+    /// session's pace holds apart as it does the replay's (`Replays::answer_waits_until`).
     next_turn_ms: Option<u64>,
     /// When the replay last told the peer a declaration, or began, in milliseconds on the
     /// session's clock: what a pace's no-progress bound on retrying refused turns counts from.
@@ -568,9 +642,10 @@ enum Ahead {
     /// The declaration of this row.
     #[cfg(feature = "replay-cache")]
     Row(DeclaredRow),
-    /// Everything the peer is owed, with no turn waited for: its Interest is to be answered, or a
-    /// second declaration was asked ahead while the link had no room for the first, and one place
-    /// holds one row.
+    /// Everything the peer of a session that is not paced is owed, with no turn waited for: its
+    /// Interest is to be answered, or a second declaration was asked ahead while the link had no
+    /// room for the first, and one place holds one row. A pace stands, whatever is asked: what it
+    /// holds apart is what the peer has room to take.
     Everything,
 }
 
@@ -657,12 +732,13 @@ impl Replay {
         }
     }
 
-    /// Tell the peer the declaration of `row` ahead of the turns of the replay under way.
+    /// Tell the peer the declaration of `row` ahead of the turns of the replay under way. Where
+    /// the session is `paced`, one asked while the link had no room for another is told in its turn.
     #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
-    fn put_ahead(&mut self, row: DeclaredRow) {
+    fn put_ahead(&mut self, row: DeclaredRow, paced: bool) {
         self.ahead = match self.ahead {
             Ahead::Nothing => Ahead::Row(row),
-            Ahead::Row(first) if first == row => self.ahead,
+            Ahead::Row(first) if first == row || paced => self.ahead,
             Ahead::Row(_) | Ahead::Everything => Ahead::Everything,
         };
     }
@@ -823,6 +899,8 @@ impl Replay {
                 {
                     self.held_back = true;
                 }
+                // A turn that told the last of it may have had its frame lost after that.
+                self.under_way = true;
                 self.next_turn_ms = Some(now_ms.saturating_add(wait_ms));
                 TurnEnd::Kept
             }
@@ -876,6 +954,14 @@ impl Replay {
         {
             self.held_back = false;
         }
+    }
+
+    /// The answers to the peer's Interests go on a turn of `pacing` after `now_ms`: the one that
+    /// ended then spent its burst, the last of the replay or an answer's own.
+    #[cfg(feature = "interest-answer")]
+    fn answers_go_on(&mut self, now_ms: u64, pacing: Option<ReplayPacing>) {
+        debug_assert!(!self.under_way, "a replay's turns are its own");
+        self.next_turn_ms = pacing.map(|pace| now_ms.saturating_add(pace.interval_ms()));
     }
 
     /// The link is gone: what the peer was told went with it.
@@ -1113,8 +1199,10 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// caller having found it standing: how many links took it.
     fn tell_faces_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> usize;
 
-    /// Have the face at `at` told all it is owed of the declarations with no turn of its replay
-    /// waited for: whether it is owed any. What an Interest of its peer asks before its answer, which
+    /// Have the face at `at` told all it is owed of the declarations before what follows it: whether
+    /// it is to be written now, with no turn of its replay waited for. Where the session is paced the
+    /// replay under way keeps its turns, whose bursts are what the peer has room for, and the answer
+    /// waits behind the last of them (`Self::answer_waits_until`). What an Interest of its peer asks before its answer, which
     /// names each declaration that stands: one named there that the tables hold as untold would be
     /// retracted to nobody as it goes. Nor does the answer count as its telling. zenoh-pico hands a
     /// declaration that carries an Interest's id to that Interest alone
@@ -1126,11 +1214,25 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(feature = "interest-answer")]
     fn owe_at_once(&mut self, at: usize) -> bool;
 
-    /// Whether the peer of the face at `at` is still to be told what [`Self::owe_at_once`] asked:
-    /// its link had no room, or another send held it. No longer once the link refused one of a
-    /// paced replay, which the pace tries again in its time.
+    /// Whether the peer of the face at `at` is still to be told what goes before an answer
+    /// ([`Self::owe_at_once`]): a paced replay goes on, the link had no room, or another send held it.
     #[cfg(feature = "interest-answer")]
-    fn owes_at_once(&self, at: usize) -> bool;
+    fn owes_before_answer(&self, at: usize) -> bool;
+
+    /// The time the answer owed the peer of the face at `at` waits for, in milliseconds on the
+    /// session's clock: the next turn of the paced replay it stands behind, or its own next turn,
+    /// where the last spent its burst. `None` where it waits for no time.
+    #[cfg(feature = "interest-answer")]
+    fn answer_waits_until(&self, at: usize) -> Option<u64>;
+
+    /// What a turn of an answer may tell: the pace's burst, or all of it.
+    #[cfg(feature = "interest-answer")]
+    fn answer_turn(&self) -> AnswerTurn;
+
+    /// The turn of the answer owed the peer of the face at `at` spent its burst
+    /// ([`AnswerTurn::waits`]): it goes on an interval of the pace later.
+    #[cfg(feature = "interest-answer")]
+    fn answer_waits_a_turn(&mut self, at: usize);
 
     /// Tell the peer of every link that is up the declaration of the entity `row` names ahead of
     /// what else the link's replay tells, so a message sent after this finds it told: a face the
@@ -2019,6 +2121,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_told_at_once))]
         let _ = legs;
         #[cfg(not(wz_told_at_once))]
+        let paced = ReplayPacing::REACHABLE && self.replay_pacing.is_some();
+        #[cfg(not(wz_told_at_once))]
         for at in 0..self.faces.places() {
             let owed = self.owes_changes(at)
                 && self.faces.face(at).is_some_and(|place| {
@@ -2033,7 +2137,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
-                face.replay.put_ahead(row);
+                face.replay.put_ahead(row, paced);
             }
         }
         Ok(())
@@ -2044,6 +2148,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.owes_changes(at) {
             return false;
         }
+        if ReplayPacing::REACHABLE && self.replay_pacing.is_some() {
+            let place = self.faces.face(at);
+            return place.is_some_and(|place| place.replay.finished());
+        }
         if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
             face.replay.ahead = Ahead::Everything;
         }
@@ -2051,12 +2159,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "interest-answer")]
-    fn owes_at_once(&self, at: usize) -> bool {
+    fn owes_before_answer(&self, at: usize) -> bool {
         self.owes_changes(at)
-            && self
-                .faces
-                .face(at)
-                .is_some_and(|place| place.replay.ahead == Ahead::Everything)
+            && (ReplayPacing::REACHABLE && self.replay_pacing.is_some()
+                || self
+                    .faces
+                    .face(at)
+                    .is_some_and(|place| place.replay.ahead == Ahead::Everything))
+    }
+
+    #[cfg(feature = "interest-answer")]
+    fn answer_waits_until(&self, at: usize) -> Option<u64> {
+        if !ReplayPacing::REACHABLE {
+            return None;
+        }
+        self.replay_pacing?;
+        let replay = &self.faces.face(at)?.replay;
+        if replay.finished() {
+            let now_ms = self.engine.now_us() / 1000;
+            replay.next_turn_ms.filter(|due_ms| now_ms < *due_ms)
+        } else {
+            replay.next_turn_ms.filter(|_| self.owes_changes(at))
+        }
+    }
+
+    #[cfg(feature = "interest-answer")]
+    fn answer_turn(&self) -> AnswerTurn {
+        AnswerTurn::of(self.replay_pacing)
+    }
+
+    #[cfg(feature = "interest-answer")]
+    fn answer_waits_a_turn(&mut self, at: usize) {
+        let (now_ms, pacing) = (self.engine.now_us() / 1000, self.replay_pacing);
+        if let Some(place) = self.faces.face_mut(at) {
+            place.replay.answers_go_on(now_ms, pacing);
+        }
     }
 
     fn tell_faces_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> usize {
@@ -2438,8 +2575,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owed_whole = whole.is_some_and(|whole| tables.untaken(at, told_face, whole));
         let taken_back = matches!(whole, Some(Owed::Declared(_)));
         let mut told = false;
-        // How many changes the link took this turn, counted only where a pace of the build can
-        // count the end in its burst: what that burst was spent by.
+        // How many changes the link took this turn, counted only where a session of the build can
+        // be paced: what its burst was spent by.
         let mut sent = 0usize;
         // Read apart from the replay, which the writes below hold mutably.
         let peer_asks = replay.asks();
@@ -2461,6 +2598,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 || turn)
         };
         let mut gathered = false;
+        let mut turned = Turned::default();
         // The walk of the row told ahead of the replay's turns, where one is, and then the walk of
         // what the face is owed, each change written here, over the walk's own frame, by one body.
         let ended = loop {
@@ -2476,9 +2614,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None => {
                     let budget = replay.budget(now_ms, pacing)?;
                     // The declarations of a replay of one turn, and its end, leave together: in as
-                    // few frames as hold them, in the order they are told. A paced turn's leave one
-                    // by one, as what its link refused is tried again and what a frame lost held was
-                    // answered as taken.
+                    // few frames as hold them, in the order they are told. A paced turn's do from its
+                    // first declaration on, below.
                     gathered = turn && pacing.is_none() && reach.gather(&wire);
                     Some(OwedWalk::new(at, told_face, telling, budget))
                 }
@@ -2495,6 +2632,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         Err(end) => break walk.ends(tables, end),
                     };
                     let (Owed::Declared(row) | Owed::Retraction(row)) = owed;
+                    // The retractions before them leave one by one: a frame lost with one could not
+                    // be told again, the row it ends being gone as its link takes it.
+                    if ReplayPacing::REACHABLE
+                        && turn
+                        && ahead.is_none()
+                        && pacing.is_some()
+                        && matches!(owed, Owed::Declared(_))
+                        && turned.offers(super::CoopTables::<Abi>::told_place(row))
+                    {
+                        gathered = reach.gather(&wire);
+                    }
                     let wrote = match &mut change {
                         None | Some(Delta::Unnamed) => Wrote::Untold,
                         // What the peer is not asked it holds as told, with nothing written.
@@ -2511,7 +2659,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         _ if ahead.is_some() => wrote,
                         Wrote::Took => {
                             told = true;
-                            if ReplayPacing::FINAL_IN_BURST_REACHABLE {
+                            if ReplayPacing::REACHABLE {
                                 sent = sent
                                     .saturating_add(1)
                                     .saturating_add(usize::from(key.is_some()));
@@ -2585,6 +2733,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_initial_final)]
             sent,
             gathered,
+            turned,
             sends_ended: offer.sends_ended,
             owed_whole,
             whole_refused,
@@ -2610,6 +2759,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_initial_final)]
             sent,
             gathered,
+            turned,
             mut sends_ended,
             owed_whole,
             whole_refused,
@@ -2643,6 +2793,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Whether the link stands and lost what the face was told, which it is told again.
         let mut again = false;
+        let progress_ms = face.replay.last_progress_ms;
         #[cfg(wz_initial_final)]
         let mut sent_end = false;
         match ended {
@@ -2654,6 +2805,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             WriteEnd::Done => {
                 face.replay.finish();
+                // An answer that waited behind it begins with the next turn where this one's burst
+                // is spent.
+                #[cfg(feature = "interest-answer")]
+                if ReplayPacing::REACHABLE
+                    && turn
+                    && pacing.is_some_and(|pace| sent >= pace.burst())
+                {
+                    face.replay.answers_go_on(now_ms, pacing);
+                }
                 #[cfg(wz_initial_final)]
                 if face.replay.take_end() {
                     sent_end =
@@ -2683,6 +2843,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // for one a standing link lost, whose peer is owed again all the frame may have held.
         let lost = gathered && !reach.scatter(&wire, &mut sends_ended);
         let frame_alone = lost && reach.lost_alone(&wire);
+        // What a paced turn told in it is no progress.
+        let paced_lost = ReplayPacing::REACHABLE && lost && pacing.is_some();
+        if paced_lost {
+            face.replay.last_progress_ms = progress_ms;
+        }
         if frame_alone {
             again = true;
             #[cfg(wz_initial_final)]
@@ -2691,7 +2856,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         if again {
-            if gathered {
+            if gathered && !turned.untell(tables, at, told_face) {
                 tables.forget_told(at);
             }
             face.replay.tell_again(turn, self.engine.now_us() / 1000);
@@ -2703,7 +2868,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 out.refused = true;
             }
-            out.end = face.replay.refused(told, now_ms, pacing);
+            out.end = face.replay.refused(told && !paced_lost, now_ms, pacing);
+            // The pace tries the turn again: all the frame held, its end too.
+            if paced_lost && out.end == TurnEnd::Kept {
+                let _ = turned.untell(tables, at, told_face);
+                #[cfg(wz_initial_final)]
+                if sent_end {
+                    face.replay.owe_end_again();
+                }
+            }
             #[cfg(feature = "declaration-refusal-excludes")]
             exclude_refusing(&face.replay, &wire);
         }
@@ -3879,6 +4052,7 @@ pub(super) fn answer_link<
     progress: AnswerProgress,
     link: FaceLink,
     sink: &S,
+    turn: &mut AnswerTurn,
 ) -> (KeptTold, Option<AnswerProgress>) {
     let mut answer = LinkAnswer {
         asked,
@@ -3894,6 +4068,7 @@ pub(super) fn answer_link<
         #[cfg(feature = "queryable")]
         queryables: &|key| tables.aggregated_queryable(key, link),
         met: progress.met,
+        turn: *turn,
         sent: Ok(()),
         told_kept: KeptTold::default(),
     };
@@ -3909,9 +4084,13 @@ pub(super) fn answer_link<
             asked.queryables && !asked.aggregate,
         )
         .with(DeclaredTable::Tokens, asked.tokens);
-    let from = answer_interest(tables, reach, to, read, progress.from, progress.made_from)
-        .filter(|_| answer.sent == Err(wz_session_core::send_wire_error::SendWireError::NoRoom));
-    answer.told_kept.whole = answer.sent.is_ok();
+    let from =
+        answer_interest(tables, reach, to, read, progress.from, progress.made_from).filter(|_| {
+            answer.turn.waits()
+                || answer.sent == Err(wz_session_core::send_wire_error::SendWireError::NoRoom)
+        });
+    *turn = answer.turn;
+    answer.told_kept.whole = answer.sent.is_ok() && !answer.turn.waits();
     (
         answer.told_kept,
         from.map(|from| AnswerProgress {
@@ -3924,8 +4103,8 @@ pub(super) fn answer_link<
 
 /// Answer `asked` through `sink`, its face's actions, whose link is `link`, from `start`
 /// ([`answer_link`]): which aggregated declarations were told by its kept row's id. What
-/// is left of it is kept in `owed`, written where it is kept, where the link had no room, and
-/// `owed` is left empty where nothing is left. With no `sink`, another send holding its face's
+/// is left of it is kept in `owed`, written where it is kept, where the link had no room or the turn
+/// `owed` holds was spent, and no answer is left there where nothing is left. With no `sink`, another send holding its face's
 /// place, nothing is written and it is kept from `start`.
 // One body for an Interest answered as it is read and for one kept owed behind another's answer.
 #[cfg(feature = "interest-answer")]
@@ -3939,15 +4118,17 @@ pub(super) fn answer_link_from<
     start: AnswerProgress,
     link: FaceLink,
     sink: Option<&S>,
-    owed: &mut Option<OwedAnswer>,
+    owed: &mut OwedAnswers,
 ) -> KeptTold {
     let (mut told_kept, stopped) = match sink {
-        Some(sink) => answer_link(tables, asked, start, link, sink),
+        Some(sink) => answer_link(tables, asked, start, link, sink, &mut owed.turn),
         None => (KeptTold::default(), Some(start)),
     };
     match stopped {
-        Some(progress) => told_kept.keeps_key = OwedAnswer::keep_link(owed, asked, progress),
-        None => *owed = None,
+        Some(progress) => {
+            told_kept.keeps_key = OwedAnswer::keep_link(&mut owed.head, asked, progress);
+        }
+        None => owed.head = None,
     }
     told_kept
 }
@@ -4094,6 +4275,8 @@ pub(super) struct OwedAnswers {
     pub(super) full: bool,
     /// Whether the frame the face reads put off answers its end writes ([`PutOff`]).
     pub(super) put_off: PutOff,
+    /// What is left of the turn the last step of the answers was ([`AnswerTurn`]).
+    pub(super) turn: AnswerTurn,
     pub(super) head: Option<OwedAnswer>,
 }
 
@@ -4128,6 +4311,49 @@ pub(super) const ANSWER_ONCE_ALLOWED: bool =
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 #[derive(Clone, Copy, Default)]
 pub(super) struct PutOff([bool; ANSWER_ONCE_ALLOWED as usize]);
+
+/// What is left of a turn of the answers a session whose replays are paced
+/// (`declaration-sync-pacing`) writes a link, over every Interest one step of them answers: one over how
+/// many declarations more it tells, the pace's burst at first, or `None` once one of them is left for a
+/// later turn. An answer is as long as a replay, and the peer has no more room for it. In no byte where no
+/// session of the build is paced.
+#[cfg(feature = "interest-answer")]
+#[derive(Clone, Copy, Default)]
+pub(super) struct AnswerTurn([Option<NonZeroU16>; ReplayPacing::REACHABLE as usize]);
+
+#[cfg(feature = "interest-answer")]
+impl AnswerTurn {
+    /// A turn whose answers wait for its time, none of them written.
+    pub(super) const TO_COME: Self = Self([None; ReplayPacing::REACHABLE as usize]);
+
+    /// What a turn that tells all there is has left, and one of a burst no table's rows fill.
+    const UNBOUNDED: NonZeroU16 = NonZeroU16::MAX;
+
+    /// A turn of a session paced by `pacing`.
+    fn of(pacing: Option<ReplayPacing>) -> Self {
+        let left = pacing
+            .and_then(|pace| u16::try_from(pace.burst()).ok())
+            .and_then(|burst| NonZeroU16::MIN.checked_add(burst));
+        Self([Some(left.unwrap_or(Self::UNBOUNDED)); ReplayPacing::REACHABLE as usize])
+    }
+
+    /// Take the place of one declaration in the turn: whether it had one.
+    fn takes(&mut self) -> bool {
+        let Some(left) = self.0.first_mut() else {
+            return true;
+        };
+        *left = match *left {
+            Some(Self::UNBOUNDED) => return true,
+            left => left.and_then(|left| NonZeroU16::new(left.get() - 1)),
+        };
+        left.is_some()
+    }
+
+    /// Whether what is owed waits for the turn after it.
+    pub(super) fn waits(self) -> bool {
+        self.0.contains(&None)
+    }
+}
 
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 impl PutOff {
@@ -4352,6 +4578,8 @@ struct LinkAnswer<'a, 'k, S: wz_session_core::response_sink::DeclareReplySink + 
     #[cfg(feature = "queryable")]
     queryables: &'a dyn Fn(&str) -> Option<bool>,
     met: AnswerMet,
+    /// What is left of the turn it is written in.
+    turn: AnswerTurn,
     /// What its last send came to.
     sent: wz_session_core::response_sink::ReplySent,
     /// What was declared by a kept row's id.
@@ -4376,6 +4604,10 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
             AnswerStep::Keyexpr(..) => {}
             AnswerStep::Entity(met) => {
                 if self.meets(met.key) {
+                    // One an aggregate answers for is told with the end.
+                    if !self.asked.aggregate && !self.turn.takes() {
+                        return true;
+                    }
                     self.entity(met);
                 }
             }
@@ -5397,11 +5629,48 @@ mod tests {
     #[cfg(feature = "declare")]
     use wz_session_core::session_tables::Retracting;
 
+    /// A turn of a paced session's answers tells as many declarations as its burst and then waits,
+    /// one still to come tells none, and the next is an interval after the last; a session with no
+    /// pace tells them all in one, waiting for nothing. Turned red by an `AnswerTurn::takes` that
+    /// gives one place too many or takes one of an unbounded turn, or by an
+    /// `Replay::answers_go_on` that has a session with no pace wait.
+    #[cfg(feature = "interest-answer")]
+    #[test]
+    fn a_turn_of_the_answers_tells_its_burst_and_waits_for_the_next() {
+        assert_eq!(
+            size_of::<AnswerTurn>(),
+            2 * usize::from(ReplayPacing::REACHABLE),
+            "no more than the marks of a link's answers leave free before their head"
+        );
+        let whole = {
+            let mut turn = AnswerTurn::of(None);
+            (0..=usize::from(u16::MAX)).all(|_| turn.takes()) && !turn.waits()
+        };
+        assert!(whole, "no pace: all of it in one");
+        if !ReplayPacing::REACHABLE {
+            return;
+        }
+        let pacing = ReplayPacing::new(2, 10);
+        let mut turn = AnswerTurn::of(pacing);
+        assert_eq!([turn.takes(), turn.takes()], [true; 2]);
+        assert!(!turn.waits(), "a burst that was enough leaves nothing");
+        assert!(!turn.takes());
+        assert!(turn.waits(), "one more is left for the next");
+        let mut to_come = AnswerTurn::TO_COME;
+        assert!(to_come.waits() && !to_come.takes());
+        let mut replay = Replay::default();
+        replay.answers_go_on(5, pacing);
+        assert_eq!(replay.next_turn_ms, Some(15));
+        replay.answers_go_on(5, None);
+        assert_eq!(replay.next_turn_ms, None);
+    }
+
     /// What a paced replay tells ahead of its turns has the face owing it at once, one row alone; a
-    /// second row asked ahead before the link took the first has the whole replay told with no turn
-    /// waited for, the same row asked twice being one; and a refusal, the replay's end and the
-    /// link's leave nothing ahead. CONTROL: with nothing ahead the replay waits for its turn. Turned
-    /// red by an arm of `Replay::put_ahead` that forgets a row, a `Replay::waits_its_turn` that
+    /// second row asked ahead before the link took the first is told in its turn, no turn of the rest
+    /// taken early; with no pace it has the whole replay told with no turn waited for, the same row
+    /// asked twice being one; and a refusal, the replay's end and the link's leave nothing ahead.
+    /// CONTROL: with nothing ahead the replay waits for its turn. Turned red by an arm of
+    /// `Replay::put_ahead` that forgets a row or lifts the pace, a `Replay::waits_its_turn` that
     /// leaves the row to the turn, or an end that keeps it.
     #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
     #[test]
@@ -5420,22 +5689,25 @@ mod tests {
             "CONTROL: nothing ahead"
         );
         let between = replay.budget(5, pacing);
-        replay.put_ahead(row(1));
-        replay.put_ahead(row(1));
+        replay.put_ahead(row(1), true);
+        replay.put_ahead(row(1), true);
         assert_eq!(replay.ahead, Ahead::Row(row(1)));
         assert!(!replay.waits_its_turn(), "owed at once");
         assert_eq!(replay.budget(5, pacing), between, "the rest in its turn");
-        replay.put_ahead(row(2));
+        replay.put_ahead(row(2), true);
+        assert_eq!(replay.ahead, Ahead::Row(row(1)), "the second in its turn");
+        assert_eq!(replay.budget(5, pacing), between, "and the rest in theirs");
+        replay.put_ahead(row(2), false);
         assert_eq!(replay.ahead, Ahead::Everything);
-        assert_eq!(replay.budget(5, pacing), Some(usize::MAX), "no turn waited");
-        replay.put_ahead(row(1));
+        assert_eq!(replay.budget(5, None), Some(usize::MAX), "no turn waited");
+        replay.put_ahead(row(1), false);
         assert_eq!(replay.ahead, Ahead::Everything);
         let _ = replay.refused(true, 5, pacing);
         assert_eq!(replay.ahead, Ahead::Nothing, "a refusal holds nothing back");
-        replay.put_ahead(row(1));
+        replay.put_ahead(row(1), false);
         replay.finish();
         assert_eq!(replay.ahead, Ahead::Nothing, "everything was told");
-        replay.put_ahead(row(1));
+        replay.put_ahead(row(1), true);
         replay.discard();
         assert_eq!(replay.ahead, Ahead::Nothing, "the link went");
     }
@@ -5993,6 +6265,7 @@ mod tests {
                     wz_session_core::policy::DeclareQosExt::Stamped,
                     wz_session_core::policy::ErrForm::default(),
                 ),
+                &mut AnswerTurn::of(None),
             );
             let member_written = Written::default();
             let asked = MemberAsk {
@@ -6160,7 +6433,14 @@ mod tests {
             };
             let link = Room::default();
             link.room.set(2);
-            let (_, link_stop) = answer_link(tables, &asked, start, FaceLink::UNNAMED, &link);
+            let (_, link_stop) = answer_link(
+                tables,
+                &asked,
+                start,
+                FaceLink::UNNAMED,
+                &link,
+                &mut AnswerTurn::of(None),
+            );
             let link_stop = link_stop.expect("the link's answer stops for room");
             let group = Room::default();
             group.room.set(2);
@@ -6203,7 +6483,14 @@ mod tests {
             let _later = ["demo/e", "demo/f"].map(|key| subscribe(&mut *tables, key));
 
             link.room.set(usize::MAX);
-            let (_, again) = answer_link(tables, &asked, link_stop, FaceLink::UNNAMED, &link);
+            let (_, again) = answer_link(
+                tables,
+                &asked,
+                link_stop,
+                FaceLink::UNNAMED,
+                &link,
+                &mut AnswerTurn::of(None),
+            );
             assert!(again.is_none(), "the link's answer ends");
             group.room.set(usize::MAX);
             assert!(
@@ -6313,8 +6600,14 @@ mod tests {
             loop {
                 link.room.set(room);
                 let before = link.lines.borrow().len();
-                let (kept, stopped) =
-                    answer_link(tables, asked, progress, FaceLink::UNNAMED, &link);
+                let (kept, stopped) = answer_link(
+                    tables,
+                    asked,
+                    progress,
+                    FaceLink::UNNAMED,
+                    &link,
+                    &mut AnswerTurn::of(None),
+                );
                 let lines = link.lines.borrow();
                 told_kept |= kept.subscribers
                     && lines[before..]
@@ -6393,7 +6686,14 @@ mod tests {
             );
             let link = Rationed::default();
             let start = AnswerProgress::start(tables);
-            let (_, stopped) = answer_link(tables, &aggregate, start, FaceLink::UNNAMED, &link);
+            let (_, stopped) = answer_link(
+                tables,
+                &aggregate,
+                start,
+                FaceLink::UNNAMED,
+                &link,
+                &mut AnswerTurn::of(None),
+            );
             let stopped = stopped.expect("CONTROL: it waits for room ahead of its declaration");
             for row in rows {
                 assert!(tables
@@ -6406,7 +6706,14 @@ mod tests {
                     .is_some());
             }
             link.room.set(usize::MAX);
-            let (told, again) = answer_link(tables, &aggregate, stopped, FaceLink::UNNAMED, &link);
+            let (told, again) = answer_link(
+                tables,
+                &aggregate,
+                stopped,
+                FaceLink::UNNAMED,
+                &link,
+                &mut AnswerTurn::of(None),
+            );
             assert!(again.is_none() && !told.subscribers);
             assert_eq!(link.lines.take(), ["final 5"], "nothing stands to be named");
         });
@@ -6521,7 +6828,14 @@ mod tests {
                     lines: RefCell::default(),
                 };
                 let start = AnswerProgress::start(tables);
-                let (told, left) = answer_link(tables, asked, start, FaceLink::UNNAMED, &link);
+                let (told, left) = answer_link(
+                    tables,
+                    asked,
+                    start,
+                    FaceLink::UNNAMED,
+                    &link,
+                    &mut AnswerTurn::of(None),
+                );
                 (link.lines.take(), told.subscribers, left.is_some())
             };
             for (why, goes_on) in [

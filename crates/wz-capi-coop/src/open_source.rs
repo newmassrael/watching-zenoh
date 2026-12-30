@@ -428,7 +428,7 @@ impl FirstRefused {
             TextRefusal::KeyUnread => Refusal::KeyUnread,
             #[cfg(feature = "link-settings")]
             TextRefusal::ValueRefused => {
-                Refusal::Locator(wz_session_core::transport_refusal::DialRefused::BadAddress)
+                Refusal::Locator(wz_session_core::transport_refusal::DialRefused::BadValue)
             }
         };
         refused(self.role, self.row, why)
@@ -1213,7 +1213,7 @@ mod tests {
     #[test]
     fn a_text_stating_a_batch_past_the_sessions_is_refused_by_its_row() {
         use wz_session_core::transport_refusal::DialRefused;
-        let bad = Refusal::Locator(DialRefused::BadAddress);
+        let bad = Refusal::Locator(DialRefused::BadValue);
         let fits = written(
             &[
                 "tcp/10.0.0.1:7447#batch_size=2048",

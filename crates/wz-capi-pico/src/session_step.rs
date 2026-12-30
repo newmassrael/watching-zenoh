@@ -61,7 +61,7 @@ pub struct zext_session_step_report_t {
     /// the config named one): 0 with input held for the next step, `UINT32_MAX` with nothing due.
     pub next_due_ms: u32,
     /// The datagrams its transport counted lost since the last report
-    /// (`AppTransport::count_send_not_made`), in a session the application drives.
+    /// (`LinkWaits::take_sends_not_made`), in a session the application drives.
     pub sends_not_made: u32,
     /// Writes (puts, deletes, gets) refused since the last report for want of a link up, in a
     /// session the application drives.
@@ -193,21 +193,14 @@ fn step_reported(
     let by = None;
     let stepped = crate::session::engine_held(handle).step_reported_by(timeout_ms, by);
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-    let sends_not_made = match stepping {
-        Some((drive_thread, step)) => {
-            step.end();
-            drive_thread.take_sends_not_made()
-        }
-        None => 0,
-    };
-    // A build of one thread with no drive door has no drive thread to answer for.
-    #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
-    let sends_not_made = 0;
+    if let Some((_, step)) = stepping {
+        step.end();
+    }
     match stepped {
         Ok(done) => {
             out.put_in_line(|| zext_session_step_report_t {
                 next_due_ms: done.next_due_ms,
-                sends_not_made,
+                sends_not_made: done.sends_not_made,
                 writes_not_sent: done.writes_not_sent,
                 faces_up: done.faces_up,
                 ..Default::default()

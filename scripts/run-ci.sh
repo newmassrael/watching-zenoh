@@ -23015,6 +23015,12 @@ PY
     _runci_leg a-pico-c-abi-session-follows-its-group-s-device -- _runci_guarded_test "M a pico C ABI session follows its group's device" \
         cargo test -p wz-capi-pico --features connectivity "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
+    # A scout by a device the host has not, has down, or gives no descriptor to ask by: a link that
+    # did not open, its cause in the thread's record (`call-cause`), and not a wrong locator.
+    wz_test_args wz-capi-pico scout_device_down
+    _runci_leg a-pico-c-abi-scout-by-a-device-it-cannot-ask-by -- _runci_guarded_test "M a pico C ABI scout by a device it cannot ask by" \
+        cargo test -p wz-capi-pico --features call-cause "${WZ_TEST_ARGS[@]}" \
+        -- --ignored --test-threads=1
     _runci_legs_close
 }
 
