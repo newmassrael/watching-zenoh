@@ -1349,6 +1349,70 @@ fn tls_material_that_holds_nothing_tells_the_sink_its_key() {
     unset();
 }
 
+/// Roots given by a file and by a base64 value are each read by itself: the open is refused by the code
+/// of any other fault of its material where either holds no certificate, whichever of the two and
+/// whether the session's key or the endpoint's own gave it, and the log names that key alone. The
+/// CONTROL gives two that hold one, whose open goes on to dial. Turned red by the two taken as one
+/// bundle, of which the library passes over the one that holds none.
+#[cfg(all(feature = "peer", feature = "tls-mbedtls"))]
+#[test]
+fn roots_of_two_keys_of_which_one_holds_nothing_are_refused_by_that_key() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use wz_capi_pico::result::Z_EINVAL;
+    use wz_capi_pico::{
+        Z_CONFIG_CONNECT_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
+        Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY,
+    };
+
+    const NOTE: &str = "a note, and no PEM";
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let files = scratch::Scratch::new("tls-roots-of-two-keys");
+    let (cert, _) = wz_host_test_support::localhost_cert_key_pem();
+    let (chain, note) = (files.file("chain.pem", &cert), files.file("note.pem", NOTE));
+    let wrapped =
+        |text: &str| std::ffi::CString::new(STANDARD.encode(text)).expect("no NUL in base64");
+    let (whole, empty) = (wrapped(&cert), wrapped(NOTE));
+    let own = std::ffi::CString::new(format!(
+        "tls/127.0.0.1:1#root_ca_certificate={}",
+        note.to_str().expect("a path of the test's own")
+    ))
+    .expect("no NUL in it");
+    let at = c"tls/127.0.0.1:1";
+    let (by_file, by_value) = ("root_ca_certificate", "root_ca_certificate_base64");
+    for (dialled, file, value, at_fault) in [
+        (at, Some(&chain), &empty, Some(by_value)),
+        (at, Some(&note), &whole, Some(by_file)),
+        (own.as_c_str(), None, &whole, Some(by_file)),
+        (at, Some(&chain), &whole, None),
+    ] {
+        let mut settings = vec![
+            (Z_CONFIG_CONNECT_KEY, dialled),
+            (
+                Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
+                value.as_c_str(),
+            ),
+        ];
+        settings.extend(file.map(|path| (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, path.as_c_str())));
+        let before = kept.messages("session").len();
+        let answered = open_of(&settings);
+        assert_eq!(
+            answered == Z_EINVAL,
+            at_fault.is_some(),
+            "{at_fault:?}: {answered}"
+        );
+        let told = kept.messages("session").split_off(before);
+        let named: Vec<_> = told
+            .iter()
+            .filter_map(|(_, said)| said.strip_prefix("the key ")?.split(' ').next())
+            .collect();
+        assert_eq!(named, Vec::from_iter(at_fault), "{told:?}");
+    }
+    unset();
+}
+
 /// A `tls/` link whose material the config leaves out is refused as one the build has no link for,
 /// and the log names each key it is not made without, by the session's keys and by an endpoint's own:
 /// the roots of a dial, a listener's certificate and private key, the one of the two that is missing,
