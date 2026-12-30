@@ -416,7 +416,13 @@ impl<'a, P: Storage> PeerHalf<'a, P> {
         let holds = true;
         match arm {
             Space::Own => self.reads_shared != DictionaryRead::Unread,
-            Space::Peer | Space::Declared => holds && self.reads_shared == DictionaryRead::Every,
+            Space::Peer | Space::Declared => {
+                holds
+                    && matches!(
+                        self.reads_shared,
+                        DictionaryRead::Every | DictionaryRead::Vouched
+                    )
+            }
         }
     }
 

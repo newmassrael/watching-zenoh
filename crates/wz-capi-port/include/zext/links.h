@@ -821,7 +821,8 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * list it did not declare; a group just joined is named keys in full for two JOIN
  * intervals and 5.5 seconds at the least. A node whose JOIN says no list is held
  * to have the same one from the first such number on: that its list is another, or
- * a shorter one, cannot be told.
+ * a shorter one, cannot be told. A node that only listens is stated by its zid
+ * in the config's document (zext/key-ids/holders, zext_config_set_key_ids).
  *
  * What a row states of its group. The struct is sized by the program,
  * struct_size first, and zero is every member's default: the session's

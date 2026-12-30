@@ -2259,7 +2259,8 @@ fn group_list<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: Engi
         reads_silent: names || form == KeyWireForm::Shared,
         asks_keys: told.declares_keyexprs(),
     };
-    Some(GroupList::new(ids.clone(), forms))
+    let holders = state.engine.transport.key_forms.holders().clone();
+    Some(GroupList::new(ids.clone(), forms).held_by(holders))
 }
 
 /// The interface a group is joined on where its endpoint leaves it to the stack (`#iface=auto`):
@@ -6170,9 +6171,8 @@ impl<
     /// lacks it has the group named every key in full. Under the session's lock.
     #[cfg(feature = "group-key-form")]
     pub(super) fn hear_shown(&self, record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>) {
-        let names = (self.slot.row().facts().list.as_ref()).is_some_and(|list| list.forms().names);
         let Some((row, table)) = member_row(record.sender())
-            .filter(|_| names)
+            .filter(|_| self.slot.row().facts().list.is_some())
             .zip(self.member_table())
         else {
             return;

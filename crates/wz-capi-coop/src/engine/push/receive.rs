@@ -13,8 +13,37 @@ use wz_session_core::wireexpr_resolve::{
     KeyexprOut, KeyexprRow, LongKeyexprRow, COMPOSES_LONG_KEYS,
 };
 
+use super::super::direct::{RecordActions, RecordsLent};
 use super::super::pinned::Walk;
 use super::super::registry::{OnFace, PushCame, NOTHING_CAME};
+
+/// What became of a Push a face's read handed: done with, or to be handed again under another hold, as
+/// the number it names its key by showed the list that names it. Nothing in a build whose sessions hold
+/// no such list.
+#[must_use]
+pub(in crate::engine) struct PushHanded(#[cfg(feature = "shared-key-ids")] bool);
+
+impl PushHanded {
+    const DONE: Self = Self(
+        #[cfg(feature = "shared-key-ids")]
+        false,
+    );
+    #[cfg(feature = "shared-key-ids")]
+    const AGAIN: Self = Self(true);
+
+    /// Whether its read is to hand it again.
+    #[inline(always)]
+    pub(in crate::engine) fn hands_again(self) -> bool {
+        #[cfg(feature = "shared-key-ids")]
+        {
+            self.0
+        }
+        #[cfg(not(feature = "shared-key-ids"))]
+        {
+            false
+        }
+    }
+}
 
 /// What the in-place receive cost the peers of every face `faces` holds, summed: among it each key
 /// past the row a face composes keys in, refused where it lay.
@@ -47,18 +76,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Push the lent form does not represent, its owned projection. The hold is let go of before
     /// the first callback, as the subscribers' walk lets it go. The key is composed in `long` where
     /// it is lent, for a Push whose key is past the row of this frame ([`Self::hand_long_push_held`]).
+    ///
+    /// Whether it is to be handed again, nobody having been handed it ([`PushHanded`]).
     // Out of line: the read's two hands of a Push send it through this one body.
     #[inline(never)]
-    pub(in crate::engine) fn hand_lent_push_held(
+    pub(in crate::engine) fn hand_lent_push_held<X: RecordActions>(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
-        // Where its caller keeps it: by value it is one argument past the registers', which each
-        // caller's frame, under every callback, holds a place for.
-        face: &HeldFace,
+        // Where its caller keeps the face, and what its records are answered through: by value the face
+        // is one argument past the registers', which each caller's frame, under every callback, holds a
+        // place for.
+        records: &RecordsLent<'_, X, Abi>,
         record: &InPlaceRecord<'_, '_>,
         long: Option<&mut LongKeyexprRow>,
-    ) {
-        let face = *face;
+    ) -> PushHanded {
+        let face = records.face;
         // Before the sample, which may borrow the stamp it is given.
         #[cfg(feature = "stamp-received")]
         let mut stamp = None;
@@ -80,12 +112,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return if again {
                         self.push_unreadable(held, face)
                     } else {
-                        self.hand_long_push_held(held, face, record)
+                        self.hand_long_push_held(held, records, record)
                     };
                 }
                 return self.hand_projected_push_held(
                     held,
-                    face,
+                    records,
                     record,
                     #[cfg(all(test, feature = "std"))]
                     lookups,
@@ -95,7 +127,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, feature = "std"))]
         held.0.delivery.counts.counted_push(lookups);
         let Some(sample) = sample else {
-            return self.push_unread(held, face, record);
+            return self.push_unread(held, records, record);
         };
         // The payload lies in the buffer the link lent it from: a subscriber that keeps it takes a
         // share of that buffer.
@@ -105,11 +137,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "gossip")]
         if held.0.engine.heard_again(face.id(), sample) {
-            return;
+            return PushHanded::DONE;
         }
         #[cfg(feature = "stamp-received")]
         if !self.stamp_received(sample, &mut stamp) {
-            return;
+            return PushHanded::DONE;
         }
         let reached = self.hand_sample_held(
             held,
@@ -126,6 +158,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(test))]
         let _ = reached;
+        PushHanded::DONE
     }
 
     /// [`Self::hand_lent_push_held`] of a Push the lent form does not represent, in a build with no
@@ -135,21 +168,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Cold and out of line: the longer row is in this frame, which no shorter key enters.
     #[cold]
     #[inline(never)]
-    fn hand_long_push_held(
+    fn hand_long_push_held<X: RecordActions>(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
-        face: HeldFace,
+        records: &RecordsLent<'_, X, Abi>,
         record: &InPlaceRecord<'_, '_>,
-    ) {
+    ) -> PushHanded {
+        let face = records.face;
         let Some(parts) = record.push_key() else {
-            return;
+            return PushHanded::DONE;
         };
         let sender = record.sender();
         let Some(len) = held.0.hand().composed_key_len(face, sender, &parts) else {
-            if !self.key_unread(&mut held.0, face, sender, &parts) {
-                self.push_unreadable(held, face);
+            #[cfg(feature = "shared-key-ids")]
+            if records.shows_list(&mut held.0, &parts, record.reliable()) {
+                return PushHanded::AGAIN;
             }
-            return;
+            if !self.key_unread(&mut held.0, face, sender, &parts) {
+                return self.push_unreadable(held, face);
+            }
+            return PushHanded::DONE;
         };
         if len > LongKeyexprRow::CAPACITY {
             super::super::dropped::tell(
@@ -160,11 +198,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None,
                 wz_session_core::dropped::Dropped::KeyLength(len),
             );
+            PushHanded::DONE
         } else if len > KeyexprRow::CAPACITY {
             let mut room = LongKeyexprRow::new_static();
-            self.hand_lent_push_held(held, &face, record, Some(&mut room));
+            self.hand_lent_push_held(held, records, record, Some(&mut room))
         } else {
-            self.push_unreadable(held, face);
+            self.push_unreadable(held, face)
         }
     }
 
@@ -173,7 +212,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// as one dropped.
     #[cold]
     #[inline(never)]
-    fn push_unreadable(&self, mut held: LiveCore<'_, L, C, Abi>, face: HeldFace) {
+    fn push_unreadable(&self, mut held: LiveCore<'_, L, C, Abi>, face: HeldFace) -> PushHanded {
         super::super::dropped::tell(
             &mut held.0,
             face,
@@ -182,6 +221,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None,
             wz_session_core::dropped::Dropped::Unread,
         );
+        PushHanded::DONE
     }
 
     /// Hand the Push `record` of face `face` that the lent form does not represent
@@ -189,13 +229,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::hand_lent_push_held`] hands a lent one. The projection lies in this body's frame,
     /// which a lent Push's hand never enters, so the read of every Push does not hold room for it.
     #[inline(never)]
-    pub(in crate::engine) fn hand_projected_push_held(
+    pub(in crate::engine) fn hand_projected_push_held<X: RecordActions>(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
-        face: HeldFace,
+        records: &RecordsLent<'_, X, Abi>,
         record: &InPlaceRecord<'_, '_>,
         #[cfg(all(test, feature = "std"))] lookups: u64,
-    ) {
+    ) -> PushHanded {
+        let face = records.face;
         #[cfg(feature = "stamp-received")]
         let mut stamp = None;
         let mut came = NOTHING_CAME;
@@ -203,17 +244,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, feature = "std"))]
         held.0.delivery.counts.counted_push(lookups);
         let Some(owned) = owned else {
-            return self.push_unread(held, face, record);
+            return self.push_unread(held, records, record);
         };
         // The projection's key is resolved apart from the peer's table: no plan is read for it.
         let mut sample = owned.record();
         #[cfg(feature = "gossip")]
         if held.0.engine.heard_again(face.id(), &sample) {
-            return;
+            return PushHanded::DONE;
         }
         #[cfg(feature = "stamp-received")]
         if !self.stamp_received(&mut sample, &mut stamp) {
-            return;
+            return PushHanded::DONE;
         }
         self.hand_sample_held(
             held,
@@ -224,21 +265,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_two_ways)]
             record,
         );
+        PushHanded::DONE
     }
 
-    /// The Push `record` of face `face` was handed to nobody, read under `held`: what its key was
-    /// named by is told where that is why ([`Session::key_unread`]).
+    /// The Push `record` of the face `records` are of was handed to nobody, read under `held`: it is to
+    /// be handed again where the number it names its key by showed the session's dictionary
+    /// (`RecordsLent::shows_list`), and what its key was named by is told otherwise, where that is why
+    /// ([`Session::key_unread`]).
     #[cold]
     #[inline(never)]
-    fn push_unread(
+    fn push_unread<X: RecordActions>(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
-        face: HeldFace,
+        records: &RecordsLent<'_, X, Abi>,
         record: &InPlaceRecord<'_, '_>,
-    ) {
+    ) -> PushHanded {
         if let Some(parts) = record.push_key() {
-            self.key_unread(&mut held.0, face, record.sender(), &parts);
+            #[cfg(feature = "shared-key-ids")]
+            if records.shows_list(&mut held.0, &parts, record.reliable()) {
+                return PushHanded::AGAIN;
+            }
+            self.key_unread(&mut held.0, records.face, record.sender(), &parts);
         }
+        PushHanded::DONE
     }
 
     /// Stamp `sample`, a received Push, where the node's clock stamps, before any subscriber is

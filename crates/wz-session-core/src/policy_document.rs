@@ -1408,14 +1408,15 @@ pub enum KeyIdsReason<'a> {
     /// `zext/key-ids/dictionary` is stated to a build that carries the key-wire forms and not the
     /// dictionary (`shared-key-ids`).
     DictionaryNotInBuild,
-    /// `zext/key-ids` holds a member other than `dictionary` and `links`.
+    /// `zext/key-ids` holds a member other than `dictionary`, `links` and, in a build with the
+    /// `group-key-form` capability, `holders`.
     UnknownMember {
         /// The member's key.
         member: &'a str,
     },
-    /// `dictionary` or `links` holds something other than an array.
+    /// A member holds something other than an array.
     NotAnArray {
-        /// The member, `zext/key-ids/dictionary` or `zext/key-ids/links`.
+        /// The member, `zext/key-ids/dictionary`, `zext/key-ids/links` or `zext/key-ids/holders`.
         member: &'static str,
     },
     /// An entry of a list is something other than an object.
@@ -1531,6 +1532,12 @@ pub enum KeyIdsReason<'a> {
         /// The locator.
         locator: &'a str,
     },
+    /// An entry of the holders is not the text of a zid.
+    #[cfg(feature = "group-key-form")]
+    NotAZid {
+        /// The entry's place in the holders.
+        at: usize,
+    },
 }
 
 impl fmt::Display for KeyIdsReason<'_> {
@@ -1553,8 +1560,8 @@ impl fmt::Display for KeyIdsReason<'_> {
             ),
             Self::UnknownMember { member } => write!(
                 f,
-                "states `{KEY_IDS}/{member}`, which this build does not read (it reads `dictionary` and \
-                 `links`)"
+                "states `{KEY_IDS}/{member}`, which this build does not read (it reads `dictionary`, \
+                 `links` and, with the `group-key-form` capability, `holders`)"
             ),
             Self::NotAnArray { member } => {
                 write!(f, "states `{member}` as something other than an array")
@@ -1632,6 +1639,13 @@ impl fmt::Display for KeyIdsReason<'_> {
             Self::LinkStatedTwice { locator } => write!(
                 f,
                 "states the key-wire form of `{locator}` more than once in `{LINKS}`"
+            ),
+            #[cfg(feature = "group-key-form")]
+            Self::NotAZid { at } => write!(
+                f,
+                "states entry {at} of `{}` as something other than a zid (at most 32 lowercase \
+                 hexadecimal digits)",
+                crate::ext_member!("key-ids/holders")
             ),
         }
     }
