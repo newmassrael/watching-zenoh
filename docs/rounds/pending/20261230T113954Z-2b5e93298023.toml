@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The release commit moves once more for two repairs, each small and none of the library.
+
+The first commit of this landing, 081aa5e5650, met two things after it was on main: the package of a Windows host was refused, and a crate's tests did not build without one feature. Each is repaired where it was made, and nothing else enters.
+'''
+changes = '''
+- The packager reads the guard of zenoh-pico's header with either line end, so a checkout on Windows is packaged.
+- The router core's test session states a link's kind only where a test behind shared-key-ids asks for it, so its tests build without that feature.
+'''
+verification = '''
+- The selftest of the packager passes, a header with Windows line ends among its cases; the red of the old pattern is the hosted lane of 081aa5e5650.
+- The router core's tests build in the default form and in that of the router-forward leg, where they did not before; clippy passes with router alone and with shared-key-ids beside it.
+- The package of a Windows host is not built here: its hosted lane reads it at the landed commit.
+'''
+carry = '''
+- A blocking put beside a full group and a full link waits its limit twice; the repair lands after this.
+- A session whose open returned before its links may bring its first link up one wait of the reader late; no call that meets it is known.
+'''
