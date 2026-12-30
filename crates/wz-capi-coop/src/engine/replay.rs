@@ -202,6 +202,13 @@ pub(super) enum Reach<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
     Lent(&'a super::LinkHandle<C, SinkOf<L>>),
 }
 
+/// What the rows an operation declares are told a face over ([`Replays::tell_made`]): the link's
+/// actions, lent, where the build writes plans, and otherwise as the operation's hold reaches it.
+#[cfg(all(wz_plans, not(wz_told_at_once)))]
+pub(super) type MadeOver<'a, C, L> = &'a super::LinkHandle<C, SinkOf<L>>;
+#[cfg(not(any(wz_plans, wz_told_at_once)))]
+pub(super) type MadeOver<'a, C, L> = &'a Reach<'a, C, L>;
+
 #[cfg(not(wz_told_at_once))]
 impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
     /// Send the face whose link is `wire` the change `change`, with the key expression's message
@@ -238,17 +245,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
     ) -> Wrote {
         let ask = self.ask();
         self.on_link(wire, |actions| {
-            #[cfg(feature = "link-facts")]
-            let lost = actions.link.tx.messages_lost_this_life();
-            let wrote = send_change(change, key, push_id, ask, ended, actions);
-            #[cfg(feature = "link-facts")]
-            if owed && *ended && wrote == Wrote::Refused {
-                let messages = if key.is_some() { 2 } else { 1 };
-                actions.link.tx.owes_still(lost, messages);
-            }
-            #[cfg(not(feature = "link-facts"))]
-            let _ = owed;
-            wrote
+            send_over(actions, change, key, push_id, (ask, owed), ended)
         })
         .unwrap_or(Wrote::NoRoom)
     }
@@ -1230,7 +1227,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// declaration (`Legs::about`), which a row told as it was made is named by
     /// (`MadeRows::said`); any other is read.
     #[cfg(not(wz_told_at_once))]
-    fn tell_made(&mut self, at: usize, made: &Made, about: &str, reach: &Reach<'_, C, L>) -> bool;
+    fn tell_made(&mut self, at: usize, made: &Made, about: &str, over: MadeOver<'_, C, L>) -> bool;
 
     /// Mark the face at `at` as owed the rows of `made` from the `from`th on.
     #[cfg(not(wz_told_at_once))]
@@ -1953,7 +1950,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(not(wz_told_at_once))]
     #[inline(never)]
-    fn tell_made(&mut self, at: usize, made: &Made, about: &str, reach: &Reach<'_, C, L>) -> bool {
+    fn tell_made(&mut self, at: usize, made: &Made, about: &str, over: MadeOver<'_, C, L>) -> bool {
+        #[cfg(wz_plans)]
+        let (reach, lent) = (&Reach::Lent(over), Some(&**over));
+        #[cfg(not(wz_plans))]
+        let (reach, lent) = (over, None);
         #[cfg(feature = "interest-answer")]
         let asks = self.engine.asks_faces();
         let tables = super::tables_mut(&mut self.app);
@@ -2060,7 +2061,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 (Delta::Unnamed, _) | (_, false) if paired => Wrote::Apart,
                 (Delta::Unnamed, _) | (_, false) => Wrote::Untold,
-                _ => offer.change(read, named, change, key.as_ref(), holds_key),
+                _ => offer.change(read, named, change, key.as_ref(), holds_key, lent),
             };
             key = None;
             match wrote {
@@ -2855,7 +2856,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             None => Wrote::Untold,
                         },
                         Some(change) if offer.passes_over(read, row, change, false) => Wrote::Held,
-                        Some(change) => offer.change(read, row, change, key.as_ref(), false),
+                        Some(change) => offer.change(read, row, change, key.as_ref(), false, None),
                     };
                     let wrote = match wrote {
                         // A refusal of the row told ahead is the turn's to answer, and its telling
@@ -3521,6 +3522,30 @@ pub(super) fn answer_key<C: ClockSource + 'static, D: ?Sized + DynSink>(
         let _ = took(&|| actions.end_answer(id).is_ok());
     }
     actions.end_burst(burst);
+}
+
+/// [`Reach::send`] over `actions`, the link's own, room asked for as `ask` says.
+#[cfg(not(wz_told_at_once))]
+#[inline(always)]
+fn send_over<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    change: Option<&Delta<'_>>,
+    key: Option<&KeyBeside<'_>>,
+    push_id: PushId,
+    (ask, owed): (Option<RoomAsk>, bool),
+    ended: &mut bool,
+) -> Wrote {
+    #[cfg(feature = "link-facts")]
+    let lost = actions.link.tx.messages_lost_this_life();
+    let wrote = send_change(change, key, push_id, ask, ended, actions);
+    #[cfg(feature = "link-facts")]
+    if owed && *ended && wrote == Wrote::Refused {
+        let messages = if key.is_some() { 2 } else { 1 };
+        actions.link.tx.owes_still(lost, messages);
+    }
+    #[cfg(not(feature = "link-facts"))]
+    let _ = owed;
+    wrote
 }
 
 /// Send `change` over `actions`, or the end of the link's transfer where there is none, the
@@ -5269,7 +5294,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
 
     /// Send `change`, of the row `row` names, read off `read`, with the key expression's message
     /// `key` in its frame: what the link did with it, [`Wrote::Apart`] where one frame does not
-    /// hold the two. `change` is left as the link was sent it.
+    /// hold the two. `change` is left as the link was sent it. `lent` is the link's actions where the
+    /// caller knows them lent, and the send then holds no other way to the link.
     // In the frame of each of its two callers, which holds the change: a frame of its own would
     // stand under every write of a declaration.
     #[inline(always)]
@@ -5280,6 +5306,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         change: &mut Delta<'_>,
         key: Option<&KeyBeside<'_>>,
         named: bool,
+        lent: Option<&LinkActions<C, SinkOf<L>>>,
     ) -> Wrote {
         // An Interest names its key by the declaration told ahead of it, or in its frame: the
         // tables are asked whether the face holds it where the caller does not say it is `named`.
@@ -5300,14 +5327,15 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             return self.as_asked(|tell, peer| tell_asked(tell, change, peer, read));
         }
         let _ = read;
-        self.reach.send_here(
-            self.wire,
-            Some(change),
-            key,
-            self.push_id,
-            self.owed,
-            &mut self.sends_ended,
-        )
+        let (push_id, owed) = (self.push_id, self.owed);
+        let ended = &mut self.sends_ended;
+        match lent {
+            Some(actions) => {
+                let ask = (self.reach.ask(), owed);
+                send_over(actions, Some(change), key, push_id, ask, ended)
+            }
+            None => (self.reach).send_here(self.wire, Some(change), key, push_id, owed, ended),
+        }
     }
 }
 
