@@ -328,6 +328,18 @@ fn main() {
         println!("cargo:rustc-cfg=wz_group_counts_loss");
     }
 
+    // Whether a walk of a frame's records tells of a message it passes over unread
+    // (`IterationEvent::Undecoded`): a build that says so in its log (`log`), or counts what it
+    // received and let go of (`received-loss-count`, `transport-stats`). Any other has nobody to
+    // tell.
+    println!("cargo:rustc-check-cfg=cfg(wz_tells_undecoded)");
+    if on("CARGO_FEATURE_LOG")
+        || on("CARGO_FEATURE_RECEIVED_LOSS_COUNT")
+        || on("CARGO_FEATURE_TRANSPORT_STATS")
+    {
+        println!("cargo:rustc-cfg=wz_tells_undecoded");
+    }
+
     // Whether the build reads what a group's members say for what it shows of the list of keys the
     // session names the group's keys by (`peer_list`): it reads a group's Frame, and the facts of a
     // record are read with an allocator alone.
