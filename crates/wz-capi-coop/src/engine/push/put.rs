@@ -3531,14 +3531,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_face_places)]
         let sent = {
             let droppable = self.kept_drops(&kept, way);
-            self.put_on_group_rows(
-                &group_put,
-                droppable,
-                None,
-                #[cfg(wz_send_waits)]
-                &mut DroppedOn::none(0),
-            )
-            .answer()
+            self.put_on_group_rows(&group_put, droppable, None, &mut DroppedOn::none(0))
+                .answer()
         };
         #[cfg(wz_send_lock)]
         let sent = self.put_on_group_rows_after_take(group_put, None).answer();
@@ -3804,14 +3798,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(core);
             return (
                 Some(Answer::Through(keyexpr)),
-                self.put_on_group_rows(
-                    &group_put,
-                    droppable,
-                    groups_to,
-                    #[cfg(wz_send_waits)]
-                    &mut DroppedOn::none(0),
-                )
-                .answer(),
+                self.put_on_group_rows(&group_put, droppable, groups_to, &mut DroppedOn::none(0))
+                    .answer(),
             );
         }
         // An empty key names nothing a link carries.
@@ -3914,17 +3902,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // place, after the take that decided the put, as each face is (`Self::put_on_group_rows`),
         // so the put is decided once for faces and groups alike. Where the session's transport is
         // its links or its group, a put that reached the faces is no group's.
-        #[cfg(all(feature = "group", feature = "multicast-beside-unicast", wz_send_waits))]
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let mut refused = DroppedOn::none(0);
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let groups = if joins_groups {
-            wait.beside(self.put_on_group_rows(
-                &group_put,
-                droppable,
-                groups_to,
-                #[cfg(wz_send_waits)]
-                &mut refused,
-            ))
+            wait.beside(self.put_on_group_rows(&group_put, droppable, groups_to, &mut refused))
         } else {
             Ok(0)
         };
