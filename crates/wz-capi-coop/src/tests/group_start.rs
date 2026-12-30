@@ -1415,7 +1415,8 @@ fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
 /// tells a subscriber that asked for no history nothing of the token that stood, however late the
 /// member answers, and each token declared since once. Where one of these was lost before that
 /// answer, both it and the one that stood are told, once: the answer names the two alike, and
-/// zenoh-pico tells either so of every token it did not know. The group is asked no more for the loss.
+/// zenoh-pico tells either so of every token it did not know. The group is asked once more for the
+/// loss, at the member's next JOIN.
 /// The CONTROL is the member that lost nothing. Turned red by a loss that leaves the answer a
 /// history's (`NodeDebt::lost`), or by an answer that is news with nothing lost (`NodeDebt::news`). Run
 /// under each seed of `SEEDS`.
@@ -1474,7 +1475,7 @@ fn what_stood_is_told_late_where_its_member_lost_something_alone() {
             }
         }
         assert!(
-            asks[1] <= asks[0],
+            asks[1] <= asks[0] + 1,
             "asks with nothing lost, and with: {asks:?}"
         );
     });
