@@ -26426,8 +26426,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// asked for room once (`RoomAsk::Tries`), and those that had none are asked again with nothing
     /// held (`Self::groups_until_room`). One made on the session's reader waits for none and is asked
     /// for as the last pass of a wait asks; one in a session its program steps waits for none either,
-    /// and is refused where it had no room, the groups that no group's taking of it counts it on left
-    /// in `refused` (`Self::groups_refuse`). Where every send ends in its call it waits there.
+    /// and is refused where it had no room (`Self::groups_refuse`). Where every send ends in its call it
+    /// waits there.
+    ///
+    /// `no_room` is empty as it is lent, and empty again but where the put was refused and is counted on
+    /// no group: it names those that refused it then, for the links beside the groups to say whether one
+    /// took it (`Self::count_groups_refused`).
     #[cfg(all(wz_face_places, feature = "group"))]
     #[inline(never)]
     pub(super) fn put_on_group_rows(
@@ -26435,7 +26439,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &GroupPut<'_>,
         droppable: bool,
         reached: Option<super::filter_scope::GroupPlaces>,
-        #[cfg(wz_send_waits)] refused: &mut DroppedOn,
+        no_room: &mut DroppedOn,
     ) -> GroupsSent {
         #[cfg(wz_send_waits)]
         let (wait, sender) = (
@@ -26461,31 +26465,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_send_waits)]
             sender,
         };
-        let mut no_room = DroppedOn::none(0);
         let sent = self.group_pass(
             &legs,
             ask,
             #[cfg(wz_send_waits)]
             None,
             GroupsSent::NONE,
-            &mut no_room,
+            no_room,
         );
         #[cfg(wz_send_waits)]
         if !no_room.is_empty() {
             if self.program_drives() && !self.comes_back() {
-                return self.groups_refuse(&legs, sent, &no_room, refused);
+                return self.groups_refuse(&legs, sent, no_room);
             }
-            return self.groups_until_room(&legs, sent, &no_room);
+            let found = core::mem::replace(no_room, DroppedOn::none(0));
+            return self.groups_until_room(&legs, sent, &found);
         }
         sent
     }
 
-    /// The put of `legs`, whose first pass came to `first`, refused on the groups `found` names in a
+    /// The put of `legs`, whose first pass came to `first`, refused on the groups `refused` names in a
     /// session its program steps, as its links refuse it (`Self::passes_until_room`): the program may
     /// make it again, so no pass cuts what a group's link keeps of its chain. A put that may be
-    /// dropped, and one another group took, is counted lost on each of them; any other is left in
-    /// `refused`, for the links beside the groups to say whether one took it
-    /// (`Self::count_groups_refused`).
+    /// dropped, and one another group took, is counted lost on each of them, and the set let go.
     #[cfg(all(wz_face_places, wz_send_waits, feature = "group"))]
     #[cold]
     #[inline(never)]
@@ -26493,7 +26495,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         legs: &GroupLegs<'_>,
         first: GroupsSent,
-        found: &DroppedOn,
         refused: &mut DroppedOn,
     ) -> GroupsSent {
         let (why, settled) = match legs.drops {
@@ -26502,13 +26503,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let leg = GroupsSent::row(Err(why), false);
         let mut from = 0;
-        while let Some(at) = found.next_from(from) {
+        while let Some(at) = refused.next_from(from) {
             from = at.saturating_add(1);
             #[cfg(wz_write_reports)]
             Self::note_group(legs.put, at, Some(&leg));
             #[cfg(feature = "call-cause")]
             self.note_unsent_at(at, why);
-            refused.insert(at);
         }
         self.count_groups_refused(settled, refused);
         let mut sent = first;
