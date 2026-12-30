@@ -986,6 +986,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (mut blocked, began_us) = (None, self.owners_now_us());
         while let Some(waited) = self.unreleased().and_then(|mut core| {
             let waited = tables_mut(&mut core.0.app).take_waiting();
+            // Nothing waits: the call or the room is the line's.
+            #[cfg(wz_leaves_answers)]
+            if waited.is_none() {
+                self.tell_line(&mut core.0);
+            }
             #[cfg(all(feature = "advanced", wz_leaves_answers))]
             if waited.is_none() {
                 core.0.engine.calls_over();
@@ -1012,7 +1017,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // SAFETY: as above, and no row of the chain is read after.
             unsafe { waited.held.give_back() };
             #[cfg(wz_leaves_answers)]
-            self.read_next_left();
+            self.tell_left();
             // What came meanwhile is this walk's next.
             if let Some(end) = left.made().map(GetCall::end) {
                 if !matches!(end, CallEnd::Again) {
@@ -1024,9 +1029,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             }
         }
-        // Nothing waits: whatever a link left behind has the call or the room now.
-        #[cfg(wz_leaves_answers)]
-        self.read_left_links();
         self.end_left_gets();
     }
 

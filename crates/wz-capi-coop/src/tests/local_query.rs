@@ -2734,7 +2734,7 @@ mod searches {
                             l.select_max_pending_replies(Quota::at_most(PLACES))
                         });
                     },
-                    |config| super::super::delivering_locally(config),
+                    super::super::delivering_locally,
                 );
                 let peers: Vec<_> = (0..LINKS)
                     .map(|at| {

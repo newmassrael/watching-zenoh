@@ -921,7 +921,7 @@ asked of one link alone, its answers come one after the other and nothing is tak
 
 The end of a call says whether something waits for it. A link's step that is told so notes it, lets go
 of the link and only then hands what waited (`Session::hand_waited`), one reply in each call, its room
-given back after each and given to one link left behind, in rotation over the links. An owner of the
+given back after each. An owner of the
 pool is marked blocked for that time, so its links are read by another, and the seat gives the calls to
 an owner as it gives the ends of gets. The other owner may stand in a call of its own, which no mark
 tells: ten milliseconds after it began, the owner leaves the rest owed to the pool (`OwnerPool::owe`),
@@ -940,11 +940,31 @@ answers left, not lost. Where the memory of a session is committed in parts, its
 them and each other one as a link first holds it. A link whose buffer finds no memory then waits as one
 that finds none free does, and asks again.
 
+### Whose turn it is
+
+What comes free is handed over, in the order of a ticket lock: the links left stand in one line
+(`crates/wz-session-core/src/answer_line.rs`), and what the first of them waits for is its. A link that
+asks later finds it taken, though it is free, and stands behind them all. A link's turn is spent where it
+takes a place or the call, in the hold that asks (`SessionTables::place_answer`), and not where it is
+told: one told of room it did not come to in time was asked again only after a turn of every other
+link, and could lose that one too, while the others were read on.
+
+| Promise | What holds it |
+|---|---|
+| Of `n` links in line, one waits for at most one answer of each other | the one that takes is first, and asks for its next answer behind every link that waits by then |
+| An answer however long finds its room | the room is the first's until it takes it, so what is given back gathers for it |
+| A link never waits for another get's callback where its own is free | the call of a get is kept for the first link of that get, a place for the first of all |
+| No link is left with nothing to tell it | what frees a place, a call or a get, and a link that leaves the line, tells the line in a hold of the session's lock (`Session::tell_line`), and a call that runs is left to say at its end that something waits |
+
+A search of every schedule of three links and two gets, a link lost and a get ended at any time, holds the
+first and the last (`answer_line`'s tests). What the session answers its own get takes no turn.
+
 ### Its ends, and its lease
 
 A get that ends (its deadline, its cancellation, its querier's undeclaration, the session's close) has
-every link left read on at once, whether the call that runs has returned or not
-(`Session::read_left_links`). A link stopped here waits for the program and not for its peer, so what
+every link left before an answer to it read on at once, whether the call that runs has returned or not
+(`Session::tell_line`). A link that ends leaves the line as its step finds it over
+(`Session::leave_line_over`). A link stopped here waits for the program and not for its peer, so what
 its peer sent and nobody read counts as heard at each look at its lease
 (`LinkPump::hear_unread`), and the link's own KeepAlives leave meanwhile. This is not the rule of a
 read stopped for the link's room (sections 4 to 6), which leaves the link to its lease. Where both stop
@@ -988,10 +1008,10 @@ thread goes on to its other links. The hold it asked under is the one the Declar
 so no event of another link takes the place in between. No event is copied anywhere else, and no
 place is added. A session with no watch reads one word for each Declare.
 
-A place comes free only as a call ends, so the caller of the calls has the links left read on after each
-(`Session::read_left_declares`). A link notes itself in the one word that says whether a call is out,
-and asks again once it has: either the caller finds the note as its call ends, or the link finds the
-place.
+A place comes free only as a call ends, so the caller of the calls tells the links left after each
+(`Session::read_left_declares`), in their turn of the line of section 8: a place is the link's that
+waited longest for one. A link notes itself in the one word that says whether a call is out, and asks
+again once it has: either the caller finds the note as its call ends, or the link finds the place.
 
 Its lease is that of section 8: what the peer sent and nobody read counts as heard, and the link's own
 KeepAlives leave meanwhile.
