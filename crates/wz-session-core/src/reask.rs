@@ -23,12 +23,11 @@
 //! ([`Reask::unread`]) lost that key's declaration, whatever else the link lost, and nothing the peer
 //! sends by itself says the key again. The peer is asked for the key of that one number
 //! ([`Turn::Name`]), which a node of this library answers with the key's declaration, or with its
-//! retraction where it never made one ([`Said`]). A peer that answers nothing says its keys anew over
-//! a new link alone, so a link this session dials again is closed for one, once for the peer
-//! ([`Pace::reopens`]); over any other the peer is asked a few times more, and then its numbers
-//! nobody said the key of are counted and no more. One number is asked for at a time, and what it was
-//! asked for is waited for as long as an answer is, so a declaration its own message overtook settles
-//! the ask before the link is closed for it.
+//! retraction where it never made one ([`Said`]). A peer that answers nothing is asked a few times
+//! more, and then its numbers nobody said the key of are counted and no more: no link is closed for
+//! one, as that would cost every other key what this one lost, and a peer that dialled this session
+//! may dial no other. One number is asked for at a time, and the declaration its own message overtook
+//! settles the ask as an answer does (`SessionLinkActions::brings_late_keys`).
 //!
 //! Only the steps are here, with no clock, link or table of their own: a dispatch says what the read
 //! brought ([`Reask::gap`], [`Reask::hears`], [`Reask::unread`], [`Reask::said`]), and the look at the
@@ -60,9 +59,6 @@ pub struct Pace {
     pub lease_us: u64,
     /// How long an ask waits past the last of its answer for the next.
     pub answer_us: u64,
-    /// Whether a link closed here is made again: one this session dialled, or one to a node of a
-    /// role that dials again. A peer whose link is closed for good is heard no more at all.
-    pub reopens: bool,
 }
 
 impl Pace {
@@ -74,13 +70,7 @@ impl Pace {
             interval_us: interval_ms.max(1).saturating_mul(1000),
             lease_us: lease_ms.saturating_mul(1000),
             answer_us: answer_ms.min(lease_ms).max(1).saturating_mul(1000),
-            reopens: false,
         }
-    }
-
-    /// This pace, of a link that is made again once it is closed where `reopens` says so.
-    pub fn reopening(self, reopens: bool) -> Self {
-        Self { reopens, ..self }
     }
 
     /// The wait for the key of a number, after `failed` asks nothing answered.
@@ -399,18 +389,12 @@ impl Reask {
     }
 
     /// What the ask for the key of a number came to at `now_us`, the key `known` by now or not. One
-    /// not known has the link closed for a new one where that is made again and none was closed
-    /// before it, else the peer is asked again until its asks are spent. Whether that was the last:
-    /// no number is asked for over this link any more.
+    /// not known is asked for again until the asks are spent. Whether that was the last: no number is
+    /// asked for over this link any more.
     pub fn named(&mut self, known: bool, now_us: u64, pace: &Pace) -> bool {
         let none = self.marks.has(Marks::NONE);
         let settled = known || none || self.marks.has(Marks::DEAF);
         if !settled {
-            if pace.reopens && self.reopened == 0 {
-                self.at = Step::Reopens;
-                self.due_us = now_us;
-                return false;
-            }
             self.failed = self.failed.saturating_add(1);
             if !pace.spent(self.failed) {
                 self.at = Step::Names;
@@ -445,27 +429,6 @@ impl Reask {
     fn asks_now(&mut self) {
         self.at = Step::Waits;
         self.due_us = 0;
-    }
-
-    /// Whether the link is to be closed for a new one for a declaration that was let go of, whose
-    /// peer did not say it again: the link is made again, and none was closed before it. A link known
-    /// to have lost a frame is asked over as often as its waits say instead.
-    fn reopens_for_declared(&self, pace: &Pace) -> bool {
-        self.marks.has(Marks::DECLARED)
-            && !self.marks.has(Marks::LOST)
-            && pace.reopens
-            && self.reopened == 0
-    }
-
-    /// The link carries no ask for what its peer declares: the peer is asked no more, or the link is
-    /// closed for a new one at `now_us` for what was let go of.
-    pub fn unaskable(&mut self, now_us: u64, pace: &Pace) {
-        if self.reopens_for_declared(pace) {
-            self.at = Step::Reopens;
-            self.due_us = now_us;
-        } else {
-            self.stop();
-        }
     }
 
     /// The links to the peer were closed `times` in a row for a new one, this one, before it.
@@ -593,9 +556,8 @@ impl Reask {
     /// the key of. Whether it is asked no more, its unanswered asks, or its closed links, spent.
     pub fn ended(&mut self, now_us: u64, pace: &Pace) -> bool {
         if self.marks.take(Marks::UNKNOWN) {
-            let closed_for_declared =
-                !self.marks.has(Marks::LOST) && (!pace.reopens || self.reopened != 0);
-            if closed_for_declared || pace.spent(self.reopened) {
+            // No link is closed for a number where no loss is told of.
+            if !self.marks.has(Marks::LOST) || pace.spent(self.reopened) {
                 self.stop();
                 return true;
             }
@@ -606,11 +568,6 @@ impl Reask {
         }
         if !self.marks.take(Marks::AGAIN) {
             self.at = Step::Quiet;
-            return false;
-        }
-        if self.reopens_for_declared(pace) {
-            self.at = Step::Reopens;
-            self.due_us = now_us;
             return false;
         }
         if pace.spent(self.failed) {
@@ -757,10 +714,10 @@ mod tests {
     /// first wait alone. Turned red by a face that asks for it again.
     #[test]
     fn a_number_that_stands_for_no_key_is_asked_for_no_more() {
-        let mut reask = asking_for_five(&pace().reopening(true));
+        let mut reask = asking_for_five(&pace());
         assert!(reask.said(5, Said::None));
         assert_eq!(reask.turn(1, &pace()), Turn::Named(5));
-        assert!(!reask.named(false, 1, &pace().reopening(true)));
+        assert!(!reask.named(false, 1, &pace()));
         assert_eq!(reask.due_us(), None);
         reask.unread(5);
         assert_eq!(reask.due_us(), None, "said once");
@@ -768,48 +725,43 @@ mod tests {
         assert_eq!(reask.due_us(), Some(1 + INTERVAL_US));
     }
 
-    /// A link made again is closed for the key of a number once nothing answered for it, within the
-    /// wait for an answer and not before; one whose peer had a link closed for it before is not, nor
-    /// is one that is not made again: the peer is asked until its asks are spent and no number is
-    /// asked for after. Turned red by a link closed whoever makes it again, or at each number.
+    /// A peer that answers for no number is asked at growing waits until its asks are spent, and no
+    /// link is closed for it; no number is asked for after. Turned red by a link closed for a number,
+    /// and by asks with no last.
     #[test]
-    fn a_peer_that_answers_for_no_number_has_its_link_closed_once() {
-        let again = pace().reopening(true);
-        let mut reask = asking_for_five(&again);
-        assert_eq!(reask.turn(ANSWER_US - 1, &again), Turn::Idle);
-        assert_eq!(reask.turn(ANSWER_US, &again), Turn::Named(5));
-        assert!(!reask.named(false, ANSWER_US, &again));
-        assert_eq!(reask.turn(ANSWER_US, &again), Turn::Reopen(1));
-
-        for (pace, before) in [(again, 1), (pace(), 0)] {
-            let mut reask = asking_for_five(&pace);
-            reask.reopened(before);
-            let mut asked = 1;
-            loop {
-                let now = reask.due_us().expect("an ask is out");
-                assert_eq!(reask.turn(now, &pace), Turn::Named(5));
-                if reask.named(false, now, &pace) {
-                    break;
-                }
-                assert_eq!(reask.turn(now, &pace), Turn::Name(5));
-                reask.asked_key(now, &pace);
-                asked += 1;
+    fn a_peer_that_answers_for_no_number_is_asked_until_its_asks_are_spent() {
+        let mut reask = asking_for_five(&pace());
+        assert_eq!(reask.turn(ANSWER_US - 1, &pace()), Turn::Idle);
+        let (mut waited, mut asks) = ([0; 6], 0);
+        let mut before = 0;
+        loop {
+            let now = reask.due_us().expect("an ask is out");
+            waited[asks] = (now - before) / ANSWER_US;
+            (before, asks) = (now, asks + 1);
+            assert_eq!(reask.turn(now, &pace()), Turn::Named(5));
+            if reask.named(false, now, &pace()) {
+                break;
             }
-            assert_eq!(asked, 6, "as many as an ask for what it declares");
-            assert_eq!(reask.due_us(), None);
-            reask.unread(6);
-            assert_eq!(reask.due_us(), None, "no number after");
+            assert_eq!(reask.turn(now, &pace()), Turn::Name(5));
+            reask.asked_key(now, &pace());
         }
+        assert_eq!(
+            waited,
+            [1, 2, 4, 8, 10, 10],
+            "as many as for what it declares"
+        );
+        assert_eq!(reask.due_us(), None);
+        reask.unread(6);
+        assert_eq!(reask.due_us(), None, "no number after");
     }
 
-    /// A key the face had no room for closes no link and is asked for no more, nor is another.
+    /// A key the face had no room for is asked for no more, nor is another.
     #[test]
     fn a_key_with_no_room_ends_the_asks_for_numbers() {
-        let again = pace().reopening(true);
-        let mut reask = asking_for_five(&again);
+        let mut reask = asking_for_five(&pace());
         assert!(reask.said(5, Said::Refused));
-        assert_eq!(reask.turn(1, &again), Turn::Named(5));
-        assert!(!reask.named(false, 1, &again), "the refusal was told");
+        assert_eq!(reask.turn(1, &pace()), Turn::Named(5));
+        assert!(!reask.named(false, 1, &pace()), "the refusal was told");
         reask.unread(6);
         assert_eq!(reask.due_us(), None);
     }
@@ -836,48 +788,41 @@ mod tests {
     }
 
     /// Where no lost frame is told of, a declaration by a number nobody said the key of has the peer
-    /// asked at once for what it declares, and one that does not answer has a link that is made again
-    /// closed, once. Turned red by a face that waits for a loss to be told.
+    /// asked at once for what it declares, and one that does not answer asked on. Turned red by a face
+    /// that waits for a loss to be told.
     #[test]
     fn a_declaration_by_an_unread_number_has_the_peer_asked_at_once() {
-        let again = pace().reopening(true);
         let mut reask = Reask::default();
         assert!(!reask.unknown_number(None, false));
-        assert_eq!(reask.turn(0, &again), Turn::Ask);
-        reask.asked(7, 0, &again);
+        assert_eq!(reask.turn(0, &pace()), Turn::Ask);
+        reask.asked(7, 0, &pace());
         let mut answered = reask;
         assert!(!answered.hears(Some(7), true, false));
-        assert_eq!(answered.turn(1, &again), Turn::Sweep);
+        assert_eq!(answered.turn(1, &pace()), Turn::Sweep);
         answered.swept();
-        assert!(!answered.ended(1, &again));
+        assert!(!answered.ended(1, &pace()));
         assert_eq!(answered.due_us(), None, "said again");
 
-        assert_eq!(reask.turn(ANSWER_US, &again), Turn::Unmark);
-        let mut kept = reask;
-        assert!(!reask.ended(ANSWER_US, &again));
-        assert_eq!(reask.turn(ANSWER_US, &again), Turn::Reopen(1));
-        assert!(!kept.ended(ANSWER_US, &pace()), "not made again: asked on");
-        assert_eq!(kept.due_us(), Some(ANSWER_US + 2 * INTERVAL_US));
+        let mut numbered = reask;
+        assert!(!numbered.unknown_number(Some(7), false), "in its answer");
+        assert!(numbered.hears(Some(7), true, false));
+        assert!(numbered.ended(1, &pace()), "no link is closed for it");
+        assert_eq!(numbered.due_us(), None);
+
+        assert_eq!(reask.turn(ANSWER_US, &pace()), Turn::Unmark);
+        assert!(!reask.ended(ANSWER_US, &pace()));
+        assert_eq!(reask.due_us(), Some(ANSWER_US + 2 * INTERVAL_US));
     }
 
-    /// A link that carries no ask for what its peer declares is closed for a declaration let go of
-    /// where it is made again, once, and otherwise asks nothing more.
+    /// A peer that is asked no more for what it declares is not asked again for a later declaration.
     #[test]
-    fn a_link_with_no_ask_is_closed_for_a_declaration_or_left() {
-        for (reopens, before, closed) in [(true, 0, true), (true, 1, false), (false, 0, false)] {
-            let pace = pace().reopening(reopens);
-            let mut reask = Reask::default();
-            assert!(!reask.unknown_number(None, false));
-            reask.reopened(before);
-            assert_eq!(reask.turn(0, &pace), Turn::Ask);
-            reask.unaskable(0, &pace);
-            let next = if closed { Turn::Reopen(1) } else { Turn::Idle };
-            assert_eq!(reask.turn(0, &pace), next, "{reopens} {before}");
-            if !closed {
-                assert!(!reask.unknown_number(None, false));
-                assert_eq!(reask.due_us(), None, "once");
-            }
-        }
+    fn a_link_with_no_ask_is_asked_for_a_declaration_once() {
+        let mut reask = Reask::default();
+        assert!(!reask.unknown_number(None, false));
+        assert_eq!(reask.turn(0, &pace()), Turn::Ask);
+        reask.stop();
+        assert!(!reask.unknown_number(None, false));
+        assert_eq!(reask.due_us(), None, "once");
     }
 
     /// The count of a peer's closed links is read for that peer alone, and a word of none for no one.

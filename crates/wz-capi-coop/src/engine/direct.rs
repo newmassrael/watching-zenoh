@@ -530,6 +530,11 @@ pub(crate) trait RecordActions {
     /// lost (`SessionLinkActions::brings_each_once`). A group's members ask for all of theirs.
     fn loses_declarations(&self) -> bool;
 
+    /// The face's peer took a key back of its number in `record`
+    /// (`SessionLinkActions::note_key_taken_back`). A group's numbers are told by no declaration.
+    #[cfg(feature = "declare")]
+    fn note_key_taken_back(&self, record: &InPlaceRecord<'_, '_>);
+
     /// Note on the face's session what `record`, a Declare of its peer's, says of the end of the
     /// peer's initial declarations (`SessionLinkActions::note_peer_final_in`), which the
     /// `until-declarations-synced` values of `reliable-gap-reconnect` wait for before a jump of
@@ -623,6 +628,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
 
     fn loses_declarations(&self) -> bool {
         !self.brings_each_once()
+    }
+
+    #[cfg(feature = "declare")]
+    fn note_key_taken_back(&self, record: &InPlaceRecord<'_, '_>) {
+        if record.reliable() {
+            LinkActions::note_key_taken_back(self, record.sn(), record.priority());
+        }
     }
 
     #[inline(always)]
@@ -741,6 +753,13 @@ where
         match self {
             FaceSink::Link(link) => link.loses_declarations(),
             FaceSink::Group(_) => false,
+        }
+    }
+
+    #[cfg(feature = "declare")]
+    fn note_key_taken_back(&self, record: &InPlaceRecord<'_, '_>) {
+        if let FaceSink::Link(link) = self {
+            link.note_key_taken_back(record);
         }
     }
 
@@ -3755,6 +3774,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .dispatch_key_declare(self.records.face, declare);
         // An ask for the key of a number may be settled by it.
         self.engine.arm_reask(core, self.records.face.at());
+        if matches!(declare.numbered_key(), Some((_, false))) {
+            self.records.answer.note_key_taken_back(declare.record());
+        }
         self.tell_refused(core, declare, came.refused());
         #[cfg(feature = "shared-key-ids")]
         let came = came | self.hear_key_declared(core, declare);
@@ -3987,6 +4009,32 @@ pub(super) const RECORD_KINDS: usize = 7;
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> EventSink
     for DirectSink<'_, L, C, Abi>
 {
+    #[cfg(feature = "declare")]
+    #[cold]
+    #[inline(never)]
+    fn late_key(&mut self, record: InPlaceRecord<'_, '_>) {
+        let Some((id, true)) = record.lent_declare().and_then(LentDeclare::numbered_key) else {
+            return;
+        };
+        let parts = wz_session_core::wireexpr_resolve::ViewedParts {
+            id,
+            suffix: None,
+            senders: true,
+        };
+        let face = self.records.face;
+        let known = |core: &mut EngineState<L, C, Abi>| {
+            core.hand().composed_key_len(face, 0, &parts).is_some()
+        };
+        #[cfg(feature = "threads")]
+        let held = self.held.as_mut().map(|held| known(&mut held.0));
+        #[cfg(not(feature = "threads"))]
+        let held = None;
+        let known = held.or_else(|| self.engine.live().map(|mut held| known(&mut held.0)));
+        if known == Some(false) {
+            self.record(record);
+        }
+    }
+
     fn event(&mut self, event: IterationEvent<'_, '_>) {
         // A record is no event: every walk hands this sink one by `Self::record`.
         debug_assert!(
@@ -23363,10 +23411,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if swept {
             reask.swept();
         }
-        let dialled = place.life.is_dialled_again();
         let Some((pace, asks, zid)) = super::with_link(&wire, tx, |actions| {
             (
-                actions.reask_pace(dialled),
+                actions.reask_pace(),
                 actions.asks_declarations(),
                 actions.peer_session_zid(),
             )
@@ -23399,13 +23446,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     row.peer.remote_mut().mark_unheard(&mut |_, _| false);
                     false
                 }
-                Turn::Name(_) | Turn::Named(_) if known => {
-                    // Its links bring what they lost again, so the next loss starts the count anew.
-                    if let Some((word, _)) = kept {
-                        word.store(0, Ordering::Relaxed);
-                    }
-                    reask.named(true, now_us, &pace)
-                }
+                Turn::Name(_) | Turn::Named(_) if known => reask.named(true, now_us, &pace),
                 Turn::Name(number) => {
                     let id = wz_session_core::reask::key_ask(number);
                     let asked = super::with_link(&wire, tx, |actions| ask_key(actions, id, number));
@@ -23427,8 +23468,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     false
                 }
                 Turn::Ask if !asks => {
-                    reask.unaskable(now_us, &pace);
-                    false
+                    reask.stop();
+                    break;
                 }
                 Turn::Ask => {
                     let Some(id) = tables.take_entity_id() else {
