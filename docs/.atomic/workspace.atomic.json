@@ -5607,6 +5607,43 @@
         "a session that speaks for others as a router answers from the router's own tables, which this rule does not reach; no shipped form routes",
         "the tokio engine's peer-told filter reads the end of a peer's initial declarations by itself and is unchanged; the C libraries are not built on it"
       ]
+    },
+    "Round 8542": {
+      "decision_summary": "The second release candidate goes to main as one landing.\n\nIt holds what was put right and added since the first candidate, c7495f6a393: some two thousand commits, brought in\nby about seven hundred merges of the lanes' branches. Two rules decided what went in. A defect found is repaired\nbefore the release where a program of the C libraries can meet it, and a loss the library cannot prevent is told to\nthe program and not left to a line of the log. What met neither rule waits for a landing after this one.\n\nThis round names the groups of that work, a line for each. The round of each repair, with what it changed, how it was\nverified and what it leaves, is filed after this one in landings of the ledger alone, so that the release does not\nwait for some four hundred entries to be written.",
+      "changes_bullets": [
+        "Losses are told: a session's counts of what it lost, dropped, refused and never read are read in one place (zext_session_get_counts), a get hears an error reply before its end where a part of its answer was lost, too long or could not be read, and a full channel of replies says that it dropped one.",
+        "Causes are told: one table of causes serves a link that ended, an endpoint that came to no link and a call that failed (zext_call_get_cause, zext_session_get_endpoint), on POSIX and on Windows.",
+        "Waiting for a full link: a put that may be dropped waits once in all for its peers and loses its share alone on a peer that is behind, a blocking send waits while its peer takes bytes, and a reply made in a callback waits with the session's other links read meanwhile.",
+        "Closing: a close writes what its links still owe, waits for each peer by the clock, and answers a call it overtook as closed.",
+        "Leases: in the libraries that carry both switches, keep-alives leave after the last send and beside the read by default, so a callback that stands long leaves its links up.",
+        "Opening: an open dials again where its OpenAck was lost, tells a get made before its links are up that none was, takes the smaller of two batch sizes, and refuses a config that asks for a protection no session of the library keeps.",
+        "Groups: a member that missed, left, came back or began again is asked for what it declares, a session's groups may share a port, under a policy a group's keys go by the numbers of a list all members hold, and #iface=auto joins the first fit interface.",
+        "Histories: a timed or a numbered history longer than an advanced subscriber's room is delivered whole or counted lost, live samples go on past a history nobody answers, and the caches of a session share its cache memory evenly.",
+        "Replay: a cache's answers go in turns that a program's put is not held behind, and an abandoned round is counted by what ended it.",
+        "Queries: every query of a peer that stopped reading is handed or ended, queries are handed in the order they were read, and an ended Interest takes with it what was told for it.",
+        "Links: the packaged profiles take a pre-shared key over tls/ and dtls/, an endpoint of a key may state the least TLS version, a dtls/ port keeps its handshakes' clocks and answers from the address the peer reached, and in builds with those capabilities an endpoint states how many links it holds and its own write filter.",
+        "Refused allocations: an open, its groups, a config's clone, document and key list, and the read task answer a full heap with the code for it, where the program ended before.",
+        "Memory: more of a session's rows are committed as they are first used, and part of the depth the repairs had added to a caller's stack was taken back.",
+        "Windows: a group is joined again in place where its address was given anew, and what the system refuses is answered by the codes a POSIX host answers.",
+        "The interface: the records of this release in the registers under docs/abi say each addition and each change of meaning of the C headers; the extension interface between the libraries is version 2.0.",
+        "Tests and gates: the tests that asked a build for what it does not hold ask its own limits, tests that leaned on a host's clock or a fixed port are stepped, and the tables of legs, features, files and facts have the rows the change owes."
+      ],
+      "verification_bullets": [
+        "The groups are read from git, c7495f6a393..b1fef05cb412; what each line says is read from the commits and from the 68 ABI records of the release, which its last commit files from docs/abi/pending into the registers.",
+        "Nothing was built, run or measured for the text of this round. What was verified of a repair, and at which commit, stands in the round of that repair.",
+        "Not stated here: the size, the memory and the speed of the libraries at the landed commit, and the result of the whole suites on it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The rounds of the single repairs are filed after this landing, in landings of the ledger alone.",
+        "Two nodes whose asks mix on one link may still end that link by its lease; the cause and a red test exist, and the repair lands after this.",
+        "A session with no room to send still looks at the clock every few milliseconds while it waits.",
+        "Of two root certificates given together, one that cannot be read is let go of without a word.",
+        "A group's member that could send nothing for longer than its lease has its first values dropped, untold, until its next JOIN.",
+        "A few calls stand deeper on the caller's stack than in the first candidate, among them a group's put in the library of one thread and the undeclaration of a subscriber."
+      ]
     }
   },
   "inventory_entries": {

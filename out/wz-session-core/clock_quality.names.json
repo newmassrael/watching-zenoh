@@ -2,7 +2,7 @@
   "format": "sce-name-table",
   "v": 1,
   "machine": "clock_quality",
-  "source_hash": "324c8036c8166a67301ef3766f4045c9d15df16be4c09922b1ec0d53e23f62ac",
+  "source_hash": "cf7c1d7ead5c4d9d53a625e2c03620141aa9106761f0511f01d846db63a8a60e",
   "states": [
     "Unsynchronized",
     "Synchronized",

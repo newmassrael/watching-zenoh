@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 826a1cdbadfde6566b3f0ea21cb467294a2ba2118d216f58f43af81e1ac249fe
+// source-hash: 9ee8e91dea55b9d329bcf39a331db9c8d8e8070c6b91fa51e1d9ac00d581ab92
 // source: unicast_link.scxml
 
 
@@ -3070,6 +3070,14 @@ compile_error!("feature `ext-pubsub-group-membership` requires `wire-bincode`, w
 compile_error!("feature `ext-pubsub-serde-codec` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "face-listener-rows", not(feature = "alloc")))]
 compile_error!("feature `face-listener-rows` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "group-key-form", not(feature = "codec-declare")))]
+compile_error!("feature `group-key-form` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "group-key-form", not(feature = "session-multicast")))]
+compile_error!("feature `group-key-form` requires `session-multicast`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "group-key-form", not(feature = "shared-key-ids")))]
+compile_error!("feature `group-key-form` requires `shared-key-ids`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "group-link-once", not(feature = "codec-push")))]
+compile_error!("feature `group-link-once` requires `codec-push`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "growing-chains", not(feature = "alloc")))]
 compile_error!("feature `growing-chains` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "growing-chains", not(feature = "reassembly")))]
@@ -3088,6 +3096,10 @@ compile_error!("feature `keyexpr-declare-on-interest` requires `keyexpr-declare-
 compile_error!("feature `keyexpr-declare-on-use` requires `key-wire-forms`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-admission", not(feature = "alloc")))]
 compile_error!("feature `link-admission` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "link-capacity", not(feature = "link-admission")))]
+compile_error!("feature `link-capacity` requires `link-admission`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "link-capacity", not(feature = "link-settings")))]
+compile_error!("feature `link-capacity` requires `link-settings`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-loss-detail", not(feature = "link-loss-count")))]
 compile_error!("feature `link-loss-detail` requires `link-loss-count`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-pipeline", not(feature = "alloc")))]
@@ -3098,6 +3110,8 @@ compile_error!("feature `link-settings` requires `alloc`, which this build leave
 compile_error!("feature `link-settings` requires `codec-open-body`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-times", not(feature = "link-settings")))]
 compile_error!("feature `link-times` requires `link-settings`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "link-write-filter", not(feature = "link-settings")))]
+compile_error!("feature `link-write-filter` requires `link-settings`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "listener-sets", not(feature = "alloc")))]
 compile_error!("feature `listener-sets` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-by-key", not(feature = "liveliness-subscriber")))]
