@@ -2150,6 +2150,112 @@ fn the_replies_after_one_leave_with_it_as_far_as_they_go_as_it_goes() {
     });
 }
 
+/// A maker that comes back for the rest of its answer to a member is sent, by a session that tells its
+/// declarations at a pace, one burst in each interval, those that leave together counted one by one: past
+/// it a reply is refused though the socket has room, and the maker runs as the next turn comes, with no
+/// other thing due, and not before. A refusal of the socket's ends the turn too, and its maker runs at each
+/// after it until the socket takes the reply. The CONTROLs are a maker that does not come back, no reply of
+/// which a pace holds, and the same answer with no pace, which one datagram takes whole. Turned red by a
+/// turn that counts a datagram for one (`GroupTx::replies`), by a maker not told of its turn
+/// (`Session::waits_its_turn`), by a group whose step is not due for it (`Session::wait_for_turn`), and
+/// by one that runs before it (`Session::go_on_in_turn`).
+#[cfg(all(wz_replies_paced, feature = "push"))]
+#[test]
+fn an_answer_to_a_group_goes_on_in_the_turns_of_a_paced_session() {
+    use std::ffi::c_void;
+    use wz_capi_port::{AfterAnswer, Awaited};
+    use wz_session_core::query_sink::{AnswerParts, QueryAnswer, ReplyError, ReplyFrom, ReplyMeta};
+    use wz_session_core::replay_pacing::ReplayPacing;
+    use wz_session_core::sample::QosLevel;
+
+    const KEY: &str = "demo/group/0";
+    const BURST: usize = 3;
+    const INTERVAL_MS: u64 = 4 * TURN_MS;
+    if !ReplayPacing::REACHABLE {
+        return;
+    }
+    unsafe extern "C" fn count(context: *mut c_void) {
+        // SAFETY: the count of the test, which outlives its session.
+        let runs = unsafe { &*context.cast::<Cell<usize>>() };
+        runs.set(runs.get() + 1);
+    }
+    let reply = || {
+        let meta = ReplyMeta::new().with_qos(Some(QosLevel::DEFAULT));
+        AnswerParts::keyed_meta(KEY, b"next", meta)
+    };
+    each_seed(|seed| {
+        let runs = Cell::new(0_usize);
+        let context = std::ptr::from_ref(&runs).cast_mut().cast();
+        let node = AfterAnswer::awaiting(count, context, Awaited::Room);
+        let group = Refusing::of(seed);
+        let row = group.kept.lock().unwrap()[0];
+        // The reply and four after it: what it was answered, and how many left.
+        let says = |goes_on: bool| {
+            let after = Next {
+                answers: vec![reply(); 4],
+                went: Cell::new(0),
+            };
+            let answer = reply().before(&after);
+            let from = ReplyFrom {
+                goes_on,
+                ..ReplyFrom::default()
+            };
+            let answer = QueryAnswer::Sample(&answer);
+            let told = group.second.reply_query(row, KEY, &answer, from);
+            told.map(|()| 1 + after.went.get())
+        };
+        let waits = || {
+            // SAFETY: the node and its count outlive the session, closed below.
+            unsafe {
+                group
+                    .second
+                    .after_answer(row, std::ptr::NonNull::from(&node))
+            }
+        };
+        assert_eq!(says(true), Ok(5), "CONTROL: no pace, seed {seed:#x}");
+
+        let pace = ReplayPacing::new(BURST, INTERVAL_MS);
+        group.second.set_replay_pacing(pace).expect("a pace");
+        assert_eq!(says(true), Ok(BURST), "seed {seed:#x}");
+        assert_eq!(says(true), Err(ReplyError::NoRoom), "seed {seed:#x}");
+        assert_eq!(says(false), Ok(5), "CONTROL: none comes back");
+        for turn in 1..=3 {
+            assert_eq!(waits(), Ok(()), "turn {turn}, seed {seed:#x}");
+            group.turns.for_ms(INTERVAL_MS - 2 * TURN_MS);
+            assert_eq!(runs.get(), turn - 1, "not before, seed {seed:#x}");
+            group.turns.for_ms(3 * TURN_MS);
+            assert_eq!(runs.get(), turn, "as it came, seed {seed:#x}");
+            assert_eq!(says(true), Ok(BURST), "turn {turn}, seed {seed:#x}");
+        }
+
+        group.turns.for_ms(2 * INTERVAL_MS);
+        runs.set(0);
+        group.network.full.lock().unwrap().push(2);
+        let refused = (0..64).any(|_| {
+            let refused = says(true).is_err();
+            if !refused {
+                group.turns.for_ms(INTERVAL_MS);
+            }
+            refused
+        });
+        assert!(refused, "a full socket refuses one, seed {seed:#x}");
+        for turn in 1..=2 {
+            assert_eq!(waits(), Ok(()));
+            group.turns.for_ms(2 * INTERVAL_MS);
+            assert_eq!(runs.get(), turn, "each turn, seed {seed:#x}");
+            assert_eq!(says(true), Err(ReplyError::NoRoom), "full still");
+        }
+        assert_eq!(waits(), Ok(()));
+        group.takes_again();
+        group.turns.for_ms(2 * INTERVAL_MS);
+        // The one refused is made again alone, and those after it are of the same turn.
+        let took = [says(true), says(true), says(true)];
+        let turn = [Ok(1), Ok(BURST - 1), Err(ReplyError::NoRoom)];
+        assert_eq!((runs.get(), took), (3, turn), "seed {seed:#x}");
+        group.close();
+    });
+}
+
 /// The ends a group owes leave before what its program puts as the socket takes datagrams again, so a
 /// program that puts without a pause takes none of the room they wait for. The CONTROL is the put, which
 /// leaves behind them. Turned red by a put sent before the ends owed (`GroupTx::send`).
