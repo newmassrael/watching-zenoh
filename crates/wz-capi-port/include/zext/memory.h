@@ -1134,8 +1134,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_subscriber(
  * back) that comes short too is another, and counts one more. Of publishers
  * that number nothing, one that came whole in parts, each answer having lost
  * some to a link that may lose messages, counts none, as the answers tell
- * where each did; it may count one where its bytes filled meanwhile, or while
- * several queries of sub were out.
+ * where each did. Where its bytes filled meanwhile, or several queries of sub
+ * were out, the count is an estimate upward: it may count one for a history
+ * that came whole, and never none for one that did not.
  *
  * Z_OK and the count; ZEXT_ERR_NULL for a NULL out or sub; Z_EINVAL for a
  * struct_size short of the struct. A refusal writes nothing.
