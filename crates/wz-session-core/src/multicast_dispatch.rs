@@ -1294,6 +1294,17 @@ struct JoinDebt {
     soon_left: u8,
     /// The asks one is owed ahead of that a node has yet to answer.
     again: AskAgain,
+    /// Whether the group was asked for what its members declared in this session: 0 before it was,
+    /// [`ASK_OPENING`] and [`ASKING`], or [`ASK_ENDED`] once told the end of the last ask
+    /// ([`MulticastDispatcher::ends_ask`]). It and the two after it lie here for the room beside the
+    /// debt's own bytes: apart they would take the member table a word further.
+    asked: AtomicU8,
+    /// Whether the JOIN heard last is one the group is asked at
+    /// ([`MulticastDispatcher::asks_returned`]).
+    asks: bool,
+    /// Whether the JOIN heard last is the first word of a member that began again at its address
+    /// ([`MulticastDispatcher::began_anew`]).
+    anew: bool,
     /// [`JOIN_AGAIN_MS`] after the last JOIN that answered; 0 before that.
     from_ms: u64,
     /// Until when a member that stood as this session joined answers the JOIN it opened with
@@ -1323,6 +1334,9 @@ impl JoinDebt {
             apart_ms: Self::AGAIN_MS,
             soon_left: JOIN_SOON_MOST,
             again: AskAgain::none(),
+            asked: AtomicU8::new(0),
+            asks: false,
+            anew: false,
             from_ms: 0,
             opening_ms: 0,
         }
@@ -1889,22 +1903,13 @@ pub struct MulticastDispatcher<
     /// The release of the link a member's JOIN ended the session for
     /// ([`Self::take_owed_duties`]): the receive that met the JOIN holds no link.
     owed_release: bool,
-    /// The JOIN the session owes the members it met.
+    /// The JOIN the session owes the members it met, and what became of its asks of them.
     owes_join: JoinDebt,
-    /// Whether the group was asked for what its members declared in this session: 0 before it was,
-    /// [`ASK_OPENING`] and [`ASKING`], or [`ASK_ENDED`] once told the end of the last ask
-    /// ([`Self::ends_ask`]).
-    asked: AtomicU8,
     /// The last instant a member met is held to have stood before this session joined
     /// (`Self::stood_before`), 0 before the session met one.
     stood_until_ms: u64,
     /// The first instant a JOIN counts towards the next ask ([`NodeDebt::PAUSE_OF_LEASE`]).
     asks_from_ms: u64,
-    /// Whether the JOIN heard last is one the group is asked at ([`Self::asks_returned`]).
-    asks: bool,
-    /// Whether the JOIN heard last is the first word of a member that began again at its address
-    /// ([`Self::began_again`]).
-    anew: bool,
     /// How many members that may still stand no row remembers any more: a new member took the row
     /// of each. The next node admitted that no row remembers is held one of them
     /// ([`Self::takes_back`]).
@@ -2550,11 +2555,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 running: _,
                 owed_release: _,
                 owes_join: _,
-                asked: _,
                 stood_until_ms: _,
                 asks_from_ms: _,
-                asks: _,
-                anew: _,
                 forgotten: _,
                 join_refusals: _,
                 incompatible_joins: _,
@@ -2598,11 +2600,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             addr_of_mut!((*at).running).write(false);
             addr_of_mut!((*at).owed_release).write(false);
             addr_of_mut!((*at).owes_join).write(JoinDebt::none());
-            addr_of_mut!((*at).asked).write(AtomicU8::new(0));
             addr_of_mut!((*at).stood_until_ms).write(0);
             addr_of_mut!((*at).asks_from_ms).write(0);
-            addr_of_mut!((*at).asks).write(false);
-            addr_of_mut!((*at).anew).write(false);
             addr_of_mut!((*at).forgotten).write(0);
             addr_of_mut!((*at).join_refusals).write(0);
             addr_of_mut!((*at).incompatible_joins).write(0);
@@ -2971,7 +2970,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[cfg(feature = "test-doors")]
     pub fn asked_read(&self) -> (u8, u8, u16) {
         let again = self.owes_join.again.holds();
-        (self.asked.load(Ordering::Relaxed), again, self.forgotten)
+        (
+            self.owes_join.asked.load(Ordering::Relaxed),
+            again,
+            self.forgotten,
+        )
     }
 
     /// The row of the first other address past row `after` the node in row `row` stands at: `None`
@@ -3291,8 +3294,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             "zenoh's rule stated in a build without it"
         );
         let judges_rejoin = ZENOH_JOIN_RULE_BUILT && judges_rejoin;
-        self.asks = false;
-        self.anew = false;
+        self.owes_join.asks = false;
+        self.owes_join.anew = false;
         let mut found = self.find_by_src(src);
         let (agreed, admits) = match terms {
             JoinTerms::Agreed {
@@ -3422,11 +3425,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 }
                 let paused = pause_after(now_ms, &self.config);
                 if asks {
-                    self.asks = true;
+                    self.owes_join.asks = true;
                     self.asks_from_ms = paused;
                 }
                 if began_again {
-                    self.anew = true;
+                    self.owes_join.anew = true;
                     self.asks_from_ms = self.asks_from_ms.max(paused);
                 }
                 if opened_anew {
@@ -3478,7 +3481,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 let beside = self.addresses_of(&zid).next().is_some();
                 let returned = has_room && !beside && self.takes_back(&zid);
                 let stood = self.stood_before(now_ms);
-                let asks = self.asked.load(Ordering::Relaxed) != 0;
+                let asks = self.owes_join.asked.load(Ordering::Relaxed) != 0;
                 let opening = self.ask_step() == ASK_OPENING;
                 // zenoh-pico counts from 0 (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
                 // `initial_sn_tx & !_z_sn_modulo_mask(Z_SN_RESOLUTION)`, whose `!` leaves no bit), as
@@ -3521,7 +3524,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                         debt.moved(missed);
                     }
                     if debt.asks() {
-                        self.asks = true;
+                        self.owes_join.asks = true;
                         self.asks_from_ms = pause_after(now_ms, &self.config);
                     }
                 }
@@ -3606,11 +3609,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             running,
             owed_release,
             owes_join,
-            asked,
             stood_until_ms,
             asks_from_ms,
-            asks,
-            anew,
             forgotten: _,
             join_refusals,
             incompatible_joins,
@@ -3646,11 +3646,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         *running = false;
         *owed_release = false;
         *owes_join = JoinDebt::none();
-        *asked.get_mut() = 0;
         *stood_until_ms = 0;
         *asks_from_ms = 0;
-        *asks = false;
-        *anew = false;
         *join_refusals = 0;
         *incompatible_joins = 0;
         #[cfg(feature = "routing-namespace")]
@@ -3742,14 +3739,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// Whether the JOIN heard last is the first word of a member that began again at its address: it
     /// declares nothing of what it said there before until it says it again.
     pub fn began_anew(&self) -> bool {
-        self.anew
+        self.owes_join.anew
     }
 
     /// Whether the JOIN heard last is one at which the host asks the group for what its members
     /// declared: what its member declared is owed ([`NodeDebt`]), and was not heard to its end since.
     /// Of a member that stands, at most once in a part of the group's lease, however many JOINs come.
     pub fn asks_returned(&self) -> bool {
-        self.asks
+        self.owes_join.asks
     }
 
     /// Whether a member that stands may have said of a token what this node did not hear: one whose
@@ -3766,7 +3763,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// What became of the last ask: 0 where there was none.
     fn ask_step(&self) -> u8 {
-        self.asked.load(Ordering::Relaxed) & ((1 << ASK_STEP) - 1)
+        self.owes_join.asked.load(Ordering::Relaxed) & ((1 << ASK_STEP) - 1)
     }
 
     /// Whether the last ask is answered by every member it waits for, and its end is not told: the
@@ -3777,7 +3774,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// The group was told the end of the last ask.
     pub fn note_ask_ended(&self) {
-        self.asked.store(ASK_ENDED, Ordering::Relaxed);
+        self.owes_join.asked.store(ASK_ENDED, Ordering::Relaxed);
     }
 
     /// Whether the session owes the group a JOIN that leaves at once, which the caller sends: a
@@ -3925,9 +3922,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// is whole once the member ended its answer to each ([`Self::note_tokens_answered`]).
     pub fn note_asked(&self, taken: u8, tokens: u8) {
         debug_assert!(taken <= TOKEN_ASKS && tokens <= taken);
-        let opening = self.asked.load(Ordering::Relaxed) == 0 && self.members == 0;
+        let opening = self.owes_join.asked.load(Ordering::Relaxed) == 0 && self.members == 0;
         let step = if opening { ASK_OPENING } else { ASKING };
-        self.asked
+        self.owes_join
+            .asked
             .store(step | (taken << ASK_STEP), Ordering::Relaxed);
         for peer in self.peers.iter().filter(|peer| !peer.debt.is_free()) {
             peer.debt.asked(tokens);
@@ -3936,7 +3934,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// How many ids right before the last ask's the asks for tokens made with it took.
     pub fn tokens_asked(&self) -> u8 {
-        self.asked.load(Ordering::Relaxed) >> ASK_STEP
+        self.owes_join.asked.load(Ordering::Relaxed) >> ASK_STEP
     }
 
     /// The member at row `row` ended its answer to one of the asks for tokens of the last ask.
