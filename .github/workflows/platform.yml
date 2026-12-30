@@ -1618,6 +1618,12 @@ jobs:
         shell: bash
         run: bash scripts/pico-c-program.sh crates/wz-capi-pico/examples/c/periodic_step.c "example of a session the program steps on its own cycle and time base" "$WZ_EXAMPLE_FEATURES"
 
+      - name: example, a member of a group that sends at set times (gated)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
+        timeout-minutes: 15
+        shell: bash
+        run: bash scripts/pico-c-program.sh crates/wz-capi-pico/examples/c/group_cycle.c "example of a member of a group that sends at set times" "$WZ_EXAMPLE_FEATURES"
+
       - name: example, a keyed topic with a last value per instance (gated)
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
         timeout-minutes: 15

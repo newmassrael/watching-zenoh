@@ -98,7 +98,7 @@ capability (`capability =` of a `[[policy]]` row).
 | `admin-space` | — | form ×21: `crates/wz-capi-pico/src/admin_space.rs:769` | 0 · no door | not ×2: `crates/wz-capi-pico/src/callbacks.rs:872` | both | 30 |
 | `local-subscriber` | yes | form ×6: `crates/wz-capi-pico/tests/it/files/client_only_dials_a_listener.rs:1504` | 0 · no door | branch ×5: `crates/wz-capi-pico/src/advanced.rs:1054`; policy: `crates/wz-session-core/src/policy.rs:556` | — | 31 |
 | `local-queryable` | yes | form ×6: `crates/wz-capi-pico/tests/it/files/client_only_dials_a_listener.rs:726` | 0 · no door | branch ×7: `crates/wz-capi-pico/src/version_info.rs:307`; policy: `crates/wz-session-core/src/policy.rs:557` | — | 32 |
-| `session-step` | — | door ×12: `crates/wz-capi-pico/src/drive_mode.rs:406` `zext_session_step` | 0 · 0 of 6 · held | none | mt | 34 |
+| `session-step` | — | door ×12: `crates/wz-capi-pico/src/drive_mode.rs:406` `zext_session_step` | 0 · 0 of 6 · held | none | both | 34 |
 | `config-drive` | — | door ×4: `crates/wz-capi-pico/src/drive_mode.rs:225` `zext_config_set_drive` | 0 · 0 of 1 · held | none | mt | 35 |
 | `redeclare` | — | door ×2: `crates/wz-capi-pico/src/redeclare.rs:125` `zext_session_redeclare` | 0 · 0 of 4 · held | none | both | 36 |
 | `testing-doors` | — | door ×3: `crates/wz-capi-pico/src/transmit_hold.rs:96` `zext_session_hold_transmit` | 0 · 0 of 1 · held | none | — | 104 |
@@ -290,7 +290,7 @@ held to the `cfg` each door stands under and to the register, with the default
 library exporting no door of the table and the library a lane builds with
 capabilities on exporting the doors of those and of no other.
 
-**(c) Full-capability profiles.** 61 capabilities are on in both, `session-step`,
+**(c) Full-capability profiles.** 62 capabilities are on in both,
 `config-drive` in the multi-threaded one alone, and 38 in neither. On in them with
 no `door` or `form` test in the ABI crate: `declarations-synced-event`,
 `remote-declaration-watch`, `link-tls`, `tx-expiry-run`,

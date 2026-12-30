@@ -7526,6 +7526,21 @@ impl Sim {
         self.net.state().rooms.insert(at, datagrams);
     }
 
+    /// How many datagrams the end bound at `at` holds unread.
+    #[cfg(all(
+        feature = "connectivity",
+        feature = "group",
+        feature = "listen",
+        feature = "multicast-beside-unicast",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "udp-listen"
+    ))]
+    pub(super) fn unread_datagrams_at(&self, at: SocketAddr) -> usize {
+        self.net.state().queues.get(&at).map_or(0, VecDeque::len)
+    }
+
     /// No datagram socket of `host` has room for a datagram until [`Self::drain_datagrams_of`], as
     /// one whose send buffer is full.
     #[cfg(any(

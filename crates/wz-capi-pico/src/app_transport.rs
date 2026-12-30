@@ -1426,6 +1426,16 @@ mod tests {
             by: By,
             locator: &CStr,
         ) -> Result<z_owned_session_t, ZResult> {
+            joined_as(transport, by, locator, |_| {})
+        }
+
+        /// [`joined`], its config told more by `state`.
+        fn joined_as(
+            transport: *const zext_owned_transport_t,
+            by: By,
+            locator: &CStr,
+            state: impl FnOnce(*mut z_loaned_config_t),
+        ) -> Result<z_owned_session_t, ZResult> {
             // SAFETY: every pointer is to a live value of this frame or the test's transport, and
             // the open consumes the config.
             unsafe {
@@ -1449,6 +1459,7 @@ mod tests {
                 assert_eq!(code, Z_OK, "the config takes the group");
                 let loan = zext_transport_loan(transport);
                 assert_eq!(zext_config_set_transport(stated, loan), Z_OK);
+                state(stated);
                 let mut options: z_open_options_t = core::mem::zeroed();
                 z_open_options_default(&mut options);
                 #[cfg(feature = "multi-thread")]
@@ -1563,6 +1574,65 @@ mod tests {
                     assert_eq!(spoken(facts, by, UNNAMED), Ok(1), "{case}");
                 }
             }
+        }
+
+        /// A session over a group is stepped by `zext_session_step` in either threading arm: no step
+        /// answers that a read task runs, none having been started, a step of 0 waits for nothing, and
+        /// one of a bound waits, until its bound or the program's word that its time moved on, which
+        /// comes here at each read of the time. Where the library has it, zp_spin_once waits as well.
+        /// How long each waits is the engine's
+        /// (`world_group::told_step` of its tests). Turned red by a bound the door does not hand on.
+        #[cfg(all(feature = "session-step", feature = "time-base"))]
+        #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the open reads the host's entropy, which the interpreter does not have"
+        )]
+        fn a_step_of_a_group_waits_only_where_it_is_told_a_time() {
+            use crate::session_step::zext_session_step;
+            use crate::world_time::WorldTime;
+            use wz_host_test_support::still_clock::StillClock;
+
+            let time = WorldTime::of(StillClock::of_this_thread(usize::MAX, 1));
+            let wire = Arc::new(Wire::default());
+            let transport = transport_on(&wire, 0);
+            let mut member = joined_as(transport, By::Listen, NAMED, |config| {
+                // SAFETY: the open's own config, and a time base that outlives the session.
+                let kept =
+                    unsafe { crate::time_base::zext_config_set_time_base(config, time.loan()) };
+                assert_eq!(kept, Z_OK);
+            })
+            .expect("the member joins");
+            // SAFETY: the test's open session, here and in each call below.
+            let session = unsafe { z_session_loan(&member) };
+            let took_ms = |call: &dyn Fn()| {
+                let began_ms = time.now_ms();
+                call();
+                time.now_ms() - began_ms
+            };
+            let [none, some @ ..] = [0, 5, 60].map(|told_ms| {
+                took_ms(&|| {
+                    let stepped =
+                        unsafe { zext_session_step(session, told_ms, core::ptr::null_mut()) };
+                    assert_eq!(stepped, Z_OK, "told {told_ms} ms");
+                })
+            });
+            for waited in some {
+                assert!(waited > none, "a step waits: {waited} ms beside {none}");
+            }
+            #[cfg(not(feature = "multi-thread"))]
+            {
+                let spun = took_ms(&|| {
+                    unsafe { crate::session::zp_spin_once(session) };
+                });
+                assert!(spun > none, "a spin waits: {spun} ms beside {none}");
+            }
+            // SAFETY: the session and the program's own reference, each dropped once.
+            unsafe {
+                z_session_drop(z_session_move(&mut member));
+                zext_transport_drop(zext_transport_move(transport));
+            }
+            time.end();
         }
     }
 }

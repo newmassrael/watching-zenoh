@@ -38,6 +38,17 @@ use crate::{CoopConfig, EngineHold, Session};
     feature = "udp-listen"
 ))]
 mod last_word;
+// Members whose programs step them between the values they put, in both forms of the engine's calls.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "listen",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "udp-listen"
+))]
+mod told_step;
 
 /// The group every member of the world joins.
 pub(super) const GROUP: &str = "udp/239.7.7.7:7447#iface=lan7";
