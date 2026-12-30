@@ -97,11 +97,20 @@ impl<R> RowCallback for GetSink<R> {
 /// before an end by answer or by deadline still hands it, what the end owes follows it, and the
 /// callback is dropped only once the last call ended.
 fn hand<Abi: EngineCallbacks>(row: &CoopGet<Abi>, reply: &ReplyRef<'_>) {
-    let reply = &ReplyRef {
-        after_loss: cfg!(feature = "advanced") && (reply.after_loss || row.after_loss()),
-        ..*reply
-    };
+    #[cfg(feature = "advanced")]
+    if row.after_loss() {
+        return hand_after_loss(row, *reply);
+    }
     hand_by::<Abi>(row.callback(), row.fate(), row.exposes(), reply);
+}
+
+/// [`hand`] of a reply whose call says it came after a loss.
+#[cfg(feature = "advanced")]
+#[cold]
+#[inline(never)]
+fn hand_after_loss<Abi: EngineCallbacks>(row: &CoopGet<Abi>, mut reply: ReplyRef<'_>) {
+    reply.after_loss = true;
+    hand_by::<Abi>(row.callback(), row.fate(), row.exposes(), &reply);
 }
 
 /// Hand `reply` to `callback`, a get's, as its fate `fate` lets it, with its timestamp where the

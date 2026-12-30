@@ -9349,11 +9349,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     let mut hold = self.held.lend(held, &self.keys);
                     let mut chain = row.held.get();
                     if runs || hold.waits(&chain) {
-                        let reply = &crate::reply_sink::ReplyRef {
-                            after_loss,
-                            ..*reply
-                        };
-                        let kept = hold.queue(&mut chain, reply, &mut place);
+                        let kept = hold.queue(&mut chain, reply, after_loss, &mut place);
                         row.held.set(chain);
                         return match kept {
                             Ok(()) => ReplyAdmitted::Held,

@@ -1633,13 +1633,15 @@ impl<'h, P: Storage> HeldView<'h, P> {
     }
 
     /// Keep `reply` whole in `chain` till the call of its get that runs has returned, after those
-    /// that wait already ([`Self::lend_waiting`]), in `place` where one was taken for it.
+    /// that wait already ([`Self::lend_waiting`]), in `place` where one was taken for it, as one that came
+    /// after a loss where `after_loss` says so ([`ReplyRef::after_loss`]).
     #[cold]
     #[inline(never)]
     pub(crate) fn queue(
         &mut self,
         chain: &mut HeldChain,
         reply: &ReplyRef<'_>,
+        after_loss: bool,
         place: &mut Option<ReplyPlace>,
     ) -> Result<(), HoldRefused> {
         const LOST: &str = "let go of: no room for it to wait for its get's running call";
@@ -1659,6 +1661,9 @@ impl<'h, P: Storage> HeldView<'h, P> {
             if let Err(why) = self.fill_or_free(at, reply, Kept::Waiting) {
                 return Err(self.refuse(why, LOST));
             }
+        }
+        if let Some(row) = self.row_mut(at) {
+            row.after_loss = after_loss;
         }
         let last = self.last_waiting(chain);
         self.link_after(chain, last, at);
@@ -2706,7 +2711,7 @@ mod tests {
         for key in ["x", "y", "z"] {
             assert_eq!(
                 hold.view()
-                    .queue(&mut get, &put(key, b"wait", 9), &mut None),
+                    .queue(&mut get, &put(key, b"wait", 9), false, &mut None),
                 Ok(())
             );
         }
@@ -2729,7 +2734,7 @@ mod tests {
         assert!(hold.view().lend_waiting(&mut get).is_empty());
         assert_eq!(
             hold.view()
-                .queue(&mut get, &put("w", b"wait", 9), &mut None),
+                .queue(&mut get, &put("w", b"wait", 9), false, &mut None),
             Ok(())
         );
         // SAFETY: the hold was not reached since the lend by a reader of these rows.
@@ -2802,12 +2807,14 @@ mod tests {
         assert!(hold.view().told(&get, "t/0", &told(2)), "CONTROL: kept");
         let keys: Vec<_> = (0..HELD_ROWS).map(|n| std::format!("k/{n}")).collect();
         for key in &keys {
-            let queued = hold.view().queue(&mut get, &put(key, b"w", 1), &mut None);
+            let queued = hold
+                .view()
+                .queue(&mut get, &put(key, b"w", 1), false, &mut None);
             assert_eq!(queued, Ok(()), "{key}");
         }
         assert_eq!(
             hold.view()
-                .queue(&mut get, &put("k/late", b"w", 1), &mut None),
+                .queue(&mut get, &put("k/late", b"w", 1), false, &mut None),
             Err(HoldRefused::Full),
             "CONTROL: every row waits"
         );
@@ -2825,14 +2832,18 @@ mod tests {
         let mut get = HeldChain::default();
         for n in 0..HELD_ROWS {
             assert_eq!(
-                hold.view()
-                    .queue(&mut get, &put(&std::format!("k/{n}"), b"w", 1), &mut None),
+                hold.view().queue(
+                    &mut get,
+                    &put(&std::format!("k/{n}"), b"w", 1),
+                    false,
+                    &mut None
+                ),
                 Ok(())
             );
         }
         assert_eq!(
             hold.view()
-                .queue(&mut get, &put("k/late", b"w", 1), &mut None),
+                .queue(&mut get, &put("k/late", b"w", 1), false, &mut None),
             Err(HoldRefused::Full)
         );
         let lent = hold.lend_chain(&mut get);
@@ -2856,8 +2867,12 @@ mod tests {
         let place = hold.view().take_place(1).expect("an empty hold");
         for n in 1..HELD_ROWS {
             assert_eq!(
-                hold.view()
-                    .queue(&mut get, &put(&std::format!("k/{n}"), b"w", 1), &mut None),
+                hold.view().queue(
+                    &mut get,
+                    &put(&std::format!("k/{n}"), b"w", 1),
+                    false,
+                    &mut None
+                ),
                 Ok(())
             );
         }
@@ -2868,7 +2883,7 @@ mod tests {
         let mut placed = Some(place);
         assert_eq!(
             hold.view()
-                .queue(&mut get, &put("k/late", b"w", 1), &mut placed),
+                .queue(&mut get, &put("k/late", b"w", 1), false, &mut placed),
             Ok(())
         );
         assert!(placed.is_none(), "kept in");
