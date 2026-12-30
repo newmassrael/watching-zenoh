@@ -44,6 +44,10 @@ pub struct AskSockets<'a> {
     /// comma-separated: zenoh's `scouting/multicast/interface`, or the one zenoh-pico's `#iface=`
     /// names; `None` for upstream's `auto`, every interface that is up and can carry multicast.
     pub interface: Option<&'a str>,
+    /// Whether `interface` is a locator's `#iface=`, where the word `auto` is the one interface a
+    /// group of that locator is joined on (`wz_session_core::group_locator::IFACE_AUTO`), and not
+    /// the config key's.
+    pub of_locator: bool,
     /// `scouting/multicast/ttl`: the Scout's hop limit, `None` for the system's.
     pub ttl: Option<u32>,
     /// Whether the Scout is looped back to this host's own sockets: the session's

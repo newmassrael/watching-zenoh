@@ -93,6 +93,8 @@ pub struct LookSockets {
     /// `scouting/multicast/interface`: the interfaces the Scout leaves by, each an address or an
     /// interface's name, comma-separated; `None` for upstream's `auto`.
     pub interface: Option<String>,
+    /// See [`AskSockets::of_locator`].
+    pub of_locator: bool,
     /// `scouting/multicast/ttl`: the Scout's hop limit, `None` for the system's.
     pub ttl: Option<u32>,
     /// Whether the Scout is looped back to this host's own sockets: the session's
@@ -350,6 +352,7 @@ impl Lookup {
         state.record.read_chains_by(ask.scout.chains);
         let sockets = AskSockets {
             interface: ask.sockets.interface.as_deref(),
+            of_locator: ask.sockets.of_locator,
             ttl: ask.sockets.ttl,
             loopback: ask.sockets.loopback,
         };
