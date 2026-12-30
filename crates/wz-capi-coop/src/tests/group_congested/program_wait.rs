@@ -40,7 +40,7 @@ mod held;
 
 use crate::tests::group_stack::{member_config, GROUP};
 use crate::tests::sim::{each_seed, SeededEntropy, SetClock, Sim};
-use crate::tests::{app_links, client_config, AppLinks};
+use crate::tests::{app_links, client_config, AppLinks, Stated};
 use crate::EngineHold;
 
 type Links = AppLinks<SeededEntropy>;
@@ -134,6 +134,20 @@ impl Member {
         thread: Option<fn() -> usize>,
         select: impl FnOnce(&mut SessionLimits, &mut SessionPolicy),
     ) -> Self {
+        let quiet = |config: &mut Stated| {
+            config.groups[0].profile.lease_ms = 180_000;
+            config.groups[0].profile.join_interval_ms = 60_000;
+        };
+        Self::stating(seed, thread, quiet, select)
+    }
+
+    /// [`Self::under`], its config changed by `tune`.
+    fn stating(
+        seed: u64,
+        thread: Option<fn() -> usize>,
+        tune: impl FnOnce(&mut Stated),
+        select: impl FnOnce(&mut SessionLimits, &mut SessionPolicy),
+    ) -> Self {
         let sim = Sim::new(seed);
         // A wait nothing ends spends the world's clock, as a host's does.
         sim.spend_idle_waits();
@@ -151,8 +165,7 @@ impl Member {
             no_progress_us: None,
             ..client_config().tx_queue
         };
-        config.groups[0].profile.lease_ms = 180_000;
-        config.groups[0].profile.join_interval_ms = 60_000;
+        tune(&mut config);
         let mut policy = crate::engine::resolve_policy(&config);
         select(&mut config.limits, &mut policy);
         let session = SessionTransport::new(transport.clone(), &config.limits);
@@ -267,6 +280,85 @@ fn a_put_the_programs_full_stack_never_takes_ends_with_its_own_wait() {
             }
             SessionDrive::close(&*member.engine);
         });
+    }
+}
+
+/// A blocking put waits `wait_before_close` and no longer for a stack that takes nothing, whatever the
+/// session has to say to the group meanwhile: its JOINs, each refused, and what a member that asks
+/// again every JOIN's time is answered. CONTROL: the asks were read in the wait. Turned red by a message
+/// of the session's laid in a frame, not taken by the stack, that begins the rest of the group anew.
+#[cfg(all(feature = "threads", feature = "interest-answer"))]
+#[test]
+fn what_the_session_says_lengthens_no_wait_for_the_programs_full_group() {
+    use crate::tests::group_stack::source;
+    use crate::tests::group_wire::beacon;
+    use wz_session_core::frame_encode::encode_frame_with_interest;
+    use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
+
+    /// The member that asks.
+    const ASKS: u8 = 7;
+    const JOIN_MS: u64 = 2_500;
+    for limit_us in [500_000, 1_000_000, 2_000_000, 4_000_000, 5_000_000] {
+        let member = Member::stating(
+            0x5eed_0002,
+            None,
+            |config| {
+                config.tx_queue.wait_before_close_us = limit_us;
+                config.groups[0].profile.lease_ms = 10_000;
+                config.groups[0].profile.join_interval_ms = JOIN_MS;
+            },
+            |_, _| {},
+        );
+        let link = member.stack.link.lock().unwrap().expect("the group");
+        let hand_in = {
+            let transport = member.transport.clone();
+            move |datagram: &[u8]| {
+                transport
+                    .received(link, datagram, Some(&source(ASKS)))
+                    .expect("the transport takes the datagram");
+            }
+        };
+        hand_in(&beacon(ASKS));
+        SessionDrive::read(&*member.engine, false).expect("the session reads");
+        *member.stack.room.lock().unwrap() = 0;
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0_u64));
+        let _steps = {
+            let (engine, clock, asked) = (member.engine.clone(), member.sim.clock(), asked.clone());
+            let next_us = std::cell::Cell::new(clock.now_us() + JOIN_MS * 1_000 / 2);
+            member.sim.beside_stepping(
+                &member.engine,
+                std::rc::Rc::new(move || {
+                    if clock.now_us() >= next_us.get() {
+                        next_us.set(clock.now_us() + JOIN_MS * 1_000);
+                        let nth = asked.get();
+                        let ask = build_interest_exact(
+                            nth + 1,
+                            InterestKinds::SUBSCRIBERS,
+                            true,
+                            false,
+                            None,
+                        );
+                        let ask = ask.expect("an Interest");
+                        hand_in(&encode_frame_with_interest(nth, ask, true));
+                        asked.set(nth + 1);
+                    }
+                    let _ = engine.path_lease_turn(0);
+                    let _ = engine.read_as_its_own(0);
+                }),
+            )
+        };
+        let (sent, took_us) = member.put(b"full", CongestionControl::Block);
+        assert_eq!(sent, Err(FanoutError::Expired), "{limit_us}");
+        assert!(
+            (limit_us..limit_us + 2 * LOOK_US).contains(&took_us),
+            "{limit_us}: waited {took_us} us"
+        );
+        assert_eq!(
+            asked.get() != 0,
+            limit_us > JOIN_MS * 1_000 / 2,
+            "CONTROL: {limit_us}"
+        );
+        SessionDrive::close(&*member.engine);
     }
 }
 
