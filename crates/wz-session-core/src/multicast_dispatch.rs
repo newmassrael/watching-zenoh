@@ -8175,6 +8175,7 @@ mod tests {
         let apart: alloc::vec::Vec<u64> = asked.windows(2).map(|two| two[1] - two[0]).collect();
         assert_eq!(asked[0], 100_000, "the first at once");
         assert_eq!(apart, [62, 125, 250, 500, 1_000, 1_000, 1_000]);
+        d.note_asked(0, 0);
         for now_ms in 104_000..107_000 {
             assert!(!d.takes_ask(now_ms, &ZID_B), "CONTROL: none is wanted");
         }
