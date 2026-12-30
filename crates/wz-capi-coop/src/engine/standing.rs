@@ -81,17 +81,8 @@ impl FacesStanding {
 /// The facts a face's link said of its peer as it came up, kept until the link is lost, so the
 /// loss is told by them, and read as standing while the link's session does.
 pub(super) struct HeldFacts {
-    facts: ZeroOption<UpFacts>,
-    /// Whether the facts held stand for nothing: the link has not come up since it said them, or a
-    /// step of it was seen to end its session.
-    down: bool,
-    /// Whether the link had no room for a column's get, which waits for it to have some
-    /// (`unasked`).
-    #[cfg(wz_asks_again)]
-    unasked: bool,
-    /// Whether the link came to its node once the session's opening was over.
-    #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
-    later: bool,
+    /// The facts, and what is so of the link of [`Self::DOWN`] and the marks after it.
+    facts: ZeroOption<UpFacts, u8>,
     /// How many nodes the session had come to reach with the link's (`GetRoom::nodes_came`), kept
     /// past the link, whose facts tell whether it is up.
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
@@ -100,10 +91,6 @@ pub(super) struct HeldFacts {
     /// ([`Self::has_room_again`]).
     #[cfg(all(wz_asks_again, feature = "listen"))]
     roomed: u32,
-    /// Whether the link came up ahead of the look that carries out what one that came up is owed
-    /// (`Session::bring_up_ahead`), which that look takes (`Self::take_ahead`).
-    #[cfg(all(feature = "listen", feature = "threads"))]
-    ahead: bool,
 }
 
 impl Default for HeldFacts {
@@ -112,18 +99,11 @@ impl Default for HeldFacts {
     // it is written, where this writes the two fields alone.
     fn default() -> Self {
         Self {
-            facts: ZeroOption::NONE,
-            down: false,
-            #[cfg(wz_asks_again)]
-            unasked: false,
-            #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
-            later: false,
+            facts: ZeroOption::none_beside(0),
             #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
             came: 0,
             #[cfg(all(wz_asks_again, feature = "listen"))]
             roomed: 0,
-            #[cfg(all(feature = "listen", feature = "threads"))]
-            ahead: false,
         }
     }
 }
@@ -131,20 +111,45 @@ impl Default for HeldFacts {
 // No facts, of a session that did not end.
 wz_session_core::zero_empty!(HeldFacts {
     facts,
-    down,
-    #[cfg(wz_asks_again)]
-    unasked,
-    #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
-    later,
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
     came,
     #[cfg(all(wz_asks_again, feature = "listen"))]
     roomed,
-    #[cfg(all(feature = "listen", feature = "threads"))]
-    ahead,
 });
 
 impl HeldFacts {
+    /// The facts held stand for nothing: the link has not come up since it said them, or a step of it
+    /// was seen to end its session.
+    const DOWN: u8 = 1;
+    /// The link came to its node once the session's opening was over, kept past the link.
+    const LATER: u8 = 1 << 1;
+    /// The link had no room for a column's get, which waits for it to have some (`unasked`).
+    #[cfg(wz_asks_again)]
+    const UNASKED: u8 = 1 << 2;
+    /// The link came up ahead of the look that carries out what one that came up is owed
+    /// (`Session::bring_up_ahead`), which that look takes (`Self::take_ahead`).
+    #[cfg(all(feature = "listen", feature = "threads"))]
+    const AHEAD: u8 = 1 << 3;
+
+    /// Whether `mark` is so of the link.
+    fn is(&self, mark: u8) -> bool {
+        self.facts.beside() & mark != 0
+    }
+
+    /// Say whether `mark` is so of the link.
+    fn mark(&mut self, mark: u8, so: bool) {
+        let marks = self.facts.beside_mut();
+        *marks = *marks & !mark | if so { mark } else { 0 };
+    }
+
+    /// Whether `mark` was so of the link, which it is no more.
+    #[cfg(any(wz_asks_again, all(feature = "listen", feature = "threads")))]
+    fn take(&mut self, mark: u8) -> bool {
+        let was = self.is(mark);
+        self.mark(mark, false);
+        was
+    }
+
     /// The facts, while the link is up, whether or not its session stands.
     pub(super) fn get(&self) -> Option<&UpFacts> {
         self.facts.as_ref()
@@ -154,7 +159,8 @@ impl HeldFacts {
     /// and whether it did so once the session's opening was over (`later`).
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
     pub(super) fn number(&mut self, came: u32, later: bool) {
-        (self.came, self.later) = (came, later);
+        self.came = came;
+        self.mark(Self::LATER, later);
         #[cfg(wz_asks_again)]
         {
             self.roomed = 0;
@@ -173,20 +179,22 @@ impl HeldFacts {
     #[cfg(wz_asks_again)]
     pub(super) fn leave_unasked(&mut self) -> bool {
         let stands = self.standing().is_some();
-        self.unasked |= stands;
+        if stands {
+            self.mark(Self::UNASKED, true);
+        }
         stands
     }
 
     /// Whether the link had no room for a column's get ([`Self::leave_unasked`]).
     #[cfg(wz_asks_again)]
     pub(super) fn is_unasked(&self) -> bool {
-        self.unasked
+        self.is(Self::UNASKED)
     }
 
     /// Take the word [`Self::leave_unasked`] kept: whether it was.
     #[cfg(wz_asks_again)]
     pub(super) fn take_unasked(&mut self) -> bool {
-        core::mem::take(&mut self.unasked)
+        self.take(Self::UNASKED)
     }
 
     /// The count the link's node is one of `of` by: zero for one that is not, and for the one node in a
@@ -195,7 +203,7 @@ impl HeldFacts {
     pub(super) fn came(&self, of: wz_capi_port::Comers) -> u32 {
         use wz_capi_port::Comers;
         match of {
-            Comers::Opening if self.later => 0,
+            Comers::Opening if self.is(Self::LATER) => 0,
             Comers::Opening | Comers::Later => self.came,
             #[cfg(wz_asks_again)]
             Comers::Roomed => self.roomed,
@@ -208,13 +216,13 @@ impl HeldFacts {
     /// and not of a link lost before that look.
     #[cfg(all(feature = "listen", feature = "threads"))]
     pub(super) fn came_ahead(&mut self) {
-        self.ahead = true;
+        self.mark(Self::AHEAD, true);
     }
 
     /// Whether the link came up ahead of the look that asks ([`Self::came_ahead`]), said once.
     #[cfg(all(feature = "listen", feature = "threads"))]
     pub(super) fn take_ahead(&mut self) -> bool {
-        core::mem::take(&mut self.ahead)
+        self.take(Self::AHEAD)
     }
 
     /// The facts to write what a read of the link adds to them, while the link is up. Whether
@@ -235,7 +243,7 @@ impl HeldFacts {
 
     /// The facts, while the session they were read off stands.
     pub(super) fn standing(&self) -> Option<&UpFacts> {
-        self.facts.as_ref().filter(|_| !self.down)
+        self.facts.as_ref().filter(|_| !self.is(Self::DOWN))
     }
 
     /// Keep what `facts` reads, what the face's link says of its peer, held and not standing until
@@ -246,7 +254,7 @@ impl HeldFacts {
     pub(super) fn say(&mut self, standing: &mut FacesStanding, facts: impl FnOnce() -> UpFacts) {
         self.lose(standing);
         self.facts.insert(facts());
-        self.down = true;
+        self.mark(Self::DOWN, true);
     }
 
     /// The link that said the facts held came up: they stand from now on, and are lent. `None` for
@@ -254,13 +262,13 @@ impl HeldFacts {
     #[inline(always)]
     pub(super) fn stand(&mut self, standing: &mut FacesStanding) -> Option<&UpFacts> {
         let stood = self.standing().is_some();
+        self.mark(Self::DOWN, false);
         let facts = self.facts.as_ref()?;
         if !stood {
             standing.moved(false, true);
             #[cfg(feature = "shared-key-ids")]
             standing.came(facts);
         }
-        self.down = false;
         Some(facts)
     }
 
@@ -281,7 +289,7 @@ impl HeldFacts {
         #[cfg(feature = "shared-key-ids")]
         standing.went(self.standing());
         let was = self.standing().is_some();
-        self.down = self.facts.is_some();
+        self.mark(Self::DOWN, self.facts.is_some());
         standing.moved(was, false);
     }
 
@@ -291,15 +299,8 @@ impl HeldFacts {
         standing.went(self.standing());
         let was = self.standing().is_some();
         self.facts.clear();
-        self.down = false;
-        #[cfg(all(feature = "listen", feature = "threads"))]
-        {
-            self.ahead = false;
-        }
-        #[cfg(wz_asks_again)]
-        {
-            self.unasked = false;
-        }
+        // What the link's coming is numbered by alone is kept past it.
+        *self.facts.beside_mut() &= Self::LATER;
         standing.moved(was, false);
     }
 }
@@ -307,6 +308,28 @@ impl HeldFacts {
 #[cfg(test)]
 mod tests {
     use super::FacesStanding;
+
+    /// The count a link has room again by takes no byte of a face's facts, which hold what they did
+    /// before it and nothing more: the marks lie in the bytes the facts' alignment leaves ahead of
+    /// them. Turned red by a mark or a count of its own beside them.
+    #[cfg(all(wz_asks_again, feature = "listen"))]
+    #[test]
+    fn the_count_of_room_takes_no_byte_of_a_face() {
+        use super::{HeldFacts, UpFacts, ZeroOption};
+        /// The facts as they lay with a byte for each mark and no such count.
+        #[allow(dead_code)]
+        struct Without {
+            facts: ZeroOption<UpFacts>,
+            came: u32,
+            marks: [bool; 4],
+        }
+        assert!(
+            core::mem::size_of::<HeldFacts>() <= core::mem::size_of::<Without>(),
+            "{} bytes, {} without it",
+            core::mem::size_of::<HeldFacts>(),
+            core::mem::size_of::<Without>()
+        );
+    }
 
     /// The count an open leaves as its zeroed image holds it is the count of no face standing.
     /// Turned red by a count whose empty value is not all zero bytes.
