@@ -25,9 +25,10 @@ definition of wz's too).
 `--run` builds, for `TARGET` and the presets, wz's own library (`wz-capi-pico-lib`) and the fixture's,
 laid out outside the checkout with wz under its root a link to this checkout (`pinning_layout`),
 each by the command `capi_library_build.py` resolves, and compares the two (`--compare`): the same
-exported names, the same imported names and libraries, and texts equal up to what the two library
-names differ by (`NAME_TOLERANCE_BYTES` for each byte of that difference, set from the names a
-library records: its file name, its SONAME or export directory, its symbols' file name). Each
+exported names, the same imported names and libraries, and each part of the text equal up to what the
+two library names differ by (`NAME_TOLERANCE_BYTES` for each byte of that difference, set from the names a
+library records: its file name, its SONAME or export directory, its symbols' file name), and, in a
+section that may hold a name, the padding a name's bytes move (`section_allowance`). Each
 library is held to `shipped_names.py` too. Then it builds the fixture once more as a repository checked
 out in another directory, laid out under a path of another length with wz under it a clone of the
 git source below, and holds that library to the same bytes as the first: a path of the place a build
@@ -87,6 +88,9 @@ MANIFEST_REFUSED = (("[profile", "a profile"), ("[patch", "a patch table"), ("ru
                     ("[target.", "a target table"))
 #: The bytes the texts of the two libraries may differ by for each byte their names differ by.
 NAME_TOLERANCE_BYTES = 4
+#: The flags of a section the loader maps to write to, and of one that holds code.
+SHF_WRITE = 0x1
+SHF_EXECINSTR = 0x4
 #: The most lines a difference of the texts is attributed by, sections first (`attribution`).
 ATTRIBUTION_LINES = 60
 #: The flag of a section the loader reads into memory.
@@ -212,17 +216,18 @@ def relocation_findings(directory: pathlib.Path) -> list[str]:
 
 
 def elf_facts_of(data: bytes, nm: str) -> dict:
-    """The exported and imported names, the needed libraries and the text of an ELF library."""
+    """The exported and imported names, the needed libraries and the text of an ELF library: each section
+    that is loaded and not written, with its bytes, its alignment and whether it holds code."""
     with tempfile.NamedTemporaryFile(suffix=".so", delete=False) as tmp:
         tmp.write(data)
     try:
         def names(*flags: str) -> list[str]:
             out = subprocess.run([nm, "-D", *flags, tmp.name], capture_output=True, text=True, check=True).stdout
             return sorted(line.split()[-1] for line in out.splitlines() if line.split())
-        size = subprocess.run(["size", tmp.name], capture_output=True, text=True, check=True).stdout
         return {"exports": names("--defined-only"), "imports": names("--undefined-only"),
                 "needed": sorted(elf_facts.dynamic_facts(data).get("needed", [])),
-                "text": int(size.splitlines()[1].split()[0])}
+                "text": {s.name: (s.size, s.align, bool(s.flags & SHF_EXECINSTR)) for s in elf_facts.sections(data)
+                         if s.flags & SHF_ALLOC and not s.flags & SHF_WRITE}}
     finally:
         os.unlink(tmp.name)
 
@@ -230,7 +235,16 @@ def elf_facts_of(data: bytes, nm: str) -> dict:
 def pe_facts_of(data: bytes) -> dict:
     """The exported and imported names and the text of a DLL, from its own tables."""
     return {"exports": sorted(windows.pe_exports(data)), "imports": sorted(windows.pe_imports(data)),
-            "needed": [], "text": windows.pe_sizes(data)["text"]}
+            "needed": [], "text": {"text": (windows.pe_sizes(data)["text"], 1, True)}}
+
+
+def section_allowance(aligned: int, code: bool, name_difference: int) -> int:
+    """The bytes a section of the text may differ by between libraries whose names differ by
+    `name_difference` bytes. A shorter name before an aligned item moves the padding between the two:
+    everything from the section's last item of its own alignment on moves by a multiple of that
+    alignment, so by less than one alignment past what the names moved. Code holds no name."""
+    names = NAME_TOLERANCE_BYTES * abs(name_difference)
+    return names if code or not names else names + aligned - 1
 
 
 def compare_findings(wz: dict, pinned: dict, name_difference: int) -> list[str]:
@@ -241,10 +255,14 @@ def compare_findings(wz: dict, pinned: dict, name_difference: int) -> list[str]:
             only_wz = sorted(set(wz[key]) - set(pinned[key]))[:5]
             only_pinned = sorted(set(pinned[key]) - set(wz[key]))[:5]
             findings.append(f"{key} differ: wz's alone {only_wz}, the pinned library's alone {only_pinned}")
-    allowed = NAME_TOLERANCE_BYTES * abs(name_difference)
-    if abs(wz["text"] - pinned["text"]) > allowed:
-        findings.append(f"texts differ by {pinned['text'] - wz['text']} bytes (wz {wz['text']}, pinned "
-                        f"{pinned['text']}), more than the {allowed} the names' difference allows")
+    absent = (0, 1, True)
+    for section in sorted({*wz["text"], *pinned["text"]}):
+        (ours, aligned, code), (theirs, their_aligned, their_code) = (
+            side["text"].get(section, absent) for side in (wz, pinned))
+        allowed = section_allowance(max(aligned, their_aligned), code or their_code, name_difference)
+        if abs(ours - theirs) > allowed:
+            findings.append(f"texts differ by {theirs - ours} bytes of {section} (wz {ours}, pinned {theirs}), "
+                            f"more than the {allowed} the names' difference allows there")
     return findings
 
 
@@ -692,12 +710,30 @@ def selftest() -> int:
            lib_name('[package]\nname = "a"\n[lib]\nname = "b"\n') == "b" and lib_name('[package]\nname = "a"\n') is None)
     expect("a root's code lines leave its comments out",
            code_lines("// x\n\nfn a() {}\n  // y\n") == ["fn a() {}"])
-    same = {"exports": ["z_open"], "imports": ["malloc"], "needed": ["libc.so.6"], "text": 1000}
+    same = {"exports": ["z_open"], "imports": ["malloc"], "needed": ["libc.so.6"],
+            "text": {".text": (1000, 64, True), ".rodata": (500, 32, False), ".dynstr": (90, 1, False)}}
+
+    def with_text(**sizes: int) -> dict:
+        text = {name: (sizes.get(name[1:], size), aligned, code) for name, (size, aligned, code) in same["text"].items()}
+        return {**same, "text": text}
+
     expect("two libraries alike up to their names' difference are no finding",
-           compare_findings(same, {**same, "text": 1012}, 3) == []
+           compare_findings(same, with_text(text=1012, dynstr=93), 3) == []
            and compare_findings(same, same, 0) == [])
+    # Red if the padding a shorter name leaves before an aligned item is a finding, if more than one
+    # alignment of it is none, or if the names' difference lets code or a section of no alignment differ so.
+    expect("a name's bytes move the padding of a section of data by less than its alignment, and no more",
+           compare_findings(same, with_text(rodata=468, dynstr=89), 1) == []
+           and [f.split(" (")[0] for f in compare_findings(same, with_text(rodata=464), 1)]
+           == ["texts differ by -36 bytes of .rodata"]
+           and all(len(compare_findings(same, with_text(**moved_to), 1)) == 1
+                   for moved_to in ({"text": 968}, {"dynstr": 58})))
+    expect("names of one length allow no byte, whatever the alignment",
+           len(compare_findings(same, with_text(rodata=501), 0)) == 1)
+    expect("a section one library alone holds is a finding",
+           len(compare_findings(same, {**same, "text": {**same["text"], ".more": (40, 1, False)}}, 1)) == 1)
     expect("another export, import or text past the names' difference is a finding each",
-           len(compare_findings(same, {**same, "exports": ["z_open", "x"], "text": 1100}, 3)) == 2
+           len(compare_findings(same, {**with_text(text=1100), "exports": ["z_open", "x"]}, 3)) == 2
            and "imports differ" in compare_findings(same, {**same, "imports": []}, 0)[0])
     listing = (f"0000 0010 t a[0123456789abcdef]::f\n0010 0020 T {WZ_LIBRARY}_x\n0030 0004 t a::f\n"
                "0040 0008 b a::STATE\n0050 t unsized\n0060 0001 t a::g::h0123456789abcdef\n")
