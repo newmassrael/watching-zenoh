@@ -630,7 +630,7 @@ fn a_reply_on_a_key_the_session_cannot_read_is_told_to_its_get() {
         assert_eq!(answers(), [put(keys[1]), lost]);
         let told = warnings::take();
         assert_eq!(told.len(), 1, "{told:?}");
-        assert!(told[0].contains("on key number"), "{told:?}");
+        assert!(told[0].contains("whose key it does not know"), "{told:?}");
         answers_on(&sim, &engine);
     });
 }

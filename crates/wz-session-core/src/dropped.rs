@@ -162,7 +162,7 @@ impl core::fmt::Display for Dropped {
             ),
             Self::KeyNumber(number) => write!(
                 f,
-                "dropped a message on key number {number}, whose declaration never came"
+                "drops the values of number {number}, whose key it does not know"
             ),
             Self::KeyLength(len) => write!(
                 f,
