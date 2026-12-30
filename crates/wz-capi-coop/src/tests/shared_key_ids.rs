@@ -1982,7 +1982,7 @@ fn a_liveliness_get_hears_the_tokens_of_a_shared_peer_with_and_without_the_dicti
             let client = dialler_with(&sim, &listener, &endpoint, ids, form);
             let (issued, leg) = ask(&client, "lab/**", 0, None);
             assert_eq!(issued, Ok(1), "one leg: the listener");
-            sim.turns_until("the get to end", || leg.lock().unwrap().ended);
+            sim.turns_until("the get to end", || leg.lock().ended);
             assert_eq!(keys(&leg), KEYS, "a client under {form:?} (seed {seed:#x})");
         }
     });

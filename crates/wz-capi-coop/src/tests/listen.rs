@@ -722,23 +722,24 @@ impl OwnerOfOne {
     /// The owner of `session`'s first row, its first turn of it owed.
     fn of(session: &IpEngine) -> Self {
         use crate::engine::owners::{Owned, OwnedRun, PooledSession, RowOwner};
+        use wz_host_sync::Mutex;
         use wz_runtime_coop::session_drive::{AnySet, ReadySet, WaitOn};
 
         /// The links held, each with its key.
         struct AlwaysReady(Mutex<Vec<(WaitOn, usize)>>);
         impl ReadySet for AlwaysReady {
             fn hold(&self, on: WaitOn, key: usize, _room: bool) -> bool {
-                let mut held = self.0.lock().unwrap();
+                let mut held = self.0.lock();
                 held.retain(|(of, _)| *of != on);
                 held.push((on, key));
                 true
             }
             fn let_go(&self, on: WaitOn) {
-                self.0.lock().unwrap().retain(|(of, _)| *of != on);
+                self.0.lock().retain(|(of, _)| *of != on);
             }
             fn wake(&self) {}
             fn wait(&self, keys: &mut [usize], _timeout_ms: u32) -> usize {
-                let held = self.0.lock().unwrap();
+                let held = self.0.lock();
                 let found = keys.iter_mut().zip(held.iter());
                 found.map(|(into, (_, key))| *into = *key).count()
             }
@@ -3638,7 +3639,7 @@ fn passes_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
         config.limits = super::entity_tables::lowered(|limits| limits.select_rx_pool_buffers(pool));
     });
     // Each put with the pass that handed it, which a read of what is there makes several of.
-    let heard: Arc<Mutex<Vec<(usize, Vec<u8>)>>> = Arc::default();
+    let heard: Arc<wz_host_sync::Mutex<Vec<(usize, Vec<u8>)>>> = Arc::default();
     let (into, hears) = (heard.clone(), EngineHold::downgrade(&listener));
     listener
         .declare_entity_on_wire(
@@ -3650,7 +3651,7 @@ fn passes_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     let listener = hears.upgrade().expect("the listener stands");
                     let pass = listener.takes.passes_ended.load(Ordering::SeqCst);
-                    into.lock().unwrap().push((pass, sample.payload.to_vec()));
+                    into.lock().push((pass, sample.payload.to_vec()));
                 }),
             ),
         )
@@ -3672,8 +3673,8 @@ fn passes_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
     }
     let all = usize::from(TURN_PUTS) * usize::from(CLIENTS);
     let mut reads = 0;
-    while heard.lock().unwrap().len() < all {
-        let so_far = heard.lock().unwrap().len();
+    while heard.lock().len() < all {
+        let so_far = heard.lock().len();
         assert!(
             reads < all,
             "every put within as many reads as puts (pool {pool}, seed {seed:#x}): {so_far}"
@@ -3681,7 +3682,7 @@ fn passes_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
         let _ = SessionDrive::read(&*listener, false);
         reads += 1;
     }
-    let heard = heard.lock().unwrap();
+    let heard = heard.lock();
     // From the first pass that handed a put to the last, one that handed none among them.
     let (first, last) = (heard[0].0, heard[all - 1].0);
     let passes: Vec<Vec<u8>> = (first..=last)

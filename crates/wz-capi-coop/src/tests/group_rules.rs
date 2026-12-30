@@ -651,14 +651,14 @@ fn a_governed_group_is_not_asked_for_tokens_on_a_denied_key() {
         assert_eq!(issued, Ok(secret_legs), "the legs on the denied key");
         if secret_legs == 0 {
             assert!(
-                secret.lock().unwrap().ended,
+                secret.lock().ended,
                 "owed no Final of either member, with no turn of theirs"
             );
         }
         let (issued, open) = ask(&first, "lab/open/a", 0, None);
         assert_eq!(issued, Ok(1), "one leg, the group's");
         turns.until("both gets to end", || {
-            open.lock().unwrap().ended && secret.lock().unwrap().ended
+            open.lock().ended && secret.lock().ended
         });
         assert_eq!(keys(&open), ["lab/open/a"]);
         assert_eq!(keys(&secret), secret_keys);
