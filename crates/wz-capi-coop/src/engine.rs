@@ -12976,6 +12976,11 @@ fn narrow_to_target<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
 /// (`zenoh/src/net/routing/hat/peer/queries.rs` @ `fn compute_query_route(`): what a peer that
 /// answers nothing owes the query is its Final alone, which one whose link is not read, as while a
 /// callback of it waits for the query's replies, keeps the query pending for until its deadline.
+///
+/// A query a subscriber's machine asks (`of_column`) goes to a client held south that told of none
+/// too, which upstream leaves out: a client never says that it told all, so one whose link is up and
+/// whose cache is not declared yet is told from one with none by its answer alone, and a history it
+/// was not asked for is asked of the next node that comes, which may be none.
 #[cfg(all(
     feature = "get-asks-answerers",
     any(feature = "listen", feature = "group")
@@ -12984,15 +12989,22 @@ fn narrow_to_target<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
 fn leave_out_the_silent<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     core: &EngineState<L, C, Abi>,
     keyexpr: &str,
+    #[cfg(feature = "advanced")] of_column: bool,
     asked: &mut AskedFaces,
 ) {
+    #[cfg(not(feature = "advanced"))]
+    let of_column = false;
     let _ = asked.narrow(false, |at| {
         core.faces.face(at).is_some_and(|face| {
             face.row
                 .peer
                 .remote_queryables()
                 .answers_query(keyexpr, false)
-                || !told_whole(face)
+                || !(if of_column {
+                    ended_its_declarations(face)
+                } else {
+                    told_whole(face)
+                })
         })
     });
 }
@@ -13006,11 +13018,22 @@ fn leave_out_the_silent<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: E
 fn told_whole<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     face: &FaceLocked<C, L, Abi>,
 ) -> bool {
+    ended_its_declarations(face) || face.facts.get().is_some_and(|facts| facts.client_south)
+}
+
+/// Whether the peer of `face` said that it told all it declared as its link came up.
+#[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
+fn ended_its_declarations<
+    L: CoopLinks + 'static,
+    C: ClockSource + 'static,
+    Abi: EngineCallbacks,
+>(
+    face: &FaceLocked<C, L, Abi>,
+) -> bool {
     face.row
         .peer
         .remote_subscribers()
         .initial_declarations_final()
-        || face.facts.get().is_some_and(|facts| facts.client_south)
 }
 
 #[cfg(all(test, feature = "query", feature = "std"))]
@@ -26523,7 +26546,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     #[cfg(feature = "get-asks-answerers")]
                     if !chosen {
-                        leave_out_the_silent(core, keyexpr, asked);
+                        leave_out_the_silent(
+                            core,
+                            keyexpr,
+                            #[cfg(feature = "advanced")]
+                            hold.is_some(),
+                            asked,
+                        );
                     }
                 }
                 #[cfg(all(feature = "listen", not(feature = "group")))]
