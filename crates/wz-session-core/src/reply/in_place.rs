@@ -215,6 +215,12 @@ impl<'f> ReplyAsk<'f> {
         self.rid
     }
 
+    /// The parts its key was sent with.
+    #[cfg(wz_asked_replies)]
+    pub(crate) fn key(&self) -> ViewedParts<'f> {
+        self.key
+    }
+
     /// Whether it tells an error.
     #[cfg(wz_asked_replies)]
     pub(crate) fn tells_error(&self) -> bool {

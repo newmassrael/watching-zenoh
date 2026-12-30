@@ -20313,16 +20313,37 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// What paces the asks of the peer of this link for what it declares, where the link may have
-    /// lost some of it ([`Self::ask_declarations`]): `None` where it is not asked. The two are to
+    /// What paces the asks of the peer of this link for what the link may have lost of its
+    /// declarations ([`Self::ask_declarations`], [`Self::ask_key`]), the link made again as
+    /// `dialled` or the role of its peer says: a session dials a lost link of its own again, and so
+    /// do a client and a router the links they dialled
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `pub(super) fn closed_session(session: &RuntimeSession) {`,
+    /// `vendor/zenoh-pico/src/transport/unicast/lease.c` @
+    /// `f._fut_fn = _z_client_reopen_task_fn;`). A peer that dialled this session is taken for one
+    /// that does not, as zenoh-pico's is.
+    #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+    #[cold]
+    #[inline(never)]
+    pub fn reask_pace(&self, dialled: bool) -> crate::reask::Pace {
+        crate::reask::Pace::of_link(
+            self.keepalive_interval_ms(),
+            self.adopted_lease_ms(),
+            self.params.limits.declaration_sync_final_timeout_ms() as u64,
+        )
+        .reopening(dialled || matches!(self.peer_whatami_wire(), Some(0 | 2)))
+    }
+
+    /// Whether the peer of this link is asked for what it declares, where the link may have
+    /// lost some of it ([`Self::ask_declarations`]). The two are to
     /// meet as peers, the only pair whose peer answers such an ask whole, and the link to carry both
     /// the ask and its end.
     #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
     #[cold]
     #[inline(never)]
-    pub fn declarations_pace(&self) -> Option<crate::reask::Pace> {
+    pub fn asks_declarations(&self) -> bool {
         use crate::extbound::InterestSent;
-        let asks = cfg!(all(feature = "declare-interest", feature = "alloc"))
+        cfg!(all(feature = "declare-interest", feature = "alloc"))
             && self.meets_remote_as_peer_hat() == Some(true)
             && self.carries_interest(InterestSent::Final)
             && self.carries_interest(InterestSent::Ask {
@@ -20330,14 +20351,75 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 future: true,
                 entities: true,
                 tokens: true,
-            });
-        asks.then(|| {
-            crate::reask::Pace::of_link(
-                self.keepalive_interval_ms(),
-                self.adopted_lease_ms(),
-                self.params.limits.declaration_sync_final_timeout_ms() as u64,
-            )
-        })
+            })
+    }
+
+    /// Ask the peer of this link for the key it declared under `number`, under `interest_id`
+    /// ([`crate::interest_build::build_interest_in_key`]). It asks nothing past its answer, so no
+    /// end of it is sent. An ask the link's egress gate refuses is not sent.
+    #[cold]
+    #[inline(never)]
+    pub fn ask_key(
+        &self,
+        interest_id: u64,
+        number: crate::wire_id::ExprId,
+    ) -> Result<(), SendWireError> {
+        #[cfg(all(feature = "declare-interest", feature = "alloc"))]
+        {
+            #[cfg(wz_egress_gate)]
+            if self.interest_refused(true, false, false, 0, None) {
+                return Err(SendWireError::EgressRefused);
+            }
+            #[cfg(feature = "tx-lend-only")]
+            {
+                let ask = crate::lent_control::interest_in_key(interest_id, number);
+                self.dispatch_interest_lent(&ask, crate::sample::QosLevel::DEFAULT, None)
+            }
+            #[cfg(not(feature = "tx-lend-only"))]
+            {
+                let ask = crate::interest_build::build_interest_in_key(interest_id, number)?;
+                self.dispatch_interest(ask, /*reliable=*/ true)
+            }
+        }
+        #[cfg(not(all(feature = "declare-interest", feature = "alloc")))]
+        {
+            let _ = (interest_id, number);
+            Err(SendWireError::FeatureDisabled)
+        }
+    }
+
+    /// Tell the peer of this link that `number` stands for no key this session declared: the answer
+    /// to an ask for its key ([`Self::ask_key`]) where a declaration is it otherwise
+    /// ([`Self::resend_declare_keyexpr`]). Nothing of the session's is taken back by it.
+    #[cold]
+    pub fn say_no_key(&self, number: crate::wire_id::ExprId) -> Result<(), SendWireError> {
+        #[cfg(all(feature = "declare-keyexpr", feature = "declare-undeclare"))]
+        {
+            self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::UndeclareKeyexpr {
+                mapping_id: number,
+            })
+        }
+        #[cfg(not(all(feature = "declare-keyexpr", feature = "declare-undeclare")))]
+        {
+            let _ = number;
+            Err(SendWireError::FeatureDisabled)
+        }
+    }
+
+    /// End the answer to the Interest `interest_id` of the peer of this link.
+    #[cold]
+    pub fn end_answer(&self, interest_id: u64) -> Result<(), SendWireError> {
+        #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
+        {
+            self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::FinalReply {
+                interest_id,
+            })
+        }
+        #[cfg(not(any(feature = "liveliness-token", feature = "declare-subscriber")))]
+        {
+            let _ = interest_id;
+            Err(SendWireError::FeatureDisabled)
+        }
     }
 
     /// Ask the peer of this link for every subscriber, queryable and token it declares, on every
