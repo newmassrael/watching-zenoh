@@ -2681,6 +2681,10 @@ impl State {
     /// And a second beside it or after it, whose answer brings again what the first brought.
     #[cfg(feature = "engine-host")]
     const REPEATS: Marks = Marks(1 << 4);
+    /// An answer brought a new sample since a history that may have a hole was last asked for again
+    /// ([`Self::asks_holed`]).
+    #[cfg(feature = "engine-host")]
+    const BRINGS: Marks = Marks(1 << 5);
 }
 
 impl State {
@@ -4565,6 +4569,7 @@ impl State {
     fn brought_new(&mut self, tag: SourceTag, now_ms: u64) {
         let (silence_ms, patience_ms) = (self.silence_ms, self.patience_ms);
         self.heard_by = now_ms.saturating_add(u64::from(patience_ms));
+        self.unheard.set(Self::BRINGS, true);
         if silence_ms == 0 || patience_ms == 0 {
             return;
         }
@@ -5054,6 +5059,45 @@ impl State {
         self.asked_more(tag)
     }
 
+    /// A get of a history ended whose answer may lack a sample no number tells
+    /// ([`GetOutcome::Holed`]), of the source `of` names or of every publisher's for none: whether the
+    /// history is asked for again, as it is once and then for as long as the answers bring a new sample,
+    /// each losing others of a burst. One that brought none is counted as one that came short. Not for
+    /// a hole of a source with numbers, which they tell. The gets of more than one need are given up for
+    /// the one asked, as [`Self::silent_every`] gives them up; that of every publisher's is counted.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn asks_holed(&mut self, of: Option<SourceTag>) -> bool {
+        let debt = usize::from(self.marks.has(Self::HISTORY_OWED));
+        let brought = self.unheard.has(Self::BRINGS);
+        let attempt = match of.map(|tag| self.sources.tagged_mut(tag)) {
+            None => &mut self.every_attempt,
+            Some(Some((source, state)))
+                if !matches!(source, SourceKey::Sequenced(_)) || !state.delivers() =>
+            {
+                if state.pending_queries > 1 && state.attempt.step() == 0 {
+                    state.attempt.over();
+                    state.pending_queries = 1;
+                }
+                &mut state.attempt
+            }
+            _ => return false,
+        };
+        if attempt.step() != 0 && !brought {
+            self.count_unheard();
+            return false;
+        }
+        if of.is_none() {
+            if self.global_pending_queries > debt + 1 && attempt.step() == 0 {
+                attempt.over();
+                self.global_pending_queries = debt + 1;
+            }
+            self.global_pending_queries += 1;
+        }
+        attempt.again();
+        self.unheard.set(Self::BRINGS, false);
+        true
+    }
+
     /// What is asked again for the source `tag` names, a get of its own not having reached the node
     /// that keeps it: none for what a subscriber that recovers nothing would ask as a hole, but for what
     /// went for the room.
@@ -5068,7 +5112,7 @@ impl State {
     /// What the source `tag` names lacks: what follows its last sample by its number, or its whole
     /// history where nothing of it was handed on.
     #[cfg(feature = "engine-host")]
-    fn asked_more(&mut self, tag: SourceTag) -> Option<AskedMore> {
+    pub(super) fn asked_more(&mut self, tag: SourceTag) -> Option<AskedMore> {
         let (source, state) = self.sources.tagged_mut(tag)?;
         Some(match source {
             SourceKey::Sequenced(source) if state.delivers() => AskedMore::Hole(RecoveryRequest {
