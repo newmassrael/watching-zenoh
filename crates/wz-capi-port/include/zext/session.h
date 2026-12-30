@@ -142,6 +142,17 @@ typedef struct zext_session_step_report_t {
  *                           over those it sleeps no longer than it can leave
  *                           input unread.
  *
+ * A step reads what is there for it, on every link and group, until nothing
+ * is left or its time is out. One that waits for nothing, with a timeout_ms of
+ * 0 or in a session the application drives, ends where input never runs out
+ * once a millisecond went by and it read 256 batches of a link or a group, so
+ * it returns however fast its peer sends. Input it may have left makes
+ * next_due_ms 0, and the next step goes on with it.
+ * @arm(single-threaded)
+ * zp_read and zp_spin_once read alike, their time the config's read wait; a
+ * zp_read asked for a single batch reads that one.
+ * @arm-end
+ *
  * A program that sends a value at set times gives the step the milliseconds
  * until the next one, 0 where one is due already (ZEXT_DRIVE_LIBRARY):
  *
