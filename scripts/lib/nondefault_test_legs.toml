@@ -2827,10 +2827,12 @@
 "wz-capi-coop:tests::decl_watch:::6863d900 remote-declaration-watch" = ""
 
 # The watches beside a read on another thread, in every schedule the model checker searches
-# (`model`): what a peer declares during a call, and what two peers change while a watch is told
-# what they held (`listen`, whose session dials a second link). The lane's: 21 s through bx, 99 s
+# (`model`): what a peer declares during a call, the end of its initial declarations among it
+# (`declarations-synced-event`), and what two peers change while a watch is told what they held
+# (`listen`, whose session dials a second link). The lane's: 21 s through bx, 99 s
 # with the build (2026-12-29).
 "wz-capi-coop:tests::decl_watch::watched:::a601627f" = "wz-capi-coop|lane|tests::decl_watch::watched::|"
+"wz-capi-coop:tests::decl_watch::watched:::a601627f declarations-synced-event" = ""
 "wz-capi-coop:tests::decl_watch::watched:::a601627f listen" = ""
 "wz-capi-coop:tests::decl_watch::watched:::a601627f model" = ""
 "wz-capi-coop:tests::decl_watch::watched:::a601627f query" = ""
