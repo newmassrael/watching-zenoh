@@ -930,6 +930,18 @@ impl<W: WordCell> RxConduitWords<W> {
         self.ring.store(to_wire(mask), Ordering::Release);
     }
 
+    /// Whether `sn` followed `since` on the reliable channel of `priority`, both numbers it admitted
+    /// or passed: `since` lies further behind the one it admitted last. Read over the whole ring, so a
+    /// `since` more than half of it behind is not taken for one ahead.
+    #[cfg(feature = "codec-frame")]
+    pub(crate) fn follows(&self, priority: crate::qos::Priority, since: Sn, sn: Sn) -> bool {
+        let Some(last) = self.select(priority).row().reliable else {
+            return false;
+        };
+        let behind = |at: Sn| last.wrapping_sub(at) & self.ring();
+        behind(sn) < behind(since)
+    }
+
     /// The `(priority)` conduit, as [`RxConduits::select_mut`] picks it.
     #[inline]
     fn select(&self, _priority: crate::qos::Priority) -> &RxSnWords<W> {
@@ -2252,6 +2264,34 @@ mod tests {
             "the other channel is its own"
         );
         assert_eq!(tx.mint(Priority::DEFAULT, true), 4);
+    }
+
+    /// Of two numbers behind the one a channel admitted last, the one nearer to it follows the other,
+    /// across the seam of the ring and where the older lies more than half of it behind; none follows
+    /// itself. Turned red by a half-window read of the two (`precedes`).
+    #[cfg(feature = "codec-frame")]
+    #[test]
+    fn a_number_follows_another_as_it_lies_nearer_to_the_last_admitted() {
+        use crate::qos::Priority;
+        let mask = mask_from_res(0x00);
+        let rx = RxConduitWords::<core::cell::Cell<u64>>::new(mask);
+        assert!(!rx.follows(Priority::DEFAULT, 1, 2), "nothing admitted");
+        for (last, since, sn, follows) in [
+            (100, 50, 60, true),
+            (100, 60, 50, false),
+            (100, 50, 50, false),
+            (5, 120, 127, true),
+            (5, 2, 127, false),
+            (100, 10, 99, true),
+            (100, 101, 99, true),
+        ] {
+            rx.seed(last + 1);
+            assert_eq!(
+                rx.follows(Priority::DEFAULT, since, sn),
+                follows,
+                "{sn} after {since}, {last} last"
+            );
+        }
     }
 
     /// A member's gates, seeded from a qos JOIN's DISTINCT pair per priority, judge each priority
