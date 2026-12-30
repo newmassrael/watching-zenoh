@@ -1,0 +1,7 @@
+summary = '''
+`zext_open_table_to_text`, in the capability `open-table-tool`, off by default and for a program of the
+build: it tells an open table as text for a person, each thing the table states and, with the value this
+library gives it, each policy and limit it leaves unsaid; no password and no private key is in the text. The
+owner approved this function on 2026-12-31. A library without the capability has no name of it.
+'''
+change = "addition"

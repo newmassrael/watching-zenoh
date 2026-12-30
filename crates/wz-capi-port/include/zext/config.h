@@ -417,6 +417,30 @@ ZEXT_API z_result_t ZEXT_CALL zext_open_table_from_config(
     zext_open_table_flags_t flags);
 #endif
 
+/* Write the table of len bytes at table as text for a person to read, a line for
+ * each thing it says: its revision, the digest of the library that made it, its
+ * flags, then each statement, by the fields it has. A statement this library does
+ * not know is told by its number and its length, and one it does not take is said
+ * to be refused by it, so the text of a table another library made is had too.
+ * After them comes a line for the profile and for each policy and limit the table
+ * leaves unsaid, with the value a session opened from the table by this library
+ * has of it: another library may give another.
+ *
+ * A value the device brings is told by its name. A password, a private key and a
+ * value a locator hides, which no table this library makes holds, are told by
+ * their length. The lines are for reading: a later library may write them
+ * otherwise. table may lie at any address.
+ *
+ * Z_OK; ZEXT_ERR_NULL for a NULL argument; ZEXT_ERR_UNSUPPORTED for a table of a
+ * later revision than this library's or whose head says what it does not know;
+ * Z_EINVAL for bytes that are no table. The string is null on every refusal.
+ * Since revision @abi-revision(open-table-text).
+ * Requires: open-table-tool. Stable. */
+#if defined(ZEXT_FEATURE_OPEN_TABLE_TOOL) && ZEXT_FEATURE_OPEN_TABLE_TOOL == 1
+ZEXT_API z_result_t ZEXT_CALL zext_open_table_to_text(
+    z_owned_string_t *text, const void *table, size_t len);
+#endif
+
 /* ================================================ function types
  *
  * The type of each function above, for a program that looks the function up in
@@ -439,6 +463,9 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_runtime_limits_apply_document_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_open_table_from_config_t)(
     z_owned_slice_t *table, const z_loaned_config_t *config,
     zext_open_table_flags_t flags);
+/* Since revision @abi-revision(open-table-text). */
+typedef z_result_t (ZEXT_CALL *zext_pfn_open_table_to_text_t)(
+    z_owned_string_t *text, const void *table, size_t len);
 
 #ifdef __cplusplus
 }

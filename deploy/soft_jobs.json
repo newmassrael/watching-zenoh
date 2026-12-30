@@ -177,6 +177,19 @@
     },
     {
       "workflow": ".github/workflows/platform.yml",
+      "job": "capi-examples",
+      "step": "example, a session opened from constant bytes (observed)",
+      "kind": "continue-on-error",
+      "why_soft": "a new example of the C API: a session opened from a table a config was made into, its port brought by the device; the one step of the job built with a capability the package's build has not; neither host's hosted run of it has been read yet",
+      "gate_when": "the step reads green on two consecutive main runs on the Linux and the Windows row; then it drops continue-on-error like the other example steps of the job",
+      "promote_after_green": 2,
+      "allowed_consecutive_red": 1,
+      "declared": "2026-12-31",
+      "expires": "2027-03-01",
+      "note": "added before any hosted run of it"
+    },
+    {
+      "workflow": ".github/workflows/platform.yml",
       "job": "pico-upstream-windows-single-thread",
       "step": null,
       "kind": "continue-on-error",
