@@ -466,8 +466,8 @@ on a finding.
   strings, the package's own name, every one, the package's own words alone apart (its libraries,
   its header, its crate and the licence it carries). `--build` refuses such a package and `--test`,
   `--verify` and `--release` find it.
-  wz's headers are written in wz's default names and packaged in the package's (`copy_text_named`),
-  so a header names wz's header by the name the package gives it. A header, an example and a
+  wz's headers and the examples are written in wz's default names and packaged in the package's
+  (`copy_text_named`), so each names wz's header by the name the package gives it. A header, an example and a
   configuration document each hold the text of the package's threading arm alone (`copy_packaged`,
   `capi_headers.arm_text`), and `--check` refuses one that names an arm, apart from a text that arm's
   packages alone carry (`carried_texts`, `capi_headers.arm_findings`). `--dll-repro` builds the DLL twice
@@ -5296,18 +5296,10 @@ def copy_packaged(src: pathlib.Path, dst: pathlib.Path, multi: bool, numbers: ca
 
 def copy_text_named(src: pathlib.Path, dst: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool,
                     numbers: capi_headers.Numbers | None = None) -> None:
-    """`copy_packaged` of a header, written in wz's default names, with the package's names in it
+    """`copy_packaged` of a header or an example, written in wz's default names, with the package's names in it
     (`named_text`), so it names no file the package does not carry, and its licence tags with the
     package's (`licensed_text`)."""
     copy_packaged(src, dst, multi, numbers, lambda text: licensed_text(named_text(text, naming), licensing))
-
-
-def copy_example(src: pathlib.Path, dst: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool,
-                 numbers: capi_headers.Numbers | None = None) -> None:
-    """`copy_packaged` of an example, its `#include` of wz's own header written with the package's name
-    for it (`with_ext_header`) and its licence tags with the package's (`licensed_text`)."""
-    copy_packaged(src, dst, multi, numbers,
-                  lambda text: licensed_text(with_ext_header(text, naming.ext_header), licensing))
 
 
 def shipped_text_findings(stage: pathlib.Path, rule: shipped_names.Rule, naming: Naming) -> list[str]:
@@ -5369,7 +5361,7 @@ def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing
             licensed_notes(dll_notes(named_text(usage, naming), package_dll(naming)), licensing),
             encoding="utf-8", newline="\n")
     for src in package_examples(multi) if statement is None else build_examples(multi, statement)[0]:
-        copy_example(src, stage / "examples" / src.name, naming, licensing, multi, numbers)
+        copy_text_named(src, stage / "examples" / src.name, naming, licensing, multi, numbers)
 
 
 def carried_texts() -> dict[pathlib.Path, tuple[str, ...]]:
@@ -10745,16 +10737,23 @@ def selftest() -> int:
         # carries of them keeps those line ends, renamed or not.
         crlf = pathlib.Path(tmp) / "src" / "crlf.h"
         crlf.write_bytes(b'/* zext.h */\r\n#include "zext.h"\r\n')
-        crlf_kept, crlf_named, crlf_example = (pathlib.Path(tmp) / where / "crlf.h"
-                                               for where in ("kept-crlf", "named-crlf", "example-crlf"))
+        crlf_kept, crlf_named = (pathlib.Path(tmp) / where / "crlf.h" for where in ("kept-crlf", "named-crlf"))
         copy_text_named(crlf, crlf_kept, Naming(), licensing, True)
         copy_text_named(crlf, crlf_named, renamed, licensing, True)
-        copy_example(crlf, crlf_example, renamed, licensing, True)
-        expect("a header and an example of CRLF line ends are packaged with them, under the default names and the "
-               "package's",
+        expect("a text of CRLF line ends is packaged with them, under the default names and the package's",
                crlf_kept.read_bytes() == crlf.read_bytes()
-               and crlf_named.read_bytes() == b'/* pinned_ext.h */\r\n#include "pinned_ext.h"\r\n'
-               and crlf_example.read_bytes() == b'/* zext.h */\r\n#include "pinned_ext.h"\r\n')
+               and crlf_named.read_bytes() == b'/* pinned_ext.h */\r\n#include "pinned_ext.h"\r\n')
+        # Red where an example names wz's header, in its include or in its comments, by a name the package
+        # gives no file.
+        named_examples: dict[str, str] = {}
+        for multi in THREAD_WORDS:
+            named_stage = pathlib.Path(tmp) / f"staged-renamed-{multi}"
+            stage_source_texts(named_stage, renamed, CHECK_LICENSING, multi, None, None)
+            named_examples |= {path.name: path.read_text(encoding="utf-8") for path in (named_stage / "examples").iterdir()}
+        expect("every example of a package that renames wz's header names it by the package's name alone",
+               TRANSPORT_EXAMPLE.name in named_examples
+               and "plus pinned_ext.h, linked" in named_examples[TRANSPORT_EXAMPLE.name]
+               and not [name for name, text in named_examples.items() if named_text(text, renamed) != text])
         # Red where a package's headers are staged for no arm, or for the other one.
         armed = pathlib.Path(tmp) / "src" / "armed.h"
         armed.write_bytes(b"/* zext.h\n * @arm(multi-threaded)\n * m\n * @arm-end\n"
@@ -10765,11 +10764,6 @@ def selftest() -> int:
         expect("a header is packaged with the text of the package's threading arm alone, and without its marks",
                arm_copies[True].read_bytes() == b"/* pinned_ext.h\n * m\n */\n"
                and arm_copies[False].read_bytes() == b"/* pinned_ext.h\n * s\n */\n")
-        for multi, copied in arm_copies.items():
-            copy_example(armed, copied, renamed, licensing, multi)
-        expect("and so is an example, whose comments keep the names they are written in",
-               arm_copies[True].read_bytes() == b"/* zext.h\n * m\n */\n"
-               and arm_copies[False].read_bytes() == b"/* zext.h\n * s\n */\n")
         armed.write_bytes(b"/* @arm(multi-threaded) */\n")
         try:
             copy_packaged(armed, arm_copies[True], True)
@@ -11233,7 +11227,7 @@ def selftest() -> int:
            all(f"{SINGLE_THREAD_EXAMPLE.stem} {role} <port>" in single_source
                for role in PAIRED_EXAMPLES[SINGLE_THREAD_EXAMPLE.name])
            and "#if Z_FEATURE_MULTI_THREAD == 0" in single_source)
-    expect("a C source's include of wz's header takes the package's name for it, and its prose does not",
+    expect("a C source compiled against a package takes its name for wz's header in the include, and its prose does not",
            with_ext_header('#include "zext.h"\n#  include <zext.h>\n/* zext.h */\n', "p.h")
            == '#include "p.h"\n#  include <p.h>\n/* zext.h */\n')
     expect("a manifest's libraries and wz's header are its own, or its form's defaults",
