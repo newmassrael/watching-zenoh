@@ -25,3 +25,4 @@ sources = [
 TakesOtherVersion = "fail"
 Silent = "fail"
 NoUpperTester = "inconc"
+RefusesLink = "fail"

@@ -8,8 +8,8 @@
   upper tester gets a/* with the consolidation monotonic, by which each reply is given as it comes.
   Once the reply of a Response on a/b has been given, the lower tester sends a Response on a/c that
   carries an extension of an id the base does not define with M set, and one on a/d in a Frame of its
-  own. The reply on a/c must not be given: that on a/d comes, or none does where the implementation
-  ended the session over the Response.
+  own. The reply on a/c must not be given: that on a/d comes, or, where the implementation ended the
+  session over the Response, none does or an error of the implementation's own.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -36,6 +36,7 @@
   <sce:import kind="test-template" src="../templates/send_response.scxml" as="SendResponse"/>
   <sce:import kind="test-template" src="../templates/send_response_mandatory_ext.scxml" as="SendResponseMandatoryExt"/>
   <sce:import kind="test-template" src="../templates/reply_of.scxml" as="ReplyOf"/>
+  <sce:import kind="test-template" src="../templates/reply_error_any.scxml" as="ReplyErrorAny"/>
   <sce:import kind="test-template" src="../templates/reply_end_of.scxml" as="ReplyEndOf"/>
   <sce:test-port id="ut" type="TmpPort"/>
   <sce:test-port id="link" type="WirePort"/>
@@ -135,6 +136,11 @@
                       reason="'it took a message with a mandatory extension it does not know'"/>
     </transition>
     <transition sce:receive="ut" sce:test-template="ReplyOf" sce:template-args="get_handle last_expr last"
+                target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="pass"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="ReplyErrorAny" sce:template-args="get_handle"
                 target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="pass"/>
