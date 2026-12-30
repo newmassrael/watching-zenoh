@@ -1535,4 +1535,69 @@ mod groups {
             }
         });
     }
+
+    /// A querier's get is asked on a group none of whose members declared a queryable, under each
+    /// scope that judges by declarations, as a publisher's put is sent there: the declaration may be
+    /// lost unseen. The CONTROL is the matching status, which says no member answers. Turned red by a
+    /// filter that holds a get back from a group for want of a member's declaration
+    /// (`FilterJudging::grouped`), or by a get whose legs leave the group out
+    /// (`Session::issue_order`).
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_queriers_get_is_asked_on_a_group_whose_members_declared_no_queryable() {
+        use wz_capi_port::ReplyCallback;
+        use wz_session_core::reply_sink::ReplyRef;
+        // What the get alone says: the filter's Interest names the key too.
+        const ASKED: &[u8] = b"undeclared=asked";
+        each_seed(|seed| {
+            for scope in [
+                WriteFilterScope::Session,
+                WriteFilterScope::Link,
+                WriteFilterScope::PeerTold,
+            ] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let [querier, silent] =
+                    [1, 2].map(|id| member(&turns, &network, id, scope, GroupDeclarations::Mapped));
+                let filter = querier
+                    .declare_write_filter(
+                        FilterPlane::Queryables {
+                            complete_required: false,
+                        },
+                        KEY,
+                        &WireKey::literal(),
+                        None,
+                        Locality::Remote,
+                        None,
+                    )
+                    .expect("a session with ids left declares")
+                    .id;
+                turns.for_ms(200);
+                assert!(
+                    querier.write_filter_active(filter),
+                    "CONTROL: {scope:?}: no member declared a queryable"
+                );
+                assert!(!querier.write_filter_holds_back(filter), "{scope:?}");
+                let opts = super::super::get::remote_get().with_parameters_lent(ASKED);
+                let issued = querier.issue_get(
+                    &wz_capi_port::GetOrder {
+                        filter: Some(filter),
+                        ..wz_capi_port::GetOrder::plain(
+                            KEY,
+                            &WireKey::literal(),
+                            wz_capi_port::GetOf::Query(opts.ask()),
+                        )
+                    },
+                    None,
+                    ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+                );
+                assert_eq!(issued, Ok(1), "{scope:?}: one leg, the group");
+                turns.until("the get to leave on the group", || {
+                    carried(&network, 1, ASKED)
+                });
+                SessionDrive::close(&*silent);
+                SessionDrive::close(&*querier);
+            }
+        });
+    }
 }
