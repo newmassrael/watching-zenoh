@@ -1605,6 +1605,15 @@ group-link-once = [
     "wz-capi-coop?/group-link-once",
     "wz-session-core/carries-group-link-once",
 ]
+# `group-key-form`: the keys of what a session says to its groups named by the list its nodes share,
+# for sessions whose policy of the same name is `shared` (`wz-capi-coop`'s feature of that name).
+# Off, as zenoh-pico names keys on a group, the library names each whole there or by a declaration.
+group-key-form = [
+    "multicast-transport",
+    "shared-key-ids",
+    "wz-capi-coop?/group-key-form",
+    "wz-session-core/carries-group-key-form",
+]
 # `rx-key-plans`: the receive key plans (`wz-capi-coop`'s `rx-key-plans`): a Push that names a key
 # its peer declared reaches the subscribers the plan in the alias's row names, compiled again only
 # after a subscriber came or went, and matches no subscriber's key. Off, as zenoh-pico matches each
@@ -2213,6 +2222,7 @@ pinning-lock = [
     "multicast-loopback",
     "multicast-beside-unicast",
     "group-link-once",
+    "group-key-form",
     "connect-joins-group",
     "group-shared-port",
     "session-groups",

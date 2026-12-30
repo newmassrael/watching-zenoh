@@ -49,7 +49,19 @@
  * ZEXT_ERR_MESSAGE_DESERIALIZATION_FAILED for a length that does not decode.
  * z_open answers ZEXT_ERR_TRANSPORT_OPEN_SN_RESOLUTION, named here since
  * revision @abi-revision(open-sizes-code), when the far end's answer states a
- * resolution or a batch size larger than the ones it was asked for. */
+ * resolution or a batch size larger than the ones it was asked for.
+ * @arm(multi-threaded)
+ * What the system refuses of a mutex, a condvar or a task has one code on
+ * every host, where zenoh-pico's differ between Windows and a POSIX host:
+ * ZEXT_ERR_SYSTEM_GENERIC for z_mutex_try_lock of a mutex already held, for
+ * a z_condvar_wait or z_condvar_wait_until the system failed (Z_ETIMEDOUT is
+ * the deadline), and for a refused z_task_join or z_task_detach;
+ * ZEXT_ERR_SYSTEM_TASK_FAILED for a z_task_init the system gave no thread.
+ * On Windows the attr of z_task_init is not read: zenoh-pico's z_task_attr_t
+ * is a void * there, with no place for a stack size, and a task takes the
+ * stack the program's own executable states.
+ * @arm-end
+ */
 #define ZEXT_ERR_GENERIC (-128)                   /* _Z_ERR_GENERIC */
 #define ZEXT_ERR_NULL (-127)                      /* _Z_ERR_NULL */
 #define ZEXT_ERR_FAILED_TO_SPAWN_TASK (-121)      /* _Z_ERR_FAILED_TO_SPAWN_TASK */

@@ -1537,11 +1537,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.requests_wait() || self.row.words.owes.word().keeps_requests()
     }
 
-    /// Keep `to`, the Final of a Request this sink's read refused for want of a row, in the mark of
-    /// its face (`owed::OwedAnswers::keep_refused`), with no lock and no wait: sent with what else
+    /// Keep `to`, the Final of a Request this sink's read refused for want of a row, among the Finals
+    /// the rows owe where they have a place for it (`FinalHolds::keep_end`), and elsewhere in the mark
+    /// of its face (`owed::OwedAnswers::keep_refused`), with no wait: sent with what else
     /// the reader owes the face's link (`Session::send_answers_owed`), and the link's read stopped
-    /// until it is (`Session::reads_stop_for_room`). One a group's mark has no slot for is dropped
-    /// and counted as its congestion drops a reply.
+    /// while its mark keeps one (`Session::reads_stop_for_room`). A group's is kept in its mark, and
+    /// one the mark has no slot for is dropped and counted as its congestion drops a reply.
     #[cfg(wz_owes_answers)]
     fn keep_refused(&self, to: wz_session_core::query_plane::UnsentFinal) {
         debug_assert_eq!(
@@ -1553,6 +1554,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let dropped = self.group.is_some();
         #[cfg(not(feature = "group"))]
         let dropped = false;
+        if !dropped && self.engine.keep_end(&self.row.words.owes, &to) {
+            return;
+        }
         self.engine
             .answers_owed
             .keep_refused(&self.row.words.owes, to, dropped);
@@ -1977,6 +1981,39 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
+    /// Name the key of `message`, which `record` lent, by its text where the member that sent it
+    /// named it by a number: the router's tables hold the numbers of no member and no list of keys. A
+    /// number that names no key here is left, and the router reads none by it either.
+    #[cfg(all(feature = "group", feature = "router"))]
+    fn name_whole(
+        &mut self,
+        record: &InPlaceRecord<'_, '_>,
+        message: &mut wz_session_core::network_message::NetworkMessage,
+    ) {
+        use wz_session_core::judged::JudgedKey;
+        use wz_session_core::network_message::NetworkMessage;
+        let facts = wz_session_core::judged::JudgedFacts::of_record(record);
+        let Some(key @ JudgedKey::Wire { id: 1.., .. }) = facts.key() else {
+            return;
+        };
+        let (face, sender) = (self.records.face, record.sender());
+        let mut text = None;
+        self.under_hold(|core| text = core.hand().member_key(face, sender, key));
+        let Some(text) = text else {
+            return;
+        };
+        // Refused only for a text past what a wireexpr holds, which no table of the session keeps.
+        let _ = match message {
+            NetworkMessage::Push(push) => {
+                wz_session_core::push_build::set_push_keyexpr_literal(push, &text)
+            }
+            NetworkMessage::Request(request) => {
+                wz_session_core::request_build::set_request_keyexpr_literal(request, &text)
+            }
+            _ => Ok(()),
+        };
+    }
+
     /// Route `record` where it is a Push or a Request a member sent on a group the engine's router
     /// holds (`Session::routes_groups`), as the router routes what its multicast face brings in
     /// (`FaceRouter::route_mcast_ingress` and `route_mcast_ingress_request`): to the session it
@@ -2003,9 +2040,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let Some(router) = engine.router() else {
             return false;
         };
-        let Some(message) = record.to_message() else {
+        let Some(mut message) = record.to_message() else {
             return true;
         };
+        self.name_whole(record, &mut message);
         #[cfg(feature = "threads")]
         self.let_go();
         match &message {
@@ -2448,7 +2486,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
             };
             if group.notes.note_answered(sender, id, unsaid) {
-                group.answered = u32::try_from(sender).unwrap_or_default();
+                group.answered =
+                    u32::try_from(wz_session_core::wire_id::sender_tag(sender)).unwrap_or_default();
             }
         }
     }
@@ -11504,13 +11543,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &mut self,
         state: &mut EngineState<L, C, Abi>,
         at: usize,
-        _row: usize,
-    ) -> Refusal {
+        row: usize,
+    ) -> Option<(EndpointAt, Refusal)> {
         // A join whose first JOIN did not leave: its link did not open.
         #[cfg(feature = "group")]
         if self.is_group() {
             self.end_join(state, at);
-            return Refusal::GroupLinkDidNotOpen;
+            let group = super::group::NthGroup::at_place(at)
+                .map_or(EndpointAt::Unnamed, |nth| EndpointAt::Group(nth.row()));
+            return Some((group, Refusal::GroupLinkDidNotOpen));
         }
         if let Some(records) = records_of(self.slot) {
             records.actions.tell_answer_given_up();
@@ -11519,6 +11560,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // which the session keeps and the face's view of the link does not; a link no session was
         // written for was told no end.
         let loss = records_of(self.slot).and_then(|records| records.actions.handshake_loss());
+        // The count the link was refused for is its place's in the admission, let go of below.
+        #[cfg(feature = "link-capacity")]
+        let full = records_of(self.slot).and_then(|records| records.actions.port_refused());
         // Let go of now and not with the link's parts, which another holder of the row's place may
         // drop later: a link of the peer's that waited for this one is answered by its end.
         #[cfg(feature = "link-admission")]
@@ -11537,6 +11581,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .engine
             .transport
             .end_handshake(&mut state.faces, at, loss);
+        let endpoint = match state.faces.get(at).map(|place| place.life.role()) {
+            // The link names its peer while the row holds it. A link no session was written for has
+            // no handshake to end.
+            #[cfg(feature = "listen")]
+            Some(LinkRole::Taken) => {
+                if wz_session_core::diag::Doublings::TELLS {
+                    if let Some(records) = records_of(self.slot) {
+                        records.actions.with_link_ends(|ends| {
+                            tell_taken_ended(
+                                state,
+                                ends,
+                                why,
+                                #[cfg(feature = "link-capacity")]
+                                full,
+                            );
+                        });
+                    }
+                }
+                None
+            }
+            Some(LinkRole::Attached) => Some(EndpointAt::Named),
+            _ => Some(EndpointAt::Dial(row)),
+        };
         self.face.drop_recorded_link(
             state,
             self.slot,
@@ -11547,7 +11614,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if dialled {
             self.engine.answer_links_that_wait(state);
         }
-        why
+        endpoint.map(|endpoint| (endpoint, why))
     }
 
     #[cfg(feature = "call-cause")]
@@ -21473,7 +21540,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// whose room the maker of an answer waits to go on with it, waits for as long as it lives
     /// (`answered::Answered::stands_at`, `answered::Answered::awaits_room`), one that waits past the
     /// session's table among them, which the ask for the room tells of alone.
-    /// Where not `begins` and no wait stands, none begins and the link is due at once.
+    /// Where not `begins` and no wait stands, none begins and the link is due at once. One that owes
+    /// only a Final its mark keeps, whose wait was settled, is due a look later: a row that comes free
+    /// lets its read go on (`Self::write_owed`), which nothing on the link tells of.
     #[cfg(wz_owes_answers)]
     fn owed_until(
         &self,
@@ -21489,6 +21558,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             face.end_owed_wait();
             return u64::MAX;
+        }
+        if face.words.owes.word().waits_for_row() {
+            face.end_owed_wait();
+            return now_us.saturating_add(wz_runtime_coop::session_drive::LOOK_US);
         }
         if !begins && !face.words.owes.word().waits_room() {
             return now_us;
@@ -21649,13 +21722,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Keep the Final `of`, which no row holds, among those the rows owe (`FinalHolds::keep_end`), the
+    /// face of `owes` marked as owed it: whether there was a place for it.
+    #[cfg(wz_owes_answers)]
+    fn keep_end(
+        &self,
+        owes: &owed::OwesMark,
+        of: &wz_session_core::query_plane::UnsentFinal,
+    ) -> bool {
+        let kept = self.plane.with_holds(|holds| holds.keep_end(of));
+        if kept {
+            self.answers_owed.mark_row(owes);
+        }
+        kept
+    }
+
     /// Send what place `at` is owed (`Self::write_owed`) under its face's send place, what is
     /// left of it marked on its face. A place whose link has no room keeps the rest; one whose wait for room is spent
     /// (`DirectFace::owed_spent`) has each sent past its wait, which the session's expiry policy
     /// settles (`RoomAsk::Spent`), counted. A Final left in its row, and the Err before it, is not let
     /// go of then: it is all that tells the requester its get is over, so once the policy settled
     /// its wait it waits on for as long as the link lives, holding nothing else back
-    /// (`owed::OwedAnswers::mark_late`). Nor is a reply held, which its maker was told went, on a
+    /// (`owed::OwedAnswers::mark_late`). So does one the face's mark keeps for want of a row, which
+    /// holds the link's read back alone (`owed::Debts::waits_for_row`). Nor is a reply held, which its maker was told went, on a
     /// session that such an expiry keeps; one whose link went first is that link's loss. What its place holds another session than its query
     /// came on for, or no link, is let go of and counted as dropped (`QueryPlane::note_stale`).
     /// Where another thread may hold them, the session's send lock and the face's send place are
@@ -21751,7 +21840,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !all && rows && ask != RoomAsk::Spent {
                 self.answers_owed.mark_row(&face.words.owes);
             } else if !all
-                && (rows || late || ask == RoomAsk::Spent && face.words.owes.holds_replies())
+                && (rows
+                    || late
+                    || ask == RoomAsk::Spent
+                        && (face.words.owes.holds_replies()
+                            || face.words.owes.word().holds_final()))
             {
                 self.answers_owed.mark_late(&face.words.owes);
                 // Its wait was settled: what the link owes from here begins one of its own, spent at
@@ -22102,6 +22195,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 (false, false) => final_ask,
                 (false, true) => RoomAsk::Tries,
             };
+            // One no row holds is let go of no sooner than one its row does.
+            let on_link = matches!(on, Some(OwedOn::Link(_)));
+            let (spent, asked) = match kept {
+                Some(_) if on_link && reply.is_none() => (asked == RoomAsk::Spent, RoomAsk::Tries),
+                _ => (in_row && final_ask == RoomAsk::Spent, asked),
+            };
             // What the wait of the one sent came to, whichever way it asks the link.
             let waited = if reply.is_some() { ask } else { asked };
             let sent = if let Some((mark, _)) = reply {
@@ -22148,7 +22247,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // Why a query was refused, or that its answer was cut, leaves before its Final, asking
                 // for the room a reply does: in the share kept for a Final it could hold it with the
                 // Final behind it.
-                let err_ask = if in_row { asked } else { ask };
+                let err_ask = if in_row || on_link { asked } else { ask };
                 let told = match on {
                     Some(on) if untold => match ReplyParts::cut(of.rid(), of.qos()) {
                         Some(cut) => tell_err(on, &cut, err_ask),
@@ -22161,9 +22260,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     _ => owed::Sent::Took,
                 };
                 if told == owed::Sent::Took {
-                    match kept_by {
+                    match kept_by.filter(|_| kept.is_some()) {
                         Some(mark) if of.is_refusal() => mark.refusal_told(),
-                        _ if untold => self.plane.with_holds(|holds| holds.cut_told(&of)),
+                        _ if untold || of.is_refusal() => {
+                            self.plane.with_holds(|holds| holds.cut_told(&of));
+                        }
                         _ => {}
                     }
                 }
@@ -22184,10 +22285,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 #[cfg(not(feature = "replay-cache"))]
                 let _ = short;
-                if let (true, owed::Sent::NoRoom, RoomAsk::Spent, Some(OwedOn::Link(actions))) =
-                    (in_row, sent, final_ask, on)
-                {
+                if let (true, owed::Sent::NoRoom, Some(OwedOn::Link(actions))) = (spent, sent, on) {
                     self.settle_late(actions, &of);
+                }
+                // A row that came free since takes it, and the read it held back goes on.
+                if let (owed::Sent::NoRoom, true, Some(mark)) = (sent, on_link, kept_by) {
+                    let first = kept.and_then(|_| mark.first_refused());
+                    if first.is_some_and(|of| self.keep_end(mark, &of)) {
+                        self.answers_owed.pop_refused(mark);
+                    }
                 }
                 if sent != owed::Sent::NoRoom {
                     match kept_by.filter(|_| kept.is_some()) {
@@ -29726,15 +29832,8 @@ fn tell_unplaced<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>(
     so_far: u32,
 ) {
     use wz_session_core::link::BoxedLinkDriver as _;
-    let what = "the session does not take it";
-    let tell = |why: core::fmt::Arguments<'_>| match opened.sink().link_ends() {
-        Some(ends) => crate::host_refusal::tell(
-            format_args!("link from {}", ends.kind.locator_text(ends.dst)),
-            what,
-            why,
-        ),
-        None => crate::host_refusal::tell(format_args!("a link"), what, why),
-    };
+    let tell =
+        |why: core::fmt::Arguments<'_>| tell_of_link(opened.sink().link_ends(), NOT_TAKEN, why);
     match max_faces {
         Some(most) => tell(format_args!(
             "none of its max_faces {most} is free; {so_far} so far"
@@ -29743,6 +29842,67 @@ fn tell_unplaced<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>(
             "as many handshakes as its accept_pending admits are under way; {so_far} so far"
         )),
     }
+}
+
+/// What the log says of a link the session has no room for, as it is taken off its port or in its
+/// handshake.
+#[cfg(feature = "listen")]
+const NOT_TAKEN: &str = "the session does not take it";
+
+/// Say in the log that the link of `ends`, taken off a port, came to `what`, for `why`: named by its
+/// peer's locator, where its driver knows it.
+#[cfg(feature = "listen")]
+#[cold]
+#[inline(never)]
+fn tell_of_link(
+    ends: Option<wz_session_core::link::LinkEnds<'_>>,
+    what: &str,
+    why: core::fmt::Arguments<'_>,
+) {
+    match ends {
+        Some(ends) => crate::host_refusal::tell(
+            format_args!("link from {}", ends.kind.locator_text(ends.dst)),
+            what,
+            why,
+        ),
+        None => crate::host_refusal::tell(format_args!("a link"), what, why),
+    }
+}
+
+/// Say in the log that the handshake of the link of `ends`, taken off a port, ended for `why`: one
+/// refused for the count of links its address states, `full`, by that count at the first such link of
+/// the address and at each doubling, as a link past the session's faces is (`tell_unplaced`), and
+/// any other by its own end.
+#[cfg(feature = "listen")]
+#[cold]
+#[inline(never)]
+fn tell_taken_ended<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    state: &mut EngineState<L, C, Abi>,
+    ends: Option<wz_session_core::link::LinkEnds<'_>>,
+    why: Refusal,
+    #[cfg(feature = "link-capacity")] full: Option<wz_session_core::link_admission::PortFull>,
+) {
+    #[cfg(feature = "link-capacity")]
+    if let Some(full) = full {
+        let (row, most) = (usize::from(full.port), full.most);
+        let transport = &mut state.engine.transport;
+        if let Some(so_far) = transport.links.count_full(row) {
+            let address = transport.endpoints.listen_locator(row);
+            tell_of_link(
+                ends,
+                NOT_TAKEN,
+                format_args!("none of the max_links {most} of {address} is free; {so_far} so far"),
+            );
+        }
+        return;
+    }
+    #[cfg(not(feature = "link-capacity"))]
+    let _ = state;
+    tell_of_link(ends, "its handshake ended", format_args!("{}", why.told()));
 }
 
 /// Tell the peer of `opened`, a link taken off a port that the session has no room for, why it

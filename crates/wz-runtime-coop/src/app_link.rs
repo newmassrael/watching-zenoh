@@ -2299,10 +2299,10 @@ impl<L: RxBytes> GroupTransport for AppGroupTransport<L> {
 pub struct AppGroupSocket {
     held: Arc<Held>,
     /// Whether the link keeps a datagram the program had no room for, and waits for the room
-    /// itself: the socket then holds no send.
+    /// itself: the socket then holds no send. Of a session the program drives it always does, as a
+    /// link to one peer does: a thread that may not call the program was told that the link took
+    /// what it sent, and the program's next step sends it.
     holds: bool,
-    /// The program drives the session, so the socket waits for no room ([`looked`]).
-    looks: bool,
     /// How long the next send may wait, in microseconds, as its sender said when it asked for
     /// room: behind another thread's call on the link and for the program to take its datagram, both
     /// in that one time. 0 for one that waits for neither, as a send nobody asked room for (a JOIN, a
@@ -2311,22 +2311,22 @@ pub struct AppGroupSocket {
 }
 
 impl AppGroupSocket {
+    /// The socket of `held`, whose link keeps what the program refuses where `holds` or where the
+    /// program drives the session.
     fn new(held: Arc<Held>, holds: bool) -> Self {
-        let looks = held.transport.waits_are_looks(held.handle);
+        let holds = holds || held.transport.waits_are_looks(held.handle);
         Self {
             held,
             holds,
-            looks,
             waits_us: AtomicU32::new(0),
         }
     }
 
     /// Have the next send wait as [`Self::waits_us`] says, for `wait_us`, where a send of the
     /// socket may wait at all: whether it will. A link that keeps what the program refuses waits
-    /// itself, and a wait of a session the program drives is a look: a send that waited there would
-    /// wait for an event only its own return lets the program hand in.
+    /// itself.
     fn next_waits(&self, wait_us: u64) -> bool {
-        let wait_us = if self.holds || self.looks {
+        let wait_us = if self.holds {
             0
         } else {
             u32::try_from(wait_us).unwrap_or(u32::MAX)
@@ -3002,7 +3002,9 @@ where
     ) -> Result<(), LinkOpenError> {
         let held = sender.held.ok_or(LinkOpenError::Unsupported)?;
         let tx = self.lent.group_ring(&self.group_rx)?;
-        let over = Opening::shared_datagram(AppGroupSocket::new(held, holds), Some(UNNAMED))?;
+        let socket = AppGroupSocket::new(held, holds);
+        let holds = socket.holds;
+        let over = Opening::shared_datagram(socket, Some(UNNAMED))?;
         let over = over.of_group(holds);
         let over = if holds { over.holding() } else { over };
         self.place.link(over, RxRegion::absent(), tx, place)
@@ -7262,35 +7264,33 @@ mod tests {
             });
         }
 
-        /// A group's datagram sent off the drive thread is counted where the group's link does not
-        /// keep it, for the session the link is of and no other over the transport, and not where it
-        /// does, the drive thread's next step sending it there. CONTROL:
-        /// the drive thread's own is sent and not counted. Turned red by a count of what the link
-        /// keeps.
+        /// A group's datagram sent off the drive thread is refused for the group's link to keep and
+        /// not counted, whatever the session's policy has the link make of a full program: the drive
+        /// thread's next step sends it. One handed to the joined transport itself, which keeps
+        /// nothing, is counted for the session it is of and no other over the transport. CONTROL: the
+        /// drive thread's own is sent and not counted. Turned red by a link that keeps it only under
+        /// the policy (`AppGroupSocket::new`), and by a count of what the link keeps.
         #[test]
         fn a_group_datagram_off_the_drive_thread_is_counted_where_it_is_lost() {
             check(|| {
                 let (script, transport) = bindable();
                 let waits = AppWaits::new(transport.clone());
                 let beside = AppWaits::new(transport.clone());
-                let held = Arc::new(
-                    link_up(
-                        &driven(&transport, 64),
-                        &waits,
-                        AppLinkKind::Datagram,
-                        Locator::udp(PEER),
-                    )
-                    .expect("the program answers up"),
-                );
-                for (keeps, counted) in [(false, 1), (true, 0)] {
+                let mut group = joined(&driven(&transport, 64), &waits).transport;
+                let held = group.held.clone().expect("the joined link");
+                for keeps in [false, true] {
                     let socket = AppGroupSocket::new(Arc::clone(&held), keeps);
+                    assert!(socket.holds, "keeps {keeps}");
                     let off =
                         scope(|threads| threads.spawn(|| socket.send_to(UNNAMED, b"x")).join());
                     assert_eq!(off, Err(AppLinkError::WouldBlock));
                     assert!(script.sent.lock().unwrap().is_empty());
-                    assert_eq!(beside.take_sends_not_made(), 0, "another session's");
-                    assert_eq!(waits.take_sends_not_made(), counted, "keeps {keeps}");
+                    assert_eq!(waits.take_sends_not_made(), 0, "keeps {keeps}");
                 }
+                scope(|threads| threads.spawn(|| group.send_to_group(b"x")).join());
+                assert!(script.sent.lock().unwrap().is_empty());
+                assert_eq!(beside.take_sends_not_made(), 0, "another session's");
+                assert_eq!(waits.take_sends_not_made(), 1, "nothing keeps it");
                 let socket = AppGroupSocket::new(held, false);
                 assert_eq!(socket.send_to(UNNAMED, b"y"), Ok(()));
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"y");
