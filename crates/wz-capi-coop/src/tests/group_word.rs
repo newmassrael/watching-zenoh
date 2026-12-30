@@ -3,7 +3,8 @@
 
 //! Every way a group of one session and two nodes can go, up to [`DEPTH`] events: a node opens its
 //! transport at one of three addresses, as the program it was or as one that starts again, declares
-//! and takes back tokens, answers what it is asked, has a datagram lost, and leaves without a word.
+//! and takes back tokens, answers what it is asked, has a datagram lost, and leaves without a word;
+//! what the session sends is lost for longer than its lease, or its own link is cut twice in a row.
 //! After each event the session was told of each key what the nodes that stand hold, and once all is
 //! quiet it owes no ask.
 //!
@@ -85,6 +86,11 @@ enum Does {
     /// Each address no node was heard at for its lease ends, and with it the one of a node that
     /// stands and was not heard.
     Lapse(Option<usize>),
+    /// For longer than the session's lease nothing it sends reaches a node, and each that stands is
+    /// heard.
+    Mute,
+    /// The session's link is cut, and again as soon as it joined the group anew.
+    CutTwice,
 }
 
 /// An ask a node heard and has not answered.
@@ -116,6 +122,9 @@ struct Node {
     /// where it answers nothing, the session hears of it what it would of a node that holds them no
     /// more.
     before: Vec<u64>,
+    /// The ids of those the session heard at the one address the node stood at till it ended, in the
+    /// transport it goes on with: once it is heard again, a lease with no answer tells them there.
+    let_go: Vec<u64>,
     /// Whether it opened where it stood, by a JOIN the session did not hear, and none was since: the
     /// session reads each number it says again as one more copy of the datagram that bore it.
     hidden: bool,
@@ -305,6 +314,8 @@ impl Group {
             Does::Unsays(node, key) => {
                 up(node) && self.nodes[node].tokens.iter().any(|t| t.1 == key)
             }
+            Does::Mute => self.owes(),
+            Does::CutTwice => self.whose.iter().any(Option::is_some),
             Does::Lapse(None) => (0..3)
                 .any(|at| self.whose[at].is_some_and(|whose| self.nodes[whose].at != Some(at))),
             Does::Lapse(Some(node)) => self.nodes[node]
@@ -334,6 +345,7 @@ impl Group {
                     opened.ids = 0;
                 }
                 opened.before = opened.heard.clone();
+                opened.let_go.clear();
                 self.joins(node, 0);
                 if self.replays {
                     for (id, key) in self.nodes[node].tokens.clone() {
@@ -348,6 +360,10 @@ impl Group {
             }
             Does::JoinsLate(node, ago) => {
                 self.nodes[node].knows = true;
+                if self.nodes[node].unheard {
+                    // It states less than the node was heard to send, as another life of it does.
+                    self.nodes[node].let_go.clear();
+                }
                 self.joins(node, ago);
             }
             Does::Answers(node) => self.answers(node),
@@ -374,7 +390,47 @@ impl Group {
             }
             Does::Goes(node) => self.nodes[node].at = None,
             Does::Loses(node) => self.nodes[node].loses = true,
+            Does::Mute => {
+                for _ in 0..10 {
+                    self.turns.passes(ANSWERS_IN_MS / 8 + 5);
+                    self.turns.for_ms(10);
+                    self.now_ms += ANSWERS_IN_MS / 8;
+                }
+                self.read = self.network.datagrams.lock().unwrap().len();
+            }
+            Does::CutTwice => {
+                for _ in 0..2 {
+                    let joined = self.network.joins_of(1);
+                    self.network.cut(1);
+                    let mut waits = 0..1_000;
+                    while self.network.joins_of(1) == joined {
+                        assert!(waits.next().is_some(), "it joins again");
+                        self.turns.passes(50);
+                        self.turns.for_ms(10);
+                        self.now_ms += 60;
+                    }
+                }
+                self.whose = [None; 3];
+                for node in &mut self.nodes {
+                    node.unheard = node.at.is_some();
+                    node.hidden = false;
+                    node.heard.clear();
+                    node.before.clear();
+                    node.let_go.clear();
+                }
+            }
             Does::Lapse(deaf) => {
+                if let Some(node) = deaf {
+                    let stood = self.whose.iter().filter(|whose| **whose == Some(node));
+                    let once = stood.count() == 1;
+                    let node = &mut self.nodes[node];
+                    let named = node.heard.iter().filter(|id| !node.before.contains(id));
+                    let named: Vec<u64> = named.copied().collect();
+                    node.let_go.extend(named);
+                    if !once {
+                        node.let_go.clear();
+                    }
+                }
                 for _ in 0..3 {
                     self.turns.passes(LEASE_MS / 5 * 2);
                     self.now_ms += LEASE_MS / 5 * 2;
@@ -449,6 +505,10 @@ impl Group {
             let untold = |t: &&(u64, usize)| node.heard.contains(&t.0) && !self.alive[t.1];
             if stands && !node.unheard && node.tokens.iter().any(|t| untold(&t)) {
                 return Err("heard and not told".to_owned());
+            }
+            let gone = |t: &(u64, usize)| node.let_go.contains(&t.0) && !self.alive[t.1];
+            if does == Does::Mute && stands && !node.unheard && node.tokens.iter().any(gone) {
+                return Err("told gone for a lease of a node that goes on".to_owned());
             }
         }
         let read = self.session.group_read();
@@ -585,6 +645,7 @@ impl Group {
             if lapse && self.can(Does::Lapse(None)) {
                 self.does(Does::Lapse(None))?;
             }
+            let from_ms = self.now_ms;
             for _ in 0..30 {
                 for node in 0..NODES {
                     for does in [Does::Joins(node), Does::Answers(node)] {
@@ -595,6 +656,9 @@ impl Group {
                 }
                 if !self.owes() {
                     break;
+                }
+                if self.now_ms - from_ms > 3 * ANSWERS_IN_MS && self.owes_one_that_stands() {
+                    return Err("asked too late".to_owned());
                 }
             }
         }
@@ -617,6 +681,14 @@ impl Group {
     /// Whether the session still waits for what a node that stands declared.
     fn owes(&self) -> bool {
         self.session.group_read().rows.iter().any(|row| row.waits)
+    }
+
+    /// [`Self::owes`] of a node at the address it stands at.
+    fn owes_one_that_stands(&self) -> bool {
+        self.session.group_read().rows.iter().any(|row| {
+            let (at, node) = at_and_node(row);
+            row.waits && at.is_some() && node.is_some_and(|node| self.nodes[node].at == at)
+        })
     }
 
     /// What tells this group from another, for all that comes after.
@@ -706,8 +778,8 @@ impl Group {
                 let tokens = node.tokens.iter();
                 let tokens: Vec<_> = tokens
                     .map(|t| {
-                        let (heard, before) = (&node.heard, &node.before);
-                        (t.0, keys[t.1], heard.contains(&t.0), before.contains(&t.0))
+                        let told = [&node.heard, &node.before, &node.let_go];
+                        (t.0, keys[t.1], told.map(|ids| ids.contains(&t.0)))
                     })
                     .collect();
                 let words = (node.knows, node.loses, node.unheard, node.hidden);
@@ -742,7 +814,7 @@ fn token(
 }
 
 fn every() -> Vec<Does> {
-    let mut every = vec![Does::Lapse(None)];
+    let mut every = vec![Does::Lapse(None), Does::Mute, Does::CutTwice];
     for node in 0..NODES {
         every.extend([
             Does::Joins(node),
@@ -816,8 +888,9 @@ fn walks_every_way(replays: bool) {
 /// Of two nodes that say nothing of what they hold as they open again, the session is told what
 /// stands, never one gone that does, and owes nothing at rest. Turned red by a token taken for its
 /// node's last where another address or node holds the key (`registry::name_token`), by what
-/// a node declared gone on with no ask for it (`MulticastDispatcher::note_handed_on`), or by what it
-/// did not say again kept (`MemberRows::unheard_of`).
+/// a node declared gone on with no ask for it (`MulticastDispatcher::note_handed_on`), by what it
+/// did not say again kept (`MemberRows::unheard_of`), by what a loss told gone let go of
+/// (`TokenNews::keeps`), or by a node asked at its JOINs alone (`MulticastDispatcher::begins`).
 #[test]
 fn every_way_of_two_nodes_is_told_as_they_stand() {
     walks_every_way(false);
