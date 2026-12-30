@@ -17502,9 +17502,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // A turn that reads the peer out ends the link's stream, so it is made once the Close is
             // written; the places are let go of before it, as it may wait.
-            #[cfg(wz_close_waits_place)]
+            #[cfg(all(wz_close_waits_place, not(feature = "app-transport")))]
             if !self.standing.closes() && self.places_to_close(face, wait).is_none() {
                 continue;
+            }
+            // No step of the program comes after this one, to write what another thread left it.
+            #[cfg(all(wz_close_waits_place, feature = "app-transport"))]
+            if !self.standing.closes() {
+                let Some(places) = self.places_to_close(face, wait) else {
+                    continue;
+                };
+                if let Some(mut placing) = places.placing.filter(|_| self.program_drives()) {
+                    placing.close_left();
+                }
             }
             if !keeps(face, &held.0) {
                 whole &= self.close_row(face, &mut held.0, wait);

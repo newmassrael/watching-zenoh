@@ -1250,6 +1250,10 @@ pub enum FanoutError {
     /// The publish is of an entity the session holds no more: undeclared, its caller kept a handle of
     /// it. Nothing was sent, and nothing tells its key.
     EntityGone,
+    /// The session was closed before the publish was any link's or any subscriber's: nothing of it
+    /// was sent. A caller that read the session open and is told so was overtaken by its close, and
+    /// answers as one that reads it closed.
+    SessionClosed,
 }
 
 impl From<StatementNotHonoured> for FanoutError {
