@@ -432,6 +432,489 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
     });
 }
 
+/// What zenoh-pico's client was told for a publisher or a querier it undeclared goes with the entities it
+/// was told for, though it declared the publisher again, or another stands beside it on that key: it
+/// holds the declaration on (`vendor/zenoh-pico/src/session/interest.c` @
+/// `_z_declare_data_slist_clone(zn->_remote_declares);`), and a publisher declared after reads it there.
+/// The one declared again is answered by the id the client holds, so none is held that nothing takes
+/// back, and nothing is taken back while an entity stands, which would shut a filter for as long as its
+/// answer is on its way. The CONTROL is what it holds while the entity stands. Turned red by a row let
+/// go of with what it told, by an answer under an id of its own (`InterestSide::keep`), or by the end of
+/// one publisher that takes back what another was told.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn what_a_client_was_told_goes_with_the_entity_whatever_it_undeclared() {
+    #[derive(Clone, Copy, Debug)]
+    enum Scene {
+        Gone,
+        Again,
+        FirstOfTwo,
+        SecondOfTwo,
+    }
+    use Scene::{Again, FirstOfTwo, Gone, SecondOfTwo};
+    const FIRST: u64 = 2;
+    const SECOND: u64 = 3;
+    const LAST: u64 = 5;
+    each_seed(|seed| {
+        for (kind, on, scene) in [AskedKind::Subscriber, AskedKind::Queryable]
+            .into_iter()
+            .flat_map(|kind| ["live/a", "live/*"].map(|on| (kind, on)))
+            .flat_map(|(kind, on)| {
+                [Gone, Again, FirstOfTwo, SecondOfTwo].map(|scene| (kind, on, scene))
+            })
+        {
+            let case = format!("seed {seed:#x}, {kind:?} on {on}, {scene:?}");
+            let sim = Sim::new(seed);
+            let (listener, client, _heard) = a_client_dials_the_listener(&sim, answering(), |_| {});
+            let ask = |id| {
+                let ask = InterestAsk {
+                    future: true,
+                    aggregate: true,
+                    ..kind.ask()
+                };
+                client.send(Command::Ask(id, ask, "live/a"));
+                sim.turns_to_rest();
+            };
+            let end = |id| {
+                client.send(Command::EndInterest(id));
+                sim.turns_to_rest();
+            };
+            let ids = || {
+                let mut ids: Vec<u64> = kind.told(&client).iter().map(|(_, id)| *id).collect();
+                ids.sort_unstable();
+                ids.dedup();
+                ids
+            };
+            ask(FIRST);
+            if matches!(scene, FirstOfTwo | SecondOfTwo) {
+                ask(SECOND);
+            }
+            let row = kind.declare(&listener, on);
+            sim.turns_to_rest();
+            let before = ids();
+            assert!(!before.is_empty(), "CONTROL: {case}");
+            end(if matches!(scene, SecondOfTwo) {
+                SECOND
+            } else {
+                FIRST
+            });
+            if matches!(scene, Again) {
+                ask(LAST);
+                assert!(kind
+                    .told(&client)
+                    .iter()
+                    .any(|(asked, _)| *asked == Some(LAST)));
+            }
+            assert_eq!(ids(), before, "{case}: by the ids it holds");
+            assert_eq!(kind.gone(&client), [], "{case}: while it stands");
+            listener.undeclare_entity(row);
+            sim.turns_to_rest();
+            let mut gone = kind.gone(&client);
+            gone.sort_unstable();
+            assert_eq!(gone, before, "{case}: each once");
+        }
+    });
+}
+
+/// A client that undeclares its publishers and declares others on other keys, more of them than its
+/// listener keeps Interests of, is answered each and told its end, whatever stands of the ended ones: the
+/// oldest is given up as its place is wanted, its declaration taken back, and the publisher declared
+/// again on the key of one that stands is answered by what stands. The CONTROL is the declarations held
+/// while the listener has places. Turned red by an ended Interest that keeps a place from one asked
+/// (`TableViewMut::end_one_for`), by one given up whose declaration stands on, or by one given up for
+/// the key it stands for.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn an_ended_interest_gives_its_place_up_with_what_it_told() {
+    const ASKED: u64 = KEPT + 3;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut row = None;
+        let (listener, client, _heard) =
+            a_client_dials_the_listener_of(&sim, answering(), keeping_few(), |held| {
+                row = Some(subscribe(held, "fleet/**"));
+            });
+        let ask = |id, at| {
+            client.send(Command::Ask(
+                id,
+                of_subscribers(true, true, true),
+                publisher_key(at),
+            ));
+            sim.turns_to_rest();
+        };
+        for at in 0..ASKED {
+            ask(at + 1, at);
+            let answered = told(&client, Some(at + 1));
+            assert_eq!(answered.len(), 1, "seed {seed:#x}: {at}");
+            assert_eq!(answered[0].1, whole(publisher_key(at)));
+            client.send(Command::EndInterest(at + 1));
+            sim.turns_to_rest();
+            assert_eq!(
+                held_by(&client).len() as u64,
+                (at + 1).min(KEPT),
+                "CONTROL: seed {seed:#x}: {at}"
+            );
+        }
+        let gone = client.seen(|s| s.undeclared_subscribers.clone());
+        ask(ASKED + 1, ASKED - KEPT);
+        assert_eq!(client.seen(|s| s.undeclared_subscribers.clone()), gone);
+        listener.undeclare_entity(row.expect("declared"));
+        sim.turns_to_rest();
+        assert_eq!(held_by(&client).len(), 0, "seed {seed:#x}: gone with it");
+    });
+}
+
+/// A client that asks as zenoh's publishers and queriers do, each entity by itself and its Interest
+/// ended as it goes (`zenoh/src/api/session.rs` @
+/// `InterestOptions::KEYEXPRS + InterestOptions::SUBSCRIBERS,`), is told the end of each subscriber it was
+/// told as that goes, though no Interest of its asks for it by then: the one that stood before the
+/// Interest and the one declared since alike, once, an Interest of its asked meanwhile or not. One
+/// declared after the Interest ended is told it not. The queryable it was told goes so too. The
+/// CONTROL is what it holds while the Interest stands. Turned red by an Interest's end that leaves nothing
+/// of what it told (`Unasked::Ended`), or by one that goes on being told.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn a_subscriber_told_for_a_plain_interest_goes_from_the_client_past_its_end() {
+    const ENDED: u64 = 21;
+    const BESIDE: u64 = 22;
+    const NEXT: u64 = 23;
+    const QUERIER: u64 = 24;
+    each_seed(|seed| {
+        for (beside, again) in [(false, false), (true, false), (false, true)] {
+            let case = format!("seed {seed:#x}, another beside it {beside}, again {again}");
+            let sim = Sim::new(seed);
+            let mut rows = Vec::new();
+            let (listener, client, _heard) =
+                a_client_dials_the_listener(&sim, answering(), |held| {
+                    rows.push(subscribe(held, "live/a"));
+                });
+            let ask = |id, of, key| {
+                let ask = InterestAsk {
+                    kinds: InterestKinds::KEYEXPRS | of,
+                    ..of_subscribers(true, true, false)
+                };
+                client.send(Command::Ask(id, ask, key));
+                sim.turns_to_rest();
+            };
+            let end = |id| {
+                client.send(Command::EndInterest(id));
+                sim.turns_to_rest();
+            };
+            let held = || held_by(&client).into_keys().collect::<Vec<_>>();
+            ask(ENDED, InterestKinds::SUBSCRIBERS, "live/a");
+            if beside {
+                ask(BESIDE, InterestKinds::SUBSCRIBERS, "live/*");
+            }
+            rows.push(subscribe(&listener, "live/**"));
+            sim.turns_to_rest();
+            let ids: Vec<u64> = rows.iter().map(|row| wire_id(&listener, *row)).collect();
+            assert_eq!(held(), ids, "CONTROL: {case}");
+            end(ENDED);
+            if again {
+                ask(NEXT, InterestKinds::SUBSCRIBERS, "live/a");
+            }
+            assert_eq!(held(), ids, "{case}: while they stand");
+            assert_eq!(client.seen(|s| s.undeclared_subscribers.len()), 0, "{case}");
+            for row in rows {
+                listener.undeclare_entity(row);
+                sim.turns_to_rest();
+            }
+            assert_eq!(held(), [], "{case}: gone with them");
+            for id in [BESIDE, NEXT] {
+                end(id);
+            }
+            let later = subscribe(&listener, "live/a");
+            sim.turns_to_rest();
+            assert_eq!(held(), [], "{case}: asked for by none");
+            listener.undeclare_entity(later);
+            sim.turns_to_rest();
+            assert_eq!(held(), [], "{case}");
+
+            ask(QUERIER, InterestKinds::QUERYABLES, "live/a");
+            let row = hold_queryable(&listener, "live/**");
+            let id = wire_id(&listener, row);
+            sim.turns_to_rest();
+            end(QUERIER);
+            assert_eq!(client.seen(|s| s.undeclared_queryables.clone()), []);
+            listener.undeclare_entity(row);
+            sim.turns_to_rest();
+            assert_eq!(client.seen(|s| s.undeclared_queryables.clone()), [id]);
+        }
+    });
+}
+
+/// What an asker that says no end of its Interest was told goes with the entities it stood for, each
+/// once: zenoh-pico's peer beside a router asks its other peers too, plain
+/// (`vendor/zenoh-pico/src/net/filtering.c` @
+/// `// Add additional flags when in peer mode and connected to a router`), and tells them no end
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `// Build the declare message to send on the wire (only needed in client mode or multicast transport)`);
+/// a client whose publisher or querier stands told none yet; and a router that dials the session asks it
+/// nothing (`zenoh/src/net/routing/hat/broker/interests.rs` @ `impl HatInterestTrait for Hat {`). The CONTROL is what each was told while the
+/// entities stood. Turned red by a declaration that nothing takes back, or taken back twice.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn what_an_asker_that_says_no_end_was_told_goes_once_with_the_entities() {
+    const ASKED: u64 = 21;
+    each_seed(|seed| {
+        for (whatami, kind) in [
+            (WhatAmI::Client, AskedKind::Subscriber),
+            (WhatAmI::Client, AskedKind::Queryable),
+            (WhatAmI::Peer, AskedKind::Subscriber),
+            (WhatAmI::Peer, AskedKind::Queryable),
+            (WhatAmI::Router, AskedKind::Subscriber),
+            (WhatAmI::Router, AskedKind::Queryable),
+        ] {
+            let case = format!("seed {seed:#x}, {whatami:?} {kind:?}");
+            let sim = Sim::new(seed);
+            let (listener, client, _heard) = a_client_dials_the_listener(&sim, answering(), |_| {});
+            let of_a_client = whatami == WhatAmI::Client;
+            let asker = if of_a_client {
+                client
+            } else {
+                let to = LISTENER_AT;
+                let peer = sim.tcp_stand_in_dialling(CLIENT_HOST_COOP, to, 0xc3, whatami);
+                sim.turns_until("its face", || listener.faces_up() == 2);
+                peer
+            };
+            let first = kind.declare(&listener, "live/a");
+            sim.turns_to_rest();
+            let ask = InterestAsk {
+                future: true,
+                aggregate: of_a_client,
+                ..kind.ask()
+            };
+            let asks = whatami != WhatAmI::Router;
+            if asks {
+                asker.send(Command::Ask(ASKED, ask, "live/a"));
+                sim.turns_to_rest();
+            }
+            let rows = [first, kind.declare(&listener, "live/**")];
+            let own = rows.map(|row| wire_id(&listener, row));
+            sim.turns_to_rest();
+            let answered: Vec<u64> = (kind.told(&asker).iter())
+                .filter(|(asked, _)| *asked == Some(ASKED))
+                .map(|(_, id)| *id)
+                .collect();
+            assert_eq!(answered.len(), usize::from(asks), "CONTROL: {case}");
+            assert_eq!(answered.contains(&own[0]), asks && !of_a_client, "{case}");
+            assert_eq!(kind.gone(&asker), [], "CONTROL: {case}");
+            for row in rows {
+                listener.undeclare_entity(row);
+            }
+            sim.turns_to_rest();
+            // A queryable's own declaration is told every link, beside what answers for it.
+            let itself = !of_a_client || matches!(kind, AskedKind::Queryable);
+            let mut held = if itself { own.to_vec() } else { vec![] };
+            held.extend(answered.iter().filter(|_| of_a_client));
+            held.sort_unstable();
+            let mut gone = kind.gone(&asker);
+            gone.sort_unstable();
+            assert_eq!(gone, held, "{case}: each once");
+        }
+    });
+}
+
+/// A client whose link takes one message at a time, whatever the order in which subscribers come and
+/// go, room comes and the client ends its Interest or asks it again under another id: no end reaches it of
+/// a declaration it does not hold; once the link has room it holds what the Interest that stands asks for,
+/// each subscriber that meets it or the one declaration for them all, and of one it ended none whose
+/// subscriber went; and nothing once none stands. Every sequence of five steps, of a plain Interest and of
+/// an AGGREGATE one. Turned red by a subscriber told for an ended Interest (`Itself::Ended`), by one whose
+/// end is told it alone there, by an ended row told of one that came after the last it stood for went, or
+/// by one that goes with its Interest (`InterestSide::end`).
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "push"
+))]
+#[test]
+fn a_client_that_ends_its_interest_holds_nothing_that_went_whatever_the_order() {
+    const STEPS: u32 = 5;
+    const ENTITIES: [&str; 2] = ["fleet/**", "fleet/0"];
+    // Come or go of each of the entities, room for one write, and the Interest's end or its asking.
+    const CHOICES: u32 = 4;
+    const ROOM: usize = ENTITIES.len();
+    // A link whose room is withheld is stepped for as long as it is, so the world never rests.
+    const TURNS: usize = 8;
+    for aggregate in [false, true] {
+        for sequence in 0..CHOICES.pow(STEPS) {
+            let steps: Vec<u32> = (0..STEPS)
+                .map(|at| sequence / CHOICES.pow(at) % CHOICES)
+                .collect();
+            // The room comes in the end whatever the last step was.
+            if steps.last() == Some(&(ROOM as u32)) {
+                continue;
+            }
+            let case = format!("{steps:?}, aggregate {aggregate}");
+            let sim = Sim::new(0x5eed_0001);
+            let mut standing: [Option<EntityRow>; ENTITIES.len()] = [None; ENTITIES.len()];
+            let (listener, client, _heard) =
+                a_client_dials_the_listener(&sim, answering(), |held| {
+                    standing[0] = Some(subscribe(held, ENTITIES[0]));
+                });
+            let ask = |id| {
+                let ask = of_subscribers(true, true, aggregate);
+                client.send(Command::Ask(id, ask, publisher_key(0)));
+            };
+            let (mut id, mut asked) = (1, true);
+            ask(id);
+            sim.turns_to_rest();
+            let at = sim
+                .dialled_from(CLIENT_HOST, LISTENER_AT)
+                .expect("the client dialled");
+            sim.withhold_room(at);
+            for step in steps {
+                match step as usize {
+                    entity if entity < ENTITIES.len() => match standing[entity].take() {
+                        Some(row) => {
+                            listener.undeclare_entity(row);
+                        }
+                        None => standing[entity] = Some(subscribe(&listener, ENTITIES[entity])),
+                    },
+                    ROOM => super::sim::room_for_one_write(at),
+                    _ if asked => {
+                        client.send(Command::EndInterest(id));
+                        asked = false;
+                    }
+                    _ => {
+                        id += 1;
+                        ask(id);
+                        asked = true;
+                    }
+                }
+                (0..TURNS).for_each(|_| sim.turn());
+            }
+            sim.give_room(at);
+            sim.turns_to_rest();
+            // That no end comes of a declaration not held is `held_by`'s to say.
+            let held = held_by(&client);
+            let mut ids: Vec<u64> = (standing.iter().flatten())
+                .map(|row| wire_id(&listener, *row))
+                .collect();
+            ids.sort_unstable();
+            if aggregate {
+                let one = usize::from(!ids.is_empty());
+                assert!(held.len() <= one, "{case}: {held:?}");
+                assert!(!asked || held.len() == one, "{case}: {held:?}");
+            } else {
+                assert!(held.keys().all(|id| ids.contains(id)), "{case}: {held:?}");
+                assert!(!asked || held.len() == ids.len(), "{case}: {held:?}");
+            }
+            standing.into_iter().flatten().for_each(|row| {
+                listener.undeclare_entity(row);
+            });
+            sim.turns_to_rest();
+            assert_eq!(held_by(&client).len(), 0, "{case}: gone with them");
+        }
+    }
+}
+
+/// What a coop listener tells a coop client of a subscriber goes from the client with that
+/// subscriber, though the publisher whose Interest it was told for went first: a publisher declared
+/// after has no match. The subscriber is on a wider key, declared before the publisher or after it, and
+/// the listener ends its first push or not. The CONTROL is the match while the subscriber stands, of
+/// the first publisher and of one declared as it went. So of a querier and a queryable. Turned red by a declaration made for an
+/// aggregated Interest that no message takes back once the Interest ended.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn what_a_listener_told_for_an_ended_interest_goes_with_its_subscriber() {
+    use wz_capi_port::FilterPlane;
+    const PUBLISHED: &str = "late/a";
+    each_seed(|seed| {
+        for ends in [
+            crate::InitialFinal::NO_LINK,
+            crate::InitialFinal::EVERY_PEER_LINK,
+        ] {
+            let kinds = [AskedKind::Subscriber, AskedKind::Queryable];
+            for (first, kind) in [false, true]
+                .iter()
+                .flat_map(|first| kinds.map(|k| (*first, k)))
+            {
+                let case = format!("seed {seed:#x}, {ends:?}, {kind:?} first {first}");
+                let sim = Sim::new(seed);
+                let limits = SessionLimits::defaults();
+                let (listener, _stand_in, _heard) =
+                    a_client_dials_the_listener_that(&sim, answering(), limits, ends, |_| {});
+                let client = sim.open_handed(
+                    CLIENT_HOST_COOP,
+                    client_config()
+                        .with(|config| CoopConfig {
+                            zid: config_zid(0xc2),
+                            ..config
+                        })
+                        .dial(vec![format!("tcp/{LISTENER_AT}")]),
+                );
+                let publisher = || {
+                    let ask = wz_session_core::declare_form::InterestAsk {
+                        mapping_id: 0,
+                        suffix: Some(PUBLISHED),
+                        aggregate: true,
+                    };
+                    let plane = match kind {
+                        AskedKind::Queryable => FilterPlane::Queryables {
+                            complete_required: false,
+                        },
+                        _ => FilterPlane::Subscribers,
+                    };
+                    let wire = WireKey::literal();
+                    let filter = client
+                        .declare_write_filter(
+                            plane,
+                            PUBLISHED,
+                            &wire,
+                            Some(ask),
+                            Locality::Remote,
+                            None,
+                        )
+                        .expect("a session with ids left declares")
+                        .id;
+                    sim.turns_to_rest();
+                    filter
+                };
+                let matches = |filter| !client.write_filter_active(filter);
+                let early = first.then(|| kind.declare(&listener, "late/**"));
+                let went_first = publisher();
+                let row = early.unwrap_or_else(|| kind.declare(&listener, "late/**"));
+                sim.turns_to_rest();
+                assert!(matches(went_first), "CONTROL: {case}");
+                client.undeclare_write_filter(went_first);
+                let beside = publisher();
+                assert!(matches(beside), "CONTROL: {case}");
+                client.undeclare_write_filter(beside);
+                sim.turns_to_rest();
+                let stands = publisher();
+                assert!(matches(stands), "CONTROL: {case}");
+                listener.undeclare_entity(row);
+                sim.turns_to_rest();
+                assert!(!matches(stands), "{case}: the one that stands");
+                assert!(!matches(publisher()), "{case}");
+            }
+        }
+    });
+}
+
 /// A coop client's publishers, as many as its session holds at most, against a coop listener's
 /// subscribers, one to each publisher or one for them all, declared before or after them: every
 /// write filter opens, is shut again by the subscribers' ends, and opens for the ones that come
