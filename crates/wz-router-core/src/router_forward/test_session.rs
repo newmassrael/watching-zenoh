@@ -237,6 +237,7 @@ pub(crate) struct RecordingLinkDriver {
 
 impl RecordingLinkDriver {
     /// The recorder of a link of `kind`.
+    #[cfg(feature = "shared-key-ids")]
     pub(crate) fn of_kind(kind: LinkKind) -> Self {
         Self {
             kind: Some(kind),
