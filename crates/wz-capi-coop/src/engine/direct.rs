@@ -3814,7 +3814,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         // An ask for the key of a number may be settled by it.
         self.engine.arm_reask(core, self.records.face.at());
         if matches!(declare.numbered_key(), Some((_, false))) {
-            self.records.answer.note_key_taken_back(declare.record());
+            RecordActions::note_key_taken_back(&self.records.answer, declare.record());
         }
         self.tell_refused(core, declare, came.refused());
         #[cfg(feature = "shared-key-ids")]
@@ -7899,6 +7899,7 @@ fn reask_due<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 
 /// Whether the key of the number the face at `at` of `core` asks its peer for is known by now, by the
 /// answer or by the peer's own declaration that its message overtook.
+#[cfg(any(feature = "push", feature = "declare"))]
 #[cold]
 fn known_by_now<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     core: &mut EngineState<L, C, Abi>,
@@ -7924,6 +7925,7 @@ fn known_by_now<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 }
 
 /// What named its key by a number nobody said the key of (`Session::number_unread`).
+#[cfg(any(feature = "push", feature = "declare"))]
 #[derive(Clone, Copy)]
 enum Unread {
     /// A message lost for good, whose key the next one names again.
@@ -23660,6 +23662,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         use super::replay::{ask_declarations, ask_key};
         use wz_session_control::owed::Wrote;
         use wz_session_core::reask::Turn;
+        // An engine that reads no key a peer names by its number asks for none.
+        #[cfg(not(any(feature = "push", feature = "declare")))]
+        let known = false;
+        #[cfg(any(feature = "push", feature = "declare"))]
         let known = known_by_now(core, at);
         let tables = tables_mut(&mut core.app);
         // A link that went took what its peer declared with it.

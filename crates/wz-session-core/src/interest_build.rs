@@ -880,11 +880,6 @@ pub(crate) const fn key_ask_body() -> u8 {
 
 /// The number whose key `interest` asks its receiver for ([`build_interest_in_key`]), `None` for any
 /// other Interest.
-#[cfg(any(
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-push"
-))]
 pub fn key_asked(
     interest: &wz_codecs::interest::InterestView<'_>,
 ) -> Option<crate::wire_id::ExprId> {

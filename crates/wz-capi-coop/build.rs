@@ -1005,12 +1005,13 @@ fn main() {
         println!("cargo:rustc-cfg=wz_face_sets");
     }
     // The set of a face looked up for a dispatch to lend (`registry::face_set`): what a Push, a
-    // reply, a query, an Interest, a member's row or an interceptor reads of the face it came over.
-    // A token's dispatch reads no set through it.
+    // reply, a query, an Interest, a member's row or an interceptor reads of the face it came over,
+    // and the key a declaration named by its number (`Hand::composed_key_len`).
     let face_set_lends = pushes
         || queries
         || queryables
         || [
+            "CARGO_FEATURE_DECLARE",
             "CARGO_FEATURE_INTEREST_ANSWER",
             "CARGO_FEATURE_KEEPS_CLIENT_INTERESTS",
             "CARGO_FEATURE_KEYEXPR_DECLARE_ON_INTEREST",

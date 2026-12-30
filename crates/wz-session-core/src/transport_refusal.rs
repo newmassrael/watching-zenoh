@@ -7,14 +7,14 @@
 //! that decides them. A runtime reads its own facts into them (a dial's text refused
 //! ([`DialRefused`]), a stack that opened no link ([`LinkOpenError`]), a spawn refused).
 
+use wz_link_cause::LinkCause;
+#[cfg(feature = "call-cause")]
+use wz_link_cause::LinkCauseKind;
 use wz_runtime_core::error::SpawnRefusal;
 
 use crate::caps;
 use crate::close_reason::CloseReason;
 use crate::group_locator::GroupLocatorError;
-use crate::link::LinkCause;
-#[cfg(feature = "call-cause")]
-use crate::link::LinkCauseKind;
 #[cfg(feature = "call-cause")]
 use crate::link_restriction::LinkSlot;
 

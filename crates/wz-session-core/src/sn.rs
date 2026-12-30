@@ -933,7 +933,10 @@ impl<W: WordCell> RxConduitWords<W> {
     /// Whether `sn` followed `since` on the reliable channel of `priority`, both numbers it admitted
     /// or passed: `since` lies further behind the one it admitted last. Read over the whole ring, so a
     /// `since` more than half of it behind is not taken for one ahead.
-    #[cfg(feature = "codec-frame")]
+    #[cfg(all(
+        feature = "codec-frame",
+        any(test, all(feature = "storage-profile", feature = "session-unicast"))
+    ))]
     pub(crate) fn follows(&self, priority: crate::qos::Priority, since: Sn, sn: Sn) -> bool {
         let Some(last) = self.select(priority).row().reliable else {
             return false;
