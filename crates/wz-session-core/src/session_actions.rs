@@ -18701,13 +18701,65 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if !self.with_facts(|facts| facts.link_keys.hear_key_declared(id, key)) {
             return None;
         }
+        self.tell_no_holder("a key of its own under an id of the dictionary");
+        Some(self.key_table_reading())
+    }
+
+    /// Tell the log that the peer declared `what`, by which it is known to hold no dictionary, and
+    /// whether the deployment stated that it does.
+    #[cfg(feature = "shared-key-ids")]
+    #[cold]
+    fn tell_no_holder(&self, what: &str) {
+        let stated = self.with_facts(|facts| facts.link_keys.is_stated_holder());
         crate::diag_warn!(
             target: crate::diag::LINK_TARGET,
-            "{} declared a key of its own under an id of the dictionary: the link reads no id in \
-             the dictionary",
-            crate::diag::PeerId(self.peer_session_zid().as_deref())
+            "{} declared {}{}: the link reads no id in the dictionary",
+            crate::diag::PeerId(self.peer_session_zid().as_deref()),
+            what,
+            if stated {
+                ", though it is stated to hold this node's list of keys"
+            } else {
+                ""
+            }
         );
-        Some(self.key_table_reading())
+    }
+
+    /// Take a message in which the peer named its key by the number `id` of its own space, which it was
+    /// not heard to declare a key by, on its reliable channel or not (`reliable`): the reading of the
+    /// link's records from this one on where it has shown by it that it holds the dictionary
+    /// (`crate::shared_key_ids::LinkKeys::hear_number`), `None` where it has shown nothing new.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn hear_number(
+        &self,
+        id: crate::wire_id::ExprId,
+        reliable: bool,
+    ) -> Option<crate::driver_loop::KeyTableReading> {
+        let bands = self.negotiated_qos();
+        self.with_facts(|facts| facts.link_keys.hear_number(id, reliable, bands))
+            .then(|| self.key_table_reading())
+    }
+
+    /// The link's reliable channel jumped over a number, by which the peer may have declared one of its
+    /// own (`crate::shared_key_ids::LinkKeys::miss`).
+    #[cfg(all(feature = "shared-key-ids", feature = "codec-frame"))]
+    pub(crate) fn miss_declaration(&self) {
+        self.with_facts(|facts| facts.link_keys.miss());
+    }
+
+    /// The deployment states that the link's peer, whose node its handshake named, holds the
+    /// dictionary, or nothing of it (`crate::shared_key_ids::LinkKeys::state_holder`): the reading of
+    /// the link's records from here on. The log is told of a peer that announced another one than it
+    /// is stated to hold, where its handshake did not tell it (`Self::admit_peer_dictionary`).
+    #[cfg(feature = "group-key-form")]
+    pub fn state_holder(&self, stated: bool) -> crate::driver_loop::KeyTableReading {
+        if self.with_facts(|facts| facts.link_keys.state_holder(stated)) {
+            crate::diag_warn!(
+                target: crate::diag::LINK_TARGET,
+                "{} holds another dictionary of key ids than this node's, which it is stated to hold",
+                crate::diag::PeerId(self.peer_session_zid().as_deref())
+            );
+        }
+        self.key_table_reading()
     }
 
     /// Take the peer's declaration of a subscriber on `key`, named whole, by which a peer vouched for
@@ -18718,12 +18770,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if !self.with_facts(|facts| facts.link_keys.hear_key_whole(key)) {
             return None;
         }
-        crate::diag_warn!(
-            target: crate::diag::LINK_TARGET,
-            "{} declared a subscriber on a key of the dictionary by its text: the link reads no id \
-             in the dictionary",
-            crate::diag::PeerId(self.peer_session_zid().as_deref())
-        );
+        self.tell_no_holder("a subscriber on a key of the dictionary by its text");
         Some(self.key_table_reading())
     }
 

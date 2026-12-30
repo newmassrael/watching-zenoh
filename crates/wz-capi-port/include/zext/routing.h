@@ -850,7 +850,11 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * whole, as one whose entry the link has no room to declare does. Over a link
  * that may lose a message, as a datagram's may, shared declares no key to any
  * peer, a router included, and sends every key whole, but to a peer that told
- * of the same dictionary, whose keys go by it. declared is upstream's form
+ * of the same dictionary, whose keys go by it. A peer that told of none and
+ * names a key by an id of the dictionary it did not declare is taken to hold it
+ * from there on: its keys go by the ids alone over either kind of link, as they
+ * do to one the document states to hold it (zext/key-ids/holders, below).
+ * declared is upstream's form
  * there too: a declaration lost leaves the peer without the key of its id
  * until the link ends. State declared for the endpoint of a peer that numbers its own keys: a declaration of its
  * lost on the way cannot be told from one it did not need to send, and its id
@@ -859,6 +863,22 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * (zext_config_apply_document): a dictionary handed here replaces the
  * document's, a form stated for an endpoint here replaces the document's
  * for that endpoint, and what is not stated here is the document's.
+ *
+ * In a build with group-key-form the document alone states, as
+ * zext/key-ids/holders, a list of zids: the nodes that hold the dictionary and
+ * tell of none, as one that only listens. Each is a text of 1 to 32 lowercase
+ * hexadecimal digits in the order z_id_to_string writes them, the zid's last
+ * byte first, with its leading zeros or without; the bytes the other way round
+ * are another node. A group whose policy group-key-form is shared counts such a
+ * member as holding the list from its first JOIN on, and a link of shared names
+ * keys to it by the ids alone from its first message on, over either kind of
+ * link; a router is named keys as any other router. What the node shows against
+ * it stands for as long as it lives, and the log says so once with its zid:
+ * telling of another dictionary, or declaring a key of its own under one of the
+ * ids (to a group, any key). State only a node that does hold the dictionary.
+ * One that does not drops each message whose number it does not know, and
+ * answers a query with no reply: no call fails, and while it says nothing
+ * against the statement the log cannot tell either.
  * Requires: shared-key-ids. Stable.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL config, a NULL array with entries, or a NULL
@@ -870,7 +890,10 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * the form stated for one of its endpoints, is shared and whose config
  * states no dictionary, and with ZEXT_ERR_OVERFLOW a dictionary of more entries
  * than the session's MAX_SHARED_KEY_IDS: the build's, or the value the
- * config's document states under zext/limits. */
+ * config's document states under zext/limits. Of zext/key-ids/holders it
+ * refuses more nodes than MAX_GROUP_MEMBERS with ZEXT_ERR_OVERFLOW, and a zid
+ * of 0 or one stated twice with Z_EINVAL, the log saying which; a text that is
+ * no zid refuses the document as it is applied. */
 #if defined(ZEXT_FEATURE_SHARED_KEY_IDS) && ZEXT_FEATURE_SHARED_KEY_IDS == 1
 ZEXT_API z_result_t ZEXT_CALL zext_config_set_key_ids(
     z_loaned_config_t *config, const uint16_t *ids, const char *const *keys,
