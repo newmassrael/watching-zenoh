@@ -47,10 +47,10 @@ type Told = Vec<(u64, LivelinessSampleKind, String)>;
 /// the JOIN alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Comes {
-    InOneDatagram,
-    InTwo,
+    OneDatagram,
+    TwoDatagrams,
     /// The second once the session read the first.
-    InTwoReads,
+    TwoReads,
 }
 
 /// The JOIN of the node, of the lease `lease_ms`, whose next number is `next`.
@@ -147,14 +147,14 @@ fn runs(
     let says = |next, asked| id.map(|id| token(next, (id, NEW), asked));
     let first = says(0, None).unwrap_or_default();
     match comes {
-        Comes::InOneDatagram => {
+        Comes::OneDatagram => {
             let mut both = join(0);
             both.extend(first);
             hand_in_from(&network, 1, new_at, &both);
         }
-        Comes::InTwo | Comes::InTwoReads => {
+        Comes::TwoDatagrams | Comes::TwoReads => {
             hand_in_from(&network, 1, new_at, &join(0));
-            if comes == Comes::InTwoReads {
+            if comes == Comes::TwoReads {
                 turns.turn_of(1, 0);
             }
             if !first.is_empty() {
@@ -247,8 +247,8 @@ fn a_node_that_starts_again_as_its_lease_ends_is_told_gone_and_there() {
     for new_at in [OLD_AT, NEW_AT] {
         for &past_ms in &past {
             for steps in [1, 3] {
-                judge(LEASE_MS, new_at, Comes::InTwo, past_ms, None, steps);
-                for comes in [Comes::InOneDatagram, Comes::InTwo, Comes::InTwoReads] {
+                judge(LEASE_MS, new_at, Comes::TwoDatagrams, past_ms, None, steps);
+                for comes in [Comes::OneDatagram, Comes::TwoDatagrams, Comes::TwoReads] {
                     for id in [1, 2] {
                         judge(LEASE_MS, new_at, comes, past_ms, Some(id), steps);
                     }
@@ -257,7 +257,7 @@ fn a_node_that_starts_again_as_its_lease_ends_is_told_gone_and_there() {
         }
         for past_ms in DOWN_MS {
             for id in [None, Some(1), Some(2)] {
-                judge(PICO_LEASE_MS, new_at, Comes::InTwo, past_ms, id, 1);
+                judge(PICO_LEASE_MS, new_at, Comes::TwoDatagrams, past_ms, id, 1);
             }
         }
     }
