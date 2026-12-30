@@ -1,14 +1,16 @@
 summary = '''
-A live sample an advanced subscriber holds back waits for the older ones a history or a recovery is
-still to bring for ten times `query_timeout_ms` at the most, and then until the next answer comes: what is
-held of its publisher goes on in order and each live sample after as it comes. Before, a query was over
+Where the history of a publisher that numbers nothing takes longer than ten times `query_timeout_ms`, the
+live samples an advanced subscriber holds back for it are delivered first, as the next answer comes: what
+is held of the publisher goes on in order and each live sample after as it comes. Before, a query was over
 `query_timeout_ms` after its last answer and nothing bounded the whole of it, so what a node put was
-never heard, and nothing was told, where that node went on answering the history without an end. What
-comes of the history after is not delivered: a numbered publisher's is told to the miss listeners, any
-other is counted by `zext_advanced_subscriber_get_losses`, which counts one for a history none of which
-came by then. A history that ends within that time, or that no live sample waits for, is heard whole as
-before, and each numbered sample that goes on in its turn begins the time anew.
+never heard, and nothing was told, where that node went on answering the history without an end. The
+history or the recovery of a publisher that numbers its samples is waited for as long as its samples come,
+each new one beginning that time anew, and is let go of so only where none comes for that long while the
+query goes on. What comes of the history after is not delivered: a numbered publisher's is told to the miss
+listeners, any other is counted by `zext_advanced_subscriber_get_losses`, which counts one for a history
+none of which came by then. A history that ends within that time, or that no live sample waits for, is
+heard whole as before.
 '''
 change = "meaning"
-reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a live sample waits for a history no longer than ten of its query's times, and that what the history then lacks is counted, is the judgment of the owner's delegate, not of the owner.'''
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a live sample waits for a history no longer than ten of its query's times, that each new numbered sample begins that time anew, and that what the history then lacks is counted, is the judgment of the owner's delegate, not of the owner.'''
 approved_by = "the owner's delegate, 2026-12-31"
