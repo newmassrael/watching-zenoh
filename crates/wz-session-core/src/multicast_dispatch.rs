@@ -1053,17 +1053,16 @@ fn join_due_ms(owes: &JoinDebt, paused_ms: u64, lease_ms: u64) -> u64 {
 }
 
 /// Say in the log how a group of `members` is named its keys from here on, the `nth` change of it: in
-/// full for the `first` of its members that has not shown that it holds the list and `more` like it,
+/// full for the `held_by` of its members that have not shown that they hold the list, the `first` named,
 /// by number where there is none.
 #[cfg(feature = "group-key-form")]
 #[cold]
 #[inline(never)]
-fn tell_naming(members: usize, first: Option<SocketAddr>, more: usize, nth: u32) {
+fn tell_naming(members: usize, first: Option<SocketAddr>, held_by: usize, nth: u32) {
     match first {
         Some(first) => crate::diag_info!(
-            "group: its keys go in full: {} of {members} members have not shown that they hold this \
-             node's list of keys, the first {first} (change {nth}, told at each doubling)",
-            more + 1
+            "group: its keys go in full: {held_by} of {members} members have not shown that they hold this \
+             node's list of keys, the first {first} (change {nth}, told at each doubling)"
         ),
         None => crate::diag_info!(
             "group: the listed keys go by number: all {members} members hold this node's list of \
@@ -2697,8 +2696,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         });
         if *members != 0 {
             if let Some(nth) = naming.tells(by_number, now_ms) {
-                let mut unshown = unshown();
-                tell_naming(*members as usize, unshown.next(), unshown.count(), nth);
+                tell_naming(*members, unshown().next(), unshown().count(), nth);
             }
         }
         Some(by_number)
