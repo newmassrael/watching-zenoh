@@ -8671,12 +8671,12 @@ mod tests {
                 let judged = d.admit_member_head(SRC_A, head, 10).verdict();
                 assert_eq!(judged, Some(RxAdmit::Accept), "{case}");
             }
+            d.note_asked(false);
             let mut join = |next, now| {
                 let met = d.ingest_join(ZID_A, SRC_A, at(next), now);
                 assert_eq!(met, JoinOutcome::Refreshed);
                 (d.asks_returned(), !d.ends_ask(), d.owes_tokens())
             };
-            d.note_asked(false);
             assert_eq!(join(next, 1_000), (false, again, false), "{case}");
             assert_eq!(
                 join(next, 1_001),

@@ -6444,8 +6444,8 @@ mod alive {
         ids
     }
 
-    /// The Interests `member` sent on the group in turn that ask for the tokens held and no more, as
-    /// the asks for what a member may have said unheard do, each by its id.
+    /// The Interests `member` sent on the group in turn that ask for the tokens held and none to come, as
+    /// the ask of what a member returned with a gap declared does, each by its id.
     fn token_asks_of(network: &Network, member: u8) -> Vec<u64> {
         use wz_session_core::interest_build::interest_body;
         use wz_session_core::network_message::NetworkMessage;
@@ -6474,19 +6474,14 @@ mod alive {
     const WITHIN_BEAT_MS: u64 = 1_000;
 
     /// Hand the first member what `member` answers its Interest `id` with, a frame each from the
-    /// number `next` on: `tokens`, and the end of the answer. The ask for tokens made right ahead of
-    /// it, where there is one, is answered first, and with them. The number of the frame after.
+    /// number `next` on: `tokens`, and the end of the answer. The number of the frame after.
     fn answer(network: &Network, member: u8, id: u64, next: u64, tokens: &[(u64, &str)]) -> u64 {
-        let ahead = id.wrapping_sub(1);
-        let ahead = token_asks_of(network, 1).contains(&ahead).then_some(ahead);
-        let of = ahead.unwrap_or(id);
         let said = tokens.iter().map(|(token, key)| {
-            fx::declare_envelope_decl_token_with_interest(fx::decl_token(*token, 0, Some(key)), of)
+            fx::declare_envelope_decl_token_with_interest(fx::decl_token(*token, 0, Some(key)), id)
         });
-        let ends = ahead.into_iter().chain([id]);
-        let ends = ends.map(fx::declare_envelope_decl_final_with_interest);
+        let end = fx::declare_envelope_decl_final_with_interest(id);
         let mut frame = next;
-        for declare in said.chain(ends) {
+        for declare in said.chain([end]) {
             let datagram = encode_frame_with_declare(frame, fx::stamped(declare), true);
             hand_in(network, 1, member, &datagram);
             frame += 1;
@@ -6494,18 +6489,17 @@ mod alive {
         frame
     }
 
-    /// A token a member declared and one it took back, each in a datagram this session lost, are
-    /// told as the member says what stands again: it is asked for that at its next JOIN, whether
-    /// a later frame of it or the JOIN alone says that a number is missing, once, and the ask is
-    /// over with its answer. What stood as the session joined is asked for as it joins, and is no
-    /// news to a subscriber that asked for no history. The CONTROL is nothing told before the member answers.
-    /// Turned red by a lost number that asks for nothing (`MulticastDispatcher::asks_returned`), a
-    /// JOIN whose number is read past (`RxGates::lost_before`), an answer told as history
-    /// (`registry::lend_token`), or one that lets go of nothing it did not say
-    /// (`DirectSink::let_go_unsaid`). Run under each seed of `SEEDS`.
+    /// A token a member declared and one it took back, each in a datagram this session lost: it is asked
+    /// for its subscribers and queryables at its next JOIN, whether a later frame of it or the JOIN
+    /// alone says that a number is missing, once, and for no token, as no program made the ask and a
+    /// node may end over the answers. So the one it took back stands and the other is untold, as in the
+    /// session's first release, till the member says it itself. The CONTROLs are the ask, and that word.
+    /// Turned red by an ask for the tokens of each member something is lost of
+    /// (`MulticastDispatcher::owes_tokens`), or by an answer without tokens read as one that says none
+    /// stands (`DirectSink::let_go_unsaid`). Run under each seed of `SEEDS`.
     #[test]
     fn what_a_member_said_in_a_datagram_that_was_lost_is_asked_for_at_its_next_join() {
-        use LivelinessSampleKind::{Delete, Put};
+        use LivelinessSampleKind::Put;
         const MEMBER: u8 = 9;
         each_seed(|seed| {
             for later_frame in [false, true] {
@@ -6535,28 +6529,131 @@ mod alive {
                 };
                 hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
                 turns.until("the ask at the JOIN after the loss", || asked().len() == 2);
-                assert_eq!(taken(&heard), [], "CONTROL: nothing is told yet");
-                let ask = asked()[1];
-                assert_eq!(
-                    token_asks_of(&network, 1),
-                    [ask - 1],
-                    "the tokens, by the key"
-                );
-                let after = answer(&network, MEMBER, ask, next.into(), &[(5, OF_TWO)]);
+                let after = answer(&network, MEMBER, asked()[1], next.into(), &[]);
                 let after = u8::try_from(after).unwrap();
-                turns.until("what was lost", || heard.lock().unwrap().len() == 2);
                 for _ in 0..8 {
                     turns.for_ms(BEAT_MS);
                     hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, after));
                 }
-                assert_eq!(
-                    taken(&heard),
-                    [(Put, OF_TWO.to_owned()), (Delete, SHARED.to_owned())],
-                    "a later frame: {later_frame}"
-                );
+                assert_eq!(taken(&heard), [], "a later frame: {later_frame}");
                 assert_eq!(asked().len(), 2, "heard whole, asked no more");
-                assert_eq!(token_asks_of(&network, 1).len(), 1, "nor for tokens");
+                assert_eq!(token_asks_of(&network, 1), [], "nor for tokens");
                 assert_eq!(asks_of(&network, 1, false), [], "nor is any ended");
+                let says = fx::declare_envelope_decl_token(fx::decl_token(5, 0, Some(OF_TWO)));
+                let says = encode_frame_with_declare(after.into(), fx::stamped(says), true);
+                hand_in(&network, 1, MEMBER, &says);
+                turns.for_ms(BEAT_MS);
+                assert_eq!(taken(&heard), [(Put, OF_TWO.to_owned())], "CONTROL");
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
+    /// A member let go of at its lease and met again is told by what it sent meanwhile, as the number
+    /// its JOIN states says. One that sent nothing has its token told again with that JOIN, and is
+    /// asked for none. One that sent what this session did not hear, its token taken back while either
+    /// of the two was stopped, or one of another life, has nothing told again: it is asked for its
+    /// tokens with the rest, at the JOIN it is met by and then till it ended its answer, and what that
+    /// answer holds is told, the token it took back never. The one it takes back right behind that JOIN
+    /// is told gone again. The CONTROLs are the token told alive, then gone. Turned red by a loss's
+    /// tokens told again whatever the JOIN states (`DirectSink::name_as_beside`), by ones told again
+    /// only as the member answers (`DirectSink::let_go_unsaid`), or by a member that sent something
+    /// asked for no token (`MulticastDispatcher::owes_tokens`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_member_back_from_its_loss_has_its_tokens_told_by_what_it_sent_meanwhile() {
+        use LivelinessSampleKind::{Delete, Put};
+        const MEMBER: u8 = 9;
+        /// Past the lease of [`member_config`].
+        const PAST_LEASE_MS: u64 = 11_000;
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Sent {
+            Nothing,
+            /// It took its token back as it woke, right behind the JOIN it is met by.
+            BackBehindTheJoin,
+            /// It took its token back ahead of that JOIN: the datagram was dropped on the way, or lies in
+            /// the socket and is read of a member that is let go of.
+            BackAndDropped,
+            BackAndUnread,
+            /// It is another life of the node, which numbers what it sends from the first again.
+            AnotherLife,
+        }
+        let frame = |at: u64, said| encode_frame_with_declare(at, fx::stamped(said), true);
+        let back = |at| {
+            let back = fx::declare_envelope_undecl_token(fx::undecl_token(4));
+            frame(at, back)
+        };
+        each_seed(|seed| {
+            for sent in [
+                Sent::Nothing,
+                Sent::BackBehindTheJoin,
+                Sent::BackAndDropped,
+                Sent::BackAndUnread,
+                Sent::AnotherLife,
+            ] {
+                let case = format!("{sent:?}, seed {seed:#x}");
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let session = turns
+                    .open(&network, 1, member_config(1, GROUP))
+                    .expect("the member joins");
+                let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+                turns.until("the ask as the session joins", || {
+                    asks_of(&network, 1, true).len() == 1
+                });
+                hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+                let says = fx::declare_envelope_decl_token(fx::decl_token(4, 0, Some(SHARED)));
+                hand_in(&network, 1, MEMBER, &frame(0, says));
+                turns.for_ms(PAST_LEASE_MS);
+                let told = [(Put, SHARED.to_owned()), (Delete, SHARED.to_owned())];
+                assert_eq!(taken(&heard), told, "CONTROL: {case}");
+                assert_eq!(token_asks_of(&network, 1), [], "CONTROL: {case}");
+
+                let mut next = match sent {
+                    Sent::Nothing | Sent::BackBehindTheJoin => 1,
+                    Sent::BackAndDropped | Sent::BackAndUnread => 2,
+                    Sent::AnotherLife => 0,
+                };
+                if sent == Sent::BackAndUnread {
+                    hand_in(&network, 1, MEMBER, &back(1));
+                }
+                hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
+                turns.for_ms(4 * crate::tests::group_stack::TURN_MS);
+                let again = matches!(sent, Sent::Nothing | Sent::BackBehindTheJoin);
+                let told = [(Put, SHARED.to_owned())];
+                let told: &[_] = if again { &told } else { &[] };
+                assert_eq!(taken(&heard), told, "with the JOIN, {case}");
+                if sent == Sent::BackBehindTheJoin {
+                    hand_in(&network, 1, MEMBER, &back(1));
+                    next = 2;
+                    turns.for_ms(4 * crate::tests::group_stack::TURN_MS);
+                    assert_eq!(taken(&heard), [(Delete, SHARED.to_owned())], "{case}");
+                }
+
+                // Unanswered for a lease, it is asked again each time as it was the first.
+                for _ in 0..6 {
+                    turns.for_ms(BEAT_MS);
+                    hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
+                }
+                let asked = token_asks_of(&network, 1);
+                assert_eq!(asked.len() > 2, !again, "{asked:?}, {case}");
+                assert_eq!(taken(&heard), [], "till it answers, {case}");
+                let ask = *asks_of(&network, 1, true).last().expect("the ask");
+                let holds: &[_] = if again { &[] } else { &[(5, OF_TWO)] };
+                let after = answer(&network, MEMBER, ask, next.into(), holds);
+                turns.for_ms(BEAT_MS);
+                let told = [(Put, OF_TWO.to_owned())];
+                let told: &[_] = if again { &[] } else { &told };
+                assert_eq!(taken(&heard), told, "by its answer, {case}");
+
+                let asked = token_asks_of(&network, 1).len();
+                let after = u8::try_from(after).expect("a number of one byte");
+                for _ in 0..8 {
+                    turns.for_ms(BEAT_MS);
+                    hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, after));
+                }
+                let asks = token_asks_of(&network, 1).len();
+                assert_eq!(asks, asked, "answered, asked no more, {case}");
+                assert_eq!(taken(&heard), [], "{case}");
                 SessionDrive::close(&*session);
             }
         });
@@ -6867,33 +6964,21 @@ mod alive {
         });
     }
 
-    /// A member met by a JOIN that says it had sent something is asked for its tokens, by the key of
-    /// the session's liveliness subscriber: at that JOIN where it came after the session, and with
-    /// the next ask by the lease where it may have stood before it, as it is then asked again for all.
-    /// What one that came later answers is told, and what one that may have stood does is no news to a
-    /// subscriber that asked for no history; one that answered is asked for them no more, and one that
-    /// answers none with each ask by the lease, four in it and then one a lease.
-    /// The CONTROL is a member met by a JOIN of the first number, as zenoh-pico's and this crate's
-    /// are, which is asked for none. Turned red by a JOIN met with no look at its number
-    /// (`MulticastDispatcher::meet_join_seated`), or by tokens asked for but once
-    /// (`NodeDebt::asked_in_vain`). Run under each seed of `SEEDS`.
+    /// A member met by a JOIN that says it had sent something is asked for its subscribers and queryables
+    /// until it answers, and for its tokens never: an ask for tokens no program made is a member's that
+    /// was let go of alone, as in the session's first release. The CONTROLs are those asks, and that the
+    /// member that answered is asked no more. Turned red by a member met that owes its tokens
+    /// (`MulticastDispatcher::owes_tokens`), or by one asked but once
+    /// (`MulticastDispatcher::note_ask_due`). Run under each seed of `SEEDS`.
     #[test]
     fn a_member_met_past_its_first_number_is_asked_for_its_tokens_until_it_answers() {
-        use LivelinessSampleKind::Put;
         const FIRST: u8 = 8;
         const MEMBER: u8 = 9;
         /// Longer than the lease in which a member met is held to have stood before.
         const PAST_LEASE_MS: u64 = 11_000;
         each_seed(|seed| {
-            for (sent, late, answers) in [
-                (0, false, false),
-                (0, true, false),
-                (3, false, false),
-                (3, false, true),
-                (3, true, false),
-                (3, true, true),
-            ] {
-                let case = format!("sent {sent}, late {late}, answers {answers}, seed {seed:#x}");
+            for (late, answers) in [(false, false), (false, true), (true, false), (true, true)] {
+                let case = format!("late {late}, answers {answers}, seed {seed:#x}");
                 let turns = Turns::new(seed);
                 let network = Arc::new(Network::default());
                 let session = turns
@@ -6901,41 +6986,35 @@ mod alive {
                     .expect("the member joins");
                 let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
                 let asked = || asks_of(&network, 1, true);
-                let of_tokens = || token_asks_of(&network, 1);
                 turns.until("the ask as the session joins", || asked().len() == 1);
                 if late {
                     // The lease is counted from the first member met, which goes with it.
                     hand_in(&network, 1, FIRST, &beacon(FIRST));
                     turns.for_ms(PAST_LEASE_MS);
                 }
-                let mut next = sent;
+                let mut next = 3;
                 let mut answered = false;
                 for join in 1..=24 {
-                    let before = of_tokens().len();
+                    let before = asked().len();
                     hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
                     turns.for_ms(BEAT_MS);
                     // 1/8, 3/8, 5/8 and 7/8 of the lease after it was met, and a lease apart from there on.
                     let by_the_lease = [1, 3, 5, 7, 15, 23].contains(&join);
-                    let expected = if sent == 0 || answered {
+                    let expected = if answered {
                         0
                     } else {
                         usize::from(late && join == 1) + usize::from(by_the_lease)
                     };
-                    assert_eq!(of_tokens().len() - before, expected, "JOIN {join}, {case}");
+                    assert_eq!(asked().len() - before, expected, "JOIN {join}, {case}");
                     if answers && expected != 0 {
                         answered = true;
                         let ask = *asked().last().unwrap();
-                        assert_eq!(of_tokens().last(), Some(&(ask - 1)), "{case}");
-                        let after = answer(&network, MEMBER, ask, next.into(), &[(4, SHARED)]);
-                        next = u8::try_from(after).unwrap();
+                        next =
+                            u8::try_from(answer(&network, MEMBER, ask, next.into(), &[])).unwrap();
                     }
                 }
-                let told: &[_] = if answers && late {
-                    &[(Put, SHARED.to_owned())]
-                } else {
-                    &[]
-                };
-                assert_eq!(taken(&heard), told, "{case}");
+                assert_eq!(token_asks_of(&network, 1), [], "{case}");
+                assert_eq!(taken(&heard), [], "{case}");
                 SessionDrive::close(&*session);
             }
         });
