@@ -1066,7 +1066,12 @@ def selftest() -> int:
         expect("a range holding a dropping merge is refused", rc == EXIT_FAIL, rc)
         expect("a range of clean merges passes", run_range(root, f"{mine}..{clean}", still) == EXIT_OK)
         expect("a range without merges passes", run_range(root, f"{base}..{mine}", still) == EXIT_OK)
-        expect("a range git cannot read is usage", run_range(root, "nosuch..alsonot", still) == EXIT_USAGE)
+        # What it says is held here and not printed: it names this fixture's directory, which each run
+        # of the selftest makes anew.
+        with contextlib.redirect_stderr(io.StringIO()) as refused:
+            rc = run_range(root, "nosuch..alsonot", still)
+        expect("a range git cannot read is usage, and is named", rc == EXIT_USAGE
+               and "nosuch..alsonot" in refused.getvalue(), refused.getvalue())
         v = judge(root, mine, still)
         expect("a commit that is no merge is not judged", v.unjudged == "not a merge" and v.findings == [])
 

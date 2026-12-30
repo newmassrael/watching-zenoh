@@ -324,22 +324,37 @@ pub struct TakeRest {
     record: bool,
     unread: bool,
     more: Option<bool>,
+    /// Whose walk it is.
+    by: WalkedBy,
 }
 
 impl TakeRest {
+    /// Nothing held yet, of a walk of the reader `by`.
+    pub const fn walked_by(by: WalkedBy) -> Self {
+        Self {
+            unit: None,
+            record: false,
+            unread: false,
+            more: None,
+            by,
+        }
+    }
+
     /// The unit held of the last take, the link's until it is let go of, and whether it was not read
     /// at all: what a walk that ended at a record goes on by ([`Self::of`]).
     pub const fn unit(&self) -> (Option<HeldUnit>, bool) {
         (self.unit, self.unread)
     }
 
-    /// What [`Self::unit`] was read of: a unit a record was left in, or one `unread`.
-    pub const fn of(unit: Option<HeldUnit>, unread: bool) -> Self {
+    /// What [`Self::unit`] was read of: a unit a record was left in, or one `unread`, of a walk of the
+    /// reader `by`.
+    pub const fn of(unit: Option<HeldUnit>, unread: bool, by: WalkedBy) -> Self {
         Self {
             unit,
             record: unit.is_some() && !unread,
             unread,
             more: None,
+            by,
         }
     }
 }
@@ -399,6 +414,36 @@ impl AfterUnit {
         } else {
             Self::Passed
         }
+    }
+}
+
+/// What the reader of a link does once its walk of the link is over, which says who may find the input
+/// the link knows nothing of: a socket that hands over one unit a read says nothing of those behind
+/// it, so a link that read one knows neither that more waits nor that none does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WalkedBy {
+    #[cfg(any(test, wz_readers_wait))]
+    waits_next: bool,
+}
+
+impl WalkedBy {
+    /// A reader that says nothing of what it does next, as a step of the program's, which returns
+    /// with what is there read: what the link does not know its walk reads for.
+    pub const READER: Self = Self {
+        #[cfg(any(test, wz_readers_wait))]
+        waits_next: false,
+    };
+
+    /// A reader whose next act on the link, where the link tells of no input, is a wait on its socket
+    /// that input already there ends at once (a level-triggered one), or a read of it. What the link does
+    /// not know may be left to that wait: none is lost by it.
+    #[cfg(any(test, wz_readers_wait))]
+    pub const WAITER: Self = Self { waits_next: true };
+
+    /// Whether the reader waits on the link's socket next ([`Self::WAITER`]).
+    #[cfg(any(test, wz_readers_wait))]
+    pub const fn waits_next(self) -> bool {
+        self.waits_next
     }
 }
 
@@ -572,7 +617,12 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// hand, whether the session reads on all the same: the link holds input, as
     /// [`Self::unit_over`] answers it, or it ended in that read, which the next read finds
     /// ([`Self::lost`]).
-    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
+    ///
+    /// `by` says whose walk it is: a link that does not know whether its socket holds more may leave that
+    /// to the wait of a reader that waits on the socket next, and then answers that it holds none. The
+    /// provided form reads on whoever walks it.
+    fn unit_after(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
+        let _ = by;
         if !self.unit_over(unit, AfterUnit::Passed) {
             return Err(false);
         }
@@ -1646,8 +1696,8 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     }
 
     #[inline(always)]
-    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
-        (**self).unit_after(unit)
+    fn unit_after(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
+        (**self).unit_after(unit, by)
     }
 
     fn lost(&self) -> Option<LostCause> {
@@ -1810,8 +1860,8 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[inline(always)]
-    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
-        (**self).unit_after(unit)
+    fn unit_after(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
+        (**self).unit_after(unit, by)
     }
 
     fn lost(&self) -> Option<LostCause> {
@@ -1974,8 +2024,8 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[inline(always)]
-    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
-        (**self).unit_after(unit)
+    fn unit_after(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
+        (**self).unit_after(unit, by)
     }
 
     fn lost(&self) -> Option<LostCause> {
@@ -5697,9 +5747,9 @@ impl<
     /// Whether the walk of a take that left a record in `unit` ([`TakeEnd::Record`]), handed since, is
     /// over with it, as its next take would find: `Ok` with whether the link holds input the next walk
     /// reads with no wait, its own end among it ([`Self::over`]), and `Err` with what the walk that goes on takes, the rest of
-    /// the unit or the next one, which the link was asked for as a take asks it.
-    pub fn ends_with(&mut self, unit: HeldUnit) -> Result<bool, TakeRest> {
-        let more = self.session.ends_with(&mut self.transport, unit)?;
+    /// the unit or the next one, which the link was asked for as a take of the reader `by` asks it.
+    pub fn ends_with(&mut self, unit: HeldUnit, by: WalkedBy) -> Result<bool, TakeRest> {
+        let more = self.session.ends_with(&mut self.transport, unit, by)?;
         Ok(more && !self.waits_for_chain_buffer())
     }
 
@@ -6012,7 +6062,7 @@ impl<
                     rest.unit = Some(unit);
                     return TakeEnd::Nothing;
                 } else {
-                    match self.link.unit_after(unit) {
+                    match self.link.unit_after(unit, rest.by) {
                         // Asked of a unit the link found and not after the one before it: most walks
                         // find one unit, and those ask nothing.
                         Ok(next) => {
@@ -6107,19 +6157,20 @@ impl<
 
     /// Let go of `unit`, read to its end, for the next one, as the take after it would
     /// ([`Self::take_input_now`]): `Err` with what a walk goes on by, and `Ok` with whether the link
-    /// holds input yet where it has no unit to give.
+    /// holds input yet where it has no unit to give, to the reader `by`.
     fn ends_with<R: RxReassembly>(
         &self,
         transport: &mut UnicastTransport<R>,
         unit: HeldUnit,
+        by: WalkedBy,
     ) -> Result<bool, TakeRest> {
         // The turn's instant is a dispatch's alone, and none is made.
         let mut turn = transport.input_at(0);
         if Self::is_short(&mut turn, unit) || !turn.ready() {
-            return Err(TakeRest::of(Some(unit), false));
+            return Err(TakeRest::of(Some(unit), false, by));
         }
-        match self.link.unit_after(unit) {
-            Ok(next) => Err(TakeRest::of(Some(next), true)),
+        match self.link.unit_after(unit, by) {
+            Ok(next) => Err(TakeRest::of(Some(next), true, by)),
             Err(more) => Ok(more),
         }
     }
@@ -7002,8 +7053,8 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     }
 
     #[inline(always)]
-    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
-        self.0.unit_after(unit)
+    fn unit_after(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
+        self.0.unit_after(unit, by)
     }
 
     fn lost(&self) -> Option<LostCause> {
@@ -9032,7 +9083,7 @@ mod wake_budget_tests {
         use super::Counting;
         use crate::session_drive::{
             AfterUnit, HeldUnit, PumpRx, SessionDatagramLink, SessionDriveConfig, SessionPump,
-            SessionRole, TakeRest,
+            SessionRole, TakeRest, WalkedBy,
         };
         use crate::session_runtime::SessionEntropy;
 
@@ -9390,7 +9441,7 @@ mod wake_budget_tests {
                 let (Some(first), false) = rest.unit() else {
                     panic!("CONTROL: the first unit is the walk's still");
                 };
-                let Err(mut rest) = record.ends_with(first) else {
+                let Err(mut rest) = record.ends_with(first, WalkedBy::READER) else {
                     panic!("the link holds a unit behind the first");
                 };
                 assert!(matches!(rest.unit(), (Some(_), true)), "given, not read");
@@ -9401,7 +9452,8 @@ mod wake_budget_tests {
                 let (Some(second), false) = rest.unit() else {
                     panic!("the second unit is read, and the walk's still");
                 };
-                assert!(matches!(record.ends_with(second), Ok(false)));
+                let ends = record.ends_with(second, WalkedBy::READER);
+                assert!(matches!(ends, Ok(false)));
                 assert_eq!(link.left.get(), 0);
                 assert_eq!(link.asked.get(), 0, "told as a unit was let go of");
             });
@@ -9427,7 +9479,8 @@ mod wake_budget_tests {
                     panic!("CONTROL: the unit is the walk's still");
                 };
                 link.shut.set(true);
-                assert!(matches!(record.ends_with(unit), Ok(true)));
+                let ends = record.ends_with(unit, WalkedBy::READER);
+                assert!(matches!(ends, Ok(true)));
             });
         }
 
@@ -9612,11 +9665,12 @@ mod wake_budget_tests {
             let link = Whole::of(2);
             let unit = link.next_unit().expect("two are held");
             link.shut.set(true);
-            assert_eq!(link.unit_after(unit).err(), Some(true));
+            let after = |unit| link.unit_after(unit, WalkedBy::READER);
+            assert_eq!(after(unit).err(), Some(true));
             assert_eq!(link.left.get(), 1, "CONTROL: the unit was passed over");
             link.shut.set(false);
             let unit = link.next_unit().expect("one is held");
-            assert_eq!(link.unit_after(unit).err(), Some(false));
+            assert_eq!(after(unit).err(), Some(false));
         }
 
         /// A walk asks its sink whether it reads on at the units behind its first alone: one that

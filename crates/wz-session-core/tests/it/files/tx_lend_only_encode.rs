@@ -297,6 +297,8 @@ fn an_ack_advertises_the_sizes_it_is_given_and_never_the_unset_sentinel() {
         batch_size: 512,
         #[cfg(feature = "shared-key-ids")]
         dictionary: None,
+        #[cfg(feature = "datagram-close-tag")]
+        tag: None,
     };
     let expected = oracle_init(&p, capped, true, &[], Some(&[]));
     let written = into_fixed(64, |buf| {

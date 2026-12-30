@@ -1656,9 +1656,11 @@ fn a_read_from_a_callback_reads_nothing() {
 
 /// A callback of the first sample of a frame closes the session: no callback runs after it, the
 /// next read answers the session closed, and the session's links are let go of once, whoever lets
-/// them go and when. Turned red by a callback called after the close, or by a close that lets the
-/// links go twice (or the link its read still lends at once, which a second letting go is the
-/// sign of).
+/// them go and when. The close of the callback waited for no call, so with threads the one after it
+/// does its waits, and the third finds nothing left. Turned red by a callback called after the close,
+/// by a close that lets the links go twice (or the link its read still lends at once, which a second
+/// letting go is the sign of), or by a close inside a callback that says the session is over
+/// (`Session::is_over`).
 #[test]
 #[cfg(feature = "push")]
 fn a_close_from_a_callback_ends_the_read_and_lets_the_link_go_once() {
@@ -1714,6 +1716,12 @@ fn a_close_from_a_callback_ends_the_read_and_lets_the_link_go_once() {
             engine.links_let_go(),
             1,
             "a second close let the links go again"
+        );
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            engine.takes.closes_run.load(Ordering::SeqCst),
+            1 + usize::from(cfg!(feature = "threads")),
+            "the closes that found something left to do"
         );
     });
 }

@@ -1083,7 +1083,7 @@ static NOBODY: LinkCallsWord = LinkCallsWord::new();
 
 impl LinkCallsWord {
     /// How many stages the low bits tell apart.
-    const STAGES: u32 = 8;
+    const STAGES: u32 = 16;
     /// Every bit above those that hold the stage.
     const PAST_STAGE: u32 = !(Self::STAGES - 1);
     /// Something a door made from inside such a call left for the session to do once it is out of
@@ -1119,7 +1119,7 @@ impl LinkCallsWord {
         word >= Self::CALL
     }
 
-    /// Raise the stage to `stage`, below 8, where it stands lower: what is written before is there
+    /// Raise the stage to `stage`, below 16, where it stands lower: what is written before is there
     /// for whoever reads the word so with an acquire. Made in a hold of the table the session's links
     /// lie in, or before any does.
     pub fn raise(&self, stage: u8) {

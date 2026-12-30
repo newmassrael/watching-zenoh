@@ -460,9 +460,7 @@ impl Lookup {
                 return true;
             }
             lent = lent.saturating_add(1);
-            let view = wz_session_core::endpoint::read_endpoint(text);
-            let read = wz_runtime_coop::locator_text::link_text(text, &view).unwrap_or(text);
-            if write(read) {
+            if write(text) {
                 written = written.saturating_add(1);
             }
             true

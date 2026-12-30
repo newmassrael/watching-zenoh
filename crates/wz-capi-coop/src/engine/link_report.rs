@@ -689,8 +689,7 @@ mod tests {
     /// builds left out hold marks more, which reach the next word. Turned red by a mark past the
     /// first.
     #[cfg(not(any(
-        feature = "access-acl",
-        feature = "access-qos-overwrite",
+        feature = "interceptors",
         feature = "static-key-ids",
         feature = "transport-closed-whole"
     )))]

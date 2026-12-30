@@ -125,7 +125,9 @@ scheme or its keys.
 A `dtls/` endpoint states its key as a `tls/` endpoint of a key does (`psk`, `psk_identity`, 1.1),
 read from the endpoint alone, and the open is refused as in 1.2 for the same values. A `dtls/`
 link has no certificate to be made of, so an endpoint that states neither key, or a certificate
-key in place of one, is refused too. The engine is handed the locator alone, `dtls/<address>:<port>`.
+key in place of one, is refused too. The engine is handed the endpoint without these keys, under
+`dtls/` where it was written `tls/` with `transport=dtls`, so its link reads the rest as any other
+link does: its batch and the waits between its tries.
 
 ### 2.3 The dial and the listen
 

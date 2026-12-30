@@ -223,6 +223,14 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteSubscribers<P>> {
         table.refusals(keys)
     }
 
+    /// Whether the peer declared a subscriber, or may have, that this table does not hold: refused by
+    /// its rows, or lost by the link. What the table holds is then not all the peer declared.
+    #[cfg(feature = "storage-profile")]
+    pub fn misses(self) -> bool {
+        let (table, _) = self.parts();
+        table.0.misses(KIND)
+    }
+
     /// Backbone for `Publisher::get_matching_status`: whether at least one
     /// currently-declared peer subscriber's keyexpr intersects `publish_keyexpr` under
     /// [`crate::keyexpr_match::keyexpr_intersects`], i.e. some literal keyexpr both sides

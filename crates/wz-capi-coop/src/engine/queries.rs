@@ -375,7 +375,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A session closed by a callback sends nothing more. The query's row lies under the plane's
         // own lock and the Final's send asks the session again.
-        if !from.refused && !self.is_closed() {
+        if !from.refused && !self.has_ended() {
             records.owe_query_final(&self.plane, rid, query.qos());
         }
     }

@@ -37,6 +37,7 @@ use std::sync::atomic::Ordering;
 
 #[cfg(feature = "switch-doors")]
 use wz_session_core::admission_retry::AdmissionRetry;
+use wz_session_core::bounded::heap_box;
 use wz_session_core::link_restriction::EntityLinks;
 #[cfg(feature = "switch-doors")]
 use wz_session_core::link_restriction::LinkRestriction;
@@ -52,7 +53,7 @@ use crate::abi::{
     z_loaned_keyexpr_t, z_loaned_publisher_t, z_loaned_session_t, z_moved_bytes_t,
     z_moved_encoding_t, z_moved_publisher_t, z_owned_publisher_t, Handle,
 };
-use crate::bytes::take_payload;
+use crate::bytes::{take_payload, Payload};
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
@@ -475,9 +476,9 @@ impl Drop for PublisherState {
 
 impl PublisherState {
     /// The publisher's loan and facts, where its filter's row keeps them; `None` once its session
-    /// is closed, which undeclares the row.
+    /// ended, which undeclares the row.
     fn row(&self) -> Option<(&RowLoan, &FilterFacts)> {
-        if self.engine.is_closed() {
+        if self.engine.has_ended() {
             return None;
         }
         // SAFETY: the words are the row's, which stands while the publisher does on an open
@@ -710,7 +711,7 @@ pub(crate) unsafe fn resolve_publisher_options(
 #[derive(Default)]
 struct PutOverrides {
     encoding: Option<wz_session_core::sample::EncodingHint>,
-    attachment: Option<Vec<u8>>,
+    attachment: Option<Payload>,
     /// R311y563 — the per-put source identity. Owned like the attachment, and
     /// for the same reason: upstream types it `z_moved_source_info_t*`.
     source_info: Option<wz_session_core::sample::SourceInfo>,
@@ -990,6 +991,11 @@ pub(crate) unsafe fn declare_publisher_stated(
             return Z_EGENERIC;
         };
         let plain = goes_plain(&base, levels, &engine);
+        // The place the publisher's state stands on is taken first, so a heap with no room for it
+        // refuses while nothing is declared.
+        let Ok(place) = heap_box(std::mem::MaybeUninit::<PublisherState>::uninit) else {
+            return Z_EGENERIC;
+        };
         #[cfg(feature = "switch-doors")]
         let word = if statement.statement().is_none() {
             word
@@ -1069,7 +1075,7 @@ pub(crate) unsafe fn declare_publisher_stated(
                 own,
             });
         }
-        let boxed = Box::new(PublisherState {
+        let state = PublisherState {
             engine,
             filter,
             loan,
@@ -1079,7 +1085,8 @@ pub(crate) unsafe fn declare_publisher_stated(
                 not(feature = "zenoh-c-no-unstable-api")
             ))]
             promotion: crate::shm::Promotion::of(held),
-        });
+        };
+        let boxed = Box::write(place, state);
         unsafe { *publisher = z_owned_publisher_t::from_handle(Box::into_raw(boxed) as Handle) };
         Z_OK
     })

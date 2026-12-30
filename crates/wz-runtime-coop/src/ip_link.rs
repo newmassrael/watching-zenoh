@@ -38,7 +38,7 @@ use crate::link_body::{write_tagged, LinkBody, ADDED};
 use crate::link_cells::{CellOwner, CellRc, CellRef, CountKind, HeapCells};
 use crate::session_drive::{
     AfterUnit, BodyPlace, CloseTurn, HeldLink, HeldUnit, HoldsLink, OpenedLink,
-    SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
+    SessionDatagramLink, SessionLinks, SharedPump, WaitOn, WalkedBy,
 };
 use crate::stream_link::StreamFlow;
 #[cfg(any(
@@ -591,8 +591,8 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.unit_over(unit, after)
     }
 
-    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
-        self.0.unit_after(unit)
+    fn unit_after(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
+        self.0.unit_after(unit, by)
     }
 
     fn lost(&self) -> Option<LostCause> {

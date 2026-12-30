@@ -170,6 +170,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/group.rs` | S8 | |
 | `crates/wz-capi-c/src/handlers.rs` | S8 | |
 | `crates/wz-capi-c/src/heap_after_open.rs` | excluded: test | What the sessions of the simulated world allocate after they open, by operation family; compiled only under `#[cfg(test)]` (`lib.rs`). |
+| `crates/wz-capi-c/src/heap_refusal_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/identity.rs` | S8 | |
 | `crates/wz-capi-c/src/keyexpr.rs` | S8 | |
 | `crates/wz-capi-c/src/layout.rs` | S8 | |
@@ -587,6 +588,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/one_thread.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/open_answer.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/handshake_faults.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/handshake_faults/link_tag.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/open_turn.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/open_walk_time.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/owned_faces.rs` | excluded: test | Test-only file by its name. |
@@ -1247,6 +1249,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/local.rs` | S5 | |
 | `crates/wz-runtime-coop/src/locator_text.rs` | S5 | |
 | `crates/wz-runtime-coop/src/lockset.rs` | S5 | |
+| `crates/wz-runtime-coop/src/look_gate.rs` | S5 | |
 | `crates/wz-runtime-coop/src/once_rows.rs` | S7 | |
 | `crates/wz-runtime-coop/src/owned_session.rs` | S5 | |
 | `crates/wz-runtime-coop/src/peer_links.rs` | S5 | |
@@ -1691,6 +1694,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/link_restriction.rs` | S1 | |
 | `crates/wz-session-core/src/link_settings.rs` | S1 | |
 | `crates/wz-session-core/src/link_step.rs` | S12 | |
+| `crates/wz-session-core/src/link_tag.rs` | S12 | |
 | `crates/wz-session-core/src/linkstate_oam.rs` | S10 | |
 | `crates/wz-session-core/src/listener_set.rs` | S7 | |
 | `crates/wz-session-core/src/locality.rs` | S2 | |

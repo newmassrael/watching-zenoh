@@ -4,10 +4,9 @@
 """R<landing> (no register item) -- plan and run the legs of a table: what `nondefault-tests-gate.sh` calls.
 
   python3 scripts/lib/leg_run.py plan --records <file> --weights <tsv> --build-weights <tsv> [...]
-  python3 scripts/lib/leg_run.py shard ...   the table indices of one shard's legs
   python3 scripts/lib/leg_run.py run ...     build and run them
 
-The three are `nondefault_legs.legs_mode`, whose module says what each does. This is a program of its
+The two are `nondefault_legs.legs_mode`, whose module says what each does. This is a program of its
 own because each leg is a unit, and a program run is in the unit's key by its whole text, where a
 module it imports is there by what is reached of it (`lane_digest.py`): `nondefault_legs.py` also
 derives the forms a change asks for, which loads the planner of every lane.

@@ -107,16 +107,25 @@ where
         // SAFETY: the caller's.
         unsafe { (*context.cast::<F>())(sample) }
     }
-    /// # Safety
-    /// `context` is a `Box<F>` leaked below, let go of once.
-    unsafe fn let_go<F>(context: *mut c_void) {
-        // SAFETY: the caller's.
-        drop(unsafe { Box::from_raw(context.cast::<F>()) });
-    }
-    let context = Box::into_raw(heap_box(|| callback)?);
+    let context = placed(callback)?;
     // SAFETY: the callback is `Send + Sync` and called through a shared borrow, so from any thread
-    // and from inside itself; `let_go` runs once, after the last call.
-    Ok(unsafe { SubscriberSink::raw(call::<F>, context.cast(), Some(let_go::<F>)) })
+    // and from inside itself; `let_go_placed` runs once, after the last call.
+    Ok(unsafe { SubscriberSink::raw(call::<F>, context, Some(let_go_placed::<F>)) })
+}
+
+/// `callback` in a place of its own, for a sink that holds it by its address until
+/// [`let_go_placed`]; the refusal of a heap with no room for it lets `callback` go.
+pub(crate) fn placed<F>(callback: F) -> Result<*mut c_void, CapacityFull<()>> {
+    Ok(Box::into_raw(heap_box(|| callback)?).cast())
+}
+
+/// Let go of what [`placed`] placed.
+///
+/// # Safety
+/// `context` is what [`placed`] answered for an `F`, let go of once.
+pub(crate) unsafe fn let_go_placed<F>(context: *mut c_void) {
+    // SAFETY: the caller's.
+    drop(unsafe { Box::from_raw(context.cast::<F>()) });
 }
 
 /// Behind a `z_owned_subscriber_t` handle: the C subscription's row in the
@@ -391,7 +400,8 @@ pub(crate) unsafe fn declare_subscriber_on(
 
 /// The body of [`declare_subscriber_on`], for a subscriber whose callback runs where `delivery`
 /// says. An offloaded one whose lane cannot be started (its answer to a full lane is `block`,
-/// which no loop of this ABI's sessions drains, or the host starts no thread for it) answers
+/// which no loop of this ABI's sessions drains, the heap has no room for the lane, or the host
+/// starts no thread for it) answers
 /// `Z_EUNAVAILABLE`, with the closure consumed and nothing declared.
 ///
 /// # Safety
@@ -457,9 +467,11 @@ pub(crate) unsafe fn declare_subscriber_delivered(
                 ) else {
                     return Z_EUNAVAILABLE;
                 };
-                let feed = lane.feed();
+                let Ok(sink) = sink_over(lane.feed()) else {
+                    return Z_EUNAVAILABLE;
+                };
                 offload = Some(lane);
-                SubscriberSink::shared(feed)
+                sink
             }
         };
         // One declaration through the port, whichever engine holds the session: the registry

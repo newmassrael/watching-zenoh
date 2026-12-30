@@ -127,6 +127,12 @@ fn main() {
         "cargo:transport_stats={}",
         u8::from(on("CARGO_FEATURE_TRANSPORT_STATS"))
     );
+    // Whether reads of a session may lead and follow each other (`carries-concurrent-reads`), for a
+    // dependent whose links answer such a reader otherwise than a program's step.
+    println!(
+        "cargo:concurrent_reads={}",
+        u8::from(on("CARGO_FEATURE_CARRIES_CONCURRENT_READS"))
+    );
     // Which default the limits that a zenoh preset takes upstream's value of were compiled with
     // (`limits-zenoh`, `caps_generated.rs`), for a C ABI crate's conformance statement.
     println!(

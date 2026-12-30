@@ -449,6 +449,16 @@ netns_net_device_beside_loopback() {
     return 0
 }
 
+# no-interface: a stack with no device up and no address. A fresh one's only device is `lo`, which a
+# sandbox brings up with its address as it makes the stack and `ip netns` leaves down with none.
+netns_net_no_interface() {
+    if ! ip link set lo down 2>/dev/null || ! ip addr flush dev lo 2>/dev/null; then
+        NETNS_TOPOLOGY_WHY="\`lo\` would not go down and give up its address"
+        return 4
+    fi
+    return 0
+}
+
 # The network a process may leave for another: a door asked for in it gets a fresh stack of its
 # own, where a process in any other network is refused another (a test runs in one network).
 NETNS_BASE_NETWORK=isolated

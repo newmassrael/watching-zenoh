@@ -65,7 +65,13 @@
 //! ABI's fan-in is a set for the same reason.
 
 use std::ffi::c_void;
+use std::mem::MaybeUninit;
 use std::num::NonZeroU32;
+use std::ptr::NonNull;
+#[cfg(all(
+    feature = "zenoh-c-shared-memory",
+    not(feature = "zenoh-c-no-unstable-api")
+))]
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -75,20 +81,21 @@ use wz_ext_pubsub::advanced_publisher::{
     Sequencing,
 };
 use wz_ext_pubsub::advanced_subscriber::{
-    AdvancedSubscriberOptions, HistoryConfig, Miss, PeriodicJobs, RecoveryConfig,
-    SubscriberDetection,
+    AdvancedSubscriberOptions, HistoryConfig, PeriodicJobs, RecoveryConfig, SubscriberDetection,
 };
+use wz_session_core::bounded::{heap_box, heap_text_copy, CapacityFull};
+use wz_session_core::kept::Shared;
 use wz_session_core::policy::SendWithoutLink;
 use wz_session_core::publish_options::PublishEncoding;
 use wz_session_core::qos::QosLevels;
-use wz_session_core::sample::EncodingHint;
+use wz_session_core::sample::{EncodingHint, TimestampHint};
 
 use crate::abi::{
     z_closure_drop_callback_t, z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t,
     z_moved_closure_sample_t, z_owned_subscriber_t, Handle,
 };
 use crate::advanced_plane::SampleRefused;
-use crate::bytes::{take_outbound, take_payload, Outbound};
+use crate::bytes::{take_outbound, take_payload, Outbound, Payload};
 use crate::entity::z_entity_global_id_t;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
@@ -100,12 +107,19 @@ use crate::result::{
 };
 use crate::session::{session_handle, EngineHold};
 use crate::sized::{read_in, SizedIn};
-use crate::sub::{z_subscriber_options_t, CClosure, StatePlace, SubscriberHolder, SUBSCRIBER_SET};
+use crate::sub::{
+    let_go_placed, placed, z_subscriber_options_t, CClosure, StatePlace, SubscriberHolder,
+    SUBSCRIBER_SET,
+};
 use crate::zid::{z_id_t, Z_ID_SIZE};
 
-use wz_capi_port::{ListenerAsk, LivelinessSink, Refusal, WireKey};
-use wz_ext_pubsub::advanced_subscriber::{Delivery, EngineSubscriber, HostError};
+use wz_capi_port::{ListenerAsk, Refusal, WireKey};
+use wz_ext_pubsub::advanced_subscriber::miss_listeners::MissCallback;
+use wz_ext_pubsub::advanced_subscriber::{
+    Callbacks, Delivery, EngineSubscriber, HostError, MissEvent, OnSample,
+};
 use wz_session_core::listener_set::ListenerSet;
+use wz_session_core::sink::SampleRef;
 
 /// `true` when this build targets a zenoh-c compiled WITH
 /// `Z_FEATURE_SHARED_MEMORY`. The advanced PUBLISHER is one of the types that
@@ -746,7 +760,10 @@ unsafe fn advanced_publisher_options(
         }
         out.publisher_detection = (*options).publisher_detection;
         out.publisher_detection_metadata =
-            keyexpr_str((*options).publisher_detection_metadata).map(str::to_owned);
+            match keyexpr_str((*options).publisher_detection_metadata) {
+                Some(meta) => Some(heap_text_copy(meta).ok_or(Z_EUNAVAILABLE)?),
+                None => None,
+            };
     }
     Ok(out)
 }
@@ -905,10 +922,17 @@ unsafe fn declare_advanced_publisher(
     }) else {
         return Z_ENULL;
     };
-    let ke = ke.to_owned();
     let (opts, encoding) = match stated {
         Ok(stated) => stated,
         Err(refusal) => return refusal,
+    };
+    // The key's copy and the place the publisher's state stands on are taken first, so a heap
+    // with no room for either refuses while nothing is declared.
+    let (Some(ke), Ok(place)) = (
+        heap_text_copy(ke),
+        heap_box(MaybeUninit::<AdvPubState>::uninit),
+    ) else {
+        return Z_EUNAVAILABLE;
     };
     // A build without the gate refused a stated wait before this, so it has none to hand on.
     #[cfg(feature = "link-history-gate")]
@@ -932,12 +956,15 @@ unsafe fn declare_advanced_publisher(
     // The block keeps its key in a buffer of its own, which stays where it is while the block
     // moves and goes with it.
     let keyexpr = crate::abi::z_loaned_keyexpr_t::alias(advanced.keyexpr());
-    let state = Box::new(AdvPubState {
-        publisher: advanced,
-        unsent: held.unsent(),
-        zid: held.zid(),
-        keyexpr,
-    });
+    let state = Box::write(
+        place,
+        AdvPubState {
+            publisher: advanced,
+            unsent: held.unsent(),
+            zid: held.zid(),
+            keyexpr,
+        },
+    );
     // SAFETY: `publisher` was checked non-null above.
     unsafe { (*publisher).handle = Box::into_raw(state) as Handle };
     Z_OK
@@ -973,11 +1000,12 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
         // SAFETY: the caller's contract.
         let buf = unsafe { take_outbound(payload) };
         // SAFETY: the caller's contract, delegated.
-        let stated = unsafe { taken_put_options(options) };
+        let taken = unsafe { TakenPut::of(options) };
         // SAFETY: the caller's contract.
         let (Some(state), Some(buf)) = (unsafe { adv_pub_state(this_) }, buf) else {
             return Z_ENULL;
         };
+        let stated = taken.lent();
         let sent = match buf {
             Outbound::Bytes(bytes) => state.publisher.put_with(&bytes, stated),
             #[cfg(all(
@@ -996,36 +1024,45 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
     })
 }
 
-/// What `options` state of a put: the encoding and the attachment are taken out of them, the
-/// timestamp read where the program keeps it.
-///
-/// # Safety
-/// `options` must be null or a valid put-options struct whose `encoding` and `attachment` are
-/// null or valid moved values and whose `timestamp` is null or a live one.
-unsafe fn taken_put_options(
-    options: *mut ze_advanced_publisher_put_options_t,
-) -> AdvancedPutOptions<'static> {
-    let mut stated = AdvancedPutOptions::default();
-    if options.is_null() {
-        return stated;
+/// What the options of a put state, held by the door for as long as the put runs, which reads it
+/// here ([`Self::lent`]): nothing of it is copied.
+#[derive(Default)]
+struct TakenPut {
+    encoding: Option<EncodingHint>,
+    attachment: Option<Payload>,
+    timestamp: Option<TimestampHint>,
+}
+
+impl TakenPut {
+    /// What `options` state of a put: the encoding and the attachment are taken out of them, the
+    /// timestamp read where the program keeps it.
+    ///
+    /// # Safety
+    /// `options` must be null or a valid put-options struct whose `encoding` and `attachment` are
+    /// null or valid moved values and whose `timestamp` is null or a live one.
+    unsafe fn of(options: *mut ze_advanced_publisher_put_options_t) -> Self {
+        if options.is_null() {
+            return Self::default();
+        }
+        // SAFETY: the caller's contract, for the three.
+        unsafe {
+            let put = &mut (*options).put_options;
+            Self {
+                encoding: crate::encoding::take_stated_encoding(&mut put.encoding),
+                attachment: take_payload(put.attachment),
+                timestamp: crate::timestamp::timestamp_hint(put.timestamp),
+            }
+        }
     }
-    // SAFETY: the caller's contract, for the three.
-    let (encoding, attachment, timestamp) = unsafe {
-        let put = &mut (*options).put_options;
-        (
-            crate::encoding::take_stated_encoding(&mut put.encoding),
-            take_payload(put.attachment),
-            crate::timestamp::timestamp_hint(put.timestamp),
+
+    /// The put's options, which read the encoding and the attachment where this holds them.
+    fn lent(&self) -> AdvancedPutOptions<'_> {
+        AdvancedPutOptions::lent(
+            self.encoding.as_ref().map(EncodingHint::view),
+            self.attachment.as_deref(),
+            self.timestamp,
         )
-    };
-    if let Some(encoding) = encoding {
-        stated = stated.with_encoding(encoding);
     }
-    if let Some(attachment) = attachment {
-        stated = stated.with_attachment(attachment);
-    }
-    stated.timestamp = timestamp;
-    stated
 }
 
 /// What `ze_advanced_publisher_put` answers for what the publisher did with the sample, `unsent`
@@ -1431,7 +1468,7 @@ impl ze_owned_advanced_subscriber_t {
 
 /// The C miss listeners declared on one C advanced subscriber, shared with
 /// every face's wz subscriber, which reports into it. See the module note.
-type MissSlot = Arc<ListenerSet<CMissClosure>>;
+type MissSlot = Shared<ListenerSet<CMissClosure>>;
 
 /// Behind a `ze_owned_advanced_subscriber_t` handle.
 struct AdvSubState {
@@ -1541,7 +1578,7 @@ unsafe fn advanced_subscriber_options(
             if let Some(meta) =
                 crate::keyexpr::keyexpr_str((*options).subscriber_detection_metadata)
             {
-                detection = detection.with_metadata(meta);
+                detection = detection.with_metadata(heap_text_copy(meta).ok_or(Z_EUNAVAILABLE)?);
             }
             out.subscriber_detection = Some(detection);
         }
@@ -1549,37 +1586,70 @@ unsafe fn advanced_subscriber_options(
     Ok(out)
 }
 
-/// Deliver one wz [`Miss`] to every declared C miss listener.
+/// The subscriber's one miss callback: deliver one hole to every declared C miss listener.
 ///
 /// A miss with no listener is silently dropped, which is upstream's behaviour
 /// too: the listener is optional and the sample stream is unaffected by its
 /// absence.
-fn fire_miss(slot: &MissSlot, miss: &Miss) {
-    let source = miss.source();
-    let mut zid = [0u8; Z_ID_SIZE];
-    let n = source.zid().len().min(zid.len());
-    zid[..n].copy_from_slice(&source.zid()[..n]);
-    let value = ze_miss_t {
-        source: z_entity_global_id_t {
-            zid: z_id_t { id: zid },
-            eid: source.eid(),
-        },
-        nb: miss.nb(),
-    };
-    // Called with the set UNLOCKED (`snapshot`), so a listener that undeclares
-    // itself from inside its own callback does not deadlock.
-    for closure in slot.snapshot() {
+///
+/// # Safety
+/// `event` is a live [`MissEvent`], which begins as a `ze_miss_t` does (asserted below);
+/// `context` is a set [`miss_callback`] holds.
+unsafe extern "C" fn fire_miss(event: *const c_void, context: *mut c_void) {
+    // SAFETY: the caller's.
+    let listeners = unsafe { &*context.cast::<ListenerSet<CMissClosure>>() };
+    // Called with the set UNLOCKED, so a listener that undeclares itself from
+    // inside its own callback does not deadlock.
+    listeners.for_each(|closure| {
         let Some(call) = closure.callback() else {
-            continue;
+            return;
         };
         let ctx = closure.context();
-        // SAFETY: `call` is the C callback and `value` is valid for exactly
+        // SAFETY: `call` is the C callback and the event is valid for exactly
         // this call. An unwind out of it across `extern "C"` is UB and would
         // tear down the drive thread, so it is caught here.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            call(&value as *const ze_miss_t, ctx);
+            call(event.cast::<ze_miss_t>(), ctx);
         }));
+    });
+}
+
+/// The subscriber's miss callback over `listeners`, which it holds a count of until the
+/// subscriber lets it go. It takes no memory.
+fn miss_callback(listeners: MissSlot) -> MissCallback {
+    /// # Safety
+    /// `context` is the count [`miss_callback`] handed over, given back once.
+    unsafe extern "C" fn let_go(context: *mut c_void) {
+        if let Some(listeners) = NonNull::new(context.cast::<ListenerSet<CMissClosure>>()) {
+            // SAFETY: the caller's.
+            drop(unsafe { MissSlot::from_raw(listeners) });
+        }
     }
+    let context = MissSlot::into_raw(listeners).as_ptr().cast();
+    // SAFETY: the set is shared between threads and called with no lock held, so from any thread
+    // and from inside itself; the count stands until `let_go`, which runs once, after the last
+    // call.
+    unsafe { MissCallback::raw(fire_miss, context, Some(let_go)) }
+}
+
+/// The subscriber's sample callback over `callback`, in a place of its own until the subscriber
+/// lets it go; the refusal of a heap with no room for it lets `callback` go.
+fn on_sample_over<F>(callback: F) -> Result<OnSample, CapacityFull<()>>
+where
+    F: Fn(&SampleRef<'_>) + Send + Sync + 'static,
+{
+    /// # Safety
+    /// `context` is a live `F`.
+    unsafe fn call<F: Fn(&SampleRef<'_>)>(context: *mut c_void, sample: Delivery<'_>) {
+        // A delivery reads as `&SampleRef<'_>`, lent, held or walked, so this plane and the
+        // plain subscriber's share one marshal.
+        // SAFETY: the caller's.
+        sample.with_view(unsafe { &*context.cast::<F>() });
+    }
+    let context = placed(callback)?;
+    // SAFETY: the callback is `Send + Sync` and called through a shared borrow, so from any thread
+    // and from inside itself; `let_go_placed` runs once, after the last call.
+    Ok(unsafe { OnSample::lent(call::<F>, context, Some(let_go_placed::<F>)) })
 }
 
 /// Declare an advanced subscriber the C side never holds (zenoh-c
@@ -1674,41 +1744,61 @@ unsafe fn declare_subscriber_state(
     }) else {
         return Err(Z_ENULL);
     };
-    let ke = ke.to_owned();
-    let miss: MissSlot = Arc::new(ListenerSet::new());
     // SAFETY: the caller's contract.
     let opts = unsafe { advanced_subscriber_options(options) }?;
+    // Everything this ABI keeps of the subscriber is placed first, so a heap with no room for a
+    // part of it refuses while nothing is declared.
+    let (Ok(place), Ok(miss), Ok(on_sample)) = (
+        heap_box(MaybeUninit::<AdvSubState>::uninit),
+        MissSlot::try_boxed(ListenerSet::new()),
+        on_sample_over(crate::sub::make_subscriber_callback(cclosure)),
+    ) else {
+        return Err(Z_EUNAVAILABLE);
+    };
     // The session's engine, the registry's or a node's: a node's data plane hosts the
     // subscription, its face the liveliness, and the history and the recovery are queries of its
     // face.
     let engine = held.engine();
-    let subscriber = {
-        let miss = miss.clone();
-        let inner = crate::sub::make_subscriber_callback(cclosure);
-        EngineSubscriber::declare_with_miss_listener(
-            &engine,
-            ke,
-            opts,
-            // A delivery reads as `&SampleRef<'_>`, lent, held or walked, so the two planes share
-            // one marshal.
-            move |sample: Delivery<'_>| sample.with_view(&inner),
-            move |m: Miss| fire_miss(&miss, &m),
-        )
+    let callbacks = Callbacks {
+        on_sample,
+        scope: None,
+    };
+    let subscriber = EngineSubscriber::declare_with(&engine, ke, opts, callbacks)
+        .map_err(|refused| subscriber_refused(&refused))?;
+    // The set stands in the subscriber's own table until the subscriber goes; a table just made has
+    // a free row, so what refuses it is a session closed since.
+    if subscriber
+        .declare_miss_callback(miss_callback(miss.clone()))
+        .is_err()
+    {
+        return Err(Z_EGENERIC);
     }
-    .map_err(|refused| match refused {
+    let keyexpr = lent_subscriber_key(&subscriber);
+    Ok(Box::write(
+        place,
+        AdvSubState {
+            engine,
+            subscriber,
+            miss,
+            keyexpr,
+        },
+    ))
+}
+
+/// The code of an advanced subscriber's refused declaration.
+fn subscriber_refused(refused: &HostError) -> ZResult {
+    match refused {
         // A bound that asks for nothing is the caller's, as upstream's own builder refuses it.
         HostError::HistoryBoundZero { .. } => Z_EINVAL,
-        // The code this ABI gives every declaration whose id space is spent.
-        HostError::IdsExhausted => Z_EUNAVAILABLE,
+        // The code this ABI gives every declaration whose id space is spent, or that the heap or
+        // the session's tables have no room for.
+        HostError::IdsExhausted
+        | HostError::NoRoom
+        | HostError::Declined(Refusal::NoEntityId | Refusal::NoRoom | Refusal::TableFull) => {
+            Z_EUNAVAILABLE
+        }
         _ => Z_EGENERIC,
-    })?;
-    let keyexpr = lent_subscriber_key(&subscriber);
-    Ok(Box::new(AdvSubState {
-        engine,
-        subscriber,
-        miss,
-        keyexpr,
-    }))
+    }
 }
 
 /// The key `subscriber` subscribes to, lent where the engine's record of its subscription keeps
@@ -1924,7 +2014,7 @@ impl ze_owned_sample_miss_listener_t {
 /// in its subscriber's set.
 ///
 /// Removing it on drop is what makes `z_drop(z_move(listener))` stop the
-/// notifications, and it is also what releases the last `Arc<CMissClosure>` —
+/// notifications, and it is also what releases the last hold of the closure —
 /// running the C `drop(context)`. It removes ONLY its own entry, so the other
 /// listeners on the same subscriber keep hearing.
 struct MissListenerState {
@@ -1968,11 +2058,16 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
         let Some(state) = (unsafe { adv_sub_state(subscriber) }) else {
             return Z_ENULL;
         };
-        let id = state.miss.insert(Arc::new(cclosure));
-        let boxed = Box::new(MissListenerState {
-            slot: state.miss.clone(),
-            id,
-        });
+        // The place the listener's state stands on is taken first, so a heap with no room for it
+        // refuses while the closure is told of nothing.
+        let Ok(place) = heap_box(MaybeUninit::<MissListenerState>::uninit) else {
+            return Z_EUNAVAILABLE;
+        };
+        let Ok(id) = state.miss.insert(cclosure) else {
+            return Z_EUNAVAILABLE;
+        };
+        let slot = state.miss.clone();
+        let boxed = Box::write(place, MissListenerState { slot, id });
         // SAFETY: `listener` was checked non-null above.
         unsafe { (*listener).handle = Box::into_raw(boxed) as Handle };
         Z_OK
@@ -2011,8 +2106,10 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_background_sample_miss_l
         };
         // The id is not kept: no handle exists to remove it, which is what
         // "background" means.
-        let _ = state.miss.insert(Arc::new(cclosure));
-        Z_OK
+        match state.miss.insert(cclosure) {
+            Ok(_) => Z_OK,
+            Err(CapacityFull(())) => Z_EUNAVAILABLE,
+        }
     })
 }
 
@@ -2100,7 +2197,7 @@ pub unsafe extern "C" fn ze_sample_miss_listener_drop(this_: *mut ze_moved_sampl
 ///
 /// The derived keyexpr is `<ke>/@adv/pub/**`, upstream's
 /// (`zenoh-ext/src/advanced_subscriber.rs` @ `.declare_subscriber(self.subscriber.key_expr() / KE_ADV_PREFIX / KE_PUB / KE_STARSTAR)`),
-/// spelled by `wz_ext_pubsub::advanced_ke::publisher_detection_ke`, the one
+/// spelled by `wz_ext_pubsub::advanced_ke::publisher_detection_key`, the one
 /// place every advanced subscriber of wz and the pico ABI derive it.
 ///
 /// The handle handed back is an ordinary `z_owned_subscriber_t`, as upstream's
@@ -2131,7 +2228,13 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
         let Some(state) = (unsafe { adv_sub_state(subscriber) }) else {
             return Z_ENULL;
         };
-        let ke = wz_ext_pubsub::advanced_ke::publisher_detection_ke(state.subscriber.keyexpr());
+        let mut key = wz_ext_pubsub::advanced_ke::AdvKey::new();
+        let Some(ke) = wz_ext_pubsub::advanced_ke::publisher_detection_key(
+            state.subscriber.keyexpr(),
+            &mut key,
+        ) else {
+            return Z_EGENERIC;
+        };
         let history = if options.is_null() {
             false
         } else {
@@ -2142,22 +2245,23 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
         // on, as the liveliness door declares one: the registry asks every face for the tokens,
         // a node's own face is told the tokens of the others. A refusal is upstream's code for a
         // detection that could not subscribe (`Z_EGENERIC`), but for a session whose entity ids
-        // are spent, which this ABI answers as it answers every declaration it cannot number.
+        // are spent, or a heap or a table with no room, which this ABI answers as it answers every
+        // declaration it cannot hold.
         // Told of the key, as the liveliness door's subscriber is.
         let Ok(place) = StatePlace::take() else {
             return Z_EUNAVAILABLE;
         };
-        let sink = LivelinessSink::shared(crate::liveliness::make_liveliness_callback(Arc::new(
-            cclosure,
-        )));
+        let sink = crate::liveliness::liveliness_sink(cclosure);
         let row = match state.engine.declare_entity_on_wire(
-            &ke,
+            ke,
             WireKey::literal(),
             None,
             ListenerAsk::liveliness_subscriber(history, sink),
         ) {
             Ok(declared) => declared.id,
-            Err(Refusal::NoEntityId) => return Z_EUNAVAILABLE,
+            Err(Refusal::NoEntityId | Refusal::NoRoom | Refusal::TableFull) => {
+                return Z_EUNAVAILABLE
+            }
             Err(_) => return Z_EGENERIC,
         };
         let handle = place.handle(SubscriberHolder {
@@ -2174,11 +2278,18 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
 // documents: these catch a mistake in THIS file, and the C-compiler probe in
 // Layer C1cc / C1ce catches the header moving underneath it.
 const _: () = {
-    use std::mem::{align_of, size_of};
+    use std::mem::{align_of, offset_of, size_of};
     assert!(size_of::<z_entity_global_id_t>() == 20);
     assert!(align_of::<z_entity_global_id_t>() == 4);
     assert!(size_of::<ze_miss_t>() == 24);
     assert!(align_of::<ze_miss_t>() == 4);
+    // A listener is handed the subscriber's own event (`fire_miss`).
+    assert!(size_of::<ze_miss_t>() <= size_of::<MissEvent>());
+    assert!(align_of::<ze_miss_t>() <= align_of::<MissEvent>());
+    assert!(offset_of!(ze_miss_t, source) == 0);
+    assert!(offset_of!(z_entity_global_id_t, zid) == 0);
+    assert!(offset_of!(z_entity_global_id_t, eid) == 16);
+    assert!(offset_of!(ze_miss_t, nb) == 20);
     assert!(size_of::<ze_owned_closure_miss_t>() == 24);
     assert!(size_of::<ze_owned_advanced_publisher_t>() == ADV_PUB_SIZE);
     assert!(align_of::<ze_owned_advanced_publisher_t>() == 8);
@@ -2421,6 +2532,22 @@ mod tests {
         }
     }
 
+    /// A subscriber's set with no listener.
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
+    fn no_listeners() -> MissSlot {
+        MissSlot::try_boxed(ListenerSet::new())
+            .ok()
+            .expect("the heap has room for a set")
+    }
+
+    /// How many listeners a walk of `set` tells.
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
+    fn listening(set: &MissSlot) -> usize {
+        let mut told = 0;
+        set.for_each(|_| told += 1);
+        told
+    }
+
     /// R2814 — both listener forms land in the subscriber's set, and a
     /// retracted owned listener removes only itself. The zenoh-pico twin of
     /// this test grades the same set through pico's entry points; this ABI
@@ -2453,7 +2580,7 @@ mod tests {
         let mut state = Box::new(AdvSubState {
             engine,
             subscriber,
-            miss: Arc::new(ListenerSet::new()),
+            miss: no_listeners(),
             keyexpr: crate::abi::z_loaned_keyexpr_t::null_value(),
         });
         state.keyexpr = lent_subscriber_key(&state.subscriber);
@@ -2469,7 +2596,7 @@ mod tests {
         let rc = unsafe {
             ze_advanced_subscriber_declare_background_sample_miss_listener(loaned, &mut background)
         };
-        assert_eq!((rc, miss.snapshot().len()), (Z_OK, 1));
+        assert_eq!((rc, listening(&miss)), (Z_OK, 1));
 
         let mut first = ze_owned_sample_miss_listener_t::null_value();
         let mut second = ze_owned_sample_miss_listener_t::null_value();
@@ -2486,7 +2613,7 @@ mod tests {
             );
         }
         assert_eq!(
-            miss.snapshot().len(),
+            listening(&miss),
             3,
             "a second owned listener joins the first rather than replacing it"
         );
@@ -2500,7 +2627,7 @@ mod tests {
         };
         assert_eq!(rc, Z_OK);
         assert_eq!(
-            miss.snapshot().len(),
+            listening(&miss),
             2,
             "retracting one listener removes only its own entry"
         );
@@ -2570,7 +2697,7 @@ mod tests {
         let mut state = Box::new(AdvSubState {
             engine: engine.clone(),
             subscriber,
-            miss: Arc::new(ListenerSet::new()),
+            miss: no_listeners(),
             keyexpr: crate::abi::z_loaned_keyexpr_t::null_value(),
         });
         state.keyexpr = lent_subscriber_key(&state.subscriber);

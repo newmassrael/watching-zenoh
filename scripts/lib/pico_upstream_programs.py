@@ -7952,7 +7952,7 @@ def parts_selftest(expect, refused) -> None:
            {n for _, n in played} == {str(len(played))}
            and [k for k, _ in played] == [str(k) for k in range(1, len(played) + 1)]
            and f"_runci_legs_at_once {len(played)} " in lane, played)
-    # Red when the night builds a router another job has built, or a job looks for the entry the interop job
+    # Red when the night builds a router another job has built, or a job looks for the entry the router job
     # saves under other paths or another key than it was saved with, or saves one it built under other paths than
     # it looked for it by, or a part is left to provide a router of its own.
     flows = {name: (WORKFLOWS / f"{name}.yml").read_text(encoding="utf-8") for name in ("ci", "nightly")}
@@ -7980,17 +7980,17 @@ def parts_selftest(expect, refused) -> None:
 
     def misread(ci: str, nightly: str) -> list[tuple[str, str]]:
         """The router's entries a job of either workflow restores that are not of the paths and the key the
-        interop job saves its own by, every one where it saves none, and those one saves `unlike` its restore."""
-        interop = ci[ci.index("\n  interop:\n") + 1:]
-        interop = interop[:re.search(r"\n  [a-z0-9-]+:\n", interop).start()]
-        saved = [(paths, key) for step, paths, key in made.findall(interop)
-                 if routers(interop) == [(paths, key)] and (paths, step) in save.findall(interop)]
+        router job saves its own by, every one where it saves none, and those one saves `unlike` its restore."""
+        router = ci[ci.index("\n  router:\n") + 1:]
+        router = router[:re.search(r"\n  [a-z0-9-]+:\n", router).start()]
+        saved = [(paths, key) for step, paths, key in made.findall(router)
+                 if routers(router) == [(paths, key)] and (paths, step) in save.findall(router)]
         return [read for read in routers(ci) + routers(nightly) if [read] != saved] + unlike(ci) + unlike(nightly)
 
     found = misread(**flows)
-    expect("the night's lane, as every job that restores the router the interop job saved, looks for it by its "
+    expect("the night's lane, as every job that restores the router the router job saved, looks for it by its "
            "paths and its key", len(routers(night)) == 1 and not found, found)
-    # Each path and each key with a part of it taken out, the interop job's own save among them.
+    # Each path and each key with a part of it taken out, the router job's own save among them.
     parts = [(flow, part.span()) for flow, text in flows.items()
              for part in re.finditer(r" {12}target/zenohd-build/zenoh-src\n|(?<=[0-9])-src(?=-ubuntu)", text)]
     passed = [part for part in parts

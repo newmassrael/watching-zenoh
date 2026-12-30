@@ -965,8 +965,9 @@ const KEPT_REQUEST_ROWS: usize = cfg!(wz_owes_answers) as usize;
 /// the links share the engine's one (`wz_replies_by_link`).
 const REPLY_STORE_ROWS: usize = cfg!(wz_replies_by_link) as usize;
 /// The rows of a session's gossip where it is held in rows (`wz_gossip_rows`): its nodes, its
-/// faces and the span it owes in.
-const GOSSIP_ROWS: usize = 3 * cfg!(wz_gossip_rows) as usize;
+/// faces, the ring of what it heard and the span it owes in. The plan lays them out from an array of
+/// this many rows ([`ArenaPlan::lay_out`]), so a build whose count is not its rows does not compile.
+const GOSSIP_ROWS: usize = 4 * cfg!(wz_gossip_rows) as usize;
 /// The span the session's runtime is placed in (`ArenaPlan::holding_runtime`). The count the arena
 /// is kept by lies in the session's image, and so does the engine (`crate::image`).
 const RUNTIME_ROWS: usize = 1;
@@ -3615,7 +3616,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
         // The rows of the gossip of a session that may gossip, where it is held in rows: its
         // nodes, a row for each face that is a link's (the dial role's and each one beside it),
-        // and the span it owes in.
+        // the ring of what it heard, and the span it owes in.
         #[cfg(wz_gossip_rows)]
         if shape.gossips {
             let faces = self.sized(
@@ -3627,22 +3628,34 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 faces: self.held(faces),
                 owed_bytes: self.held(gossip_rows::OWED_BYTES),
             };
-            self.laid.session.gossip_at = self.put(
-                ArenaPart::GossipNodes,
-                gossip_rows::NODE_ROWS,
-                core::mem::size_of::<gossip_rows::NodeRowOf>(),
-            );
-            self.put(
-                ArenaPart::GossipFaces,
-                faces,
-                core::mem::size_of::<gossip_rows::FaceRowOf>(),
-            );
-            self.put(
-                ArenaPart::GossipHeard,
-                wz_router_core::heard_again::HEARD,
-                core::mem::size_of::<wz_router_core::heard_again::HeardCell>(),
-            );
-            self.put(ArenaPart::GossipOwed, gossip_rows::OWED_BYTES, 1);
+            let rows: [ArenaRow; GOSSIP_ROWS] = [
+                ArenaRow {
+                    name: ArenaPart::GossipNodes,
+                    count: gossip_rows::NODE_ROWS,
+                    entry_bytes: core::mem::size_of::<gossip_rows::NodeRowOf>(),
+                },
+                ArenaRow {
+                    name: ArenaPart::GossipFaces,
+                    count: faces,
+                    entry_bytes: core::mem::size_of::<gossip_rows::FaceRowOf>(),
+                },
+                ArenaRow {
+                    name: ArenaPart::GossipHeard,
+                    count: wz_router_core::heard_again::HEARD,
+                    entry_bytes: core::mem::size_of::<wz_router_core::heard_again::HeardCell>(),
+                },
+                ArenaRow {
+                    name: ArenaPart::GossipOwed,
+                    count: gossip_rows::OWED_BYTES,
+                    entry_bytes: 1,
+                },
+            ];
+            // By name, so that a row of the array no line lays out is an unused binding.
+            let [nodes, held, heard, owed] = rows;
+            self.laid.session.gossip_at = self.put(nodes.name, nodes.count, nodes.entry_bytes);
+            self.put(held.name, held.count, held.entry_bytes);
+            self.put(heard.name, heard.count, heard.entry_bytes);
+            self.put(owed.name, owed.count, owed.entry_bytes);
         }
         // The waits the session's read makes at once, held in the image where it holds the
         // tables, so the read gathers each wait into rows the open took nothing of the heap for.
@@ -5147,9 +5160,10 @@ pub(crate) const fn decl_rows(
 
 /// The rows of a pool of `kinds` kinds of what the peers of a session of `faces` faces write: those
 /// kept of each kind, [`OWN_ROWS`] a face or the bound of one where that is less, and those any face
-/// takes past them, first come first served. A face alone may then hold its bound of a kind, and
-/// the faces of a session of any number [`SHARED_FACES`] such bounds past what each was kept, which
-/// no other takes; no kind holds more than the session's limit, nor the pool more rows than it
+/// takes past them, none so many that the others are left without
+/// ([`wz_session_core::row_pool`]). The face of a session of one may then hold its bound of a kind,
+/// and the faces of a session of any number [`SHARED_FACES`] such bounds past what each was kept,
+/// which no other takes; no kind holds more than the session's limit, nor the pool more rows than it
 /// names. Refused as [`kind_rows`] is, and past the rows the one pool of the kinds holds.
 pub(crate) const fn kept_and_shared(
     kinds: usize,

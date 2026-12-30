@@ -298,7 +298,9 @@ from wz_config import KCONFIG_HOOK_TOOL, KCONFIG_TOOL, tool_prefix, venv_sites  
 #: What `--check` reads of the tree (changed_gate_selftests.py).
 ARM_READS = {
     "--check": ("bx.toml", "mnemosyne.toml", ".gitattributes", ".gitmodules", ".githooks/**", "scripts/**",
-                "configs/**", "deploy/**", "vendor/zenoh-pico",
+                "configs/**", "deploy/Kconfig*", "deploy/*.toml", "deploy/*.json", "deploy/**/Cargo.lock",
+                "deploy/fixtures/**", "deploy/nodes/**", "deploy/host-slot-node/.cargo/**", "deploy/zephyr-admin-node/*",
+                "vendor/zenoh-pico",
                 "crates/wz-capi-pico/src/lib.rs", "crates/wz-session-core/src/static_key_ids/fixture.json",
                 "crates/*/Cargo.toml", "crates/wz-zenoh/DEFAULT_CONFIG.json5"),
 }
