@@ -192,7 +192,7 @@ fn a_snapshot_lists_the_tokens_alive_and_ends_with_its_final() {
 /// Two peers answer a snapshot with many tokens each, and the program's one thread steps the session:
 /// a third node's value is heard within a round of the snapshot's calls, and the snapshot is told every
 /// token. Turned red by a step that reads its link on past a call that took long
-/// (`DirectSink::judge_step` beside `Session::hand_token`).
+/// (`Session::step_ends`).
 #[cfg(all(
     feature = "listen",
     feature = "push",
