@@ -8436,6 +8436,43 @@ fn an_answered_source_waits_for_no_member_that_is_not_heard_to_the_end() {
     assert_eq!(*delivered.lock().unwrap(), [14, 15, 16]);
 }
 
+/// A history one of whose answerers says an error is not whole, though its get is answered: it is asked for
+/// again as one with a hole is, of the get that heard the error alone, and an error that cannot be
+/// told from the end of its get's time changes nothing. Turned red by an error that is nothing to the
+/// subscriber (`ToldState::heard`), or one read for another get's.
+#[test]
+fn a_history_an_answerer_says_an_error_of_is_asked_for_again() {
+    let err = InboundReply {
+        rid: 1,
+        keyexpr_literal: "".into(),
+        body: InboundReplyBody::Err {
+            encoding: None,
+            payload: b"no more of it".to_vec(),
+        },
+        responder: None,
+        qos: None,
+        stamp: Default::default(),
+    };
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = told_of_room(&script);
+    script.callback(0)(&sample(5, 15).record());
+    assert_eq!(script.get_count(), 2, "CONTROL: the source's own get");
+    script.reply(1, 0, &reply(4, 14));
+    script.reply(1, 0, &err);
+    script.answer_leg(0, 0);
+    assert_eq!(script.get_count(), 2, "the other get heard none");
+    script.answer_leg(1, 0);
+    assert!(delivered.lock().unwrap().is_empty(), "held for the rest");
+    assert_eq!(keys_asked(&script)[2], keys_asked(&script)[1], "its own");
+    for sn in 3..5 {
+        script.reply(2, 0, &reply(sn, 10 + sn as u8));
+    }
+    script.answer_leg(2, 0);
+    assert_eq!(*delivered.lock().unwrap(), [13, 14, 15]);
+    assert_eq!(script.get_count(), 3, "and no more");
+    assert!(misses.lock().unwrap().is_empty());
+}
+
 /// The first history of a publisher with numbers whose answer may have a hole is asked for again, as no
 /// number tells what came before the first it brought: a whole one ends it, and one that brings nothing
 /// new gives it up. Turned red by an answer that may have a hole taken for a whole one

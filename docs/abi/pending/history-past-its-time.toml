@@ -6,6 +6,8 @@ come was lost, said by nobody where the samples have no number. The timeout of `
 a history its link was cut from brought of publishers that number nothing waits for the next node, asked
 for the history again, for as long as the query would have waited, so an older sample of another publisher
 of that node still comes before it; before, it was delivered as the link went and the older one dropped.
+A history with an error among its replies, or on whose link or in whose group a message was lost, is not
+taken for whole: it is asked for once more, and again for as long as the answers bring a new sample.
 `zext_advanced_subscriber_get_losses` counts one for a history of the subscriber's that came short,
 however many queries asked for it: none where the numbers of its publishers tell the miss listeners all
 that is missing, and one more for each history asked for later that comes short too.
