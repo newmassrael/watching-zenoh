@@ -733,6 +733,17 @@ reason = "it runs shellcheck, which the machine provides and the key does not ho
 packages = [".:wz-capi-pico"]
 
 [[lane]]
+id = "C1cm"
+fn = "layer_c1cm_capi_pico_committed_memory"
+class = "E"
+# The set of the lanes asks it after each landing that moves it (`LANES`, postsubmit_forms.py).
+tier = "postsubmit"
+cadence = "change"
+reason = "it resolves the profile with kconfiglib, which provision-kconfiglib.sh installs on the machine and the key does not hold"
+packages = [".:wz-capi-pico", ".:wz-host-sync"]
+decl = ["configs/profiles/host-peer-ext-admin.conf"]
+
+[[lane]]
 id = "C1pw"
 fn = "layer_c1pw_pico_windows_release_check"
 class = "E"
