@@ -6737,8 +6737,9 @@ mod alive {
 
     /// What a member did not say again as it opened its transport anew is told gone once its answer at
     /// its new address says none of it, and nothing else of it: one of its tokens that this node did
-    /// not hear it say again is asked for and stands, and so does one of a member that answers nothing,
-    /// until the member goes. The CONTROLs are nothing told gone while the address it left is within
+    /// not hear it say again is asked for and stands. Of a member that answers nothing it is told gone
+    /// too, a lease after the address it said it at ended, and what it did say again stands until the
+    /// member goes. The CONTROLs are nothing told gone while the address it left is within
     /// its lease, and what stands told gone at last. Turned red by what a member declared taken for
     /// said at each of its addresses (`registry::leaves_unsaid`), or by what it said at the one it
     /// left told gone with it (`DirectSink::retract_member`). Run under each seed of `SEEDS`.
@@ -6807,7 +6808,7 @@ mod alive {
                     turns.for_ms(JOIN_MS);
                 }
                 let mut stands = vec![(Delete, SHARED.to_owned()), (Delete, OF_TWO.to_owned())];
-                let gone = stands.split_off(if answers && !lost { 1 } else { 2 });
+                let gone = stands.split_off(if lost { 2 } else { 1 });
                 assert_eq!(taken(&heard), gone, "{answers}, {lost}");
                 turns.for_ms(8 * JOIN_MS);
                 assert_eq!(taken(&heard), stands, "CONTROL: {answers}, {lost}");
