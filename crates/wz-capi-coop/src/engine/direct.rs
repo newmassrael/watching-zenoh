@@ -17592,6 +17592,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         let now_us = self.due.now_us();
+        // What a link stamps it stamps on the session's epoch, which its clock need not count from.
+        let now_ms = {
+            let held = self.lock_called();
+            held.0.engine.session_time.ms_at(now_us)
+        };
         self.close_rows(&mut HoldersWait::none(), |face, read| {
             let silence = || {
                 let link = pump_of(read)?.link();
@@ -17599,8 +17604,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let rested_us = face.words.progress.rests_for_us(acked, now_us)?;
                 // A stamp tells the millisecond the peer spoke in, which counts from its end.
                 let heard_ms = records_of(read)?.actions.heard_at_ms()?;
-                let heard_us = heard_ms.saturating_add(1).saturating_mul(1_000);
-                Some((link, rested_us.min(now_us.saturating_sub(heard_us))))
+                let since_ms = now_ms.saturating_sub(heard_ms.saturating_add(1));
+                Some((link, rested_us.min(since_ms.saturating_mul(1_000))))
             };
             if let Some((link, silent_us)) = silence() {
                 #[cfg(all(wz_send_lock, wz_in_place))]
