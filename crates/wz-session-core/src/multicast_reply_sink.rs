@@ -207,7 +207,10 @@ impl MulticastReply<'_> {
                 None => self.encoded(f),
             },
             #[allow(unreachable_patterns)]
-            _ => self.encoded(f),
+            _ => {
+                let _ = ids;
+                self.encoded(f)
+            }
         }
     }
 }
