@@ -1059,6 +1059,14 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * history's max_samples bounds what each cache gives of such a source, not
  * what is held of it meanwhile.
  *
+ * Where no answer came for a second as the bytes are full, nor a query was
+ * asked, nothing is taken to be on its way (a node that went): what the source
+ * that holds the most holds is delivered in order and its later samples as they
+ * come. Under ZEXT_HISTORY_REFUSE_NEW this is so of a timestamped source alone.
+ * An older sample that comes yet is not delivered: the miss listeners are told
+ * it by its number, and of a source with none the history is counted as one that
+ * came short. Since revision @abi-revision(full-hold-back-goes-on).
+ *
  * The queries of an advanced subscriber end once no answer came for
  * query_timeout_ms, counted from the last answer that did: a history or a
  * recovery that goes on coming is heard whole, however long it takes. One its
