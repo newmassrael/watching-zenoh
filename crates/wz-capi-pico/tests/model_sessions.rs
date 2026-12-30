@@ -2657,7 +2657,8 @@ mod models {
                 }))
             }
 
-            /// Ask `of` on the get's session, its token handed to the get.
+            /// Ask `of` on the get's session, its token handed to the get: taken, but for one its
+            /// session's close cut short, which is told so.
             ///
             /// # Safety
             /// On a thread of a model's run, the session open.
@@ -2706,7 +2707,17 @@ mod models {
                             )
                         }
                     };
-                    assert_eq!(asked, Z_OK, "{of:?}");
+                    // A session's own tokens are handed on the thread that asks, so a close made
+                    // in the first one's call finds the get still being asked, and a close tells
+                    // no callback: the call alone says that it was cut short.
+                    let cut_short =
+                        matches!(of, Of::Tokens) && !self.closes.load(Ordering::SeqCst).is_null();
+                    let answer = if cut_short {
+                        Z_ERR_SESSION_CLOSED
+                    } else {
+                        Z_OK
+                    };
+                    assert_eq!(asked, answer, "{of:?}");
                 }
             }
 
@@ -3021,8 +3032,8 @@ mod models {
         }
 
         /// A get cancelled by its own first reply's callback once its session is closed, as `closes`
-        /// says: the cancel answers `Z_OK` inside the call, the close returns, and the closure's drop
-        /// runs once, after the call.
+        /// says: the cancel answers `Z_OK` inside the call, the close returns, the closure's drop runs
+        /// once, after the call, and the get the close cut short answers so ([`Get::ask`]).
         pub(super) fn past_the_close(of: Of, closes: Closes) {
             scene(|asking, _, _| {
                 // SAFETY: the session outlives the scenario.
