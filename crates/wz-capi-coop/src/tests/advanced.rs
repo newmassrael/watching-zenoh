@@ -22,6 +22,13 @@ use std::time::Duration;
 #[cfg(not(feature = "advanced"))]
 use wz_ext_pubsub::advanced_subscriber::HostError;
 use wz_ext_pubsub::advanced_subscriber::{AdvancedSubscriberOptions, EngineSubscriber};
+#[cfg(all(
+    feature = "advanced",
+    feature = "std",
+    feature = "push",
+    feature = "declare"
+))]
+use wz_ext_pubsub::advanced_subscriber::{Callbacks, LentCore, Literal, OnSample, SubscriberCore};
 #[cfg(feature = "advanced")]
 use wz_ext_pubsub::advanced_subscriber::{HistoryConfig, RecoveryConfig};
 #[cfg(feature = "advanced")]
@@ -556,12 +563,14 @@ fn a_node_that_left_a_history_owing_is_named_and_asked_again_by_its_next_link() 
     });
 }
 
-/// What a history brought of a publisher that numbers nothing goes on though the one link was lost
-/// amid the answers, with two gets out for it and nothing said to the session after: once the get
-/// would have waited no more on its last answer, where the session dials the link again, as its next
-/// node may hold what goes before. The CONTROL is the time before. Turned red by a wait whose instant
-/// the second get's end takes away with nothing to walk the subscriber after
-/// (`GetRoom::left`), which holds what came for good.
+/// What a history brought before its one link was lost goes on, and the history is counted as one that
+/// came short: at once where the session has no way to another node, and else once the get would have
+/// waited no more on its last answer, as the next node may be asked over. Of publishers that number their
+/// samples and of ones that do not, asked by the subscriber's get alone and by its own of a late
+/// publisher too, whose end is one more, in a peer and in a client. The CONTROL is the time before: what is
+/// ordered by time is held, and nothing is counted. Turned red by a wait whose instant the second get's end
+/// takes away with nothing to walk the subscriber after (`GetRoom::left`), which holds what came for
+/// good, or by a history cut from its node that is counted by none (`State::history_cut`).
 #[cfg(all(
     feature = "advanced",
     feature = "std",
@@ -569,65 +578,182 @@ fn a_node_that_left_a_history_owing_is_named_and_asked_again_by_its_next_link() 
     feature = "declare"
 ))]
 #[test]
-fn what_a_history_brought_goes_on_after_the_last_link_is_lost() {
-    use wz_capi_port::PeerLists as _;
-    use wz_session_core::network_message::NetworkMessage;
-    use wz_session_core::sample::TimestampHint;
-    const WAITS_MS: u64 = 500;
+fn what_a_history_brought_goes_on_and_is_counted_once_the_last_link_is_lost() {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    use wz_session_core::WhatAmI;
     each_seed(|seed| {
-        let sim = Sim::new(seed);
+        for whatami in [WhatAmI::Peer, WhatAmI::Client] {
+            for (numbered, detects) in [(true, true), (true, false), (false, true), (false, false)]
+            {
+                // A client that dials no lost link again ends with it (`tests::ended_session`).
+                for redials in [true, false] {
+                    if whatami == WhatAmI::Client && !redials {
+                        continue;
+                    }
+                    let lost = AtomicU64::new(0);
+                    let mut core = SubscriberCore::vacant();
+                    // SAFETY: both places outlive the session, whose close lets go of the column that
+                    // holds the subscriber's part, and neither takes anything back.
+                    let lent = unsafe {
+                        LentCore::new((&mut core).into(), |_| {}, core::ptr::null_mut())
+                            .counting_losses_in((&lost).into())
+                    };
+                    let what = format!(
+                        "{seed:#x}: {whatami:?}, numbered {numbered}, detects {detects}, redials {redials}"
+                    );
+                    let cut = Cut {
+                        whatami,
+                        numbered,
+                        detects,
+                        redials,
+                    };
+                    cut.run(&Sim::new(seed), lent, &what, &|| {
+                        lost.load(Ordering::SeqCst)
+                    });
+                }
+            }
+        }
+    });
+}
+
+/// A history cut from its one node: what publisher it is of and how it is asked, and by what session.
+#[cfg(all(
+    feature = "advanced",
+    feature = "std",
+    feature = "push",
+    feature = "declare"
+))]
+struct Cut {
+    whatami: wz_session_core::WhatAmI,
+    numbered: bool,
+    detects: bool,
+    redials: bool,
+}
+
+#[cfg(all(
+    feature = "advanced",
+    feature = "std",
+    feature = "push",
+    feature = "declare"
+))]
+impl Cut {
+    /// How long a get waits on its last answer.
+    const WAITS_MS: u64 = 500;
+
+    /// The answers of the stand-in to every get it was asked, the end of none told.
+    fn answers(&self, router: &StandIn) {
+        use wz_session_core::network_message::NetworkMessage;
+        use wz_session_core::response_build::ResponseReplyBuilder;
+        use wz_session_core::sample::{SourceInfo, TimestampHint};
+        for rid in router.seen(|s| s.request_ids.clone()) {
+            for v in [1u8, 2, 3] {
+                let key = wz_session_core::wire_key::WireKey::literal("demo/data");
+                let reply = ResponseReplyBuilder::new(rid, key.expect("a literal key"), &[v])
+                    .timestamp(&TimestampHint::new(100 + u64::from(v), &[0x02]).unwrap());
+                let reply = if self.numbered {
+                    reply.source_info(&SourceInfo::new(&[0x02], 7, u32::from(v)))
+                } else {
+                    reply
+                };
+                let reply = reply.build().expect("a reply of a few bytes");
+                router.send(Command::Tell(NetworkMessage::Response(Box::new(reply))));
+            }
+        }
+    }
+
+    fn run(
+        &self,
+        sim: &Sim,
+        lent: LentCore<EngineHold<IpEngine>>,
+        what: &str,
+        lost: &dyn Fn() -> u64,
+    ) {
+        use wz_capi_port::PeerLists as _;
+        // The clock reads past its first instant, by which nothing is due.
+        sim.advance_ms(1);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config().with(|config| crate::CoopConfig {
-            whatami: wz_session_core::WhatAmI::Peer,
-            redial_ms: core::num::NonZeroU64::new(50),
+            whatami: self.whatami,
+            redial_ms: core::num::NonZeroU64::new(50).filter(|_| self.redials),
             ..config
         }));
         router.send(Command::Silence);
         sim.reads_until(&engine, "the router to fall silent", || {
             router.seen(|s| s.settled)
         });
+        let history = HistoryConfig::new();
+        let history = if self.detects {
+            history.detect_late_publishers()
+        } else {
+            history
+        };
         let options = AdvancedSubscriberOptions::default()
-            .with_history(HistoryConfig::new().detect_late_publishers())
-            .with_query_timeout(Duration::from_millis(WAITS_MS));
-        let (_subscriber, delivered) = subscribe(&sim, &engine, &router, options);
+            .with_history(history)
+            .with_query_timeout(Duration::from_millis(Self::WAITS_MS));
+        let delivered = Delivered::default();
+        let into = delivered.clone();
+        let on_sample = move |sample: wz_ext_pubsub::advanced_subscriber::Delivery<'_>| {
+            into.lock()
+                .unwrap()
+                .push(sample.with_view(|view| view.payload[0]));
+        };
+        let mut place = core::mem::MaybeUninit::uninit();
+        EngineSubscriber::declare_in(
+            &mut place,
+            &engine,
+            "demo/data",
+            &options,
+            &Literal,
+            Callbacks {
+                on_sample: OnSample::boxed(Box::new(on_sample)),
+                scope: None,
+            },
+            lent,
+        )
+        .expect("the subscriber declares in the lent core");
+        // SAFETY: the declaration wrote the subscriber in `place`, which is read out of it once.
+        let _subscriber = unsafe { place.assume_init_read() };
         sim.reads_until(&engine, "the router to be asked", || {
-            router.seen(|s| s.queries >= 1 && s.interests >= 1)
+            router.seen(|s| s.queries >= 1 && s.interests >= usize::from(self.detects))
         });
-        router.send(Command::DeclareToken(1, "demo/data/@adv/pub/2/uhlc/_"));
-        sim.reads_until(&engine, "the publisher to be asked alone", || {
-            router.seen(|s| s.queries >= 2)
-        });
-        for rid in router.seen(|s| s.request_ids.clone()) {
-            for v in [1u8, 2, 3] {
-                let reply = wz_session_core::response_build::ResponseReplyBuilder::new(
-                    rid,
-                    wz_session_core::wire_key::WireKey::literal("demo/data")
-                        .expect("a literal key"),
-                    &[v],
-                )
-                .timestamp(&TimestampHint::new(100 + u64::from(v), &[0x02]).unwrap())
-                .build()
-                .expect("a reply of a few bytes");
-                router.send(Command::Tell(NetworkMessage::Response(Box::new(reply))));
-            }
+        if self.detects {
+            router.send(Command::DeclareToken(
+                1,
+                if self.numbered {
+                    "demo/data/@adv/pub/2/7/_"
+                } else {
+                    "demo/data/@adv/pub/2/uhlc/_"
+                },
+            ));
+            sim.reads_until(&engine, "the publisher to be asked alone", || {
+                router.seen(|s| s.queries >= 2)
+            });
         }
+        self.answers(&router);
         sim.rest(&engine);
+        assert_eq!(lost(), 0, "CONTROL: {what}: it is being answered");
         router.send(Command::Close);
         drop(router);
         sim.reads_until(&engine, "the link to be lost", || {
             engine.peer_identities().is_empty()
         });
         sim.rest(&engine);
-        sim.advance_ms(WAITS_MS - 1);
+        let so_far = || (delivered.lock().unwrap().clone(), lost());
+        if self.redials {
+            sim.advance_ms(Self::WAITS_MS - 1);
+            sim.rest(&engine);
+            // The numbers put in order what a node to come may bring yet, whoever is not asked alone.
+            let goes_on = self.numbered && !self.detects;
+            let held = if goes_on { vec![1, 2, 3] } else { Vec::new() };
+            assert_eq!(so_far(), (held, 0), "CONTROL: {what}: a node may come");
+            sim.advance_ms(1);
+            sim.rest(&engine);
+        }
+        assert_eq!(so_far(), (vec![1, 2, 3], 1), "{what}");
+        sim.advance_ms(4 * Self::WAITS_MS);
         sim.rest(&engine);
-        assert!(
-            delivered.lock().unwrap().is_empty(),
-            "CONTROL: seed {seed:#x}: held for the next node"
-        );
-        sim.advance_ms(1);
-        sim.rest(&engine);
-        assert_eq!(*delivered.lock().unwrap(), [1, 2, 3], "seed {seed:#x}");
-    });
+        assert_eq!(so_far(), (vec![1, 2, 3], 1), "{what}: once");
+    }
 }
 
 /// A publisher that appears late and that the subscriber cannot name, its token's zid being no
