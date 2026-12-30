@@ -1869,18 +1869,22 @@ impl UnicastLink {
         self.data.rests_lost = true;
     }
 
+    /// Whether a link closed here is dialled again: one of the session's own endpoints, whether the
+    /// session dials a lost link again ([`LinkTimes::redial_ms`]) or opens this one again for the
+    /// ask ([`Self::reopen`]).
+    pub fn is_dialled_again(&self) -> bool {
+        self.data.endpoints > 0
+            && matches!(self.data.role, LinkRole::Dial | LinkRole::Added { .. })
+            && self.engine.get_current_state() == UnicastLinkState::Up
+    }
+
     /// The session closes this link, which is up, to open another to the same node in its place: its
     /// endpoint is dialled again as the link ends, at once and then at the pace of the open's retry
     /// for `for_us` from `now_us`, though the session dials no lost link again. Past that time the
     /// session goes on, or ends, as it would have at the loss. Nothing for a link the session did not
     /// dial, whose peer dials it, and for one the session dials again whatever ended it.
     pub fn reopen(&mut self, now_us: u64, for_us: u64) {
-        if crate::sn::GAPS_ARE_REACTED_TO
-            && !self.data.redials()
-            && self.data.endpoints > 0
-            && matches!(self.data.role, LinkRole::Dial | LinkRole::Added { .. })
-            && self.engine.get_current_state() == UnicastLinkState::Up
-        {
+        if crate::sn::GAPS_ARE_REACTED_TO && !self.data.redials() && self.is_dialled_again() {
             self.data.reopens = [true; _];
             self.data.pace = RetryPace::from(
                 OpenRetry::For {
