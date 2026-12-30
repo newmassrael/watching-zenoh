@@ -814,6 +814,16 @@ impl Attempt {
         (self.0 & !Self::ANY) >> NEED_BITS
     }
 
+    /// The need as it was before it was asked again last: what an answer that speaks is waited on by, as
+    /// a node that was heard since answers at the pace it was asked at (RFC 6298, section 5: a timer
+    /// backed off collapses once an answer is heard).
+    fn before(self) -> Self {
+        if self.step() == 0 {
+            return self;
+        }
+        Self(self.0 - Self::STEP)
+    }
+
     /// Nothing of the need is out, or what is asked now is asked for more than the gets before it.
     fn rest(&mut self) {
         self.0 &= Self::NEED;
@@ -885,8 +895,9 @@ fn no_sooner(by_ms: u64, bound: u32) -> u32 {
 }
 
 /// The low bits of the millisecond an answer that `attempt` waits for is taken for silent at, one
-/// that said its last word at `now_ms` and is over at `bound`: `silence_ms` after, twice as long
-/// each time it is asked again, so a node that answers late is not asked faster than it answers.
+/// that was asked at `now_ms` and is over at `bound`: `silence_ms` after, twice as long each time it is
+/// asked again, so a node that answers late is not asked faster than it answers. One that said a word
+/// at `now_ms` is waited on as long as before it was asked last ([`Attempt::before`]).
 #[cfg(feature = "engine-host")]
 fn silent_after(now_ms: u64, silence_ms: u32, attempt: Attempt, bound: u32) -> u32 {
     let wait = u64::from(silence_ms) << attempt.step();
@@ -3977,7 +3988,8 @@ impl State {
             if self.patience_ms != 0 {
                 self.every_by.0 = no_sooner(speaks_until, self.every_by.0);
             }
-            self.every_by.1 = silent_after(now_ms, silence_ms, self.every_attempt, self.every_by.0);
+            let heard = self.every_attempt.before();
+            self.every_by.1 = silent_after(now_ms, silence_ms, heard, self.every_by.0);
         }
         let ordered = ordered_by(&sample);
         #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
@@ -4061,7 +4073,8 @@ impl State {
         }
         #[cfg(feature = "engine-host")]
         if !live && state.owed == Owes::Answer {
-            state.silent_by = silent_after(now_ms, silence_ms, state.attempt, state.owed_by);
+            let heard = state.attempt.before();
+            state.silent_by = silent_after(now_ms, silence_ms, heard, state.owed_by);
         }
         // What the source is to hand on next is in that history, whatever is live before it.
         #[cfg(feature = "link-history-gate")]
@@ -5594,7 +5607,8 @@ impl State {
                 }
             }
             if state.owed == Owes::Answer {
-                state.silent_by = silent_after(now_ms, silence_ms, state.attempt, state.owed_by);
+                let heard = state.attempt.before();
+                state.silent_by = silent_after(now_ms, silence_ms, heard, state.owed_by);
             }
         }
         if self.marks.has(Self::WATCHED) {
@@ -5605,7 +5619,8 @@ impl State {
                     by
                 };
             }
-            self.every_by.1 = silent_after(now_ms, silence_ms, self.every_attempt, self.every_by.0);
+            let heard = self.every_attempt.before();
+            self.every_by.1 = silent_after(now_ms, silence_ms, heard, self.every_by.0);
         }
     }
 
@@ -5792,7 +5807,8 @@ impl State {
         if rest {
             return;
         }
-        self.unheard.0 = self.unheard.0 & (Self::ASKED.0 | Self::REPEATS.0 | Self::PASSED_ROOM.0)
+        self.unheard.0 = self.unheard.0
+            & (Self::ASKED.0 | Self::REPEATS.0 | Self::PASSED_ROOM.0 | Self::TOLD_SINCE.0)
             | Self::UNHEARD.0;
         self.unheard.set(Self::NUMBERED, numbered && !timed);
         self.lost = self.lost.saturating_add(1);
@@ -5820,7 +5836,8 @@ impl State {
         }
     }
 
-    /// Whether one is to be taken off the count [`Self::take_unattributed_losses`] gave its host, once.
+    /// Whether one is to be taken off the count [`Self::take_unattributed_losses`] gave its host, once:
+    /// kept through the asks and the losses noted before it is read, as a walk reads it at its end.
     #[cfg(feature = "engine-host")]
     pub(super) fn takes_back(&mut self) -> bool {
         self.unheard.take(Self::TOLD_SINCE)
@@ -5943,7 +5960,8 @@ impl State {
         if silence_ms != 0 && state.owed == Owes::Nothing {
             state.owed = Owes::Answer;
             state.silent_by = silent_after(now_ms, silence_ms, state.attempt, state.owed_by);
-            let by = state.silent_by;
+            // One that speaks may be silent sooner, and tells nobody of it.
+            let by = silent_after(now_ms, silence_ms, state.attempt.before(), state.owed_by);
             self.note_owed(by);
         }
         by_ms
@@ -5972,7 +5990,9 @@ impl State {
         let silent = silent_after(now_ms, silence_ms, self.every_attempt, over);
         self.every_by = (over, silent);
         self.marks.set(Self::WATCHED, true);
-        self.note_owed(silent);
+        // As a source's is ([`Self::note_asking`]).
+        let heard = self.every_attempt.before();
+        self.note_owed(silent_after(now_ms, silence_ms, heard, over));
         by_ms
     }
 

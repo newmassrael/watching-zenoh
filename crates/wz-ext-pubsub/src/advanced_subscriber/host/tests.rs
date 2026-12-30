@@ -210,6 +210,9 @@ pub(crate) struct Script {
     #[cfg(feature = "publisher-host")]
     repliers: Mutex<Vec<Replier>>,
     gets: Mutex<Vec<GetRecord>>,
+    /// A count of losses, and what it read as each get was asked: a program's own queryable, which an
+    /// engine asks within the call, reads it there.
+    counted: Mutex<Option<(Arc<AtomicU64>, Vec<u64>)>>,
     tickers: Mutex<Vec<(TickerId, u64, Tick)>>,
     /// A pause the next reader of the clock meets twice, set by a test that acts between the two.
     pause_now: Mutex<Option<Arc<Barrier>>>,
@@ -833,6 +836,9 @@ impl wz_capi_port::SessionApi for Script {
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         self.is_asked();
+        if let Some((count, read)) = self.counted.lock().unwrap().as_mut() {
+            read.push(count.load(Ordering::SeqCst));
+        }
         // The script asks queries alone, as the subscriber does.
         let wz_capi_port::GetOf::Query(query) = &order.of else {
             return Err(Refusal::NotBuilt);
@@ -6330,6 +6336,18 @@ fn declared_in_lent_with(
     on_sample: impl Fn(Delivery<'_>) + Send + 'static,
     on_miss: impl Fn(Miss) + Send + 'static,
 ) -> EngineSubscriber<Arc<wz_capi_port::PortEngine>> {
+    let subscriber = declared_in_lent_unheard(script, lent, options, on_sample);
+    subscriber.sample_miss_listener(on_miss).background();
+    subscriber
+}
+
+/// [`declared_in_lent_with`], with no miss listener declared.
+fn declared_in_lent_unheard(
+    script: &Arc<Script>,
+    lent: LentCore<Arc<wz_capi_port::PortEngine>>,
+    options: &AdvancedSubscriberOptions,
+    on_sample: impl Fn(Delivery<'_>) + Send + 'static,
+) -> EngineSubscriber<Arc<wz_capi_port::PortEngine>> {
     let mut place = core::mem::MaybeUninit::uninit();
     let _ = EngineSubscriber::declare_in(
         &mut place,
@@ -6345,9 +6363,7 @@ fn declared_in_lent_with(
     )
     .expect("the subscriber declares in the lent core");
     // SAFETY: the declaration wrote the subscriber in `place`, which is read out of it once.
-    let subscriber = unsafe { place.assume_init_read() };
-    subscriber.sample_miss_listener(on_miss).background();
-    subscriber
+    unsafe { place.assume_init_read() }
 }
 
 /// [`sample`] with `v` over half the least span a host may lend, which is one record's at its
@@ -7733,6 +7749,153 @@ fn counting_where_silent(
     runs(&script, &delivered, &losses);
     drop(subscriber);
     drop(script);
+}
+
+/// What a program reads of the count of losses from inside its calls: a sample's by its value, a
+/// miss by none.
+type ReadInCalls = Arc<Mutex<Vec<(Option<u8>, u64)>>>;
+
+/// A subscriber of `options` on `script`, of one leg a get, driven by `runs`, whose callback and miss listener read the
+/// count of losses from inside each call, as does a queryable of the session's own as a get asks it.
+fn reading_its_count_in(
+    script: Arc<Script>,
+    options: &AdvancedSubscriberOptions,
+    runs: impl FnOnce(&Arc<Script>, &Mutex<Vec<(Option<u8>, u64)>>, &AtomicU64),
+) {
+    let given = AtomicU64::new(0);
+    let losses = Arc::new(AtomicU64::new(0));
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+    let mut words = Vec::new();
+    let overflow = crate::advanced_cache::Overflow::EvictOldest;
+    let lent = lent_core_over(&mut core, &mut words, 64 * 1024, overflow, &given);
+    // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after.
+    let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&*losses)) };
+    *script.counted.lock().unwrap() = Some((Arc::clone(&losses), Vec::new()));
+    let read = ReadInCalls::default();
+    let (samples, misses) = (Arc::clone(&read), Arc::clone(&read));
+    let (at_sample, at_miss) = (Arc::clone(&losses), Arc::clone(&losses));
+    let subscriber = declared_in_lent_with(
+        &script,
+        lent,
+        options,
+        move |sample: Delivery<'_>| {
+            let count = at_sample.load(Ordering::SeqCst);
+            (samples.lock().unwrap()).push((Some(first_byte(&sample)), count));
+        },
+        move |_| {
+            let count = at_miss.load(Ordering::SeqCst);
+            misses.lock().unwrap().push((None, count));
+        },
+    );
+    runs(&script, &read, &losses);
+    drop(subscriber);
+    drop(script);
+}
+
+/// A program that reads the count of losses from inside its sample callback reads what was lost before
+/// that sample, in the same walk too: here the history that ran out of its time, counted as what it
+/// brought goes on. Turned red by a callback called before the count is written (`hand_sample`).
+#[test]
+fn a_sample_callback_reads_the_losses_before_its_sample() {
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    reading_its_count_in(Script::new(1), &options, |script, read, losses| {
+        for v in [10, 20] {
+            script.reply(0, 0, &stamped(v));
+        }
+        assert!(read.lock().unwrap().is_empty(), "CONTROL: held");
+        for asked in 1..=2 {
+            script.time_comes(asked * get_timeout());
+        }
+        assert_eq!(*read.lock().unwrap(), [(Some(10), 1), (Some(20), 1)]);
+        assert_eq!(losses.load(Ordering::SeqCst), 1);
+    });
+}
+
+/// A program that reads the count of losses from inside its miss listener reads what was lost before
+/// the hole it is told: the history asked of a node the session's opening came to later counts one as it
+/// runs out of its time, and the hole told tells what it left out, so the sample after it reads that one taken back. Turned red by a
+/// listener called before the count is written (`tell_miss`), or by one taken back in a walk that never
+/// wrote it.
+#[test]
+fn a_miss_listener_reads_the_losses_before_its_hole() {
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let opening = Script::new(1);
+    opening.opens.store(true, Ordering::SeqCst);
+    reading_its_count_in(opening, &options, |script, read, losses| {
+        script.answer_leg(0, 0);
+        script.callback(0)(&sample(0, 10).record());
+        script.opening.lock().unwrap().push((2, None));
+        script.came.fetch_add(1, Ordering::SeqCst);
+        tell_room(script, false);
+        assert_eq!(script.get_count(), 2, "CONTROL: the node is asked");
+        script.callback(0)(&sample(2, 12).record());
+        assert_eq!(*read.lock().unwrap(), [(Some(10), 0)], "CONTROL: held");
+        script.time_comes(get_timeout());
+        assert_eq!(
+            *read.lock().unwrap(),
+            [(Some(10), 0), (None, 1), (Some(12), 0)]
+        );
+        assert_eq!(losses.load(Ordering::SeqCst), 0, "the hole told tells it");
+    });
+}
+
+/// A hole kept from before a history came short, told to the listener declared after, says nothing of
+/// what that history left out: the hole is counted lost no more, and the history's one stays counted.
+/// Turned red by a listener's declaration that notes the hole as one found then
+/// (`State::numbers_tell`).
+#[test]
+fn a_hole_told_late_leaves_the_short_history_counted() {
+    let losses = AtomicU64::new(0);
+    let given = AtomicU64::new(0);
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+    let mut words = Vec::new();
+    let script = Script::new(1);
+    script.opens.store(true, Ordering::SeqCst);
+    let overflow = crate::advanced_cache::Overflow::EvictOldest;
+    let lent = lent_core_over(&mut core, &mut words, 64 * 1024, overflow, &given);
+    // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after.
+    let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let subscriber = declared_in_lent_unheard(&script, lent, &options, |_| {});
+    let lost = || losses.load(Ordering::SeqCst);
+    script.answer_leg(0, 0);
+    script.callback(0)(&sample(0, 10).record());
+    script.callback(0)(&sample(2, 12).record());
+    assert_eq!(lost(), 1, "CONTROL: the hole, no listener standing");
+    script.opening.lock().unwrap().push((2, None));
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 2, "CONTROL: the node is asked");
+    script.time_comes(get_timeout());
+    assert_eq!(lost(), 2, "CONTROL: its history came short");
+    let misses = Arc::new(Mutex::new(Vec::new()));
+    let told = Arc::clone(&misses);
+    let listener = subscriber.sample_miss_listener(move |miss| {
+        told.lock().unwrap().push(miss.nb());
+    });
+    assert_eq!(*misses.lock().unwrap(), [1], "CONTROL: the hole is told");
+    assert_eq!(lost(), 1, "the history's one is told by nothing");
+    drop(listener);
+    drop(subscriber);
+    drop(script);
+}
+
+/// A queryable of the session's own, which the engine asks as it takes the get, reads what was lost
+/// before that get: here the history no node answered, counted in the walk that asks a detected
+/// publisher for its own. Turned red by a get asked before the count is written (`issue_get`).
+#[test]
+fn a_queryable_of_its_own_reads_the_losses_before_the_get() {
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    reading_its_count_in(Script::new(1), &options, |script, read, _| {
+        token_stood(script, &timestamped_token());
+        assert_eq!(script.get_count(), 1, "CONTROL: every publisher is asked");
+        script.time_comes(get_timeout());
+        assert_eq!(script.get_count(), 2, "CONTROL: then the one that stood");
+        let counted = script.counted.lock().unwrap();
+        assert_eq!(counted.as_ref().map(|(_, at)| &**at), Some(&[0, 1][..]));
+        assert!(read.lock().unwrap().is_empty(), "with no call between");
+    });
 }
 
 /// Samples too late to go on are counted each once, though the get of every publisher's history and that
@@ -9813,6 +9976,69 @@ fn handed_on_at(
     now
 }
 
+/// The answer to the get `get` of `script` brings the samples 3 and 4 of its source, each named by its
+/// number or, where the source is `timed`, by its time alone.
+fn brings_two(script: &Script, get: usize, timed: bool) {
+    for sn in 3..5 {
+        let v = 10 + sn as u8;
+        let mut reply = reply(sn, v);
+        if let (
+            true,
+            InboundReplyBody::Put {
+                source_info,
+                timestamp,
+                ..
+            },
+        ) = (timed, &mut reply.body)
+        {
+            let time = TimestampHint::new(u64::from(v), &[0x02]).unwrap();
+            (*source_info, *timestamp) = (None, Some(time));
+        }
+        script.reply(get, 0, &reply);
+    }
+}
+
+/// An answer asked for again that speaks is silent as soon after its last word as the first was: with
+/// the ends of two answers lost, a first sample held goes on two silences after the first word, of a
+/// source with numbers and of one ordered by time. The CONTROLs are the instants before, and the third
+/// asking, which waits twice as long. Turned red by an answer heard that is waited on as long as one
+/// that says nothing (`Attempt::before`), or by an engine told of no instant that soon
+/// (`State::note_asking`, `State::note_asking_every`).
+#[test]
+fn an_answer_that_speaks_is_silent_as_soon_as_the_one_before_it() {
+    const NEW: u64 = 1_000;
+    for timed in [false, true] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = told_of_silence(&script);
+        let mut live = sample(5, 15);
+        if timed {
+            live.source_info = None;
+            live.timestamp = Some(TimestampHint::new(15, &[0x02]).unwrap());
+        }
+        script.callback(0)(&live.record());
+        script.time_comes(NEW);
+        brings_two(&script, usize::from(!timed), timed);
+        let mut now = NEW;
+        let mut again = 0..0;
+        for _ in 0..2 {
+            let asked = script.get_count();
+            now += SILENCE;
+            silence_comes(&script, now - 1);
+            assert_eq!(script.get_count(), asked, "CONTROL: before {now}");
+            silence_comes(&script, now);
+            again = asked..script.get_count();
+            assert!(!again.is_empty(), "asked again at {now}, timed {timed}");
+            (again.clone()).for_each(|get| brings_two(&script, get, timed));
+        }
+        silence_comes(&script, now + SILENCE);
+        assert_eq!(script.get_count(), again.end, "CONTROL: twice as long");
+        assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
+        again.for_each(|get| script.answer_leg(get, 0));
+        assert_eq!(*delivered.lock().unwrap(), [13, 14, 15], "timed {timed}");
+        assert!(misses.lock().unwrap().is_empty());
+    }
+}
+
 /// A first sample held for its source's history goes on one get's time after the last answer that
 /// brought a new one, however often the same answer comes again while its end is lost, as each asking
 /// after a silence brings the history from its start: of a source with numbers, which asks for its
@@ -9831,24 +10057,7 @@ fn a_first_sample_waits_one_gets_time_however_often_the_same_answer_comes() {
             (live.source_info, live.timestamp) = (None, time(15));
         }
         script.callback(0)(&live.record());
-        let brings = |get| {
-            for sn in 3..5 {
-                let v = 10 + sn as u8;
-                let mut reply = reply(sn, v);
-                if let (
-                    true,
-                    InboundReplyBody::Put {
-                        source_info,
-                        timestamp,
-                        ..
-                    },
-                ) = (timed, &mut reply.body)
-                {
-                    (*source_info, *timestamp) = (None, time(v));
-                }
-                script.reply(get, 0, &reply);
-            }
-        };
+        let brings = |get| brings_two(&script, get, timed);
         script.time_comes(NEW);
         brings(usize::from(!timed));
         let asked = script.get_count();
