@@ -1740,7 +1740,7 @@ fn a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer() {
     });
 }
 
-/// A buffer the maker of an answer gives with it is the session's own get's alone while its callback
+/// A buffer the maker of an answer, a sample or an error, gives with it is the session's own get's alone while its callback
 /// runs, in the last call that reads it, as upstream moves a reply's payload to the callback
 /// (`zenoh/src/api/session.rs` @ `payload: mem::take(&mut put.payload).into(),`). The CONTROLs are a
 /// buffer the maker gives and keeps another reference to, and one it lends, whose handle it holds
@@ -1751,7 +1751,7 @@ fn a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer() {
 fn a_buffer_given_in_an_answer_is_its_own_gets_one_holder() {
     each_seed(|seed| {
         use wz_session_core::extshm::ShmSendHandle;
-        use wz_session_core::query_sink::{ReplyFrom, ReplyMeta};
+        use wz_session_core::query_sink::{ErrParts, ReplyFrom, ReplyMeta};
         use wz_shm_host::shm_buffer::IssuedBuffer;
 
         const KEY: &str = "demo/shm/a";
@@ -1788,6 +1788,14 @@ fn a_buffer_given_in_an_answer_is_its_own_gets_one_holder() {
                 engine
                     .reply_query(row, KEY, &(&answer).into(), ReplyFrom::default())
                     .expect("a reply on the query's own key");
+                let error = ErrParts::new(None, None, b"");
+                let from = ReplyFrom {
+                    buffer: Some(IssuedBuffer::into_send_handle(buffer())),
+                    ..ReplyFrom::default()
+                };
+                engine
+                    .reply_query(row, KEY, &(&error).into(), from)
+                    .expect("an error reply");
             },
         );
         type Handed = (Vec<u8>, bool, bool);
@@ -1813,8 +1821,8 @@ fn a_buffer_given_in_an_answer_is_its_own_gets_one_holder() {
         assert_eq!(asked, Ok(1));
         assert_eq!(
             *handed.lock().unwrap(),
-            [true, false, false].map(|alone| (b"own".to_vec(), alone, true)),
-            "given; CONTROL: given and kept, and lent"
+            [true, false, false, true].map(|alone| (b"own".to_vec(), alone, true)),
+            "given; CONTROL: given and kept, and lent; given with an error"
         );
     });
 }

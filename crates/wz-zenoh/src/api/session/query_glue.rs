@@ -35,7 +35,7 @@ use wz_session_core::query_mode::{
     ConsolidationMode as EngineConsolidation, QueryTarget as EngineTarget,
 };
 use wz_session_core::query_options::QueryOptions;
-use wz_session_core::query_sink::{AnswerParts, QueryRef, ReplyMeta, ReplyOut};
+use wz_session_core::query_sink::{AnswerParts, ErrParts, QueryRef, ReplyMeta, ReplyOut};
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 use zenoh_config::wrappers::ZenohId;
 use zenoh_protocol::{
@@ -70,7 +70,7 @@ use crate::api::{
     Id,
 };
 
-/// The value of a Put reply the engine hands up, as [`payload_of_sample`](super::port_glue::payload_of_sample) reads a sample's:
+/// The value of a Put reply, or of an error one, the engine hands up, as [`payload_of_sample`](super::port_glue::payload_of_sample) reads a sample's:
 /// the buffer of shared memory it is when the reader of this crate made it, the bytes
 /// otherwise.
 fn payload_of_reply(reply: &ReplyRef<'_>) -> ZBytes {
@@ -427,13 +427,31 @@ fn write_answer(
     }
     match answer {
         Answer::Err { payload, encoding } => {
+            // An error whose payload is a buffer of shared memory is given as the buffer too, which a
+            // getter of this session is handed; a link is sent its bytes, as upstream's is.
+            #[cfg(all(feature = "shared-memory", wz_engine))]
+            let (buffer, payload) = reply_buffer(
+                payload,
+                #[cfg(feature = "unstable")]
+                None,
+            );
             let hint = encoding_hint_of(&encoding);
-            out.send_err(wz_session_core::query_sink::ErrParts::new(
+            let bytes = payload.to_bytes();
+            let parts = ErrParts::new(
                 hint.as_ref().map(|hint| hint.packed_id >> 1),
                 hint.as_ref().and_then(|hint| hint.schema.as_deref()),
-                &payload.to_bytes(),
-            ))
-            .map_err(|refusal| zerror!(refusal => "the error reply was refused: {refusal}").into())
+                &bytes,
+            );
+            #[cfg(all(feature = "shared-memory", wz_engine))]
+            let sent = match buffer {
+                Some(buffer) => out.send_buffer((&parts).into(), buffer),
+                None => out.send_err(parts),
+            };
+            #[cfg(not(all(feature = "shared-memory", wz_engine)))]
+            let sent = out.send_err(parts);
+            sent.map_err(|refusal| {
+                zerror!(refusal => "the error reply was refused: {refusal}").into()
+            })
         }
         Answer::Sample(mut sample) => {
             let payload = std::mem::take(&mut sample.payload);
@@ -974,10 +992,8 @@ pub(super) fn reply_of(view: &ReplyRef<'_>) -> ZResult<Reply> {
     let result = match reply.kind {
         ReplyKind::Err => {
             #[allow(unused_mut)] // only an instrumented reply sets the stack
-            let mut error = ReplyError::new(
-                ZBytes::from(reply.payload.to_vec()),
-                encoding_of_parts(reply_encoding),
-            );
+            let mut error =
+                ReplyError::new(payload_of_reply(&reply), encoding_of_parts(reply_encoding));
             #[cfg(feature = "unstable")]
             {
                 error.timestamp_stack = timestamp_stack;
@@ -1017,7 +1033,7 @@ pub(super) fn reply_of(view: &ReplyRef<'_>) -> ZResult<Reply> {
 
 #[cfg(test)]
 mod answer_tests {
-    use wz_session_core::query_sink::{ErrParts, ReplyError as Refused};
+    use wz_session_core::query_sink::ReplyError as Refused;
 
     use super::*;
     use crate::api::builders::sample::SampleBuilder;
