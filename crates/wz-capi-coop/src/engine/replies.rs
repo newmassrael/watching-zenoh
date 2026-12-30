@@ -198,9 +198,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_own_snapshot)]
     #[cold]
     #[inline(never)]
-    fn hand_own_tokens(
-        &self,
-        held: LiveCore<'_, L, C, Abi>,
+    fn hand_own_tokens<'s>(
+        &'s self,
+        held: LiveCore<'s, L, C, Abi>,
         (interest_id, get): (
             wz_session_core::wire_id::InterestId,
             wz_session_core::session_tables::PendingGetHandle,
