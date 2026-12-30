@@ -3348,7 +3348,9 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
 #[test]
 fn two_sessions_that_owe_each_other_more_ends_than_rows_read_on() {
     use super::get::{ask, remote_get, Leg};
-    use std::net::{IpAddr, Ipv4Addr};
+    use super::sim::IpEngine;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
     use wz_session_core::query_mode::ConsolidationMode;
     use wz_session_core::session_init_params::TxQueueConf;
@@ -3398,7 +3400,13 @@ fn two_sessions_that_owe_each_other_more_ends_than_rows_read_on() {
         };
         let (a, _beside_a) = open(2, 0xa5, None, "demo/on/a/**");
         let a_at = crate::tests::listened(&a).pop().expect("one port is bound");
+        let to_a: SocketAddr = a_at
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("its address");
         let (b, _beside_b) = open(3, 0xb6, Some(a_at), "demo/on/b/**");
+        let from_b = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+        let to_b = sim.dialled_from(from_b, to_a).expect("B dials A");
         sim.turns_until("each session to hold its faces", || {
             a.faces_up() == 2 && b.faces_up() == 2
         });
@@ -3406,36 +3414,43 @@ fn two_sessions_that_owe_each_other_more_ends_than_rows_read_on() {
         let opts = remote_get().with_consolidation(ConsolidationMode::None);
         let mut legs: [Vec<Arc<Mutex<Leg>>>; 2] = Default::default();
         let mut most_out = [0usize; 2];
-        sim.turns_with_time(1, "each session to ask its gets", || {
-            for (nth, (engine, key)) in [(&a, "demo/on/b/x"), (&b, "demo/on/a/x")]
-                .into_iter()
-                .enumerate()
-            {
-                for _ in 0..2 {
-                    if legs[nth].len() < GETS {
-                        let (asked, leg) = ask(&**engine, key, &opts, None);
-                        if asked.is_ok() {
-                            legs[nth].push(leg);
-                        }
-                    }
-                }
-                // What the stream has room for still.
-                for _ in 0..WINDOW / 512 {
+        let asks = [(&a, "demo/on/b/x"), (&b, "demo/on/a/x")];
+        let fill = |engine: &IpEngine| {
+            for size in [512, 64, 1] {
+                for _ in 0..WINDOW / 256 {
                     let _ = engine.publish_on_wire_all(
                         "demo/on/beside",
                         &WireKey::literal(),
-                        &[0x33; 512],
-                        &wz_session_core::publish_options::PublishOptions::put()
+                        &[0x33; 512][..size],
+                        &PublishOptions::put()
                             .with_locality(Locality::Remote)
                             .with_congestion_control(CongestionControl::Drop),
                     );
                 }
+            }
+        };
+        // The room each read makes goes to what the other's program sends, not to what it owes.
+        let ends = [to_a, to_b];
+        sim.turns_with_time(5, "each session to ask its gets", || {
+            ends.iter().for_each(|&end| sim.give_room(end));
+            for (nth, (engine, key)) in asks.into_iter().enumerate() {
+                if legs[nth].len() < GETS {
+                    let (asked, leg) = ask(&**engine, key, &opts, None);
+                    if asked.is_ok() {
+                        legs[nth].push(leg);
+                    }
+                }
+                fill(engine);
                 let out = legs[nth].iter().filter(|leg| !leg.lock().unwrap().ended);
                 most_out[nth] = most_out[nth].max(out.count());
             }
             let stopped = a.reads_stopped_for_room() && b.reads_stopped_for_room();
-            stopped && most_out.iter().all(|&out| out > ROWS)
-                || legs.iter().all(|legs| legs.len() == GETS)
+            let over = stopped && most_out.iter().all(|&out| out > ROWS)
+                || legs.iter().all(|legs| legs.len() == GETS);
+            if !over {
+                ends.iter().for_each(|&end| sim.withhold_room(end));
+            }
+            over
         });
         assert!(
             most_out.iter().all(|&out| out > ROWS),
