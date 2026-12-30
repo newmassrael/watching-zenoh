@@ -5190,6 +5190,18 @@ impl<
         }
     }
 
+    /// The tag of the member that sends from `addr`, of a node that stands at no other address: one
+    /// that does may owe the answers it was asked for there. Under the session's lock.
+    #[cfg(feature = "query")]
+    pub(super) fn met_at(&self, addr: core::net::SocketAddr) -> Option<u64> {
+        let table = self.member_table()?;
+        let row = table.row_of(addr)?;
+        table
+            .row_beside(row, None)
+            .is_none()
+            .then(|| member_tag(row))?
+    }
+
     /// The tags of the member that sends from `addr` and of the other address its node stands at,
     /// where it stands at one (`MulticastDispatcher::row_beside`). Under the session's lock.
     pub(super) fn beside(&self, addr: core::net::SocketAddr) -> Option<(u64, u64)> {
