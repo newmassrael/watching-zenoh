@@ -165,7 +165,9 @@ zext_instance_keyer_options_default(zext_instance_keyer_options_t *this_);
  * be NULL) holds the reason, beginning schema, description or storage, or
  * naming the limit exceeded. ZEXT_ERR_NULL (-127) for a NULL argument the call
  * needs, NULL bytes with a length, or NULL storage with a value_capacity;
- * Z_EINVAL (-75) for a description that is not UTF-8. */
+ * Z_EINVAL (-75) for a description that is not UTF-8;
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY (-78), refusal left null, when the heap has no
+ * room for the keyer or for the reason. */
 ZEXT_API z_result_t ZEXT_CALL zext_instance_keyer_from_descriptor_set(
     zext_owned_instance_keyer_t *this_, const uint8_t *bytes, size_t len,
     const char *description, const zext_instance_keyer_options_t *options,
@@ -338,7 +340,8 @@ typedef struct zext_moved_message_payload_t {
  * --include_imports -o writes), into a schema. this_ holds the null state on
  * every error; on ZEXT_ERR_CONFIG_INVALID_VALUE (-89) refusal (which may be
  * NULL) holds why the bytes are refused. ZEXT_ERR_NULL (-127) for a NULL this_,
- * or NULL bytes with a length. */
+ * or NULL bytes with a length; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY (-78), refusal left
+ * null, when the heap has no room for the schema or for the reason. */
 #if defined(ZEXT_FEATURE_MESSAGE_PAYLOAD) && ZEXT_FEATURE_MESSAGE_PAYLOAD == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_payload_schema_from_descriptor_set(zext_owned_payload_schema_t *this_,
@@ -399,8 +402,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_message_payload_storage_size(size_t fields,
  * ZEXT_ERR_CONFIG_INVALID_VALUE for a name the schema has no message of, a
  * storage shorter than zext_message_payload_storage_size gives or a size
  * that overflows, refusal saying why; Z_EINVAL for a name that is not UTF-8;
- * ZEXT_ERR_NULL for a NULL argument or a NULL storage of a size. this_ holds the
- * null state on every error. */
+ * ZEXT_ERR_NULL for a NULL argument or a NULL storage of a size;
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for the payload. this_
+ * holds the null state on every error. */
 ZEXT_API z_result_t ZEXT_CALL zext_message_payload_new(
     zext_owned_message_payload_t *this_,
     const zext_loaned_message_catalog_t *catalog, size_t index,

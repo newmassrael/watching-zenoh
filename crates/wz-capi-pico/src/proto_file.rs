@@ -12,9 +12,10 @@ use alloc::vec::Vec;
 use core::ffi::c_char;
 
 use wz_app_frame::proto_schema::ProtoFile;
+use wz_session_core::bounded::{heap_rows, push_heap_row};
 
 use crate::e2e::utf8_arg;
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 
 /// One `.proto` file, as the program hands it over: the name other files import it by and its
 /// text, both NUL-terminated UTF-8, BORROWED for the call.
@@ -33,7 +34,8 @@ const _: () =
 /// The `count` files at `files`, as the schema reader takes them, borrowing the program's text.
 ///
 /// `Z_ERR_NULL` for a null `files` with a count, or a file with a null name or text; `Z_EINVAL`
-/// for a name or a text that is not UTF-8.
+/// for a name or a text that is not UTF-8; `Z_ERR_SYSTEM_OUT_OF_MEMORY` where the heap has no room
+/// for the list of them.
 ///
 /// # Safety
 /// `files` is null or readable for `count` entries, each holding NUL-terminated C strings that
@@ -50,7 +52,8 @@ pub(crate) unsafe fn proto_files<'a>(
     } else {
         core::slice::from_raw_parts(files, count)
     };
-    let mut out = Vec::with_capacity(given.len());
+    let no_room = |_| Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    let mut out = heap_rows(given.len()).map_err(no_room)?;
     for file in given {
         if file.name.is_null() || file.text.is_null() {
             return Err(Z_ERR_NULL);
@@ -58,10 +61,11 @@ pub(crate) unsafe fn proto_files<'a>(
         let (Some(name), Some(text)) = (utf8_arg(file.name), utf8_arg(file.text)) else {
             return Err(Z_EINVAL);
         };
-        out.push(ProtoFile {
+        let file = ProtoFile {
             name,
             text: text.as_bytes(),
-        });
+        };
+        push_heap_row(&mut out, file).map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     }
     Ok(out)
 }

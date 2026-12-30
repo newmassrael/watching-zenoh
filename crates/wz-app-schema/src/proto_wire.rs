@@ -12,8 +12,9 @@
 use alloc::string::String;
 use core::fmt;
 
+use wz_session_core::bounded::CapacityFull;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
-use wz_session_core::{put_pieces, sentence};
+use wz_session_core::{put_pieces, try_sentence};
 
 use crate::proto_types::MAX_FIELD_NUMBER;
 
@@ -41,7 +42,8 @@ pub struct WireError {
     /// The full name of the schema field being read (`pkg.Pose.label`), when
     /// the problem is inside one the schema knows.
     pub field: Option<String>,
-    /// What is wrong, in a sentence.
+    /// What is wrong, in a sentence; empty where the heap had no room for one, the bytes refused
+    /// all the same ([`Self::is_untold`]).
     pub reason: String,
 }
 
@@ -54,7 +56,10 @@ impl Pieces for WireError {
         if let Some(field) = &self.field {
             put_pieces!(out, " (", field, ")");
         }
-        put_pieces!(out, ": ", self.reason);
+        match self.is_untold() {
+            true => out.put(": no memory is left to say what is wrong"),
+            false => put_pieces!(out, ": ", self.reason),
+        }
     }
 }
 
@@ -65,10 +70,20 @@ impl fmt::Display for WireError {
 }
 
 impl WireError {
+    /// Whether the heap had no room for what is wrong, or for the field it is in.
+    pub fn is_untold(&self) -> bool {
+        self.reason.is_empty()
+    }
+
     /// This refusal, blamed on the field `name` says unless a field inside that one is already.
     #[must_use]
-    pub fn inside(mut self, name: impl FnOnce() -> String) -> Self {
-        self.field.get_or_insert_with(name);
+    pub fn inside(mut self, name: impl FnOnce() -> Result<String, CapacityFull<()>>) -> Self {
+        if self.field.is_none() && !self.is_untold() {
+            match name() {
+                Ok(name) => self.field = Some(name),
+                Err(_) => self.reason = String::new(),
+            }
+        }
         self
     }
 }
@@ -102,43 +117,44 @@ enum Fault<'w> {
 #[cold]
 #[inline(never)]
 fn refuse(offset: usize, fault: Fault<'_>) -> WireError {
+    let reason = match fault {
+        Fault::Ends(what) => try_sentence!["the bytes end inside ", what],
+        Fault::Wide(what) => try_sentence![what, " does not fit 64 bits"],
+        Fault::Long(what) => try_sentence![what, " is longer than ten bytes"],
+        Fault::Short(width, left) => try_sentence![
+            "the bytes end inside a ",
+            width,
+            "-byte value (",
+            left,
+            " left)"
+        ],
+        Fault::Past(len, left) => try_sentence![
+            "a length of ",
+            len,
+            " byte(s) runs past the end of the message (",
+            left,
+            " left)"
+        ],
+        Fault::Wire(wire @ (3 | 4)) => try_sentence![
+            "wire type ",
+            wire,
+            " is a group marker: groups are written with the deprecated group markers, \
+                 which this reader does not walk"
+        ],
+        Fault::Wire(wire) => try_sentence!["wire type ", wire, " is not a wire type"],
+        Fault::Zero => {
+            try_sentence!["field number 0 is no field: a tag must name a field from 1"]
+        }
+        Fault::Above(number) => {
+            try_sentence!["field number ", number, " is above the largest, 2^29 - 1"]
+        }
+        Fault::Text => try_sentence!["a `string` field holds bytes that are not UTF-8"],
+        Fault::Deep => try_sentence!["messages nest deeper than ", MAX_DECODE_DEPTH, " levels"],
+    };
     WireError {
         offset,
         field: None,
-        reason: match fault {
-            Fault::Ends(what) => sentence!["the bytes end inside ", what],
-            Fault::Wide(what) => sentence![what, " does not fit 64 bits"],
-            Fault::Long(what) => sentence![what, " is longer than ten bytes"],
-            Fault::Short(width, left) => sentence![
-                "the bytes end inside a ",
-                width,
-                "-byte value (",
-                left,
-                " left)"
-            ],
-            Fault::Past(len, left) => sentence![
-                "a length of ",
-                len,
-                " byte(s) runs past the end of the message (",
-                left,
-                " left)"
-            ],
-            Fault::Wire(wire @ (3 | 4)) => sentence![
-                "wire type ",
-                wire,
-                " is a group marker: groups are written with the deprecated group markers, \
-                 which this reader does not walk"
-            ],
-            Fault::Wire(wire) => sentence!["wire type ", wire, " is not a wire type"],
-            Fault::Zero => {
-                String::from("field number 0 is no field: a tag must name a field from 1")
-            }
-            Fault::Above(number) => {
-                sentence!["field number ", number, " is above the largest, 2^29 - 1"]
-            }
-            Fault::Text => String::from("a `string` field holds bytes that are not UTF-8"),
-            Fault::Deep => sentence!["messages nest deeper than ", MAX_DECODE_DEPTH, " levels"],
-        },
+        reason: reason.unwrap_or_default(),
     }
 }
 
@@ -320,4 +336,32 @@ pub fn deeper(depth: usize, from: usize) -> Result<usize, WireError> {
         return Err(refuse(from, Fault::Deep));
     }
     Ok(depth + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::ToString;
+
+    use super::*;
+
+    #[test]
+    fn a_refusal_whose_field_cannot_be_named_is_untold() {
+        let why = refuse(4, Fault::Zero);
+        assert!(!why.is_untold());
+        let named = why.clone().inside(|| try_sentence!["a.B.c"]);
+        assert_eq!(named.field.as_deref(), Some("a.B.c"));
+        let inner = named.inside(|| Err(CapacityFull(())));
+        assert_eq!(
+            inner.field.as_deref(),
+            Some("a.B.c"),
+            "a field is named once"
+        );
+        assert!(!inner.is_untold());
+
+        let lost = why.inside(|| Err(CapacityFull(())));
+        assert!(lost.is_untold());
+        assert!(lost
+            .to_string()
+            .ends_with(": no memory is left to say what is wrong"));
+    }
 }

@@ -111,12 +111,14 @@
 //! is past the end of its list, a field is not set, the schema states an option
 //! the writer cannot act on, the bytes are not a message, or the store is full.
 
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::borrow::Borrow;
 use core::ffi::CStr;
 use core::fmt;
+
+use wz_session_core::bounded::{heap_rows, heap_text_copy};
+use wz_session_core::try_sentence;
 
 use crate::proto_decode::{
     FieldEvents, Item, SchemaMessage, SchemaSet, WireError, MAX_DECODE_DEPTH,
@@ -124,6 +126,19 @@ use crate::proto_decode::{
 use crate::proto_range::{RangeRefusal, RangeSource, ValueRange};
 use crate::proto_types::{FieldKind, Fld, Label, Msg, ScalarKind, Syntax};
 use crate::proto_write::{self, has_presence, Count, Fixed, Narrowing, Out, Wire};
+
+/// A text of a refusal the pieces make: empty where the heap had no room for it.
+macro_rules! told {
+    ($($pieces:tt)+) => {
+        try_sentence![$($pieces)+].unwrap_or_default()
+    };
+}
+
+/// A text of a refusal that is `text`: empty where the heap had no room for it.
+#[inline(never)]
+fn noted(text: &str) -> String {
+    heap_text_copy(text).unwrap_or_default()
+}
 
 /// A value as the program gives it to a field.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -197,6 +212,9 @@ pub enum Got<'p> {
 }
 
 /// Why a call on a payload was refused. A refused call changes nothing.
+///
+/// A text the heap had no room for is empty: the rule that refuses is the variant, so the call is
+/// refused by the same one, and [`Self::sentence`] tells it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// The path names no field the payload addresses: not a path, a name the
@@ -363,15 +381,21 @@ impl Storage for HeapStorage {
     }
 
     fn reserve(&mut self, entries: usize, bytes: usize) -> bool {
-        if self.entries.len() < entries {
-            self.entries
-                .resize(entries.max(self.entries.len() * 2), Entry::default());
-        }
-        if self.bytes.len() < bytes {
-            self.bytes.resize(bytes.max(self.bytes.len() * 2), 0);
-        }
-        true
+        grown(&mut self.entries, entries) && grown(&mut self.bytes, bytes)
     }
+}
+
+/// `rows` with at least `least` of them, grown to twice as many when it is short: whether it is.
+fn grown<T: Clone + Default>(rows: &mut Vec<T>, least: usize) -> bool {
+    let held = rows.len();
+    if held < least {
+        let len = least.max(held * 2);
+        if rows.try_reserve(len - held).is_err() {
+            return false;
+        }
+        rows.resize(len, T::default());
+    }
+    true
 }
 
 /// Why a table took no more.
@@ -384,8 +408,8 @@ enum NoRoom {
 impl NoRoom {
     fn refusal(self, path: &str) -> Refusal {
         Refusal::Full {
-            path: String::from(path),
-            reason: String::from(match self {
+            path: noted(path),
+            reason: noted(match self {
                 Self::Entries => "the payload's storage holds no more values",
                 Self::Bytes => "the payload's storage holds no more bytes",
             }),
@@ -831,16 +855,20 @@ fn route<'s, 'p>(
     path: &'p str,
 ) -> Result<Route<'s, 'p>, Refusal> {
     let refused = |reason: String| Refusal::Path {
-        path: String::from(path),
+        path: noted(path),
         reason,
     };
     // A path that goes past the bound has a dot for each name it has past the first.
     if path.len() >= MAX_DECODE_DEPTH {
         let parts = path.split('.').count();
         if parts > MAX_DECODE_DEPTH {
-            return Err(refused(format!(
-                "it goes {parts} names deep, past the {MAX_DECODE_DEPTH} a payload is read to"
-            )));
+            return Err(refused(told![
+                "it goes ",
+                parts,
+                " names deep, past the ",
+                MAX_DECODE_DEPTH,
+                " a payload is read to"
+            ]));
         }
     }
     let mut holder = root;
@@ -854,34 +882,45 @@ fn route<'s, 'p>(
         end += part.len() + usize::from(parts > 0);
         parts += 1;
         let Some((name, index)) = segment(part) else {
-            return Err(refused(format!(
-                "`{part}` is not a field name, or a field name and an index in brackets"
-            )));
+            return Err(refused(told![
+                "`",
+                part,
+                "` is not a field name, or a field name and an index in brackets"
+            ]));
         };
         let Some(field) = holder.fields.iter().find(|f| f.name == name) else {
-            return Err(refused(format!(
-                "the message `{}` has no field `{name}`",
-                holder.full_name
-            )));
+            return Err(refused(told![
+                "the message `",
+                holder.full_name,
+                "` has no field `",
+                name,
+                "`"
+            ]));
         };
         match field.kind {
             FieldKind::Map { .. } => {
-                return Err(refused(format!(
-                    "`{name}` is a map, whose entries a path does not address"
-                )))
+                return Err(refused(told![
+                    "`",
+                    name,
+                    "` is a map, whose entries a path does not address"
+                ]))
             }
             FieldKind::Group => {
-                return Err(refused(format!(
-                    "`{name}` is a group, which this library does not write"
-                )))
+                return Err(refused(told![
+                    "`",
+                    name,
+                    "` is a group, which this library does not write"
+                ]))
             }
             _ => {}
         }
         let repeated = field.label == Label::Repeated;
         if index.is_some() && !repeated {
-            return Err(refused(format!(
-                "`{name}` is not repeated, so it has no element to index"
-            )));
+            return Err(refused(told![
+                "`",
+                name,
+                "` is not repeated, so it has no element to index"
+            ]));
         }
         last = Some(Step {
             holder,
@@ -893,24 +932,24 @@ fn route<'s, 'p>(
             break;
         }
         if repeated && index.is_none() {
-            return Err(refused(format!(
-                "`{name}` is repeated: name one of its elements, as `{name}[0]`"
-            )));
+            return Err(refused(repeated_named(name)));
         }
         let inner = match field.kind {
             FieldKind::Message(inner) => schema.linked_at(inner),
             _ => None,
         };
         let Some(inner) = inner else {
-            return Err(refused(format!(
-                "`{name}` is not a message field, so no field is inside it"
-            )));
+            return Err(refused(told![
+                "`",
+                name,
+                "` is not a message field, so no field is inside it"
+            ]));
         };
         holder = inner;
     }
     // A path has at least one part, and an empty one is refused above.
     let Some(last) = last else {
-        return Err(refused(String::from("the path is empty")));
+        return Err(refused(noted("the path is empty")));
     };
     Ok(Route {
         schema,
@@ -922,17 +961,17 @@ fn route<'s, 'p>(
 }
 
 /// The type of a field as the schema writes it.
-fn type_name(schema: &SchemaSet, field: &Fld) -> String {
+fn type_name<'s>(schema: &'s SchemaSet, field: &Fld) -> &'s str {
     match field.kind {
-        FieldKind::Scalar(kind) => String::from(kind.keyword()),
+        FieldKind::Scalar(kind) => kind.keyword(),
         FieldKind::Enum(e) => schema
             .enum_at(e)
-            .map_or_else(|| String::from("an enum"), |info| info.full_name.clone()),
+            .map_or("an enum", |info| info.full_name.as_str()),
         FieldKind::Message(m) => schema
             .linked_at(m)
-            .map_or_else(|| String::from("a message"), |msg| msg.full_name.clone()),
-        FieldKind::Map { .. } => String::from("a map"),
-        FieldKind::Group => String::from("a group"),
+            .map_or("a message", |msg| msg.full_name.as_str()),
+        FieldKind::Map { .. } => "a map",
+        FieldKind::Group => "a group",
     }
 }
 
@@ -956,20 +995,20 @@ fn integer_range(
     match narrowing.field_range(schema, holder, field) {
         Ok(range) => Ok(range),
         Err(RangeRefusal::UnmodelledOption) => Err(Refusal::Schema {
-            path: String::from(path),
-            reason: format!(
+            path: noted(path),
+            reason: told![
                 "the field's nanopb options (an int_size this reader cannot read, or a \
-                 type_override) leave unknown the range of the values nanopb takes for this {}, \
-                 so no value is set",
-                kind.keyword()
-            ),
+                 type_override) leave unknown the range of the values nanopb takes for this ",
+                kind.keyword(),
+                ", so no value is set"
+            ],
         }),
         // An integer kind always has its type's range; the type is the honest
         // bound should the judgement ever say otherwise.
         Err(RangeRefusal::NotAnInteger | RangeRefusal::Enum | RangeRefusal::Map) => {
             ValueRange::of_type(kind).ok_or_else(|| Refusal::Type {
-                path: String::from(path),
-                reason: format!("the field is {}, which holds no integer", kind.keyword()),
+                path: noted(path),
+                reason: told!["the field is ", kind.keyword(), ", which holds no integer"],
             })
         }
     }
@@ -986,15 +1025,17 @@ fn held_of<'v>(
     path: &str,
 ) -> Result<Value<'v>, Refusal> {
     let mismatch = || Refusal::Type {
-        path: String::from(path),
-        reason: format!(
-            "the field is {}, and {} was given",
+        path: noted(path),
+        reason: told![
+            "the field is ",
             type_name(schema, field),
-            given.word()
-        ),
+            ", and ",
+            given.word(),
+            " was given"
+        ],
     };
     let range = |reason: String| Refusal::Range {
-        path: String::from(path),
+        path: noted(path),
         reason,
     };
     let integer = match given {
@@ -1012,15 +1053,26 @@ fn held_of<'v>(
                     integer_range(schema, holder, field, kind, narrowing, path)?;
                 if !(low..=high).contains(&v) {
                     return Err(range(match source {
-                        RangeSource::Type => format!(
-                            "{v} does not fit a {}, whose values are {low} to {high}",
-                            kind.keyword()
-                        ),
-                        RangeSource::NanopbIntSize { bits } => format!(
-                            "{v} does not fit a {} with (nanopb).int_size = IS_{bits}, whose \
-                             values are {low} to {high}",
-                            kind.keyword()
-                        ),
+                        RangeSource::Type => told![
+                            v,
+                            " does not fit a ",
+                            kind.keyword(),
+                            ", whose values are ",
+                            low,
+                            " to ",
+                            high
+                        ],
+                        RangeSource::NanopbIntSize { bits } => told![
+                            v,
+                            " does not fit a ",
+                            kind.keyword(),
+                            " with (nanopb).int_size = IS_",
+                            bits,
+                            ", whose values are ",
+                            low,
+                            " to ",
+                            high
+                        ],
                     }));
                 }
                 return Ok(if unsigned(kind) {
@@ -1034,7 +1086,7 @@ fn held_of<'v>(
                 (ScalarKind::Float, Given::Real(v)) => {
                     let narrow = v as f32;
                     if v.is_finite() && narrow.is_infinite() {
-                        return Err(range(String::from(
+                        return Err(range(noted(
                             "the value is finite and past what a float holds",
                         )));
                     }
@@ -1052,15 +1104,18 @@ fn held_of<'v>(
             };
             let number = match (given, integer) {
                 (_, Some(v)) => i32::try_from(v).map_err(|_| {
-                    range(format!("{v} does not fit an enum, whose values are int32"))
+                    range(told![v, " does not fit an enum, whose values are int32"])
                 })?,
                 (Given::Text(name), None) => {
                     let found = info.values.iter().find(|(n, _)| n == name);
                     let Some(number) = found.and_then(|(_, v)| i32::try_from(*v).ok()) else {
-                        return Err(range(format!(
-                            "the enum `{}` has no value named `{name}`",
-                            info.full_name
-                        )));
+                        return Err(range(told![
+                            "the enum `",
+                            info.full_name,
+                            "` has no value named `",
+                            name,
+                            "`"
+                        ]));
                     };
                     number
                 }
@@ -1068,19 +1123,22 @@ fn held_of<'v>(
             };
             let listed = info.values.iter().any(|(_, v)| *v == i128::from(number));
             if info.syntax == Syntax::Proto2 && !listed {
-                return Err(range(format!(
-                    "the enum `{}` is closed and has no value {number}",
-                    info.full_name
-                )));
+                return Err(range(told![
+                    "the enum `",
+                    info.full_name,
+                    "` is closed and has no value ",
+                    number
+                ]));
             }
             Ok(Value::Int(i64::from(number)))
         }
         FieldKind::Message(_) => Err(Refusal::Type {
-            path: String::from(path),
-            reason: format!(
-                "the field is the message {}: set its fields by their paths",
-                type_name(schema, field)
-            ),
+            path: noted(path),
+            reason: told![
+                "the field is the message ",
+                type_name(schema, field),
+                ": set its fields by their paths"
+            ],
         }),
         FieldKind::Map { .. } | FieldKind::Group => Err(mismatch()),
     }
@@ -1129,27 +1187,30 @@ fn got<'p>(
     path: &str,
 ) -> Result<Got<'p>, Refusal> {
     let range = |reason: String| Refusal::Range {
-        path: String::from(path),
+        path: noted(path),
         reason,
     };
     let mismatch = || Refusal::Type {
-        path: String::from(path),
-        reason: format!(
-            "the field is {}, and {} was asked for",
+        path: noted(path),
+        reason: told![
+            "the field is ",
             type_name(schema, field),
-            wanted.word()
-        ),
+            ", and ",
+            wanted.word(),
+            " was asked for"
+        ],
     };
     match (wanted, value) {
         (Wanted::Signed, View::Int(v)) => Ok(Got::Signed(v)),
         (Wanted::Signed, View::Uint(v)) => i64::try_from(v)
             .map(Got::Signed)
-            .map_err(|_| range(format!("{v} does not fit a signed 64-bit integer"))),
+            .map_err(|_| range(told![v, " does not fit a signed 64-bit integer"])),
         (Wanted::Unsigned, View::Uint(v)) => Ok(Got::Unsigned(v)),
         (Wanted::Unsigned, View::Int(v)) => u64::try_from(v).map(Got::Unsigned).map_err(|_| {
-            range(format!(
-                "{v} is negative, and an unsigned integer was asked for"
-            ))
+            range(told![
+                v,
+                " is negative, and an unsigned integer was asked for"
+            ])
         }),
         (Wanted::Real, View::Float(v)) => Ok(Got::Real(f64::from(v))),
         (Wanted::Real, View::Double(v)) => Ok(Got::Real(v)),
@@ -1167,7 +1228,7 @@ fn got<'p>(
                     .map(|(name, _)| name.as_str())
             });
             name.map(Got::Text)
-                .ok_or_else(|| range(format!("the enum has no name for the value {v}")))
+                .ok_or_else(|| range(told!["the enum has no name for the value ", v]))
         }
         _ => Err(mismatch()),
     }
@@ -1367,8 +1428,8 @@ impl<S: Borrow<SchemaSet>, St: Storage> Payload<S, St> {
         }
         if has_presence(last.holder, last.field) {
             return Err(Refusal::Absent {
-                path: String::from(path),
-                at: String::from(path),
+                path: noted(path),
+                at: noted(path),
             });
         }
         got(
@@ -1394,17 +1455,18 @@ impl<S: Borrow<SchemaSet>, St: Storage> Payload<S, St> {
         let last = route.last;
         if !last.repeated() {
             return Err(Refusal::Path {
-                path: String::from(path),
-                reason: format!("`{}` is not repeated: it has no count", last.field.name),
+                path: noted(path),
+                reason: told!["`", last.field.name, "` is not repeated: it has no count"],
             });
         }
         if last.index.is_some() {
             return Err(Refusal::Path {
-                path: String::from(path),
-                reason: format!(
-                    "this names one element; the count is of `{}`",
-                    last.field.name
-                ),
+                path: noted(path),
+                reason: told![
+                    "this names one element; the count is of `",
+                    last.field.name,
+                    "`"
+                ],
             });
         }
         Ok(holder_of(&self.table, route.inner(), path)?
@@ -1461,9 +1523,13 @@ impl<S: Borrow<SchemaSet>, St: Storage> Payload<S, St> {
     /// # Errors
     ///
     /// [`Refusal::Absent`] for a required field that is not set;
-    /// [`Refusal::Schema`] for a `packed` option the writer cannot act on.
+    /// [`Refusal::Schema`] for a `packed` option the writer cannot act on;
+    /// [`Refusal::Full`] when the heap has no room for the bytes.
     pub fn encode(&self) -> Result<Vec<u8>, Refusal> {
-        let mut out = Vec::with_capacity(self.encoded_len()?);
+        let mut out = heap_rows(self.encoded_len()?).map_err(|_| Refusal::Full {
+            path: String::new(),
+            reason: noted("the heap has no room for the payload's bytes"),
+        })?;
         self.write_to(&mut out)?;
         Ok(out)
     }
@@ -1534,32 +1600,53 @@ impl<S: Borrow<SchemaSet>, St: Storage> Payload<S, St> {
 /// The refusal of a set whose index is past where an element is replaced or appended.
 fn reach_refused(path: &str, step: &Step<'_>, len: usize) -> Refusal {
     Refusal::Range {
-        path: String::from(path),
-        reason: format!(
-            "`{}` has {len} element(s): an element is replaced below {len} and appended at {len}, \
-             and {} is past that",
+        path: noted(path),
+        reason: told![
+            "`",
             step.field.name,
-            step.index.unwrap_or(0)
-        ),
+            "` has ",
+            len,
+            " element(s): an element is replaced below ",
+            len,
+            " and appended at ",
+            len,
+            ", and ",
+            step.index.unwrap_or(0),
+            " is past that"
+        ],
     }
 }
 
+/// Why a path may not name the repeated field `name` as a whole.
+fn repeated_named(name: &str) -> String {
+    told![
+        "`",
+        name,
+        "` is repeated: name one of its elements, as `",
+        name,
+        "[0]`"
+    ]
+}
+
 fn list_named(path: &str, last: &Step<'_>) -> Refusal {
-    let name = &last.field.name;
     Refusal::Path {
-        path: String::from(path),
-        reason: format!("`{name}` is repeated: name one of its elements, as `{name}[0]`"),
+        path: noted(path),
+        reason: repeated_named(&last.field.name),
     }
 }
 
 fn past_end(path: &str, step: &Step<'_>, len: usize) -> Refusal {
     Refusal::Range {
-        path: String::from(path),
-        reason: format!(
-            "`{}` has {len} element(s), so the index {} is past its end",
+        path: noted(path),
+        reason: told![
+            "`",
             step.field.name,
-            step.index.unwrap_or(0)
-        ),
+            "` has ",
+            len,
+            " element(s), so the index ",
+            step.index.unwrap_or(0),
+            " is past its end"
+        ],
     }
 }
 
@@ -1617,15 +1704,15 @@ fn absent<'s, St: Storage>(
             )) => at = parent_of(i),
             _ => {
                 return Refusal::Absent {
-                    path: String::from(path),
-                    at: String::from(path.get(..step.end).unwrap_or(path)),
+                    path: noted(path),
+                    at: noted(path.get(..step.end).unwrap_or(path)),
                 }
             }
         }
     }
     Refusal::Absent {
-        path: String::from(path),
-        at: String::from(path),
+        path: noted(path),
+        at: noted(path),
     }
 }
 
@@ -1701,7 +1788,7 @@ impl<St: Storage> Writer<'_, St> {
         };
         wire.map(Some).ok_or_else(|| Refusal::Type {
             path: self.path_of(at),
-            reason: format!("the field is {}", type_name(self.schema, field)),
+            reason: told!["the field is ", type_name(self.schema, field)],
         })
     }
 
@@ -1715,7 +1802,7 @@ impl<St: Storage> Writer<'_, St> {
             if field.label == Label::Required && self.table.count(parent, field.number) == 0 {
                 let path = self.child_path(parent, &field.name);
                 return Err(Refusal::Absent {
-                    at: path.clone(),
+                    at: noted(&path),
                     path,
                 });
             }
@@ -1758,11 +1845,12 @@ impl<St: Storage> Writer<'_, St> {
         }
         let packed = proto_write::packed(msg, field).map_err(|_| Refusal::Schema {
             path: self.child_path(parent, &field.name),
-            reason: format!(
-                "`{}` states `packed`, which takes `true` or `false`, and `true` only on a \
-                 repeated numeric, bool or enum field",
-                field.name
-            ),
+            reason: told![
+                "`",
+                field.name,
+                "` states `packed`, which takes `true` or `false`, and `true` only on a \
+                 repeated numeric, bool or enum field"
+            ],
         })?;
         if !packed {
             for at in self.table.values(parent, number) {
@@ -1809,7 +1897,7 @@ impl<St: Storage> Writer<'_, St> {
         let Some(inner) = self.schema.linked_at(m) else {
             return Err(Refusal::Schema {
                 path: self.path_of(at),
-                reason: String::from("the field's message is not in the schema set"),
+                reason: noted("the field's message is not in the schema set"),
             });
         };
         let mut length = Count::default();
@@ -1841,7 +1929,7 @@ impl<St: Storage> Writer<'_, St> {
                 .values(entry.parent, entry.number)
                 .position(|i| i == at)
                 .unwrap_or(0);
-            path = format!("{path}[{index}]");
+            path = told![path, "[", index, "]"];
         }
         path
     }
@@ -1875,9 +1963,9 @@ impl<St: Storage> Writer<'_, St> {
 /// The path of field `name` inside the message at `prefix`.
 fn child(prefix: &str, name: &str) -> String {
     if prefix.is_empty() {
-        String::from(name)
+        noted(name)
     } else {
-        format!("{prefix}.{name}")
+        told![prefix, ".", name]
     }
 }
 

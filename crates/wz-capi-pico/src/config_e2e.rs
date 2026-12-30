@@ -25,6 +25,7 @@ use wz_app_frame::e2e_stream_sender::{Rollover, SenderOptions, StreamSender};
 use wz_app_frame::message_catalog::{limits_lent, Catalog, HandleError, LentRows, Message};
 use wz_host_sync::Mutex;
 use wz_session_core::frame_verdict::ProtectRefused;
+use wz_session_core::json5_rows::Refused;
 use wz_session_core::sample::SampleKind;
 use wz_session_core::sink::{SampleJudge, SampleRef};
 
@@ -53,24 +54,27 @@ pub(crate) struct E2eStatement {
 }
 
 impl E2eStatement {
-    /// The statement of `node` and the catalog's text `catalog`, or `None` for a catalog the
+    /// The statement of `node` and the catalog's text `catalog`, or the refusal of a catalog the
     /// catalog's reader refuses or a node it does not name, the member's path and the reason
-    /// logged.
-    pub(crate) fn read(node: &str, catalog: &str) -> Option<Self> {
+    /// logged, and of a heap with no room for the catalog.
+    pub(crate) fn read(node: &str, catalog: &str) -> Result<Self, Refused> {
         let rows = wz_session_core::process_limits::snapshot::take();
         let catalog = match Catalog::parse(catalog, limits_lent(LentRows::of(&rows))) {
             Ok(catalog) => catalog,
             Err(why) => {
                 wz_session_core::diag_error!("zext/e2e/catalog: {}", why);
-                return None;
+                return Err(match why.is_no_room() {
+                    true => Refused::NoRoom,
+                    false => Refused::Value,
+                });
             }
         };
         let Some(node_index) = catalog.node_index(node) else {
             // The node's own text, so the log takes no `Debug` form of a string.
             wz_session_core::diag_error!("zext/e2e/node: the catalog names no node {node}");
-            return None;
+            return Err(Refused::Value);
         };
-        Some(Self {
+        Ok(Self {
             catalog,
             node: node_index,
         })
@@ -983,8 +987,10 @@ mod tests {
     /// A node the catalog does not name, and a catalog its reader refuses, are no statement.
     #[test]
     fn a_node_not_named_and_a_refused_catalog_are_not_read() {
-        assert!(E2eStatement::read("nowhere", SYNTHETIC_CATALOG).is_none());
-        assert!(E2eStatement::read("src", "{nodes: 1}").is_none());
+        for (node, catalog) in [("nowhere", SYNTHETIC_CATALOG), ("src", "{nodes: 1}")] {
+            let refused = E2eStatement::read(node, catalog).err();
+            assert!(matches!(refused, Some(Refused::Value)), "{node}");
+        }
         assert!(statement("dst").judged().is_ok());
     }
 
