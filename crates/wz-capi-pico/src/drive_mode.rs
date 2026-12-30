@@ -88,10 +88,34 @@ pub unsafe extern "C" fn zext_config_set_drive(
     })
 }
 
+/// The calling thread's word, which names a drive thread and what the program's transport is called on.
+#[cfg(not(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+)))]
+pub(crate) use wz_platform::os::current_word as calling_word;
+
+/// In the tests' simulated world, that of the thread of the program the host's one poses as.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+pub(crate) use crate::sim_world::calling_word;
+
 /// The drive thread of a session the application drives: the thread that opened it, on which alone
 /// the program's transport is called for the session's links for as long as the session holds this.
 pub(crate) struct DriveThread {
-    /// The opening thread's word (`wz_platform::os::current_word`).
+    /// The opening thread's word ([`calling_word`]).
     word: usize,
     /// The program's transport the session opened over, whose calls for its links are `word`'s.
     #[cfg(feature = "app-transport")]
@@ -108,7 +132,7 @@ impl DriveThread {
     pub(crate) fn bind(
         #[cfg(feature = "app-transport")] transport: Option<&TransportHold>,
     ) -> Result<Self, ZResult> {
-        let word = wz_platform::os::current_word();
+        let word = calling_word();
         #[cfg(feature = "app-transport")]
         if transport.is_some_and(|transport| transport.caller() != word) {
             // The pico transport is always made with the reader of the calling thread.
@@ -131,7 +155,7 @@ impl DriveThread {
 
     /// Whether the calling thread is the drive thread.
     fn here(&self) -> bool {
-        wz_platform::os::current_word() == self.word
+        calling_word() == self.word
     }
 
     /// The refusal of a call whose work is the drive's own (the close) made off the drive thread.
@@ -144,7 +168,7 @@ impl DriveThread {
     #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
     pub(crate) fn refuses_step(&self) -> Option<ZResult> {
         // Read once for the step: the drive thread's word and the transport's are of one reader.
-        let word = wz_platform::os::current_word();
+        let word = calling_word();
         if word != self.word {
             cold_path();
             return Some(ZEXT_ERR_NOT_DRIVE_THREAD);
@@ -170,6 +194,19 @@ impl DriveThread {
     #[cfg(feature = "session-step")]
     #[inline(always)]
     pub(crate) fn thread_word(&self) -> Option<core::num::NonZeroUsize> {
+        // The engine reads the host's word of its thread, which a posed one's is not.
+        #[cfg(all(
+            test,
+            feature = "app-transport",
+            feature = "peer",
+            feature = "session-step",
+            feature = "config-drive",
+            feature = "connectivity",
+            feature = "time-base"
+        ))]
+        if crate::sim_world::poses() {
+            return None;
+        }
         core::num::NonZeroUsize::new(self.word)
     }
 
@@ -2047,13 +2084,8 @@ mod shared_transport_tests {
             let sessions = [&puts, &other];
             assert_eq!(sessions.map(groups::not_made), [0, 0], "CONTROL");
             let at = Place(&puts);
-            let answers: Vec<_> = std::thread::scope(|scope| {
-                let puts = scope.spawn(move || {
-                    let answers = (0..PAST_A_BATCH).map(|_| put_at(at));
-                    answers.collect()
-                });
-                puts.join().expect("the other thread")
-            });
+            let answers: Vec<_> =
+                Hand::nth(0).run(|| (0..PAST_A_BATCH).map(|_| put_at(at)).collect());
             let took = answers.iter().filter(|answer| **answer == Z_OK).count();
             assert!((1..PAST_A_BATCH).contains(&took), "CONTROL: {took}");
             let refused = crate::result::Z_ERR_TRANSPORT_TX_FAILED;
@@ -2102,15 +2134,15 @@ mod shared_transport_tests {
     /// A session of the pair, and the thread that puts on it where that is not the test's.
     struct Member {
         node: Node,
-        puts_on: Option<Arc<Hand>>,
+        puts_on: Option<Hand>,
     }
 
     impl Member {
         /// The session's put, on the thread that puts on it, and what it answered.
         fn put(&self) -> crate::result::ZResult {
             let at = Place::of(&self.node);
-            match &self.puts_on {
-                Some(hand) => hand.run(move || put_at(at)),
+            match self.puts_on {
+                Some(hand) => hand.run(|| put_at(at)),
                 None => put_at(at),
             }
         }
@@ -2169,12 +2201,12 @@ mod shared_transport_tests {
         apart: bool,
     ) -> Result<(), String> {
         let driven = drive == Drive::Application;
-        let hand = cfg!(feature = "multi-thread").then(Hand::new);
-        let puts_on = hand.clone().filter(|_| apart);
+        let hand = cfg!(feature = "multi-thread").then(|| Hand::nth(members.len()));
+        let puts_on = hand.filter(|_| apart);
         let steps_on = hand.filter(|_| apart || !driven);
         let over = members.first().map(|member| &member.node);
         let node = world
-            .try_dialling_over(over, driven, puts_on.as_ref(), steps_on.as_ref())
+            .try_dialling_over(over, driven, puts_on, steps_on)
             .map_err(|code| format!("the open answered {code}"))?;
         members.push(Member { node, puts_on });
         let up = world.turn_until(|| members.iter().all(|member| faces_up(&member.node) == 1));

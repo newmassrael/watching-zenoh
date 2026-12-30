@@ -5087,6 +5087,7 @@ fn a_node_opens_under_every_key_wire_form() {
         opens(
             KeyWireForm::Declared,
             OpenKeyIds::new(KeyIdsAtOpen {
+                holders: Default::default(),
                 ids: Some(dictionary()),
                 links: vec![("tcp/10.0.0.9:7447".to_owned(), KeyWireForm::Shared)],
             }),

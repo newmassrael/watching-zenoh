@@ -130,10 +130,6 @@ pub trait GroupRecord {
     /// is looked at on its tick.
     fn unwaited(&self) -> bool;
 
-    /// Ask the group's session to stop: at its next step it tells the group it leaves and lets the
-    /// group's link go.
-    fn stop(&self);
-
     /// Where an answer to a query that came in on the group under `generation` goes, while its
     /// session runs: `None` for a query that came in elsewhere.
     fn answer_sink(&self, generation: u64) -> Option<&dyn ResponseSink> {
@@ -228,7 +224,6 @@ mod tests {
             fn unwaited(&self) -> bool {
                 true
             }
-            fn stop(&self) {}
         }
         let group = Bare;
         assert!(group.answer_sink(3).is_none());

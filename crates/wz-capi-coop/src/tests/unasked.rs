@@ -704,23 +704,22 @@ fn a_droppable_put_is_a_loss_of_each_full_link_whether_it_waited_or_not() {
     });
 }
 
-/// A put that may not be dropped and a request of a get, each refused in a callback by the links
-/// that have no room for it, are lost once on each full link and on no other; the put to a set of
-/// nodes goes to none of them, and is lost on the full one, in a callback or once its wait is
-/// spent. A put of a session its program drives is refused it, and lost on no link where none took it,
-/// as the program keeps it until there is room; where the other link took it, it is lost on the
-/// full one. Turned red by a refusal that counts nothing (`Session::count_refused`), or by one that
-/// counts what the program keeps (`Session::keeps_refused`).
+/// A put that may not be dropped is refused its caller where a link had no room for it, in a callback,
+/// once its wait is spent and in a session its program drives: it is lost once on the full link where
+/// the other took it, and on none where no link did, as one to a set of nodes, which goes to all of
+/// them or to none, never is. The request of a get is lost on each full link. Turned red by a refusal
+/// that counts nothing (`Session::count_refused`, `Session::legs_until_room`), or by one that counts
+/// what its caller keeps (`Session::keeps_refused`, `DispatchStage::SENDER_COUNTS`).
 #[cfg(all(feature = "app-transport", feature = "link-facts"))]
 #[test]
 fn what_a_full_link_is_refused_in_a_callback_is_lost_on_that_link() {
     type Lost = fn(&IpEngine) -> bool;
-    fn put_with(engine: &IpEngine, options: PublishOptions<'_>) -> bool {
+    fn put_with(engine: &IpEngine, bytes: &[u8], options: PublishOptions<'_>) -> bool {
         engine
             .publish_on_wire_all(
                 "demo/fill",
                 &WireKey::literal(),
-                b"refused",
+                bytes,
                 &options
                     .with_locality(Locality::Remote)
                     .with_congestion_control(CongestionControl::Block),
@@ -728,7 +727,11 @@ fn what_a_full_link_is_refused_in_a_callback_is_lost_on_that_link() {
             .is_err()
     }
     fn put(engine: &IpEngine) -> bool {
-        put_with(engine, PublishOptions::put())
+        put_with(engine, b"refused", PublishOptions::put())
+    }
+    // More than one frame carries.
+    fn long(engine: &IpEngine) -> bool {
+        put_with(engine, &[b'l'; 8_000], PublishOptions::put())
     }
     fn get(engine: &IpEngine) -> bool {
         // Refused where no peer was asked, and else told by its callback.
@@ -742,20 +745,23 @@ fn what_a_full_link_is_refused_in_a_callback_is_lost_on_that_link() {
         let id = |byte| super::put_targets::padded(config_zid(byte).expect("the config's id"));
         let nodes = [id(0xc1), id(0xc2)];
         let nodes = TargetNodes::new(&nodes).expect("a set of nodes");
-        put_with(engine, PublishOptions::put().with_target_nodes(nodes))
+        let options = PublishOptions::put().with_target_nodes(nodes);
+        put_with(engine, b"refused", options)
     }
     let lost = |engine: &IpEngine| {
         wz_capi_port::SessionApi::session_link_counts(engine).messages_lost_this_life
     };
-    let sends: &[(&str, Lost, &[&[usize]])] = &[
-        ("put", put, &[&[0], &[0, 1]]),
-        ("get", get, &[&[0], &[0, 1]]),
+    // How many links lose each where one of the two is full, and where both are.
+    let sends: &[(&str, Lost, [u64; 2])] = &[
+        ("put", put, [1, 0]),
+        ("long put", long, [1, 0]),
+        ("get", get, [1, 2]),
         #[cfg(all(feature = "publish-targets", feature = "threads", wz_promises))]
-        ("set", set, &[&[0], &[0, 1]]),
+        ("set", set, [0, 0]),
     ];
     each_seed(|seed| {
-        for &(what, send, fulls) in sends {
-            for &stalled in fulls {
+        for &(what, send, loses) in sends {
+            for (stalled, loses) in [&[0][..], &[0, 1]].into_iter().zip(loses) {
                 let case = format!("seed {seed:#x}, {what}, full {stalled:?}");
                 let world = World::new(seed, true);
                 let inner = world.in_a_callback(&case, move |engine| {
@@ -763,31 +769,26 @@ fn what_a_full_link_is_refused_in_a_callback_is_lost_on_that_link() {
                     (send(engine), lost(engine) - before)
                 });
                 world.stall(stalled);
-                let full = stalled.len() as u64;
-                assert_eq!(world.called(&inner), (true, full), "{case}: in a callback");
+                assert_eq!(world.called(&inner), (true, loses), "{case}: in a callback");
                 let before = lost(&world.engine);
                 assert!(send(&world.engine), "CONTROL: {case}: its wait was spent");
-                assert_eq!(lost(&world.engine) - before, full, "{case}: waited");
+                assert_eq!(lost(&world.engine) - before, loses, "{case}: waited");
 
                 world.engine.driven_by_program();
                 let before = lost(&world.engine);
                 assert!(put(&world.engine), "CONTROL: {case}: refused to its caller");
-                // One the other link took is not made again as the same put (`Session::keeps_refused`).
-                let alone = if stalled.len() == world.peers.len() {
-                    0
-                } else {
-                    full
-                };
-                assert_eq!(lost(&world.engine) - before, alone, "{case}: driven");
+                let took = u64::from(stalled.len() < world.peers.len());
+                assert_eq!(lost(&world.engine) - before, took, "{case}: driven");
             }
         }
     });
 }
 
 /// A put that states an admission retry is lost once on each link that had no room on its last
-/// pass, whatever it is answered, and in a session its program drives too: no pass follows it. The
-/// CONTROL is the same put whose link has room again in the pause. Turned red by an offer that
-/// counts nothing where the retry ends with it (`Session::given_up_for`), or by one that counts each.
+/// pass, and in a session its program drives too, but for one that may not be dropped and no link
+/// took, which its caller is refused. The CONTROL is the same put whose link has room again in the
+/// pause. Turned red by an offer that counts nothing where the retry ends with it
+/// (`Session::given_up_for`), by one that counts each, or by one that counts what its caller keeps.
 #[cfg(all(feature = "link-facts", feature = "admission-retry"))]
 #[test]
 fn what_a_spent_retry_left_no_room_for_is_lost_on_that_link() {
@@ -825,7 +826,10 @@ fn what_a_spent_retry_left_no_room_for_is_lost_on_that_link() {
                     (answer, lost(&world.engine) - before)
                 };
                 world.stall(stalled);
-                let full = stalled.len() as u64;
+                let full = match (congestion, stalled.len()) {
+                    (CongestionControl::Block, 2) => 0,
+                    (_, full) => full as u64,
+                };
                 let spent = if stalled.len() == 2 {
                     Err(FanoutError::RetrySpent)
                 } else {

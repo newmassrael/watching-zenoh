@@ -224,6 +224,8 @@ fn form_refused(refused: KeyIdsRefused) -> ZResult {
         KeyIdsRefused::GroupsWithoutDictionary => Z_EINVAL,
         #[cfg(feature = "shared-key-ids")]
         KeyIdsRefused::TooMany { .. } => Z_ERR_OVERFLOW,
+        #[cfg(feature = "group-key-form")]
+        KeyIdsRefused::TooManyHolders { .. } => Z_ERR_OVERFLOW,
         _ => Z_EINVAL,
     };
     #[cfg(feature = "call-cause")]
@@ -543,6 +545,7 @@ mod tests {
     #[cfg(feature = "config-document")]
     fn document_key_ids() -> KeyIdsAtOpen {
         KeyIdsAtOpen {
+            holders: Default::default(),
             ids: Some(KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid")),
             links: alloc::vec![("tcp/192.0.2.7:7447".to_owned(), KeyWireForm::Literal)],
         }
@@ -569,6 +572,69 @@ mod tests {
             Ok(document_key_ids()),
             "the document's dictionary makes the shared form admissible"
         );
+    }
+
+    /// The nodes a document states to hold the dictionary are named by the text `z_id_to_string` gives
+    /// for their `z_id_t`, so a program states what it prints: the node of that zid is held, and the one
+    /// whose bytes are in the other order is not. A node stated twice, of zid 0, or past the members of
+    /// a group is taken from the document and refused at the open, with the reason in the log. Turned
+    /// red by a reader of another order than the ABI writes.
+    #[cfg(all(feature = "config-document", feature = "group-key-form"))]
+    #[test]
+    fn a_documents_holders_are_named_as_the_abi_writes_a_zid() {
+        use wz_session_core::session_zid::SessionZid;
+        let printed = |bytes: &[u8]| {
+            let mut id = crate::zid::z_id_t::empty();
+            id.id[..bytes.len()].copy_from_slice(bytes);
+            // SAFETY: live locals; the string is dropped by the ABI's own drop.
+            unsafe {
+                let mut out: crate::abi::z_owned_string_t = core::mem::zeroed();
+                assert_eq!(crate::zid::z_id_to_string(&id, &mut out), Z_OK);
+                let loaned = crate::bytes::z_string_loan(&out);
+                let data = crate::bytes::z_string_data(loaned).cast::<u8>();
+                let text = core::slice::from_raw_parts(data, crate::bytes::z_string_len(loaned));
+                let text = core::str::from_utf8(text).expect("digits").to_owned();
+                crate::bytes::z_string_drop(crate::bytes::z_string_move(&mut out));
+                text
+            }
+        };
+        let judged = |holders: &str| {
+            let text = alloc::format!(
+                r#"{{ zext: {{ "key-ids": {{ dictionary: [ {{ id: 40, key: "lab/rig" }} ],
+                    holders: [ {holders} ] }} }} }}"#
+            );
+            let text = alloc::ffi::CString::new(text).expect("no NUL");
+            let mut state = ConfigState::default();
+            assert_eq!(hand_document(&mut state, &text), Z_OK, "{holders}");
+            let policy = policy_of(KeyWireForm::Shared);
+            admit_at_open(&state, &policy, &SessionLimits::defaults())
+        };
+        let long: [u8; 16] = core::array::from_fn(|at| at as u8 + 1);
+        for (bytes, turned) in [
+            (&[0x01u8, 0x02, 0x30][..], &[0x30u8, 0x02, 0x01][..]),
+            (
+                &long[..],
+                &[16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1][..],
+            ),
+        ] {
+            let text = printed(bytes);
+            let held = judged(&alloc::format!("\"{text}\""))
+                .expect("it opens")
+                .holders;
+            assert!(held.has(&SessionZid::new(bytes).expect("a zid")), "{text}");
+            assert!(
+                !held.has(&SessionZid::new(turned).expect("a zid")),
+                "{text}"
+            );
+        }
+        let zero = printed(&[]);
+        assert_eq!(judged(&alloc::format!("\"{zero}\"")).err(), Some(Z_EINVAL));
+        assert_eq!(judged(r#""7", "7""#).err(), Some(Z_EINVAL));
+        let many = (1..=wz_session_core::caps::MAX_GROUP_MEMBERS + 1)
+            .map(|zid| alloc::format!("\"{zid:x}\""))
+            .collect::<alloc::vec::Vec<_>>()
+            .join(", ");
+        assert_eq!(judged(&many).err(), Some(Z_ERR_OVERFLOW));
     }
 
     /// A document's dictionary takes nothing of the program's heap: it lies in its place in the

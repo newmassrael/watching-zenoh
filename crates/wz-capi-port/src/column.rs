@@ -43,9 +43,11 @@ pub enum Entry<'a> {
     Sample(&'a SampleRef<'a>),
     /// A sample of one of its side subscriptions.
     Side(Side, &'a SampleRef<'a>),
-    /// A liveliness token of the publishers it detects, told as it comes or goes.
+    /// A liveliness token of the publishers it detects, told as it comes or goes, and whether it is
+    /// told for the asking: it stood before the machine's detection was declared, or before a link of
+    /// it came up.
     #[cfg(feature = "liveliness")]
-    Token(&'a LivelinessSample<'a>),
+    Token(&'a LivelinessSample<'a>, bool),
     /// A token of a publisher it detects that the engine has no row for: it is told of here alone,
     /// and never told gone.
     #[cfg(feature = "liveliness")]

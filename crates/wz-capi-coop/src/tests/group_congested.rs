@@ -1107,6 +1107,51 @@ fn a_declaration_the_full_socket_refused_marks_the_groups_row_due_at_once() {
     });
 }
 
+/// Under the policy on, a step of the group's session made while another thread holds the row's send
+/// place reads nothing of the frame the link keeps, which that holder may be moving: the row is left
+/// due on the group's tick. CONTROL: the step after the hold reads the frame's own due, the link's
+/// tick away. Turned red by a walk's tail that reads the due of the frame kept with the place not
+/// held (`Session::group_kept_due`), or by one that leaves the frame out where it is held.
+#[cfg(all(
+    feature = "multicast-send-hold",
+    feature = "app-transport",
+    feature = "threads",
+    not(wz_one_lock)
+))]
+#[test]
+fn a_step_beside_a_holder_of_the_groups_place_reads_no_due_of_the_frame_kept() {
+    let tick_us = u64::from(crate::engine::GROUP_TICK_MS) * 1_000;
+    each_seed(|seed| {
+        let (sim, member) = open_holding(seed);
+        let engine: &MemberEngine = &member;
+        let clock = sim.clock();
+        let left_us = || {
+            let due_us = engine.group_row_due_us().expect("the group's row");
+            due_us.saturating_sub(clock.now_us())
+        };
+        sim.fill_group(GROUP_AT);
+        put_with(&sim, engine, CongestionControl::Drop);
+        let beside = engine
+            .holding_the_group_place(|| {
+                std::thread::scope(|threads| {
+                    let read = threads.spawn(|| SessionDrive::read(engine, false).map(|_| ()));
+                    read.join().expect("the read returns")
+                })
+                .expect("the session reads");
+                left_us()
+            })
+            .expect("the group's row holds its send part");
+        assert_eq!(beside, tick_us, "due on the group's tick");
+        SessionDrive::read(engine, false).expect("the session reads");
+        let own = left_us();
+        assert!(
+            (1..tick_us).contains(&own),
+            "CONTROL: the frame's own due, {own} us on"
+        );
+        SessionDrive::close(engine);
+    });
+}
+
 /// Under the policy on, a step of the group's session that offers its held frame to a socket still
 /// full leaves the group's row due on the group's tick, armed by the tail of the step's walk, not
 /// at the next beacon a minute away. CONTROL: the socket takes nothing before the read or at it.
