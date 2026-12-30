@@ -162,7 +162,12 @@ fn runs(comes: Comes, past_ms: u64, steps: usize) -> Vec<(LivelinessSampleKind, 
     heard
 }
 
-/// The clock the step reads is the test's, so each order of the end and the start is one run.
+/// The old life's token is told gone and the new one's there, each once, whichever of the JOIN, the
+/// end of the old address's lease and the new token the session reads in one step, and in which
+/// order: the clock its steps read is the test's, so each order is one run. Turned red by a token of
+/// the address that ended held at the new one under its own id, which the new life gave to another
+/// (`hand_over` of `wz_session_core::declare::remote`): the new one is then read as the old one said
+/// again, and neither is told.
 #[test]
 fn a_node_that_starts_again_as_its_lease_ends_is_told_gone_and_there() {
     let mut wrong = Vec::new();
