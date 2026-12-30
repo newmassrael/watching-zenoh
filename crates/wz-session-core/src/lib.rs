@@ -2248,6 +2248,11 @@ pub mod extkeytable;
 #[cfg(all(feature = "storage-profile", feature = "datagram-close-tag"))]
 pub mod link_tag;
 
+// How far each receiver of a link or a group lets its sender write, as the sender counts it and as
+// the receiver gives it, and the `0xD` extension the two say it by (`receiver-credit`).
+#[cfg(feature = "receiver-credit")]
+pub mod receiver_ledger;
+
 // SSOT for the `0x7` REMOTE-BOUND ext on the OPEN messages and for the region
 // a unicast session lands in — `sessions[].region` in `local_data`. Added by
 // the pin with its gateway plane; zenoh is its only reference.

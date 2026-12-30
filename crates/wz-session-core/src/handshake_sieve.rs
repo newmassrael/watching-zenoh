@@ -277,7 +277,10 @@ fn extension(header: u8, after: &[u8]) -> Option<(usize, usize)> {
 /// What the last extension of the identity of `header` carries in the chain whose first header lies at
 /// `at` of `unit`: a z64's encoding, or a byte bundle without its length. None where the chain holds
 /// none of the identity, and where it is cut short or holds an entry of the reserved encoding.
-#[cfg(all(feature = "storage-profile", feature = "datagram-close-tag"))]
+#[cfg(any(
+    all(feature = "storage-profile", feature = "datagram-close-tag"),
+    feature = "receiver-credit"
+))]
 pub(crate) fn last_said(unit: &[u8], mut at: usize, header: u8) -> Option<&[u8]> {
     let mut said = None;
     loop {

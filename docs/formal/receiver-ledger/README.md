@@ -1,6 +1,7 @@
 # TLA+ model of the account a sender keeps of its receivers
 
-Status: design, 2026-12-31. No build holds code of this protocol; the model comes before it.
+Status: the account and its wire form are in `crates/wz-session-core/src/receiver_ledger.rs` (feature
+`receiver-credit`); no link keeps one yet.
 
 A sender learns today nothing of what its receivers have taken. On a link the values it wrote pile up
 in two kernels, where none can be dropped any more; in a group, which sends no frame again, a
