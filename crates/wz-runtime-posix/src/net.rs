@@ -1207,6 +1207,13 @@ impl PosixUdpSocket {
         Ok(this)
     }
 
+    /// Ask the kernel for a receive buffer of `bytes` bytes, its answer passed over.
+    #[cfg(feature = "host-multicast")]
+    pub(crate) fn ask_receive_buffer(&self, bytes: u32) {
+        let asked = c_int::try_from(bytes).unwrap_or(c_int::MAX);
+        let _ = set_option(self.fd, libc::SOL_SOCKET, libc::SO_RCVBUF, &asked);
+    }
+
     /// The descriptor, for a test that reads an option back.
     #[cfg(test)]
     pub(crate) fn fd(&self) -> c_int {

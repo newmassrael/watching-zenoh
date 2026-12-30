@@ -271,6 +271,13 @@ impl WindowsUdpSocket {
         Ok(())
     }
 
+    /// Ask Winsock for a receive buffer of `bytes` bytes, its answer passed over.
+    #[cfg(feature = "host-multicast")]
+    pub(crate) fn ask_receive_buffer(&self, bytes: u32) {
+        let asked = i32::try_from(bytes).unwrap_or(i32::MAX);
+        let _ = super::set_option(self.socket, ws::SOL_SOCKET, ws::SO_RCVBUF, &asked);
+    }
+
     /// Whether this host's other members of a group observe what this socket sends:
     /// `IP_MULTICAST_LOOP` or `IPV6_MULTICAST_LOOP`, each a `DWORD` on Windows.
     #[cfg(feature = "host-multicast")]

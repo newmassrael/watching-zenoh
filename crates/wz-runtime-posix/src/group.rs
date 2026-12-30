@@ -138,6 +138,12 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     #[cfg(feature = "host-multicast")]
     fn make_blocking(&self) -> Result<(), Self::Error>;
 
+    /// Ask the host for a receive buffer of `bytes` bytes: one it holds to less, or refuses, leaves the
+    /// socket as open as it was, and what it holds is read back ([`DatagramSocket::receive_room`]).
+    /// The provided form asks nothing.
+    #[cfg(feature = "host-multicast")]
+    fn ask_receive_buffer(&self, _bytes: u32) {}
+
     /// Whether this host's sockets tell, with each datagram, the address it was sent to
     /// ([`Self::receive_destination`]): what lets several group links share a port, each keeping
     /// its own group's datagrams, and a socket bound to the wildcard keep its group's alone. A
@@ -526,6 +532,11 @@ impl MulticastSocket for PosixUdpSocket {
     #[cfg(feature = "host-multicast")]
     fn make_blocking(&self) -> Result<(), PosixNetError> {
         PosixUdpSocket::make_blocking(self)
+    }
+
+    #[cfg(feature = "host-multicast")]
+    fn ask_receive_buffer(&self, bytes: u32) {
+        PosixUdpSocket::ask_receive_buffer(self, bytes);
     }
 
     #[cfg(all(
