@@ -329,7 +329,7 @@ fn a_read_asks_what_its_peer_took_as_a_wait_begins_and_as_it_ends() {
 const ROWS: usize = 8;
 
 /// A session of [`ROWS`] rows kept past an expiry, linked to a peer that takes nothing from here
-/// on: every query handed to its callback, which answers it, or keeps it where `keeps`.
+/// on: every query handed to its callback, which keeps the first `keeps` and answers the others.
 struct Filled {
     sim: Sim,
     peer: StandIn,
@@ -341,7 +341,7 @@ struct Filled {
 }
 
 impl Filled {
-    fn open(seed: u64, keeps: bool) -> Self {
+    fn open(seed: u64, keeps: usize) -> Self {
         let sim = Sim::new(seed);
         let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
         let engine = sim.open_ip(
@@ -368,8 +368,12 @@ impl Filled {
         let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
         let (into, slot) = (handed.clone(), kept.clone());
         declare(&engine, "demo/stopped/**", move |engine, query, row| {
-            into.lock().unwrap().push(row.rid);
-            if keeps {
+            let nth = {
+                let mut handed = into.lock().unwrap();
+                handed.push(row.rid);
+                handed.len()
+            };
+            if nth <= keeps {
                 let row = engine.keep_query(row).expect("room to keep the query");
                 slot.lock().unwrap().extend(row);
             } else {
@@ -469,7 +473,7 @@ fn queries_behind_more_ends_than_the_rows_hold_are_handed_and_each_ends() {
                         "{before} before, {behind} behind, wait spent {spent}, reads first \
                          {reads_first}, seed {seed:#x}"
                     );
-                    let mut filled = Filled::open(seed, false);
+                    let mut filled = Filled::open(seed, 0);
                     for rid in 1..=before as u32 {
                         filled.ask(rid);
                     }
@@ -508,7 +512,7 @@ fn a_query_behind_ends_that_do_not_follow_one_another_still_ends() {
         for first in 0..next_to.len() {
             for behind in [0, 12] {
                 let of = format!("the {first}th first, {behind} behind, seed {seed:#x}");
-                let mut filled = Filled::open(seed, false);
+                let mut filled = Filled::open(seed, 0);
                 for nth in 1..=ROWS as u32 {
                     filled.ask(nth * APART);
                 }
@@ -532,8 +536,8 @@ fn a_query_behind_ends_that_do_not_follow_one_another_still_ends() {
 /// those behind it wait where the link holds them for as long as that stands, many leases of a peer
 /// that lives: the link stays up. Once the program lets two of its queries go the read goes on, though
 /// the peer takes nothing still, and each query is refused and ends once the peer reads. The CONTROL
-/// is the read of a session whose rows the program's queries leave one of, which does not stay
-/// stopped. Turned red by a refused query's end let go of once its wait is spent
+/// is the read of a session whose program leaves a row to the query being answered and one to the ends
+/// of each kind, which does not stay stopped. Turned red by a refused query's end let go of once its wait is spent
 /// (`Session::write_owed`), by a read no row that came free starts again (`Session::owed_until`), or
 /// by a lease that ends the link meanwhile.
 #[cfg(wz_runtime_link_owes)]
@@ -542,9 +546,9 @@ fn queries_wait_unread_only_while_the_program_keeps_every_row() {
     /// The queries behind those the program keeps.
     const BEHIND: u32 = 12;
     each_seed(|seed| {
-        for keeps in [ROWS - 1, ROWS] {
+        for keeps in [ROWS - 3, ROWS] {
             let of = format!("{keeps} kept, seed {seed:#x}");
-            let mut filled = Filled::open(seed, true);
+            let mut filled = Filled::open(seed, keeps);
             for rid in 1..=keeps as u32 {
                 filled.ask(rid);
             }
