@@ -7004,6 +7004,74 @@ fn a_long_history_of_small_samples_costs_as_much_as_it_is_long() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The history of a publisher whose live samples come before the answer, as over a slow link they all do
+/// that were put by then, is handed on whole and before them though they fill the hold-back and take
+/// many seconds: one that went for the room comes with what is asked for after. Turned red by a wait
+/// taken for one of nothing on its way while the publisher's samples come (`State::is_quiet`).
+#[test]
+fn a_history_behind_live_samples_that_fill_the_hold_back_is_heard_first() {
+    const ROOM: usize = 4;
+    for numbered in [true, false] {
+        let stamp = |v: u8| Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
+        let live_of = |v: u8| {
+            let mut live = sample(u32::from(v), v);
+            live.timestamp = stamp(v);
+            if !numbered {
+                live.source_info = None;
+            }
+            live
+        };
+        let kept_of = |v: u8| {
+            let mut kept = reply(u32::from(v), v);
+            if let InboundReplyBody::Put {
+                source_info,
+                timestamp,
+                ..
+            } = &mut kept.body
+            {
+                *timestamp = stamp(v);
+                if !numbered {
+                    *source_info = None;
+                }
+            }
+            kept
+        };
+        let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
+        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+        let mut words = Vec::new();
+        let script = Script::new(1);
+        let lent = lent_core_over(
+            &mut core,
+            &mut words,
+            bytes_of_records(ROOM, &live_of(0).record()),
+            crate::advanced_cache::Overflow::EvictOldest,
+            &given,
+        );
+        // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+        let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+        script.time_comes(5_000);
+        let (subscriber, delivered) = asking_history_in(&script, lent);
+        for v in 11..=30 {
+            script.time_comes(5_000 + 400 * (u64::from(v) - 10));
+            script.callback(0)(&live_of(v).record());
+        }
+        assert!(delivered.lock().unwrap().is_empty(), "held for the history");
+        let mut get = 0;
+        while get < script.get_count() && get < 20 {
+            for v in 1..=30 {
+                script.reply(get, 0, &kept_of(v));
+            }
+            script.answer_leg(get, 0);
+            get += 1;
+        }
+        let all: Vec<u8> = (1..=30).collect();
+        assert_eq!(*delivered.lock().unwrap(), all, "numbered {numbered}");
+        assert_eq!(losses.load(Ordering::SeqCst), 0, "numbered {numbered}");
+        drop(subscriber);
+        drop(script);
+    }
+}
+
 /// A full hold-back whose get says nothing for a second, its node gone, hands on all it holds in order
 /// and what is live after it as it comes, with none let go of. What is older and comes yet goes on no
 /// more: it is told as missed by its numbers, and by one history that came short where it has none.
@@ -7040,7 +7108,12 @@ fn a_full_hold_back_goes_on_once_nothing_is_on_its_way() {
         script.time_comes(6_000);
         script.callback(0)(&live_of(10).record());
         assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
+        let full = 10 + ROOM as u8;
         for v in 11..=30 {
+            // The first there is no room for comes a second after the one before it.
+            if v == full {
+                script.time_comes(7_000);
+            }
             script.callback(0)(&live_of(v).record());
         }
         let (all, came) = (
