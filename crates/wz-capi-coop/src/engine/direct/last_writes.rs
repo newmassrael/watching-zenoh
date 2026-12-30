@@ -16,11 +16,19 @@
 //! of it is the drain's after them (`Session::drain_links`). It ends sooner where each peer still owed
 //! something is gone or was silent for the lease it said. The room of a link the program carries comes of
 //! the program's own calls after this one, and that of a link to a session this same thread steps of that
-//! one's steps, so each is offered what it takes now and waited for never. What is left then is counted
-//! lost and logged.
+//! one's steps, so each is offered what it takes now and waited for never.
+//!
+//! What is left then, or as a link ends under a session that stands, is counted lost as the link goes
+//! (`Session::count_what_stays`), beside what the link itself never wrote, and said in the log once: for
+//! the whole close, and for each link that ended under a session that stands
+//! (`EngineState::say_never_left`).
 
 use super::*;
+#[cfg(feature = "link-facts")]
+use crate::engine::FaceLocked;
 use wz_runtime_coop::session_drive::{CloseClock, LOOK_US};
+#[cfg(feature = "link-facts")]
+use wz_session_core::link::NeverLeft;
 
 /// What the links that are owed something at the close came to, as one look at them finds.
 #[derive(Clone, Copy)]
@@ -114,6 +122,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wait.rested(us);
                 }
                 NextLook::Never => {
+                    #[cfg(not(feature = "link-facts"))]
                     self.leave_unwritten();
                     break;
                 }
@@ -371,15 +380,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut held = self.lock_called();
             let core = &mut held.0;
             let tables = tables_mut(&mut core.app);
+            let mut left = NeverLeft::default();
             for group in crate::engine::groups_of(&core.faces).joins() {
-                group.count_untold(tables);
+                left.add(group.count_untold(tables, PlaceKey::unlocked()));
             }
+            core.engine.transport.links.retire_never_left(left);
         }
     }
 
-    /// Count lost what no link takes any more of what was held for it, whose callers were told that it
-    /// went, and say in the log that the close left something. What the links' own batches hold
-    /// still is counted as they end.
+    /// Let go of what no link takes any more of what was held for it, whose callers were told that it
+    /// went, and say in the log that the close left something.
+    #[cfg(not(feature = "link-facts"))]
     fn leave_unwritten(&self) {
         let mut links = 0_usize;
         let mut messages = 0_u32;
@@ -389,21 +400,97 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 let lost = self.answers_owed.let_go_at(at, &face.words.owes);
                 messages = messages.saturating_add(lost);
-                #[cfg(feature = "link-facts")]
-                if lost != 0 {
-                    let held = self.lock_called();
-                    self.of_waited_link(&held.0, at, |link| link.count_refused_lost(lost));
-                }
             }
             #[cfg(not(wz_owes_answers))]
             let _ = (at, face, &mut messages);
         }
         say_left(links, messages);
     }
+
+    /// Count what the session holds still for the link of `face`, whose send part is `actions` and
+    /// which it is about to let go of, as never left (`LinkTx::sends_nowhere`): the answers and the puts
+    /// held for its room, and, where the session `closes` with it, the Finals left in their queries' rows
+    /// and the declarations its peer was not told, which the next link of a session that stands is told.
+    /// Under the session's lock, with the link's send place free or held by this call.
+    #[cfg(feature = "link-facts")]
+    #[cold]
+    #[inline(never)]
+    pub(in crate::engine) fn count_what_stays(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        face: &DirectFace<L, C, Abi>,
+        actions: &LinkHandle<C, SinkOf<L>>,
+        closes: bool,
+    ) {
+        if !Self::face_is_owed(face) {
+            return;
+        }
+        let at = face.at();
+        let tx = &actions.link.tx;
+        tx.sends_nowhere(|| {
+            // Declarations first, as they would have left. A paced turn is due at the end of the clock.
+            #[cfg(not(wz_told_at_once))]
+            while closes && core.owes_changes(at) {
+                let counted = tx.messages_lost_this_life();
+                let reach = crate::engine::replay::Reach::Lent(actions);
+                let _ = core.tell_owed(at, Some(u64::MAX), &reach, None);
+                if tx.messages_lost_this_life() == counted {
+                    break;
+                }
+            }
+            #[cfg(wz_owes_answers)]
+            {
+                use crate::engine::owed::Sent;
+                let mark = &face.words.owes;
+                while let Some(of) = self.answers_owed.first_at(at) {
+                    #[cfg(wz_keeps_puts)]
+                    let answers = !self.answers_owed.put_first_at(at);
+                    #[cfg(not(wz_keeps_puts))]
+                    let answers = true;
+                    let _ = (self.answers_owed).send_first_at(at, mark, &of, |written, bytes| {
+                        let _ = send_owed(actions, written, bytes, RoomAsk::Tries);
+                        Sent::Took
+                    });
+                    if answers && !closes {
+                        self.plane.note_stale();
+                    }
+                }
+                let ends = |of: &wz_session_core::query_plane::UnsentFinal| {
+                    let _ = send_final_reserved(actions, of.rid(), of.qos(), RoomAsk::Tries);
+                };
+                while let Some(of) = mark.first_refused() {
+                    ends(&of);
+                    self.answers_owed.pop_refused(mark);
+                }
+                while closes {
+                    let Some(row) = self.plane.with_holds(|holds| holds.row_final_at(at)) else {
+                        break;
+                    };
+                    ends(&row.of);
+                    self.plane.with_holds(|holds| holds.final_left(&row.of));
+                }
+            }
+        });
+        #[cfg(wz_told_at_once)]
+        let _ = (core, closes);
+    }
+
+    /// Say what the close left, once the last row of the released session let go of its link
+    /// (`EngineState::say_never_left`).
+    #[cfg(feature = "link-facts")]
+    pub(in crate::engine) fn say_what_the_close_left(&self) {
+        let mut held = self.lock_called();
+        let core = &mut held.0;
+        let holds_link = |place: &FaceLocked<C, L, Abi>| place.link.placed().is_some();
+        if core.engine.released && !core.faces.placed().any(|(_, place)| holds_link(place)) {
+            core.say_never_left();
+        }
+    }
 }
 
 /// Say in the log what a close left its `links` that they took no more of, `messages` that their
 /// callers were told went among it.
+#[cfg(not(feature = "link-facts"))]
 pub(in crate::engine) fn say_left(links: usize, messages: u32) {
     if links != 0 {
         wz_session_core::diag_warn!(

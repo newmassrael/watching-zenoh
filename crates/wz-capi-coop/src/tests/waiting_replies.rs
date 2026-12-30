@@ -1991,7 +1991,10 @@ fn a_close_waits_for_a_hosts_full_link_and_writes_every_reply_it_took() {
                     let session = session.downcast_ref::<IpEngine>().expect("the session");
                     let _ = into.set(session.link_counts_as_closed().messages_lost_this_life);
                 }));
+            super::warnings::keep();
+            let _ = super::warnings::take_of_links();
             wz_capi_port::SessionDrive::close(&*engine);
+            let told = super::warnings::take_of_links();
             let spent_us = sim.clock().now_us() - from_us;
             for _ in 0..=took {
                 sim.turn();
@@ -2009,6 +2012,16 @@ fn a_close_waits_for_a_hosts_full_link_and_writes_every_reply_it_took() {
             let refused = if waited || reads_again { refused } else { 0 };
             let lost = (took - heard + refused) as u64;
             assert_eq!(counted.get(), Some(&lost), "{case}");
+            if reads_again {
+                assert_eq!(told, Vec::<String>::new(), "{case}");
+            } else {
+                // The Final of the answer is one message more.
+                let line = format!("{} messages of ", took + 1);
+                assert!(
+                    told.len() == 1 && told[0].contains(&line),
+                    "{case}: {told:?}"
+                );
+            }
         });
     }
 }

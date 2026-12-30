@@ -882,6 +882,14 @@ pub struct LinkTx<R: SessionRuntime> {
     /// ([`Self::framed_data_lost_this_life`]).
     #[cfg(feature = "link-loss-detail")]
     framed_data_lost: R::Word,
+    /// Of those messages, the ones answered as sent that a link's end left behind, and their bytes,
+    /// since they were last taken ([`Self::take_never_left`]).
+    #[cfg(feature = "link-loss-count")]
+    never_left: [R::Word; 2],
+    /// Whether what is sent on this half is counted as never left and goes nowhere
+    /// ([`Self::sends_nowhere`]).
+    #[cfg(feature = "link-loss-count")]
+    nowhere: R::Flag,
 }
 
 /// The limits one link's frames are cut and numbered by: the frame budget of each reliability
@@ -1123,6 +1131,12 @@ impl<R: SessionRuntime> LinkTx<R> {
             lost_messages: <R::Word as crate::runtime_cell::WordCell>::new(0),
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost: <R::Word as crate::runtime_cell::WordCell>::new(0),
+            #[cfg(feature = "link-loss-count")]
+            never_left: core::array::from_fn(|_| {
+                <R::Word as crate::runtime_cell::WordCell>::new(0)
+            }),
+            #[cfg(feature = "link-loss-count")]
+            nowhere: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(wz_data_send)]
             limits: TxLimits::new(),
         }
@@ -1292,13 +1306,67 @@ impl<R: SessionRuntime> LinkTx<R> {
             return;
         }
         WordCell::fetch_add(&self.lost, u64::from(unwritten.frames), Relaxed);
-        WordCell::fetch_add(&self.lost_messages, u64::from(unwritten.messages), Relaxed);
+        self.count_never_left(unwritten.messages, unwritten.bytes);
         #[cfg(feature = "link-loss-detail")]
         WordCell::fetch_add(
             &self.framed_data_lost,
             u64::from(unwritten.framed_data),
             Relaxed,
         );
+    }
+
+    /// Count `messages` of `bytes` lost that were answered as sent and never left, for the link ended
+    /// or its session let go of them: among the lost ones, and apart for the log to say as the link
+    /// ends ([`Self::take_never_left`]).
+    #[cfg(feature = "link-loss-count")]
+    pub fn count_never_left(&self, messages: u32, bytes: u64) {
+        use crate::runtime_cell::WordCell;
+        use core::sync::atomic::Ordering::Relaxed;
+
+        self.count_lost_messages(u64::from(messages));
+        let [said, of] = &self.never_left;
+        WordCell::fetch_add(said, u64::from(messages), Relaxed);
+        WordCell::fetch_add(of, bytes, Relaxed);
+    }
+
+    /// What was counted as never left since this was last asked ([`Self::count_never_left`]), what
+    /// the link dropped unwritten among it.
+    #[cfg(feature = "link-loss-count")]
+    pub fn take_never_left(&self) -> crate::link::NeverLeft {
+        use crate::runtime_cell::WordCell;
+        use core::sync::atomic::Ordering::Relaxed;
+
+        self.count_unwritten();
+        let [messages, bytes] = self.never_left.each_ref().map(|word| {
+            let counted = WordCell::load(word, Relaxed);
+            WordCell::fetch_sub(word, counted, Relaxed);
+            counted
+        });
+        crate::link::NeverLeft { messages, bytes }
+    }
+
+    /// Run `sends`, what its session holds still for this half's link, which ended or which the
+    /// session gives up on: each message sent in it is answered as sent and counted as never left
+    /// ([`Self::count_never_left`]), as it would have been written, and none reaches the link. The
+    /// link's send gate is closed from here on. The caller holds the link's send place, so no other
+    /// thread sends in it.
+    #[cfg(feature = "link-loss-count")]
+    pub fn sends_nowhere(&self, sends: impl FnOnce()) {
+        use crate::runtime_cell::FlagCell;
+        use core::sync::atomic::Ordering::Relaxed;
+
+        self.transport_available.close();
+        FlagCell::store(&self.nowhere, true, Relaxed);
+        sends();
+        FlagCell::store(&self.nowhere, false, Relaxed);
+    }
+
+    /// Whether a message sent now goes nowhere ([`Self::sends_nowhere`]): asked of a half whose send
+    /// gate is closed.
+    #[cfg(all(feature = "link-loss-count", wz_data_send))]
+    pub(crate) fn goes_nowhere(&self) -> bool {
+        use crate::runtime_cell::FlagCell;
+        FlagCell::load(&self.nowhere, core::sync::atomic::Ordering::Relaxed)
     }
 
     /// A new life of the link in this half's place: its lost messages start again at zero.

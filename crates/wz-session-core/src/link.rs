@@ -2222,6 +2222,8 @@ pub struct LostFrames {
     pub frames: u32,
     /// The network messages they carried.
     pub messages: u32,
+    /// The bytes of the frames the wire never took, their framing among them.
+    pub bytes: u64,
     /// How many of them are data, not a declaration or an interest.
     #[cfg(feature = "link-loss-detail")]
     pub framed_data: u32,
@@ -2233,23 +2235,47 @@ impl LostFrames {
     pub const NONE: Self = Self {
         frames: 0,
         messages: 0,
+        bytes: 0,
         #[cfg(feature = "link-loss-detail")]
         framed_data: 0,
     };
 
-    /// One frame more, which carried `carried`, unless its sender answers for it.
-    pub(crate) fn add(&mut self, carried: Carried) {
+    /// One frame more, which carried `carried` and of which `left` bytes were not written, unless its
+    /// sender answers for it.
+    pub(crate) fn add(&mut self, carried: Carried, left: usize) {
         if carried == Carried::ANSWERED {
             return;
         }
         self.frames = self.frames.saturating_add(1);
         self.messages = self.messages.saturating_add(u32::from(carried.counts[0]));
+        self.bytes = self.bytes.saturating_add(left as u64);
         #[cfg(feature = "link-loss-detail")]
         {
             self.framed_data = self
                 .framed_data
                 .saturating_add(u32::from(carried.counts[1]));
         }
+    }
+}
+
+/// The messages a session answered as sent that never left it, a declaration and a query's Final each
+/// one of them, and their bytes: what the log says of a link as it ends
+/// ([`crate::transport_tx::LinkTx::take_never_left`]).
+#[cfg(feature = "link-loss-count")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NeverLeft {
+    /// How many messages, counted for each link one was for.
+    pub messages: u64,
+    /// Their bytes on the wire: with their frames where they were framed, else the messages' own.
+    pub bytes: u64,
+}
+
+#[cfg(feature = "link-loss-count")]
+impl NeverLeft {
+    /// `more` beside it.
+    pub fn add(&mut self, more: Self) {
+        self.messages = self.messages.saturating_add(more.messages);
+        self.bytes = self.bytes.saturating_add(more.bytes);
     }
 }
 
