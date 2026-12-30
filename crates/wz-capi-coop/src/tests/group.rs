@@ -693,6 +693,8 @@ fn lost_messages_of_a_group_member_are_its_group_links() {
                 } else {
                     wz_capi_port::SessionLinkCounts::UNREAD
                 },
+                unread_key_lost: 0,
+                messages_lost_since_open: 0,
                 ..wz_capi_port::SessionLinkCounts::default()
             },
             "the group's link counted by the session"
