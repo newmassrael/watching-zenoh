@@ -11,7 +11,7 @@ and refuses the rest with Z_EINVAL, as it did while no kind had their numbers. T
 in builds with the call-cause capability (ZEXT_FEATURE_CALL_CAUSE), off unless named: without it a
 link's end is told as _CLOSED_BY_PEER or _OTHER, as before.
 `zext_call_get_cause` tells why the last call that failed on the calling thread failed
-(`zext_call_cause_t`), and `zext_session_get_endpoint` what came of one endpoint of a session
+(`zext_call_cause_t`, whose `links_failed` counts the links and groups that call failed on), and `zext_session_get_endpoint` what came of one endpoint of a session
 (`zext_endpoint_facts_t`); the owner approved these names on 2026-12-29, and the
 owner's delegate ZEXT_CAUSE_TOO_LONG and ZEXT_CAUSE_NO_ENTROPY on 2026-12-30.
 '''

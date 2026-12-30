@@ -116,7 +116,7 @@ mod refused_opens {
             assert_eq!(open(key, port), Z_ERR_TRANSPORT_OPEN_FAILED);
             let told = record();
             assert_eq!(
-                (told.serial, told.result, told.kind, told.links_lost),
+                (told.serial, told.result, told.kind, told.links_failed),
                 (before + 1, Z_ERR_TRANSPORT_OPEN_FAILED, kind, 0)
             );
             assert_eq!(
@@ -281,7 +281,7 @@ pub(super) mod stand_ins {
                 (
                     refused,
                     told.serial.wrapping_sub(before),
-                    (told.kind, told.slot, told.links_lost),
+                    (told.kind, told.slot, told.links_failed),
                     host,
                 )
             })
@@ -420,7 +420,7 @@ pub(super) mod stand_ins {
             let number = std::io::Error::from_raw_os_error(told.native).kind();
             (
                 (code, told.result, told.serial.wrapping_sub(before)),
-                (told.kind, told.slot, told.links_lost),
+                (told.kind, told.slot, told.links_failed),
                 number,
             )
         };
