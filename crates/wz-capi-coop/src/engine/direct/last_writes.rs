@@ -344,7 +344,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             };
             owing.frames = owing.frames.wrapping_add(wire.actions.frames_numbered());
-            owing.heard = owing.heard.wrapping_add(counts.unwrap_or(0));
+            if let Some(counts) = counts {
+                owing.heard = owing.heard.wrapping_add(counts);
+            }
             let lease_us = wire.actions.adopted_lease_ms().saturating_mul(1_000);
             owing.lease_us = match (owing.lease_us, counts) {
                 (Some(longest_us), Some(_)) if lease_us != 0 => Some(longest_us.max(lease_us)),
