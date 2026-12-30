@@ -9742,6 +9742,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// Why a look at a face's life ended the session, where one did: the reason the last endpoint
     /// came to no link, which the open answers (`Session::open_links`).
     ended_by: Option<OpenError>,
+    /// Whether the call that opens the session's links is under way (`Session::open_links_until`),
+    /// which an endpoint the memory has no room for refuses, whatever the session goes on without.
+    in_open: bool,
     /// The config the session opened with, which counts its endpoints: their texts are the
     /// session's rows (`endpoints`).
     config: CoopConfig,
@@ -13904,13 +13907,22 @@ fn tell_ended(why: &OpenError) {
     }
 }
 
+/// Whether the endpoint `refused` names came to no link because the memory had no room for it.
+fn is_no_room(refused: &EndpointRefusal) -> bool {
+    use wz_session_core::transport_refusal::LinkOpenError;
+    crate::LINK_MEMORY_REFUSES && refused.why == Refusal::Link(LinkOpenError::NoMemory)
+}
+
 /// The refusal of an open whose dial role's walk ended the session, `why`: partial connectivity
 /// where the session listens and was told to fail on its endpoints to dial (`partial`,
 /// `LinkPlan::rest_or_require`), as zenoh-pico's peer whose listener opened maps its failed peers
-/// (`vendor/zenoh-pico/src/net/session.c` @ `if (ret == _Z_ERR_TRANSPORT_OPEN_FAILED) {`).
+/// (`vendor/zenoh-pico/src/net/session.c` @ `if (ret == _Z_ERR_TRANSPORT_OPEN_FAILED) {`). An
+/// endpoint the memory had no room for is no peer that failed.
 fn dial_refusal(why: OpenError, partial: bool) -> OpenError {
     match why {
-        OpenError::Unreachable(at) if partial => OpenError::PartialConnectivity(Unreached::of(at)),
+        OpenError::Unreachable(at) if partial && !is_no_room(&at) => {
+            OpenError::PartialConnectivity(Unreached::of(at))
+        }
         why => why,
     }
 }
@@ -14443,6 +14455,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let Err(refused) = listened else {
                     continue;
                 };
+                if self.engine.in_open
+                    && matches!(&refused, TransportRefusal::Listen(why) if is_no_room(why))
+                {
+                    return Err(refused.into());
+                }
                 let retry = PortRetry::Spent {
                     ahead: row.saturating_add(1) < rows || opens_else,
                 };
@@ -18464,10 +18481,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if until == OpenUntil::DialBegun {
             self.driven_by_program();
         }
+        self.lock_called().0.engine.in_open = true;
         if let Err(refused) = self.open_links(until) {
             self.links_held.store(held::REFUSED, Ordering::Release);
             return Err(refused);
         }
+        self.lock_called().0.engine.in_open = false;
         #[cfg(feature = "scout-answer")]
         self.begin_answering();
         Ok(())
@@ -19649,6 +19668,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(feature = "advanced", feature = "query"))]
             addr_of_mut!((*at).engine.get_room).write(get_room::GetRoom::new());
             addr_of_mut!((*at).engine.ended_by).write(None);
+            addr_of_mut!((*at).engine.in_open).write(false);
             // No face is up at the open, whose links' generation is the first.
             #[cfg(wz_reached_faces)]
             addr_of_mut!((*at).engine.faces_up).write(wz_session_core::handed::FacesUp::new());
@@ -19781,6 +19801,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(all(feature = "advanced", feature = "query"))]
                             get_room: _,
                         ended_by: _,
+                        in_open: _,
                         #[cfg(all(test, any(feature = "listen", feature = "group")))]
                             due_readings: _,
                         #[cfg(test)]
