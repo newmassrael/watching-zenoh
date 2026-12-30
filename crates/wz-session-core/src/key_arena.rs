@@ -2177,6 +2177,112 @@ mod tests {
         assert!(keys.key(&"k".repeat(100)).is_ok(), "one of its own");
     }
 
+    /// A peer that declares keys until none is kept leaves the session's own a thirty-second part of the
+    /// arena, whatever their length, with as many joined keys beside them as the arena takes; a key the
+    /// arena keeps already is a peer's still, as it takes no room. Turned red by a peer's key that takes
+    /// what room there is, after which the session's own declaration is refused.
+    #[test]
+    fn a_peers_keys_leave_the_sessions_own_their_share() {
+        for bytes in [8_192, super::far::NEAR_KEY_BYTES + 200_000] {
+            for (len, joins) in [(40, false), (200, false), (200, true)] {
+                let keys = keys_of(bytes);
+                let lent = LentKeys::from(keys);
+                let own = keys.key("demo/own").expect("the arena is empty");
+                let theirs: std::vec::Vec<KeyRef> = (0..)
+                    .map_while(|n| lent.peer_key(&std::format!("{n:0>len$}")).ok())
+                    .collect();
+                let (counts, held) = (keys.counts(), theirs.len());
+                assert_eq!(
+                    counts.refused, 1,
+                    "{len} of {bytes}: {held} kept, then one not"
+                );
+                assert!(
+                    counts.used >= bytes / 8 * 7,
+                    "CONTROL: {len} of {bytes}: {counts:?}"
+                );
+                assert!(lent.peer_key("demo/own").is_ok(), "one the arena keeps");
+                let rest = "/r".repeat(150);
+                let joined: std::vec::Vec<LongKey> = (0..)
+                    .take_while(|_| joins && bytes > super::far::NEAR_KEY_BYTES)
+                    .map_while(|_| keys.joined("demo", &rest))
+                    .collect();
+                let before = keys.counts().used;
+                let ours: std::vec::Vec<KeyRef> = (0..)
+                    .map_while(|n| keys.key(&std::format!("{n:a>len$}")).ok())
+                    .collect();
+                let took = keys.counts().used - before;
+                let short = 2 * block_bytes(len).expect("short") + 64;
+                assert!(
+                    took + short >= bytes / 32,
+                    "{len} of {bytes}: {took} bytes of the session's own"
+                );
+                drop((own, ours));
+                joined.into_iter().for_each(|key| keys.give_back(key));
+            }
+        }
+    }
+
+    /// The room a peer leaves lies in one piece: after it took back every other of its short keys, the
+    /// longer ones it declares next, which no room between them holds, end where the session's own of that
+    /// length are still kept. A key of the short ones' length finds room there, even once the session's own
+    /// keys took the piece. Turned red by a share counted in bytes alone, which the room between a peer's
+    /// keys makes up while none of it holds a key, and by one that refuses a peer room it gave back.
+    #[test]
+    fn a_peers_keys_leave_the_tail_whole() {
+        const LONG: usize = crate::caps::MAX_KEYEXPR_BYTES;
+        for bytes in [8_192, super::far::NEAR_KEY_BYTES + 200_000] {
+            let keys = keys_of(bytes);
+            let lent = LentKeys::from(keys);
+            let mut short: std::vec::Vec<Option<KeyRef>> = (0..)
+                .map_while(|n| lent.peer_key(&std::format!("{n:0>40}")).ok())
+                .map(Some)
+                .collect();
+            short.iter_mut().step_by(2).for_each(|key| drop(key.take()));
+            let long: std::vec::Vec<KeyRef> = (0..)
+                .map_while(|n| lent.peer_key(&std::format!("{n:p>LONG$}")).ok())
+                .collect();
+            let least = block_bytes(LONG).expect("short");
+            let ours: std::vec::Vec<KeyRef> = (0..)
+                .map_while(|n| keys.key(&std::format!("{n:o>LONG$}")).ok())
+                .collect();
+            if bytes / 32 >= 2 * least {
+                assert!(!ours.is_empty(), "{bytes}: beside {} longer", long.len());
+            }
+            let counts = keys.counts();
+            assert!(
+                counts.used <= bytes / 4 * 3,
+                "CONTROL: {bytes}: there is room between the keys: {counts:?}"
+            );
+            assert!(
+                lent.peer_key(&"b".repeat(40)).is_ok(),
+                "{bytes}: a key of the length of those that went"
+            );
+        }
+    }
+
+    /// While an arena says it holds any key, it keeps the longest of a peer's it is sure to
+    /// (`KeySpace::holds_any`), whose share is less than the session's own; and it says so while the most
+    /// of it is free. Turned red by an answer that reads the room alone, whose reader goes on past an
+    /// Interest whose key the arena then refuses.
+    #[cfg(wz_owes_interest)]
+    #[test]
+    fn an_arena_that_holds_any_key_refuses_none_of_a_peers() {
+        const LONGEST: usize = 64;
+        let longest = crate::limits::MaxKeyexprBytesHeld::select(Quota::at_most(LONGEST))
+            .expect("the build admits a shorter key");
+        for bytes in [4_096, super::far::NEAR_KEY_BYTES + 40_000] {
+            let keys = keys_held_to(bytes, longest);
+            let lent = LentKeys::from(keys);
+            let mut held = std::vec::Vec::new();
+            while KeyMaker::holds_any(&lent) {
+                let text = std::format!("{:0>LONGEST$}", held.len());
+                held.push(lent.peer_key(&text).expect("it said it holds any"));
+            }
+            assert_eq!(keys.counts().refused, 0, "{bytes}");
+            assert!(keys.counts().used > bytes / 8 * 7, "{bytes}");
+        }
+    }
+
     /// The keys a peer declares of as many as four times the session's own bound fill the arena to its end,
     /// as shorter ones do. Turned red by a share kept from them, which refuses a declaration while the arena
     /// has the room.
