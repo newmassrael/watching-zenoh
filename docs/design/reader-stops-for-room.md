@@ -176,6 +176,12 @@ owed before its own message, as many ends in one datagram as its batch takes
 inside a unit counts such a Final with the replies the store had no place for
 (`OwedAnswers::unheld`).
 
+The members' sockets take an answer the same way, and none can say that it is full: a socket is charged
+for each datagram it holds, a small one for many times its bytes. A maker that knows what it answers
+next says so with each reply (`AnswerParts::after`), and a group sends as many of those in the reply's
+datagram as its batch takes (`GroupTx::replies`): a replay cache's history leaves so. A link ignores
+it, as its stack joins what it is sent.
+
 ### The expiry
 
 A face keeps since when its link's peer takes nothing of what it was sent (`DirectWords::progress`),

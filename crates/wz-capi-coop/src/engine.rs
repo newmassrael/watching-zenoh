@@ -13063,6 +13063,20 @@ fn refuses(outcome: &Result<usize, Declined>) -> bool {
     matches!(outcome, Err(why) if *why != Declined::Cancelled)
 }
 
+/// Whether the payload and the attachment of the reply `parts` describe are within `most`, the
+/// session's `MAX_REPLY_PAYLOAD_BYTES`.
+#[cfg(feature = "queryable")]
+fn reply_within(
+    most: wz_session_core::limit_binding::Quota,
+    parts: &ReplyParts<'_>,
+) -> Result<(), ReplyError> {
+    let (payload, attachment) = parts.bounded_lengths();
+    if !most.admits(payload) || !most.admits(attachment) {
+        return Err(ReplyError::PayloadTooLarge);
+    }
+    Ok(())
+}
+
 /// Refuse the get `get` names under the hold of the session whose application half is `app`:
 /// the call that asked it answers an error, so its callback hands nothing and is told it was
 /// refused, whatever end a delivery that retires its row notes after (`get::refuse`).
@@ -26896,17 +26910,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             waits: core::cell::Cell::new(false),
             #[cfg(wz_replies_wait)]
             spent: core::cell::Cell::new(false),
+            #[cfg(wz_replies_together)]
+            most: core::cell::Cell::new(None),
         };
         // The place the query came by, kept in its row as it arrived and read off it for the
         // reply: a reply goes there while the place holds the session the query came on, and is
         // refused and counted once it holds another, whose peer never asked it. All of it is read
         // off the reply, which this frame holds under its send as it is.
         let made = &reply;
-        let mut place = |core: &EngineState<L, C, Abi>| match Self::reply_fits(core, made.parts) {
-            Ok(()) => Some(made.answer.at),
-            Err(refusal) => {
-                made.went.set(Some(Err(refusal)));
-                None
+        let mut place = |core: &EngineState<L, C, Abi>| {
+            #[cfg(wz_replies_together)]
+            made.most
+                .set(Some(core.engine.limits.max_reply_payload_bytes()));
+            match Self::reply_fits(core, made.parts) {
+                Ok(()) => Some(made.answer.at),
+                Err(refusal) => {
+                    made.went.set(Some(Err(refusal)));
+                    None
+                }
             }
         };
         let stale = self.write_at_query_place(generation, &OwnMsg::Reply(&reply), &mut place);
@@ -27012,12 +27033,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `MAX_REPLY_PAYLOAD_BYTES`.
     #[cfg(feature = "queryable")]
     fn reply_fits(core: &EngineState<L, C, Abi>, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
-        let (payload, attachment) = parts.bounded_lengths();
-        let most = core.engine.limits.max_reply_payload_bytes();
-        if !most.admits(payload) || !most.admits(attachment) {
-            return Err(ReplyError::PayloadTooLarge);
-        }
-        Ok(())
+        reply_within(core.engine.limits.max_reply_payload_bytes(), parts)
     }
 
     /// One reply to the session's own get, answered to its pending entry, which is the registry's:

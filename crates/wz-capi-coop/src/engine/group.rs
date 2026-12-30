@@ -3498,19 +3498,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let form = wz_session_core::policy::ErrForm::of(&self.actions.params.policy);
         while let Some(first) = finals.nth(0) {
             let fit = if self.judges_each() {
-                super::owed_finals::Together::NONE
+                Together::NONE
             } else {
                 finals.together(form, |bytes| self.holds_together(bytes))
             };
-            if fit.ends == 0 {
+            if fit.messages == 0 {
                 if !self.send_end(&first) {
                     return false;
                 }
                 finals.let_go(1);
                 continue;
             }
-            let write =
-                |out: &mut wz_session_core::tx_buf::Layout<'_>| finals.write(fit.ends, form, out);
+            let write = |out: &mut wz_session_core::tx_buf::Layout<'_>| {
+                finals.write(fit.messages, form, out)
+            };
             let ends = OutboundMessage::response_final(
                 first.qos(),
                 true,
@@ -3520,13 +3521,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             if reply_offer(self.write(&ends, RoomAsk::Tries)) == ReplyOffer::Refused {
                 return false;
             }
-            finals.let_go(fit.ends);
+            finals.let_go(fit.messages);
         }
         finals.is_empty()
     }
 
     /// Whether the egress rules of a governed group judge each message sent, so none shares another's.
-    #[cfg(wz_owes_answers)]
+    #[cfg(any(wz_owes_answers, wz_replies_together))]
     fn judges_each(&self) -> bool {
         #[cfg(feature = "access-acl-multicast")]
         return self.judges_egress();
@@ -4406,6 +4407,54 @@ fn put_facts<'f>(
     )
 }
 
+/// The messages one frame of a group takes together, and the bytes they are written as.
+#[cfg(any(wz_owes_answers, wz_replies_together))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Together {
+    pub(super) messages: usize,
+    pub(super) bytes: usize,
+}
+
+#[cfg(any(wz_owes_answers, wz_replies_together))]
+impl Together {
+    /// None: the first leaves in datagrams of its own.
+    pub(super) const NONE: Self = Self {
+        messages: 0,
+        bytes: 0,
+    };
+
+    /// Take one more message, of `bytes`, where the frame `holds` as many as it is written in with
+    /// those taken: whether it did.
+    pub(super) fn takes(&mut self, bytes: usize, holds: &impl Fn(usize) -> bool) -> bool {
+        let bytes = self.bytes.saturating_add(bytes);
+        let takes = holds(bytes);
+        if takes {
+            self.messages = self.messages.wrapping_add(1);
+            self.bytes = bytes;
+        }
+        takes
+    }
+}
+
+/// The reply of `answer`, one its maker sends after that of `parts`, where it goes as that one goes:
+/// under its key, with its QoS, and stamped by nobody.
+#[cfg(wz_replies_together)]
+fn reply_after<'p>(
+    parts: &ReplyParts<'p>,
+    answer: &'p wz_session_core::query_sink::AnswerParts<'p>,
+) -> Option<ReplyParts<'p>> {
+    let alike = answer.key.is_none_or(|key| key == parts.keyexpr)
+        && answer.qos == Some(parts.qos)
+        && !answer.wants_stamp();
+    alike.then_some(ReplyParts {
+        kind: wz_session_core::reply_stage::PartsKind::Reply {
+            answer,
+            stamp: None,
+        },
+        ..*parts
+    })
+}
+
 /// Whether the group had room for a message whose send came to `sent`, or will have none for it
 /// however often it is sent.
 fn found_room(sent: PushOutcome) -> bool {
@@ -4602,6 +4651,88 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         );
         sink.send_reply_parts(parts);
         sink.queue().1.get()
+    }
+
+    /// Send the reply `parts` with as many of those its maker sends after it
+    /// (`AnswerParts::after`) as one datagram holds beside it, each of which `admits`, in one message
+    /// offered once: a socket is charged for each datagram it holds, and a member's is read no faster
+    /// for an answer in many. `None`, with nothing sent, for a reply that leaves alone
+    /// ([`Self::reply`]): one that is to leave at once, one no other rides with, and one its writer
+    /// refuses with those.
+    #[cfg(wz_replies_together)]
+    #[inline(never)]
+    pub(super) fn replies(
+        &self,
+        parts: &ReplyParts<'_>,
+        admits: &dyn Fn(&ReplyParts<'_>) -> bool,
+    ) -> Option<Result<(), ReplyError>> {
+        use wz_session_core::lent_response::ResponseWriter;
+        use wz_session_core::tx_buf::Layout;
+        let wz_session_core::reply_stage::PartsKind::Reply { answer, .. } = parts.kind else {
+            return None;
+        };
+        let after = answer.after?;
+        if parts.qos.is_express() || self.judges_each() {
+            return None;
+        }
+        #[cfg(feature = "group-key-form")]
+        let list = (self.facts().list.as_ref()).and_then(GroupList::naming);
+        let encoded = |parts: &ReplyParts<'_>, out: &mut Layout<'_>| {
+            #[cfg(feature = "group-key-form")]
+            let writer = match list {
+                Some(ids) => wz_session_core::multicast_tx::multicast_reply_writer(parts, ids),
+                None => ResponseWriter::new(parts).ok(),
+            };
+            #[cfg(not(feature = "group-key-form"))]
+            let writer = ResponseWriter::new(parts).ok();
+            // Refused as a field past its bound is: the reply is not one the wire carries.
+            writer
+                .ok_or(sce_forge_runtime::codec::CodecError::LengthOutOfRange)?
+                .write_wire(out)
+        };
+        let mut fit = Together::NONE;
+        let mut rides = |parts: &ReplyParts<'_>| {
+            let mut out = Layout::count();
+            encoded(parts, &mut out).is_ok()
+                && fit.takes(out.counted(), &|bytes| self.holds_together(bytes))
+        };
+        if !rides(parts) {
+            return None;
+        }
+        after.each(&mut |answer| {
+            reply_after(parts, answer).is_some_and(|next| admits(&next) && rides(&next))
+        });
+        let behind = fit.messages.checked_sub(1).filter(|behind| *behind > 0)?;
+        let write = |out: &mut Layout<'_>| {
+            encoded(parts, out)?;
+            let mut left = behind;
+            let mut wrote = Ok(());
+            after.each(&mut |answer| {
+                let Some(next) = reply_after(parts, answer).filter(|_| left > 0) else {
+                    return false;
+                };
+                left = left.saturating_sub(1);
+                wrote = encoded(&next, out);
+                wrote.is_ok()
+            });
+            wrote
+        };
+        let sent = wz_session_core::multicast_tx::multicast_tx_reply_written(
+            parts,
+            || fit.bytes,
+            &write,
+            |message| self.send(message, RoomAsk::Tries),
+        );
+        match reply_offer(sent) {
+            ReplyOffer::Unwritten => return None,
+            ReplyOffer::Refused => self.count_reply_drop(),
+            _ => {}
+        }
+        if sent == PushOutcome::Pushed {
+            after.went(behind);
+            return Some(Ok(()));
+        }
+        Some(Err(ReplyError::NoRoom))
     }
 
     /// Send the Final of the query `rid`, of `qos`, at once, as a reply is: dropped and counted where
