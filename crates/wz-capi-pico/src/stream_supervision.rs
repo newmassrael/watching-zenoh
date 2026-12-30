@@ -248,11 +248,23 @@ struct Task {
     thread: TaskThread,
 }
 
-/// Start the polling task's thread running `body`; `None` when the host gave none.
+/// Start the polling task's thread running `body`, or why there is none.
 #[cfg(feature = "multi-thread")]
-fn spawn_task(body: impl FnOnce() + Send + 'static) -> Option<TaskThread> {
+fn spawn_task(
+    body: impl FnOnce() + Send + 'static,
+) -> Result<TaskThread, wz_host_sync::ThreadRefused> {
     static POLLING: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("zext-stream");
-    wz_host_sync::spawn_as(&POLLING, body).ok()
+    wz_host_sync::spawn_as(&POLLING, body)
+}
+
+/// The code a start of the polling task answers for a thread that was not started, as the read
+/// task's start answers each.
+#[cfg(feature = "multi-thread")]
+fn refusal_code(refused: wz_host_sync::ThreadRefused) -> ZResult {
+    match refused {
+        wz_host_sync::ThreadRefused::NoRoom => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        wz_host_sync::ThreadRefused::NoThread => crate::os::answers::NO_THREAD,
+    }
 }
 
 /// Wait for the task's thread to end.
@@ -773,8 +785,9 @@ pub unsafe extern "C" fn zext_stream_supervisor_get_notify(
 ///
 /// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_EINVAL` for a period of 0
 /// or when a task already polls this supervisor; `Z_ERR_SYSTEM_TASK_FAILED` when the host gave no
-/// thread, as `z_task_init` answers; `Z_ERR_GENERIC` from the callback or the time base while another
-/// thread starts or stops the task, which is not waited for there; `Z_OK` otherwise.
+/// thread, as `z_task_init` answers; `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the
+/// thread's record; `Z_ERR_GENERIC` from the callback or the time base while another thread starts
+/// or stops the task, which is not waited for there; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or a loaned supervisor.
@@ -808,11 +821,11 @@ pub unsafe extern "C" fn zext_stream_supervisor_start_task(
             }
         });
         match spawned {
-            Some(thread) => {
+            Ok(thread) => {
                 *task = Some(Task { stop, thread });
                 Z_OK
             }
-            None => crate::os::answers::NO_THREAD,
+            Err(refused) => refusal_code(refused),
         }
     })
 }
@@ -993,6 +1006,17 @@ mod tests {
             Some(id),
             "the body ran on the task's own thread"
         );
+    }
+
+    /// A start whose thread the host did not give and one whose record the heap has no room for are
+    /// two answers, by zenoh-pico's own numbers. Turned red by either answered as the other or as a
+    /// generic failure.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn each_refusal_of_the_tasks_thread_answers_its_code() {
+        use wz_host_sync::ThreadRefused;
+        assert_eq!(refusal_code(ThreadRefused::NoThread), -79);
+        assert_eq!(refusal_code(ThreadRefused::NoRoom), -78);
     }
 
     /// While a thread holds the state, as the time base and the closure do on whichever thread calls
