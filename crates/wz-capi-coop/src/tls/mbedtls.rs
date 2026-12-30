@@ -23,9 +23,7 @@ use core::fmt;
 use core::num::NonZeroUsize;
 use core::ptr::NonNull;
 
-use alloc::boxed::Box;
 use alloc::ffi::CString;
-use alloc::sync::Arc;
 #[cfg(any(not(any(unix, windows)), test))]
 use alloc::vec;
 use alloc::vec::Vec;
@@ -35,10 +33,12 @@ use crate::arena::AnyMemory;
 use crate::arena::{ArenaMemory, HostPages};
 use core::alloc::Layout;
 use wz_heap::late_commit::CommitDoor;
+use wz_heap::Block;
 use wz_platform::os::Mutex;
 use wz_platform::secret_bytes::{SecretBytes, WipedBytes};
 #[cfg(feature = "link-tls-psk")]
 use wz_platform::tls_material::TlsPsk;
+use wz_session_core::bounded::heap_copy;
 use wz_session_core::caps;
 use wz_tls_mbedtls::channel::{self, Identity, TlsError, Trust};
 #[cfg(feature = "link-tls-psk")]
@@ -46,7 +46,7 @@ use wz_tls_mbedtls::channel::{Psk, PskVersions};
 use wz_tls_mbedtls::refusal::Unread;
 use wz_tls_mbedtls::stream::{ChainTrust, Keepable, Keeps, MbedPolicy};
 
-use super::shared::{Made, OpenMaterial};
+use super::shared::{OpenMaterial, OpenValue};
 use super::{HostChannel, HostTlsError, PemFault};
 
 /// The bytes a program's own memory is asked for the library's arena ([`ArenaSource::Asked`]), and the
@@ -392,16 +392,12 @@ impl Arena {
 
 static ARENA: Arena = Arena::new();
 
-/// A set of roots made, beside the PEM it was made of: a box leaked for as long as the library runs.
+/// A set of roots made, beside the PEM it was made of: a block leaked for as long as the library runs.
 type RootsMade = (Vec<u8>, Kept<NonNull<Trust>>);
 
 /// The roots made, one entry for each distinct bundle. None until the first, so the library's file
 /// holds none of its bytes.
-#[allow(
-    clippy::box_collection,
-    reason = "an absent box is zero, and an empty or absent vector is not"
-)]
-static ROOTS: Mutex<Option<Box<Vec<RootsMade>>>> = Mutex::new(None);
+static ROOTS: Mutex<Option<Block<Vec<RootsMade>>>> = Mutex::new(None);
 
 /// Give back the roots made and the block of the library's own it started on, as the library's image is
 /// unloaded.
@@ -410,11 +406,11 @@ static ROOTS: Mutex<Option<Box<Vec<RootsMade>>>> = Mutex::new(None);
 /// The image is being unloaded, and no session is open.
 #[cfg(windows)]
 pub(crate) unsafe fn let_go_at_unload() {
-    let made = ROOTS.lock().take();
-    for (_, roots) in made.into_iter().flat_map(|made| *made) {
-        // SAFETY: the box `MbedTls::roots` leaked, dropped once, before the arena its values lie
+    let mut made = ROOTS.lock().take();
+    for (_, roots) in made.iter_mut().flat_map(|made| made.drain(..)) {
+        // SAFETY: the block `MbedTls::roots` leaked, dropped once, before the arena its values lie
         // in goes; no session reads it (the caller's contract).
-        drop(unsafe { Box::from_raw(roots.0.as_ptr()) });
+        drop(unsafe { Block::from_raw(roots.0) });
     }
     // SAFETY: the caller's contract, and the roots are dropped.
     unsafe { ARENA.let_go() };
@@ -486,7 +482,12 @@ fn unread_or(error: TlsError, pem: &CStr, of_roots: bool) -> Refused {
 }
 
 fn c_string(pem: &[u8]) -> Result<CString, Refused> {
-    CString::new(pem).map_err(|_| NUL_IN_PEM)
+    // With room for the NUL, which the string is ended by where its bytes lie.
+    let mut text = Vec::new();
+    text.try_reserve_exact(pem.len().saturating_add(1))
+        .map_err(|_| Refused::NoMemory)?;
+    text.extend_from_slice(pem);
+    CString::new(text).map_err(|_| NUL_IN_PEM)
 }
 
 /// Why a PEM the library is to read as a C string is refused.
@@ -500,7 +501,9 @@ const LONG_CHAIN: Refused = HostTlsError::Config(
 /// The identity of the PEM `chain` and `key`. The library reads the key with its NUL, so it is
 /// handed a copy, wiped once it is read.
 fn identity_of(chain: &[u8], key: &SecretBytes) -> Result<Identity, Refused> {
-    let mut text = WipedBytes::from(Vec::with_capacity(key.len().saturating_add(1)));
+    let mut text = WipedBytes::default();
+    text.try_reserve_exact(key.len().saturating_add(1))
+        .map_err(|_| Refused::NoMemory)?;
     text.extend_from_slice(key);
     text.push(0);
     let key = CStr::from_bytes_with_nul(&text).map_err(|_| NUL_IN_PEM)?;
@@ -522,7 +525,7 @@ fn certificates_read(pem: &[u8], of_roots: bool) -> Result<(), Refused> {
 fn fault_of(fault: PemFault, refused: Refused) -> Option<(PemFault, Refused)> {
     let of_library = matches!(
         refused,
-        HostTlsError::Tls(TlsError::OutOfMemory | TlsError::State)
+        HostTlsError::Tls(TlsError::OutOfMemory | TlsError::State) | HostTlsError::NoMemory
     );
     (!of_library).then_some((fault, refused))
 }
@@ -536,14 +539,14 @@ fn unix_now() -> Option<i64> {
     i64::try_from(secs).ok()
 }
 
-/// A session's values kept beside what each was made of ([`Made`]), which an open is compared with
-/// to share them.
+/// A session's values shared with the open sessions of the same material ([`OpenMaterial`]).
 pub enum OfMaterial {}
 
-impl Keeps for OfMaterial {
-    type In<T: Keepable> = Made<T>;
+// SAFETY: the value lies in a block its holders' count keeps, and is reached by shared borrows alone.
+unsafe impl Keeps for OfMaterial {
+    type In<T: Keepable> = OpenValue<T>;
 
-    fn value<T: Keepable>(kept: &Made<T>) -> &T {
+    fn value<T: Keepable>(kept: &OpenValue<T>) -> &T {
         kept.as_ref()
     }
 }
@@ -555,7 +558,7 @@ pub struct MbedTls;
 impl HostChannel for MbedTls {
     type Error = TlsError;
     type Material = UnreadMaterial;
-    type Identity = Arc<Made<Identity>>;
+    type Identity = OpenValue<Identity>;
     type Roots = Trust;
     type Policy = MbedPolicy<OfMaterial>;
 
@@ -581,16 +584,18 @@ impl HostChannel for MbedTls {
         })
     }
 
-    fn identity(chain: &[u8], key: &SecretBytes) -> Result<Arc<Made<Identity>>, Refused> {
+    fn identity(chain: &[u8], key: &SecretBytes) -> Result<OpenValue<Identity>, Refused> {
         static OPEN: OpenMaterial<Identity> = OpenMaterial::new();
-        let made = OPEN.of(chain, key, || identity_of(chain, key))?;
-        Ok(made)
+        OPEN.of(chain, key, || identity_of(chain, key))
     }
 
     /// The roots made from `roots` (PEM), made once for each distinct bundle.
     fn roots(roots: &[u8]) -> Result<&'static Trust, Refused> {
         let mut made = ROOTS.lock();
-        let made = made.get_or_insert_default();
+        let made = match &mut *made {
+            Some(made) => made,
+            none => none.insert(Block::try_new(Vec::new()).map_err(|_| Refused::NoMemory)?),
+        };
         let held = made
             .iter()
             .find(|(r, _)| r == roots)
@@ -598,15 +603,18 @@ impl HostChannel for MbedTls {
         let kept = match held {
             Some(kept) => kept,
             None => {
+                made.try_reserve(1).map_err(|_| Refused::NoMemory)?;
+                let pem = heap_copy(roots).ok_or(Refused::NoMemory)?;
                 let text = c_string(roots)?;
                 let made_now = Trust::roots(&text, unix_now())
                     .map_err(|refused| unread_or(refused, &text, true))?;
-                let kept = NonNull::from(Box::leak(Box::new(made_now)));
-                made.push((roots.to_vec(), Kept(kept)));
+                let made_now = Block::try_new(made_now).map_err(|_| Refused::NoMemory)?;
+                let kept = Block::into_raw(made_now);
+                made.push((pem, Kept(kept)));
                 kept
             }
         };
-        // SAFETY: a box leaked above, which goes only as the library's image does, with no code of
+        // SAFETY: a block leaked above, which goes only as the library's image does, with no code of
         // it left to run (`let_go_at_unload`).
         Ok(unsafe { kept.as_ref() })
     }
@@ -637,12 +645,12 @@ impl HostChannel for MbedTls {
     }
 
     fn chain(
-        identity: Option<Arc<Made<Identity>>>,
+        identity: Option<OpenValue<Identity>>,
         roots: Option<&'static Trust>,
         mutual: bool,
         verify_name: bool,
     ) -> Result<MbedPolicy<OfMaterial>, Refused> {
-        Ok(MbedPolicy::chain_counted(ChainTrust {
+        Ok(MbedPolicy::chain_held(ChainTrust {
             identity,
             roots,
             mutual,
@@ -667,9 +675,9 @@ impl HostChannel for MbedTls {
             }
         };
         let made = OPEN.of(&stated.identity, &stated.key, || {
-            Psk::new(&stated.key, &stated.identity)
+            Ok(Psk::new(&stated.key, &stated.identity)?)
         })?;
-        Ok(MbedPolicy::psk_counted(made, versions))
+        Ok(MbedPolicy::psk_held(made, versions))
     }
 
     /// The roots are told the time of each dial and accept, so a chain that lapsed while the
@@ -761,7 +769,7 @@ mod tests {
     }
 
     fn asked(dry: bool) -> &'static Asked {
-        Box::leak(Box::new(Asked {
+        alloc::boxed::Box::leak(alloc::boxed::Box::new(Asked {
             out: core::sync::atomic::AtomicIsize::new(0),
             dry: core::sync::atomic::AtomicBool::new(dry),
         }))

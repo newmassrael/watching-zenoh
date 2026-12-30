@@ -8,22 +8,14 @@
 //! the program's transport, whose links hold what another thread than the drive thread sends.
 
 use std::net::SocketAddr;
-#[cfg(feature = "lease-beside-read")]
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-#[cfg(feature = "lease-beside-read")]
-use wz_capi_port::ReadTaskStartRefused;
 use wz_capi_port::{
     EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, ListenerAsk, QueryRow,
     QueryableSink, SessionDrive, SubscriberSink, WireKey,
 };
 use wz_host_sync::model::scope;
 use wz_host_sync::Mutex;
-#[cfg(feature = "lease-beside-read")]
-use wz_host_sync::Parker;
-#[cfg(feature = "lease-beside-read")]
-use wz_platform::os;
 use wz_runtime_coop::read_right::ReadRight;
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_runtime_coop::udp_link::DatagramSocket;
@@ -37,18 +29,24 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::query_sink::{AnswerParts, ReplyError, ReplyFrom};
+#[cfg(all(feature = "lease-beside-read", feature = "listen"))]
+use wz_session_core::WhatAmI;
 
 use super::super::get::{ask, remote_get};
-#[cfg(feature = "lease-beside-read")]
-use super::super::sim::in_one_order;
+#[cfg(all(feature = "lease-beside-read", feature = "listen"))]
+use super::super::sim::host;
 use super::super::sim::{
     every_schedule, SetClock, Sim, SimStream, SimTcpDial, SimUdpSocket, StandIn, SESSION_HOST,
     STAND_IN_AT,
 };
 use super::super::{app_links, put_by_door, CatchAll, Command, Seen, ROUTER_ZID};
+#[cfg(all(feature = "lease-beside-read", feature = "listen"))]
+use crate::CoopConfig;
+use crate::{CoopLinks, EngineHold, Session};
+
+/// The orders of a call and a close that are named one by one, over each form a session is run in.
 #[cfg(feature = "lease-beside-read")]
-use crate::engine::ReaderBody;
-use crate::{CoopConfig, CoopLinks, EngineHold, Session};
+mod orders;
 
 /// The key the calls name.
 const KEY: &str = "demo/close/call";
@@ -266,6 +264,9 @@ impl Port {
 enum Over {
     /// The world's TCP, waited for by the engine.
     Tcp,
+    /// The world's TCP, dialled by the peer to the session, which listens.
+    #[cfg(all(feature = "lease-beside-read", feature = "listen"))]
+    TcpListened,
     /// The world's TCP, read by the session's own read task, which the close stops.
     #[cfg(feature = "lease-beside-read")]
     TcpRead,
@@ -342,46 +343,18 @@ fn scene<L: CoopLinks + 'static>(
     }
 }
 
-/// The read task of a session, started and to be run where the test says.
-#[cfg(feature = "lease-beside-read")]
-struct ReadTask<L: CoopLinks + 'static> {
-    body: ReaderBody<L, SetClock>,
-    /// The thread the session joins for the task's, which ends as the run does.
-    ended: Arc<Parker>,
-}
+/// The call made on a thread of its own as the session of its scene closes: what it was told is
+/// what became of it, whichever comes first.
+struct BesideTheClose(Call);
 
-#[cfg(feature = "lease-beside-read")]
-impl<L: CoopLinks + 'static> ReadTask<L> {
-    /// Start the read task of `engine`, its run left to [`Self::run`].
-    fn started(engine: &Session<L, SetClock>) -> Self {
-        let made = Mutex::new(None);
-        let ended = Arc::<Parker>::default();
-        engine
-            .start_reader(false, |body| {
-                let mut first = made.lock();
-                if first.is_some() {
-                    // A team's other threads read nothing: the world is not theirs.
-                    return os::spawn(move || drop(body))
-                        .map_err(|_| ReadTaskStartRefused::NoThread);
-                }
-                *first = Some(body);
-                let ended = Arc::clone(&ended);
-                os::spawn(move || ended.park()).map_err(|_| ReadTaskStartRefused::NoThread)
-            })
-            .expect("the read task starts");
-        let body = made.lock().take().expect("the start gave its body");
-        Self { body, ended }
-    }
+impl Act for BesideTheClose {
+    type Out = ();
 
-    /// Run the task until it is stopped.
-    fn run(self) {
-        self.body.run();
-        self.ended.unpark();
+    fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, over: Over) {
+        made_beside_its_close(sim, scene, self.0, over);
     }
 }
 
-/// `call` made on a thread of its own as the session of `scene` closes: what it was told is what
-/// became of it, whichever comes first.
 fn made_beside_its_close<L: CoopLinks + 'static>(
     sim: &Sim,
     scene: Scene<L>,
@@ -395,11 +368,6 @@ fn made_beside_its_close<L: CoopLinks + 'static>(
         query,
     } = scene;
     let before = router.seen(|seen| (call.heard(seen), seen.pushes));
-    #[cfg(feature = "lease-beside-read")]
-    let read = matches!(over, Over::TcpRead).then(|| {
-        sim.waits_sleep();
-        ReadTask::started(&engine)
-    });
     let told = scope(|threads| {
         let beside = threads.spawn(|| {
             if engine.life().is_closed() {
@@ -415,14 +383,6 @@ fn made_beside_its_close<L: CoopLinks + 'static>(
                 write(&engine, PublishOptions::put())
             }
         });
-        // The world is this thread's, so the task's run is too, and the close is another's.
-        #[cfg(feature = "lease-beside-read")]
-        if let Some(read) = read {
-            let closing = threads.spawn(|| SessionDrive::close(&*engine));
-            read.run();
-            closing.join();
-            return (beside.join(), other.join());
-        }
         SessionDrive::close(&*engine);
         (beside.join(), other.join())
     });
@@ -443,301 +403,108 @@ fn made_beside_its_close<L: CoopLinks + 'static>(
     );
 }
 
-/// `call` as its door makes it.
-#[cfg(feature = "lease-beside-read")]
-fn by_door<L: CoopLinks + 'static>(
-    engine: &Session<L, SetClock>,
-    call: Call,
-    publisher: FilterId,
-    query: QueryRow,
-) -> Told {
-    if engine.life().is_closed() {
-        return Told::Closed;
-    }
-    call.make(engine, publisher, query)
-}
-
-/// [`by_door`], and where it was told of the close, every call of its thread after it, each told so.
-#[cfg(feature = "lease-beside-read")]
-fn by_door_and_after<L: CoopLinks + 'static>(
-    engine: &Session<L, SetClock>,
-    call: Call,
-    publisher: FilterId,
-    query: QueryRow,
-) -> Told {
-    let told = by_door(engine, call, publisher, query);
-    if told == Told::Closed {
-        for after in CALLS {
-            assert_eq!(
-                by_door(engine, after, publisher, query),
-                Told::Closed,
-                "{after:?} behind {call:?}, which was told of the close"
-            );
-        }
-    }
-    told
-}
-
-/// Where a named order of a call and a close has its threads stand (`stand_back_after`).
-#[cfg(feature = "lease-beside-read")]
-#[derive(Debug, Clone, Copy)]
-enum Stands {
-    /// The call stands after so many steps while a put of another thread is made and answered, and
-    /// the close is called behind that answer.
-    BesideAPut(usize),
-    /// The call stands after so many steps, the close after so many of its own, and the call goes
-    /// on to its end before the close does.
-    AmidTheClose(usize, usize),
-    /// A put of another thread stands after so many steps, the call is made behind it, the close is
-    /// called once the call ended or waits, and the put goes on once the close waits too.
-    BehindAPut(usize),
-}
-
-/// How long a call that stands beside a put does not go on at all: past every wait of the close
-/// for it that has a bound.
-#[cfg(feature = "lease-beside-read")]
-const STILL_NS: u64 = 3_600_000_000_000;
-
-/// How long a put a call is made behind does not go on: until the close waits, and short of any
-/// bound of its wait.
-#[cfg(feature = "lease-beside-read")]
-const HOLDS_NS: u64 = 10_000_000;
-
-/// `call` and a close in the order `stands` names: whether the thread that stands first did, and
-/// whether the close stood, or, behind a put, began before the call was answered.
-#[cfg(feature = "lease-beside-read")]
-fn made_in_order(call: Call, stands: Stands) -> (bool, bool) {
-    use wz_host_sync::model::{stand_back_after, stood_back};
-
-    in_one_order(move |sim| {
-        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let config = (sim.config())
-            .with(|config| CoopConfig {
-                whatami: wz_session_core::WhatAmI::Peer,
-                ..config
-            })
-            .dial(vec![format!("tcp/{STAND_IN_AT}")]);
-        let Scene {
-            router,
-            engine,
-            publisher,
-            query,
-        } = scene(router, sim.open_ip(config), |engine| sim.rest(engine));
-        let before = router.seen(|seen| (call.heard(seen), seen.pushes));
-        // The close's own sleeps pass the time a thread stands for.
-        sim.waits_sleep();
-        // A call the close goes on past stands until the close waits for it alone.
-        let (first, steps, still_ns) = match stands {
-            Stands::BesideAPut(steps) => (call, steps, STILL_NS),
-            Stands::AmidTheClose(steps, _) => (call, steps, 0),
-            Stands::BehindAPut(steps) => (Call::Put, steps, HOLDS_NS),
-        };
-        let began = AtomicBool::new(false);
-        let (told, put, called, closed) = scope(|threads| {
-            let beside = threads.spawn(|| {
-                stand_back_after(steps, still_ns);
-                let told = by_door_and_after(&engine, first, publisher, query);
-                (told, stood_back())
-            });
-            let stands_behind = || {
-                stand_back_after(0, 0);
-                wz_host_sync::model::switch_point();
-            };
-            let (other, closed) = match stands {
-                Stands::BesideAPut(_) => {
-                    let other = threads.spawn(|| by_door(&engine, Call::Put, publisher, query));
-                    let other = other.join();
-                    assert_eq!(other, Told::Taken, "CONTROL: the session stands");
-                    SessionDrive::close(&*engine);
-                    (Some(other), stood_back())
-                }
-                Stands::AmidTheClose(_, steps) => {
-                    stands_behind();
-                    stand_back_after(steps, 0);
-                    SessionDrive::close(&*engine);
-                    (None, stood_back())
-                }
-                Stands::BehindAPut(_) => {
-                    let other = threads.spawn(|| {
-                        let told = by_door_and_after(&engine, call, publisher, query);
-                        (told, began.load(Ordering::Relaxed))
-                    });
-                    stands_behind();
-                    began.store(true, Ordering::Relaxed);
-                    SessionDrive::close(&*engine);
-                    let (told, crossed) = other.join();
-                    (Some(told), crossed)
-                }
-            };
-            let (told, called) = beside.join();
-            match stands {
-                Stands::BehindAPut(_) => (other.unwrap_or(told), Some(told), called, closed),
-                _ => (told, other, called, closed),
-            }
-        });
-        sim.turns_to_rest();
-        let after = router.seen(|seen| (call.heard(seen), seen.pushes));
-        let taken = |told| usize::from(told == Told::Taken);
-        let puts = put.map_or(0, taken);
-        let expected = if matches!(call, Call::Put | Call::Delete | Call::PublishersPut) {
-            (taken(told) + puts, taken(told) + puts)
-        } else {
-            (taken(told), puts)
-        };
-        assert_eq!(
-            (after.0 - before.0, after.1 - before.1),
-            expected,
-            "{call:?} standing as {stands:?} says, told {told:?}, a put {put:?}"
-        );
-        (called, closed)
-    })
-}
-
 /// What a link of the program's transport queues here: a whole batch, and more than the calls send.
 const QUEUE: usize = 128 * 1024;
 
-/// `call` beside the close of a session over each of [`Over`].
+/// Where the session listens that its peer dials, and the peer's host.
+#[cfg(all(feature = "lease-beside-read", feature = "listen"))]
+const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
+#[cfg(all(feature = "lease-beside-read", feature = "listen"))]
+const DIALLER_HOST: u8 = 3;
+
+/// What a test does with a session whose scene stands, over whichever links it runs.
+trait Act {
+    type Out;
+
+    fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, over: Over) -> Self::Out;
+}
+
+/// `act` on the scene of a session over `over`.
+fn on_scene<A: Act>(sim: &Sim, over: Over, act: A) -> A::Out {
+    let config = sim.config();
+    #[cfg(all(feature = "lease-beside-read", feature = "listen"))]
+    if matches!(over, Over::TcpListened) {
+        let config = config
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..config
+            })
+            .listen(vec![format!("tcp/{LISTENER_AT}")]);
+        // Its peer dials it once it stands, so no call waits for that link.
+        let engine = sim.open_ip_begun(config);
+        let peer = sim.tcp_stand_in_dialling_with(
+            host(DIALLER_HOST),
+            LISTENER_AT,
+            ROUTER_ZID,
+            WhatAmI::Peer,
+            CatchAll::Held,
+        );
+        sim.reads_until(&engine, "CONTROL: the peer's link", || {
+            sim.turn();
+            engine.faces_up() == 1
+        });
+        let scene = scene(peer, engine, |engine| sim.rest(engine));
+        return act.on(sim, scene, over);
+    }
+    let (router, kind) = match over {
+        Over::ProgramDatagrams => (sim.stand_in(CatchAll::Held), "udp"),
+        _ => {
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            (router, "tcp")
+        }
+    };
+    let mut config = config.dial(vec![format!("{kind}/{STAND_IN_AT}")]);
+    if !matches!(over, Over::Program | Over::ProgramDatagrams) {
+        // One the program steps is opened by its steps, and any other by a call that waits.
+        let engine = if matches!(over, Over::TcpStepped) {
+            let engine = sim.open_ip_begun(config);
+            up(sim, &engine, || ());
+            engine
+        } else {
+            sim.open_ip(config)
+        };
+        let scene = scene(router, engine, |engine| sim.rest(engine));
+        return act.on(sim, scene, over);
+    }
+    // Every run lays out its link's queue: the room these calls need, where the build's own bound
+    // may be stated.
+    let _ = (config.limits).select_app_link_queue_bytes(Quota::at_most(QUEUE));
+    let port = Arc::new(Port::default());
+    let transport = AppTransport::over_port(
+        AppLinkTable::new(),
+        Calls(Arc::clone(&port)),
+        Some(crate::calling_thread),
+    );
+    let links =
+        SessionTransport::new(transport.clone(), &config.limits).driven_on(crate::calling_thread());
+    let engine = sim.open_begun_over(app_links(links).waited_by_owner(), config);
+    let hands_in = || port.hands_in(&transport);
+    up(sim, &engine, hands_in);
+    let scene = scene(router, engine, |engine| {
+        let rested = (0..STEPS).any(|_| {
+            let at_rest = sim.rests(engine);
+            SessionDrive::step_once(engine, 0).expect("the session stands");
+            sim.turn();
+            hands_in();
+            at_rest && sim.rests(engine)
+        });
+        assert!(rested, "CONTROL: the program's steps leave nothing to do");
+    });
+    let out = act.on(sim, scene, over);
+    transport.end_drive(crate::calling_thread());
+    out
+}
+
+/// `call` beside the close of a session over the links whose sends differ, under every schedule: the
+/// forms that read otherwise, or were opened otherwise, are walked by the named orders.
 fn told_what_became_of_it(call: Call) {
     for over in [
         Over::Tcp,
-        #[cfg(feature = "lease-beside-read")]
-        Over::TcpRead,
         Over::TcpStepped,
         Over::Program,
         Over::ProgramDatagrams,
     ] {
-        #[cfg(feature = "lease-beside-read")]
-        if matches!(over, Over::TcpRead) {
-            continue;
-        }
-        every_schedule(move |sim| {
-            let (router, kind) = match over {
-                Over::ProgramDatagrams => (sim.stand_in(CatchAll::Held), "udp"),
-                _ => {
-                    let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-                    (router, "tcp")
-                }
-            };
-            let config = sim
-                .config()
-                .with(|config| CoopConfig {
-                    whatami: wz_session_core::WhatAmI::Peer,
-                    ..config
-                })
-                .dial(vec![format!("{kind}/{STAND_IN_AT}")]);
-            match over {
-                Over::TcpStepped => {
-                    let engine = sim.open_ip_begun(config);
-                    up(sim, &engine, || ());
-                    let scene = scene(router, engine, |engine| sim.rest(engine));
-                    made_beside_its_close(sim, scene, call, over);
-                }
-                // A session its opener waited for, read by its task or by the test.
-                _ if !matches!(over, Over::Program | Over::ProgramDatagrams) => {
-                    let scene = scene(router, sim.open_ip(config), |engine| sim.rest(engine));
-                    made_beside_its_close(sim, scene, call, over);
-                }
-                _ => {
-                    // Every run lays out its link's queue: the room these calls need, where the
-                    // build's own bound may be stated.
-                    let mut config = config;
-                    let _ = (config.limits).select_app_link_queue_bytes(Quota::at_most(QUEUE));
-                    let port = Arc::new(Port::default());
-                    let transport = AppTransport::over_port(
-                        AppLinkTable::new(),
-                        Calls(Arc::clone(&port)),
-                        Some(crate::calling_thread),
-                    );
-                    let links = SessionTransport::new(transport.clone(), &config.limits)
-                        .driven_on(crate::calling_thread());
-                    let engine = sim.open_begun_over(app_links(links).waited_by_owner(), config);
-                    let hands_in = || port.hands_in(&transport);
-                    up(sim, &engine, hands_in);
-                    let scene = scene(router, engine, |engine| {
-                        let rested = (0..STEPS).any(|_| {
-                            let at_rest = sim.rests(engine);
-                            SessionDrive::step_once(engine, 0).expect("the session stands");
-                            sim.turn();
-                            hands_in();
-                            at_rest && sim.rests(engine)
-                        });
-                        assert!(rested, "CONTROL: the program's steps leave nothing to do");
-                    });
-                    made_beside_its_close(sim, scene, call, over);
-                    transport.end_drive(crate::calling_thread());
-                }
-            }
-        });
-    }
-}
-
-/// The calls whose orders with a close are named here.
-#[cfg(feature = "lease-beside-read")]
-const CALLS: [Call; 7] = [
-    Call::Put,
-    Call::Delete,
-    Call::PublishersPut,
-    Call::Get,
-    Call::Reply,
-    Call::Subscriber,
-    Call::Token,
-];
-
-/// Every put answered before the close began reaches the peer, wherever a call of another thread
-/// stands meanwhile: each step of the call is one it stands at. Turned red by a close that ends the
-/// link behind what a call left to another's.
-#[cfg(feature = "lease-beside-read")]
-#[test]
-fn a_put_answered_before_the_close_is_heard_wherever_another_call_stands() {
-    for call in CALLS {
-        let steps = (0..).take_while(|at| made_in_order(call, Stands::BesideAPut(*at)).0);
-        assert!(steps.count() > 0, "CONTROL: {call:?} stood");
-    }
-}
-
-/// How many steps of a close lie between two at which it stands for one step of a call.
-#[cfg(feature = "lease-beside-read")]
-const CLOSE_STRIDE: usize = 29;
-
-/// A call that goes on to its end amid the close is heard or told of the close, wherever each stands
-/// as the other goes on. Turned red by a close that marks the session and looks at its links in two
-/// steps a call ends between.
-#[cfg(feature = "lease-beside-read")]
-#[test]
-fn a_call_that_ends_amid_the_close_is_heard_or_told_of_it() {
-    for call in CALLS {
-        for at in 0.. {
-            let mut stood = false;
-            for close_at in (at % CLOSE_STRIDE..).step_by(CLOSE_STRIDE) {
-                let (called, closed) = made_in_order(call, Stands::AmidTheClose(at, close_at));
-                stood |= called;
-                if !closed {
-                    break;
-                }
-            }
-            if !stood {
-                break;
-            }
-        }
-    }
-}
-
-/// A call that waits behind a put of another thread as the close begins is heard or told of the
-/// close, wherever that put stands. Turned red by a call answered taken whose link the close ended
-/// before it had its turn there.
-#[cfg(feature = "lease-beside-read")]
-#[test]
-fn a_call_behind_a_put_the_close_overtakes_is_heard_or_told_of_it() {
-    for call in CALLS {
-        let mut waited = 0;
-        for at in 0.. {
-            let (stood, crossed) = made_in_order(call, Stands::BehindAPut(at));
-            waited += usize::from(crossed);
-            if !stood {
-                break;
-            }
-        }
-        assert!(waited > 0, "CONTROL: {call:?} waited behind the put");
+        every_schedule(move |sim| on_scene(sim, over, BesideTheClose(call)));
     }
 }
 

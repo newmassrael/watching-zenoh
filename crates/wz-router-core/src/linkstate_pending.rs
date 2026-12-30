@@ -77,6 +77,7 @@
 //! on a STILL-UP face cannot leak the branch forever.
 
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use wz_session_core::wire_id::{RequestId, RequestIdBits};
 
@@ -152,7 +153,19 @@ pub struct ExpiredQuery {
 /// [`PendingQueries::release`] once every branch is sent, which the type lets happen once.
 #[derive(Debug)]
 #[must_use = "a query is held until it is released"]
-pub struct OpenQuery(Place);
+pub struct OpenQuery {
+    row: Place,
+    /// Whether a branch of it was not sent for want of an id ([`PendingQueries::allocate`]).
+    lacked_id: Cell<bool>,
+}
+
+impl OpenQuery {
+    /// Whether a face it goes out by was not sent it, each id of the face's link being out: its
+    /// asker is owed the reason before its end, which alone it would read as every answer there is.
+    pub fn lacked_id(&self) -> bool {
+        self.lacked_id.get()
+    }
+}
 
 /// One query: what is owed to its asker, and who still holds it. The wz analogue of zenoh's
 /// `Query { src_face, src_qid, src_qos }` (`dispatcher/queries.rs:50`).
@@ -266,21 +279,25 @@ impl PendingQueries {
             return None;
         }
         self.asked_for += branches;
-        Some(OpenQuery(self.queries.insert(PendingQueryRow {
+        let row = self.queries.insert(PendingQueryRow {
             to,
             deadline,
             live: 1,
             room: branches,
             #[cfg(feature = "shared-key-ids")]
             asked: None,
-        })))
+        });
+        Some(OpenQuery {
+            row,
+            lacked_id: Cell::new(false),
+        })
     }
 
     /// Keep that `query` named its key as `asked` says, which its replies on that key mirror
     /// (`shared-key-ids`).
     #[cfg(feature = "shared-key-ids")]
     pub fn keep_asked(&mut self, query: &OpenQuery, asked: AskedKey) {
-        self.queries.at_mut(query.0).asked = Some(asked);
+        self.queries.at_mut(query.row).asked = Some(asked);
     }
 
     /// The routing call has sent the branches of `query`: take its hold away, and give back the
@@ -290,9 +307,9 @@ impl PendingQueries {
     /// branch is still live, and the last of them to end will say it was the last.
     #[must_use = "the routing call owes the querier the closing final when this is true"]
     pub fn release(&mut self, query: OpenQuery) -> bool {
-        let row = self.queries.at_mut(query.0);
+        let row = self.queries.at_mut(query.row);
         self.asked_for -= core::mem::take(&mut row.room);
-        self.holder_ended(query.0)
+        self.holder_ended(query.row)
     }
 
     /// A holder of the query at `place` (a branch, or the routing call) is done: whether it was the
@@ -318,16 +335,19 @@ impl PendingQueries {
     /// still carries: upstream's counts past the size
     /// (`zenoh/src/net/routing/dispatcher/queries.rs` @
     /// `outface_mut.next_qid = outface_mut.next_qid.wrapping_add(1);`). `None` too once a branch
-    /// carries each of them.
+    /// carries each of them, which `query` keeps ([`OpenQuery::lacked_id`]).
     pub fn allocate(
         &mut self,
         out_face: FaceId,
         query: &OpenQuery,
         bits: RequestIdBits,
     ) -> Option<RequestId> {
-        let qid = self.free_qid(out_face, bits)?;
+        let Some(qid) = self.free_qid(out_face, bits) else {
+            query.lacked_id.set(true);
+            return None;
+        };
         let spare = self.free() > 0;
-        let row = self.queries.at_mut(query.0);
+        let row = self.queries.at_mut(query.row);
         if row.room > 0 {
             row.room -= 1;
             self.asked_for -= 1;
@@ -337,7 +357,7 @@ impl PendingQueries {
         row.live += 1;
         self.last_qid.insert(out_face, qid);
         let place = self.branches.insert(BranchRow {
-            query: query.0,
+            query: query.row,
             out_face,
             qid,
             next: None,

@@ -614,6 +614,16 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
+    // Each stack's own answer; over both, the program's of its links, as the system's cannot tell.
+    fn any_ready(&self, on: &[LinkWait]) -> bool {
+        match &self.0 {
+            Sides::System(system) => system.any_ready(on),
+            Sides::Program(program) => program.any_ready(on),
+            #[cfg(feature = "link-settings")]
+            Sides::Both(_, program) => !on.iter().all(is_program) || program.waits.any_ready(on),
+        }
+    }
+
     const TELLS: bool = V::TELLS || W::TELLS;
 
     // Each link by the stack it is a link of, as its room is waited on.
@@ -1791,6 +1801,45 @@ mod tests {
         const TELLS: bool = true;
         fn mark_of(&self, _on: WaitOn) -> Option<u32> {
             Some(Self::MARK)
+        }
+    }
+
+    /// Waits whose every entry has nothing yet.
+    struct NoneYet;
+    impl LinkWaits for NoneYet {
+        type Wake = crate::session_drive::StackWake;
+
+        fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {}
+        fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+            false
+        }
+        fn any_ready(&self, _on: &[LinkWait]) -> bool {
+            false
+        }
+    }
+
+    /// Whether an entry has what it waits for is its own stack's answer, and over both stacks one the
+    /// program's waits give of its links alone: the system's are not told apart. The CONTROL is a
+    /// stack that cannot tell. Turned red by joined waits that leave the question to the provided
+    /// form, which answers that every entry may.
+    #[test]
+    fn an_entry_that_has_nothing_yet_is_told_by_its_own_stack() {
+        type Mute = Room<true>;
+        let link = [LinkWait::room(WaitOn::AppLink(5))];
+        let socket = [LinkWait::room(WaitOn::Socket(5))];
+        let mute: JoinedWaits<Mute, Mute> = JoinedWaits::program(Room);
+        assert!(mute.any_ready(&link), "CONTROL");
+        let program: JoinedWaits<Mute, NoneYet> = JoinedWaits::program(NoneYet);
+        assert!(!program.any_ready(&link), "the program's");
+        let system: JoinedWaits<NoneYet, Mute> = JoinedWaits::system(NoneYet);
+        assert!(!system.any_ready(&socket), "the system's");
+        #[cfg(feature = "link-settings")]
+        {
+            let joined: JoinedWaits<Mute, NoneYet> = JoinedWaits::joined(Room, NoneYet);
+            assert!(!joined.any_ready(&link), "a program's link beside sockets");
+            assert!(joined.any_ready(&socket), "a socket beside its links");
+            let mixed = [link[0], socket[0]];
+            assert!(joined.any_ready(&mixed), "one that cannot be told");
         }
     }
 

@@ -2654,6 +2654,21 @@
 "wz-capi-coop:tests::close_told::calls:::0bdedabb query" = ""
 "wz-capi-coop:tests::close_told::calls:::0bdedabb queryable" = ""
 
+# The orders of the same named one by one, over a session its peer dialled and one its read task
+# reads (`lease-beside-read`) beside those. Scope `lane`: its tests ran 1,306 s
+# (2026-12-30).
+"wz-capi-coop:tests::close_told::calls::orders:::81dde843" = "wz-capi-coop|lane|tests::close_told::calls::orders::|"
+"wz-capi-coop:tests::close_told::calls::orders:::81dde843 app-transport" = ""
+"wz-capi-coop:tests::close_told::calls::orders:::81dde843 connectivity" = ""
+"wz-capi-coop:tests::close_told::calls::orders:::81dde843 declare" = ""
+"wz-capi-coop:tests::close_told::calls::orders:::81dde843 interest-answer" = ""
+"wz-capi-coop:tests::close_told::calls::orders:::81dde843 lease-beside-read" = ""
+"wz-capi-coop:tests::close_told::calls::orders:::81dde843 listen" = ""
+"wz-capi-coop:tests::close_told::calls::orders:::81dde843 liveliness" = ""
+"wz-capi-coop:tests::close_told::calls::orders:::81dde843 model" = ""
+"wz-capi-coop:tests::close_told::calls::orders:::81dde843 query" = ""
+"wz-capi-coop:tests::close_told::calls::orders:::81dde843 queryable" = ""
+
 # The walks that let the rows of a closed session go, two at once, which only a build whose tests
 # sit as the session's reader (`connectivity`) compiles. Scope `lane`.
 "wz-capi-coop:tests::close_told::walks:::2991febb" = "wz-capi-coop|lane|tests::close_told::walks::|"

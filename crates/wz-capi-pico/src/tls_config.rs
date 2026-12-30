@@ -53,6 +53,10 @@ use wz_platform::tls_material::EndpointTls;
     feature = "tls-mbedtls"
 ))]
 use wz_platform::tls_material::TlsRole;
+#[cfg(feature = "link-tls-psk")]
+use wz_session_core::bounded::heap_copy;
+#[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+use wz_session_core::bounded::heap_text_copy;
 #[cfg(any(
     feature = "transport-link-tls",
     feature = "transport-link-quic",
@@ -287,13 +291,14 @@ impl<'a> LocatorTls<'a> {
     /// [`TlsPsk::KEY_MAX`] bytes (an even count of digits), an identity of no bytes or more than
     /// [`TlsPsk::IDENTITY_MAX`], or either beside mutual TLS or any certificate or private key the
     /// locator states itself, is refused over the key this answers: a link asked for a key and a
-    /// certificate at once would be made of neither as asked.
+    /// certificate at once would be made of neither as asked. The heap with no room for the two is
+    /// answered as that.
     ///
     /// [`TlsPsk::KEY_MIN`]: wz_platform::tls_material::TlsPsk::KEY_MIN
     /// [`TlsPsk::KEY_MAX`]: wz_platform::tls_material::TlsPsk::KEY_MAX
     /// [`TlsPsk::IDENTITY_MAX`]: wz_platform::tls_material::TlsPsk::IDENTITY_MAX
     #[cfg(feature = "link-tls-psk")]
-    fn psk(&self) -> Result<Option<wz_platform::tls_material::TlsPsk>, LinkKey> {
+    fn psk(&self) -> Result<Option<wz_platform::tls_material::TlsPsk>, PskRefused> {
         use wz_platform::tls_material::TlsPsk;
 
         if !self.states_psk() {
@@ -307,18 +312,19 @@ impl<'a> LocatorTls<'a> {
                     || *id == Z_CONFIG_TLS_ENABLE_MTLS_KEY && opt_is_true(value)
             });
             if beside {
-                return Err(own);
+                return Err(PskRefused::Over(own));
             }
         }
-        let key = hex_bytes(key)
-            .filter(|key| (TlsPsk::KEY_MIN..=TlsPsk::KEY_MAX).contains(&key.len()))
-            .ok_or(LinkKey::Psk)?;
+        let key = hex_bytes(key)?;
+        if !(TlsPsk::KEY_MIN..=TlsPsk::KEY_MAX).contains(&key.len()) {
+            return Err(PskRefused::Over(LinkKey::Psk));
+        }
         if identity.is_empty() || identity.len() > TlsPsk::IDENTITY_MAX {
-            return Err(LinkKey::PskIdentity);
+            return Err(PskRefused::Over(LinkKey::PskIdentity));
         }
         Ok(Some(TlsPsk {
             key: key.into(),
-            identity: identity.as_bytes().to_vec(),
+            identity: heap_copy(identity.as_bytes()).ok_or(PskRefused::NoMemory)?,
             takes_tls12: self.takes_tls12()?,
         }))
     }
@@ -358,10 +364,27 @@ const CERTIFICATE_KEYS: [u8; 10] = [
     Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY,
 ];
 
-/// The bytes the hex digits of `text` write, either case, two digits a byte; `None` for a text of
-/// an odd count of digits or one with any other character.
+/// Why a locator's pre-shared key is not read ([`LocatorTls::psk`]).
 #[cfg(feature = "link-tls-psk")]
-fn hex_bytes(text: &str) -> Option<wz_platform::secret_bytes::WipedBytes> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PskRefused {
+    /// The locator asks for no link a key makes, over this key of its.
+    Over(LinkKey),
+    /// The heap has no room for what it states.
+    NoMemory,
+}
+
+#[cfg(feature = "link-tls-psk")]
+impl From<LinkKey> for PskRefused {
+    fn from(key: LinkKey) -> Self {
+        Self::Over(key)
+    }
+}
+
+/// The bytes the hex digits of `text` write, either case, two digits a byte; a text of an odd count
+/// of digits, or one with any other character, is refused over the key.
+#[cfg(feature = "link-tls-psk")]
+fn hex_bytes(text: &str) -> Result<wz_platform::secret_bytes::WipedBytes, PskRefused> {
     let digit = |c: u8| {
         char::from(c)
             .to_digit(16)
@@ -369,15 +392,19 @@ fn hex_bytes(text: &str) -> Option<wz_platform::secret_bytes::WipedBytes> {
     };
     let text = text.as_bytes();
     if !text.len().is_multiple_of(2) {
-        return None;
+        return Err(PskRefused::Over(LinkKey::Psk));
     }
     let (pairs, _) = text.as_chunks::<2>();
     // Its room is made once, so no block a growing one left behind holds part of the key.
-    let mut bytes = wz_platform::secret_bytes::WipedBytes::from(Vec::with_capacity(pairs.len()));
+    let mut bytes = wz_platform::secret_bytes::WipedBytes::default();
+    bytes
+        .try_reserve_exact(pairs.len())
+        .map_err(|_| PskRefused::NoMemory)?;
     for &[high, low] in pairs {
-        bytes.push((digit(high)? << 4) | digit(low)?);
+        let (high, low) = digit(high).zip(digit(low)).ok_or(LinkKey::Psk)?;
+        bytes.push((high << 4) | low);
     }
-    Some(bytes)
+    Ok(bytes)
 }
 
 /// pico's reading of a TLS key's yes or no (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c`
@@ -561,7 +588,7 @@ fn source<'a>(keys: &Keys<'a>, path_key: u8, base64_key: u8) -> (u8, Option<Sour
 fn pem_of(
     (key, source): (u8, Option<Source<'_>>),
 ) -> Result<Option<Vec<u8>>, crate::result::ZResult> {
-    use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
+    use crate::result::Z_EINVAL;
     use wz_platform::file::{read_as_fopen, ReadRefused};
     use wz_session_core::link::LinkCauseKind;
     match source {
@@ -570,15 +597,7 @@ fn pem_of(
             let bytes = read_as_fopen(path, usize::MAX).map_err(|refused| {
                 let (native, why) = match refused {
                     ReadRefused::NoMemory => {
-                        let why = "names a file the heap has no room for";
-                        let cause = (LinkCauseKind::NoMemory, 0);
-                        return material_refused(
-                            Z_ERR_SYSTEM_OUT_OF_MEMORY,
-                            cause,
-                            key,
-                            &why,
-                            path,
-                        );
+                        return material_unheld(key, "names a file the heap has no room for", path)
                     }
                     ReadRefused::Unreadable(native) => (native, "names a file that cannot be read"),
                     ReadRefused::PastBound => (0, "names a file that is too long"),
@@ -590,10 +609,19 @@ fn pem_of(
                 material_refused(Z_EINVAL, (LinkCauseKind::File, 0), key, &why, path)
             })
         }
-        Some(Source::Base64(b64)) => base64_pem(b64).map(Some).ok_or_else(|| {
-            let cause = (LinkCauseKind::Config, 0);
-            material_refused(Z_EINVAL, cause, key, &"holds no base64 text", "")
-        }),
+        Some(Source::Base64(b64)) => match base64_pem(b64) {
+            Ok(Some(pem)) => Ok(Some(pem)),
+            Ok(None) => {
+                let cause = (LinkCauseKind::Config, 0);
+                let why = "holds no base64 text";
+                Err(material_refused(Z_EINVAL, cause, key, &why, ""))
+            }
+            Err(_) => Err(material_unheld(
+                key,
+                "holds a text the heap has no room for",
+                "",
+            )),
+        },
     }
 }
 
@@ -649,12 +677,27 @@ fn material_refused(
     }
 }
 
+/// The answer of an open the heap has no room for the material of, which `key` was given and `why`
+/// says, as [`material_refused`] says it.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+#[cold]
+#[inline(never)]
+fn material_unheld(key: u8, why: &str, path: &str) -> crate::result::ZResult {
+    let cause = (wz_session_core::link::LinkCauseKind::NoMemory, 0);
+    let code = crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    material_refused(code, cause, key, &why, path)
+}
+
 /// The PEM a base64 value wraps, decoded by the Mbed TLS the build's `tls/` link runs, as
 /// zenoh-pico's link decodes it (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
 /// `static z_result_t _z_tls_decode_base64(`), so the library carries that one decoder; `None`
-/// for a value that is not base64.
+/// for a value that is not base64, and an error where the heap has no room for the PEM.
 #[cfg(feature = "tls-mbedtls")]
-fn base64_pem(b64: &str) -> Option<Vec<u8>> {
+fn base64_pem(b64: &str) -> Result<Option<Vec<u8>>, alloc::collections::TryReserveError> {
     wz_capi_coop::tls::decode_base64(b64.as_bytes())
 }
 
@@ -664,10 +707,10 @@ fn base64_pem(b64: &str) -> Option<Vec<u8>> {
     any(feature = "transport-link-tls", feature = "transport-link-quic"),
     not(feature = "tls-mbedtls")
 ))]
-fn base64_pem(b64: &str) -> Option<Vec<u8>> {
+fn base64_pem(b64: &str) -> Result<Option<Vec<u8>>, core::convert::Infallible> {
     let mut pem = wz_platform::secret_bytes::WipedBytes::default();
-    wz_tls_pem::pem_of_base64_into(b64, &mut pem).ok()?;
-    Some(core::mem::take(&mut *pem))
+    let read = wz_tls_pem::pem_of_base64_into(b64, &mut pem);
+    Ok(read.is_ok().then(|| core::mem::take(&mut *pem)))
 }
 
 /// The roots a link verifies its peer against: pico loads the file the path names and then the
@@ -686,6 +729,14 @@ fn roots_pem(keys: &Keys<'_>) -> Result<Option<Vec<u8>>, crate::result::ZResult>
     let inline = pem_of((WRAPPED, keys.get(WRAPPED).map(Source::Base64)))?;
     Ok(match (file, inline) {
         (Some(mut bundle), Some(inline)) => {
+            let more = inline.len().saturating_add(1);
+            if bundle.try_reserve_exact(more).is_err() {
+                return Err(material_unheld(
+                    WRAPPED,
+                    "holds a text the heap has no room for",
+                    "",
+                ));
+            }
             bundle.push(b'\n');
             bundle.extend_from_slice(&inline);
             Some(bundle)
@@ -793,8 +844,9 @@ fn pair_pem(
         return Ok((None, None));
     }
     let [chain, key] = *pair;
+    let chain = pem_of(source(keys, chain.0, chain.1))?;
     Ok((
-        pem_of(source(keys, chain.0, chain.1))?,
+        chain,
         pem_of(source(keys, key.0, key.1))?.map(SecretBytes::from),
     ))
 }
@@ -967,7 +1019,8 @@ fn session_ends(
 /// Read the session's material in `keys` into `tls` for the `stated` ends, and for the dial of a
 /// node it `finds`: one that cannot be read refuses the session where a stated end is made of it,
 /// and the found node's dial alone where only that is, as pico reads the keys of that dial as it
-/// makes it. The session is told of it here, in the library's log, before any node is found.
+/// makes it; want of memory, which says nothing of the keys, refuses the session either way. The
+/// session is told of it here, in the library's log, before any node is found.
 #[cfg(any(
     feature = "transport-link-tls",
     feature = "transport-link-quic",
@@ -992,7 +1045,7 @@ fn read_session_material(
                     tls.dial = SessionDial::Found;
                 }
             }
-            Err(refused) if only_found => {
+            Err(refused) if only_found && refused != crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY => {
                 if stated.listen {
                     tls.session = resolve(keys, stated)?;
                 }
@@ -1115,26 +1168,9 @@ fn tell_faults<H: wz_capi_coop::tls::HostChannel>(
     ends: Ends,
     refuses_empty: bool,
 ) -> bool {
-    const FILE: u8 = Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY;
-    const WRAPPED: u8 = Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY;
     use wz_capi_coop::tls::PemFault;
     let mutual = keys.mutual();
-    let mut told = false;
-    if ends.dial || ends.listen && mutual {
-        let refuses_empty = refuses_empty || ends.listen && mutual;
-        for (key, source) in [
-            (FILE, keys.get(FILE).map(Source::File)),
-            (WRAPPED, keys.get(WRAPPED).map(Source::Base64)),
-        ] {
-            let Ok(Some(roots)) = pem_of((key, source)) else {
-                continue;
-            };
-            if let Some((fault, refused)) = H::roots_fault(&roots, refuses_empty) {
-                tell_fault(keys, (key, key), fault, &refused);
-                told = true;
-            }
-        }
-    }
+    let mut told = tell_root_faults::<H>(keys, ends, refuses_empty);
     for (used, pair) in [(ends.listen, &LISTENER), (ends.dial && mutual, &CLIENT)] {
         let Ok((Some(chain), Some(key))) = pair_pem(keys, used, pair) else {
             continue;
@@ -1150,6 +1186,107 @@ fn tell_faults<H: wz_capi_coop::tls::HostChannel>(
         }
     }
     told
+}
+
+/// [`tell_faults`] of the roots alone, each of the two keys that give them read by itself, where a link
+/// that stands at `ends` verifies its peer by them.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+fn tell_root_faults<H: wz_capi_coop::tls::HostChannel>(
+    keys: &Keys<'_>,
+    ends: Ends,
+    refuses_empty: bool,
+) -> bool {
+    const FILE: u8 = Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY;
+    const WRAPPED: u8 = Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY;
+    let asks_client = ends.listen && keys.mutual();
+    let mut told = false;
+    if ends.dial || asks_client {
+        for (key, source) in [
+            (FILE, keys.get(FILE).map(Source::File)),
+            (WRAPPED, keys.get(WRAPPED).map(Source::Base64)),
+        ] {
+            let Ok(Some(roots)) = pem_of((key, source)) else {
+                continue;
+            };
+            if let Some((fault, refused)) = H::roots_fault(&roots, refuses_empty || asks_client) {
+                tell_fault(keys, (key, key), fault, &refused);
+                told = true;
+            }
+        }
+    }
+    told
+}
+
+/// Judge what of `tls`, the material the open reads, the channel `H` made of it would leave unsaid.
+///
+/// The roots the two keys give are one bundle to it, of which a library passes over what holds no
+/// certificate while the rest holds one: each key is judged by itself, as zenoh-pico loads each
+/// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+/// `static z_result_t _z_tls_load_ca_certificate(`), and one the library makes nothing of refuses the
+/// open, or its peers would be verified by fewer authorities than were asked for. A dial only a node
+/// the session finds takes is refused as it is made, by the library's word alone: its material is
+/// judged here, where its keys have names, and the dial left out.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+// Out of line: what each endpoint's locator is read into is let go before the open goes on.
+#[inline(never)]
+pub(crate) fn judge_unsaid<'a, H: wz_capi_coop::tls::HostChannel>(
+    cfg: &crate::config::ConfigState,
+    open: &crate::session::OpenConfig<'a>,
+    read: &crate::session::ReadEndpoints<'a>,
+    tls: &mut wz_platform::tls_material::SessionTls,
+) -> Result<(), crate::result::ZResult> {
+    use wz_platform::tls_material::SessionDial;
+    let refuses_empty = tls.session.refuse_empty_roots;
+    // A library that cannot start refuses the open where its channel is made.
+    let faulty = |keys: &Keys<'_>, ends| {
+        keys.get(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY).is_some()
+            && keys
+                .get(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY)
+                .is_some()
+            && H::start().is_ok()
+            && tell_root_faults::<H>(keys, ends, refuses_empty)
+    };
+    let session = Keys::of_session(cfg);
+    if tls.session.root_ca_pem.is_some() {
+        let (stated, _) = session_ends(cfg, open, read);
+        if faulty(&session, stated) {
+            return Err(crate::result::Z_EINVAL);
+        }
+        let found = Ends {
+            dial: true,
+            listen: false,
+            rooted: false,
+        };
+        if tls.dial == SessionDial::Found
+            && H::start().is_ok()
+            && tell_faults::<H>(&session, found, refuses_empty)
+        {
+            tls.dial = SessionDial::Unread;
+            wz_session_core::diag_warn!("the session dials no node it finds over tls/");
+        }
+    }
+    #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+    if tls
+        .endpoints
+        .iter()
+        .any(|own| own.tls.root_ca_pem.is_some())
+    {
+        each_own_endpoint(open, read, |role, _, own| {
+            if own.merges() && faulty(&Keys::of_endpoint(cfg, own), Ends::of(role)) {
+                return Err(crate::result::Z_EINVAL);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 /// Tell the log that the material `key` was given by has the `fault` the library `refused` it over,
@@ -1407,10 +1544,15 @@ fn read_session_tls<'a>(
     read_session_material(&Keys::of_session(cfg), session_ends(cfg, open, read), tls)?;
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
     {
+        use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
         let mut endpoints = Vec::new();
         each_own_endpoint(open, read, |role, row, own| {
+            let mut text = LocatorText::new();
+            let endpoint = heap_text_copy(own.link_locator(&mut text)?)
+                .filter(|_| endpoints.try_reserve(1).is_ok())
+                .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
             endpoints.push(EndpointTls {
-                endpoint: String::from(own.link_locator(&mut LocatorText::new())?),
+                endpoint,
                 row,
                 role,
                 tls: endpoint_material(cfg, own, role)?,
@@ -1447,7 +1589,8 @@ fn endpoint_material(
         // one that states half of one is.
         Ok(None) if own.is_dtls() => return Err(refused_over(own, LinkKey::Psk)),
         Ok(None) => {}
-        Err(key) => return Err(refused_over(own, key)),
+        Err(PskRefused::Over(key)) => return Err(refused_over(own, key)),
+        Err(PskRefused::NoMemory) => return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
     }
     let read = resolve(&Keys::of_endpoint(cfg, own), Ends::of(role))?;
     tell_left_out(&read, Ends::of(role));
@@ -1613,6 +1756,71 @@ mod tests {
         tls.endpoints
             .iter()
             .find(|own| own.role == role && own.row == row && own.endpoint == handed)
+    }
+
+    /// Each allocation of the reading of a session's material refused alone, at every form it is
+    /// stated in: the material is read whole, or the open is refused for want of memory. The forms
+    /// are certificates by file and by base64, of the session and of an endpoint, one only a found
+    /// node's dial is made of, and a pre-shared key; the CONTROL is the reading whose every
+    /// allocation is given, the last of each. Turned red by a block asked for by a door that ends
+    /// the program, or by a found node's dial left out where memory is why.
+    #[test]
+    fn material_is_read_whole_or_refused_at_each_allocation_refused_alone() {
+        use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+
+        // Any file with a byte in it: a reading looks into none.
+        const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        let own = format!(
+            "tls/127.0.0.1:7447#root_ca_certificate_base64={OWN_B64};enable_mtls=1;\
+             connect_private_key_base64={OWN_B64};connect_certificate_base64={OWN_B64}"
+        );
+        let listener = [
+            (Z_CONFIG_LISTEN_KEY, "tls/0.0.0.0:7447"),
+            (Z_CONFIG_TLS_ENABLE_MTLS_KEY, "1"),
+            (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, FILE),
+            (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, SESSION_B64),
+            (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, FILE),
+            (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, SESSION_B64),
+        ];
+        let forms: &[(&str, &[(u8, &str)])] = &[
+            ("a listener's", &listener),
+            ("an endpoint's own", &[(Z_CONFIG_CONNECT_KEY, &own)]),
+            (
+                "a found node's",
+                &[(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, SESSION_B64)],
+            ),
+            #[cfg(feature = "link-tls-psk")]
+            (
+                "a pre-shared key",
+                &[(
+                    Z_CONFIG_CONNECT_KEY,
+                    "tls/127.0.0.1:7447#psk=000102030405060708090a0b0c0d0e0f;psk_identity=node",
+                )],
+            ),
+        ];
+        for (name, keys) in forms {
+            let cfg = config(keys);
+            let open = crate::session::open_config(&cfg).expect("a mode pico reads");
+            let mut read = crate::session::ReadEndpoints::unread();
+            read.fill(&open, None, false);
+            for given in 0.. {
+                let mut tls = unstated(false);
+                let (answer, reached) = crate::test_heap::refused_at(given, || {
+                    resolve_session_tls(&cfg, &open, &read, &mut tls)
+                });
+                let expected = if reached {
+                    Err(Z_ERR_SYSTEM_OUT_OF_MEMORY)
+                } else {
+                    Ok(())
+                };
+                assert_eq!(answer, expected, "{name}, allocation {given}");
+                if !reached {
+                    assert!(tls.states_material(), "CONTROL: {name}");
+                    assert!(given > 0, "CONTROL: {name} asks for memory");
+                    break;
+                }
+            }
+        }
     }
 
     /// A session's config is read for the twelve keys where it states any one of them, and for none
@@ -2353,6 +2561,31 @@ mod tests {
         assert_eq!(read.dial, SessionDial::Found, "CONTROL");
     }
 
+    /// Roots only a node the session finds is dialled with, and which hold no certificate, leave that
+    /// dial out where they are judged and refuse nothing; the CONTROL's are left to the channel.
+    /// Turned red by [`judge_unsaid`] refusing the open over them, or passing them by.
+    #[test]
+    fn a_found_nodes_dial_is_left_out_over_roots_that_hold_nothing() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use wz_platform::tls_material::SessionDial;
+
+        let judged = |roots: &str| {
+            let roots = STANDARD.encode(roots);
+            let cfg = config(&[(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, &roots)]);
+            let open = crate::session::open_config(&cfg).expect("a mode pico reads");
+            let mut read = crate::session::ReadEndpoints::unread();
+            read.fill(&open, None, false);
+            let mut tls = unstated(true);
+            resolve_session_tls(&cfg, &open, &read, &mut tls).expect("base64 text");
+            assert_eq!(tls.dial, SessionDial::Found);
+            judge_unsaid::<wz_capi_coop::tls::DefaultChannel>(&cfg, &open, &read, &mut tls)
+                .map(|()| tls.dial)
+        };
+        let (cert, _) = wz_host_test_support::localhost_cert_key_pem();
+        assert_eq!(judged(&cert), Ok(SessionDial::Found), "CONTROL");
+        assert_eq!(judged("a note, and no PEM"), Ok(SessionDial::Unread));
+    }
+
     /// A `quic/` link is made of the session's material whatever its locator states, so one
     /// beside an endpoint of its own keys reads the session's. Turned red by [`session_ends`]
     /// asking the `tls/` endpoints alone.
@@ -2618,7 +2851,7 @@ mod tests {
         /// first, or one that drops a trailing digit.
         #[test]
         fn hex_reads_two_digits_a_byte_high_first() {
-            let read = |text| hex_bytes(text).map(|bytes| bytes.to_vec());
+            let read = |text| hex_bytes(text).ok().map(|bytes| bytes.to_vec());
             assert_eq!(read("0aF1"), Some(vec![0x0a, 0xf1]));
             assert_eq!(read(""), Some(Vec::new()));
             assert_eq!(read("abc"), None);

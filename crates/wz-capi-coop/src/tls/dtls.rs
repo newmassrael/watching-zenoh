@@ -16,10 +16,10 @@
 //! their endpoint. A `dtls/` endpoint the config gave no keys and a peer the session found rather
 //! than was told are refused as [`LinkOpenError::Unsupported`], never carried in the clear.
 
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::net::{IpAddr, SocketAddr};
 
+use wz_heap::Block;
 use wz_platform::tls_material::{SessionTls, TlsPsk, TlsRole};
 use wz_runtime_coop::dtls_link::{DtlsLinks, DtlsOpen};
 use wz_runtime_coop::erased_socket::{OneDatagram, OneOf};
@@ -27,6 +27,7 @@ use wz_runtime_coop::link_cells::CountKind;
 use wz_runtime_coop::stream_link::DialPeer;
 use wz_runtime_coop::udp_link::{bind_refused, dialled_socket, DatagramSocket, LinkSocket};
 use wz_runtime_coop::ClockSource;
+use wz_session_core::bounded::heap_copy;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_tls_mbedtls::channel::{Psk, TlsError};
 pub use wz_tls_mbedtls::datagram::{DtlsPort, DtlsSocket, PortMemory};
@@ -38,9 +39,9 @@ use super::{EndpointOwn, HostChannel, HostTlsError, MbedTls};
 /// done ([`DtlsPort`]).
 pub const PORT_SESSIONS: usize = 32;
 
-/// The socket of a host's `dtls/` port over the datagram sockets `U`, whose memory is a box of
+/// The socket of a host's `dtls/` port over the datagram sockets `U`, whose memory is a block of
 /// the host's heap.
-pub type HostPort<U, C> = DtlsPort<U, C, PORT_SESSIONS, Box<PortMemory<U, C, PORT_SESSIONS>>>;
+pub type HostPort<U, C> = DtlsPort<U, C, PORT_SESSIONS, Block<PortMemory<U, C, PORT_SESSIONS>>>;
 
 /// What a `dtls/` link of these holds in the place of the links it wraps: a dial's sealed socket,
 /// or a port's peer's share of the port's socket.
@@ -129,7 +130,12 @@ impl<U: DatagramSocket, C: ClockSource + Clone> HostDtls<U, C> {
                 TlsRole::Dial => &mut made.dials,
                 TlsRole::Listen => &mut made.listens,
             };
-            keys.push(EndpointOwn::of(own, psk.clone()));
+            let psk = TlsPsk {
+                key: psk.key.try_clone().ok_or(HostTlsError::NoMemory)?,
+                identity: heap_copy(&psk.identity).ok_or(HostTlsError::NoMemory)?,
+                takes_tls12: psk.takes_tls12,
+            };
+            EndpointOwn::keep(keys, own, psk).ok_or(HostTlsError::NoMemory)?;
         }
         Ok(made)
     }
@@ -178,7 +184,8 @@ where
     ) -> Result<Self::Port, LinkOpenError> {
         let psk = channel_key(&self.listens, endpoint, row)?;
         let socket = U::bind(&self.net, at).map_err(bind_refused::<U>)?;
-        let memory = Box::new(PortMemory::new(socket, psk, self.clock.clone()));
+        let memory = Block::try_new(PortMemory::new(socket, psk, self.clock.clone()))
+            .map_err(|_| LinkOpenError::NoMemory)?;
         // A key store with no room for the port's cookie key is worth a later try.
         DtlsPort::new(memory).map_err(|_| LinkOpenError::Exhausted)
     }

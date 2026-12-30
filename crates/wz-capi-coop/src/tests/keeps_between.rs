@@ -451,6 +451,8 @@ fn a_look_at_the_keep_alives_reads_the_clock_once_for_each_further_value() {
             );
             reads
         };
-        assert_eq!(reads_of(5), reads_of(1) + 4, "seed {seed:#x}");
+        // Beside another link the frame's first call is judged by one more, where a value follows it.
+        let judged = usize::from(cfg!(wz_step_ends));
+        assert_eq!(reads_of(5), reads_of(1) + 4 + judged, "seed {seed:#x}");
     });
 }

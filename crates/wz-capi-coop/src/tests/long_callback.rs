@@ -67,8 +67,19 @@ fn beside_two(
     sim: &Sim,
     config: impl FnOnce(CoopConfig) -> CoopConfig,
 ) -> (EngineHold<IpEngine>, [StandIn; 2]) {
-    let hosts = [(3, 0xc1), (5, 0xc2)]
-        .map(|(n, zid)| (SocketAddr::from((Ipv4Addr::new(10, 0, 0, n), 7447)), zid));
+    linked_to(sim, config)
+}
+
+/// A session of a link to each of `LINKS` peers, `config` told more of it.
+fn linked_to<const LINKS: usize>(
+    sim: &Sim,
+    config: impl FnOnce(CoopConfig) -> CoopConfig,
+) -> (EngineHold<IpEngine>, [StandIn; LINKS]) {
+    let hosts: [(SocketAddr, u8); LINKS] = core::array::from_fn(|at| {
+        let at = at as u8;
+        let host = Ipv4Addr::new(10, 0, 0, 3 + 2 * at);
+        (SocketAddr::from((host, 7447)), 0xc1 + at)
+    });
     let peers = hosts.map(|(at, zid)| sim.tcp_stand_in(at, zid, CatchAll::None));
     sim.record_writes_from(SESSION_HOST);
     let engine = sim.open_ip(
@@ -83,7 +94,7 @@ fn beside_two(
             })
             .dial(hosts.map(|(at, _)| format!("tcp/{at}"))),
     );
-    sim.steps_until(&engine, 0, "the links", || engine.faces_up() == 2);
+    sim.steps_until(&engine, 0, "the links", || engine.faces_up() == LINKS);
     (engine, peers)
 }
 
@@ -179,7 +190,7 @@ fn a_third_nodes_value_waits_for_a_call_and_not_for_a_flood() {
 
 /// Calls that take long behind one that did not are judged with the next frame: a third node's value
 /// waits for the calls of one frame, and not for those of the frames behind it. Turned red by a step
-/// that judges the first of its calls alone (`StepCalls::JUDGES` at a frame's end).
+/// that judges the first of its calls alone (`StepCalls::frame_over`).
 #[test]
 fn calls_long_behind_a_short_one_hold_a_third_node_for_one_frame() {
     each_seed(|seed| {
@@ -194,9 +205,42 @@ fn calls_long_behind_a_short_one_hold_a_third_node_for_one_frame() {
     });
 }
 
-/// A frame of short calls is judged once beside another link, so it reads the clock no more often than
-/// a frame of one value does, but for what the KeepAlives a read sends itself are looked at by between
-/// two calls. Turned red by a reading behind each call (`StepCalls::read_at`).
+/// A step that hands the one value there was reads the clock beside another link as often as it does in
+/// a session of one link: no input lies behind the call, so nothing ends for it. Turned red by a frame's
+/// end that judges its calls (`DirectSink::end_records`).
+#[test]
+fn a_value_with_nothing_behind_it_is_judged_by_no_reading_of_the_clock() {
+    each_seed(|seed| {
+        assert_eq!(readings_of::<2>(seed), readings_of::<1>(seed));
+    });
+}
+
+/// How often the step of each of three values reads the clock, in a session of `LINKS` links, sent by the
+/// peer of the last: past another's step the read reads it for the links it goes on to
+/// (`Session::step_on`).
+fn readings_of<const LINKS: usize>(seed: u64) -> [usize; 3] {
+    let sim = Sim::new(seed);
+    let (engine, peers) = linked_to::<LINKS>(&sim, |config| config);
+    let calls = Arc::new(Mutex::new(0));
+    let into = calls.clone();
+    subscribe(&engine, FLOOD, move |_| *into.lock().unwrap() += 1);
+    sim.rest(&engine);
+    [1, 2, 3].map(|handed| {
+        peers[LINKS - 1].send(Command::PushBatch(FLOOD, 1));
+        sim.turn();
+        let before = engine.clock_reads();
+        SessionDrive::step_once(&*engine, 0).expect("the session steps");
+        let read = engine.clock_reads() - before;
+        assert_eq!(*calls.lock().unwrap(), handed, "CONTROL: the step's call");
+        sim.rest(&engine);
+        read
+    })
+}
+
+/// A frame of short calls is judged once beside another link, behind the first of its values, so it reads
+/// the clock once more than a frame of one value, which is judged by none, and but for what the
+/// KeepAlives a read sends itself are looked at by between two calls. Turned red by a reading behind each
+/// call (`StepCalls::read_at`).
 #[test]
 fn a_frame_of_short_calls_reads_the_clock_as_one_value_does() {
     const VALUES: u8 = 32;
@@ -234,7 +278,7 @@ fn a_frame_of_short_calls_reads_the_clock_as_one_value_does() {
                 0
             };
             assert!(
-                many <= one + between,
+                many <= one + 1 + between,
                 "{many} readings for {VALUES} values, {one} for one, KeepAlives beside the read: {}",
                 beside.is_some()
             );

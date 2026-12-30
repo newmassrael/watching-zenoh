@@ -32514,8 +32514,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::node_answered`]: of this session's own node by the leg of its own
-    /// queryables, of another by the leg of each face whose link reaches it. None is told of a member of
-    /// a group, whose Finals its group's leg counts together, nor of a node behind another.
+    /// queryables, of another by the leg of each face whose link reaches it and by its own Final in each
+    /// group it is a member of. None is told of a node behind another, nor of a member while any node
+    /// came since `since`, as nothing says which of a group's members came before it.
     // Read under the lock a Final is read and a call of a get is begun under.
     #[cfg(all(feature = "advanced", feature = "query"))]
     #[cold]
@@ -32532,11 +32533,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         };
         let core = &mut held.0;
+        /// The tag of a link's peer, and of the session's own queryables.
+        #[cfg(any(feature = "listen", feature = "local-queryable", wz_own_snapshot))]
+        const LINK: u64 = 0;
         // None says that it was asked.
-        let mut heard = FaceHeard::InPart;
+        #[cfg_attr(
+            not(any(
+                feature = "listen",
+                feature = "group",
+                feature = "local-queryable",
+                wz_own_snapshot
+            )),
+            allow(unused_mut)
+        )]
+        let mut heard = None;
         #[cfg(any(feature = "local-queryable", wz_own_snapshot))]
         if names_node(self.zid.as_slice(), node) {
-            heard = tables_mut(&mut core.app).heard_of_face(owner, registry::LOCAL_PLACE);
+            let own = tables_mut(&mut core.app).heard_of_face(owner, registry::LOCAL_PLACE, LINK);
+            heard = Some(own);
         }
         #[cfg(feature = "listen")]
         for (at, place) in core.faces.placed() {
@@ -32550,21 +32564,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let asked = count != 0 && (after == 0 || after > u32::MAX / 2);
             #[cfg(wz_asks_again)]
             let asked = asked && !place.facts.is_unasked();
-            heard = if asked {
-                tables_mut(&mut core.app).heard_of_face(owner, at)
+            heard = Some(if asked {
+                tables_mut(&mut core.app).heard_of_face(owner, at, LINK)
             } else {
                 FaceHeard::InPart
-            };
-            if heard != FaceHeard::Whole {
+            });
+            if heard != Some(FaceHeard::Whole) {
                 break;
             }
         }
-        #[cfg(not(any(feature = "listen", feature = "local-queryable", wz_own_snapshot)))]
-        let _ = (owner, node, since, names_node);
-        if heard == FaceHeard::BehindACall {
+        #[cfg(feature = "group")]
+        for group in groups_of(&core.faces).joins() {
+            if group.has_ended() {
+                continue;
+            }
+            for (row, member) in group.members() {
+                if heard.is_some_and(|heard| heard != FaceHeard::Whole) {
+                    break;
+                }
+                if !names_node(member.zid.as_slice(), node) {
+                    continue;
+                }
+                let every_one_asked = core.engine.get_room.nodes_came() == since;
+                let tag = group::member_tag(row).filter(|_| every_one_asked);
+                heard = Some(tag.map_or(FaceHeard::InPart, |tag| {
+                    tables_mut(&mut core.app).heard_of_face(owner, group.at(), tag)
+                }));
+            }
+        }
+        #[cfg(not(any(
+            feature = "listen",
+            feature = "group",
+            feature = "local-queryable",
+            wz_own_snapshot
+        )))]
+        let _ = (owner, node, names_node);
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let _ = since;
+        if heard == Some(FaceHeard::BehindACall) {
             core.engine.get_room.awaits_call();
         }
-        heard == FaceHeard::Whole
+        heard == Some(FaceHeard::Whole)
     }
 
     /// The session's [`SessionApi::links_moved`]: the links' own count above, and below it the
