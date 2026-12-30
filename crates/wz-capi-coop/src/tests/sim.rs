@@ -2118,6 +2118,33 @@ impl Net {
         first.is_some()
     }
 
+    /// The addresses of the host `name` names, written to `found`, and how many: one written as an
+    /// address is read and looked up nowhere, as a host's resolver does. The world's work: what it
+    /// allocates is not the session's.
+    fn resolve(
+        &self,
+        name: &wz_runtime_coop::locator_text::NamedHost<'_>,
+        found: &mut [SocketAddr],
+    ) -> usize {
+        uncounted(|| {
+            let written = name.host().parse().ok();
+            let mut state = self.state();
+            let said: &[IpAddr] = match state.named.get_mut(name.host()) {
+                Some((0, hosts)) => hosts,
+                Some((unanswered, _)) => {
+                    *unanswered -= 1;
+                    &[]
+                }
+                None => written.as_slice(),
+            };
+            found
+                .iter_mut()
+                .zip(said)
+                .map(|(place, host)| *place = SocketAddr::new(*host, name.port()))
+                .count()
+        })
+    }
+
     /// The datagrams sent to `at` since the network was made, whether or not an end was bound there
     /// to take them.
     fn addressed_to(&self, at: SocketAddr) -> usize {
@@ -3838,12 +3865,13 @@ impl crate::LinksEntropy for DialLinks {
 impl SessionLinks<crate::LinkCount> for DialLinks {
     const RESOLVES: bool = true;
 
+    // The network of its own links, not the thread's: a read of any thread dials again.
     fn resolve(
         &self,
         name: &wz_runtime_coop::locator_text::NamedHost<'_>,
         found: &mut [SocketAddr],
     ) -> usize {
-        <WorldSocket<true> as DatagramSocket>::resolve(name, found)
+        self.links.net.resolve(name, found)
     }
 
     type Body = SimBody;
@@ -4266,25 +4294,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         name: &wz_runtime_coop::locator_text::NamedHost<'_>,
         found: &mut [SocketAddr],
     ) -> usize {
-        uncounted(|| {
-            // A host written as an address is read and looked up nowhere, as a host's resolver does.
-            let written = name.host().parse().ok();
-            let net = WORLD.with(World::net);
-            let mut state = net.state();
-            let said: &[IpAddr] = match state.named.get_mut(name.host()) {
-                Some((0, hosts)) => hosts,
-                Some((unanswered, _)) => {
-                    *unanswered -= 1;
-                    &[]
-                }
-                None => written.as_slice(),
-            };
-            found
-                .iter_mut()
-                .zip(said)
-                .map(|(place, host)| *place = SocketAddr::new(*host, name.port()))
-                .count()
-        })
+        WORLD.with(World::net).resolve(name, found)
     }
 
     #[cfg(feature = "fragment-pacing")]

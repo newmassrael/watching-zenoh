@@ -3626,12 +3626,16 @@ mod searches {
             let (listener, peer) = a_listener_and(sim, WhatAmI::Peer, 100, 60_000);
             sim.spend_idle_waits();
             let before = peer.seen(|s| s.subscribers.len());
-            let (held, let_go, gone) = (Parker::new(), Parker::new(), Arc::new(Parker::new()));
+            let (held, let_go) = (Parker::new(), Parker::new());
+            let (gone, over) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
             let rested = Arc::new(AtomicUsize::new(0));
             let rested_us = Arc::new(AtomicU64::new(0));
             let engine: &IpEngine = &listener;
             scope(|threads| {
-                let holding = threads.spawn(|| hold(engine, &held, &let_go));
+                let holding = threads.spawn(|| {
+                    hold(engine, &held, &let_go);
+                    over.unpark();
+                });
                 held.park();
                 let declaring = threads.spawn(|| {
                     engine
@@ -3651,9 +3655,10 @@ mod searches {
                     wz_host_sync::yield_now();
                 }
                 // The read's first wait at rest once it was told of the holder lets both sends end:
-                // the holder's, and the declaration's own, which takes the place after it.
+                // the holder's, which wakes the read once the place is free again, and the
+                // declaration's own, which may take the place before that wake.
                 let owing = listener.clone();
-                let (came, resting) = (gone.clone(), rested.clone());
+                let (came, woke, resting) = (gone.clone(), over.clone(), rested.clone());
                 let (clock, rests_at) = (sim.clock(), rested_us.clone());
                 sim.beside_idle_wait(
                     move || owing.face_waits_for_place(0),
@@ -3661,6 +3666,7 @@ mod searches {
                         rests_at.store(clock.now_us(), Ordering::SeqCst);
                         resting.fetch_add(1, Ordering::SeqCst);
                         came.park();
+                        woke.park();
                     },
                 );
                 let_go.unpark();
