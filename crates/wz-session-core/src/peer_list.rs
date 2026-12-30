@@ -672,7 +672,8 @@ mod walk {
     }
 
     impl Group {
-        /// The group with what nothing after it reads left out, so states that go on alike are one.
+        /// The group with what nothing after it reads left out and its nodes in one order, so states
+        /// that go on alike are one.
         fn plain(mut self) -> Self {
             let opened = self.opened();
             for node in &mut self.nodes {
@@ -685,7 +686,29 @@ mod walk {
                 node.lost &= node.kind.says() == Said::Silent;
                 node.joined |= opened;
             }
+            self.nodes.sort_unstable();
             self
+        }
+
+        /// The group in one number, which no other group has.
+        fn packed(&self) -> u64 {
+            let bit = |bits: u64, set: bool| bits << 1 | u64::from(set);
+            let nodes = self.nodes.iter().fold(0, |bits, node| {
+                let bits = bits << 10 | (node.kind as u64) << 8 | u64::from(node.word);
+                [
+                    node.up,
+                    node.known,
+                    node.spoke,
+                    node.told,
+                    node.lost,
+                    node.joined,
+                    node.met,
+                ]
+                .into_iter()
+                .fold(bits, bit)
+            });
+            let bits = [self.moved, self.all, self.by_number];
+            bits.into_iter().fold(nodes, bit) << 4 | self.now << 2 | self.from
         }
 
         fn opened(&self) -> bool {
@@ -912,7 +935,7 @@ mod walk {
         }
         let events = Group::events();
         while let Some(group) = next.pop().map(Group::plain) {
-            if !seen.insert(group) {
+            if !seen.insert(group.packed()) {
                 continue;
             }
             if !group.reads_all() {
