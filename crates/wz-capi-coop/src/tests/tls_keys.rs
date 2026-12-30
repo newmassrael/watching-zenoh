@@ -69,7 +69,7 @@ fn listening(sim: &Sim, own: &[&CapiTlsConfig]) -> (EngineHold<Engine>, Vec<Stri
             role: TlsRole::Listen,
             row,
             endpoint: ANY.to_owned(),
-            tls: (*tls).clone(),
+            tls: tls.try_clone().expect("the heap has room"),
             dials: true,
             handshake_timeout_ms: None,
         })
@@ -101,7 +101,7 @@ fn dialling(
         })
         .dial(vec![endpoint.to_owned()]);
     let tls = SessionTls {
-        session: material.clone(),
+        session: material.try_clone().expect("the heap has room"),
         ..SessionTls::default()
     };
     open(sim, SESSION_HOST, config, &tls)
@@ -160,7 +160,7 @@ fn a_dial_told_to_close_at_expiry_ends_its_tls_link_when_the_listeners_chain_doe
             let material = super::tls_material_ending(Some(ends_at));
             let closing = CapiTlsConfig {
                 close_link_on_expiration: true,
-                ..material.clone()
+                ..material.try_clone().expect("the heap has room")
             };
             let sim = Sim::new(seed);
             let (listener, bound) = listening(&sim, &[&material]);
