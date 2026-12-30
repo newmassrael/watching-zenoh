@@ -98,7 +98,9 @@ use crate::erased_socket::{
 };
 use crate::link_storage::{RxRegion, TxRegion, Unwritten};
 use crate::read_right::ReadRight;
-use crate::session_drive::{AfterUnit, CloseClock, CloseTurn, HeldUnit, LinkProto, PostedRead};
+use crate::session_drive::{
+    AfterUnit, CloseClock, CloseTurn, HeldUnit, LinkProto, PostedRead, CLOSE_OVER_US,
+};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::{LinkWait, WaitOn};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -2593,6 +2595,8 @@ mod stream_state {
     use super::ReadingThrough;
     #[cfg(feature = "close-tells-peers")]
     use super::CLOSE_BYTES;
+    #[cfg(feature = "link-loss-count")]
+    use super::CLOSE_ENDED;
     use super::{Lost, StreamFraming, TxHold, CLOSE_BEGINS_AT, CLOSE_UNTIMED};
     #[cfg(feature = "close-tells-peers")]
     use crate::atomic::AtomicU16;
@@ -2645,7 +2649,8 @@ mod stream_state {
         /// half of [`Self::quiet`]). Before it, when the session's look first found the stream taking
         /// nothing of what it is owed ([`Self::nothing_taken_ms`]): a session looks at no link told
         /// its end, and the close hears its peer anew at its first count whatever the word held
-        /// ([`Self::quiet_from_us`]), so neither reads what the other wrote.
+        /// ([`Self::quiet_from_us`]), so neither reads what the other wrote. Once the close ended,
+        /// whether it left its peer unread (`Self::take_unread`), which nothing asks before.
         counted: AtomicU32,
         /// The Close the link keeps for its ring of one record until the frame in it is written
         /// ([`Self::keep_close`]), its header first: none at zero, which no Close's header is.
@@ -2804,6 +2809,25 @@ mod stream_state {
             let moved = self.counted.load(Ordering::Relaxed) != sum;
             self.counted.store(sum, Ordering::Relaxed);
             moved
+        }
+
+        /// Keep, as the close ends under `_tx`, whether its peer was left `unread`
+        /// ([`Self::take_unread`]).
+        #[cfg(feature = "link-loss-count")]
+        pub(in crate::stream_link) fn leave_unread(&self, _tx: &TxHold<'_, C>, unread: bool) {
+            self.counted.store(u32::from(unread), Ordering::Relaxed);
+        }
+
+        /// Whether the link's close, once it ended, left a peer that lived and had not ended its
+        /// stream, told once ([`Self::leave_unread`]).
+        #[cfg(feature = "link-loss-count")]
+        pub(in crate::stream_link) fn take_unread(&self) -> bool {
+            self.close_due_us.load(Ordering::Relaxed) == CLOSE_ENDED
+                && self.counted.load(Ordering::Relaxed) != 0
+                && {
+                    self.counted.store(0, Ordering::Relaxed);
+                    true
+                }
         }
 
         /// The link waits for its stream no more.
@@ -5706,6 +5730,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.tx.take_unwritten()
     }
 
+    /// Whether the link's close came to its limit with its peer living and its stream not ended,
+    /// since this was last asked ([`BoxedLinkDriver::take_unread`]).
+    #[cfg(feature = "link-loss-count")]
+    pub(crate) fn take_unread(&self) -> bool {
+        self.stream().is_some_and(|state| state.take_unread())
+    }
+
     // A batch a window filled is left in the ring unwritten while the ring has room behind it for
     // another (`TxRegion::park`), so the batches of a window leave in one write of the stream
     // (`StreamSocket::write_gather`): once the ring has no such room, once a frame that may not
@@ -6165,7 +6196,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let waits = now_us < done_by_us;
         if now_us < due_us && waits {
             // Never one of the two marks: a due at the end of the clock waits as long.
-            state.set_close_due_us(&tx, due_us.min(CLOSE_ENDED - 1));
+            state.set_close_due_us(&tx, due_us.min(CLOSE_OVER_US));
             let due_us = due_us.min(done_by_us);
             return if undelivered || !wrote.done {
                 CloseTurn::Owes { due_us }
@@ -6177,7 +6208,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if state.begin_shutdown(&tx) {
             self.stream_socket().shutdown();
         }
-        let gave_up = shaped && (waits || !wrote.done);
+        // An earlier turn found the peer living, and this one, by a clock's end, whether it is there.
+        let over = now_us == CLOSE_OVER_US;
+        let lives = if over { done_by_us != 0 } else { waits };
+        let gave_up = shaped && (lives || !wrote.done);
         self.end(if gave_up {
             LostCause::CloseExpired
         } else {
@@ -6189,7 +6223,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             tell_peer_unread(unwritten);
         }
         #[cfg(feature = "link-loss-count")]
-        let _ = unwritten;
+        {
+            let _ = unwritten;
+            // A wait for room alone, which is shorter than the limit, ends past it.
+            let limit = now_us <= CLOSE_OVER_US;
+            state.leave_unread(&tx, shaped && lives && limit && !self.error.held());
+        }
         state.set_close_due_us(&tx, CLOSE_ENDED);
         CloseTurn::Ended
     }

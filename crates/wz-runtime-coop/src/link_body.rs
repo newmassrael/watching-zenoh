@@ -342,6 +342,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.take_unwritten())
     }
 
+    #[cfg(feature = "link-loss-count")]
+    fn take_unread(&self) -> bool {
+        on_flow!(self, flow => flow.take_unread())
+    }
+
     // A stream leaves a batch a window filled in its ring while the ring has room for another, to
     // write the batches of the window in one write; a datagram socket takes each datagram whole at
     // its send, and an added link is asked as it is made.
