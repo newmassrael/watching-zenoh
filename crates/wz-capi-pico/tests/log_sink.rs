@@ -1091,28 +1091,35 @@ fn a_statement_of_a_link_never_opened_tells_the_sink_its_endpoint() {
     let kept = Kept::leaked();
     set(kept);
     assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
-    let opened = open_stating(&[(Z_CONFIG_CONNECT_KEY, c"tcp/192.0.2.1:7447")], |config| {
-        // SAFETY: a zeroed struct the library fills, and the open's own config, live for the call.
-        unsafe {
-            let mut settings: zext_link_settings_t = std::mem::zeroed();
-            settings.struct_size = std::mem::size_of::<zext_link_settings_t>();
-            zext_link_settings_default(&mut settings);
-            settings.lease_ms = 4_000;
-            let elsewhere = c"tcp/192.0.2.9:7447".as_ptr();
-            assert_eq!(
-                zext_config_set_link_settings(config, elsewhere, &settings),
-                Z_OK
-            );
-        }
-    });
-    assert_eq!(opened, Z_ERR_CONFIG_INVALID_VALUE);
+    const DIALLED: &CStr = c"tcp/192.0.2.1:7447";
+    let stating = |endpoint: &CStr, state: fn(&mut zext_link_settings_t)| {
+        open_stating(&[(Z_CONFIG_CONNECT_KEY, DIALLED)], |config| {
+            // SAFETY: a zeroed struct the library fills, and the open's own config, live for the
+            // call.
+            unsafe {
+                let mut settings: zext_link_settings_t = std::mem::zeroed();
+                settings.struct_size = std::mem::size_of::<zext_link_settings_t>();
+                zext_link_settings_default(&mut settings);
+                state(&mut settings);
+                assert_eq!(
+                    zext_config_set_link_settings(config, endpoint.as_ptr(), &settings),
+                    Z_OK
+                );
+            }
+        })
+    };
+    let elsewhere = stating(c"tcp/192.0.2.9:7447", |settings| settings.lease_ms = 4_000);
+    assert_eq!(elsewhere, Z_ERR_CONFIG_INVALID_VALUE);
+    let groups = stating(DIALLED, |settings| settings.join_interval_ms = 500);
+    assert_eq!(groups, Z_ERR_CONFIG_INVALID_VALUE);
     assert_eq!(
         kept.messages("session"),
-        [(
-            ZEXT_LOG_LEVEL_WARN,
-            "z_open: the config states a link to tcp/192.0.2.9:7447 and names no such endpoint"
-                .to_owned()
-        )]
+        [
+            "z_open: the config states a link to tcp/192.0.2.9:7447 and names no such endpoint",
+            "what the config states for the link of endpoint 0 to dial is refused: it states the \
+             interval between Joins, which is not for it to state",
+        ]
+        .map(|line| (ZEXT_LOG_LEVEL_WARN, line.to_owned()))
     );
     unset();
 }
