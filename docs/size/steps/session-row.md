@@ -311,5 +311,5 @@ in `src/tests/redial_heap.rs`) counted the row in the first and not in the secon
 open of one endpoint counted 8 and the open of three 7, and the claim given back by the first is
 what the second took. The row is the process's table's, taken at most once for an open and
 whatever its endpoints, and whether an open takes it is decided by the opens of every test of the
-process, so `open_counted` sets it apart: `RowClaim::rows_taken_here` counts the rows of the heap
-the calling thread's claims took, in the crate's test builds only.
+process, so in the crate's test builds the block is left out of what the thread is counted
+(`GrownPlaces::take`).
