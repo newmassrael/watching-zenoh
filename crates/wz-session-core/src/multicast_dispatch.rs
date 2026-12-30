@@ -7794,6 +7794,7 @@ mod tests {
     /// (`AskAgain::joined`), or by one that goes on once answered (`MulticastDispatcher::note_answered`).
     #[test]
     fn what_no_answer_ends_is_asked_again_by_the_lease_and_ends_with_it() {
+        use alloc::vec::Vec;
         const LEASE_MS: u64 = 8_000;
         let asked_at = |begins_again: bool, answers_at: Option<usize>| {
             let mut d = running_dispatcher::<2>(LEASE_MS);
