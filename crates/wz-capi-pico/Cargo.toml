@@ -871,8 +871,9 @@ transfer-endpoint = [
 # appears and orders the replies against its live samples. wz's own, off as the reference build is,
 # part of the unstable surface. The ring and the round are `wz-session-core`'s and the admission of
 # a reply to the judge is `wz-app-frame`'s. A publisher answers with a queryable and a subscriber
-# asks with a get, hears its publishers through the declaration watch and judges with the receiving
-# judge, so it selects all four; the engine tells its links the subscriber before a publisher is
+# asks with a get, whose end tells it its own deadline from an error a publisher answered, hears its
+# publishers through the declaration watch and judges with the receiving judge, so it selects all
+# of them; the engine tells its links the subscriber before a publisher is
 # asked, and runs what a publisher held once an answer's Final left, with its own `replay-cache`,
 # selected here. Its state is under the doors' lock and its deadlines on the library's clock, so it
 # selects no `std`.
@@ -881,6 +882,7 @@ replay-cache = [
     "query",
     "queryable",
     "get-to-peer",
+    "get-options",
     "remote-declaration-watch",
     "e2e-receiver",
     "publication-options",

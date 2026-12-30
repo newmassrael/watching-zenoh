@@ -29,7 +29,9 @@
 //! passes first, or once every query ended where one of them ended with an error. Both deadlines are the caller's data: the PROGRESS deadline is counted again from
 //! every reply, the ROUND deadline from the round's start (and, before any publisher was asked,
 //! from the subscriber's creation). A reply of an abandoned round's query is LATE: it is not
-//! judged. A publisher asked once the subscriber is live starts a round of its own.
+//! judged. A query its asker ends at the round deadline ends the round so too
+//! ([`ReplaySubscriber::timed_out`]), so a program that polls late is told the same. A publisher asked
+//! once the subscriber is live starts a round of its own.
 //!
 //! # Live samples against the replay
 //!
@@ -285,7 +287,15 @@ impl Mark {
 
     /// Whether `limit` ticks have passed from the base to `now`; never when it has no base.
     fn passed(&self, now: u32, limit: u32) -> bool {
-        self.base.is_some_and(|base| elapsed(now, base, limit))
+        self.overdue(now, limit).is_some()
+    }
+
+    /// How many ticks before `now` the `limit` ticks from the base had passed; `None` when they have
+    /// not.
+    fn overdue(&self, now: u32, limit: u32) -> Option<u32> {
+        self.base
+            .filter(|&base| elapsed(now, base, limit))
+            .map(|base| now.wrapping_sub(base).wrapping_sub(limit))
     }
 }
 
@@ -397,8 +407,12 @@ impl<'a> ReplaySubscriber<'a> {
             self.progress.arm(now);
         }
         if duties.has(RoundBinding::ABANDON) {
-            // Of two deadlines passed at once, the progress is said: no reply came for all of it.
-            let still = now.is_some_and(|at| self.progress.passed(at, self.deadlines.progress));
+            // Of two deadlines passed, the one that passed first, which the round would have ended at
+            // had it been judged then; of two at once the progress: no reply came for all of it.
+            let still = now.is_some_and(|at| {
+                let progress = self.progress.overdue(at, self.deadlines.progress);
+                progress.is_some() && progress >= self.round.overdue(at, self.deadlines.round)
+            });
             let cause = match event {
                 ReplayRoundEvent::HoldFull => &mut self.counts.abandoned_hold_full,
                 ReplayRoundEvent::QueriesShort => &mut self.counts.abandoned_query_failed,
@@ -632,6 +646,21 @@ impl<'a> ReplaySubscriber<'a> {
         };
         if row.state == ASKED && row.flags & ABANDONED == 0 {
             self.short = true;
+        }
+    }
+
+    /// The query of row `slot`, which its caller asked to last the round deadline at most, came to that
+    /// end at `now`: the round's time has passed, whether or not a poll came by, and the round is
+    /// abandoned as [`Self::poll`] abandons it, whatever this clock says. No error a publisher
+    /// answered, which is [`Self::reply_failed`]'s. One of an abandoned round, or of no row in flight,
+    /// changes nothing. The caller then tells the query's end ([`Self::query_ended`]).
+    pub fn timed_out(&mut self, slot: usize, now: Option<u32>) {
+        let of_round = self
+            .slots
+            .get(slot)
+            .is_some_and(|row| row.state == ASKED && row.flags & ABANDONED == 0);
+        if of_round {
+            self.drive(ReplayRoundEvent::DeadlinePassed, now);
         }
     }
 
@@ -1227,9 +1256,47 @@ mod tests {
         assert_eq!(sub.counts().abandoned(), 1, "the deadline's alone");
     }
 
+    /// A query that came to the end its caller gave it ends its round by the round's time, also where
+    /// this clock tells less, and before an error said of it is read; its hold is released then, and the
+    /// round's other query is late. One of an abandoned round, or of no query in flight, ends nothing.
+    /// Turned red by such an end read as a publisher's error, or counted a second time.
+    #[test]
+    fn a_query_that_timed_out_ends_its_round_by_the_rounds_time() {
+        let mut store = Store::new(2, 2, 4);
+        let mut sub = store.subscriber(4, Quota::at_most(2), LiveBeforeAnswer::HoldBack);
+        assert_eq!(sub.appeared(A, 1, Some(0)), Ok(Some(0)));
+        assert_eq!(sub.appeared(B, 2, Some(1)), Ok(Some(1)));
+        assert_eq!(sub.live(b"live"), LiveFate::Held);
+        for at in (40..=360).step_by(40) {
+            assert_eq!(sub.reply(0, Some(at)), ReplyFate::Judge);
+        }
+        sub.reply_failed(0);
+        sub.timed_out(0, Some(399));
+        assert_eq!(sub.phase(), Phase::Abandoned);
+        assert_eq!(released(&mut sub), [b"live"]);
+        assert_eq!(sub.query_ended(0, Some(399)), None);
+        assert_eq!(sub.reply(1, Some(400)), ReplyFate::Late);
+        sub.timed_out(1, Some(401));
+        sub.timed_out(7, Some(401));
+        assert_eq!(sub.query_ended(1, Some(401)), None);
+        let counts = sub.counts();
+        assert_eq!((counts.abandoned(), counts.abandoned_round_time), (1, 1));
+
+        assert_eq!(sub.appeared(A, 1, Some(500)), Ok(Some(0)));
+        sub.timed_out(0, Some(900));
+        assert_eq!(sub.query_ended(0, Some(900)), None);
+        assert_eq!(sub.counts().abandoned_no_progress, 1, "no reply came");
+
+        assert_eq!(sub.appeared(A, 1, Some(1000)), Ok(Some(0)));
+        sub.timed_out(0, None);
+        assert_eq!(sub.query_ended(0, None), None);
+        assert_eq!(sub.counts().abandoned_round_time, 2, "with no clock");
+        assert_eq!(sub.counts().abandoned(), 3);
+    }
+
     /// Each abandoned round is counted under what ended it, and under nothing else; a round that ended
     /// whole, and a subscriber that went live before anyone was asked, are counted under none. Of two
-    /// deadlines passed by one poll the progress is said. Turned red by a cause counted as another, or
+    /// deadlines passed by one poll the one that passed first is said. Turned red by a cause counted as another, or
     /// by a round counted twice.
     #[test]
     fn an_abandoned_round_is_counted_under_what_ended_it() {
@@ -1277,15 +1344,26 @@ mod tests {
         sub.query_ended(0, Some(3401));
         assert_eq!(by(&sub), [2, 1, 1, 0]);
 
+        // A poll that comes late says which of the two passed first.
+        for (last, counted) in [(3860, [2, 2, 1, 0]), (3500, [3, 2, 1, 0])] {
+            sub.appeared(A, 1, Some(3500)).unwrap();
+            for at in (3500..=last).step_by(40) {
+                assert_eq!(sub.reply(0, Some(at)), ReplyFate::Judge);
+            }
+            assert!(sub.poll(Some(3990)), "90 past the round's time");
+            sub.query_ended(0, Some(3991));
+            assert_eq!(by(&sub), counted);
+        }
+
         sub.appeared(A, 1, Some(4000)).unwrap();
         sub.reply_failed(0);
         sub.query_ended(0, Some(4001));
-        assert_eq!(by(&sub), [2, 1, 1, 1]);
+        assert_eq!(by(&sub), [3, 2, 1, 1]);
 
         sub.appeared(A, 1, Some(5000)).unwrap();
         sub.query_ended(0, Some(5001));
         assert_eq!(sub.phase(), Phase::Live);
-        assert_eq!(by(&sub), [2, 1, 1, 1], "CONTROL: whole");
+        assert_eq!(by(&sub), [3, 2, 1, 1], "CONTROL: whole");
 
         let mut store = Store::new(1, 0, 0);
         let mut sub = store.subscriber(0, Quota::at_most(1), LiveBeforeAnswer::Deliver);
