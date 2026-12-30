@@ -3398,6 +3398,58 @@ mod lent_tests {
         );
     }
 
+    /// An Interest whose peer filled the key arena is refused its row, as the peer's declarations are,
+    /// while one of the session's own keys finds room. Turned red by an Interest kept as the session's
+    /// own keys are, with which a peer takes what its declarations leave.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "interest-future"
+    ))]
+    #[test]
+    fn a_peers_interest_takes_none_of_the_room_its_declarations_leave() {
+        use crate::pubsub::SubscriberTable;
+        use crate::sink::BoxedSink;
+
+        let keys = keys(1_024);
+        pools(4, keys);
+        let mut tables = PeerTables::<Lent>::lent(
+            &mut arena(1 << 16),
+            keys,
+            rows(1),
+            &SessionLimits::defaults(),
+        )
+        .expect("the arena has the rows");
+        let theirs: std::vec::Vec<_> = (0..)
+            .map_while(|n| {
+                crate::id_map::peer_key_text_within::<Lent>(
+                    &tables.keys,
+                    &std::format!("demo/{n:0>3}"),
+                    SessionLimits::defaults().max_keyexpr_bytes_held(),
+                )
+                .ok()
+            })
+            .collect();
+        let used = keys.counts().used;
+        assert!(used > 1_024 / 8 * 7, "CONTROL: the arena is nearly full");
+        let mut table = SubscriberTable::<BoxedSink>::default();
+        table.respond_to_subscriber_interest_borrowed(
+            crate::table_view::TableViewMut::new(&mut tables.subscribers, &tables.keys),
+            crate::pubsub::SubInterestAsk {
+                interest_id: 7,
+                pattern: Some("ask/**"),
+                aggregate: false,
+                current: true,
+                future: true,
+            },
+            &crate::declare_reply_sink::Unanswered,
+        );
+        assert_eq!(keys.counts().used, used, "the Interest took none of it");
+        assert!(keys.key("demo/own").is_ok(), "the session's own does");
+        drop(theirs);
+    }
+
     /// The table a peer's subscriber declarations are dispatched through.
     #[cfg(all(
         feature = "alloc",
