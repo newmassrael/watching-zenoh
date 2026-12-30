@@ -256,6 +256,17 @@ impl FateCell {
     }
 }
 
+/// Of a snapshot, that each of the session's own tokens was handed to it ([`GetRow::own_tokens_handed`]):
+/// one past no row the build's table of entities holds.
+#[cfg(feature = "liveliness-get")]
+const OWN_TOKENS_HANDED: u16 = u16::MAX;
+
+#[cfg(feature = "liveliness-get")]
+const _: () = assert!(
+    super::SUBSCRIBER_ROWS < OWN_TOKENS_HANDED as usize,
+    "a row of the table of entities is one the own tokens' walk cannot name"
+);
+
 /// The members of a group that owe a get nothing more, by their tags
 /// ([`crate::driver_loop::InPlaceRecord::sender`]): a bit for each of the first rows of the group's
 /// member table, as many as lie in what the get's row had to spare.
@@ -284,7 +295,8 @@ impl MembersOver {
 
     /// Where the bit of the member tagged `sender` lies: past the bits for a tag that has none.
     fn at(sender: u64) -> (usize, u8) {
-        let row = sender.checked_sub(1).map(usize::try_from);
+        let row = crate::wire_id::sender_tag(sender).checked_sub(1);
+        let row = row.map(usize::try_from);
         let row = row.and_then(Result::ok).unwrap_or(usize::MAX);
         (row / 8, 1 << (row % 8))
     }
@@ -308,9 +320,12 @@ pub struct GetRow<Key, Cb, L> {
     /// Whether a reply is handed with its timestamp (`entity-timestamp-opt-in`), read once as the
     /// get is asked.
     pub(super) expose: bool,
-    /// The request id a query's legs carry that is not its handle's
-    /// (`crate::wire_id::NarrowRequests`); 0 for one that carries its handle's, and for a snapshot.
-    pub(super) narrow: u16,
+    /// Of a query, the request id its legs carry that is not its handle's
+    /// (`crate::wire_id::NarrowRequests`), 0 for one that carries its handle's ([`Self::narrow`]).
+    /// Of a snapshot, how far the session's own tokens were handed to it: 0 where they do not
+    /// answer it, one past the row of the table of entities they are read on from, and
+    /// [`OWN_TOKENS_HANDED`] ([`Self::own_tokens_ahead`]).
+    pub(super) beside: u16,
     /// The members of the first group it was asked of that owe it nothing, their Final read or met
     /// since it was asked: a bit for each of the first rows of the group's member table. One past
     /// them, or of another group, is taken to owe while its group does.
@@ -330,10 +345,6 @@ pub struct GetRow<Key, Cb, L> {
     /// The one node whose replies and Final the get takes; `None` for every face it owes a leg.
     #[cfg(feature = "addressed-gets")]
     pub(super) answerer: Option<crate::session_zid::SessionZid>,
-    /// Whether a snapshot is answered by the session's own tokens too; false for one addressed to
-    /// another node, and for a query.
-    #[cfg(all(feature = "liveliness-get", feature = "addressed-gets"))]
-    pub(super) own_tokens: bool,
     /// What completes the timestamp stack of each reply as it is admitted, ahead of the
     /// consolidation that may hold it, when the get's options state it.
     #[cfg(feature = "pubsub-ts-stack")]
@@ -379,7 +390,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             until,
             fate: FateCell::standing(),
             expose,
-            narrow: 0,
+            beside: 0,
             #[cfg(feature = "session-multicast")]
             members_over: MembersOver::NONE,
             asked: 0,
@@ -390,8 +401,6 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             held: crate::reply_hold::HeldChainCell::default(),
             #[cfg(feature = "addressed-gets")]
             answerer: None,
-            #[cfg(all(feature = "liveliness-get", feature = "addressed-gets"))]
-            own_tokens: false,
             #[cfg(feature = "pubsub-ts-stack")]
             arrival: None,
             owner: None,
@@ -525,11 +534,43 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         self.expose || !crate::timestamp_visibility::HIDES
     }
 
-    /// Whether the session's own tokens answer the get too, a snapshot's
-    /// (`SessionTables::answer_by_own_tokens`).
-    #[cfg(all(feature = "liveliness-get", feature = "addressed-gets"))]
-    pub fn answered_by_own_tokens(&self) -> bool {
-        self.own_tokens
+    /// The request id a query's legs carry that is not its handle's, 0 for one whose legs carry
+    /// its handle's and for a snapshot, which no request asks.
+    pub(super) fn narrow(&self) -> u16 {
+        if self.is_query() {
+            self.beside
+        } else {
+            0
+        }
+    }
+
+    /// The row of the table of entities the session's own tokens are read on from for a snapshot
+    /// they answer (`SessionTables::answer_by_own_tokens`), whichever thread hands the next;
+    /// `None` once every one was handed, and for a get they do not answer.
+    #[cfg(feature = "liveliness-get")]
+    pub fn own_tokens_ahead(&self) -> Option<usize> {
+        match self.beside {
+            0 | OWN_TOKENS_HANDED => None,
+            _ if self.is_query() => None,
+            past => Some(usize::from(past).wrapping_sub(1)),
+        }
+    }
+
+    /// Whether the session's own tokens answered the get, a snapshot, each of them handed by now.
+    #[cfg(feature = "liveliness-get")]
+    pub fn own_tokens_handed(&self) -> bool {
+        self.beside == OWN_TOKENS_HANDED && !self.is_query()
+    }
+
+    /// The session's own tokens answer the get, a snapshot, those of the rows before `from` handed;
+    /// every one where `from` names no row.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) fn hand_own_tokens_from(&mut self, from: Option<usize>) {
+        if !self.is_query() {
+            self.beside = from
+                .and_then(|row| u16::try_from(row.checked_add(1)?).ok())
+                .unwrap_or(OWN_TOKENS_HANDED);
+        }
     }
 
     /// The Interest id a snapshot is asked under, 0 for a query.
@@ -827,6 +868,37 @@ mod tests {
         assert_eq!(row.interest(), 9);
         assert!(row.is_of(GetKind::Snapshot));
         assert!(!row.is_query());
+    }
+
+    /// How far the own tokens were handed to a snapshot reads back at each row and past the last, and
+    /// is no request id; a query's narrow id says nothing of own tokens, and none is written over it.
+    /// Turned red by the one column read as either kind's whatever the get is (`GetRow::beside`).
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn how_far_own_tokens_were_handed_and_a_narrow_id_share_a_column_apart() {
+        let mut snapshot = row(None).asked_under(9);
+        assert_eq!(snapshot.own_tokens_ahead(), None, "they do not answer it");
+        assert!(!snapshot.own_tokens_handed());
+        for from in [0, 1, super::super::SUBSCRIBER_ROWS] {
+            snapshot.hand_own_tokens_from(Some(from));
+            assert_eq!(snapshot.own_tokens_ahead(), Some(from));
+            assert!(!snapshot.own_tokens_handed(), "{from}");
+            assert_eq!(snapshot.narrow(), 0, "{from}");
+        }
+        snapshot.hand_own_tokens_from(None);
+        assert_eq!(snapshot.own_tokens_ahead(), None);
+        assert!(snapshot.own_tokens_handed());
+        assert_eq!(snapshot.narrow(), 0);
+
+        let mut query = row(None);
+        for narrow in [7, u16::MAX] {
+            query.beside = narrow;
+            query.hand_own_tokens_from(Some(3));
+            query.hand_own_tokens_from(None);
+            assert_eq!(query.narrow(), narrow);
+            assert_eq!(query.own_tokens_ahead(), None);
+            assert!(!query.own_tokens_handed());
+        }
     }
 
     #[cfg(feature = "storage-profile")]

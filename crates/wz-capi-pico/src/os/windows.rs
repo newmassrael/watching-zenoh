@@ -209,8 +209,8 @@ fn stamp(time: &WallTime) -> arith::Stamp {
     (time.time, time.millitm)
 }
 
-/// Elapsed time in `unit` on the wall clock since `time`, in pico's arithmetic: no
-/// clamp, in the 32-bit `unsigned long` of this host.
+/// Elapsed time in `unit` on the wall clock since `time`, clamped as the monotonic family
+/// is, in the 32-bit `unsigned long` of this host.
 pub fn wall_elapsed(time: &WallTime, unit: Unit) -> c_ulong {
     let now = stamp(&wall_now());
     let then = stamp(time);
@@ -297,8 +297,7 @@ mod threads {
     };
 
     use super::{arith, clock_now, frequency, Clock};
-    use crate::result::Z_ETIMEDOUT;
-    use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_SYSTEM_TASK_FAILED, Z_OK};
+    use crate::os::answers::{Done, Refused, Waited};
 
     /// pico `_z_mutex_t`: `SRWLOCK`, one pointer. It needs no destroy and zero is its
     /// initial state.
@@ -329,37 +328,37 @@ mod threads {
     ///
     /// # Safety
     /// `m` must point at storage for a `RawMutex`.
-    pub unsafe fn mutex_init(m: *mut RawMutex) -> ZResult {
+    pub unsafe fn mutex_init(m: *mut RawMutex) -> Done {
         InitializeSRWLock(m);
-        Z_OK
+        Ok(())
     }
 
     /// Destroy a mutex: an SRW lock has nothing to release, as in pico.
     ///
     /// # Safety
     /// `m` must point at a `RawMutex`.
-    pub unsafe fn mutex_destroy(_m: *mut RawMutex) -> ZResult {
-        Z_OK
+    pub unsafe fn mutex_destroy(_m: *mut RawMutex) -> Done {
+        Ok(())
     }
 
     /// Lock, blocking (exclusive).
     ///
     /// # Safety
     /// `m` must point at an initialised `RawMutex`.
-    pub unsafe fn mutex_lock(m: *mut RawMutex) -> ZResult {
+    pub unsafe fn mutex_lock(m: *mut RawMutex) -> Done {
         AcquireSRWLockExclusive(m);
-        Z_OK
+        Ok(())
     }
 
-    /// Try to lock without blocking. A refusal is pico's generic error on Windows.
+    /// Try to lock without blocking; a mutex already held is refused.
     ///
     /// # Safety
     /// As `mutex_lock`.
-    pub unsafe fn mutex_try_lock(m: *mut RawMutex) -> ZResult {
+    pub unsafe fn mutex_try_lock(m: *mut RawMutex) -> Done {
         if TryAcquireSRWLockExclusive(m) {
-            Z_OK
+            Ok(())
         } else {
-            Z_ERR_GENERIC
+            Err(Refused)
         }
     }
 
@@ -367,9 +366,9 @@ mod threads {
     ///
     /// # Safety
     /// As `mutex_lock`, and the caller holds the lock.
-    pub unsafe fn mutex_unlock(m: *mut RawMutex) -> ZResult {
+    pub unsafe fn mutex_unlock(m: *mut RawMutex) -> Done {
         ReleaseSRWLockExclusive(m);
-        Z_OK
+        Ok(())
     }
 
     // ---------------------------------------------------------------------------
@@ -381,44 +380,46 @@ mod threads {
     ///
     /// # Safety
     /// `cv` must point at storage for a `RawCondvar`.
-    pub unsafe fn condvar_init(cv: *mut RawCondvar) -> ZResult {
+    pub unsafe fn condvar_init(cv: *mut RawCondvar) -> Done {
         InitializeConditionVariable(cv);
-        Z_OK
+        Ok(())
     }
 
     /// Destroy a condvar: nothing to release, as in pico.
     ///
     /// # Safety
     /// `cv` must point at a `RawCondvar`.
-    pub unsafe fn condvar_destroy(_cv: *mut RawCondvar) -> ZResult {
-        Z_OK
+    pub unsafe fn condvar_destroy(_cv: *mut RawCondvar) -> Done {
+        Ok(())
     }
 
     /// Wake one waiter.
     ///
     /// # Safety
     /// `cv` must point at an initialised `RawCondvar`.
-    pub unsafe fn condvar_signal(cv: *mut RawCondvar) -> ZResult {
+    pub unsafe fn condvar_signal(cv: *mut RawCondvar) -> Done {
         WakeConditionVariable(cv);
-        Z_OK
+        Ok(())
     }
 
-    /// Wait, releasing `m`. pico ignores the wait's result and so does this: the only
-    /// failure `SleepConditionVariableSRW` has without a timeout is a bad argument.
+    /// Wait, releasing `m`. pico drops the wait's result; a wait the system failed is told here,
+    /// as a POSIX host's is, or a program would take it for a wake.
     ///
     /// # Safety
     /// `cv` and `m` must be initialised, and the caller holds `m` exclusively.
-    pub unsafe fn condvar_wait(cv: *mut RawCondvar, m: *mut RawMutex) -> ZResult {
-        SleepConditionVariableSRW(cv, m, INFINITE, 0);
-        Z_OK
+    pub unsafe fn condvar_wait(cv: *mut RawCondvar, m: *mut RawMutex) -> Done {
+        if SleepConditionVariableSRW(cv, m, INFINITE, 0) == 0 {
+            Err(Refused)
+        } else {
+            Ok(())
+        }
     }
 
     /// Wait until an ABSOLUTE performance-counter deadline.
     ///
     /// `SleepConditionVariableSRW` takes a relative timeout, so the deadline becomes the
-    /// milliseconds from now, as pico does (`system.c:210-232`); a timeout is
-    /// `Z_ETIMEDOUT` and any other failure is pico's generic error. A host with no
-    /// counter cannot make the conversion and is an error, as in pico.
+    /// milliseconds from now, as pico does (`system.c:210-232`). A host with no
+    /// counter cannot make the conversion and refuses the wait, as in pico.
     ///
     /// # Safety
     /// As `condvar_wait`.
@@ -426,20 +427,20 @@ mod threads {
         cv: *mut RawCondvar,
         m: *mut RawMutex,
         abstime: &Clock,
-    ) -> ZResult {
+    ) -> Waited {
         let frequency = frequency();
         if frequency == 0 {
-            return Z_ERR_GENERIC;
+            return Waited::Refused;
         }
         let block = arith::remaining_millis(abstime.quad_part, clock_now().quad_part, frequency);
         if SleepConditionVariableSRW(cv, m, block, 0) == 0 {
             if GetLastError() == ERROR_TIMEOUT {
-                Z_ETIMEDOUT
+                Waited::Deadline
             } else {
-                Z_ERR_GENERIC
+                Waited::Refused
             }
         } else {
-            Z_OK
+            Waited::Woken
         }
     }
 
@@ -480,7 +481,7 @@ mod threads {
 
     /// Start a thread running `fun(arg)` (`CreateThread`), and return once it has taken
     /// `fun` and `arg` from this frame. `attr` is unused on Windows, as in pico. No handle is
-    /// pico's `_Z_ERR_SYSTEM_TASK_FAILED`.
+    /// a refusal.
     ///
     /// # Safety
     /// `task` must be valid and writable.
@@ -489,7 +490,7 @@ mod threads {
         _attr: *mut TaskAttr,
         fun: extern "C" fn(*mut c_void) -> *mut c_void,
         arg: *mut c_void,
-    ) -> ZResult {
+    ) -> Done {
         let handoff = Handoff {
             fun,
             arg,
@@ -497,7 +498,7 @@ mod threads {
         };
         // The library's code the thread runs under stays loaded until the thread ends.
         if !wz_host_sync::image::hold() {
-            return Z_ERR_SYSTEM_TASK_FAILED;
+            return Err(Refused);
         }
         let handle = CreateThread(
             core::ptr::null(),
@@ -509,7 +510,7 @@ mod threads {
         );
         if handle.is_null() {
             wz_host_sync::image::let_go();
-            return Z_ERR_SYSTEM_TASK_FAILED;
+            return Err(Refused);
         }
         let untaken = 0u32;
         while handoff.taken.load(Ordering::Acquire) == 0 {
@@ -523,7 +524,7 @@ mod threads {
             );
         }
         *task = handle;
-        Z_OK
+        Ok(())
     }
 
     /// Wait for a started task to finish and release its handle. The handle is not null.
@@ -532,13 +533,13 @@ mod threads {
     ///
     /// # Safety
     /// `handle` must be a task `task_spawn` started and nothing has joined or detached.
-    pub unsafe fn task_join(handle: RawTask) -> ZResult {
+    pub unsafe fn task_join(handle: RawTask) -> Done {
         let waited = WaitForSingleObject(handle, INFINITE);
         CloseHandle(handle);
         if waited == WAIT_OBJECT_0 {
-            Z_OK
+            Ok(())
         } else {
-            Z_ERR_GENERIC
+            Err(Refused)
         }
     }
 
@@ -547,11 +548,11 @@ mod threads {
     ///
     /// # Safety
     /// As `task_join`.
-    pub unsafe fn task_detach(handle: RawTask) -> ZResult {
+    pub unsafe fn task_detach(handle: RawTask) -> Done {
         if CloseHandle(handle) == 0 {
-            Z_ERR_GENERIC
+            Err(Refused)
         } else {
-            Z_OK
+            Ok(())
         }
     }
 }
@@ -784,7 +785,6 @@ mod tests {
     #[cfg(feature = "multi-thread")]
     #[test]
     fn the_trampoline_runs_the_function_and_join_waits() {
-        use crate::result::Z_OK;
         use std::sync::atomic::AtomicBool;
         static RAN: AtomicBool = AtomicBool::new(false);
         extern "C" fn body(arg: *mut c_void) -> *mut c_void {
@@ -803,10 +803,10 @@ mod tests {
                     body,
                     core::ptr::without_provenance_mut::<c_void>(0x5eed)
                 ),
-                Z_OK
+                Ok(())
             );
             assert!(!task.is_null());
-            assert_eq!(task_join(task), Z_OK);
+            assert_eq!(task_join(task), Ok(()));
         }
         assert!(
             RAN.load(Ordering::SeqCst),

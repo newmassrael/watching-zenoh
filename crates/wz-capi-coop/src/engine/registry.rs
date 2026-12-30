@@ -1604,6 +1604,64 @@ impl KnownWalk {
         }
     }
 
+    /// Read the session's own tokens on from the row `from` of the table of entities, or no more of
+    /// them for none: what a snapshot's row says before each step (`GetRow::own_tokens_ahead`), as
+    /// another thread may have handed some since the last. A walk past them reads on where it stands.
+    #[cfg(wz_own_snapshot)]
+    pub(super) fn own_from(&mut self, from: Option<usize>) {
+        if self.reads_own() {
+            self.at = HistoryCursor {
+                place: from.map_or(0, |row| OWN_TOKENS | row),
+                after: None,
+            };
+        }
+    }
+
+    /// Whether the walk is not past the session's own tokens.
+    #[cfg(wz_own_snapshot)]
+    pub(super) const fn reads_own(&self) -> bool {
+        self.at.place & OWN_TOKENS != 0
+    }
+
+    /// The row the session's own tokens are read on from past the one read last; `None` where the
+    /// walk is past them.
+    #[cfg(wz_own_snapshot)]
+    pub(super) fn own_past(&self) -> Option<usize> {
+        self.reads_own().then_some(self.at.place & !OWN_TOKENS)
+    }
+
+    /// Read into the walk the next of the session's own tokens the snapshot `get`, asked under the
+    /// Interest id `asked`, was not handed yet, from where its row says, on the key the row keeps:
+    /// whether there was one.
+    #[cfg(wz_own_snapshot)]
+    pub(super) fn step_own<Abi: EngineCallbacks>(
+        &mut self,
+        app: &App<Abi>,
+        faces: &impl FaceSets,
+        get: PendingGetHandle,
+        asked: wz_session_core::wire_id::EntityId,
+    ) -> bool {
+        let Some((row, gate)) = app
+            .tables
+            .kept_pending_get(get)
+            .and_then(|row| Some((row.own_tokens_ahead()?, row.gate()?)))
+        else {
+            return false;
+        };
+        self.own_from(Some(row));
+        let known = KnownTokens {
+            places: Some(&LinkLegs::NONE),
+            own: true,
+            keys_once: true,
+            given: asked,
+            ..KnownTokens::of_faces(
+                AskedKey::new(gate),
+                wz_session_core::link_restriction::RowLinks::ANY,
+            )
+        };
+        self.step(app, faces, known)
+    }
+
     /// Read the next token of `known` ([`next_known_token`]) into the walk, each key once where
     /// `known` says so ([`first_on_its_key`]): whether there was one.
     // Out of line: a history's pin and a snapshot's hand-out both step by it.
@@ -3693,6 +3751,27 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         key.resolve(spaces, room).ok().flatten()
     }
 
+    /// The key `key` names in the record `sender` sent on the group's face `face`, as text: read over
+    /// what that member declared, the session's list where its numbers are read by it, and the
+    /// session's own. `None` for a number that names none, and a face the face table no longer holds.
+    #[cfg(all(feature = "group", feature = "router"))]
+    pub(super) fn member_key(
+        &mut self,
+        face: HeldFace,
+        sender: u64,
+        key: wz_session_core::judged::JudgedKey<'_>,
+    ) -> Option<alloc::string::String> {
+        let looked = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut self.state.delivery.counts,
+            &mut self.state.faces,
+            face,
+        )?;
+        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
+        let spaces = looked.peer.subscribers().mapping_spaces_over(own);
+        key.resolve_in(spaces.from_sender(sender))
+    }
+
     /// The key the record of face `face` whose facts are `facts` names, read over the aliases of
     /// the face's peer and the session's own under one lookup of the face: what the session's
     /// ingress rules judge the record by. `None` for a record that names no key, an alias the
@@ -4111,14 +4190,15 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// Admit `reply`, the token a walk of what the session knows read at `at`
     /// ([`next_known_token`]), to the snapshot `get` names on the leg of the face it is of, or on
     /// the session itself's ([`LOCAL_PLACE`]) for its own, as [`Self::admit_token`] admits a
-    /// peer's: the call begun for it, to make once the session is let go of. A snapshot no longer
-    /// standing, or that is owed nothing more there, begins none.
+    /// peer's, in `taken` where that was taken for it: the call begun for it, to make once the session
+    /// is let go of. A snapshot no longer standing, or that is owed nothing more there, begins none.
     #[cfg(feature = "liveliness-get")]
     pub(super) fn admit_known_token(
         &mut self,
         get: PendingGetHandle,
         at: HistoryCursor,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+        #[cfg(wz_leaves_answers)] taken: &mut Option<Reserved<Abi>>,
     ) -> Option<GetCall<Abi>> {
         #[cfg(wz_own_snapshot)]
         if at.place & OWN_TOKENS != 0 {
@@ -4127,7 +4207,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                 (LOCAL_PLACE, 0),
                 reply,
                 #[cfg(wz_leaves_answers)]
-                &mut None,
+                taken,
             );
         }
         self.admit_token(
@@ -4135,7 +4215,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             (at.place, at.after.unwrap_or(0)),
             reply,
             #[cfg(wz_leaves_answers)]
-            &mut None,
+            taken,
         )
     }
 }
@@ -4314,7 +4394,8 @@ fn next_beside(
 #[inline(never)]
 pub(super) fn leaves_unsaid<Rec: RowParts>(faces: &FaceTable<Rec>, at: usize, sender: u64) -> bool {
     use wz_session_core::declare::remote::NAMELESS;
-    use wz_session_core::wire_id::{entity_sender, sender_entity_id};
+    use wz_session_core::wire_id::{entity_sender, sender_entity_id, sender_tag};
+    let sender = sender_tag(sender);
     let Some((place, node)) = faces.get(at).zip(Rec::node_at(faces, at, sender)) else {
         return false;
     };
@@ -4347,7 +4428,7 @@ pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
 ) -> bool {
     use wz_session_core::declare::remote::{named_token, named_token_key, nameless};
-    use wz_session_core::wire_id::{entity_sender, sender_entity_id, EntityId};
+    use wz_session_core::wire_id::{entity_sender, sender_entity_id, sender_tag, EntityId};
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let (sender, declare) = (record.sender(), record.view());
     let (Some(place), Some(node)) = (faces.get(at), Rec::node_at(faces, at, sender)) else {
@@ -4362,7 +4443,7 @@ pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
     let spaces = spaces
         .mapping_spaces_of(record, &app.tables)
         .from_sender(sender);
-    let now = sender_entity_id(sender, id);
+    let (now, sender) = (sender_entity_id(sender, id), sender_tag(sender));
     let tokens = place.row.peer.tokens();
     let says = |held: u64| Rec::node_at(faces, at, entity_sender(held)).as_ref() == Some(&node);
     let mut held = tokens.iter();

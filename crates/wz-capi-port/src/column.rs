@@ -185,12 +185,14 @@ impl Finisher {
 /// go, so every take has one release. The last release runs the engine's finisher once, which
 /// runs the let-go, at once or once no delivery of the engine can reach the place.
 ///
-/// Laid out as its fields read: the count of holds, the finisher the engine writes as it takes the
-/// first, and the let-go. The count only falls to zero once, as no hold is taken but from one that
+/// Laid out as its fields read: the count of holds, the nodes the column's last get was asked of, the
+/// finisher the engine writes as it takes the first hold, and the let-go. The count only falls to zero once, as no hold is taken but from one that
 /// stands.
 #[repr(C)]
 pub struct ColumnLife {
     holds: core::sync::atomic::AtomicUsize,
+    /// [`Self::nodes_asked`].
+    nodes: core::sync::atomic::AtomicU32,
     /// Written once, by the first hold, before any other hold is taken; read by the last release.
     finisher: core::cell::UnsafeCell<Option<Finisher>>,
     let_go: crate::DeferredLetGo,
@@ -211,6 +213,7 @@ impl ColumnLife {
     pub const unsafe fn new(run: unsafe fn(at: *mut c_void), at: *mut c_void) -> Self {
         Self {
             holds: core::sync::atomic::AtomicUsize::new(0),
+            nodes: core::sync::atomic::AtomicU32::new(0),
             finisher: core::cell::UnsafeCell::new(None),
             // SAFETY: the caller's.
             let_go: unsafe { crate::DeferredLetGo::new(run, at) },
@@ -231,6 +234,21 @@ impl ColumnLife {
                 .store(1, core::sync::atomic::Ordering::Release);
         }
         ColumnHold(this)
+    }
+
+    /// How many nodes the session had come to reach ([`crate::SessionApi::nodes_came`]) as it chose the
+    /// links of the column's last get, noted under the one hold it chose them under: a get of every
+    /// node asked each of those, and none that comes after. The machine reads it once that get was
+    /// issued, in the column's turn, in which no other get of the column is.
+    pub fn nodes_asked(&self) -> u32 {
+        self.nodes.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Note `nodes` for [`Self::nodes_asked`]: the engine's, as a get chooses its links, and the
+    /// machine's before it asks one the engine may refuse unread.
+    pub fn note_nodes_asked(&self, nodes: u32) {
+        self.nodes
+            .store(nodes, core::sync::atomic::Ordering::Relaxed);
     }
 
     /// The let-go's node, for an engine that hands it to a list of its own.
@@ -259,6 +277,12 @@ impl ColumnHold {
             .holds
             .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         Self(self.0)
+    }
+
+    /// [`ColumnLife::note_nodes_asked`] of the place this holds.
+    pub fn note_nodes_asked(&self, nodes: u32) {
+        // SAFETY: this hold keeps the place standing.
+        unsafe { self.0.as_ref() }.note_nodes_asked(nodes);
     }
 
     /// The place's life this holds.

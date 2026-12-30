@@ -1191,6 +1191,64 @@ impl LentDeclaration<'_> {
         }
     }
 
+    /// The declaration an answer to a member's interest makes, its key named by the list `ids` the
+    /// group's nodes share, and the interest it answers, which its envelope names
+    /// ([`WrittenDeclaration::in_interest`]). `None` for a declaration that answers none with a key, and
+    /// for a key no entry names for less than its text.
+    #[cfg(all(
+        feature = "group-key-form",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    pub(crate) fn answer_by(&self, ids: &crate::shared_key_ids::KeyIds) -> Option<(Self, u64)> {
+        match *self {
+            #[cfg(feature = "declare-subscriber")]
+            Self::SubscriberReply {
+                interest_id,
+                subscriber_id,
+                keyexpr,
+            } => {
+                let key = ids.group_key(keyexpr)?;
+                let named = Self::Subscriber {
+                    id: subscriber_id,
+                    mapping_id: key.mapping_id,
+                    suffix: key.suffix,
+                };
+                Some((named, interest_id))
+            }
+            #[cfg(feature = "declare-queryable")]
+            Self::QueryableReply {
+                interest_id,
+                queryable_id,
+                keyexpr,
+                complete,
+            } => {
+                let key = ids.group_key(keyexpr)?;
+                let named = Self::Queryable {
+                    id: queryable_id,
+                    mapping_id: key.mapping_id,
+                    suffix: key.suffix,
+                    info: crate::queryable_info::QueryableInfo::local(complete),
+                };
+                Some((named, interest_id))
+            }
+            #[cfg(feature = "liveliness-token")]
+            Self::TokenReply {
+                token_id,
+                keyexpr,
+                interest_id,
+            } => {
+                let key = ids.group_key(keyexpr)?;
+                let named = Self::Token {
+                    id: token_id,
+                    mapping_id: key.mapping_id,
+                    suffix: key.suffix,
+                };
+                Some((named, interest_id))
+            }
+            _ => None,
+        }
+    }
+
     /// The bytes the declaration encodes to: what a send asks its link to lend for it, since a
     /// `Declare` has no size constant. A declaration that cannot be composed counts as zero: its
     /// writer then refuses it with the same error.

@@ -313,12 +313,13 @@ pub trait LinkAdmission: Send + Sync {
     fn arrives(&self, _token: u64, _remote_zid: &[u8], _joining: bool) -> bool {
         true
     }
-    /// Whether [`Self::arrives`] or [`Self::reserve`] refused the link `token` for the count of its
-    /// endpoint alone ([`Self::taken_on`]), and not for a link the node holds to the node it reaches: never, in an
-    /// admission that counts no endpoint's links, the default.
+    /// The count [`Self::arrives`] or [`Self::reserve`] refused the link `token` for, that of its
+    /// endpoint ([`Self::taken_on`]); `None` for a link let on, and for one refused for a link the
+    /// node holds to the node it reaches. Never one in an admission that counts no endpoint's links,
+    /// the default.
     #[cfg(feature = "link-capacity")]
-    fn port_refused(&self, _token: u64) -> bool {
-        false
+    fn port_refused(&self, _token: u64) -> Option<PortFull> {
+        None
     }
 }
 
@@ -394,7 +395,7 @@ fn answer_lease<A: LinkAdmission + ?Sized>(admission: &A, ask: LeaseAsk<'_>) -> 
         #[cfg(feature = "link-capacity")]
         LeaseAsk::Arrives(token, zid, joining) => u64::from(admission.arrives(token, zid, joining)),
         #[cfg(feature = "link-capacity")]
-        LeaseAsk::PortRefused(token) => u64::from(admission.port_refused(token)),
+        LeaseAsk::PortRefused(token) => PortFull::to_word(admission.port_refused(token)),
     }
 }
 
@@ -550,8 +551,8 @@ impl LinkLease {
 
     /// See [`LinkAdmission::port_refused`].
     #[cfg(feature = "link-capacity")]
-    pub fn port_refused(&self) -> bool {
-        self.authority.asked(LeaseAsk::PortRefused(self.token)) != 0
+    pub fn port_refused(&self) -> Option<PortFull> {
+        PortFull::from_word(self.authority.asked(LeaseAsk::PortRefused(self.token)))
     }
 
     /// See [`LinkAdmission::release`]. Called by the node when the link's face leaves, and by the
@@ -565,6 +566,43 @@ impl LinkLease {
 impl Drop for LinkLease {
     fn drop(&mut self) {
         self.release();
+    }
+}
+
+/// The count of links a link was refused for: that of the listened endpoint it was taken on.
+#[cfg(feature = "link-capacity")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PortFull {
+    /// The endpoint's row of the list the session listens on.
+    pub port: u8,
+    /// The most links taken on it that stand at once, all of which stood.
+    pub most: u16,
+}
+
+#[cfg(all(
+    feature = "link-capacity",
+    feature = "alloc",
+    target_has_atomic = "ptr"
+))]
+impl PortFull {
+    /// Above the port and the count, so an endpoint in row 0 that states none is told from no
+    /// refusal, whose word is 0.
+    const REFUSED: u64 = 1 << 24;
+
+    /// `full` as the one word an admission's answer is ([`answer_lease`]).
+    fn to_word(full: Option<Self>) -> u64 {
+        full.map_or(0, |full| {
+            Self::REFUSED | (u64::from(full.port) << 16) | u64::from(full.most)
+        })
+    }
+
+    /// What [`Self::to_word`] wrote as `word`.
+    fn from_word(word: u64) -> Option<Self> {
+        let [.., _, port, high, low] = word.to_be_bytes();
+        (word & Self::REFUSED != 0).then_some(Self {
+            port,
+            most: u16::from_be_bytes([high, low]),
+        })
     }
 }
 
@@ -1032,10 +1070,16 @@ impl<P: SeqsGrow> LinkBook<P> {
 
     /// See [`LinkAdmission::port_refused`].
     #[cfg(feature = "link-capacity")]
-    pub fn port_refused(&self, token: u64) -> bool {
-        self.links
+    pub fn port_refused(&self, token: u64) -> Option<PortFull> {
+        let on = self
+            .links
             .iter()
-            .any(|link| link.token == token && link.taken_on.is_some_and(|on| on.refused))
+            .find(|link| link.token == token)?
+            .taken_on?;
+        on.refused.then_some(PortFull {
+            port: on.port,
+            most: on.most,
+        })
     }
 
     /// See [`LinkAdmission::arrives`]. Refused for the node where that is held by another link, as
@@ -1414,7 +1458,7 @@ where
     }
 
     #[cfg(feature = "link-capacity")]
-    fn port_refused(&self, token: u64) -> bool {
+    fn port_refused(&self, token: u64) -> Option<PortFull> {
         R::with_mutex_mut(&self.book, |book| book.port_refused(token))
     }
 }
@@ -1715,17 +1759,21 @@ mod book_tests {
             node.judge_links(judges);
             let held = taken(&mut node, 0, 1);
             assert!(node.reserve(held, &[0x01]), "{judges}");
-            assert!(!node.port_refused(held), "CONTROL: {judges}: admitted");
+            assert_eq!(node.port_refused(held), None, "CONTROL: {judges}: admitted");
             let past = taken(&mut node, 0, 1);
             assert!(!node.reserve(past, &[0x02]), "{judges}");
-            assert!(node.port_refused(past), "{judges}: past the count");
+            assert_eq!(
+                node.port_refused(past),
+                Some(PortFull { port: 0, most: 1 }),
+                "{judges}: past the count"
+            );
         }
         let mut node = book(&[0x10]);
         let held = taken(&mut node, 0, 1);
         assert!(node.reserve(held, &[0x01]));
         for second in [taken(&mut node, 0, 1), node.open(false)] {
             assert!(!node.reserve(second, &[0x01]));
-            assert!(!node.port_refused(second), "the node is held");
+            assert_eq!(node.port_refused(second), None, "the node is held");
         }
     }
 
@@ -1748,12 +1796,16 @@ mod book_tests {
             );
             assert!(node.reserve(first, &[0x01]), "{judges}");
             assert!(!node.reserve(beside, &[0x02]), "{judges}: filled meanwhile");
-            assert!(node.port_refused(beside), "{judges}");
+            assert!(node.port_refused(beside).is_some(), "{judges}");
             for (zid, by_port) in [([0x03], true), ([0x01], !judges)] {
                 let past = taken(&mut node, 0, 1);
                 assert!(!node.arrives(past, &zid, false), "{judges}: full");
                 assert!(!node.waits(past), "{judges}: refused for good");
-                assert_eq!(node.port_refused(past), by_port, "{judges}, {zid:?}");
+                assert_eq!(
+                    node.port_refused(past).is_some(),
+                    by_port,
+                    "{judges}, {zid:?}"
+                );
             }
             let uncounted = node.open(false);
             assert!(node.arrives(uncounted, &[0x04], false), "CONTROL: {judges}");
@@ -2377,8 +2429,8 @@ mod book_tests {
                 token == 7 && zid == [9] && joining
             }
             #[cfg(feature = "link-capacity")]
-            fn port_refused(&self, token: u64) -> bool {
-                token == 6
+            fn port_refused(&self, token: u64) -> Option<PortFull> {
+                (token == 6).then_some(PortFull { port: 0, most: 0 })
             }
         }
         static NAMED: Named = Named;
@@ -2408,8 +2460,8 @@ mod book_tests {
             );
             #[cfg(feature = "link-capacity")]
             assert_eq!(
-                asked.asked(LeaseAsk::PortRefused(token)),
-                u64::from(token == 6)
+                PortFull::from_word(asked.asked(LeaseAsk::PortRefused(token))),
+                (token == 6).then_some(PortFull { port: 0, most: 0 })
             );
             assert_eq!(asked.asked(LeaseAsk::Release(token)), 0);
         }

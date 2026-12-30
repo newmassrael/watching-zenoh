@@ -11674,6 +11674,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         });
     }
 
+    /// The count the admission this link has a place in refused it for, that of the listened endpoint
+    /// it was taken on ([`crate::link_admission::LinkAdmission::port_refused`]): read before the
+    /// link gives its place back. `None` for a link the node does not guard.
+    #[cfg(all(feature = "link-capacity", target_has_atomic = "ptr"))]
+    pub fn port_refused(&self) -> Option<crate::link_admission::PortFull> {
+        R::with_mutex_mut(&self.link.link_lease, |slot| {
+            slot.as_ref()
+                .and_then(crate::link_admission::LinkLease::port_refused)
+        })
+    }
+
     /// The node's answer to the remote's zid, once known; `true` for a link the node does not
     /// guard. See [`crate::link_admission::LinkAdmission::reserve`].
     // Called from the admission of a frame walk alone (`drive::decide_admitted`).
@@ -11933,12 +11944,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub(crate) fn refuse_link(&self) {
         let fin = self.params.policy.link_refusal() == crate::policy::LinkRefusal::Fin;
         #[cfg(feature = "link-capacity")]
-        let past_count = || {
-            R::with_mutex_mut(&self.link.link_lease, |slot| {
-                slot.as_ref()
-                    .is_some_and(crate::link_admission::LinkLease::port_refused)
-            })
-        };
+        let past_count = || self.port_refused().is_some();
         // No address of this build states a count.
         #[cfg(not(feature = "link-capacity"))]
         let past_count = || false;
@@ -13801,6 +13807,45 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         wz_data_send
     ))]
     pub fn send_join(&self, params: &crate::multicast_params::MulticastParams) -> bool {
+        self.join_group(
+            params,
+            #[cfg(feature = "group-key-form")]
+            None,
+        )
+    }
+
+    /// [`Self::send_join`] of the JOIN that says `list`, the digest of the list the session names the
+    /// group's keys by, where it names them so.
+    // A door of its own: a crate built without the feature links this one built with it.
+    #[cfg(all(
+        feature = "group-key-form",
+        feature = "codec-join",
+        feature = "storage-profile",
+        feature = "transport-keepalive",
+        wz_data_send
+    ))]
+    pub fn send_join_of_list(
+        &self,
+        params: &crate::multicast_params::MulticastParams,
+        list: Option<u64>,
+    ) -> bool {
+        self.join_group(params, list)
+    }
+
+    /// Both doors' one body ([`Self::send_join`], `Self::send_join_of_list`).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "storage-profile",
+        feature = "transport-keepalive",
+        wz_data_send
+    ))]
+    #[inline(always)]
+    fn join_group(
+        &self,
+        params: &crate::multicast_params::MulticastParams,
+        #[cfg(feature = "group-key-form")] list: Option<u64>,
+    ) -> bool {
         // No handshake offers a group's compression: its members read every datagram of the link
         // as the group's parameters say, the JOIN that establishes it among them.
         #[cfg(feature = "transport-compression")]
@@ -13812,7 +13857,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let mut next = crate::sn::MulticastTxConduits::new(self.negotiated_sn_mask());
         route.advertise(self.negotiated_sn_mask(), &mut next);
         let mut beacon = [0u8; crate::multicast_join::JOIN_WRITTEN_MAX_BYTES];
-        crate::multicast_join::encode_join_into_slice(params, &next, &mut beacon)
+        #[cfg(feature = "group-key-form")]
+        let written = crate::multicast_join::encode_join_of_list(params, &next, list, &mut beacon);
+        #[cfg(not(feature = "group-key-form"))]
+        let written = crate::multicast_join::encode_join_into_slice(params, &next, &mut beacon);
+        written
             .ok()
             .and_then(|len| beacon.get(..len))
             .is_some_and(|join| {
