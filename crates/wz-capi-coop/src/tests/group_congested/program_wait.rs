@@ -179,44 +179,14 @@ impl Member {
         bytes: &[u8],
         congestion: CongestionControl,
     ) -> (Result<usize, FanoutError>, u64) {
-        self.timed(&format!("a put, {congestion:?}"), || {
-            put_by(&self.engine, bytes, congestion)
-        })
+        self.timed(|| put_by(&self.engine, bytes, congestion))
     }
 
-    /// What `call`, named `what`, answers and how long it took. Where it waits on the host's clock,
-    /// which nothing of the test moves, the stack opens after seconds of it, so the test fails and
-    /// does not hang.
-    fn timed<T: core::fmt::Debug>(&self, what: &str, call: impl FnOnce() -> T) -> (T, u64) {
-        let timed = || {
-            let from_us = self.sim.clock().now_us();
-            let answered = call();
-            (answered, self.sim.clock().now_us() - from_us)
-        };
-        let late = AtomicBool::new(false);
-        #[cfg(feature = "threads")]
-        let answered = std::thread::scope(|threads| {
-            let (over, ends) = std::sync::mpsc::channel::<()>();
-            let late = &late;
-            threads.spawn(move || {
-                use std::sync::mpsc::RecvTimeoutError;
-                let waited = ends.recv_timeout(std::time::Duration::from_secs(5));
-                if waited == Err(RecvTimeoutError::Timeout) {
-                    late.store(true, SeqCst);
-                    opens(&self.stack, &self.transport);
-                }
-            });
-            let answered = timed();
-            drop(over);
-            answered
-        });
-        #[cfg(not(feature = "threads"))]
-        let answered = timed();
-        assert!(
-            !late.load(SeqCst),
-            "{what}: waited past every wait of the session, answered {answered:?}"
-        );
-        answered
+    /// What `call` answers and how long it took.
+    fn timed<T>(&self, call: impl FnOnce() -> T) -> (T, u64) {
+        let from_us = self.sim.clock().now_us();
+        let answered = call();
+        (answered, self.sim.clock().now_us() - from_us)
     }
 
     /// The numbers of the frames and the fragments the stack took from the `from`th datagram on.
@@ -390,11 +360,12 @@ fn a_close_waits_for_no_room_on_the_programs_full_group() {
         let member = Member::of(seed);
         *member.stack.room.lock().unwrap() = 0;
         let took = member.stack.took.lock().unwrap().len();
-        let ((), took_us) = member.timed("a close", || SessionDrive::close(&*member.engine));
+        let ((), took_us) = member.timed(|| SessionDrive::close(&*member.engine));
         assert_eq!(took_us, 0, "a close with nothing sent waited");
         assert_eq!(member.stack.took.lock().unwrap().len(), took, "CONTROL");
     });
-    #[cfg(feature = "threads")]
+    // The close comes as the put found no room, before it waits: nothing of the session is held then,
+    // so one thread makes both calls, in the order two would.
     for (congestion, wait_us, _) in CLASSES {
         each_seed(|seed| {
             let member = Member::of(seed);
@@ -405,15 +376,10 @@ fn a_close_waits_for_no_room_on_the_programs_full_group() {
                 let (closed, clock) = (Arc::clone(&closed), member.sim.clock());
                 let session = EngineHold::downgrade(&member.engine);
                 Box::new(move || {
-                    let (over, ends) = std::sync::mpsc::channel();
-                    std::thread::spawn(move || {
-                        let session = session.upgrade().expect("the session that puts");
-                        let from_us = clock.now_us();
-                        SessionDrive::close(&*session);
-                        let _ = over.send(clock.now_us() - from_us);
-                    });
-                    let waited = ends.recv_timeout(std::time::Duration::from_secs(4));
-                    *closed.lock().unwrap() = waited.ok();
+                    let session = session.upgrade().expect("the session that puts");
+                    let from_us = clock.now_us();
+                    SessionDrive::close(&*session);
+                    *closed.lock().unwrap() = Some(clock.now_us() - from_us);
                 })
             });
             let (sent, took_us) = member.put(b"full", congestion);
@@ -520,11 +486,9 @@ fn a_callback_of_the_reader_waits_for_no_room_on_the_programs_full_group() {
                     }
                 });
             }
-            member.timed(&case, || {
-                for _ in 0..4 {
-                    SessionDrive::read(&*member.engine, false).expect("the session reads");
-                }
-            });
+            for _ in 0..4 {
+                SessionDrive::read(&*member.engine, false).expect("the session reads");
+            }
             assert_eq!(
                 *waited.lock().unwrap(),
                 [0; 2],
