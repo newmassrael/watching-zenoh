@@ -39,6 +39,7 @@
 "class concurrent-reads" = "lock"
 "class connect-holds-endpoint" = "none"
 "class connectivity" = "none"
+"class datagram-close-tag" = "wire"
 "class declaration-refusal-excludes" = "none"
 "class declaration-repeats-once" = "none"
 "class declaration-sync-lose-link" = "wire"
