@@ -433,6 +433,181 @@ fn a_taken_link_whose_handshake_ends_is_told_by_its_peer() {
     });
 }
 
+/// The end of a handshake of a link taken off a port says whether its peer left or did not answer:
+/// one silent until the listener's own time for it is spent, before its first message or behind the
+/// InitAck, is told unanswered, one that ends its stream there as a link lost, and one that sends a
+/// Close as closed by the peer. Over `tcp/` and, where the build listens on it, over `udp/`, whose
+/// peer has no end of a stream to tell and no link before its first message. Turned red by a deadline
+/// of the accepted handshake that names no end of its own (`wz_session_core::drive`'s
+/// `end_cause_of`), told then as whatever ends the link behind it.
+#[test]
+fn a_taken_links_end_tells_a_peer_that_left_from_one_that_did_not_answer() {
+    use super::listen::{init_syn, waiting};
+    use wz_runtime_coop::stream_link::StreamSocket;
+    /// A Close of the session behind the stream's two bytes of length, its reason generic.
+    const CLOSE: [u8; 4] = [2, 0, 0x23, 0];
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Peer {
+        Silent,
+        Ends,
+        Closes,
+    }
+    let ends = [
+        (Peer::Silent, "handshake_unanswered"),
+        (Peer::Ends, "handshake_link_lost"),
+        (Peer::Closes, "handshake_closed_by_peer"),
+    ];
+    let told_once_gone = |sim: &Sim, listener: &HandedSession, of: &str| {
+        for _ in 0..100 {
+            if listener.links_held() == 0 {
+                break;
+            }
+            sim.advance_ms(100);
+            sim.turns_to_rest();
+        }
+        assert_eq!(listener.links_held(), 0, "{of}: the link stands");
+        sim.turns_to_rest();
+        told_of_links()
+    };
+    each_seed(|seed| {
+        for (peer, how) in ends {
+            for asked in [false, true] {
+                let of = format!("tcp, {peer:?}, asked: {asked}");
+                let sim = Sim::new(seed);
+                warnings::keep();
+                let (listener, endpoint) =
+                    world_listener_under(&sim, SESSION_HOST, |_| {}, crate::engine::resolve_policy);
+                let listener = sim.hand(listener);
+                let link = raw_dial(&endpoint, 4);
+                if asked {
+                    link.write(&init_syn(0xd0)).expect("the InitSyn goes");
+                }
+                sim.turns_until("the listener to take the link", || {
+                    listener.links_held() == 1
+                });
+                sim.turns_to_rest();
+                assert_eq!(waiting(&link) > 0, asked, "CONTROL: {of}: its InitAck");
+                assert_eq!(told_of_links(), [""; 0], "CONTROL: {of}: under way");
+                if peer == Peer::Closes {
+                    link.write(&CLOSE).expect("the Close goes");
+                }
+                let link = (peer != Peer::Ends).then_some(link);
+                let line = one_link_from(&told_once_gone(&sim, &listener, &of), 4, &of);
+                assert!(
+                    line.ends_with(&format!(": its handshake ended: {how}")),
+                    "{of}: {line}"
+                );
+                drop(link);
+            }
+            #[cfg(feature = "udp-listen")]
+            if peer != Peer::Ends {
+                use core::net::SocketAddr;
+                use wz_runtime_coop::udp_link::DatagramSocket;
+                let of = format!("udp, {peer:?}");
+                let sim = Sim::new(seed);
+                warnings::keep();
+                let at = SocketAddr::new(SESSION_HOST, 7447);
+                let listener = sim.hand(
+                    sim.open_ip(
+                        client_config()
+                            .with(|config| CoopConfig {
+                                whatami: wz_session_core::WhatAmI::Peer,
+                                ..config
+                            })
+                            .listen(vec![format!("udp/{at}")]),
+                    ),
+                );
+                let mut link = super::sim::SimUdpSocket::bind(SocketAddr::new(host(4), 7449))
+                    .expect("the peer's socket");
+                link.send_to(at, &init_syn(0xd0)[2..])
+                    .expect("the InitSyn goes");
+                sim.turns_until("the listener to take the link", || {
+                    listener.links_held() == 1
+                });
+                sim.turns_until("CONTROL: the listener's InitAck", || {
+                    matches!(link.try_recv(&mut [0; 512]), Ok(Some(_)))
+                });
+                assert_eq!(told_of_links(), [""; 0], "CONTROL: {of}: under way");
+                if peer == Peer::Closes {
+                    link.send_to(at, &CLOSE[2..]).expect("the Close goes");
+                }
+                let told = told_once_gone(&sim, &listener, &of);
+                assert_eq!(
+                    told,
+                    [format!(
+                        "link from udp/{}:7449: its handshake ended: {how}",
+                        host(4)
+                    )],
+                    "{of}"
+                );
+            }
+        }
+    });
+}
+
+/// The end of a handshake with an endpoint the node dials says the same: a node silent from the
+/// first, or behind its InitAck, is told unanswered, in the log and as what the open is refused
+/// with, whose cause is a time run out, over `tcp/` and over `udp/`. A dialled link its node ends is told
+/// otherwise beside this (`a_dial_a_full_listener_refuses_is_told_at_each_try_by_how_it_ended`). Turned red by a deadline of the
+/// dialled handshake that names no end of its own (`end_cause_of`).
+#[cfg(feature = "link-times")]
+#[test]
+fn a_dialled_handshake_no_one_answers_is_told_so_by_the_log_and_the_open() {
+    use super::CatchAll;
+    use crate::OpenError;
+    use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, HandshakeLoss, Refusal};
+    const ZID: u8 = 0xd2;
+    each_seed(|seed| {
+        for scheme in ["tcp", "udp"] {
+            for answers_init in [false, true] {
+                let of = format!("{scheme}, answers its Init: {answers_init}");
+                let sim = Sim::new(seed);
+                warnings::keep();
+                let at = core::net::SocketAddr::new(host(7), 7447);
+                let node = if scheme == "tcp" {
+                    sim.tcp_stand_in(at, ZID, CatchAll::None)
+                } else {
+                    sim.stand_in_as(at, ZID, CatchAll::None)
+                };
+                if answers_init {
+                    node.freeze_after_an_answer();
+                } else {
+                    node.freeze();
+                }
+                sim.spend_idle_waits();
+                let refused = sim.refusal_of(
+                    client_config()
+                        .with(|config| CoopConfig {
+                            open_timeout_ms: 2_000,
+                            ..config
+                        })
+                        .dial(vec![format!("{scheme}/{at}")]),
+                );
+                let unanswered = EndpointRefusal::new(
+                    EndpointAt::Dial(0),
+                    Refusal::HandshakeEnded(HandshakeLoss::Unanswered),
+                );
+                #[cfg(feature = "call-cause")]
+                assert_eq!(
+                    unanswered.cause.kind,
+                    wz_session_core::link::LinkCauseKind::Timeout,
+                    "{of}"
+                );
+                assert_eq!(refused, Some(OpenError::Unreachable(unanswered)), "{of}");
+                let mut told = warnings::take_of_links();
+                told.retain(|line| line.starts_with("dial "));
+                assert!(
+                    !told.is_empty()
+                        && told
+                            .iter()
+                            .all(|line| line == "dial 0: handshake_unanswered"),
+                    "{of}: {told:?}"
+                );
+            }
+        }
+    });
+}
+
 /// The end of a handshake with an endpoint attached apart from the config is told as one named so,
 /// and not as the first endpoint the config lists: the node here lists none. The CONTROL is the full
 /// listener's own line. Turned red by an end that names every link's endpoint one to dial.

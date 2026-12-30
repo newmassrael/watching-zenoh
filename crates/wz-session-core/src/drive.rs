@@ -4481,9 +4481,10 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
 
 /// Why a session's link ends when its machine is handed `event`, for the events that end it with
 /// a cause of their own: the peer's Close, a message this side refused,
-/// which it closes the link for, and a deadline of the dialled handshake that passed; and how a handshake it
-/// ends ended, which tells the peer's Close apart from a link its peer let go of
-/// (`SessionLinkActions::handshake_loss`). A loss of the
+/// which it closes the link for, and a deadline of the handshake that passed at the end that dialled
+/// or at the one that took the link; and how a handshake it
+/// ends ended, which tells the peer's Close, and a peer that did not answer, apart from a link its
+/// peer let go of (`SessionLinkActions::handshake_loss`). A loss of the
 /// link itself, and the lease's end, are told with their cause where they are read
 /// ([`dispatch_link_lost`], [`judge_lease`]).
 fn end_cause_of(
@@ -4504,6 +4505,8 @@ fn end_cause_of(
         E::InitAckTimeout | E::OpenAckTimeout => {
             (LinkCauseKind::Timeout, HandshakeLoss::Unanswered)
         }
+        #[cfg(feature = "session-unicast-accept")]
+        E::AcceptingInactivityTimeout => (LinkCauseKind::Timeout, HandshakeLoss::Unanswered),
         _ => return None,
     };
     Some((LinkCause::new(kind, 0), how))
@@ -5323,8 +5326,8 @@ mod end_cause_tests {
     use crate::transport_refusal::HandshakeLoss;
 
     /// The peer's Close ends the link as the peer's close, marked as its Close, a message this
-    /// side refused as that (another failure without `call-cause`), and a deadline of the dialled
-    /// handshake as a time run out that no one answered in; an event that ends nothing of its own tells no cause, a
+    /// side refused as that (another failure without `call-cause`), and a deadline of the
+    /// handshake, at either end, as a time run out that no one answered in; an event that ends nothing of its own tells no cause, a
     /// loss and a lease's end being told where they are read. Turned red by an end told as
     /// another kind, or a mark on any end but the peer's Close.
     #[test]
@@ -5348,7 +5351,12 @@ mod end_cause_tests {
                 "{refused:?}"
             );
         }
-        for deadline in [E::InitAckTimeout, E::OpenAckTimeout] {
+        for deadline in [
+            E::InitAckTimeout,
+            E::OpenAckTimeout,
+            #[cfg(feature = "session-unicast-accept")]
+            E::AcceptingInactivityTimeout,
+        ] {
             assert_eq!(
                 end_cause_of(deadline),
                 Some((
