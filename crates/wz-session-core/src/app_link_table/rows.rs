@@ -648,7 +648,7 @@ impl Rows {
             // SAFETY: row `made` is below the rows and unwritten, and the head is reached by this
             // table alone.
             unsafe {
-                Row::write_over(Run::rows(run).add(made), RxRing::with_capacity(0));
+                Row::write_over(Run::rows(run).add(made), RxRing::of_none());
                 let made = &mut (*run.as_ptr()).made;
                 *made = made.wrapping_add(1);
             }
@@ -686,10 +686,10 @@ impl Rows {
     }
 
     /// A row of the heap, written by `write` where it lies: handed its place once, unwritten,
-    /// it writes a whole row there, which the heap then holds.
+    /// it writes a whole row there, which the heap then holds. `None` where the heap has no room.
     pub(super) fn push_with(&mut self, write: impl FnOnce(*mut Row)) -> Option<(Place, &mut Row)> {
         let index = self.heap.len();
-        self.heap.reserve(1);
+        self.heap.try_reserve(1).ok()?;
         // SAFETY: room for a row past the last was reserved; `write` writes a whole row there
         // before the length takes it in.
         unsafe {
