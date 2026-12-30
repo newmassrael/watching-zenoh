@@ -62,7 +62,7 @@ impl Node {
     /// End the handshake of `cookie` by an OpenSyn that says `with`, answered by an OpenAck that does.
     fn ends_saying(&mut self, sim: &Sim, with: u8, cookie: &[u8]) -> Result<(), String> {
         let heard = self.says(sim, &saying(with, &Self::open_syn(cookie)));
-        let first = heard.first().map_or(&[][..], |unit| unit);
+        let first = heard.first().map_or(&[][..], Vec::as_slice);
         if Message::of_header(first.first().copied()) != Message::OpenAck
             || said(first) != tag(with)
         {
