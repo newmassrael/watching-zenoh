@@ -4461,6 +4461,28 @@ pub(super) fn leaves_unsaid<Rec: RowParts>(faces: &FaceTable<Rec>, at: usize, se
     })
 }
 
+/// Whether the member tagged `member` of the group whose face is at place `at` is held to declare
+/// anything it did not say since the group was asked last, or a token told gone with it.
+#[cfg(feature = "group")]
+#[cold]
+#[inline(never)]
+pub(super) fn leaves_unheard<Rec: RowParts>(
+    faces: &FaceTable<Rec>,
+    at: usize,
+    member: u64,
+) -> bool {
+    let Some(place) = faces.get(at) else {
+        return false;
+    };
+    let peer = &place.row.peer;
+    #[cfg(feature = "liveliness")]
+    if peer.tokens().holds_let_go(member) {
+        return true;
+    }
+    let mut rows = wz_session_core::multicast_member_scope::MemberRows::unheard_of(member);
+    rows.next_in(peer).is_some()
+}
+
 /// Hold the token the Declare `record` names under the name it gives it, where a member of the group
 /// whose face is at place `at` sent it, by an id nothing is held under, and its node is held to say a
 /// token on the key it names, by another id or at another address it stands at: a token is its node's
