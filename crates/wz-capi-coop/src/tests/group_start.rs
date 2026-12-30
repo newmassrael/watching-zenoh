@@ -450,7 +450,7 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
         let mut drawn = seed;
         *network.fate.lock().unwrap() = Some(Box::new(move || {
             drawn = drawn.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
-            if (drawn >> 33) % crowd.loses == 0 {
+            if (drawn >> 33).is_multiple_of(crowd.loses) {
                 Fate::Lost
             } else {
                 Fate::Carried
@@ -696,9 +696,8 @@ fn nodes_that_ask_on_and_on_are_answered_together() {
             let before = ends;
             walk_datagram(datagram, |message| {
                 if let Some(NetworkMessage::Declare(declare)) = message {
-                    let of_node = (declare.interest_id.as_option()).is_some_and(|id| {
-                        NODES.iter().any(|node| u64::from(*node) == u64::from(*id))
-                    });
+                    let of_node = (declare.interest_id.as_option())
+                        .is_some_and(|id| NODES.iter().any(|node| u64::from(*node) == *id));
                     let is_end = matches!(&declare.body, DeclareVariantIn::CodecZenohDeclFinal(_));
                     ends += usize::from(of_node && is_end);
                 }
