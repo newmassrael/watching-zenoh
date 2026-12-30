@@ -1529,6 +1529,23 @@ fn document_refused_for(why: core::fmt::Arguments<'_>) -> ZResult {
     Z_ERR_CONFIG_INVALID_VALUE
 }
 
+/// `code`, the answer of a door whose document's file the system did not read, for its number
+/// `native`, told in the log and in the call's cause.
+#[cfg(feature = "config-document")]
+#[cold]
+#[inline(never)]
+fn file_unread(code: ZResult, native: i32) -> ZResult {
+    wz_session_core::diag_warn!("the document's file cannot be read (native {native})");
+    #[cfg(feature = "call-cause")]
+    {
+        use crate::call_cause::{because, Why};
+        let kind = wz_session_core::link::LinkCauseKind::File;
+        because(code, Why::with_native(kind, native))
+    }
+    #[cfg(not(feature = "call-cause"))]
+    code
+}
+
 /// Hands on what the log was told while a door took a document or refused it, as it is dropped at the
 /// door's end, when the config is let go of: the program waits for no later call to read why.
 #[cfg(feature = "config-document")]
@@ -2074,7 +2091,7 @@ pub unsafe extern "C" fn zext_config_apply_file(
         }
         let read = wz_platform::file::read(path, ZEXT_CONFIG_FILE_MOST_BYTES);
         let bytes = read.map_err(|refused| match refused {
-            ReadRefused::Unreadable => Z_ERR_SYSTEM_GENERIC,
+            ReadRefused::Unreadable(native) => file_unread(Z_ERR_SYSTEM_GENERIC, native),
             ReadRefused::PastBound => document_refused_for(format_args!(
                 "its file holds more than {ZEXT_CONFIG_FILE_MOST_BYTES} bytes"
             )),

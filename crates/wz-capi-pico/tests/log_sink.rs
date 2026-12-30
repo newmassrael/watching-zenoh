@@ -1023,6 +1023,47 @@ fn a_document_refused_tells_the_sink_where_and_over_what() {
     unset();
 }
 
+/// A config's document whose file is not there is told of, and the call's cause has the system's
+/// number, which its code, one for any failure of the system's, has not. Turned red by a refusal with
+/// no record or no number.
+#[cfg(all(feature = "config-document", feature = "call-cause"))]
+#[test]
+fn a_document_whose_file_is_not_there_tells_the_systems_number() {
+    use wz_capi_pico::config_policy::zext_config_apply_file;
+    use wz_capi_pico::link_cause::ZEXT_CAUSE_FILE;
+    use wz_capi_pico::result::Z_ERR_SYSTEM_GENERIC;
+    use wz_capi_pico::{
+        z_config_default, z_config_drop, z_config_loan_mut, z_config_move, z_owned_config_t,
+    };
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let files = scratch::Scratch::new("document-file-told");
+    let path = files.absent("node.json5");
+    // SAFETY: a fresh config, live for its calls and dropped once, and a path of the call.
+    let code = unsafe {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        let code = zext_config_apply_file(z_config_loan_mut(&mut cfg), path.as_ptr());
+        z_config_drop(z_config_move(&mut cfg));
+        code
+    };
+    assert_eq!(code, Z_ERR_SYSTEM_GENERIC);
+    let (kind, native) = cause();
+    assert_eq!(kind, ZEXT_CAUSE_FILE);
+    assert_ne!(native, 0);
+    assert_eq!(
+        kept.messages("session"),
+        [(
+            ZEXT_LOG_LEVEL_WARN,
+            format!("the document's file cannot be read (native {native})")
+        )]
+    );
+    unset();
+}
+
 /// What the calling thread's last failure says beside its code: its kind and the number.
 #[cfg(feature = "call-cause")]
 fn cause() -> (u8, i32) {
@@ -1061,8 +1102,22 @@ fn tls_material_that_cannot_be_read_tells_the_sink_its_key() {
     let (roots, key) = (files.absent("roots.pem"), files.absent("4711.pem"));
     let path = roots.to_str().expect("a path of the test's own");
     let (at, here) = (c"tls/127.0.0.1:7447", Z_CONFIG_LISTEN_KEY);
-    for (settings, line) in [
+    // The kind, and whether the system gave a number.
+    const FILE: (u8, bool) = (74, true);
+    const CONFIG: (u8, bool) = (73, false);
+    let empty = files.file("empty.pem", "");
+    let bare = empty.to_str().expect("a path of the test's own");
+    for (why, settings, line) in [
         (
+            (74, false),
+            vec![
+                (Z_CONFIG_CONNECT_KEY, at),
+                (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, empty.as_c_str()),
+            ],
+            format!("the key root_ca_certificate names a file that is empty: {bare}"),
+        ),
+        (
+            FILE,
             vec![
                 (Z_CONFIG_CONNECT_KEY, at),
                 (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, roots.as_c_str()),
@@ -1070,6 +1125,7 @@ fn tls_material_that_cannot_be_read_tells_the_sink_its_key() {
             format!("the key root_ca_certificate names a file that cannot be read: {path}"),
         ),
         (
+            FILE,
             vec![
                 (here, at),
                 (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, chain.as_c_str()),
@@ -1078,6 +1134,7 @@ fn tls_material_that_cannot_be_read_tells_the_sink_its_key() {
             "the key listen_private_key names a file that cannot be read".to_owned(),
         ),
         (
+            CONFIG,
             vec![
                 (Z_CONFIG_CONNECT_KEY, at),
                 (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, c"a4711*"),
@@ -1087,6 +1144,13 @@ fn tls_material_that_cannot_be_read_tells_the_sink_its_key() {
     ] {
         let before = kept.messages("session").len();
         assert_eq!(open_of(&settings), Z_EINVAL, "{line}");
+        #[cfg(feature = "call-cause")]
+        {
+            let (kind, native) = cause();
+            assert_eq!((kind, native != 0), why, "{line}: {native}");
+        }
+        #[cfg(not(feature = "call-cause"))]
+        let _: (u8, bool) = why;
         let told = kept.messages("session").split_off(before);
         assert!(
             told.iter().any(|(_, said)| *said == line),
