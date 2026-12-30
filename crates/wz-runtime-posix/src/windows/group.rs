@@ -70,6 +70,11 @@ impl MulticastSocket for WindowsUdpSocket {
     }
 
     #[cfg(feature = "host-multicast")]
+    fn ask_receive_buffer(&self, bytes: u32) {
+        WindowsUdpSocket::ask_receive_buffer(self, bytes);
+    }
+
+    #[cfg(feature = "host-multicast")]
     const GIVES_DESTINATION: bool = true;
 
     // Measured, as Winsock's documents do not say it: two sockets on one port read neither the
