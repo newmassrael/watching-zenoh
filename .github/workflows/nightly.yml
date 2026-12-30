@@ -4051,46 +4051,124 @@ jobs:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   # ─────────────────────────────────────────────────────────────────
-  # OPEN-DEBT ITEM 898 — Layer E, taken out of `e2e-demo` so that job's budget
-  # margin holds. The measurement, the reason for the cut and the figures for
-  # the other half are in the comment above `e2e-demo`; this is this half.
+  # Layer E in its two halves, a job each (`WZ_E_PART`), out of `e2e-demo` so that job's budget
+  # margin holds (open-debt item 898). This one runs wz-ap-demo and the other wz binaries against
+  # zenoh-pico's programs; `e2e-pico-library` below runs the programs linked to wz's builds of the
+  # pico C library. Each builds what its own tests read and nothing of the other's: together in one
+  # job, the builds alone were 540 of its 1080 s (run 52742403083, cancelled at the limit with every
+  # leg ended). `layer_e_oracle_scope_gate.py` holds the two jobs to the lane's halves.
+  # They provision no zenoh-c and no zenohd: `capi-c-arms` and Layer Z have them.
   #
-  # WHAT IT IS. The wz-ap-demo round-trip against the zenoh-pico CLI, plus every
-  # other binary-dep fixture in `wz-integration-tests` that Layer E's
-  # `--ignored` sweep picks up. It provisions exactly what the job it left
-  # provisioned for it: the pico CLI, the default demo, and the RocksDB engine
-  # the integration tests link. It provisions no zenoh-c and no zenohd, as
-  # before (the R3100 pico-listener row moved to `capi-c-arms` for that reason).
-  #
-  # BUDGET, derived from the same three runs as the other half. Layer E alone is
-  # 284s, 295s and 304s of wall time; with 103s, 161s and 406s of setup before it
-  # (checkout, apt, toolchain, caches, the engine, the pico CLI and the demo
-  # build) the job costs 387s and 456s warm, and 710s on the run whose RocksDB
-  # engine was rebuilt. The floor at 30% needs a budget no larger than 1290s
-  # (387 / 0.30); the alarm at 90% needs one no smaller than 789s (710 / 0.90).
-  # 18 minutes (1080s) puts the three runs at 36%, 42% and 66%, with the floor
-  # at 324s and the alarm at 972s. 20 minutes would have put the cold-engine run
-  # at 59% and the fastest warm run at 32%, 27 seconds above the floor, which is
-  # how this workflow's jobs have been made to red on noise before (R311y892).
-  # Before the split that cold-engine run was 848s of 900s (94%); it is now 710s
-  # of 1080s here (66%) and 535s of 660s in `e2e-demo` (81%), the two halves
-  # having paid the setup once each.
-  #
-  # WHAT THE FIRST RUN COSTS, and it is not measured. The Swatinem key below is
-  # new, so the first hosted run compiles the third-party dependencies cold,
-  # which `e2e-demo` (the keeper of the warm entry) does not. There is no
-  # number for that here; 1080s leaves 585s between the warm run and the alarm
-  # for it, and the margin step reports where it lands. If it lands past the
-  # alarm once, that is the cold cache and not this budget, and the second run
-  # is the one to read.
+  # BUDGET. 18 minutes, the limit the undivided job had; the margin step reads each half against it.
   e2e-demo-pico:
-    name: demo-spawning pico e2e lane (Layer E)
+    name: demo-spawning pico e2e lane (Layer E, the demo half)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'e2e-demo-pico')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 18
     env:
       WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_E_PART: demo
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Budget stamp — start this job's own clock
+        # Same reason the `ci` job stamps: `timeout-minutes` measures from when
+        # the job starts, and the margin gate has to measure the same interval
+        # or it is grading something else.
+        run: date +%s > "$RUNNER_TEMP/wz_job_start"
+
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Restore apt archives (R311y882 — keep the mirror off the path)
+        # See the `e2e-demo` copy for why this cache exists and why its RESTORE
+        # and SAVE are split. Keyed per JOB, so this job's first run is cold.
+        id: apt-archives
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}
+          restore-keys: |
+            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}-
+
+      - name: Install system dependencies
+        # The package list `e2e-demo` carries: the integration tests link the
+        # RocksDB engine, the pico CLI build needs cmake, and bindgen needs
+        # clang. No `libxml2-dev` (R3009): only the jobs that run `xtask` do.
+        run: |
+          bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
+
+      - name: Save apt archives
+        # See the `feature-gates` copy for why `always()` and why the dirty gate.
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      # No rust-cache in this job, for the reason `e2e-demo` records.
+      - name: Reuse the RocksDB native engine across feature sets
+        uses: ./.github/actions/rocksdb-engine
+
+      # The build options of zenoh-pico's arms are the build configuration reader's
+      # (`wz_config.py --pico-arm-options`), which needs the pinned Kconfig interpreter.
+      - name: The pinned Kconfig interpreter
+        uses: ./.github/actions/kconfig-interpreter
+
+      - name: Build zenoh-pico CLI binaries (Layer E dep)
+        # Layer E spawns target/zenoh-pico-cli/z_put against the wz-ap-demo
+        # binary's TCP --listen endpoint. Built from the vendored submodule;
+        # the Swatinem cache covers `. -> target` only, so this is every run.
+        run: bash scripts/build-zenoh-pico-cli.sh
+
+      - name: Build wz-ap-demo binary (Layer E dep)
+        run: (cd crates && cargo build -p wz-ap-demo)
+
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
+      - name: Layer E — wz-ap-demo round-trip vs zenoh-pico z_put
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'e2e-demo-pico/E') }}
+        run: bash scripts/run-ci.sh --layer E
+
+      - name: Budget margin — this job may not approach its timeout in silence
+        # 1080s to match `timeout-minutes: 18`; the two numbers are one fact, so
+        # move that and move this.
+        if: always()
+        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1080 90 30 '${{ job.status }}'
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
+  # Layer E's other half (`e2e-demo-pico` above): what a C program sees of wz's pico library and of
+  # zenoh-pico's, each compiled against and linked to both, and upstream's example programs on wz's.
+  e2e-pico-library:
+    name: wz's pico C library against zenoh-pico's (Layer E, the library half)
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'e2e-pico-library')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_E_PART: library
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -4146,13 +4224,9 @@ jobs:
         uses: ./.github/actions/kconfig-interpreter
 
       - name: Build zenoh-pico CLI binaries (Layer E dep)
-        # Layer E spawns target/zenoh-pico-cli/z_put against the wz-ap-demo
-        # binary's TCP --listen endpoint. Built from the vendored submodule;
-        # the Swatinem cache covers `. -> target` only, so this is every run.
+        # The library the programs are compared on, and the CLI programs some of them talk to. Built
+        # from the vendored submodule, every run.
         run: bash scripts/build-zenoh-pico-cli.sh
-
-      - name: Build wz-ap-demo binary (Layer E dep)
-        run: (cd crates && cargo build -p wz-ap-demo)
 
       - name: Prerequisites ready
         id: ready
@@ -4164,8 +4238,8 @@ jobs:
           echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
           exit 1
 
-      - name: Layer E — wz-ap-demo round-trip vs zenoh-pico z_put
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'e2e-demo-pico/E') }}
+      - name: Layer E — the programs linked to wz's pico C library and to zenoh-pico's
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'e2e-pico-library/E') }}
         # The lane holds wz's build of pico's default arm to configs/zenoh-pico_defconfig,
         # which the one pinned Kconfig interpreter (kconfiglib, pinned by version and hash)
         # resolves.
@@ -4175,8 +4249,7 @@ jobs:
 
       - name: Budget margin — this job may not approach its timeout in silence
         # 1080s to match `timeout-minutes: 18`; the two numbers are one fact, so
-        # move that and move this. The floor is 30% on the same rule as the
-        # other half: the numbers above are what this job was measured to cost.
+        # move that and move this.
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1080 90 30 '${{ job.status }}'
 
