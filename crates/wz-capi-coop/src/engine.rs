@@ -22640,7 +22640,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The send place of the group whose row is `row`, waited for: after the session's send
+    /// The send place of the group whose row is `row`, waited for by `who`: after the session's send
     /// lock, which the hold keeps, where the faces share one (`SendHeld`). `None` while the
     /// place holds no send part. Not in the one-lock form, where the session's lock is taken
     /// before the place and outlives the hold of it (`direct::PlaceTurn`).
@@ -22648,16 +22648,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn group_row_place<'a>(
         &'a self,
         row: &'a direct::DirectFace<L, C, Abi>,
+        who: direct::Waiter,
     ) -> Option<direct::GroupRowHold<'a, L, C, Abi>> {
+        let key = direct::PlaceKey::unlocked().waiting(who);
         #[cfg(wz_send_lock)]
         {
             let send = self.send_held();
-            row.group_place(direct::PlaceKey::unlocked())
-                .map(|held| held.keeping(send))
+            row.group_place(key).map(|held| held.keeping(send))
         }
         #[cfg(not(wz_send_lock))]
         {
-            row.group_place(direct::PlaceKey::unlocked())
+            row.group_place(key)
         }
     }
 
@@ -22837,9 +22838,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut spent = FacesSpent::NONE;
         for (at, face) in self.direct.slots().enumerate() {
             if let Some(face) = face {
-                if direct::DirectRow::lend_actions(face, direct::PlaceKey::unlocked(), |actions| {
-                    room_waited(actions)
-                }) == Some(false)
+                if direct::DirectRow::lend_actions(
+                    face,
+                    direct::PlaceKey::unlocked().waiting(direct::Waiter::Program),
+                    |actions| room_waited(actions),
+                ) == Some(false)
                 {
                     spent.set(at);
                 }
@@ -24077,9 +24080,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
         self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
         // Read with the link lent: the place's hold orders a link's placing after its number.
-        direct::DirectRow::lend_actions(face, direct::PlaceKey::unlocked(), |actions| {
-            direct::SessionRow::reached_by(face, reached, at).then(|| step(actions))
-        })
+        direct::DirectRow::lend_actions(
+            face,
+            direct::PlaceKey::unlocked().waiting(direct::Waiter::Program),
+            |actions| direct::SessionRow::reached_by(face, reached, at).then(|| step(actions)),
+        )
         .flatten()
     }
 
@@ -26997,7 +27002,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let (key, mut session) = turn.split();
                 // A row whose place holds no send part is a group no join was seated in yet.
                 #[cfg(feature = "group")]
-                let mut place = row.and_then(|(_, row)| row.group_place(key));
+                let mut place =
+                    row.and_then(|(_, row)| row.group_place(key.waiting(direct::Waiter::Program)));
                 // Whether the round's group had no room for the get, which waits for it.
                 #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
                 let mut again = false;
@@ -27765,10 +27771,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
         );
         if let Some(face) = self.direct.get(at) {
-            let _ =
-                direct::DirectRow::lend_actions(face, direct::PlaceKey::unlocked(), |actions| {
-                    own.send_to(actions)
-                });
+            let _ = direct::DirectRow::lend_actions(
+                face,
+                direct::PlaceKey::unlocked().waiting(direct::Waiter::Program),
+                |actions| own.send_to(actions),
+            );
         }
         drop(sending);
         drop(send);

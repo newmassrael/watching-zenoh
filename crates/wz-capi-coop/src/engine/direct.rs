@@ -107,9 +107,9 @@ use wz_session_core::session_tables::told::Owed;
     wz_peer_progress,
     wz_owes_answers
 ))]
-use wz_runtime_coop::faces::hold_written;
+use row_site::hold_written;
 #[cfg(any(wz_face_places, wz_send_lock))]
-use wz_runtime_coop::faces::lend_written;
+use row_site::lend_written;
 #[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
 use wz_runtime_coop::faces::MessageCount;
 #[cfg(feature = "listen")]
@@ -552,8 +552,12 @@ fn places_below(left: usize) -> u64 {
     }
 }
 
-pub(super) use row_site::PlaceKey;
-pub(super) use row_site::RowSite;
+pub(super) use row_site::{PlaceKey, RowSite};
+#[allow(
+    unused_imports,
+    reason = "a form with one thread and no group waits for no place"
+)]
+pub(super) use row_site::{Waiter, Waits};
 
 #[cfg(feature = "queryable")]
 use wz_session_core::driver_loop::{AskPlace, AskRoom};
@@ -4878,7 +4882,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let site = &self.row.site;
         let held = if waits {
-            site.hold_send().map_or(Lend::Empty, Lend::Lent)
+            site.hold_send(Waiter::Link).map_or(Lend::Empty, Lend::Lent)
         } else {
             site.try_hold_send()
         };
@@ -5635,7 +5639,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
         if row.joined() {
             return Lend::Empty;
         }
-        let send = match hold_written(row, false) {
+        let send = match hold_written(row, None) {
             Lend::Lent(held) => match held.alone() {
                 Some(send) => ManuallyDrop::new(send),
                 None => return Lend::Empty,
@@ -8833,12 +8837,12 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     ) -> Option<U>;
 
     #[cfg(feature = "group")]
-    fn group_place<'h>(&'h self, key: PlaceKey<'h>) -> Option<GroupRowHold<'h, L, C, Abi>>;
+    fn group_place<'h>(&'h self, key: PlaceKey<'h, Waits>) -> Option<GroupRowHold<'h, L, C, Abi>>;
 
     #[cfg(wz_lends_actions)]
     fn lend_actions<U>(
         &self,
-        key: PlaceKey<'_>,
+        key: PlaceKey<'_, Waits>,
         f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U,
     ) -> Option<U>;
 
@@ -8960,7 +8964,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// place holds no parts. Taken before the session's lock, as every send on the row takes them,
     /// and in the one-lock form under it.
     #[cfg(feature = "group")]
-    fn group_place<'h>(&'h self, key: PlaceKey<'h>) -> Option<GroupRowHold<'h, L, C, Abi>> {
+    fn group_place<'h>(&'h self, key: PlaceKey<'h, Waits>) -> Option<GroupRowHold<'h, L, C, Abi>> {
         let send = self.site.hold_send_under(key)?;
         Some(GroupRowHold::of(send))
     }
@@ -8973,7 +8977,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     #[cfg(wz_lends_actions)]
     fn lend_actions<U>(
         &self,
-        key: PlaceKey<'_>,
+        key: PlaceKey<'_, Waits>,
         f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U,
     ) -> Option<U> {
         self.site
@@ -8996,7 +9000,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     #[cfg(all(feature = "router", feature = "group"))]
     fn relay_to_group(&self, send: &wz_session_core::owned_send::OwnedSend) -> bool {
         self.site
-            .lend(|parts| parts.tx.group().is_some_and(|group| group.relay(send)))
+            .lend(Waiter::Router, |parts| {
+                parts.tx.group().is_some_and(|group| group.relay(send))
+            })
             .unwrap_or(false)
     }
 
@@ -11443,12 +11449,15 @@ fn lend_group<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallb
 ) -> Lend<()> {
     use super::group::PlaceTake;
     let waits = match take {
-        PlaceTake::Try => false,
-        PlaceTake::Hold => true,
-        PlaceTake::Read => !cfg!(wz_read_leaves),
+        PlaceTake::Try => None,
+        PlaceTake::Hold => Some(Waiter::Stop),
+        #[cfg(wz_read_leaves)]
+        PlaceTake::Read => None,
+        #[cfg(not(wz_read_leaves))]
+        PlaceTake::Read => Some(Waiter::ReadKeepsNone),
     };
-    let lent = if waits {
-        (row.site.hold_send_under(key))
+    let lent = if let Some(who) = waits {
+        (row.site.hold_send_under(key.waiting(who)))
             .and_then(|mut send| send.tx()?.group().map(|group| f.call(group)))
     } else {
         match (row.site).try_lend_under(key, |parts| parts.tx().group().map(|group| f.call(group)))
@@ -13648,7 +13657,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn each_standing(&self, mut read: impl FnMut(usize, &LinkActions<C, SinkOf<L>>)) {
         let _ = self.under_places(|key| {
             for face in self.turned() {
-                let _ = face.lend_actions(key, |actions| {
+                let _ = face.lend_actions(key.waiting(Waiter::Program), |actions| {
                     if let Some(actions) = standing(actions) {
                         read(face.at(), actions);
                     }
@@ -13670,9 +13679,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = self.under_places(|key| {
             for face in self.turned() {
                 // Judged and ordered in one lend, so the order reaches no link placed in between.
-                let Some(on_face) =
-                    face.lend_actions(key, |actions| order_close_over(standing(actions), peer_zid))
-                else {
+                let Some(on_face) = face.lend_actions(key.waiting(Waiter::Program), |actions| {
+                    order_close_over(standing(actions), peer_zid)
+                }) else {
                     continue;
                 };
                 order.newly_ordered = order.newly_ordered.saturating_add(on_face.newly_ordered);
@@ -13699,9 +13708,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut links = SessionLinks::default();
         let _ = self.under_places(|key| {
             for face in self.turned() {
-                if let Some(on_face) =
-                    face.lend_actions(key, |actions| count_links_over(standing(actions), peer_zid))
-                {
+                if let Some(on_face) = face.lend_actions(key.waiting(Waiter::Program), |actions| {
+                    count_links_over(standing(actions), peer_zid)
+                }) {
                     links.open = links.open.saturating_add(on_face.open);
                     links.closing = links.closing.saturating_add(on_face.closing);
                 }
@@ -13730,7 +13739,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.under_places(|key| {
             self.turned()
                 .find(|face| face.at() == at)?
-                .lend_actions(key, |actions| actions.verified_peer_zid())
+                .lend_actions(key.waiting(Waiter::Program), |actions| {
+                    actions.verified_peer_zid()
+                })
                 .flatten()
         })
         .flatten()
@@ -16560,7 +16571,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if face.words.read.marks.kind() != RowKind::Face {
                 continue;
             }
-            let mut held = match hold_written(face, false) {
+            let mut held = match hold_written(face, None) {
                 Lend::Lent(held) => held,
                 Lend::Empty => continue,
                 Lend::Held => {
@@ -16663,7 +16674,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(wz_group_rings, feature = "paced-window"))]
     pub(super) fn groups_ring(&self, lease: &core::task::Waker) {
         for (_, face) in self.direct.group_rows() {
-            let _ = face.site.lend(|parts| {
+            let _ = face.site.lend(Waiter::Program, |parts| {
                 if let Some(link) = parts.link.as_mut() {
                     link.reader = Some(lease.clone());
                 }
@@ -19553,7 +19564,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.group_join_waits.fetch_add(1, Ordering::Relaxed);
             let turn = self.place_turn();
             // A row whose place holds no send part is a group no join was seated in yet.
-            let Some(mut place) = row.group_place(turn.key()) else {
+            let Some(mut place) = row.group_place(turn.key().waiting(Waiter::Program)) else {
                 continue;
             };
             #[cfg(test)]
@@ -19641,7 +19652,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_read_leaves)]
         let mut held = match (owes, most) {
             (false, _) => None,
-            (true, None) => self.group_row_place(face),
+            (true, None) => self.group_row_place(face, Waiter::Stop),
             (true, Some(_)) => match face.site.try_hold_send_under(PlaceKey::unlocked()) {
                 Lend::Lent(send) => Some(GroupRowHold::of(send)),
                 Lend::Empty => None,
@@ -19658,7 +19669,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             time
         };
         #[cfg(not(any(wz_one_lock, wz_read_leaves)))]
-        let held = owes.then(|| self.group_row_place(face)).flatten();
+        let held = owes
+            .then(|| self.group_row_place(face, Waiter::ReadKeepsNone))
+            .flatten();
         #[cfg(all(test, feature = "std"))]
         if let Some(run) = self.takes.group_step_begun.take() {
             run();
@@ -19688,7 +19701,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // finds the session ended reads nothing after it.
         let key = unsafe { PlaceKey::held() };
         #[cfg(wz_one_lock)]
-        let held = owes.then(|| face.group_place(key)).flatten();
+        let held = owes
+            .then(|| face.group_place(key.waiting(Waiter::ReadKeepsNone)))
+            .flatten();
         let held = if owes {
             held
         } else {
@@ -20440,7 +20455,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "group", wz_place_waits, wz_send_lock))]
         let send_held = grouped.then(|| self.send_held());
         #[cfg(all(feature = "group", wz_place_waits))]
-        let mut placing = grouped.then(|| face.site.hold_for_placing());
+        let mut placing = grouped.then(|| face.site.hold_for_placing(Waiter::Join));
         #[cfg(all(not(feature = "group"), wz_place_waits))]
         let mut placing = None;
         #[cfg(wz_joins_apart)]
@@ -22232,7 +22247,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn write_left(&self, face: &DirectFace<L, C, Abi>) {
         let turn = self.place_turn();
-        let mut send = face.site.hold_send_under(turn.key());
+        let mut send = face
+            .site
+            .hold_send_under(turn.key().waiting(Waiter::OwnStep));
         match send.as_mut().and_then(|send| send.tx()).map(|tx| &tx.part) {
             Some(RowTx::Link(session)) => session.actions.step_writes(),
             #[cfg(feature = "group")]
@@ -23012,7 +23029,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         let off_link = if wait {
-            face.lend_actions(PlaceKey::unlocked(), step).is_none()
+            face.lend_actions(PlaceKey::unlocked().waiting(Waiter::Program), step)
+                .is_none()
         } else {
             matches!(face.try_lend_actions(step), Lend::Empty)
         };
@@ -23228,7 +23246,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _turn = self.try_place_turn()?;
             #[cfg(not(wz_place_waits))]
             let _turn = self.place_turn();
-            match hold_written(face, false) {
+            match hold_written(face, None) {
                 Lend::Lent(mut held) => {
                     Some(Self::taken_by_peer(&mut held).map_or(0, |(took, _)| took))
                 }
@@ -23466,7 +23484,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         #[cfg(not(wz_place_waits))]
-        let mut send = face.site.hold_send_under(key);
+        let mut send = face
+            .site
+            .hold_send_under(key.waiting(Waiter::ReadKeepsNone));
         // Taken with the place held and before its rows are read: a Final left in one after this
         // marks the face again, and one this send leaves is marked again below.
         let rows = self.answers_owed.take_row(&face.words.owes);
@@ -24316,7 +24336,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         #[cfg(not(wz_place_waits))]
-        let mut send = face.site.hold_send_under(key);
+        let mut send = face
+            .site
+            .hold_send_under(key.waiting(Waiter::ReadKeepsNone));
         let Some(RowSend {
             part: RowTx::Link(session),
         }) = send.as_mut().and_then(|send| send.tx())
@@ -24494,7 +24516,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn leave_puts(&self, faces: &super::answered::PutFaces, sender: u64) {
         self.on_put_faces(faces, |face| {
             let turn = self.place_turn();
-            let mut send = face.site.hold_send_under(turn.key());
+            let mut send = face.site.hold_send_under(turn.key().waiting(Waiter::Link));
             if let Some(RowSend {
                 part: RowTx::Link(session),
             }) = send.as_mut().and_then(|send| send.tx())
@@ -24528,7 +24550,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn keeps_chain_at(&self, at: usize, sender: u64) -> bool {
         self.direct.get(at).is_some_and(|face| {
             let turn = self.place_turn();
-            let mut send = face.site.hold_send_under(turn.key());
+            let mut send = face.site.hold_send_under(turn.key().waiting(Waiter::Link));
             let tx = send.as_mut().and_then(|send| send.tx());
             matches!(tx, Some(RowSend { part: RowTx::Link(session) }) if session
                 .actions
@@ -24548,7 +24570,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn keeps_an_answer(&self) -> bool {
         self.direct.slots().flatten().any(|face| {
             let turn = self.place_turn();
-            let mut send = face.site.hold_send_under(turn.key());
+            let mut send = face.site.hold_send_under(turn.key().waiting(Waiter::Link));
             let tx = send.as_mut().and_then(|send| send.tx());
             matches!(tx, Some(RowSend { part: RowTx::Link(session) }) if session
                 .actions
@@ -24563,7 +24585,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let face = self.direct.slots().flatten();
         for face in face.filter(|face| generation != 0 && face.generation() == generation) {
             let turn = self.place_turn();
-            let mut send = face.site.hold_send_under(turn.key());
+            let mut send = face.site.hold_send_under(turn.key().waiting(Waiter::Link));
             if let Some(RowSend {
                 part: RowTx::Link(session),
             }) = send.as_mut().and_then(|send| send.tx())
@@ -24649,7 +24671,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let turn = self.place_turn();
-        let mut send = face.site.hold_send_under(turn.key());
+        let mut send = face.site.hold_send_under(turn.key().waiting(Waiter::Link));
         // Asked under the place, which another link takes no sooner than it is let go of.
         if face.generation() != generation {
             return;
@@ -25735,8 +25757,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if send.is_none() {
             *send = Some(self.send_held());
         }
-        *joined_to = Some((to, to.site.hold_for_placing()));
-        *placing = Some(face.site.hold_for_placing());
+        *joined_to = Some((to, to.site.hold_for_placing(Waiter::Link)));
+        *placing = Some(face.site.hold_for_placing(Waiter::Link));
     }
 
     /// The row of the face the look of `face`'s row, its read slot held as `read`, joins the row's
@@ -25793,7 +25815,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if !joins {
             if placing.is_none() {
-                *placing = Some(face.site.hold_for_placing());
+                *placing = Some(face.site.hold_for_placing(Waiter::Link));
             }
             return;
         }
@@ -25804,7 +25826,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         drop(joined_to.take());
-        *joined_to = Some((kernel, kernel.site.hold_for_placing()));
+        *joined_to = Some((kernel, kernel.site.hold_for_placing(Waiter::Link)));
     }
 
     /// Whether `placing` and `joined_to` hold the place a look of `face`'s row asks
@@ -26600,7 +26622,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         f: impl FnOnce(&mut EngineState<L, C, Abi>, LinkTxOf<'_, C, L>) -> U,
     ) -> Option<U> {
         let face = self.direct.get(at)?;
-        let mut send = face.site.hold_send();
+        let mut send = face.site.hold_send(Waiter::Link);
         let wire = send
             .as_mut()
             .and_then(|send| send.tx())
@@ -26829,7 +26851,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(face) = self.direct.get(at) else {
             return;
         };
-        let Lend::Lent(mut send) = hold_written(face, false) else {
+        let Lend::Lent(mut send) = hold_written(face, None) else {
             return;
         };
         if let Some(wire) = send.tx().and_then(|tx| tx.wire()) {
@@ -26954,7 +26976,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if wait {
             self.takes.plan_place_waits.fetch_add(1, Ordering::Relaxed);
         }
-        let mut send = match hold_written(face, wait) {
+        let mut send = match hold_written(face, wait.then_some(Waiter::Program)) {
             Lend::Held => return LegWrite::Held,
             Lend::Empty => None,
             Lend::Lent(send) => Some(send),
@@ -27540,7 +27562,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let progress = &face.words.progress;
         progress.is_marked()
-            && match hold_written(face, false) {
+            && match hold_written(face, None) {
                 Lend::Lent(mut held) => {
                     Self::taken_by_peer(&mut held).is_some_and(|(took, behind)| {
                         progress.meets(took, behind, bytes);
@@ -27561,7 +27583,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(face) = self.direct.get(at) else {
             return;
         };
-        let Lend::Lent(mut held) = hold_written(face, false) else {
+        let Lend::Lent(mut held) = hold_written(face, None) else {
             return;
         };
         if let Some((took, behind)) = Self::taken_by_peer(&mut held) {
@@ -27598,7 +27620,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return left_us;
             }
         }
-        let Lend::Lent(mut held) = hold_written(face, false) else {
+        let Lend::Lent(mut held) = hold_written(face, None) else {
             return limit_us;
         };
         let Some((took, behind)) = Self::taken_by_peer(&mut held) else {
@@ -27643,7 +27665,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_replies_wait)]
         let _turn = self.place_turn();
-        let Lend::Lent(mut held) = hold_written(face, true) else {
+        let Lend::Lent(mut held) = hold_written(face, Some(Waiter::Link)) else {
             return None;
         };
         let took = Self::taken_by_peer(&mut held).map(|(took, _)| took);
@@ -27939,7 +27961,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         };
         let turn = self.place_turn();
-        let mut send = face.site.hold_send_under(turn.key());
+        let mut send = face.site.hold_send_under(turn.key().waiting(Waiter::Link));
         matches!(
             send.as_mut().and_then(|send| send.tx()),
             Some(RowSend { part: RowTx::Link(session) }) if session.actions.sends_open()
@@ -28055,7 +28077,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
-            let stepped = lend_written(face, |parts| {
+            let stepped = lend_written(face, Waiter::Program, |parts| {
                 #[cfg(wz_runtime_link_owes)]
                 let mark = face.site.facts().write_mark();
                 let stepped = parts
@@ -28475,7 +28497,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Lend::Held if self.is_in_program_call() => return Err(super::Shut::InCall),
             Lend::Held => {}
         }
-        Ok(row.site.hold_send())
+        Ok(row.site.hold_send(Waiter::Program))
     }
 
     /// [`Self::leg_place_of`] of a droppable leg beside other threads.
@@ -28512,7 +28534,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             match self.behind_held_place(row, at) {
                 Behind::TryAgain => wz_host_sync::spin_loop(),
-                Behind::WaitForSession => return Ok(row.site.hold_send()),
+                Behind::WaitForSession => return Ok(row.site.hold_send(Waiter::Program)),
                 Behind::Dropped { told, .. } => return Err(told),
             }
         }
@@ -28556,7 +28578,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if wait_us == 0 {
                 return Err(self.tells_drop());
             }
-            match row.site.hold_send_within(wait_us.saturating_mul(1_000)) {
+            match row
+                .site
+                .hold_send_within(Waiter::Program, wait_us.saturating_mul(1_000))
+            {
                 Lend::Lent(send) => Ok(Some(send)),
                 Lend::Empty => Ok(None),
                 Lend::Held => Err(self.tells_drop()),
@@ -29131,7 +29156,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if reached.is_some_and(|reached| !reached.contains(at)) {
                 continue;
             }
-            let Some(mut send) = row.site.hold_send() else {
+            let Some(mut send) = row.site.hold_send(Waiter::Program) else {
                 let lost = self.lost_group(row);
                 #[cfg(wz_write_reports)]
                 Self::note_group(&put, at, lost.as_ref());
@@ -29184,7 +29209,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             // Let go of before the place, so the mark is cleared under the hold.
-            let mut held = row.site.hold_send();
+            let mut held = row.site.hold_send(Waiter::Program);
             #[cfg(wz_put_marks)]
             let _put = PutOnRow::enter(&row.words.put_holds);
             let _sending = SendingOn::enter(
@@ -31096,7 +31121,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn holding_the_dial_send_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
         let face = self.first_row();
-        let send = face.site.hold_send()?;
+        let send = face.site.hold_send(Waiter::Program)?;
         #[cfg(wz_put_marks)]
         let put = PutOnRow::enter(&face.words.put_holds);
         // A wait on the place this thread holds would never end: `held` runs barred from a wait
@@ -31126,7 +31151,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         held: impl FnOnce() -> U,
     ) -> Option<U> {
-        let send = self.first_row().site.hold_send()?;
+        let send = self.first_row().site.hold_send(Waiter::Program)?;
         let answer = {
             let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
             held()
@@ -31162,7 +31187,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let face = self.direct.get(at)?;
         #[cfg(wz_send_lock)]
         let _lock = self.send_held();
-        let send = face.site.hold_send()?;
+        let send = face.site.hold_send(Waiter::Program)?;
         #[cfg(wz_put_marks)]
         let put = PutOnRow::enter(&face.words.put_holds);
         // A wait on the place this thread holds would never end: `held` runs barred from a wait
@@ -31193,7 +31218,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn holding_the_place_of<U>(&self, at: usize, held: impl FnOnce() -> U) -> Option<U> {
         let face = self.direct.get(at)?;
-        let _place = face.site.hold_for_placing();
+        let _place = face.site.hold_for_placing(Waiter::Program);
         let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
         Some(held())
     }
@@ -31252,7 +31277,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held: impl FnOnce() -> U,
     ) -> Option<U> {
         let face = self.direct.get(at)?;
-        let send = face.site.hold_send()?;
+        let send = face.site.hold_send(Waiter::Program)?;
         let answer = {
             let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
             held()
@@ -31282,7 +31307,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (_, row) = self.direct.group_rows().next()?;
         #[cfg(wz_send_lock)]
         let _lock = self.send_held();
-        let send = row.site.hold_send()?;
+        let send = row.site.hold_send(Waiter::Program)?;
         #[cfg(wz_put_marks)]
         let put = PutOnRow::enter(&row.words.put_holds);
         let answer = held();
@@ -31309,7 +31334,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held: impl FnOnce() -> U,
     ) -> Option<U> {
         let (_, row) = self.direct.group_rows().next()?;
-        let send = row.site.hold_send()?;
+        let send = row.site.hold_send(Waiter::Program)?;
         let answer = held();
         drop(send);
         Some(answer)
@@ -31410,7 +31435,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         for (_, row) in self.direct.group_rows() {
             let turn = self.place_turn();
-            let mut send = row.site.hold_send_under(turn.key());
+            let mut send = row
+                .site
+                .hold_send_under(turn.key().waiting(Waiter::Program));
             let tx = send.as_mut().and_then(|send| send.tx());
             if let Some(group) = tx.and_then(|tx| tx.group()) {
                 for _ in 0..count {
