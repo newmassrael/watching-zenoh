@@ -375,11 +375,15 @@ impl Group {
             }
             Does::JoinsLate(node, ago) => {
                 self.nodes[node].knows = true;
+                let at = self.nodes[node].at.expect("it stands");
+                let rows = self.session.group_read().rows;
+                let row = rows.iter().find(|row| at_and_node(row).0 == Some(at));
+                let stated = row.map_or(0, |row| row.stated);
                 let late = &mut self.nodes[node];
                 if late.unheard {
                     // It states less than the node was heard to send, as another life of it does.
                     late.let_go.clear();
-                } else if late.next - ago < late.stated {
+                } else if u64::from(late.next - ago) < stated {
                     // Behind one sent after it: what another life said is over, and the node stands.
                     late.before = late.heard.clone();
                     late.untold = true;
