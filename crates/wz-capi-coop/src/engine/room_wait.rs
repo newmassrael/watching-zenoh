@@ -1783,7 +1783,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Rest a look, `left_us` at most, for the end of a link's declarations, which leaves at the
     /// time of its turn and which no wait for the link's room or input names.
-    #[cfg(wz_holds_chains)]
+    #[cfg(all(wz_holds_chains, any(not(wz_behind_waiters), wz_keeps_puts)))]
     pub(super) fn rest_a_look(&self, left_us: u64) {
         #[cfg(wz_behind_waiters)]
         self.rooms.sleep_a_look(left_us);
