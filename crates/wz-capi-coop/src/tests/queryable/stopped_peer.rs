@@ -5,6 +5,7 @@
 //! to it are bounded by the one rest of that peer, whichever of them finds it over, and each is
 //! waited for whole again once the peer took more.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[cfg(wz_behind_waiters)]
@@ -17,7 +18,7 @@ use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::sample::QosLevel;
 use wz_session_core::session_init_params::TxQueueConf;
 
-use super::super::sim::{each_seed, IpEngine, Sim, StandIn, STAND_IN_AT};
+use super::super::sim::{each_seed, IpEngine, Sim, StandIn, SESSION_HOST, STAND_IN_AT};
 use super::super::{config_zid, CatchAll, Command, ROUTER_LEASE_MS, ROUTER_ZID};
 use super::{declare, heard_of, lowered, reply_own, Quota};
 use crate::{CoopConfig, EngineHold};
@@ -336,6 +337,8 @@ struct Filled {
     engine: EngineHold<IpEngine>,
     handed: Arc<Mutex<Vec<u32>>>,
     kept: Arc<Mutex<Vec<QueryRow>>>,
+    /// Whether the program answers with no reply, its queries ended alone.
+    silent: Arc<AtomicBool>,
     /// The queries the peer asked.
     asked: Vec<u32>,
 }
@@ -367,6 +370,8 @@ impl Filled {
         let handed: Arc<Mutex<Vec<u32>>> = Arc::default();
         let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
         let (into, slot) = (handed.clone(), kept.clone());
+        let silent: Arc<AtomicBool> = Arc::default();
+        let says_nothing = silent.clone();
         declare(&engine, "demo/stopped/**", move |engine, query, row| {
             let nth = {
                 let mut handed = into.lock().unwrap();
@@ -376,7 +381,7 @@ impl Filled {
             if nth <= keeps {
                 let row = engine.keep_query(row).expect("room to keep the query");
                 slot.lock().unwrap().extend(row);
-            } else {
+            } else if !says_nothing.load(Ordering::Relaxed) {
                 // A reply past its wait is refused.
                 let _ = reply_own(engine, query, row, &[0x5a; 300]);
             }
@@ -392,6 +397,7 @@ impl Filled {
             engine,
             handed,
             kept,
+            silent,
             asked: Vec::new(),
         }
     }
@@ -594,8 +600,8 @@ fn queries_wait_unread_only_while_the_program_keeps_every_row() {
 }
 
 /// The queries a link's read took while its peer takes nothing are handed in the order they came once
-/// the link ends, by its peer's Close or by its stream's end, before the program is told that the
-/// link went, and take none of the clock: nothing they are answered waits for a link that is over.
+/// the link ends, by its peer's Close or by the end of what its peer sends, before the program is told
+/// that the link went, and take none of the clock: nothing they are answered waits for a link that is over.
 /// The puts between them are heard in their order. The CONTROL is that they were read and not handed
 /// while the link stood. Turned red by a query kept that goes with its link
 /// (`Session::row_turn`), by one refused a row that the ends of the link gone hold
@@ -618,9 +624,10 @@ fn queries_read_before_their_links_end_are_handed_before_it_is_told() {
         numbers
     };
     each_seed(|seed| {
-        for closes in [true, false] {
-            let of = format!("its peer closes {closes}, seed {seed:#x}");
+        for (closes, silent) in [(true, false), (true, true), (false, false), (false, true)] {
+            let of = format!("its peer closes {closes}, no reply {silent}, seed {seed:#x}");
             let mut filled = Filled::open(seed, 0);
+            filled.silent.store(silent, Ordering::Relaxed);
             let puts: Arc<Mutex<Vec<u32>>> = Arc::default();
             let into = Arc::clone(&puts);
             filled
@@ -665,9 +672,10 @@ fn queries_read_before_their_links_end_are_handed_before_it_is_told() {
             if closes {
                 filled.peer.send(Command::Close);
                 filled.sim.turn();
-            } else {
-                filled.sim.end_stream_at(STAND_IN_AT);
             }
+            // The session reads its peer's end and is told by no write that failed.
+            let session = filled.sim.dialled_from(SESSION_HOST, STAND_IN_AT);
+            filled.sim.end_sends_to(session.expect("the link stands"));
             filled
                 .sim
                 .steps_until_closed(&filled.engine, "the session's one link to end");
