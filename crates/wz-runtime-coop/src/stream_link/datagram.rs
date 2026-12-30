@@ -462,12 +462,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// session is done with it ([`Self::lent_over`]); one the session kept is handed again
     /// unjudged.
     pub(super) fn receive_lent(&self, peer: &DatagramPeer) -> Option<HeldUnit> {
+        let mut kept = self.rx.behind.replace(Behind::Unread).whole();
         loop {
             let mut unit = None;
             let read = self.datagram_socket().lend_recv(OnDatagram::new(
                 &mut |datagram: &[u8], from: SocketAddr| {
-                    let kept = matches!(self.rx.behind.replace(Behind::Unread), Behind::Whole);
-                    if !kept && !self.admit(peer, from, datagram) {
+                    if !core::mem::take(&mut kept) && !self.admit(peer, from, datagram) {
                         return true;
                     }
                     // SAFETY: a socket keeps the datagram its reader is not done with where it
@@ -504,6 +504,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if let Err(fault) = taken {
             self.receive_failed(fault);
         }
+        self.rx.behind.set(Behind::PartMore);
     }
 
     /// Wait on the socket for a datagram, for as long as it is armed to wait.
@@ -523,7 +524,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return;
         }
         // A datagram ahead lies where a read would be written.
-        if matches!(self.rx.behind.get(), Behind::Whole) {
+        if self.rx.behind.get().whole() {
             return;
         }
         // The buffer holds the unit the session holds; a wait asked for meanwhile (the loop does
@@ -566,7 +567,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         // A datagram the session kept, its read stopped part-way, is input the next step reads
         // at once: a wait for the socket would hold it up by the tick for nothing.
-        if matches!(self.rx.behind.get(), Behind::Whole) {
+        if self.rx.behind.get().whole() {
             return;
         }
         // The loop's thread owes the network stack the CPU while it has nothing to do. It gives
@@ -623,12 +624,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// Whether a datagram waits for the next receive: one held ahead, one the socket took off the
     /// stack already or the program queued, which a link whose pool is dry does not read, or one
-    /// a receive posted completed with; and whether the link has ended, which the next receive
-    /// finds and no wait on its socket need.
+    /// a receive posted completed with, or whatever lies behind the last one read (`Behind::PartMore`);
+    /// and whether the link has ended, which the next receive finds and no wait on its socket need.
     pub(super) fn datagram_held(&self) -> bool {
         let socket = self.datagram_socket();
-        matches!(self.rx.behind.get(), Behind::Whole)
-            || (socket.holds_datagram() && !self.reads_none())
+        let behind = self.rx.behind.get();
+        behind.whole()
+            || ((behind.more() || socket.holds_datagram()) && !self.reads_none())
             || (socket.completes_into_buffer() && socket.posted_read() == PostedRead::Done)
             || self.lost().is_some()
     }

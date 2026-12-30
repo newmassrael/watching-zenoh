@@ -286,24 +286,30 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
         }
     }
     // A link that paces its fragments writes what it keeps at its due, which the turn tells it,
-    // and the next due it keeps is read after that write.
+    // and the next due it keeps is read after that write. A send of another thread moves what the
+    // due is read from, so it is read under what the host's sends are made under. A reading
+    // without a judge holds none of that, and leaves the due to the turn, at once.
     #[cfg(feature = "fragment-pacing")]
-    if let Some(pace_ms) = actions.link_pace_due_ms() {
-        let pace_ms = if judge.is_some() && now_ms >= pace_ms {
-            if let Some(sink) = &mut judge {
-                sink.sends(
-                    true,
-                    crate::thin_call::Step::new(&mut || actions.pace_link()),
-                );
+    if actions.link_keeps_paced() {
+        if let Some(sink) = &mut judge {
+            let mut kept_ms = None;
+            sink.sends(
+                true,
+                crate::thin_call::Step::new(&mut || {
+                    let due = actions.link_pace_due_ms();
+                    if due.is_some_and(|pace_ms| now_ms >= pace_ms) {
+                        actions.pace_link();
+                    }
+                    kept_ms = actions.link_pace_due_ms();
+                }),
+            );
+            match kept_ms {
+                Some(pace_ms) if now_ms >= pace_ms => reached = true,
+                Some(pace_ms) => due_ms = due_ms.min(pace_ms),
+                None => {}
             }
-            actions.link_pace_due_ms()
         } else {
-            Some(pace_ms)
-        };
-        match pace_ms {
-            Some(pace_ms) if now_ms >= pace_ms => reached = true,
-            Some(pace_ms) => due_ms = due_ms.min(pace_ms),
-            None => {}
+            reached = true;
         }
     }
     // A block-first message that waits at the link is offered it at each turn, as an owed KeepAlive

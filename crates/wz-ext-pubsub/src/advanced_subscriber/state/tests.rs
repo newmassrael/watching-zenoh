@@ -2532,6 +2532,43 @@ fn a_publisher_of_long_samples_takes_no_others_history() {
     });
 }
 
+/// What a source whose node answered makes room for is not the oldest of one that waits still for its own
+/// node: what that holds goes on after its history, however full the hold-back is. The CONTROL is that
+/// the one whose node was heard goes on. Turned red by a room made as if no source waited, for the one
+/// that makes it does not.
+#[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+#[test]
+fn a_source_whose_node_was_heard_takes_no_room_of_one_that_waits_for_its_own() {
+    let of = |sn| {
+        let mut sample = from_publisher(7, sn, vec![0]);
+        sample.source_info = Some(SourceInfo::new(&[0x03], 7, sn));
+        sample
+    };
+    full_of(4, &of(0), |state, _, _| {
+        state.global_pending_queries = 1;
+        let heard = heard_of(state);
+        let own = state.ingest(of(10), true, NOW).expect("asked for").tag;
+        assert!(state.finish_recovery(own).is_none());
+        assert!(heard_from(&heard, 7).is_empty(), "CONTROL: it waits");
+        let run = state.node_answered(own);
+        let _ = state.run_here(run, None);
+        assert_eq!(heard_from(&heard, 7), [10], "CONTROL: its node was heard");
+        let _ = state.ingest(timestamped(100, 0), false, NOW);
+        for time in [500, 600] {
+            let _ = state.ingest(timestamped(time, 0), true, NOW);
+        }
+        for sn in 12..16 {
+            let _ = state.ingest(of(sn), true, NOW);
+        }
+        for time in [200, 300] {
+            let _ = state.ingest(timestamped(time, 0), false, NOW);
+        }
+        state.finish_history();
+        let timed = heard_from(&heard, 0);
+        assert_eq!(timed[..3], [100, 200, 300], "of {timed:?}");
+    });
+}
+
 /// A sample longer than the whole hold-back, the last of its publisher while its history is out, and the
 /// samples of more publishers than the hold-back has records for, go on at once, and what the history
 /// then brings of before them is told missed: each put is handed on or told. Turned red by one dropped

@@ -225,7 +225,8 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * values the config's keys have no room for ZEXT_ERR_CONFIG_FAILED_INSERT, and
  * the config is left as it was. In a build with the shared-key-ids capability
  * the member's zext/key-ids states the key ids every node shares (dictionary,
- * a list of { id, key }, and links, a list of { locator, form }), under what
+ * a list of { id, key }, links, a list of { locator, form }, and in a build
+ * with group-key-form holders, a list of zids), under what
  * zext_config_set_key_ids and zext_config_set_key_wire_form state; a build
  * without it refuses zext/key-ids, and a refused part of it refuses the
  * document, as a refused policy does. The member's zext/limits states the
