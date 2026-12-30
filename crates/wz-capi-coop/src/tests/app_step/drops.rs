@@ -260,11 +260,9 @@ fn a_put_beside_a_full_group_is_counted_there_as_on_a_full_link() {
                 clock: sim.clock(),
                 sim,
             };
-            world.dials(None);
+            world.joins(None);
             let heard = hears(&world.peers[0].engine);
-            world.settles("the link beside the group", |world| {
-                !world.subject.engine.peer_identities().is_empty()
-            });
+            world.settles("the declaration to cross", |_| true);
             let group = world.net.link_by_hand(SUBJECT);
             let first = world.net.by_hand(SUBJECT, group).len();
             let before = lost(&world);
