@@ -5533,6 +5533,21 @@
 "wz-capi-coop:tests::session_counts:::21c3a5c7 listen" = ""
 "wz-capi-coop:tests::session_counts:::21c3a5c7 session-counts" = ""
 
+# The frames a group's members sent that a session did not read (`session-counts`), whose nodes the test
+# writes. One build with the leg of the group's key form.
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1" = "wz-capi-coop|hook|tests::session_counts::of_a_group::|"
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 -default" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 app-transport" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 group-key-form" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 listen" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 liveliness" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 push" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 query" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 queryable" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 session-counts" = ""
+"wz-capi-coop:tests::session_counts::of_a_group:::b3ed9aa1 std" = ""
+
 # The session lifecycle queries over the engine's links (`tests::session_lifecycle::`,
 # `session-close-ingress`): a commander whose link proved its zid reads and closes a peer's links,
 # a peer that only claims that zid closes none, and a node's router names who asked (`router`) and
@@ -13718,6 +13733,7 @@
 "wz-session-core:tests:::6836c700 query-source-info" = ""
 "wz-session-core:tests:::6836c700 query-value" = ""
 "wz-session-core:tests:::6836c700 reassembly" = ""
+"wz-session-core:tests:::6836c700 received-loss-count" = ""
 "wz-session-core:tests:::6836c700 reply-egress-gate" = ""
 "wz-session-core:tests:::6836c700 request-query" = ""
 "wz-session-core:tests:::6836c700 rx-in-place" = ""

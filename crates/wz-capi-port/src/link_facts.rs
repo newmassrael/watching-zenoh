@@ -233,10 +233,12 @@ pub struct SessionCounts {
     /// a group's member that says another list of keys, or one its sender is not known to have
     /// declared nor the session's list to hold. Of a link's peer and of a group's member alike.
     pub unread_key_dropped: u64,
-    /// The frames of the session's peers and of its groups' members that never arrived: the numbers
-    /// a `Frame` or a `Fragment` takes, one each, that the next one left out.
+    /// The frames of the session's peers and of its groups' members that did not arrive before a
+    /// later one did: the numbers a `Frame` or a `Fragment` takes, one each, that the next one, or a
+    /// member's JOIN, went past, but for those their sender says it left out.
     pub frames_missed: u64,
-    /// The frames received of a group's nodes the session turned away.
+    /// The `Frame`s and `Fragment`s received of a group's nodes the session turned away for want of
+    /// room, until they are members.
     pub frames_refused: u64,
     /// The samples the caches of the session's publishers kept and let go of for want of room, below
     /// their depth, so a subscriber that asks later does not hear them. Of what the session sent, so

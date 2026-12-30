@@ -615,6 +615,8 @@ where
                     let lost = (crate::session_tables::MAY_TELL_CUT
                         && table.join_shows_loss(src, &heard.terms))
                     .then(|| table.row_of(src).map_or(0, |row| table.sender_at(row)));
+                    #[cfg(wz_group_counts_loss)]
+                    let missed = table.frames_missed_by(&heard);
                     let met = dispatcher.exclusive(on_event.hold()).meet_join_seated(
                         heard,
                         &mut *on_evict,
@@ -628,6 +630,10 @@ where
                             .hear_list(src, crate::multicast_join::join_list(&view))
                     {
                         on_event.event(IterationEvent::MulticastKeysInFull);
+                    }
+                    #[cfg(wz_group_counts_loss)]
+                    if missed != 0 {
+                        on_event.miss_frames(missed);
                     }
                     if let Some(lost) = met.left {
                         on_event.event(IterationEvent::MulticastPeerLost(lost));
@@ -815,18 +821,28 @@ where
             .get(on_event.hold())
             .admit_head_of(peer_idx, head, now_ms);
         match judged.verdict() {
-            Some(crate::sn::RxAdmit::Gap { .. })
-                if crate::session_tables::MAY_TELL_CUT && reliable =>
-            {
-                let table = dispatcher.get(on_event.hold());
-                let member = peer_idx.and_then(|row| table.peer_zid(row)).copied();
-                let sender = peer_idx.map_or(0, |row| table.sender_at(row));
-                on_event.miss_answers(member, sender);
+            Some(crate::sn::RxAdmit::Gap { missing }) => {
+                #[cfg(wz_group_counts_loss)]
+                on_event.miss_frames(missing);
+                #[cfg(not(wz_group_counts_loss))]
+                let _ = missing;
+                if crate::session_tables::MAY_TELL_CUT && reliable {
+                    let table = dispatcher.get(on_event.hold());
+                    let member = peer_idx.and_then(|row| table.peer_zid(row)).copied();
+                    let sender = peer_idx.map_or(0, |row| table.sender_at(row));
+                    on_event.miss_answers(member, sender);
+                }
             }
             Some(verdict) if verdict != crate::sn::RxAdmit::Stale => {}
             // A frame the SN gate refused, or of no member, ends the walk with its records unread;
             // the message under way on its channel is as it was.
-            _ => return FrameRead::ended(MulticastRxNext::Done, bytes),
+            _ => {
+                #[cfg(wz_group_counts_loss)]
+                if dispatcher.get(on_event.hold()).turned_away_head(judged) {
+                    on_event.event(IterationEvent::FrameTurnedAway);
+                }
+                return FrameRead::ended(MulticastRxNext::Done, bytes);
+            }
         }
     }
     let records_at = resume.unwrap_or(payload_at).min(bytes.len());

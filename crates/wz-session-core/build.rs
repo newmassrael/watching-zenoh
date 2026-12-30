@@ -293,6 +293,14 @@ fn main() {
         println!("cargo:rustc-cfg=wz_group_frames");
     }
 
+    // Whether that arm counts the frames of a group's nodes it does not read
+    // (`received-loss-count`): of a member's numbers its table read past, and of a node the table
+    // turned away. The condition of what the table keeps for it.
+    println!("cargo:rustc-check-cfg=cfg(wz_group_counts_loss)");
+    if group_frames && on("CARGO_FEATURE_RECEIVED_LOSS_COUNT") {
+        println!("cargo:rustc-cfg=wz_group_counts_loss");
+    }
+
     // Whether the build reads what a group's members say for what it shows of the list of keys the
     // session names the group's keys by (`peer_list`): it reads a group's Frame, and the facts of a
     // record are read with an allocator alone.
