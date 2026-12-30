@@ -1606,20 +1606,47 @@ fn a_node_started_again_under_its_id_is_asked_for_no_token() {
     });
 }
 
+/// A JOIN of `node` that states `next` as the next number of each of its channels.
+fn join_at(node: u8, next: u64) -> Vec<u8> {
+    let mut join = beacon(node);
+    let level = [0x27, wz_session_core::extpatch::CURRENT_PATCH];
+    let patch = if join.ends_with(&level) {
+        level.len()
+    } else {
+        0
+    };
+    let at = join.len() - patch - 2;
+    assert_eq!(join[at..at + 2], [0, 0], "CONTROL: the numbers' place");
+    let mut number = Vec::new();
+    let mut rest = next;
+    while rest > 0x7f {
+        number.push((rest & 0x7f) as u8 | 0x80);
+        rest >>= 7;
+    }
+    number.push(rest as u8);
+    join.splice(at..at + 2, [number.clone(), number].concat());
+    join
+}
+
+/// The datagram of the number `number` that declares the token `id` on `demo/alive/<id>`.
+fn token_at(number: u64, id: u64) -> Vec<u8> {
+    use wz_session_core_test_support as fx;
+    let key = format!("demo/alive/{id}");
+    let token = fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some(&key)));
+    wz_session_core::frame_encode::encode_frame_with_declare(number, fx::stamped(token), true)
+}
+
 /// A member met again after its lease is asked for its tokens where it goes on in the life it was let
 /// go of in, and in no other case, as an ask of the group for the tokens that stand may end a node that
 /// listens there: it goes on where it comes from the address it had, a number no further past the last
 /// heard than a silence bears. One of another life may count from any number, from that address or
-/// another, and says its tokens itself; nor is it asked for them where a datagram of it is lost then.
-/// The CONTROLs are the asks for the rest at each return and at each JOIN after, and its own word of its
-/// token, told. Turned red by a life told by its number's half of the ring
-/// (`PeerSlot::FRAMES_UNHEARD`), by one of any address (`PeerSlot::resumes`), or by a loss of
-/// another life's read as one of the last's (`NodeDebt::unheard`). Run under each seed of `SEEDS`.
+/// another, and says its tokens itself; where a datagram of it is lost in that life, it is asked for
+/// them then, holding one. The CONTROLs are the asks for the rest at each return and at each JOIN
+/// after, and its own word of its token, told. Turned red by a life told by its number's half of the
+/// ring (`PeerSlot::FRAMES_UNHEARD`), by one of any address (`PeerSlot::resumes`), or by a loss that
+/// asks for nothing in the life it lies in (`NodeDebt::unheard`). Run under each seed of `SEEDS`.
 #[test]
 fn a_member_met_again_is_asked_for_its_tokens_only_where_it_goes_on_in_its_life() {
-    use wz_session_core::frame_encode::encode_frame_with_declare;
-    use wz_session_core_test_support as fx;
-
     use super::group_wire::hand_in_from;
 
     const NODE: u8 = 9;
@@ -1628,31 +1655,6 @@ fn a_member_met_again_is_asked_for_its_tokens_only_where_it_goes_on_in_its_life(
     /// Past the lease the node states and before the next ask by it.
     const PAST_LEASE_MS: u64 = 11_000;
     const BEAT_MS: u64 = 1_250;
-    let join = |next: u64| {
-        let mut join = beacon(NODE);
-        let level = [0x27, wz_session_core::extpatch::CURRENT_PATCH];
-        let patch = if join.ends_with(&level) {
-            level.len()
-        } else {
-            0
-        };
-        let at = join.len() - patch - 2;
-        assert_eq!(join[at..at + 2], [0, 0], "CONTROL: the numbers' place");
-        let mut number = Vec::new();
-        let mut rest = next;
-        while rest > 0x7f {
-            number.push((rest & 0x7f) as u8 | 0x80);
-            rest >>= 7;
-        }
-        number.push(rest as u8);
-        join.splice(at..at + 2, [number.clone(), number].concat());
-        join
-    };
-    let token = |number: u64, id: u64| {
-        let key = format!("demo/alive/{id}");
-        let token = fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some(&key)));
-        encode_frame_with_declare(number, fx::stamped(token), true)
-    };
     each_seed(|seed| {
         for (from, next, goes_on) in [
             (AT, 5, true),
@@ -1672,35 +1674,128 @@ fn a_member_met_again_is_asked_for_its_tokens_only_where_it_goes_on_in_its_life(
                 .expect("the member joins");
             let told = watch_alive_with(&session, "demo/alive/**", false);
             turns.for_ms(50);
-            hand_in_from(&network, 1, AT, &join(0));
-            hand_in_from(&network, 1, AT, &token(0, 4));
+            hand_in_from(&network, 1, AT, &join_at(NODE, 0));
+            hand_in_from(&network, 1, AT, &token_at(0, 4));
             turns.for_ms(PAST_LEASE_MS);
             assert_eq!(*told.lock().unwrap(), [true, false], "CONTROL: {case}");
             assert_eq!(standing_tokens_asks(&network), 0, "CONTROL: {case}");
 
             let asked = asks_of(&network, 1);
+            // Over a lease, in which each ask it owes is made.
             let beats = |next| {
-                for _ in 0..4 {
-                    hand_in_from(&network, 1, from, &join(next));
+                for _ in 0..8 {
+                    hand_in_from(&network, 1, from, &join_at(NODE, next));
                     turns.for_ms(BEAT_MS);
                 }
             };
             beats(next);
             assert!(asks_of(&network, 1) > asked + 1, "CONTROL: {case}");
-            assert_eq!(standing_tokens_asks(&network) > 1, goes_on, "{case}");
+            assert_eq!(standing_tokens_asks(&network) != 0, goes_on, "{case}");
             if !goes_on {
-                hand_in_from(&network, 1, from, &token(next, 5));
+                hand_in_from(&network, 1, from, &token_at(next, 5));
                 turns.for_ms(5);
                 let there = [true, false, true];
                 assert_eq!(*told.lock().unwrap(), there, "its own word, {case}");
                 // The number between is lost.
-                hand_in_from(&network, 1, from, &token(next + 2, 6));
+                hand_in_from(&network, 1, from, &token_at(next + 2, 6));
                 let asked = asks_of(&network, 1);
                 beats(next + 3);
+                beats(next + 3);
                 assert!(asks_of(&network, 1) > asked, "CONTROL: a loss, {case}");
-                assert_eq!(standing_tokens_asks(&network), 0, "of a loss, {case}");
+                assert_ne!(standing_tokens_asks(&network), 0, "of a loss, {case}");
             }
             SessionDrive::close(&*session);
+        }
+    });
+}
+
+/// Beside a node that counts from any number and holds no token, which an ask of the group for the
+/// tokens that stand may end, a session whose subscriber asked for no history makes none, whatever
+/// becomes of a member: another that starts again past its lease or whose link is cut for longer, and
+/// that node itself, started again, cut off, or stopped and going on with nothing sent. The CONTROLs
+/// are the ask for the rest at each return, and the same with a token that node holds, which it does
+/// not leave for: then a member that goes on in its life past what was not heard is asked. Turned red
+/// by an ask that looks at none of the members (`GroupFace::asks_tokens`), by a node held to leave no
+/// more once it was let go of (`NodeDebt::shows_as`), or by one started again asked for what stands
+/// (`NodeDebt::is_unread`). Run under each seed of `SEEDS`.
+#[test]
+fn no_return_beside_a_node_that_may_leave_asks_for_the_tokens_that_stand() {
+    use super::group_wire::hand_in_from;
+
+    const HOLDER: (u8, &str) = (9, "udp/192.0.2.9:7447");
+    const LISTENS: (u8, &str) = (10, "udp/192.0.2.10:7447");
+    /// What the second counts from, and where it stands after its token.
+    const FROM: u64 = 123_456_789;
+    const BEAT_MS: u64 = 1_250;
+    /// Beats past the lease the nodes state.
+    const AWAY: usize = 9;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Way {
+        Restarts,
+        CutOff,
+        Stops,
+    }
+    each_seed(|seed| {
+        let scenes = [
+            (HOLDER, Way::Restarts),
+            (HOLDER, Way::CutOff),
+            (LISTENS, Way::Restarts),
+            (LISTENS, Way::CutOff),
+            (LISTENS, Way::Stops),
+        ];
+        for (left, way) in scenes {
+            for holds in [false, true] {
+                let case = format!("{left:?} {way:?}, holds one: {holds}, seed {seed:#x}");
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let session = turns
+                    .open(&network, 1, member_config(1, GROUP))
+                    .expect("the member joins");
+                let _told = watch_alive_with(&session, "demo/alive/**", false);
+                turns.for_ms(50);
+                // Each node with where it says its next JOIN from, and the number it states.
+                let mut nodes = [(HOLDER, 0), (LISTENS, FROM)];
+                for ((node, from), next) in nodes {
+                    hand_in_from(&network, 1, from, &join_at(node, next));
+                }
+                hand_in_from(&network, 1, HOLDER.1, &token_at(0, 4));
+                nodes[0].1 += 1;
+                if holds {
+                    hand_in_from(&network, 1, LISTENS.1, &token_at(FROM, 5));
+                    nodes[1].1 += 1;
+                }
+                let beats = |nodes: &[((u8, &str), u64)], count| {
+                    for _ in 0..count {
+                        for ((node, from), next) in nodes {
+                            hand_in_from(&network, 1, from, &join_at(*node, *next));
+                        }
+                        turns.for_ms(BEAT_MS);
+                    }
+                };
+                beats(&nodes, 2);
+                let stays: Vec<_> = nodes
+                    .iter()
+                    .copied()
+                    .filter(|(at, _)| *at != left)
+                    .collect();
+                beats(&stays, AWAY);
+                let asked = asks_of(&network, 1);
+                assert_eq!(standing_tokens_asks(&network), 0, "CONTROL: {case}");
+
+                let back = nodes.iter_mut().find(|(at, _)| *at == left);
+                let back = back.expect("it is one of the two");
+                match way {
+                    // From another port, as one whose socket the system names has.
+                    Way::Restarts => *back = ((left.0, "udp/192.0.2.77:9000"), 77_777_777),
+                    Way::CutOff => back.1 += 5,
+                    Way::Stops => {}
+                }
+                beats(&nodes, 16);
+                assert!(asks_of(&network, 1) > asked, "CONTROL: {case}");
+                let wanted = holds && way == Way::CutOff;
+                assert_eq!(standing_tokens_asks(&network) != 0, wanted, "{case}");
+                SessionDrive::close(&*session);
+            }
         }
     });
 }
