@@ -706,8 +706,9 @@ impl Owned {
     /// Whether the set's hold is of the link of generation `link`, the face's now, asked as a turn of
     /// the face ends: a hold of the link that turn ended is let go of by `set` here. A send may keep
     /// that link's socket open for a while yet, and a set finds an ended one ready at every wait: the
-    /// owner, which holds the face no more, would ask again and again with nothing to turn. No socket
-    /// opened since has its number in the set, which the owner held nothing by in between.
+    /// owner, which holds the face no more, would ask again and again with nothing to turn. Where the
+    /// socket did close, its number is no other link's in the set: the owner alone has its set hold
+    /// one, and had it hold none since the turn began.
     pub(crate) fn still_of(&mut self, link: u16, set: &AnySet) -> bool {
         if self.link != link {
             if let Some(on) = self.on.take() {
