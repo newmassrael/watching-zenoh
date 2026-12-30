@@ -84,6 +84,8 @@ fn kind_at(refusal: Refusal, door: Door) -> wz_session_core::link::LinkCauseKind
         Refusal::NoRoom => LinkCauseKind::NoMemory,
         Refusal::Closed | Refusal::NotStarted => LinkCauseKind::WrongState,
         Refusal::KeyTooLong => LinkCauseKind::TooLong,
+        // Of a get, what it states; a declaration is refused so by a link that took none of it.
+        Refusal::ExceedsCapacity if asks => LinkCauseKind::TooLong,
         Refusal::ExceedsCapacity | Refusal::Unavailable | Refusal::GroupsPastBound => {
             LinkCauseKind::Other
         }

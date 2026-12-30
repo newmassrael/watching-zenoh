@@ -384,7 +384,8 @@ fn folded(took: bool, outcome: Result<usize, FanoutError>) -> Result<usize, Fano
 }
 
 /// Why a link did not take a message whose send on it came to `failed`, where the link itself did
-/// not fail: no room to send within the message's wait, or another reason.
+/// not fail: no room to send within the message's wait, more bytes than a message carries, or
+/// another reason.
 #[cfg(all(feature = "push", feature = "call-cause"))]
 pub(super) fn cause_of_unsent(failed: FanoutError) -> wz_session_core::link::LinkCause {
     use wz_session_core::link::{LinkCause, LinkCauseKind};
@@ -392,6 +393,7 @@ pub(super) fn cause_of_unsent(failed: FanoutError) -> wz_session_core::link::Lin
         FanoutError::HeldConduit | FanoutError::Expired | FanoutError::NoRoom => {
             LinkCauseKind::SendRoom
         }
+        FanoutError::ExceedsCapacity => LinkCauseKind::TooLong,
         _ => LinkCauseKind::Other,
     };
     LinkCause::new(kind, 0)

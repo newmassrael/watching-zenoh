@@ -578,7 +578,7 @@ impl TransportRefusal {
                 refused.cause
             }
             Self::NoEndpoint => LinkCause::new(LinkCauseKind::Endpoint, 0),
-            Self::EntropyUnavailable => LinkCause::new(LinkCauseKind::Other, 0),
+            Self::EntropyUnavailable => LinkCause::new(LinkCauseKind::NoEntropy, 0),
             Self::NoTask(_) => LinkCause::new(LinkCauseKind::NoSocket, 0),
         }
     }
