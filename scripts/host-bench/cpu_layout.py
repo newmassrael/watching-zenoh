@@ -508,6 +508,18 @@ def derive(topology: Topology, plan: str, roles, given: dict[str, str] | None = 
                   f"the least, and {MIN_ROLE_CPUS} CPUs a role{asked}; name the CPUs of each role to run here")
 
 
+def shared(topology: Topology, roles, why: str) -> Layout:
+    """Every role of `roles` on every CPU this process may run on, for a run whose figures no one judges and whose
+    host's plan has no cores apart for them (`why`, the refusal of `derive`): what the roles lose beside each other is
+    time. The harness is where `derive` puts it."""
+    roles = tuple(roles)
+    cores = tuple(own for core in topology.cores
+                  if (own := tuple(cpu for cpu in core.cpus if cpu in topology.allowed)))
+    harness = tuple(cpu for cpu in harness_core(topology).cpus if cpu in topology.allowed)
+    return Layout("shared", roles, {role: cores for role in roles}, {role: "shared" for role in roles}, harness, None,
+                  f"{' and '.join(roles)} on every CPU this process may run on, since {why}", topology, {})
+
+
 def resolve(plan: str, given: dict[str, str], labels: dict[str, str] | None = None,
             topology: Topology | None = None, floor: dict[str, Floor] | None = None) -> Layout:
     """The layout of a runner: `given` maps each role, in the plan's order, to its flag's CPU list (empty to
@@ -851,6 +863,12 @@ def cmd_selftest() -> int:
            == [2, 6]
            and refused(lambda: derive(Topology(eight.cores, frozenset({0, 1, 2, 3, 4, 5, 6}), "m"), "routed",
                                       ("c", "s", "r"))).startswith("this host has 2 whole cores"))
+    both = shared(small, ("client", "server"), "it fits none")
+    expect("a run no one judges puts both sides on every CPU of a host the plan does not fit, and its record says so",
+           both.cpus("client") == both.cpus("server") == [0, 1, 2, 3] and both.harness == (0, 2)
+           and check_record(both.record())["origin"] == {"client": "shared", "server": "shared"}
+           and both.how == "client and server on every CPU this process may run on, since it fits none"
+           and shared(Topology(eight.cores, frozenset({1, 5, 6}), "m"), ("c", "s"), "").groups["s"] == ((1, 5), (6,)))
     unpinned = derive(Topology(eight.cores, frozenset({1, 2, 3, 5, 6, 7}), "m"), "pair", ("c", "s"))
     expect("a process that may not run on the core of CPU 0 gives the harness the lowest core it may",
            unpinned.harness == (1, 5) and unpinned.cpus("c") == [2, 6] and unpinned.cpus("s") == [3, 7]
