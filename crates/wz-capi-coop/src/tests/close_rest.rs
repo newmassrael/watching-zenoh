@@ -365,8 +365,14 @@ fn scene_a_a_close_behind_a_refused_put_waits_for_a_peer_that_speaks() {
         sim.reset_takes_unread();
         sim.bound_streams(WINDOW);
         router.freeze();
-        let _speaks = speaks_on(&sim, STAND_IN_AT, SPEAKS_EACH_MS);
-        sim.spend_idle_waits();
+        if !steps {
+            // Inside the wait of the put that is refused, shortly before its end.
+            let within = sim.clock();
+            sim.beside_withheld_room(move || {
+                within.advance_ms(PUT_MS - SPEAKS_EACH_MS);
+                speak_beside(STAND_IN_AT);
+            });
+        }
         let clock = sim.clock();
         let from_us = clock.now_us();
         let took = (0..MOST)
@@ -375,10 +381,11 @@ fn scene_a_a_close_behind_a_refused_put_waits_for_a_peer_that_speaks() {
         assert!((1..MOST).contains(&took), "CONTROL {case}: {took} taken");
         let waited_ms = (clock.now_us() - from_us) / 1_000;
         assert_eq!(waited_ms, PUT_MS, "CONTROL {case}: the last put waited");
-        turn_beside();
         // The session's reader hears the peer as the put gives up, or nothing reads before the close
         // what the peer said in the put's wait but the wait itself.
+        let _speaks = speaks_on(&sim, STAND_IN_AT, SPEAKS_EACH_MS);
         if steps {
+            turn_beside();
             SessionDrive::step_once(&*engine, 0).expect("the session steps");
         }
         assert_eq!(engine.faces_up(), 1, "CONTROL {case}: the link stands");
