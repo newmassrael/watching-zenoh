@@ -742,16 +742,51 @@ pub(crate) fn map_pages(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
 /// The addresses of a block whose pages are committed part by part ([`commit_pages`]): mapped as
 /// [`map_pages`] maps one, as a private mapping's page is taken where it is first written and what
 /// the system charges for one is settled at the mapping.
+#[cfg(not(wz_commit_faults))]
 pub(crate) fn map_addresses(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
     map_pages(bytes)
+}
+
+/// [`map_addresses`] of a test build whose pages fault until they are committed, as Windows' do: a
+/// page used before its commit ends the test there.
+#[cfg(wz_commit_faults)]
+pub(crate) fn map_addresses(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
+    let base = map_pages(bytes)?;
+    // SAFETY: the mapping just made, this call's alone.
+    let closed = unsafe { libc::mprotect(base.as_ptr().cast(), bytes, libc::PROT_NONE) } == 0;
+    if !closed {
+        // SAFETY: mapped above, and handed to no one.
+        unsafe { unmap_pages(base, bytes) };
+    }
+    closed.then_some(base)
 }
 
 /// Commit pages of a block [`map_addresses`] mapped: they were taken by the mapping.
 ///
 /// # Safety
 /// None this host needs; the other host's is `crate::pages::commit`'s.
+#[cfg(not(wz_commit_faults))]
 pub(crate) unsafe fn commit_pages(_at: core::ptr::NonNull<u8>, _bytes: usize) -> bool {
     true
+}
+
+/// [`commit_pages`] of a test build whose pages fault until then: the pages the bytes lie in, rounded
+/// out to whole ones as Windows rounds them.
+///
+/// # Safety
+/// `crate::pages::commit`'s.
+#[cfg(wz_commit_faults)]
+pub(crate) unsafe fn commit_pages(at: core::ptr::NonNull<u8>, bytes: usize) -> bool {
+    let within = at.as_ptr() as usize % page_bytes();
+    let from = at.as_ptr().wrapping_sub(within);
+    // SAFETY: the caller's contract: whole pages of one mapping of this process's.
+    unsafe {
+        libc::mprotect(
+            from.cast(),
+            bytes + within,
+            libc::PROT_READ | libc::PROT_WRITE,
+        ) == 0
+    }
 }
 
 /// Unmap what [`map_pages`] mapped; its pages go back to the system at once.

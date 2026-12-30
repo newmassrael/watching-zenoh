@@ -397,9 +397,13 @@ fn main() {
     // Whether a session commits its block in parts: the far blocks of its keys and the rows its peers
     // share, as one is first used, on Windows, which charges a page to the system's commit limit as it
     // is committed and not as it is written; and with `commit-rows`, on every host, those and the rows
-    // past its tables' guaranteed counts.
+    // past its tables' guaranteed counts. A test build whose host's pages fault until they are committed
+    // (`--cfg wz_commit_faults`, `wz-host-sync`) commits what Windows does.
     println!("cargo:rustc-check-cfg=cfg(wz_rows_late)");
-    if set("CARGO_FEATURE_COMMIT_ROWS") || set("CARGO_CFG_WINDOWS") {
+    if set("CARGO_FEATURE_COMMIT_ROWS")
+        || set("CARGO_CFG_WINDOWS")
+        || set("CARGO_CFG_WZ_COMMIT_FAULTS")
+    {
         println!("cargo:rustc-cfg=wz_rows_late");
     }
     // Whether the queue of a program's link may lie apart from its row: on a target whose system

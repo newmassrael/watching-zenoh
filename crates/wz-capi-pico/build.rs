@@ -145,6 +145,9 @@ fn main() {
     if pages_in {
         println!("cargo:rustc-cfg=wz_open_ahead");
     }
+    // A test build whose host's pages fault until they are committed (`wz-host-sync`): its sessions
+    // commit their blocks in parts, which `tests/it/files/session_memory_door.rs` counts.
+    println!("cargo:rustc-check-cfg=cfg(wz_commit_faults)");
     // Whether the process pools commit their pages in parts (`src/process_pool.rs`,
     // `Reserved::lay_late`): as asked (`commit-rows`), and on Windows, whose commit limit a page is
     // charged to as it is committed, where a POSIX host's is as it is written.
