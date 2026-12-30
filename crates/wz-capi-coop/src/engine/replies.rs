@@ -131,9 +131,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line, as `Self::hand_peer_token` is.
     #[cfg(feature = "liveliness-get")]
     #[inline(never)]
-    pub(super) fn hand_token(
-        &self,
-        mut held: LiveCore<'_, L, C, Abi>,
+    pub(super) fn hand_token<'s>(
+        &'s self,
+        mut held: LiveCore<'s, L, C, Abi>,
         face: HeldFace,
         (interest_id, get): (
             wz_session_core::wire_id::InterestId,
@@ -143,6 +143,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         said: wz_session_core::declare::liveliness_sample::LivelinessSample<'_>,
     ) {
         let keyexpr = said.keyexpr;
+        // A peer's answer says that a link took the snapshot, which the call then does not refuse: its
+        // session's own tokens are handed before it, by whichever of this thread and the issue's
+        // comes to each first.
+        #[cfg(wz_own_snapshot)]
+        if own_ahead(&held.0, get) {
+            self.hand_own_tokens(
+                held,
+                (interest_id, get),
+                #[cfg(wz_leaves_answers)]
+                taken,
+            );
+            let Some(again) = self.live() else {
+                return;
+            };
+            held = again;
+        }
         #[cfg(wz_own_snapshot)]
         if own_answered(&held.0, (interest_id, get), keyexpr) {
             return;
@@ -165,6 +181,85 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.call_from_link(&reply, call);
             #[cfg(test)]
             self.takes.pinned_replies.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Hand the snapshot `get`, asked under `interest_id`, those of the session's own tokens on its
+    /// key it was not handed yet, on the thread that read a peer's answer to it, `held` the hold that
+    /// answer was claimed under: a token a hold, each as the issue hands it
+    /// (`Session::hand_known_tokens`), how far they are handed kept in the snapshot's row, so the two
+    /// threads hand each once.
+    ///
+    /// The call `taken` for the peer's answer carries them first and is left there for it, so nothing
+    /// comes between. Where a call of the get runs on another thread, each waits in a place of its own,
+    /// as an answer does; with no room for one the rest are left to the issue, which hands them as its
+    /// calls return, and none is let go of.
+    // Out of line, so the key's buffer lies in no frame of an answer that finds none of them ahead.
+    #[cfg(wz_own_snapshot)]
+    #[cold]
+    #[inline(never)]
+    fn hand_own_tokens(
+        &self,
+        held: LiveCore<'_, L, C, Abi>,
+        (interest_id, get): (
+            wz_session_core::wire_id::InterestId,
+            wz_session_core::session_tables::PendingGetHandle,
+        ),
+        #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
+    ) {
+        #[cfg(wz_leaves_answers)]
+        use wz_session_core::session_tables::{AnswerPlace, GetKind, Reserved};
+        let mut walk = registry::KnownWalk::new();
+        let mut claimed = Some(held);
+        while let Some(mut held) = claimed.take().or_else(|| self.live()) {
+            let core = &mut held.0;
+            if !walk.step_own(&core.app, &core.faces, get, interest_id) {
+                tables_mut(&mut core.app).answer_by_own_tokens(get, None);
+                return;
+            }
+            #[cfg(wz_leaves_answers)]
+            let mut place = if matches!(taken, Some(Reserved::Call(_))) {
+                taken.take()
+            } else {
+                let bytes = walk.key().len();
+                match tables_mut(&mut core.app).place_answer(
+                    get,
+                    GetKind::Snapshot,
+                    registry::LOCAL_PLACE,
+                    bytes,
+                ) {
+                    AnswerPlace::Taken(place) => Some(place),
+                    AnswerPlace::Unneeded => None,
+                    AnswerPlace::Full => return,
+                }
+            };
+            tables_mut(&mut core.app).answer_by_own_tokens(get, walk.own_past());
+            let reply = token_reply(u64::from(interest_id), walk.key());
+            let call = core.hand().admit_known_token(
+                get,
+                walk.at(),
+                &reply,
+                #[cfg(wz_leaves_answers)]
+                &mut place,
+            );
+            drop(held);
+            #[cfg(not(wz_leaves_answers))]
+            if let Some(call) = call {
+                self.call_from_link(&reply, call);
+            }
+            #[cfg(wz_leaves_answers)]
+            {
+                if let Some(call) = call {
+                    place = self
+                        .hand_get(pinned::GetHand::Reply(&reply, call))
+                        .map(|call| Reserved::Call(call.begun()));
+                }
+                if taken.is_none() {
+                    *taken = place;
+                } else {
+                    self.let_go_unused(&mut place);
+                }
+            }
         }
     }
 }
@@ -203,9 +298,9 @@ fn reply_unread<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
 
 /// Whether a token of the session's own answered the snapshot `get`, asked under `interest_id`, on
 /// the key `keyexpr` a peer's now answers it on, so that a session told each token
-/// (`LivelinessToSelf::EachToken`) hands its get the key once. The session's own answer once its links
-/// were asked, so that a get its links refuse is handed none, and a peer's answer that comes while
-/// they are still owed is handed, as one of them may be retracted before it is read. A session told of keys is handed the peer's
+/// (`LivelinessToSelf::EachToken`) hands its get the key once. Asked once every one of the session's own
+/// was handed (`Session::hand_own_tokens`): while some are ahead the peer's is handed, as the one on its
+/// key may be retracted before it is read. A session told of keys is handed the peer's
 /// whatever it holds itself, as upstream notes no token told to an interest in the current ones
 /// alone (`zenoh/src/net/routing/hat/broker/interests.rs` @
 /// `let id = if interest.mode.is_future() {`).
@@ -218,18 +313,24 @@ fn own_answered<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     ),
     keyexpr: &str,
 ) -> bool {
-    use wz_session_core::get_legs::LegColumn;
-    if tables(&core.app).tokens().is_empty()
-        || core.engine.config.liveliness_to_self != Some(LivelinessToSelf::EachToken)
-    {
-        return false;
-    }
-    let answered = tables(&core.app).kept_pending_get(get).is_some_and(|row| {
-        #[cfg(feature = "get-to-peer")]
-        let answered = row.answered_by_own_tokens();
-        #[cfg(not(feature = "get-to-peer"))]
-        let answered = true;
-        answered && !row.owed().owes(registry::LOCAL_PLACE)
-    });
-    answered && registry::own_token_stood(&core.app, interest_id, keyexpr)
+    !tables(&core.app).tokens().is_empty()
+        && core.engine.config.liveliness_to_self == Some(LivelinessToSelf::EachToken)
+        && tables(&core.app)
+            .kept_pending_get(get)
+            .is_some_and(|row| row.own_tokens_handed())
+        && registry::own_token_stood(&core.app, interest_id, keyexpr)
+}
+
+/// Whether some of the session's own tokens are still to be handed to the snapshot `get` where a peer's
+/// answer comes after them: a session told each token (`LivelinessToSelf::EachToken`), whose
+/// snapshot's row keeps the key they are read on (`ReplyAcceptance::Matching`).
+#[cfg(wz_own_snapshot)]
+fn own_ahead<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+    get: wz_session_core::session_tables::PendingGetHandle,
+) -> bool {
+    core.engine.config.liveliness_to_self == Some(LivelinessToSelf::EachToken)
+        && tables(&core.app)
+            .kept_pending_get(get)
+            .is_some_and(|row| row.own_tokens_ahead().is_some() && row.gate().is_some())
 }

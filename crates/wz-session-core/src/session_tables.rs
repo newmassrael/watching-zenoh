@@ -5115,7 +5115,7 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             until: self.ask.deadline,
             fate: get_row::FateCell::standing(),
             expose,
-            narrow: self.narrow,
+            beside: self.narrow,
             asked: self.asked,
             heard: 0,
             #[cfg(feature = "liveliness-get")]
@@ -5124,8 +5124,6 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             held: crate::reply_hold::HeldChainCell::default(),
             #[cfg(feature = "addressed-gets")]
             answerer: None,
-            #[cfg(all(feature = "liveliness-get", feature = "addressed-gets"))]
-            own_tokens: false,
             #[cfg(feature = "pubsub-ts-stack")]
             arrival,
             owner,
@@ -9013,7 +9011,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             self.abandoned.holds(Self::LINK_PLACES, id)
                 || self
                     .pending_get_where(|handle, row| {
-                        RequestId::from(row.narrow) == id || request_of(handle) == id
+                        RequestId::from(row.narrow()) == id || request_of(handle) == id
                     })
                     .is_some()
         });
@@ -9046,14 +9044,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return None;
         }
         let request = request_of(missed);
-        self.pending_get_where(|_, row| row.narrow != 0 && RequestId::from(row.narrow) == request)
+        self.pending_get_where(|_, row| {
+            row.narrow() != 0 && RequestId::from(row.narrow()) == request
+        })
     }
 
     /// The request id the legs of the query `handle` names carry; `None` for a get that is no
     /// longer pending.
     pub fn request_carried(&self, handle: PendingGetHandle) -> Option<RequestId> {
         let row = self.kept_pending_get(handle)?;
-        Some(match row.narrow {
+        Some(match row.narrow() {
             0 => request_of(handle),
             narrow => RequestId::from(narrow),
         })
@@ -9439,8 +9439,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Option<Removal<PendingGet<F, P>>> {
         let row = entry.get()?;
         mark(&row.callback);
-        if row.narrow != 0 {
-            abandoned.count(Self::LINK_PLACES, row.narrow, &row.owed);
+        if row.narrow() != 0 {
+            abandoned.count(Self::LINK_PLACES, row.narrow(), &row.owed);
         }
         // The row may stay pinned for a call that runs on; nothing reads its chain after this.
         #[cfg(feature = "storage-profile")]
@@ -9628,13 +9628,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The session's own tokens answer the snapshot `handle` names beside its peers', as one
-    /// addressed to another node is not: read by the row
-    /// ([`GetRow::answered_by_own_tokens`]) as a peer's answer arrives.
-    #[cfg(all(feature = "liveliness-get", feature = "addressed-gets"))]
-    pub fn answer_by_own_tokens(&mut self, handle: PendingGetHandle) {
+    /// The session's own tokens answer the snapshot `handle` names beside its peers', as they do not
+    /// one addressed to another node, and are to be handed from the row `from` of the table of
+    /// entities on: from the first as the snapshot is asked, from past the last one handed at each
+    /// step of the walk that hands them, and `None` once it handed them all. Kept in the snapshot's row
+    /// ([`GetRow::own_tokens_ahead`]), so two threads that hand them hand each token once.
+    #[cfg(feature = "liveliness-get")]
+    pub fn answer_by_own_tokens(&mut self, handle: PendingGetHandle, from: Option<usize>) {
         if let Some(row) = self.kept_pending_get_mut(handle) {
-            row.own_tokens = true;
+            row.hand_own_tokens_from(from);
         }
     }
 
