@@ -43,7 +43,7 @@ use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED
 use wz_runtime_coop::serial_link::{SerialDevice, SerialOpen};
 use wz_runtime_coop::session_drive::{SerialLocator, SERIAL_PATH_LEN};
 use wz_runtime_coop::ClockSource;
-use wz_session_core::link::LinkCause;
+use wz_session_core::link::{LinkCause, LostCause};
 use wz_session_core::locator_grammar::SerialAddress;
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -75,6 +75,22 @@ pub enum WindowsSerialError {
     Read(u32),
     /// The system had no event object to give the line.
     Event(u32),
+}
+
+impl WindowsSerialError {
+    /// The system's error of the call that failed; none for a port the endpoint names wrongly,
+    /// which no number tells.
+    const fn code(self) -> Option<i32> {
+        match self {
+            Self::Open(code)
+            | Self::Settings(code)
+            | Self::Purge(code)
+            | Self::Write(code)
+            | Self::Read(code)
+            | Self::Event(code) => Some(code.cast_signed()),
+            Self::Pins | Self::Path | Self::Rate(_) | Self::NotACommPort => None,
+        }
+    }
 }
 
 /// The speed table zenoh-pico's POSIX tty reads a rate with
@@ -277,6 +293,10 @@ impl WindowsSerialLine {
 impl SerialDevice for WindowsSerialLine {
     type Error = WindowsSerialError;
 
+    fn lost_cause_of(error: &WindowsSerialError) -> LostCause {
+        LostCause::OsError(error.code().unwrap_or(0))
+    }
+
     // One overlapped write, waited for within the port's write timeout: what the driver took.
     fn write(&self, bytes: &[u8]) -> Result<usize, WindowsSerialError> {
         let length = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
@@ -401,18 +421,10 @@ fn open_refused(error: WindowsSerialError) -> LinkOpenError {
         }
         _ => LinkOpenError::Refused,
     }
-    .told_by(|| match error {
-        WindowsSerialError::Open(code)
-        | WindowsSerialError::Settings(code)
-        | WindowsSerialError::Purge(code)
-        | WindowsSerialError::Write(code)
-        | WindowsSerialError::Read(code)
-        | WindowsSerialError::Event(code) => LinkCause::of_os_error(code.cast_signed()),
-        // Each is refused as the endpoint's own fault above, which no number tells.
-        WindowsSerialError::Pins
-        | WindowsSerialError::Path
-        | WindowsSerialError::Rate(_)
-        | WindowsSerialError::NotACommPort => LinkCause::UNSTATED,
+    .told_by(|| {
+        error
+            .code()
+            .map_or(LinkCause::UNSTATED, LinkCause::of_os_error)
     })
 }
 
@@ -481,6 +493,20 @@ mod tests {
         assert!(device_name("").is_none());
         assert!(device_name("COM\x001").is_none());
         assert!(device_name(&"C".repeat(SERIAL_PATH_LEN + 1)).is_none());
+    }
+
+    /// A port that failed is lost for the system's error of the call, and one named wrongly for no
+    /// number. Turned red by a failed read or write told with none.
+    #[test]
+    fn a_port_is_lost_for_the_error_of_its_call() {
+        let lost = |error| WindowsSerialLine::lost_cause_of(&error);
+        let denied = LostCause::OsError(ERROR_ACCESS_DENIED.cast_signed());
+        assert_eq!(lost(WindowsSerialError::Read(ERROR_ACCESS_DENIED)), denied);
+        assert_eq!(lost(WindowsSerialError::Write(ERROR_ACCESS_DENIED)), denied);
+        assert_eq!(
+            lost(WindowsSerialError::NotACommPort),
+            LostCause::OsError(0)
+        );
     }
 
     /// What a port cannot be opened from is refused with its reason, and the stack's open reads

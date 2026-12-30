@@ -16,6 +16,10 @@
 //! | open | an Init, an Open, a JOIN, a transport OAM | drop |
 //! | shut | any | drop |
 //!
+//! Ahead of the table, a link that is given a tag passes over a handshake message, or a Close, that is
+//! another session's of the same addresses by it (`crate::link_tag`, the policy
+//! `datagram-close-tag`).
+//!
 //! What both upstreams do in each row:
 //!
 //! - **Awaiting.** Each step of an establishment reads one message. zenoh ends the attempt on any

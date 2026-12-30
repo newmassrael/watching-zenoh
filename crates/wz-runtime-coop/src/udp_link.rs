@@ -438,15 +438,16 @@ pub trait DatagramSocket: Sized {
 
     /// Whether a link over the socket asks [`Self::wait_to_send`] for the room of each message it
     /// sends, with the wait its sender may spend: a socket over a transport that refuses a
-    /// datagram at once then knows, as it sends, whether its sender waits. A constant, so the link
-    /// of a socket that holds its sender in the send, the provided answer, asks nothing.
+    /// datagram at once then knows, as it sends, whether its sender waits. A constant, so the link of
+    /// a socket it asks after a send found no room, the provided answer, asks nothing before one.
     const ROOM_IS_ASKED: bool = false;
 
     /// Wait up to `timeout_us` microseconds for the socket to take another datagram, and answer
     /// whether it will, or would fail the send that follows, and how many microseconds the wait
     /// took, measured on the socket's platform, as a stream's wait for its room does
-    /// (`StreamSocket::wait_writable`). Asked by a link that keeps a datagram the socket refused,
-    /// before its sender's next (`multicast-send-hold`), where [`Self::ROOM_IS_ASKED`], and, with
+    /// (`StreamSocket::wait_writable`). Asked by a group's link after a send that found none, by a
+    /// link that keeps a datagram the socket refused, before its sender's next
+    /// (`multicast-send-hold`), where [`Self::ROOM_IS_ASKED`], and, with
     /// no wait, before a link promises a sender room (`room-promises`). The provided answer is room
     /// at once.
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
@@ -1447,6 +1448,10 @@ pub struct PortPeerRow {
     /// The mark of the `InitSyn` the link was opened by (`link_step::init_mark`), which another node's at
     /// the address is told by ([`PortRows::dialled_anew`]). It lies in the row's padding.
     init: u32,
+    /// The tag that `InitSyn` said (`wz_session_core::link_tag`): a Close that says one is the link's of
+    /// that tag alone ([`PortRows::route_close`]).
+    #[cfg(feature = "datagram-close-tag")]
+    tag: Option<core::num::NonZeroU32>,
     /// Where the datagram that opened the link was sent, where the socket told it: what the link's
     /// share takes as its own end ([`PortPeer::own`]).
     reached: Option<IpAddr>,
@@ -1602,6 +1607,23 @@ impl<H> PortRows<H> {
         }
     }
 
+    /// Where a Close of `peer`'s that says `tag` goes on `port`: to the link whose `InitSyn` said it, and to
+    /// none where that one is gone, however many links stand at the address. A link that answers no tag
+    /// is sent none, so what says one is of a session that knew it.
+    #[cfg(feature = "datagram-close-tag")]
+    fn route_close(&self, port: u32, peer: SocketAddr, tag: core::num::NonZeroU32) -> Route {
+        self.peers
+            .iter()
+            .position(|row| {
+                row.port == port
+                    && row.peer == peer
+                    && row.tag == Some(tag)
+                    && row.stage != PeerStage::Replaced
+                    && !row.given_up()
+            })
+            .map_or(Route::Stray, Route::Row)
+    }
+
     /// An `InitSyn` of the mark `init` came from `peer` on `port`: a link not open yet that another one
     /// opened there is over, as the node that dialled it is gone and a new one, or the same restarted,
     /// dials from its address. What wakes its reader, to find it so, where there was one. A source its
@@ -1628,6 +1650,14 @@ impl<H> PortRows<H> {
     fn opened_by(&mut self, share: u32, init: u32) {
         if let Some(row) = self.row_mut(share) {
             row.init = init;
+        }
+    }
+
+    /// The `InitSyn` the link of the row `share` is opened by said `tag`.
+    #[cfg(feature = "datagram-close-tag")]
+    fn tagged(&mut self, share: u32, tag: Option<core::num::NonZeroU32>) {
+        if let Some(row) = self.row_mut(share) {
+            row.tag = tag;
         }
     }
 
@@ -1716,6 +1746,8 @@ impl<H> PortRows<H> {
             open: false,
             closed: false,
             init: 0,
+            #[cfg(feature = "datagram-close-tag")]
+            tag: None,
             reached,
             put_off_at: 0,
         };
@@ -2452,6 +2484,10 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
         let what = Message::of_header(rx.read(len).first().copied());
         let init =
             (what == Message::InitSyn).then(|| wz_session_core::link_step::init_mark(rx.read(len)));
+        #[cfg(feature = "datagram-close-tag")]
+        let tag = matches!(what, Message::InitSyn | Message::Close)
+            .then(|| wz_session_core::link_tag::said(rx.read(len)))
+            .flatten();
         // A test's widening of the span before the port is told (`hand_new_sources_to_links`).
         #[cfg(all(feature = "model", any(unix, windows)))]
         if reader.is_some() && self.handed_to_links() && what == Message::InitSyn {
@@ -2468,7 +2504,14 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
             let held = self.held.load(Ordering::Acquire);
             let mut opens = false;
             over = init.and_then(|init| rows.dialled_anew(id, from, init));
-            let sorted = match rows.route(id, from, what) {
+            #[cfg(not(feature = "datagram-close-tag"))]
+            let route = rows.route(id, from, what);
+            #[cfg(feature = "datagram-close-tag")]
+            let route = match tag.filter(|_| what == Message::Close) {
+                Some(tag) => rows.route_close(id, from, tag),
+                None => rows.route(id, from, what),
+            };
+            let sorted = match route {
                 Route::Row(at) => {
                     if !rows.queue_at(at, what == Message::InitSyn, || rx.keep(len, next)) {
                         return Some(LINK_HOLDS_ITS_MOST);
@@ -2501,6 +2544,8 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
             };
             if let Some((share, init)) = sorted.zip(init) {
                 rows.opened_by(share, init);
+                #[cfg(feature = "datagram-close-tag")]
+                rows.tagged(share, tag);
             }
             if held
                 && !(rx.has_room() && rows.has_room())
@@ -3286,7 +3331,7 @@ mod tests {
     use super::*;
     use crate::erased_socket::PlacedSockets;
     use crate::link_storage::{RxRegion, TxRegion};
-    use crate::session_drive::AfterUnit;
+    use crate::session_drive::{AfterUnit, WalkedBy};
     use core::cell::Cell;
     use std::boxed::Box;
     use std::collections::VecDeque;
@@ -3300,6 +3345,8 @@ mod tests {
     use wz_session_core::link::{
         LinkCause, LinkDropCause, LinkEndpoints, LinkEnds, LinkSendOutcome,
     };
+    #[cfg(wz_group_links)]
+    use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
     #[cfg(feature = "stream-socket-buffers")]
     use wz_session_core::locator_grammar::StreamBuffers;
     use wz_session_core::qos::Priority;
@@ -3897,6 +3944,44 @@ mod tests {
         assert!(rows.looked(beside) && !rows.looked(second));
         assert_eq!(rows.route(0, PEER, Message::InitSyn), Route::Opens);
         assert_eq!(rows.route(0, PEER, Message::Data), Route::Row(0));
+    }
+
+    /// A Close that says a tag is the link's whose `InitSyn` said it: of two at one address the one that
+    /// opens, however the other stands, and none's once that one was closed or gone, nor another
+    /// address's or port's. One that says none is the link's of the address, as before. Turned red by a
+    /// `PortRows::route_close` that hands it to the link that stands.
+    #[cfg(all(
+        feature = "udp-listen",
+        feature = "datagram-close-tag",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_close_that_says_a_tag_is_the_link_of_that_tag() {
+        let tag = |tag| core::num::NonZeroU32::new(tag).expect("a tag");
+        let mut rows = lent_rows(3, 8);
+        let old = rows.take(0, PEER, None, b"syn".to_vec()).expect("a row");
+        rows.tagged(old, Some(tag(1)));
+        assert_eq!(rows.route_close(0, PEER, tag(1)), Route::Row(0));
+        assert_eq!(rows.route_close(0, PEER, tag(2)), Route::Stray);
+        assert_eq!(rows.route_close(1, PEER, tag(1)), Route::Stray);
+        assert_eq!(rows.route_close(0, STRANGER, tag(1)), Route::Stray);
+        assert_eq!(rows.route(0, PEER, Message::Close), Route::Row(0));
+
+        assert!(rows.take_fresh(old).is_some());
+        assert!(rows.opened(old).is_none());
+        let new = rows.take(0, PEER, None, b"next".to_vec()).expect("a row");
+        rows.tagged(new, Some(tag(2)));
+        assert!(rows.take_fresh(new).is_some());
+        assert_eq!(rows.route_close(0, PEER, tag(1)), Route::Row(0));
+        assert_eq!(rows.route_close(0, PEER, tag(2)), Route::Row(1));
+        rows.closes(1);
+        assert_eq!(
+            rows.route_close(0, PEER, tag(2)),
+            Route::Stray,
+            "its peer gave it up"
+        );
+        let _ = rows.forget(old);
+        assert_eq!(rows.route_close(0, PEER, tag(1)), Route::Stray);
     }
 
     /// The link another is opened beside is known by its reader's waker, asked by the reader's of the
@@ -5420,6 +5505,8 @@ mod tests {
         sent: core::cell::RefCell<Vec<Sent>>,
         waits: Cell<u32>,
         waiting_reads: Cell<u32>,
+        /// The receives with no wait that found nothing.
+        empty_reads: Cell<u32>,
         timeouts: bool,
         /// Whether `set_receive_timeout` takes a value, and the values it was asked to take.
         can_arm: bool,
@@ -5465,10 +5552,13 @@ mod tests {
         holds: core::cell::RefCell<Vec<u64>>,
         /// How many microseconds into a wait for its room (`wait_to_send`) the socket has some
         /// again, `None` for never, and each wait it was asked for.
-        #[cfg(feature = "multicast-send-hold")]
+        #[cfg(any(wz_group_links, feature = "multicast-send-hold"))]
         drains_after_us: Cell<Option<u64>>,
-        #[cfg(feature = "multicast-send-hold")]
+        #[cfg(any(wz_group_links, feature = "multicast-send-hold"))]
         room_waits: core::cell::RefCell<Vec<u64>>,
+        /// Whether the room a wait answers is none the send after it finds.
+        #[cfg(wz_group_links)]
+        room_is_gone: Cell<bool>,
     }
 
     impl<const CONNECTS: bool> From<LoopState> for LoopOf<CONNECTS> {
@@ -5661,7 +5751,11 @@ mod tests {
             _right: ReadRight<'_>,
             buf: &mut [u8],
         ) -> Result<Option<Received>, Refused> {
-            Ok(self.take(buf))
+            let got = self.take(buf);
+            if got.is_none() {
+                self.empty_reads.set(self.empty_reads.get() + 1);
+            }
+            Ok(got)
         }
 
         #[cfg(feature = "fragment-pacing")]
@@ -5678,9 +5772,13 @@ mod tests {
         }
 
         // As a hold's: a wait takes what the test said it would.
-        #[cfg(feature = "multicast-send-hold")]
+        #[cfg(any(wz_group_links, feature = "multicast-send-hold"))]
         fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
             self.room_waits.borrow_mut().push(timeout_us);
+            #[cfg(wz_group_links)]
+            if self.room_is_gone.get() {
+                return (true, 0);
+            }
             match self.drains_after_us.get() {
                 Some(after_us) if after_us <= timeout_us => {
                     self.refusing.set(None);
@@ -6427,6 +6525,86 @@ mod tests {
         assert!(!link.holds_input(), "CONTROL: none queued after the second");
     }
 
+    /// The datagrams one walk of `link` by the reader `by` reads, from the receive its wait let go.
+    fn walked<P: PlacedSockets, C: CellFlag>(
+        link: &crate::stream_link::StreamFlow<P, C>,
+        by: WalkedBy,
+    ) -> Vec<Vec<u8>> {
+        let mut read = Vec::new();
+        let mut next = link.next_unit();
+        while let Some(unit) = next {
+            // SAFETY: the link stands, and the unit is over below.
+            read.push(unsafe { unit.bytes() }.to_vec());
+            next = link.unit_after(unit, by).ok();
+        }
+        assert!(!link.holds_input(), "the walk's end is not its bound's");
+        read
+    }
+
+    /// A reader that waits on its link's socket next looks behind a datagram that came alone less and
+    /// less, at one in eight in the end, and what it left there the next receive finds: a burst that
+    /// follows is read whole and in order with a wait for each of seven datagrams at most, and the
+    /// one after it with two. CONTROL: a reader that says nothing of what it does next looks behind each
+    /// datagram and reads a burst in one walk, whatever the looks before found. Turned red by a link
+    /// that looks behind each for a reader that waits (`StreamFlow::looks_behind`), by one whose looks
+    /// stay rare though one found more, and by one that leaves a datagram for a reader that does not wait.
+    #[test]
+    fn a_link_leaves_what_lies_behind_a_lone_datagram_to_the_wait_that_follows() {
+        const LONE: u8 = 64;
+        const BURST: u8 = 40;
+        let burst: Vec<Vec<u8>> = (0..BURST).map(|n| std::vec![n]).collect();
+        for (by, looks, walks) in [
+            (WalkedBy::WAITER, 10, [8, 2]),
+            (WalkedBy::READER, 64, [1, 1]),
+        ] {
+            let link: DatagramLink = driver(LoopState::default());
+            for n in 0..LONE {
+                queued(link.looped(), &[n]);
+                assert_eq!(walked(&link, by), [[n]]);
+            }
+            assert_eq!(link.looped().empty_reads.get(), looks, "{by:?}");
+            for most in walks {
+                burst.iter().for_each(|one| queued(link.looped(), one));
+                let mut read = Vec::new();
+                let mut made = 0;
+                while read.len() < burst.len() {
+                    let walk = walked(&link, by);
+                    assert!(!walk.is_empty(), "a wait finds what is there: {by:?}");
+                    read.extend(walk);
+                    made += 1;
+                }
+                assert_eq!(read, burst, "{by:?}");
+                assert!(made <= most, "{made} walks of {most}: {by:?}");
+            }
+        }
+    }
+
+    /// A link leaves nothing its reader's wait would not find: one that answered a dial reads on behind
+    /// each datagram, as the socket may be its port's, whose waits end for every link's input, and one
+    /// whose socket says it holds a datagram reads it in the walk, though the look before found none.
+    /// Turned red by a gate asked of an accepting link or ahead of what the socket says
+    /// (`StreamFlow::looks_behind`).
+    #[test]
+    fn a_link_leaves_a_wait_nothing_it_would_not_find() {
+        let accepts: DatagramLink = acceptor(LoopState::default());
+        for n in 1..=8 {
+            queued(accepts.looped(), SYN);
+            assert_eq!(walked(&accepts, WalkedBy::WAITER), [SYN]);
+            assert_eq!(accepts.looped().empty_reads.get(), n);
+        }
+
+        let link = lent_driver(Lending::default());
+        let put = |bytes: &[u8]| {
+            let mut queue = link.held::<Lending>().inbound.borrow_mut();
+            queue.push_back((bytes.to_vec(), PEER));
+        };
+        put(b"lone");
+        assert_eq!(walked(&link, WalkedBy::WAITER), [b"lone"]);
+        put(b"one");
+        put(b"two");
+        assert_eq!(walked(&link, WalkedBy::WAITER), [b"one", b"two"]);
+    }
+
     /// A send the socket had no room for, or refused as longer than it sends, loses that datagram
     /// alone: the driver answers it as `LinkDropCause::NoRoom` or `LinkDropCause::Oversize`,
     /// or `LinkDropCause::Refused` where the host refused it for a reason of its own, none of which
@@ -6520,6 +6698,86 @@ mod tests {
         );
     }
     over_each_place!(a_datagram_the_socket_has_no_room_for_is_lost_and_the_link_goes_on);
+
+    /// A group's link waits for its socket's room where a send found none, as long as the
+    /// datagram's sender said it may and for that datagram alone: the sender's question is answered
+    /// at once with no wait, the refused datagram leaves once the socket has room, and one whose
+    /// wait is spent is lost alone. One no sender asked room for, a JOIN's, waits nothing, nor does
+    /// one behind a datagram that did. The CONTROL is a link of one peer, which waits for none.
+    /// Turned red by a group's send that is lost where its socket has no room at once
+    /// (`StreamFlow::send_with_room` not reached), by one that waits with no sender's leave, by a
+    /// wait left for the next datagram (`send_datagram_frame`'s end of it), or by one that waits
+    /// past what it was let.
+    #[cfg(wz_group_links)]
+    fn a_groups_send_waits_for_its_sockets_room_as_long_as_its_sender_may<P: LoopPlace>() {
+        const WAIT_US: u64 = 50_000;
+        let no_room = LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
+        let put = |link: &LinkIn<P>| link.send_blocking(b"put", Reliability::Reliable);
+        let ask = |link: &LinkIn<P>| {
+            let answer = link.wait_for_room(Priority::Data, RoomWait::Drop { wait_us: WAIT_US });
+            assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Free));
+        };
+        let full = |link: &LinkIn<P>, drains_after_us| {
+            link.looped().refusing.set(Some(Refused::Full));
+            link.looped().drains_after_us.set(drains_after_us);
+        };
+        let waits = |link: &LinkIn<P>| link.looped().room_waits.borrow().clone();
+
+        let group = driver::<P>(LoopState::default()).sending_to_a_group();
+        ask(&group);
+        assert_eq!(put(&group), LinkSendOutcome::Sent);
+        assert!(waits(&group).is_empty(), "CONTROL: room at once");
+
+        full(&group, Some(20_000));
+        ask(&group);
+        assert!(waits(&group).is_empty(), "the question waits for nothing");
+        assert_eq!(put(&group), LinkSendOutcome::Sent, "room within the wait");
+        assert_eq!(waits(&group), [WAIT_US]);
+        assert_eq!(group.looped().sent.borrow().len(), 2);
+
+        full(&group, Some(20_000));
+        assert_eq!(put(&group), no_room, "the wait was the last one's");
+        assert_eq!(waits(&group), [WAIT_US]);
+
+        full(&group, None);
+        ask(&group);
+        assert_eq!(put(&group), no_room, "no room within the wait");
+        assert_eq!(waits(&group), [WAIT_US; 2]);
+        assert_eq!(group.looped().sent.borrow().len(), 2);
+        assert_eq!(group.lost(), None, "lost alone");
+
+        let one_peer = driver::<P>(LoopState::default());
+        full(&one_peer, Some(20_000));
+        ask(&one_peer);
+        assert_eq!(put(&one_peer), no_room);
+        assert!(waits(&one_peer).is_empty(), "CONTROL: a link of one peer");
+    }
+    #[cfg(wz_group_links)]
+    over_each_place!(a_groups_send_waits_for_its_sockets_room_as_long_as_its_sender_may);
+
+    /// A socket that answers room its send does not bear out ends the wait of a group's send all
+    /// the same: each answer spends a tick of it. Turned red by a wait that counts what the socket
+    /// says it took alone, which here is nothing, so the send never returns.
+    #[cfg(wz_group_links)]
+    fn room_a_groups_send_does_not_find_spends_its_wait<P: LoopPlace>() {
+        let tick_us = u64::from(SERVICE_WAIT_MS.unsigned_abs()) * 1_000;
+        let group = driver::<P>(LoopState::default()).sending_to_a_group();
+        group.looped().refusing.set(Some(Refused::Full));
+        group.looped().room_is_gone.set(true);
+        let wait_us = 3 * tick_us;
+        let answer = group.wait_for_room(Priority::Data, RoomWait::Block { wait_us });
+        assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Free));
+        assert_eq!(
+            group.send_blocking(b"put", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
+        );
+        assert_eq!(
+            *group.looped().room_waits.borrow(),
+            [3 * tick_us, 2 * tick_us, tick_us]
+        );
+    }
+    #[cfg(wz_group_links)]
+    over_each_place!(room_a_groups_send_does_not_find_spends_its_wait);
 
     #[test]
     fn the_test_syn_is_an_init_syn() {
@@ -7018,6 +7276,44 @@ mod tests {
             );
         }
         over_each_place!(a_sender_waits_only_while_the_paced_ring_is_full);
+
+        /// What a group's link that paces its fragments waits for its socket's room in the write of
+        /// one it kept is of the wait the sender behind it asked: told in that sender's answer, and
+        /// the rest alone left for its own send. Turned red by an answer that leaves the write's
+        /// wait out (`wait_paced`), whose sender would wait past its own.
+        #[cfg(wz_group_links)]
+        fn a_kept_fragments_wait_for_room_is_of_the_senders_behind_it<P: LoopPlace>() {
+            let tick_us = u64::from(SERVICE_WAIT_MS.unsigned_abs()) * 1_000;
+            let (gap_us, wait_us) = (1_000, 1_000 + 4 * tick_us);
+            let link = paced::<P>(
+                LoopState {
+                    can_hold: true,
+                    ..LoopState::default()
+                },
+                2,
+                1,
+                gap_us,
+            )
+            .sending_to_a_group();
+            for tag in 1..=3 {
+                assert_eq!(hand(&link, FRAGMENT, tag), LinkSendOutcome::Sent);
+            }
+            assert_eq!(tags(&link), [1], "CONTROL: both slots hold a fragment");
+            link.looped().refusing.set(Some(Refused::Full));
+            link.looped().drains_after_us.set(Some(tick_us));
+            let answer = link.wait_for_room(Priority::Data, RoomWait::Block { wait_us });
+            assert_eq!(
+                answer,
+                RoomAnswer {
+                    room: LinkRoom::Free,
+                    waited_us: gap_us + tick_us,
+                }
+            );
+            assert_eq!(tags(&link), [1, 2]);
+            assert_eq!(*link.looped().room_waits.borrow(), [4 * tick_us]);
+        }
+        #[cfg(wz_group_links)]
+        over_each_place!(a_kept_fragments_wait_for_room_is_of_the_senders_behind_it);
 
         /// A ring full of frames its session holds lent has room for a message that may join one,
         /// and none for a frame that asks for bytes of its own, until one is back. Turned red by

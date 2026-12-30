@@ -1,0 +1,23 @@
+title = "what a first link writes past its face's row, on pages the build counts"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.25"
+status = "branch"
+branch = "ao-open-pages-1231"
+change = "Icb33880e85d00350e6870c362484f420ac3332cb"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-tail-1224"
+# A step of AO-one-place, of pages and not of bytes. The peers' pools and the first link's buffers
+# meet on one page, the engine's rows and the first program link's queue on another, wherever the
+# rows ahead of them end, and the process's dictionary lies on the page of its pools' marks. The
+# rows gain a room of a page less one span ahead of each of the two runs, which no open writes.
+# The build counts the pages the open and its first link write from the block's first byte, seven at
+# most (Session::OPEN_PAGES). What no open writes left the block's front: the seats of the faces'
+# changes, the history gates, the ended joins' counts, the gossip's dials. Left: six pages, once the
+# listener's small tables share the program's link rows' stride and the filters' verdicts leave the
+# engine's front. Measured of the first part alone, on the multi-threaded form, what a process holds
+# as two sessions open and as they run fell by 4,096 and 8,192 B under the default settings and by 0
+# and 4,096 B under the named profile; the single-threaded form did not build then.
+estimate = [0, 0]
+deletes = ["the placing of a dialling session's buffers alone (place_link_buffers)", "the placing of the first queue alone (place_first_queue) and its room (FirstQueueRoom)", "the kilobyte the engine's rows were kept to (ROWS_END_BYTES)", "the room of the faces' seats in the state (SeatRoom)", "the place of the faces' plane with every group's seats (SeatedPlace)", "the gates' rows in the engine", "the ended joins' counts (retired_groups, retired_group_totals)", "the dials in the gossip's head"]
+after = ["AO-first-rows"]

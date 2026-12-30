@@ -69,12 +69,14 @@ fuzz_target!(|data: &[u8]| {
             0 => {
                 let text = r.c_field();
                 // The document writes its members other than `zext` to the config's keys, which
-                // may have no room left for them. A build that reads `zext/e2e` tells a catalog of a
-                // shape it does not take yet apart from a wrong one (config.h).
-                let mut codes = vec![Z_OK, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_CONFIG_FAILED_INSERT];
-                if cfg!(feature = "config-e2e") {
-                    codes.push(ZEXT_ERR_UNSUPPORTED);
-                }
+                // may have no room left for them, and the package's build, which reads `zext/e2e`,
+                // tells a catalog of a shape it does not take yet apart from a wrong one (config.h).
+                let codes = [
+                    Z_OK,
+                    Z_ERR_CONFIG_INVALID_VALUE,
+                    Z_ERR_CONFIG_FAILED_INSERT,
+                    ZEXT_ERR_UNSUPPORTED,
+                ];
                 twice("config_document", &codes, || {
                     // SAFETY: `loan` is a live config; `text` is NUL-terminated.
                     unsafe { zext_config_apply_document(loan, text.as_ptr()) }

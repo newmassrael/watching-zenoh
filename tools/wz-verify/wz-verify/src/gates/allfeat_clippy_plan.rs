@@ -2,13 +2,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! `allfeat-clippy-plan`: the configurations every workspace member is clippied in (Layer
-//! C1bf), and which shard runs each.
+//! C1bf).
 //!
 //! The gate Layer C1bf of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! allfeat_clippy_plan`. It is the port of the script of the same name, whose output it gave byte
 //! for byte; that script is deleted, and the rule is this file's. The sets and their arguments are
-//! [`crate::gates::doc_feature_sets::clippy_arguments`]'s. It reads its argv by hand: `plan
-//! [--shard I --shards N]`, `--check` and `--selftest`.
+//! [`crate::gates::doc_feature_sets::clippy_arguments`]'s. It reads its argv by hand: `plan`,
+//! `--check` and `--selftest`.
 //!
 //! # The rule
 //!
@@ -22,18 +22,15 @@
 //! dev-dependency, so none of their features is unified into it; and in each shape its manifest
 //! declares a program outside the workspace builds it in (`[[package.metadata.wz.consumer-shapes]]`),
 //! built and linked as that program builds it. Every configuration is clippied with every target
-//! unless its set declares `clippy-targets`. The configurations are partitioned
-//! into shards by their measured cost (`scripts/lib/allfeat_clippy_costs.txt`); `plan` prints a
-//! shard's commands, and `--check` refuses a manifest whose sets leave a feature out, a selector it
-//! does not know, or a cost row with no configuration.
+//! unless its set declares `clippy-targets`. `plan` prints a command of each, which the lane deals to its
+//! shards (`census_shard_plan`), and `--check` refuses a manifest whose sets leave a feature out or a
+//! selector it does not know.
 //!
 //! # Differences from the script
 //! 1. A failing selftest check prints its own line on stderr and exits 1, where the script dies
 //!    with an `AssertionError` traceback (exit 1); a passing selftest prints the same line.
-//! 2. A `cargo metadata` whose output is no JSON, and a cost table that cannot be read, are
-//!    one-line refusals (exit 1) where the script dies with a traceback (exit 1).
-//! 3. A cost row's seconds are ASCII digits; the script's `str.isdigit` also takes other
-//!    scripts' digits, which `int()` then refuses with a traceback.
+//! 2. A `cargo metadata` whose output is no JSON is a one-line refusal (exit 1) where the script
+//!    dies with a traceback (exit 1).
 
 use wz_corpus::py::{self, J};
 use wz_corpus::Corpus;
@@ -46,19 +43,14 @@ use crate::gates::doc_feature_sets::{
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: true,
-    paths: &["scripts/lib/allfeat_clippy_costs.txt"],
+    paths: &[],
     env: &[],
     outside: &[],
 };
 
-/// The cost table, read from the tree.
-pub const COSTS: &str = "scripts/lib/allfeat_clippy_costs.txt";
-/// What a configuration the table does not record weighs.
-pub const UNMEASURED_SECONDS: i64 = 60;
-
 /// The script's docstring, printed on a usage error.
 pub const USAGE_DOC: Docstring = r#"R4491 (no register item) -- Layer C1bf: the configurations every workspace member is clippied
-in, and which shard runs each.
+in.
 
 THE POPULATION. Every member of the `crates` workspace, in each of its LARGEST configurations:
 one build with every feature on, or, for a crate that refuses some combination of its own
@@ -109,34 +101,19 @@ The lane once held a list of the crates that showed one shape of that defect (a 
 shape, and the other shapes (a type that changes with a feature, an item a feature removes) were
 in no list. The population is the workspace now, and there is nothing to keep in step with it.
 
-THE PARTITION. Longest first, onto the shard with the least load so far, ties to the lower
-shard: the standard greedy schedule, deterministic, so every shard computes the same partition
-and each runs only its own part. The weight of a configuration is the seconds
-`allfeat_clippy_costs.txt` records for it; one it does not record weighs `UNMEASURED_SECONDS`,
-which is a weight and not a measurement, and with no row at all the partition is a round robin
-in the fixed order. The lane prints `C1bf cost: <crate> <label> <seconds>` for each
-configuration it ran, which is the table's row form. A row that names a configuration the
-workspace no longer has is refused: a weight nobody can spend moves the partition and says
-nothing.
-
 Usage:
-    wz-verify allfeat_clippy_plan plan [--shard I --shards N]
-        one `<crate> <label> <cargo argument>...` line per configuration of shard I, the target
-        arguments first
+    wz-verify allfeat_clippy_plan plan
+        one `<crate> <label> <cargo argument>...` line per configuration, the target arguments first
     wz-verify allfeat_clippy_plan --check
         the whole plan's refusals, one line when there are none (Layer C0)
     wz-verify allfeat_clippy_plan --selftest
-Exit: 0 printed; 1 usage or the workspace could not be read; 2 a manifest's sets or the cost
-table are wrong.
+Exit: 0 printed; 1 usage or the workspace could not be read; 2 a manifest's sets are wrong.
 "#;
 
 /// One configuration: its crate, its label and its cargo arguments.
 pub type Configuration = (String, String, Vec<String>);
 
-/// `(crate, label) -> seconds`, in the table's order.
-pub type Costs = Vec<((String, String), i64)>;
-
-/// The configurations or their weights cannot be decided.
+/// The configurations cannot be decided.
 type PlanError = String;
 
 /// What stopped the run before a plan: its report.
@@ -360,127 +337,10 @@ pub fn configurations(packages: &[J]) -> Result<Vec<Configuration>, PlanError> {
     Ok(listed)
 }
 
-/// `(crate, label) -> seconds` from the table's text: `<crate> <label> <seconds> <source>`.
-pub fn parse_costs(text: &str) -> Result<Costs, PlanError> {
-    let mut costs: Costs = Vec::new();
-    for (number, line) in py::splitlines(text).iter().enumerate() {
-        let number = number + 1;
-        if py::strip(line).is_empty() || py::lstrip(line).starts_with('#') {
-            continue;
-        }
-        let fields = py::split_ws(line);
-        let seconds = fields
-            .get(2)
-            .filter(|f| f.chars().all(|c| c.is_ascii_digit()))
-            .and_then(|f| f.parse::<i64>().ok());
-        let (Some(seconds), true) = (seconds, fields.len() >= 4) else {
-            return Err(format!(
-                "cost table line {number}: want `<crate> <label> <seconds> <source>`: {}",
-                py::py_repr_str(line)
-            ));
-        };
-        let key = (fields[0].to_string(), fields[1].to_string());
-        if costs.iter().any(|(k, _)| *k == key) {
-            return Err(format!(
-                "cost table line {number}: {} {} is recorded twice",
-                key.0, key.1
-            ));
-        }
-        costs.push((key, seconds));
-    }
-    Ok(costs)
-}
-
-/// The weight of each configuration; a row naming a configuration the workspace lacks is refused.
-pub fn weights(listed: &[Configuration], costs: &Costs) -> Result<Vec<i64>, PlanError> {
-    let known = |crate_name: &str, label: &str| {
-        listed.iter().any(|(c, l, _)| c == crate_name && l == label)
-    };
-    let mut stale: Vec<&(String, String)> = costs
-        .iter()
-        .map(|(key, _)| key)
-        .filter(|(c, l)| !known(c, l))
-        .collect();
-    stale.sort();
-    if !stale.is_empty() {
-        let named: Vec<String> = stale
-            .iter()
-            .take(8)
-            .map(|(c, l)| format!("{c} {l}"))
-            .collect();
-        return Err(format!(
-            "the cost table names {} configuration(s) the workspace does not have: {}",
-            stale.len(),
-            named.join(", ")
-        ));
-    }
-    Ok(listed
-        .iter()
-        .map(|(c, l, _)| {
-            costs
-                .iter()
-                .find(|((kc, kl), _)| kc == c && kl == l)
-                .map_or(UNMEASURED_SECONDS, |(_, s)| *s)
-        })
-        .collect())
-}
-
-/// The shard of each configuration: longest first onto the least loaded shard, ties to the
-/// lower shard.
-pub fn partition(weight: &[i64], shards: usize) -> Vec<usize> {
-    let mut load = vec![0i64; shards];
-    let mut owner = vec![0usize; weight.len()];
-    let mut order: Vec<usize> = (0..weight.len()).collect();
-    order.sort_by_key(|&i| (-weight[i], i));
-    for index in order {
-        let target = (0..shards)
-            .min_by_key(|&s| (load[s], s))
-            .unwrap_or_default();
-        owner[index] = target;
-        load[target] += weight[index];
-    }
-    owner
-}
-
-/// The configurations of shard `shard` of `shards`.
-pub fn plan(
-    listed: &[Configuration],
-    costs: &Costs,
-    shard: i64,
-    shards: i64,
-) -> Result<Vec<Configuration>, PlanError> {
-    if shards < 1 || !(0..shards).contains(&shard) {
-        return Err(format!("shard {shard} of {shards} is not a shard"));
-    }
-    let owner = partition(&weights(listed, costs)?, shards as usize);
-    Ok(listed
-        .iter()
-        .zip(owner)
-        .filter(|(_, s)| *s as i64 == shard)
-        .map(|(entry, _)| entry.clone())
-        .collect())
-}
-
-fn read_costs(corpus: &Corpus) -> Result<String, Stop> {
-    match corpus.text(COSTS) {
-        Ok(Some(text)) => Ok(py::universal_newlines(text)),
-        Ok(None) => Err(fail(format!("allfeat-clippy: {COSTS} is missing"), 1)),
-        Err(e) => Err(fail(format!("allfeat-clippy: {e}"), 1)),
-    }
-}
-
-/// `(every configuration, the ones of shard I)` for the tree's manifests and cost table.
-fn workspace_plan(
-    corpus: &Corpus,
-    shard: i64,
-    shards: i64,
-) -> Result<(Vec<Configuration>, Vec<Configuration>), Stop> {
-    let packages = workspace_packages(corpus)?;
-    let plan_error = |error: PlanError| fail(format!("allfeat-clippy: {error}"), 2);
-    let listed = configurations(&packages).map_err(plan_error)?;
-    let costs = parse_costs(&read_costs(corpus)?).map_err(plan_error)?;
-    let mine = plan(&listed, &costs, shard, shards).map_err(plan_error)?;
-    Ok((listed, mine))
+/// Every configuration of the tree's manifests.
+fn workspace_plan(corpus: &Corpus) -> Result<Vec<Configuration>, Stop> {
+    configurations(&workspace_packages(corpus)?)
+        .map_err(|error| fail(format!("allfeat-clippy: {error}"), 2))
 }
 
 fn s(text: &str) -> J {
@@ -543,7 +403,7 @@ fn narrowed(targets: J) -> J {
 }
 
 /// The selftest's checks; `Err` is the first that failed.
-pub fn selftest_checks(costs_text: &str) -> Result<(), String> {
+pub fn selftest_checks() -> Result<(), String> {
     let plain = dict(vec![
         ("name", s("plain")),
         ("features", dict(vec![("a", list(&[])), ("b", list(&[]))])),
@@ -788,107 +648,12 @@ pub fn selftest_checks(costs_text: &str) -> Result<(), String> {
         Ok(_) => return Err("a manifest with a feature in no set was planned".to_string()),
     }
 
-    let costs = parse_costs("# c l s source\n\nsplit ap-only 300 hosted run 1\n")?;
-    ensure!(
-        costs == [(("split".to_string(), "ap-only".to_string()), 300)],
-        "the table did not read: {costs:?}"
-    );
-    for bad in [
-        "split ap-only 300\n",
-        "split ap-only many seconds\n",
-        "split ap-only 1 a\nsplit ap-only 2 b\n",
-    ] {
-        ensure!(
-            parse_costs(bad).is_err(),
-            "accepted the table {}",
-            py::py_repr_str(bad)
-        );
-    }
-
-    ensure!(
-        weights(&listed, &costs)?
-            == [
-                UNMEASURED_SECONDS,
-                UNMEASURED_SECONDS,
-                300,
-                UNMEASURED_SECONDS,
-                UNMEASURED_SECONDS
-            ],
-        "the weights are not the table's"
-    );
-    let gone: Costs = vec![(("gone".to_string(), "all".to_string()), 5)];
-    match weights(&listed, &gone) {
-        Err(error) => ensure!(error.contains("gone all"), "{error}"),
-        Ok(_) => return Err("a stale cost row was accepted".to_string()),
-    }
-
-    ensure!(
-        partition(&[10, 100, 10, 10, 10], 2) == [1, 0, 1, 1, 1],
-        "the heavy configuration is not alone"
-    );
-    ensure!(
-        partition(&[5, 5, 5, 5, 5], 2) == [0, 1, 0, 1, 0],
-        "equal weights are not a round robin"
-    );
-    ensure!(
-        partition(&[7], 3) == [0],
-        "one configuration is not on shard 0"
-    );
-
-    let wide: Vec<Configuration> = (0..11)
-        .map(|i| (format!("c{i}"), "all".to_string(), Vec::new()))
-        .collect();
-    let wide_costs: Costs = vec![
-        (("c3".to_string(), "all".to_string()), 400),
-        (("c7".to_string(), "all".to_string()), 200),
-    ];
-    let mut seen: Vec<String> = Vec::new();
-    for shard in 0..4 {
-        seen.extend(
-            plan(&wide, &wide_costs, shard, 4)?
-                .into_iter()
-                .map(|(c, _, _)| c),
-        );
-    }
-    let mut sorted_seen = seen.clone();
-    sorted_seen.sort();
-    let mut every: Vec<String> = wide.iter().map(|(c, _, _)| c.clone()).collect();
-    every.sort();
-    ensure!(
-        sorted_seen == every,
-        "the shards are not the population: {seen:?}"
-    );
-    sorted_seen.dedup();
-    ensure!(
-        sorted_seen.len() == seen.len(),
-        "a configuration is in two shards: {seen:?}"
-    );
-    let first: Vec<String> = plan(&wide, &wide_costs, 0, 4)?
-        .into_iter()
-        .map(|(c, _, _)| c)
-        .collect();
-    ensure!(
-        first == ["c3"],
-        "the heaviest is not alone on shard 0: {first:?}"
-    );
-    for (shard, shards) in [(4, 4), (-1, 4), (0, 0)] {
-        ensure!(
-            plan(&wide, &wide_costs, shard, shards).is_err(),
-            "planned shard {shard} of {shards}"
-        );
-    }
-
-    parse_costs(costs_text)?;
     Ok(())
 }
 
 /// The script's `--selftest`.
-pub fn selftest(corpus: &Corpus) -> Report {
-    let text = match read_costs(corpus) {
-        Ok(text) => text,
-        Err(stop) => return stop,
-    };
-    match selftest_checks(&text) {
+pub fn selftest() -> Report {
+    match selftest_checks() {
         Ok(()) => {
             let mut report = Report::default();
             report.out("allfeat-clippy-plan selftest: OK");
@@ -896,29 +661,6 @@ pub fn selftest(corpus: &Corpus) -> Report {
         }
         Err(line) => fail(format!("allfeat-clippy-plan selftest: FAIL -- {line}"), 1),
     }
-}
-
-/// `int(value)`: an optional sign and digits, with single underscores between them, and
-/// whitespace around.
-fn py_int(value: &str) -> Option<i64> {
-    let text = py::strip(value);
-    let (sign, digits) = match text.strip_prefix('-') {
-        Some(rest) => (-1, rest),
-        None => (1, text.strip_prefix('+').unwrap_or(text)),
-    };
-    let ok = !digits.is_empty()
-        && !digits.starts_with('_')
-        && !digits.ends_with('_')
-        && !digits.contains("__")
-        && digits.chars().all(|c| c.is_ascii_digit() || c == '_');
-    if !ok {
-        return None;
-    }
-    digits
-        .replace('_', "")
-        .parse::<i64>()
-        .ok()
-        .map(|n| sign * n)
 }
 
 fn usage() -> Report {
@@ -953,15 +695,15 @@ impl Gate for AllfeatClippyPlan {
         Some(READS)
     }
 
-    /// The plan the all-features clippy lane deals, whole and as one shard.
+    /// The plan the all-features clippy lane deals.
     #[cfg(test)]
     fn lane_forms(&self) -> &'static [&'static [&'static str]] {
-        &[&["plan"], &["plan", "--shard", "1", "--shards", "2"]]
+        &[&["plan"]]
     }
 
     fn check(&self, cx: &Context) -> Report {
-        Self::with_corpus(cx, |corpus| match workspace_plan(corpus, 0, 1) {
-            Ok((listed, _)) => {
+        Self::with_corpus(cx, |corpus| match workspace_plan(corpus) {
+            Ok(listed) => {
                 let mut report = Report::default();
                 report.out(format!(
                     "allfeat-clippy: OK -- {} configuration(s) planned",
@@ -973,8 +715,8 @@ impl Gate for AllfeatClippyPlan {
         })
     }
 
-    fn selftest(&self, cx: &Context) -> Report {
-        Self::with_corpus(cx, selftest)
+    fn selftest(&self, _cx: &Context) -> Report {
+        selftest()
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
@@ -984,34 +726,13 @@ impl Gate for AllfeatClippyPlan {
         if argv == ["--check"] {
             return self.check(cx);
         }
-        if argv.first().map(String::as_str) != Some("plan") {
+        if argv != ["plan"] {
             return usage();
         }
-        let (mut shard, mut shards) = (0, 1);
-        let mut rest = &argv[1..];
-        while !rest.is_empty() {
-            let [flag, value, tail @ ..] = rest else {
-                return usage();
-            };
-            let Some(number) = py_int(value) else {
-                return usage();
-            };
-            match flag.as_str() {
-                "--shard" => shard = number,
-                "--shards" => shards = number,
-                _ => return usage(),
-            }
-            rest = tail;
-        }
-        Self::with_corpus(cx, |corpus| match workspace_plan(corpus, shard, shards) {
-            Ok((listed, mine)) => {
+        Self::with_corpus(cx, |corpus| match workspace_plan(corpus) {
+            Ok(listed) => {
                 let mut report = Report::default();
-                report.err(format!(
-                    "allfeat-clippy: shard {shard} of {shards}: {} of {} configuration(s)",
-                    mine.len(),
-                    listed.len()
-                ));
-                for (crate_name, label, arguments) in &mine {
+                for (crate_name, label, arguments) in &listed {
                     let mut words = vec![crate_name.as_str(), label.as_str()];
                     words.extend(arguments.iter().map(String::as_str));
                     report.out(words.join(" "));
@@ -1035,45 +756,6 @@ mod tests {
 
     #[test]
     fn allfeat_clippy_plan_selftest_checks_pass() {
-        assert_eq!(selftest_checks("c all 5 measured\n"), Ok(()));
-    }
-
-    #[test]
-    fn allfeat_clippy_plan_refuses_a_short_cost_row_with_its_repr() {
-        assert_eq!(
-            parse_costs("# x\nsplit ap-only 300\n"),
-            Err(
-                "cost table line 2: want `<crate> <label> <seconds> <source>`: 'split ap-only 300'"
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn allfeat_clippy_plan_reads_shard_numbers_as_python_int_does() {
-        assert_eq!(py_int(" 3 "), Some(3));
-        assert_eq!(py_int("+1_0"), Some(10));
-        assert_eq!(py_int("-1"), Some(-1));
-        assert_eq!(py_int("1__0"), None);
-        assert_eq!(py_int("x"), None);
-    }
-
-    #[test]
-    fn allfeat_clippy_plan_partitions_longest_first_onto_the_lightest_shard() {
-        assert_eq!(partition(&[1, 9, 5, 5], 2), [0, 0, 1, 1]);
-        let listed: Vec<Configuration> = vec![
-            (
-                "a".to_string(),
-                "all".to_string(),
-                vec!["--all-features".to_string()],
-            ),
-            ("b".to_string(), "all".to_string(), vec![]),
-        ];
-        let costs: Costs = vec![(("b".to_string(), "all".to_string()), 100)];
-        assert_eq!(plan(&listed, &costs, 1, 2).map(|p| p.len()), Ok(1));
-        assert_eq!(
-            plan(&listed, &costs, 2, 2),
-            Err("shard 2 of 2 is not a shard".to_string())
-        );
+        assert_eq!(selftest_checks(), Ok(()));
     }
 }

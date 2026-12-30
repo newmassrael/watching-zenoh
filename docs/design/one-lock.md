@@ -551,7 +551,6 @@ The legs that change (the main session's files):
 | the same file @ `"wz-capi-coop\|lane\|@env:WZ_COOP_VALUE_LOCKS=off,listen,tables-on-use\|tests::arena::"` | the tables on use in the round's form | the same tables in the one-lock form (the held publishes' table is the round's and goes) |
 | the same file, the comment above `tests::group::watched::each_members_departure_is_told_once` | names the round's copy of a test | loses the round |
 | `scripts/lib/verify_plan.py` @ `Unit("lane-arena-round"` | the arena's tests under Miri in the round's form | renamed `lane-arena-one-lock`, same filter and environment |
-| `scripts/lib/c1bnl_leg_weights.tsv` @ `wz-capi-coop:tests::round:::d4d9e385` | the round's tests' weight | goes; `tests::one_lock::` is measured anew |
 
 Accepted when (read before the code):
 

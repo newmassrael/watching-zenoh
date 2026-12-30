@@ -798,6 +798,7 @@ mod tests {
         carried!(MulticastSendHold, "carries-multicast-send-hold");
         carried!(GroupTxCoalesce, "carries-group-tx-coalesce");
         carried!(GroupLinkOnce, "carries-group-link-once");
+        carried!(DatagramCloseTag, "carries-datagram-close-tag");
         carried!(LinkAdmission, "carries-link-admission");
         carried!(HandshakeRegions, "carries-handshake-regions");
         carried!(ExtBodyRules, "carries-ext-body-rules");

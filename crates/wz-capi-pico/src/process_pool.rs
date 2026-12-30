@@ -832,7 +832,7 @@ impl Plan {
         if !holds {
             return Err(Unplanned::Empty);
         }
-        self.table = match table_of(&self.classes) {
+        self.table = match table_of(&self.classes, self.payload_bytes) {
             Some(table) => table,
             None => return Err(Unplanned::TooLarge),
         };
@@ -1026,9 +1026,12 @@ const fn mark_bytes(slots: usize) -> usize {
 /// The pools in the order they lie in the region, each by its kind's number, which the ABI fixes
 /// (`ZEXT_OBJECT_POOL_KIND_*`): the configs' first, right past the head and the arena's control,
 /// so the one object an open writes in the pools shares their page; the rest in the order of their
-/// numbers, but for the wide ones last ([`WIDE`]), so the pools of few slots lie on the pages of one
-/// another.
+/// numbers, but for the wide ones after them ([`WIDE`]), so the pools of few slots lie on the pages
+/// of one another, and past every other's slots the dictionaries', whose marks start a page of their
+/// own ([`dictionary_room`]).
 const LAID: [u8; POOLS] = {
+    // The number of the dictionaries' pool, past every pool's in a build of none.
+    const DICTIONARIES: usize = PAYLOADS_END + TOKEN_POOLS;
     let mut order = [Kind::Config as u8; POOLS];
     let mut rest: &mut [u8] = &mut order;
     if let [_, tail @ ..] = rest {
@@ -1037,7 +1040,7 @@ const LAID: [u8; POOLS] = {
     let mut number = 0;
     let mut wide: &[u8] = &WIDE;
     while let [slot, tail @ ..] = rest {
-        while number == Kind::Config as u8 || is_wide(number) {
+        while number == Kind::Config as u8 || is_wide(number) || number as usize == DICTIONARIES {
             number += 1;
         }
         if (number as usize) < POOLS {
@@ -1046,6 +1049,8 @@ const LAID: [u8; POOLS] = {
         } else if let [first, more @ ..] = wide {
             *slot = *first;
             wide = more;
+        } else {
+            *slot = DICTIONARIES as u8;
         }
         rest = tail;
     }
@@ -1089,17 +1094,83 @@ const _: () = assert!(
         .is_some()
 );
 
-/// The table `classes` lay in the order of [`LAID`], each pool's marks its lead
-/// ([`mark_bytes`]); `None` for classes no table is laid by.
-const fn table_of(classes: &[ChunkClass; POOLS]) -> Option<ChunkPlan<POOLS>> {
+/// The table `classes` lay in the order of [`LAID`], past the control of a payload arena of
+/// `payload` bytes, each pool's marks its lead ([`mark_bytes`]); `None` for classes no table is
+/// laid by. A dictionary's marks start a page of the region ([`dictionary_room`]).
+const fn table_of(classes: &[ChunkClass; POOLS], payload: usize) -> Option<ChunkPlan<POOLS>> {
     let mut leads = [0; POOLS];
+    #[cfg(not(all(
+        feature = "config-document",
+        feature = "shared-key-ids",
+        feature = "os-host",
+        any(unix, windows)
+    )))]
+    let _ = payload;
+    #[cfg(all(
+        feature = "config-document",
+        feature = "shared-key-ids",
+        feature = "os-host",
+        any(unix, windows)
+    ))]
+    let mut at = HEAD.saturating_add(arena_control(payload));
     let mut rows: (&mut [usize], &[ChunkClass]) = (&mut leads, classes);
     while let ([lead, leads @ ..], [class, tail @ ..]) = rows {
         *lead = mark_bytes(class.count);
+        #[cfg(all(
+            feature = "config-document",
+            feature = "shared-key-ids",
+            feature = "os-host",
+            any(unix, windows)
+        ))]
+        if tail.is_empty() {
+            *lead = lead.saturating_add(dictionary_room(at, class.count));
+        } else {
+            at = at
+                .saturating_add(*lead)
+                .saturating_add(class.size.saturating_mul(class.count));
+        }
         rows = (leads, tail);
     }
     ChunkPlan::of(classes, &leads, &LAID)
 }
+
+/// The bytes left ahead of the marks of the dictionaries' pool, `at` bytes into the region, so that
+/// they start a page: what an open writes of a dictionary lies in its first bytes, and of two pages
+/// each would take one. None for a pool of no dictionary.
+#[cfg(all(
+    feature = "config-document",
+    feature = "shared-key-ids",
+    feature = "os-host",
+    any(unix, windows)
+))]
+const fn dictionary_room(at: usize, dictionaries: usize) -> usize {
+    if dictionaries == 0 {
+        return 0;
+    }
+    at.wrapping_neg() & wz_host_sync::pages::ALIGN.wrapping_sub(1)
+}
+
+// The dictionaries' pool is the last the order names, past every other's slots, and the build's
+// starts where [`dictionary_room`] leaves it.
+#[cfg(all(
+    feature = "config-document",
+    feature = "shared-key-ids",
+    feature = "os-host",
+    any(unix, windows)
+))]
+const _: () = {
+    assert!(LAID[POOLS - 1] as usize == DICTIONARY_POOL);
+    if let Ok(plan) = &BUILT_PLAN {
+        let slots = &plan.classes[DICTIONARY_POOL];
+        let start = plan.table.bytes() - slots.size * slots.count;
+        let at = HEAD + arena_control(plan.payload_bytes) + start;
+        let into = at % wz_host_sync::pages::ALIGN;
+        assert!(
+            into == mark_bytes(BUILT_DICTIONARIES),
+            "a dictionary's marks start a page of the region"
+        );
+    }
+};
 
 /// The bytes of the control of a payload arena of `bytes` bytes, laid apart from its blocks, before
 /// the pools' table ([`Pools::lay`]); none for bytes that hold no control and least block, of
@@ -3695,7 +3766,7 @@ mod tests {
     /// `plan` with the table its classes lay, as checking it makes it, or a table of no chunk
     /// for classes no table is laid by, whatever else it holds.
     fn with_table(mut plan: Plan) -> Plan {
-        plan.table = table_of(&plan.classes).unwrap_or(ChunkPlan::NONE);
+        plan.table = table_of(&plan.classes, plan.payload_bytes).unwrap_or(ChunkPlan::NONE);
         plan
     }
 
@@ -5640,12 +5711,16 @@ mod tests {
         );
     }
 
-    /// The wide pools lie past every other, so the small ones share pages. Turned red by an order of the
-    /// kinds' numbers alone (`LAID`).
+    /// The wide pools lie past every other but the dictionaries', whose marks start a page of their
+    /// own, so the small ones share pages. Turned red by an order of the kinds' numbers alone
+    /// (`LAID`).
     #[test]
     fn the_wide_pools_lie_last() {
-        let last = &LAID[LAID.len() - WIDE.len()..];
-        assert_eq!(last, WIDE);
+        let (kinds, dictionaries) = LAID.split_at(LAID.len() - DICTIONARY_POOLS);
+        assert_eq!(&kinds[kinds.len() - WIDE.len()..], WIDE);
+        assert!(dictionaries
+            .iter()
+            .all(|pool| *pool as usize == PAYLOADS_END + TOKEN_POOLS));
     }
 
     /// A count of memory taken whole stands for the host's default alone: a build's own number is its own.

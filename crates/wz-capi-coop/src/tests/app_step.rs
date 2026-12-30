@@ -985,14 +985,30 @@ const WRITES: [MakesWrite; 2] = [
 #[cfg(all(feature = "query", feature = "queryable"))]
 const QUIET_MS: u64 = 250;
 
-/// A world of one peer whose get of [`KEY`] the session reported on keeps: the query's row, the
-/// first byte of each reply the peer is handed, and what its get holds until it ends.
+/// Whether the query comes on the session's own link, or from the router it runs over that link.
 #[cfg(all(feature = "query", feature = "queryable"))]
-fn asked() -> (World, wz_capi_port::QueryRow, Arc<Mutex<Vec<u8>>>) {
+const ROUTED: &[bool] = if cfg!(feature = "router") {
+    &[false, true]
+} else {
+    &[false]
+};
+
+/// A world of one peer whose get of [`KEY`] the session reported on keeps, handed it by the router
+/// it runs where `routed`: the query's row, the first byte of each reply the peer is handed, and
+/// what its get holds until it ends.
+#[cfg(all(feature = "query", feature = "queryable"))]
+fn asked(routed: bool) -> (World, wz_capi_port::QueryRow, Arc<Mutex<Vec<u8>>>) {
     use wz_capi_port::{GetOf, GetOrder, QueryRow, ReplyCallback};
     use wz_session_core::reply_sink::ReplyRef;
 
     let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    if routed {
+        // A router sends a put to who subscribes alone, and a test has one written.
+        let _heard = hears(&world.peers[0].engine);
+        world.settles("the subscriber to cross", |_| true);
+        #[cfg(feature = "router")]
+        assert_eq!(world.subject.engine.route_faces(), 1, "the router's face");
+    }
     let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
     let slot = Arc::clone(&kept);
     super::queryable::declare(&world.subject.engine, KEY, move |engine, _query, row| {
@@ -1039,8 +1055,9 @@ fn answers(
 /// is refused to it: written there, it waits for good on what the send it is made inside of holds.
 /// The get is told that its answer was cut unless the program makes the same reply again once the
 /// send returned, as one refused for want of room anywhere else. CONTROL: that reply is taken then,
-/// and is all the get is handed. Turned red by `Session::send_reply` asking nothing of the call it is
-/// made inside of, or by a refusal there that the query's row is told nothing of.
+/// and is all the get is handed. So whether the query came on the session's own link or from its
+/// router. Turned red by `Session::send_reply` asking nothing of the call it is made inside of, or by
+/// a refusal there that the query's row is told nothing of.
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn a_reply_made_inside_the_transports_own_send_is_refused() {
@@ -1053,11 +1070,13 @@ fn a_reply_made_inside_the_transports_own_send_is_refused() {
         (Some(b"after"), b"at"),
         (None, b"t"),
     ];
-    for ((what, write), (made, heard)) in WRITES
+    let each = WRITES
         .into_iter()
-        .flat_map(|of| after.map(|made| (of, made)))
+        .flat_map(|of| after.map(|made| (of, made)));
+    for (((what, write), (made, heard)), &routed) in
+        each.flat_map(|case| ROUTED.iter().map(move |routed| (case, routed)))
     {
-        let (world, row, replies) = asked();
+        let (world, row, replies) = asked(routed);
         let said: Arc<Mutex<Option<Result<(), ReplyError>>>> = Arc::default();
         let into = Arc::clone(&said);
         let session = EngineHold::downgrade(&world.subject.engine);
@@ -1069,7 +1088,7 @@ fn a_reply_made_inside_the_transports_own_send_is_refused() {
         assert_eq!(
             said.lock().unwrap().take(),
             Some(Err(ReplyError::NoRoom)),
-            "a reply made inside {what}"
+            "a reply made inside {what}, routed {routed}"
         );
         if let Some(made) = made {
             assert_eq!(answers(&world.subject.engine, row, made), Ok(()));
@@ -1078,7 +1097,94 @@ fn a_reply_made_inside_the_transports_own_send_is_refused() {
         world.settles("the get to end", |_| Arc::strong_count(&replies) == 1);
         let mut told = replies.lock().unwrap().clone();
         told.sort_unstable();
-        assert_eq!(told, heard, "{what}, then {made:?}");
+        assert_eq!(told, heard, "{what}, then {made:?}, routed {routed}");
+    }
+}
+
+/// A reply to the session's own get refused inside its transport's own send, and made again with its
+/// payload a buffer of shared memory its maker gives, leaves the answer whole: the get is handed it and
+/// told of no cut. CONTROL: another reply given in its place, behind which the get is told that its
+/// answer was cut. Turned red by a reply given whose row is not told that it went, or is told of one
+/// read once the buffer was gone (`Session::give_own_get`).
+#[cfg(all(feature = "local-queryable", feature = "transport-shm"))]
+#[test]
+fn a_reply_refused_inside_a_send_and_given_again_leaves_its_own_get_whole() {
+    use wz_capi_port::{GetOf, GetOrder, ListenerAsk, QueryRow, QueryableSink, ReplyCallback};
+    use wz_session_core::query_mode::ConsolidationMode;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::query_sink::{AnswerParts, ReplyError, ReplyFrom};
+    use wz_session_core::reply_sink::ReplyRef;
+    use wz_shm_host::shm_buffer::IssuedBuffer;
+
+    // The reply given once the send returned, and the first bytes of what the get is handed, in the
+    // order of the alphabet: an Err's are "the answer was cut short".
+    let cases: [(&[u8], &[u8]); 2] = [(b"inside", b"i"), (b"after", b"at")];
+    for (given, heard) in cases {
+        let policy = super::delivering_locally(&client_config());
+        let world = World::new(1, client_config().limits, policy, true);
+        let engine = &world.subject.engine;
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = Arc::clone(&kept);
+        let session = EngineHold::downgrade(engine);
+        engine
+            .declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                ListenerAsk::queryable(
+                    Locality::SessionLocal,
+                    false,
+                    false,
+                    QueryableSink::shared(move |_, row, _| {
+                        let engine = session.upgrade().expect("the session answering its query");
+                        *slot.lock().unwrap() =
+                            engine.keep_query(row).expect("room to keep the query");
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        world.settles("the declaration to be told", |_| true);
+        let replies: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let handed = Arc::clone(&replies);
+        let opts = QueryOptions::get()
+            .with_consolidation(ConsolidationMode::None)
+            .with_allowed_destination(Locality::SessionLocal);
+        let issued = engine.issue_get(
+            &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(opts.ask())),
+            None,
+            ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                let first = reply.payload.to_vec().first().copied();
+                handed.lock().unwrap().push(first.unwrap_or(0));
+            }),
+        );
+        assert_eq!(issued, Ok(1), "the get is asked of the session itself");
+        let row = kept.lock().unwrap().take().expect("the kept query");
+
+        let said: Arc<Mutex<Option<Result<(), ReplyError>>>> = Arc::default();
+        let into = Arc::clone(&said);
+        let session = EngineHold::downgrade(engine);
+        world.net.calls_inside(SUBJECT, move || {
+            let engine = session.upgrade().expect("the session that sends");
+            *into.lock().unwrap() = Some(answers(&engine, row, b"inside"));
+        });
+        world.subject.put(b"put");
+        let refused = said.lock().unwrap().take();
+        assert_eq!(refused, Some(Err(ReplyError::NoRoom)), "inside the send");
+
+        let mut buffer = IssuedBuffer::alloc(given.len()).expect("the host gives a buffer");
+        buffer.write(given);
+        let from = ReplyFrom {
+            buffer: Some(IssuedBuffer::into_send_handle(Arc::new(buffer))),
+            ..ReplyFrom::default()
+        };
+        let answer = AnswerParts::keyed(KEY, b"");
+        let told = engine.reply_query(row, KEY, &(&answer).into(), from);
+        assert_eq!(told, Ok(()));
+        engine.release_query(row);
+        world.settles("the get to end", |_| Arc::strong_count(&replies) == 1);
+        let mut told = replies.lock().unwrap().clone();
+        told.sort_unstable();
+        assert_eq!(told, heard, "{given:?}");
     }
 }
 
@@ -1104,7 +1210,7 @@ fn a_reply_of_a_session_its_program_steps_waits_for_nothing() {
     const REPLIES_AT_MOST: usize = 1000;
     const INSIDE: &str = "demo/inside";
 
-    let (world, row, _replies) = asked();
+    let (world, row, _replies) = asked(false);
     let engine = &world.subject.engine;
     let told: Arc<Mutex<Option<ReplyError>>> = Arc::default();
     let into = Arc::clone(&told);
@@ -1137,14 +1243,20 @@ fn a_reply_of_a_session_its_program_steps_waits_for_nothing() {
 }
 
 /// A query the program lets go of from inside its own transport's send has its Final: left in the
-/// query's row by a call that can write no link, and sent by the steps after it. Turned red by an
-/// end of an answer that takes what the send it is made inside of holds, and by one that leaves the
-/// Final and makes no look at its face due (`Session::arm_life`), whose steps stay short.
+/// query's row by a call that can write no link, and sent by the steps after it. So whether the query
+/// came on the session's own link or from its router. Turned red by an end of an answer that takes what
+/// the send it is made inside of holds, by one that leaves the Final and makes no look at its face due
+/// (`Session::arm_life`), whose steps stay short, and by a routed query let go of there and then
+/// (`LetGoLater::Routed`).
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn a_query_let_go_of_inside_the_transports_own_send_has_its_final() {
-    for (what, write) in WRITES {
-        let (world, row, replies) = asked();
+    for ((what, write), &routed) in WRITES
+        .into_iter()
+        .flat_map(|of| ROUTED.iter().map(move |routed| (of, routed)))
+    {
+        let what = format!("{what}, routed {routed}");
+        let (world, row, replies) = asked(routed);
         let session = EngineHold::downgrade(&world.subject.engine);
         world.net.calls_inside(SUBJECT, move || {
             let engine = session.upgrade().expect("the session that sends");
@@ -1221,7 +1333,7 @@ fn a_door_called_inside_the_transports_own_send_is_refused_and_waits_for_nothing
     }
 
     for (what, write) in WRITES {
-        let (world, row, _replies) = asked();
+        let (world, row, _replies) = asked(false);
         let links = world.subject.engine.links_held();
         let said: Arc<Mutex<Option<Said>>> = Arc::default();
         let into = Arc::clone(&said);
@@ -1280,7 +1392,7 @@ fn what_is_let_go_of_inside_the_transports_own_send_goes_with_the_next_step() {
     use wz_capi_port::{Retraction, SessionApi};
 
     for (what, write) in WRITES {
-        let (world, row, _replies) = asked();
+        let (world, row, _replies) = asked(false);
         let engine = &world.subject.engine;
         let held: Arc<()> = Arc::default();
         let count = |more: usize, when: &str| {
@@ -1349,7 +1461,7 @@ fn what_is_let_go_of_inside_the_transports_own_send_goes_with_the_next_step() {
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn what_no_step_followed_goes_with_the_session() {
-    let (world, row, _replies) = asked();
+    let (world, row, _replies) = asked(false);
     let places = Arc::new(AtomicUsize::new(0));
     let place = Arc::clone(&places);
     let session = EngineHold::downgrade(&world.subject.engine);

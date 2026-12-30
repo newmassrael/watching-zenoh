@@ -35,7 +35,9 @@ than its verdict rests on. Every verdict says so: a clean trace is no proof that
 
 "--seccomp-bpf" stops the lane only at the calls that are traced. It sets no_new_privs, so a sudo of
 the lane is refused. A process the lane leaves behind would hold the tracer open: the lane's end is
-read from the lane, and what is left after GRACE seconds ends with the tracer, and is said.
+read from the lane, and what is left after GRACE seconds is said, and is ended before the trace is
+read. The tracer's own end does not end it: the kernel hands this process the orphans, and each is
+ended and its end read here, by the one body that does it ("leg_tree.py").
 """
 
 from __future__ import annotations
@@ -50,9 +52,12 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 from typing import Callable, NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import leg_tree  # noqa: E402  (a sibling: the one body that ends what a command leaves)
+import tool_memory  # noqa: E402  (a sibling: the budget this holds itself to)
 
 #: The lanes no tracer can run, each with why. A lane is added only for a cause of its own: one that
 #: merely fails under the tracer is named by the run that found it.
@@ -86,12 +91,15 @@ def drawn(told: str, job: str, lane: str, row: str | None) -> tuple[str, str] | 
     return (unit, judge) if isinstance(judge, str) and isinstance(units, list) and unit in units else None
 
 
-def trace(command: list[str], out: Path, env: dict[str, str]) -> tuple[int | None, bool]:
+def trace(command: list[str], out: Path, env: dict[str, str],
+          by: tuple[str, ...] = STRACE) -> tuple[int | None, bool]:
     """(the command's exit status, whether it left a process behind) of a run whose trace is one
-    file a process in "out"; None where the tracer ended before the command said its status."""
+    file a process in "out"; None where the tracer ended before the command said its status. No
+    process of the run stands when this returns, so nothing writes the trace that is read next."""
+    leg_tree.adopt()
     read, write = os.pipe()
     try:
-        tracer = subprocess.Popen([*STRACE, "-o", str(out / "t"), "bash", "-c", _WRAP, "bash", str(write), *command],
+        tracer = subprocess.Popen([*by, "-o", str(out / "t"), "bash", "-c", _WRAP, "bash", str(write), *command],
                                   env=env, pass_fds=(write,))
     finally:
         os.close(write)
@@ -104,6 +112,7 @@ def trace(command: list[str], out: Path, env: dict[str, str]) -> tuple[int | Non
         left = True
         tracer.send_signal(signal.SIGTERM)
         tracer.wait()
+    left = bool(leg_tree.end_left()) or left
     return (int(status) if status.isdigit() else None), left
 
 
@@ -149,7 +158,7 @@ def run(unit: str, lane: str, judge: list[str], command: list[str], env: dict[st
     with tempfile.TemporaryDirectory(prefix="wz-traced-lane-") as tmp:
         status, left = host.under(command, Path(tmp), env)
         if left:
-            print(f"traced_lane: {unit} left a process behind, which ended with the tracer", flush=True)
+            print(f"traced_lane: {unit} left a process behind, which was ended with it", flush=True)
         if status != 0:
             said = "the tracer ended before it did" if status is None else f"it exited {status} under the tracer"
             not_measured(unit, f"{said}; it runs again without one, and that verdict stands", summary)
@@ -160,14 +169,6 @@ def run(unit: str, lane: str, judge: list[str], command: list[str], env: dict[st
         not_measured(unit, f"it passed, and the judge gave no verdict (exit {judged})", summary)
         return 0
     return judged
-
-
-def running(pid: str) -> bool:
-    """Whether a process runs: one that ended and that no parent has read yet does not."""
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] not in "ZX"
-    except FileNotFoundError:
-        return False
 
 
 def selftest() -> int:
@@ -264,11 +265,19 @@ def probe() -> int:
         if status != 0:
             bad.append("no_new_privs, which --seccomp-bpf sets: a set-user-ID program keeps its rights here, so the docstring is wrong")
         pid = root / "pid"
-        started = time.monotonic()
-        status, left, _ = under(f'sleep 120 & echo $! > "{pid}"', "leaves")
-        took = time.monotonic() - started
-        if (status, left) != (0, True) or took >= 60 or running(pid.read_text().strip()):
-            bad.append(f"a command that leaves a process behind ends when it does, and nothing is left: {(status, left, took)}")
+        # What it leaves ends by no clock, so a run that returns has ended it.
+        status, left, _ = under(f'sleep infinity & echo $! > "{pid}"', "leaves")
+        stands = Path(f"/proc/{pid.read_text().strip()}").exists()
+        if (status, left, stands) != (0, True, False):
+            bad.append(f"a command that leaves a process behind ends when it does, and nothing is left: {(status, left, stands)}")
+        # A stand-in for the tracer, which ends with the command and ends nothing itself.
+        plain = ("sh", "-c", 'shift 2; exec "$@"', "sh")
+        got = trace(["sh", "-c", f'sleep infinity & echo $! > "{pid}"; exit 7'], root, env, plain)
+        stands = Path(f"/proc/{pid.read_text().strip()}").exists()
+        if (*got, stands) != (7, True, False):
+            bad.append(f"what a run leaves is ended and said, whatever its tracer ends: {(got, stands)}")
+        if (got := trace(["true"], root, env, plain)) != (0, False):
+            bad.append(f"a run that leaves nothing says so: {got}")
     for line in bad:
         print(f"traced_lane probe: FAIL -- {line}", file=sys.stderr)
     if not bad:
@@ -299,8 +308,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import tool_memory
-
     tool_memory.hold(__file__)
     sys.exit(main())

@@ -366,6 +366,16 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         Some(unsafe { self.cut_free(block, granules, holder) })
     }
 
+    /// [`Self::take`] of a free block alone, the untouched tail left as it is: `None` where no free
+    /// block holds the bytes, though the tail does.
+    pub fn take_hole(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
+        // An area that ends where blocks have reached has no tail to cut.
+        let ends = core::mem::replace(&mut self.granules, self.fresh);
+        let taken = self.take(bytes);
+        self.granules = ends;
+        taken
+    }
+
     /// A block of `granules` cut from the front of the free block `block`, and the bytes it has: the
     /// whole of it where what is left after it is less than a least block.
     ///

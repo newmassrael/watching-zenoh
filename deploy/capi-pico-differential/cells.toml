@@ -516,6 +516,10 @@
 "z_clock_elapsed_us 1 valid" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_system_functions_hold_their_rows_against_real_libzenohpico"
 "z_clock_now 0 call" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_system_functions_hold_their_rows_against_real_libzenohpico"
 
+# A callback that goes on until its session reads closed, as another thread closes it: the close waits
+# for the callback and the callback ends by the close, on both libraries.
+"z_close 0 scene-callback-running" = "compared crates/wz-integration-tests/tests/system/files/pico_callback_past_its_call_twice_and_diff.rs::a_kept_query_and_a_running_callback_outlast_their_calls_alike_on_both_libraries"
+
 # The bytes a close spends reading its peer buy the delivery of what the program put: a close that
 # lets go with input unread is smaller and is zenoh-pico's defect (docs/size/steps/close-drain.md, section 5).
 "z_close 0 scene-peer-unread" = "pico-defect `vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `shutdown(sock->_fd, SHUT_RDWR);` against `io/zenoh-transport/src/unicast/universal/link.rs` @ `// Drain the transmission pipeline and write remaining bytes on the wire` by crates/wz-integration-tests/tests/system/files/pico_close_unread_twice_and_diff.rs::a_close_with_the_peers_bytes_unread_loses_the_last_put_on_zenoh_pico_alone"
@@ -3178,6 +3182,7 @@
 "z_query_consolidation_latest 0 call" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_query_consolidation_monotonic 0 call" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_query_consolidation_none 0 call" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+"z_query_drop 0 scene-held-past-its-callback" = "compared crates/wz-integration-tests/tests/system/files/pico_callback_past_its_call_twice_and_diff.rs::a_kept_query_and_a_running_callback_outlast_their_calls_alike_on_both_libraries"
 "z_query_drop 1 gravestone" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_values_functions_hold_their_rows_against_real_libzenohpico"
 "z_query_drop 1 live" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_values_functions_hold_their_rows_against_real_libzenohpico"
 "z_query_drop 1 moved-from" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_values_functions_hold_their_rows_against_real_libzenohpico"
@@ -3218,6 +3223,12 @@
 "z_query_payload 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_query_payload 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_query_payload 1 typical" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+
+# A reply the call refuses, as zenoh-pico cannot write it, does not go, and the query's end then says to
+# the one that asked that its answer is complete. zenoh-pico tells it nothing else, so it takes the part
+# it was handed for the whole; wz sends one error reply before the end.
+"z_query_reply 0 scene-answer-short-of-a-reply" = "pico-defect `vendor/zenoh-pico/src/net/primitives.c` @ `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `be called multiple times to send multiple replies to a query. The reply will be considered complete when the callback` by crates/wz-integration-tests/tests/it/files/pico_reply_consolidation_twice_and_diff.rs::reply_consolidation_delivers_identically_on_wz_and_libzenohpico"
+"z_query_reply 0 scene-key-the-query-does-not-meet" = "compared crates/wz-integration-tests/tests/it/files/pico_accept_replies_twice_and_diff.rs::accept_replies_changes_delivery_identically_on_wz_and_libzenohpico"
 "z_query_reply 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_query_reply 1 live-empty" = "pico-defect `vendor/zenoh-pico/src/api/api.c` @ `_z_session_rc_t sess_rc = _z_session_weak_upgrade_if_open(&_Z_RC_IN_VAL(query)->_zn);` against `vendor/zenoh-pico/docs/concepts.rst` @ `it takes ownership of the passed object.` by crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_query_reply 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
@@ -3607,6 +3618,7 @@
 "z_session_id 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "z_session_id 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "z_session_id 1 typical" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
+"z_session_is_closed 0 scene-asked-while-the-close-waits" = "compared crates/wz-integration-tests/tests/system/files/pico_callback_past_its_call_twice_and_diff.rs::a_kept_query_and_a_running_callback_outlast_their_calls_alike_on_both_libraries"
 "z_session_is_closed 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "z_session_is_closed 1 live-empty" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "z_session_is_closed 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"

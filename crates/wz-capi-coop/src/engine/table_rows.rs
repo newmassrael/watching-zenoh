@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The rows of the engine's own tables that no open writes: the queries held (where the rows lie
-//! apart alone, `StatePlaces` holding them elsewhere), the periodic jobs, the queries waited for,
-//! the lists published, the operations' plans, the marks of the faces' owners and what the write
-//! filters keep (`FilterRowsApart`). Each table's head lies in the engine, among the fields every
-//! open writes; its rows are written as they are first used.
+//! The rows of the engine's own tables that no open writes: the gated publishers, the queries held
+//! (where the rows lie apart alone, `StatePlaces` holding them elsewhere), the periodic jobs, the
+//! queries waited for, the lists published, the operations' plans, the marks of the faces' owners and
+//! what the write filters keep (`FilterRowsApart`). Each table's head lies in the engine, among the
+//! fields every open writes; its rows are written as they are first used.
 //!
 //! Where the session's block is the system's pages (`wz_rows_apart`) the rows are one row of the
 //! session's arena (`ArenaPlan::lay_engine_rows`), in the part the open leaves as it was taken, so
@@ -116,6 +116,9 @@ impl<T, const N: usize> UnmadeRows<T, N> {
 
 /// The rows of every table of the engine's own, each handed to its table's maker once.
 pub(super) struct EngineTableRows<Abi: super::EngineCallbacks> {
+    /// The publishers' gated by their history.
+    #[cfg(feature = "link-history-gate")]
+    pub(super) gates: super::history_gates::GateRows,
     /// The periodic jobs'.
     #[cfg(feature = "ticker")]
     pub(super) jobs: super::TickerRows,
@@ -248,13 +251,58 @@ const HELD_ROWS_SPAN: usize =
 const HELD_SPAN: usize = HELD_ROWS_SPAN
     + span_of::<super::RefusedReplies, { wz_session_core::caps::MAX_PENDING_FINALS }>();
 
-impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
-    /// The bytes of the rows of every table ([`Self::laid`]), which the open's plan lays out as one
-    /// row: a constant of the build.
-    #[cfg(wz_rows_apart)]
-    pub(super) const BYTES: usize = {
-        let spans: &[usize] = &[
-            Self::HELD_AT,
+/// The bytes of rows of `spans`, one after another.
+#[cfg(wz_rows_apart)]
+const fn sum(spans: &[usize]) -> usize {
+    let (mut bytes, mut left) = (0_usize, spans);
+    while let Some((span, rest)) = left.split_first() {
+        bytes = bytes.saturating_add(*span);
+        left = rest;
+    }
+    bytes
+}
+
+/// The bytes of the first program link's queue its page holds at the least: the front written as the
+/// link is placed.
+#[cfg(wz_rows_apart)]
+pub(crate) const QUEUE_FRONT_BYTES: usize = 256;
+
+/// The bytes at the end of the rows the first put kept prepared is written in: the write filters' last
+/// slot (`FilterRows`), and what fills the span past it. None where no put is kept.
+#[cfg(wz_rows_apart)]
+pub(crate) const FIRST_PREPARED: usize = {
+    #[cfg(wz_prepared_puts)]
+    let bytes = {
+        const SPANNED: &str = "the rows that hold these slots were spanned";
+        let slots = core::mem::size_of::<super::FilterRows>();
+        let span = wz_session_core::bounded::Arena::span(slots).expect(SPANNED);
+        let last = super::FilterRows::FIRST_BYTES + (span - slots);
+        wz_session_core::bounded::Arena::span(last).expect(SPANNED)
+    };
+    #[cfg(not(wz_prepared_puts))]
+    let bytes = 0;
+    bytes
+};
+
+/// How far into a page of the session's block the end of the rows lies, past which the first
+/// program link's queue starts (`crate::arena::ArenaPlan::place_on_pages`): the least where the slot
+/// the first put takes before it and the queue's front after it share the page, so the queue has the
+/// rest of that, and the first rows of the two lists a first subscriber writes, which lie further ahead,
+/// share one of their own, where lists of the build's bound of subscribers can.
+#[cfg(wz_rows_apart)]
+pub(super) const PAGE_END: usize = {
+    use crate::arena::BLOCK_PAGE;
+    use wz_session_core::bounded::ARENA_ALIGN;
+
+    #[cfg(not(wz_pushes_apart))]
+    let end = FIRST_PREPARED;
+    #[cfg(wz_pushes_apart)]
+    let end = {
+        let list = super::push::published::NamedRows::<()>::SPAN;
+        let past = sum(&[
+            2 * list,
+            #[cfg(feature = "replay-cache")]
+            super::answered::WaitedRows::SPAN,
             #[cfg(feature = "queryable")]
             HELD_SPAN,
             #[cfg(wz_plans)]
@@ -262,34 +310,54 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
             #[cfg(wz_owners)]
             super::owners::LaterMarks::SPAN,
             FILTERS_SPAN,
-        ];
-        let (mut bytes, mut left) = (0, spans);
-        while let Some((span, rest)) = left.split_first() {
-            bytes += *span;
-            left = rest;
+        ]);
+        let mut at = FIRST_PREPARED;
+        loop {
+            if at + QUEUE_FRONT_BYTES > BLOCK_PAGE {
+                break FIRST_PREPARED;
+            }
+            let lists = at.wrapping_sub(past) & (BLOCK_PAGE - 1);
+            if lists + list + ARENA_ALIGN <= BLOCK_PAGE {
+                break at;
+            }
+            at += ARENA_ALIGN;
         }
-        bytes
     };
+    assert!(
+        end + QUEUE_FRONT_BYTES <= BLOCK_PAGE && end.is_multiple_of(ARENA_ALIGN),
+        "one page holds the rows' end and the queue's front"
+    );
+    end
+};
+
+impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
+    /// The bytes of the rows of every table ([`Self::laid`]), which the open's plan lays out as one
+    /// row: a constant of the build.
+    #[cfg(wz_rows_apart)]
+    pub(super) const BYTES: usize = sum(&[
+        Self::HELD_AT,
+        #[cfg(feature = "queryable")]
+        HELD_SPAN,
+        #[cfg(wz_plans)]
+        super::plan::PlanRows::SPAN,
+        #[cfg(wz_owners)]
+        super::owners::LaterMarks::SPAN,
+        FILTERS_SPAN,
+    ]);
 
     /// Where in the row the queries' held lie ([`Self::held_finals`]): past the tables
     /// [`Self::laid`] lays ahead of them.
     #[cfg(wz_rows_apart)]
-    const HELD_AT: usize = {
-        let spans: &[usize] = &[
-            #[cfg(feature = "ticker")]
-            super::TickerRows::SPAN,
-            #[cfg(wz_pushes_apart)]
-            (2 * super::push::published::NamedRows::<super::CoopSubscriber<Abi>>::SPAN),
-            #[cfg(feature = "replay-cache")]
-            super::answered::WaitedRows::SPAN,
-        ];
-        let (mut bytes, mut left) = (0, spans);
-        while let Some((span, rest)) = left.split_first() {
-            bytes += *span;
-            left = rest;
-        }
-        bytes
-    };
+    const HELD_AT: usize = sum(&[
+        #[cfg(feature = "link-history-gate")]
+        super::history_gates::GateRows::SPAN,
+        #[cfg(feature = "ticker")]
+        super::TickerRows::SPAN,
+        #[cfg(wz_pushes_apart)]
+        (2 * super::push::published::NamedRows::<super::CoopSubscriber<Abi>>::SPAN),
+        #[cfg(feature = "replay-cache")]
+        super::answered::WaitedRows::SPAN,
+    ]);
 
     /// The rows of every table, none written, at `at` of `laid`, where the session's plan laid
     /// [`Self::BYTES`] out for them: a table after another, the one a session seldom uses first.
@@ -305,6 +373,8 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     #[cfg(all(wz_rows_handed, wz_rows_apart))]
     pub(super) fn laid(laid: &Laid, at: At) -> Self {
         let mut next = at;
+        #[cfg(feature = "link-history-gate")]
+        let gates = next_rows(laid, &mut next);
         #[cfg(feature = "ticker")]
         let jobs = next_rows(laid, &mut next);
         #[cfg(wz_pushes_apart)]
@@ -316,6 +386,8 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
             next = next.past(HELD_SPAN);
         }
         Self {
+            #[cfg(feature = "link-history-gate")]
+            gates,
             #[cfg(feature = "ticker")]
             jobs,
             #[cfg(feature = "replay-cache")]
@@ -352,6 +424,8 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     #[cfg(not(wz_rows_apart))]
     pub(super) const fn inline() -> Self {
         Self {
+            #[cfg(feature = "link-history-gate")]
+            gates: UnmadeRows::INLINE,
             #[cfg(feature = "ticker")]
             jobs: UnmadeRows::INLINE,
             #[cfg(feature = "replay-cache")]
@@ -414,6 +488,8 @@ mod tests {
         #[cfg(wz_pushes_apart)]
         let [first, second] = rows.published;
         let spans: &[(usize, usize)] = &[
+            #[cfg(feature = "link-history-gate")]
+            span(rows.gates),
             #[cfg(feature = "ticker")]
             span(rows.jobs),
             #[cfg(wz_pushes_apart)]

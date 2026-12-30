@@ -307,16 +307,17 @@ pub trait SplitGroup: GroupTransport + 'static {
     not(feature = "session-slot")
 ))]
 pub trait GroupSocket<U>: Sized {
-    /// Open `over` on the socket and the group it sends to. `holds` is whether the link keeps a
-    /// datagram the socket had no room for and offers it again (`multicast-send-hold`): the
-    /// socket then refuses one at once, and otherwise holds its sender until it takes it, as
-    /// zenoh-pico's group send blocks on its socket. [`LinkOpenError::Unsupported`] from a
-    /// transport whose datagrams leave by no socket, or one that let its socket go.
+    /// Open `over` on the socket and the group it sends to. The socket takes a datagram at once or
+    /// refuses it for want of room (`crate::datagram_loss::DatagramLoss::NoRoom`), and holds no
+    /// sender: zenoh-pico's group send blocks on its socket for as long as an interface takes
+    /// nothing, and a send that never returns is no behaviour of a preset. The link over it waits
+    /// for the room, as long as the message's sender may, or keeps the datagram and offers it
+    /// again (`multicast-send-hold`). [`LinkOpenError::Unsupported`] from a transport whose
+    /// datagrams leave by no socket, or one that let its socket go.
     ///
     /// [`LinkOpenError::Unsupported`]: wz_session_core::transport_refusal::LinkOpenError::Unsupported
     fn open_link<O: OverGroup<U>>(
         self,
-        holds: bool,
         over: O,
     ) -> Result<(), wz_session_core::transport_refusal::LinkOpenError>;
 }
@@ -354,7 +355,6 @@ pub trait OverGroup<U>: Sized {
 impl<U> GroupSocket<U> for NoGroup {
     fn open_link<O: OverGroup<U>>(
         self,
-        _holds: bool,
         _over: O,
     ) -> Result<(), wz_session_core::transport_refusal::LinkOpenError> {
         match self {}
@@ -1171,12 +1171,11 @@ impl<A: SplitGroup, B: SplitGroup> GroupHalves<EitherGroup<A, B>> {
 impl<U, A: GroupSocket<U>, B: GroupSocket<U>> GroupSocket<U> for EitherGroup<A, B> {
     fn open_link<O: OverGroup<U>>(
         self,
-        holds: bool,
         over: O,
     ) -> Result<(), wz_session_core::transport_refusal::LinkOpenError> {
         match self {
-            Self::Left(group) => group.open_link(holds, over),
-            Self::Right(group) => group.open_link(holds, over),
+            Self::Left(group) => group.open_link(over),
+            Self::Right(group) => group.open_link(over),
         }
     }
 }

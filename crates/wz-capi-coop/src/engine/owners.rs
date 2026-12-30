@@ -176,35 +176,7 @@ impl Seen {
 /// a thousand and twenty-three, and one that found a face starts over. An owner whose faces are
 /// in round trips looks awake at every wait, and one that only listens at about one in a
 /// thousand.
-#[derive(Default)]
-struct SpinGate {
-    /// The looks in a row that found nothing, up to [`Self::MOST_MISSES`].
-    misses: u32,
-    /// The waits still to come that sleep at once.
-    skip: u32,
-}
-
-impl SpinGate {
-    /// The most doublings of the waits skipped.
-    const MOST_MISSES: u32 = 10;
-
-    /// Whether the wait now beginning looks awake first; one that does not is counted off.
-    fn due(&mut self) -> bool {
-        let due = self.skip == 0;
-        self.skip = self.skip.saturating_sub(1);
-        due
-    }
-
-    /// Whether the look [`Self::due`] allowed found a face ready.
-    fn looked(&mut self, found: bool) {
-        if found {
-            *self = Self::default();
-            return;
-        }
-        self.misses = self.misses.saturating_add(1).min(Self::MOST_MISSES);
-        self.skip = 1u32.wrapping_shl(self.misses).saturating_sub(1);
-    }
-}
+type SpinGate = wz_runtime_coop::look_gate::LookGate<u16, 10>;
 
 /// The mark of a row no thread owns: zero, so a table of marks nobody wrote names no owner.
 const NOBODY: u32 = 0;

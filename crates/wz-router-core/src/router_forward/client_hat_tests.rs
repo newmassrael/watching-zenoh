@@ -476,6 +476,56 @@ fn a_south_peers_interest_is_sent_to_the_router_a_client_node_is_attached_to() {
     assert_eq!(sink_peer.frame_count(), 0, "the peer's final is withheld");
 }
 
+/// A token the router answers a south peer's interest with is held by the node where the peer asked
+/// for the tokens to come as well, whose withdrawal it is owed, and is the peer's alone where it
+/// asked for those alive now: the router sends no withdrawal of it. Turned red by a relay that
+/// holds the answer to every interest of a south peer (`OnTables::relay_brokered_declare`).
+#[cfg(all(
+    feature = "routing-interest-pending-gc",
+    feature = "routing-token-tables"
+))]
+#[test]
+fn a_token_that_answers_a_south_peers_liveliness_get_is_not_held() {
+    use wz_session_core::interest_build::{build_interest_propagated_as, InterestKinds};
+    use wz_session_core::lent_control::LentDeclaration;
+    use wz_session_core::policy::DeclareQosExt;
+
+    for future in [false, true] {
+        let (node, sink_router, sink_peer) = client_node_with_router_and_south_peer();
+        let key = Some((0, Some("demo/**")));
+        let ask = build_interest_propagated_as(5, InterestKinds::TOKENS, false, true, future, key);
+        bring(
+            &node,
+            FaceId(1),
+            NetworkMessage::Interest(ask.expect("an interest")),
+        );
+        let asked = interests(&sink_router);
+        assert_eq!(asked.len(), 1, "the router is asked");
+        let token = LentDeclaration::Token {
+            id: u64::from(future),
+            mapping_id: 0,
+            suffix: Some("demo/alive"),
+        }
+        .written_as(DeclareQosExt::Stamped)
+        .in_interest(Some(asked[0]))
+        .read_back()
+        .expect("build token");
+        bring(&node, FaceId(0), NetworkMessage::Declare(Box::new(token)));
+        let told = messages(&sink_peer).iter().any(|message| match message {
+            NetworkMessage::Declare(declare) => {
+                matches!(declare.body, DeclareOwnedVariant::CodecZenohDeclToken(_))
+            }
+            _ => false,
+        });
+        assert!(told, "the peer is told the token, future {future}");
+        assert_eq!(
+            node.local_tokens_alive("demo/**").len(),
+            usize::from(future),
+            "what the node holds of it, future {future}"
+        );
+    }
+}
+
 /// The linkstate legs of the admin space answer the peer and router regions and not the client
 /// hat (`zenoh/src/net/runtime/adminspace.rs` @ `.filter(|(_, hat)| hat.mode().is_peer() || hat.mode().is_router())`).
 /// Turned red by a client node that answers its north as a peer node does.

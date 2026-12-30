@@ -970,6 +970,9 @@ pub struct LocalReplyView<'a> {
     /// The page a buffer of shared memory lends a receiver of this session, when it lends one.
     #[cfg(feature = "transport-shm")]
     shared: Option<crate::link::RxBytes>,
+    /// The buffer the reply's maker gave, where it lends no page: its bytes are the reply's.
+    #[cfg(feature = "transport-shm")]
+    given: Option<crate::extshm::ShmSendHandle>,
     /// The value's timestamp as the projection keeps it: none for a clock identity longer than a
     /// timestamp carries.
     #[cfg(feature = "pubsub-timestamp")]
@@ -992,6 +995,57 @@ impl<'a> LocalReplyView<'a> {
             } => handle.receiver_view(),
             _ => None,
         };
+        Self::of(
+            parts,
+            #[cfg(feature = "transport-shm")]
+            shared,
+        )
+    }
+
+    /// The view of the reply `parts` describes, whose payload is `buffer`, which its maker gave
+    /// ([`ReplyOut::send_buffer`](crate::query_sink::ReplyOut::send_buffer)): the payload the parts name
+    /// is not read, and of the buffer the view holds the page it lends and nothing beside it, so
+    /// that the requester handed the page in the last call that reads it holds the buffer alone.
+    #[cfg(feature = "transport-shm")]
+    pub fn given(
+        parts: crate::reply_stage::ReplyParts<'a>,
+        buffer: crate::extshm::ShmSendHandle,
+    ) -> Self {
+        if matches!(
+            parts.kind,
+            crate::reply_stage::PartsKind::Reply {
+                answer: crate::reply_stage::AnswerParts {
+                    body: crate::reply_stage::PartsBody::Del,
+                    ..
+                },
+                ..
+            }
+        ) {
+            return Self::of(parts, None);
+        }
+        let shared = buffer.receiver_view();
+        let given = shared.is_none().then_some(buffer);
+        Self {
+            given,
+            ..Self::of(parts, shared)
+        }
+    }
+
+    /// The bytes of a buffer of shared memory the view holds of its own: those of the page it lends, or
+    /// those of one that lends none and was given.
+    #[cfg(feature = "transport-shm")]
+    fn held(&self) -> Option<&[u8]> {
+        let page = self.shared.as_ref().map(crate::link::RxBytes::as_slice);
+        page.or_else(|| self.given.as_ref().map(crate::extshm::ShmSendHandle::bytes))
+    }
+
+    /// The view of the reply `parts` describes, its payload the page `shared` where there is one.
+    // In the frame of whoever makes a view, as when there was one maker.
+    #[inline(always)]
+    fn of(
+        parts: crate::reply_stage::ReplyParts<'a>,
+        #[cfg(feature = "transport-shm")] shared: Option<crate::link::RxBytes>,
+    ) -> Self {
         #[cfg(feature = "pubsub-timestamp")]
         let timestamp = parts
             .kind
@@ -1001,6 +1055,8 @@ impl<'a> LocalReplyView<'a> {
             parts,
             #[cfg(feature = "transport-shm")]
             shared,
+            #[cfg(feature = "transport-shm")]
+            given: None,
             #[cfg(feature = "pubsub-timestamp")]
             timestamp,
         }
@@ -1027,19 +1083,15 @@ impl LocalReplyView<'_> {
                 PartsBody::Put(payload) => (ReplyKind::Put, *payload),
                 PartsBody::Del => (ReplyKind::Del, ReplyRun::EMPTY),
                 #[cfg(feature = "transport-shm")]
-                PartsBody::Shared(handle) => (
-                    ReplyKind::Put,
-                    ReplyRun::of(match &self.shared {
-                        Some(page) => page.as_slice(),
-                        None => handle.bytes(),
-                    }),
-                ),
+                PartsBody::Shared(handle) => (ReplyKind::Put, ReplyRun::of(handle.bytes())),
             },
             #[cfg(feature = "query-reply-err")]
             PartsKind::Err {
                 error: ErrParts { payload, .. },
             } => (ReplyKind::Err, ReplyRun::of(payload)),
         };
+        #[cfg(feature = "transport-shm")]
+        let payload = self.held().map_or(payload, ReplyRun::of);
         let encoding = match &self.parts.kind {
             // The responder names the id and the schema apart; a reply read off the wire says
             // them as the codec does, the id shifted over the bit that tells whether a schema
@@ -5162,6 +5214,102 @@ mod tests {
             "control: a plain reply is its own bytes"
         );
         assert_eq!(reservations.counts(), (0, 0, 0));
+    }
+
+    /// A buffer of shared memory with no page to lend a receiver of the session.
+    #[cfg(all(
+        feature = "query-queryable",
+        feature = "query-reply-err",
+        feature = "transport-shm",
+        feature = "rx-shared-bytes"
+    ))]
+    struct NoPage(&'static [u8]);
+
+    #[cfg(all(
+        feature = "query-queryable",
+        feature = "query-reply-err",
+        feature = "transport-shm",
+        feature = "rx-shared-bytes"
+    ))]
+    impl crate::extshm::ShmSendBuffer for NoPage {
+        fn bytes(&self) -> &[u8] {
+            self.0
+        }
+
+        fn protocol(&self) -> u32 {
+            0
+        }
+
+        fn receiver_view(&self) -> Option<crate::link::RxBytes> {
+            None
+        }
+
+        fn reserve_for_receiver(
+            self: Arc<Self>,
+        ) -> std::boxed::Box<dyn crate::extshm::ShmReservation> {
+            unreachable!("no link is sent the reply")
+        }
+    }
+
+    /// The view of a reply whose maker gave its buffer holds the page the buffer lends and nothing
+    /// beside it, of a sample and of an Err alike, reads the buffer's bytes and not what the parts
+    /// name, and names the page to keep; one of a buffer that lends no page reads the buffer it was
+    /// given; and a Del reads none. What reads the reply before it is given is lent the buffer. The
+    /// CONTROL is the view of a buffer lent, which its maker holds beside. Turned red by a view that
+    /// keeps the handle beside the page, or reads the payload the parts name.
+    #[cfg(all(
+        feature = "query-queryable",
+        feature = "query-reply-err",
+        feature = "transport-shm",
+        feature = "rx-shared-bytes"
+    ))]
+    #[test]
+    fn the_view_of_a_given_buffer_holds_its_page_alone() {
+        use crate::extshm::send_test_support::FakeSendBuffer;
+        use crate::extshm::ShmSendHandle;
+        use crate::reply_stage::{AnswerParts, ErrParts, PartsKind, ReplyParts};
+        const BODY: &[u8] = b"hello shm!!";
+        let answer = AnswerParts::put(b"not read");
+        let put = local_put(&answer);
+        let error = ErrParts::new(None, None, b"not read");
+        let kind = PartsKind::Err { error: &error };
+        let err = ReplyParts { kind, ..put };
+        for (kind, parts) in [(ReplyKind::Put, put), (ReplyKind::Err, err)] {
+            let (buffer, _) = FakeSendBuffer::new(BODY);
+            let storage = buffer.storage.clone();
+            let handle = ShmSendHandle::new(buffer);
+            let lent = |parts: &ReplyParts<'_>| {
+                let view = LocalReplyView::new(*parts);
+                (view.record().payload.to_vec(), Arc::strong_count(&storage))
+            };
+            // The page of an Err lent is none: its parts name its bytes.
+            let beside = if kind == ReplyKind::Put { 3 } else { 2 };
+            assert_eq!(
+                parts.over(Some(&handle), lent),
+                (BODY.to_vec(), beside),
+                "CONTROL: lent, {kind:?}"
+            );
+            assert_eq!(parts.over(None, lent).0, b"not read", "none given");
+            let view = LocalReplyView::given(parts, handle);
+            assert_eq!(Arc::strong_count(&storage), 2, "the page's, {kind:?}");
+            let record = view.record();
+            assert_eq!(
+                (record.kind, record.payload.to_vec()),
+                (kind, BODY.to_vec())
+            );
+            let page = record.payload_shared.expect("the page to keep");
+            assert_eq!(page.as_slice().as_ptr(), storage.as_ptr());
+
+            let view = LocalReplyView::given(parts, ShmSendHandle::new(Arc::new(NoPage(BODY))));
+            let record = view.record();
+            assert_eq!(record.payload.to_vec(), BODY, "lends no page, {kind:?}");
+            assert!(record.payload_shared.is_none());
+        }
+        let del = AnswerParts::keyed_del("sensors/a");
+        let given = ShmSendHandle::new(Arc::new(NoPage(BODY)));
+        let del = LocalReplyView::given(local_put(&del), given);
+        assert_eq!(del.record().kind, ReplyKind::Del);
+        assert!(del.record().payload.to_vec().is_empty());
     }
 
     /// A8b — the loopback receive twin: a `QueryReply` staged with an

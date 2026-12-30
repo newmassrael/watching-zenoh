@@ -4,8 +4,8 @@
 //! The all-or-none publish of a session that joins a multicast group: its group is asked for its
 //! promise of room as each of its faces is, and sent the put under it, so a put reaches its faces
 //! and its groups or none of them. The group is the world's (`tests::world_group`): its socket is
-//! full when the test says so, and either refuses a datagram, which the group's link keeps
-//! (`multicast-send-hold`), or holds its sender until it has room.
+//! full when the test says so, and refuses a datagram, which the group's link keeps
+//! (`multicast-send-hold`) or its sender offers again within its wait.
 
 use std::net::{IpAddr, Ipv4Addr};
 #[cfg(any(

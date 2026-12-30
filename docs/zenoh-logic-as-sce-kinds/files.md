@@ -170,6 +170,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/group.rs` | S8 | |
 | `crates/wz-capi-c/src/handlers.rs` | S8 | |
 | `crates/wz-capi-c/src/heap_after_open.rs` | excluded: test | What the sessions of the simulated world allocate after they open, by operation family; compiled only under `#[cfg(test)]` (`lib.rs`). |
+| `crates/wz-capi-c/src/heap_refusal_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/identity.rs` | S8 | |
 | `crates/wz-capi-c/src/keyexpr.rs` | S8 | |
 | `crates/wz-capi-c/src/layout.rs` | S8 | |
@@ -587,6 +588,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/one_thread.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/open_answer.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/handshake_faults.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/handshake_faults/link_tag.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/open_turn.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/open_walk_time.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/owned_faces.rs` | excluded: test | Test-only file by its name. |
@@ -693,6 +695,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/config_plan/record.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_policy.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_policy/kept.rs` | S7 | |
+| `crates/wz-capi-pico/src/config_policy/table.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_e2e.rs` | S12 | |
 | `crates/wz-capi-pico/src/conformance.rs` | S7 | |
 | `crates/wz-capi-pico/src/connectivity.rs` | S7 | |
@@ -766,6 +769,15 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/object_slot.rs` | S7 | |
 | `crates/wz-capi-pico/src/open_declared.rs` | S7 | |
 | `crates/wz-capi-pico/src/open_purpose.rs` | S7 | |
+| `crates/wz-capi-pico/src/open_table.rs` | S7 | |
+| `crates/wz-capi-pico/src/open_table/door.rs` | S7 | |
+| `crates/wz-capi-pico/src/open_table/frame.rs` | S7 | |
+| `crates/wz-capi-pico/src/open_table/revision_1.rs` | excluded: test | Bytes of a test, compiled in its tests alone. |
+| `crates/wz-capi-pico/src/open_table/state.rs` | S7 | |
+| `crates/wz-capi-pico/src/open_table/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-pico/src/open_table/text.rs` | S7 | |
+| `crates/wz-capi-pico/src/open_table/values.rs` | S7 | |
+| `crates/wz-capi-pico/src/open_table/write.rs` | S7 | |
 | `crates/wz-capi-pico/src/option_defaults.rs` | S7 | |
 | `crates/wz-capi-pico/src/option_fields.rs` | S12 | |
 | `crates/wz-capi-pico/src/os/answers.rs` | S7 | |
@@ -1247,6 +1259,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/local.rs` | S5 | |
 | `crates/wz-runtime-coop/src/locator_text.rs` | S5 | |
 | `crates/wz-runtime-coop/src/lockset.rs` | S5 | |
+| `crates/wz-runtime-coop/src/look_gate.rs` | S5 | |
 | `crates/wz-runtime-coop/src/once_rows.rs` | S7 | |
 | `crates/wz-runtime-coop/src/owned_session.rs` | S5 | |
 | `crates/wz-runtime-coop/src/peer_links.rs` | S5 | |
@@ -1691,6 +1704,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/link_restriction.rs` | S1 | |
 | `crates/wz-session-core/src/link_settings.rs` | S1 | |
 | `crates/wz-session-core/src/link_step.rs` | S12 | |
+| `crates/wz-session-core/src/link_tag.rs` | S12 | |
 | `crates/wz-session-core/src/linkstate_oam.rs` | S10 | |
 | `crates/wz-session-core/src/listener_set.rs` | S7 | |
 | `crates/wz-session-core/src/locality.rs` | S2 | |
@@ -2349,6 +2363,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/loader.rs` | S6 | |
 | `crates/wz-zenoh/src/api/matching.rs` | S6 | |
 | `crates/wz-zenoh/src/api/mod.rs` | S6 | |
+| `crates/wz-zenoh/src/api/plugin_control.rs` | S6 | |
 | `crates/wz-zenoh/src/api/plugins.rs` | S6 | |
 | `crates/wz-zenoh/src/api/program_transport.rs` | S6 | |
 | `crates/wz-zenoh/src/api/publisher.rs` | S6 | |

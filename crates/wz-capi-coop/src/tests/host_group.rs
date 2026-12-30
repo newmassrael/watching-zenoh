@@ -20,6 +20,12 @@ use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 #[cfg(feature = "threads")]
 use wz_capi_port::SessionDrive;
 use wz_capi_port::{FilterPlane, PeerLists, SubscriberSink, WireKey};
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+use wz_host_test_support::free_port;
 use wz_host_test_support::stall::until;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::stream_link::NoDial;
@@ -453,11 +459,7 @@ mod counted_when_lost {
 
     /// Its link is over a socket of its own bound on the loopback, which no other reads.
     impl GroupSocket<host::UdpSocket> for Sender {
-        fn open_link<O: OverGroup<host::UdpSocket>>(
-            self,
-            _holds: bool,
-            over: O,
-        ) -> Result<(), LinkOpenError> {
+        fn open_link<O: OverGroup<host::UdpSocket>>(self, over: O) -> Result<(), LinkOpenError> {
             if let Some(refused) = self.1 {
                 return Err(refused);
             }
@@ -1260,18 +1262,6 @@ fn each_ipv6_group_of_a_session_is_heard_on_its_own_interface_alone() {
     one_group_is_heard_on_each_of_two_interfaces("[ff05::7a:7764]", ["wzhost0", "wzbare0"]);
 }
 
-/// Ports no other group of this host is on.
-#[cfg(all(
-    feature = "threads",
-    feature = "multicast-beside-unicast",
-    target_os = "linux"
-))]
-fn free_ports<const N: usize>() -> [u16; N] {
-    [(); N]
-        .map(|()| UdpSocket::bind("0.0.0.0:0").expect("a free port"))
-        .map(|probe| probe.local_addr().expect("its address").port())
-}
-
 /// A session of `member` in each of `endpoints`, its read task running, whose sockets loop back.
 #[cfg(all(
     feature = "threads",
@@ -1308,7 +1298,7 @@ fn member_of_each(member: u8, endpoints: &[String]) -> EngineHold<Engine> {
     target_os = "linux"
 ))]
 fn one_group_is_heard_on_each_of_two_interfaces(group: &str, devices: [&str; 2]) {
-    let [port] = free_ports();
+    let port = free_port();
     let on = devices.map(|device| format!("udp/{group}:{port}#iface={device}"));
     let both = member_of_each(1, &on);
     let alone = [member_of_each(2, &on[..1]), member_of_each(3, &on[1..])];
@@ -1359,7 +1349,7 @@ fn one_group_is_heard_on_each_of_two_interfaces(group: &str, devices: [&str; 2])
     target_os = "linux"
 ))]
 fn groups_keep_to_their_interfaces(groups: [&str; 2], devices: [&str; 2]) {
-    let [first_port, second_port, shared] = free_ports();
+    let [first_port, second_port, shared] = [(); 3].map(|()| free_port());
     for ports in [[first_port, second_port], [shared; 2]] {
         groups_on_ports_keep_to_their_interfaces(groups, ports, devices);
     }

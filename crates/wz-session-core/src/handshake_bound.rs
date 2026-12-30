@@ -91,7 +91,15 @@ const SHM_COUNTERS: usize = 1 + 8 * U16;
 /// (`commons/zenoh-protocol/src/transport/init.rs` @ `pub type RegionName = zextzbuf!(0x8, false);`,
 /// `commons/zenoh-protocol/src/core/region.rs` @ `pub const MAX_LEN: usize = 32;`).
 const INIT_EXTENSIONS: usize =
-    UNIT + Z64 + UNIT + UNIT + Z64 + zbuf(MAX_REGION_NAME_LEN) + INIT_DICTIONARY;
+    UNIT + Z64 + UNIT + UNIT + Z64 + zbuf(MAX_REGION_NAME_LEN) + INIT_DICTIONARY + LINK_TAG;
+
+/// The tag of a datagram link a wz node may say on each of the four, in a build that reads it
+/// (`crate::link_tag`): wz's own, on no message of the release.
+const LINK_TAG: usize = if cfg!(feature = "datagram-close-tag") {
+    UNIT + U32
+} else {
+    0
+};
 
 /// The digest of the key-id dictionary a wz node announces beside them, in a build that reads it
 /// (`crate::extkeytable`): wz's own, on no Init of the release.
@@ -104,7 +112,7 @@ const INIT_DICTIONARY: usize = if cfg!(feature = "shared-key-ids") {
 /// The extensions every Open may carry beside its shared memory and multilink: QoS, low latency,
 /// compression and the remote bound
 /// (`commons/zenoh-protocol/src/transport/open.rs` @ `pub type RemoteBound = zextz64!(0x7, false);`).
-const OPEN_EXTENSIONS: usize = UNIT + UNIT + UNIT + Z64;
+const OPEN_EXTENSIONS: usize = UNIT + UNIT + UNIT + Z64 + LINK_TAG;
 
 /// The widest InitSyn: its shared-memory segment, a `u32`, and the multilink key.
 pub const INIT_SYN_MAX_BYTES: usize = INIT_HEAD + INIT_EXTENSIONS + zbuf(U32) + zbuf(MULTILINK_KEY);
@@ -244,16 +252,22 @@ mod tests {
         } else {
             0
         };
+        let tag = if cfg!(feature = "datagram-close-tag") {
+            6
+        } else {
+            0
+        };
+        let own = own + tag;
         assert_eq!(INIT_EXTENSIONS, 1 + 10 + 1 + 1 + 10 + 34 + own);
-        assert_eq!(OPEN_EXTENSIONS, 13);
+        assert_eq!(OPEN_EXTENSIONS, 13 + tag);
         assert_eq!(INIT_SYN_MAX_BYTES, 22 + 57 + own + 7 + 71);
         assert_eq!(
             INIT_ACK_MAX_BYTES,
             22 + COOKIE + 57 + own + 16 + 137,
             "the InitAck carries the cookie and the widest extensions"
         );
-        assert_eq!(OPEN_SYN_MAX_BYTES, 15 + COOKIE + 13 + 36 + 67);
-        assert_eq!(OPEN_ACK_MAX_BYTES, 15 + 13 + 27 + 1);
+        assert_eq!(OPEN_SYN_MAX_BYTES, 15 + COOKIE + 13 + tag + 36 + 67);
+        assert_eq!(OPEN_ACK_MAX_BYTES, 15 + 13 + tag + 27 + 1);
         assert_eq!(HANDSHAKE_MESSAGE_MAX_BYTES, INIT_ACK_MAX_BYTES);
         assert_eq!(
             slice(176),

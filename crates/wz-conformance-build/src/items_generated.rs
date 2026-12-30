@@ -84,6 +84,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("testing-doors", &["core", "pico"]),
     ("transmit-hold", &["core", "pico"]),
     ("open-declared", &["core", "pico"]),
+    ("open-table", &["core", "pico"]),
+    ("open-table-tool", &["core", "pico"]),
     ("close-keep-closing", &["core", "pico"]),
     ("link-peer", &["core", "pico"]),
     ("query-request-id", &["core", "pico"]),
@@ -224,6 +226,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("reassembly-router", &["core", "pico", "c"]),
     ("handshake-regions", &["core", "pico"]),
     ("close-tells-peers", &["core", "pico"]),
+    ("datagram-close-tag", &["core", "pico"]),
     ("initial-final-every-peer-link", &["core", "pico"]),
     ("lease-expiry-close", &["core", "pico", "c"]),
     ("ext-body-rules", &["core", "pico"]),
@@ -1408,6 +1411,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "on",
     ),
     (
+        "datagram-close-tag",
+        "WZ_POLICY_DATAGRAM_CLOSE_TAG",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "close-confirm",
         "WZ_POLICY_CLOSE_CONFIRM",
         &["wait", "query"],
@@ -1569,6 +1578,7 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_REQUEST_TARGET", "zenoh-session-rules"),
     ("WZ_POLICY_LIVELINESS_INTEREST_QOS", "zenoh-session-rules"),
     ("WZ_POLICY_CLOSED_ENTITY_KEY", "zenoh-session-rules"),
+    ("WZ_POLICY_DATAGRAM_CLOSE_TAG", "datagram-close-tag"),
     (
         "WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK",
         "initial-final-every-peer-link",

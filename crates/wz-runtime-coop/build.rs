@@ -45,6 +45,13 @@ const REQUESTS_STAY: &str = "DEP_WZ_SESSION_CORE_REQUESTS_STAY";
 /// the tests of a write of several records ask.
 const MANY_RECORDS: &str = "DEP_WZ_SESSION_CORE_MANY_RECORDS";
 
+/// Whether reads of a session may lead and follow each other, as the session core's build script says
+/// it (its `carries-concurrent-reads`): read as the cfg `wz_readers_wait`, under which a walk may
+/// tell its link that its reader waits on the link's socket next (`session_drive::WalkedBy`). In
+/// every other build no reader says so, and a link carries none of what it would answer; this
+/// crate's tests carry it in every build.
+const CONCURRENT_READS: &str = "DEP_WZ_SESSION_CORE_CONCURRENT_READS";
+
 /// Whether a link's session keeps the transport counters, as the session core's build script says it
 /// (its `transport-stats`): with `lifetime-counts` it is the cfg `wz_link_stats`, under which the
 /// totals of a session's links sum them too. Any crate of the graph can have them kept, so no feature
@@ -70,6 +77,12 @@ fn main() {
     }
     let heap_waits = set("CARGO_FEATURE_ALLOC") && !set("CARGO_FEATURE_SESSION_SLOT");
     println!("cargo:heap_waits={}", u8::from(heap_waits));
+    // A group's datagrams leave by a link of the stack's, of the heap form alone
+    // (`group_transport::GroupSocket::open_link`).
+    println!("cargo:rustc-check-cfg=cfg(wz_group_links)");
+    if heap_waits && set("CARGO_FEATURE_GROUP") {
+        println!("cargo:rustc-cfg=wz_group_links");
+    }
     // `MessageCount::stats`, which an engine that places links writes where this says so
     // (`link_stats`).
     println!("cargo:rustc-check-cfg=cfg(wz_link_stats)");
@@ -136,6 +149,11 @@ fn main() {
     println!("cargo:rerun-if-env-changed={REQUESTS_STAY}");
     if std::env::var(REQUESTS_STAY).is_ok_and(|stay| stay == "1") {
         println!("cargo:rustc-cfg=wz_requests_stay");
+    }
+    println!("cargo:rustc-check-cfg=cfg(wz_readers_wait)");
+    println!("cargo:rerun-if-env-changed={CONCURRENT_READS}");
+    if std::env::var(CONCURRENT_READS).is_ok_and(|reads| reads == "1") {
+        println!("cargo:rustc-cfg=wz_readers_wait");
     }
     println!("cargo:rustc-check-cfg=cfg(wz_many_records)");
     println!("cargo:rerun-if-env-changed={MANY_RECORDS}");

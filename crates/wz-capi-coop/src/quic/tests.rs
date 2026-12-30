@@ -309,7 +309,7 @@ fn a_quic_endpoint_that_cannot_be_made_fails_alone_or_is_named() {
             role: TlsRole::Listen,
             row: 3,
             endpoint: "quic/127.0.0.1:0".into(),
-            tls: broken.clone(),
+            tls: broken.try_clone().expect("the heap has room"),
             dials: true,
             handshake_timeout_ms: None,
         }],
@@ -342,7 +342,7 @@ fn a_found_nodes_quic_dial_is_refused_alone() {
         .expect("a listener");
     let dialled = |session: &CapiTlsConfig, dial| {
         let tls = SessionTls {
-            session: session.clone(),
+            session: session.try_clone().expect("the heap has room"),
             dial,
             ..SessionTls::default()
         };
@@ -441,7 +441,7 @@ fn a_dials_roots_that_hold_no_certificate_are_the_public_authorities() {
     );
     let refused = CapiTlsConfig {
         refuse_empty_roots: true,
-        ..empty.clone()
+        ..empty.try_clone().expect("the heap has room")
     };
     assert!(matches!(quic_tls(&refused), Err(HostTlsError::Material(_))));
     for refuse_empty_roots in [false, true] {
@@ -593,7 +593,7 @@ fn material_read_at_the_link_drops_a_dial_it_cannot_make_and_keeps_the_listener(
 
     let broken_roots = CapiTlsConfig {
         root_ca_pem: Some(cut(&ours.root)),
-        ..whole.clone()
+        ..whole.try_clone().expect("the heap has room")
     };
     let made = at_link(&broken_roots, true).expect("the listener is made");
     assert!(made.dial_roots().is_none() && made.carries_any());
@@ -606,7 +606,7 @@ fn material_read_at_the_link_drops_a_dial_it_cannot_make_and_keeps_the_listener(
 
     let broken_chain = CapiTlsConfig {
         listen_cert_pem: Some(cut(&ours.chain)),
-        ..whole.clone()
+        ..whole.try_clone().expect("the heap has room")
     };
     assert!(matches!(
         at_link(&broken_chain, true),

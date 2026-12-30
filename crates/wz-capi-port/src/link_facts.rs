@@ -235,7 +235,9 @@ pub struct SessionCounts {
     pub unread_key_dropped: u64,
     /// The frames of the session's peers and of its groups' members that did not arrive before a
     /// later one did: the numbers a `Frame` or a `Fragment` takes, one each, that the next one, or a
-    /// member's JOIN, went past, but for those their sender says it left out.
+    /// member's JOIN, went past, but for those their sender says it left out. A member let go of as its
+    /// lease ran out is counted so by the JOIN it is back by, less its frames that arrived meanwhile
+    /// ([`Self::frames_refused`]).
     pub frames_missed: u64,
     /// The `Frame`s and `Fragment`s received of a group's nodes the session turned away for want of
     /// room, or let go of as their lease ran out, until they are members. Those of a node never met

@@ -171,6 +171,10 @@ mod tests {
     impl FamilySocket for TestSocket {
         type Error = ();
 
+        fn lost_cause_of(_: &()) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
+
         fn connected(&self) -> Result<bool, LinkOpenError> {
             self.made.get()
         }

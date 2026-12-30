@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The socket calls whose answers the waits and the writes of this crate read: Zephyr's, and in a
-//! test build those of a stack in memory, so what a wait asks of the stack, and what is made of its
-//! answer, is told with no socket. A host's own calls of the same names are no stand-in for them:
+//! The socket calls whose answers a stream's waits, reads and writes are made of: Zephyr's, and in
+//! a test build those of a stack in memory, so what a wait asks of the stack, and what is made of
+//! its answer, is told with no socket. A host's own calls of the same names are no stand-in for them:
 //! they are another stack's, whose address families number otherwise and whose room is its own.
 
 #[cfg(test)]
-pub(crate) use in_memory::{close, getsockopt, poll, send, setsockopt};
+pub(crate) use in_memory::{close, errno, getsockopt, poll, recv, send, setsockopt};
 #[cfg(not(test))]
-pub(crate) use zephyr_sys::socket::{close, getsockopt, poll, send, setsockopt};
+pub(crate) use zephyr_sys::socket::{close, getsockopt, poll, recv, send, setsockopt};
+
+/// The calling thread's `errno`, asked right after the call that failed, in the numbers of
+/// `zephyr_sys::errno`.
+#[cfg(not(test))]
+pub(crate) fn errno() -> core::ffi::c_int {
+    // SAFETY: reads the calling thread's own `errno`.
+    unsafe { crate::net::wz_net_errno() }
+}
 
 /// A stack of the test's own: streams whose bytes and room it sets, and the polls made on them.
 #[cfg(test)]
@@ -19,6 +27,7 @@ pub(crate) mod in_memory {
     use std::collections::BTreeMap;
     use std::vec::Vec;
 
+    use zephyr_sys::errno::EAGAIN;
     use zephyr_sys::socket::{
         PollFd, SockLen, MSG_DONTWAIT, POLLIN, POLLOUT, SOL_SOCKET, SO_ERROR, SO_KEEPALIVE,
     };
@@ -36,6 +45,8 @@ pub(crate) mod in_memory {
         keeps_alive: bool,
         /// What the connect ended with: `SO_ERROR`.
         error: c_int,
+        /// What every read and write of it fails with, once its connection broke; `0` for none.
+        broken: c_int,
     }
 
     #[derive(Default)]
@@ -43,6 +54,9 @@ pub(crate) mod in_memory {
         streams: BTreeMap<c_int, Stream>,
         opened: c_int,
         polled: Option<Polled>,
+        /// What a `poll` fails with; `0` for one that answers.
+        unpolled: c_int,
+        errno: c_int,
     }
 
     std::thread_local! {
@@ -82,6 +96,27 @@ pub(crate) mod in_memory {
         on(fd, |stream| stream.error = error);
     }
 
+    /// The connection of `fd` broke: its reads and writes fail with `error`.
+    pub(crate) fn break_stream(fd: c_int, error: c_int) {
+        on(fd, |stream| stream.broken = error);
+    }
+
+    /// Every `poll` fails with `error` from here; `0` has them answer again.
+    pub(crate) fn fail_polls(error: c_int) {
+        STACK.with_borrow_mut(|stack| stack.unpolled = error);
+    }
+
+    /// The `errno` of the last call that failed.
+    pub(crate) fn errno() -> c_int {
+        STACK.with_borrow(|stack| stack.errno)
+    }
+
+    /// A call that failed with `error`.
+    fn failed(error: c_int) -> isize {
+        STACK.with_borrow_mut(|stack| stack.errno = error);
+        -1
+    }
+
     /// Whether `fd` was set to be kept alive.
     pub(crate) fn keeps_alive(fd: c_int) -> bool {
         on(fd, |stream| stream.keeps_alive)
@@ -94,6 +129,11 @@ pub(crate) mod in_memory {
 
     /// The events each descriptor has, answered at once whatever the time: nothing here comes later.
     pub(crate) unsafe fn poll(fds: *mut PollFd, nfds: c_int, timeout_ms: c_int) -> c_int {
+        let refused = STACK.with_borrow(|stack| stack.unpolled);
+        if refused != 0 {
+            failed(refused);
+            return -1;
+        }
         let count = usize::try_from(nfds).expect("a count of entries");
         // SAFETY: the caller passes `nfds` live entries, as it does Zephyr's call.
         let fds = unsafe { core::slice::from_raw_parts_mut(fds, count) };
@@ -102,8 +142,13 @@ pub(crate) mod in_memory {
         let mut answered = 0;
         for entry in fds {
             let has = on(entry.fd, |stream| {
-                (if stream.queued { POLLIN } else { 0 })
-                    | (if stream.room > 0 { POLLOUT } else { 0 })
+                let broken = stream.broken != 0;
+                (if stream.queued || broken { POLLIN } else { 0 })
+                    | (if stream.room > 0 || broken {
+                        POLLOUT
+                    } else {
+                        0
+                    })
             });
             entry.revents = entry.events & has;
             answered += c_int::from(entry.revents != 0);
@@ -114,14 +159,29 @@ pub(crate) mod in_memory {
     /// What the stack has room for of the `len` bytes, or the failure a full one answers.
     pub(crate) unsafe fn send(fd: c_int, _: *const c_void, len: usize, flags: c_int) -> isize {
         assert_eq!(flags, MSG_DONTWAIT, "a send that waits holds up its thread");
-        on(fd, |stream| {
+        let taken = on(fd, |stream| {
+            if stream.broken != 0 {
+                return Err(stream.broken);
+            }
             if stream.room == 0 {
-                return -1;
+                return Err(EAGAIN);
             }
             let taken = len.min(stream.room);
             stream.room -= taken;
-            isize::try_from(taken).expect("no more than a buffer holds")
-        })
+            Ok(taken)
+        });
+        match taken {
+            Ok(taken) => isize::try_from(taken).expect("no more than a buffer holds"),
+            Err(error) => failed(error),
+        }
+    }
+
+    /// The end of the stream, there being no bytes in memory, or the failure of a broken one.
+    pub(crate) unsafe fn recv(fd: c_int, _: *mut c_void, _: usize, _: c_int) -> isize {
+        match on(fd, |stream| stream.broken) {
+            0 => 0,
+            error => failed(error),
+        }
     }
 
     pub(crate) unsafe fn setsockopt(

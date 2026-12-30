@@ -32,38 +32,93 @@ use wz_session_core::qos::Priority;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::{Behind, FlowKind, Reading, StreamFlow};
+#[cfg(wz_group_links)]
+use crate::atomic::{AtomicU32, Ordering};
+#[cfg(wz_group_links)]
+use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{
     AnySide, Carry, DatagramSide, ErasedSocket, HoldsSocket, PlacedSockets, SocketFault,
 };
 use crate::link_storage::{RxRegion, TxRegion};
+#[cfg(any(test, wz_readers_wait))]
+use crate::look_gate::LookGate;
 use crate::read_right::ReadRight;
+#[cfg(any(test, wz_readers_wait))]
+use crate::session_drive::WalkedBy;
 use crate::session_drive::{AfterUnit, HeldUnit, LinkProto, PostedRead};
 use crate::udp_link::{
     datagram_of, ends_fit, power_of_two_within, DatagramSocket, OnDatagram, Received,
     SERVICE_WAIT_MS,
 };
 
+/// The most a sender that asks for room as `wait` says may wait, in microseconds.
+#[cfg(any(wz_group_links, feature = "app-link", feature = "fragment-pacing"))]
+pub(super) const fn most_us(wait: RoomWait) -> u64 {
+    match wait {
+        RoomWait::Drop { wait_us } | RoomWait::Block { wait_us } => wait_us,
+    }
+}
+
+/// Whether a send lost its datagram for want of room alone.
+#[cfg(wz_group_links)]
+fn lacks_room(fault: SocketFault) -> bool {
+    fault.lost_datagram == Some(DatagramLoss::NoRoom)
+}
+
 /// What a link over a datagram socket keeps beside what every link keeps: the peer it is bound to
 /// and what it counts of the datagrams it discards, and how long it waits for a datagram. Its
 /// socket's failures are kept where a stream's are (`StreamFlow::error`).
 pub struct DatagramPeer {
     binding: PeerBinding<SocketAddr>,
-    /// Whether the link was made by a dial, whose socket a stack that connects has connected to
-    /// the peer ([`DatagramSocket::CONNECTS`]); an accepting link's socket is never connected,
-    /// whatever its type, so it judges every source it takes.
-    dialled: bool,
+    /// Whom the link sends to, which says whose datagrams it may be handed and whether a send
+    /// waits for the socket's room.
+    sends: SendsTo,
+    /// Whether a walk whose reader waits on the socket next looks behind the datagram it took
+    /// ([`StreamFlow::looks_behind`]).
+    #[cfg(any(test, wz_readers_wait))]
+    looks: Cell<BehindGate>,
     /// The longest this link may wait for a datagram when its session has nothing due sooner, in
     /// milliseconds: never below [`SERVICE_WAIT_MS`], the default and the tick the loop has always
     /// slept. The image raises it ([`StreamFlow::with_idle_wait_ms`]) only when this link is the
     /// one thing its loop waits on, because another session's socket is not looked at while this
     /// one blocks. Never naught, so a link over a place of both flows tells its kind by it.
     idle_wait_ms: NonZeroU32,
-    /// The receive timeout the socket is armed with now, in milliseconds.
-    armed_wait_ms: Cell<c_int>,
+    /// The receive timeout the socket is armed with now, as the power of two of its milliseconds:
+    /// every one a link arms is one.
+    armed_wait: Cell<u8>,
+    /// How long the datagram a group's link sends next may wait for its socket's room, in
+    /// microseconds: what its sender may spend and has not, told as the link answered it for room
+    /// ([`StreamFlow::datagram_room`]). None for a datagram whose sender asked for none, a JOIN's
+    /// or a KeepAlive's among them. A word, as two threads' sends may reach it.
+    #[cfg(wz_group_links)]
+    room_wait_us: AtomicU32,
     /// The frames the link keeps for the pacing of its fragments (`fragment-pacing`).
     #[cfg(feature = "fragment-pacing")]
     pub(super) paced: super::paced::Paced,
 }
+
+/// Whom a link of datagrams sends to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SendsTo {
+    /// The peer a dial named, whose socket a stack that connects has connected to it
+    /// ([`DatagramSocket::CONNECTS`]).
+    Dialled,
+    /// Whoever first opens a session with it. Its socket is never connected, whatever its type, so
+    /// it judges every source it takes.
+    Opener,
+    /// A group's members, by a socket that takes a datagram at once or refuses it for want of
+    /// room: the link waits for that room, and no longer than the datagram's sender may.
+    #[cfg(wz_group_links)]
+    Group,
+}
+
+/// How a link of datagrams looks behind the one it took, where its reader's next wait would tell the
+/// same: at every one while there are more, and at one in eight while each comes alone. A look
+/// that finds none is one call of the stack's, and a burst after datagrams that came alone is
+/// read with a wait for each of seven at most, so few doublings bring the first near to nothing and
+/// more would make the second longer.
+#[cfg(any(test, wz_readers_wait))]
+type BehindGate = LookGate<u8, 3>;
 
 /// The tick a datagram link waits for a datagram ([`SERVICE_WAIT_MS`]), as its idle wait. A
 /// build whose tick is naught does not compile, so the arm that takes the least tick is never met.
@@ -72,9 +127,14 @@ const TICK_MS: NonZeroU32 = match NonZeroU32::new(SERVICE_WAIT_MS as u32) {
     None => NonZeroU32::MIN,
 };
 const _: () = assert!(
-    SERVICE_WAIT_MS as u32 != 0,
-    "the service tick is at least a millisecond"
+    (SERVICE_WAIT_MS as u32).is_power_of_two(),
+    "the service tick is a power of two of milliseconds, as every wait a link arms is"
 );
+
+/// The power of two `ms` is, one of the waits a link arms its socket with.
+const fn power_of(ms: c_int) -> u8 {
+    ms.trailing_zeros() as u8
+}
 
 impl DatagramPeer {
     /// The part of a link whose replies go to `peer`, or, with none, to whoever first opens a
@@ -85,12 +145,57 @@ impl DatagramPeer {
                 Some(peer) => PeerBinding::dialled(peer),
                 None => PeerBinding::accepting(),
             },
-            dialled: peer.is_some(),
+            sends: match peer {
+                Some(_) => SendsTo::Dialled,
+                None => SendsTo::Opener,
+            },
+            #[cfg(any(test, wz_readers_wait))]
+            looks: Cell::default(),
             idle_wait_ms: TICK_MS,
-            armed_wait_ms: Cell::new(SERVICE_WAIT_MS),
+            armed_wait: Cell::new(power_of(SERVICE_WAIT_MS)),
+            #[cfg(wz_group_links)]
+            room_wait_us: AtomicU32::new(0),
             #[cfg(feature = "fragment-pacing")]
             paced: super::paced::Paced::new(),
         }
+    }
+
+    /// The same part, of a link whose peer is a group (`Opening::of_group`).
+    #[cfg(wz_group_links)]
+    pub(super) fn of_group(self) -> Self {
+        Self {
+            sends: SendsTo::Group,
+            ..self
+        }
+    }
+
+    /// Whether a send of the link waits for its socket's room: a group's, of a link that keeps no
+    /// datagram the socket had no room for.
+    #[cfg(wz_group_links)]
+    fn waits_in_send(&self) -> bool {
+        #[cfg(feature = "fragment-pacing")]
+        let keeps = self.paced.holds();
+        #[cfg(not(feature = "fragment-pacing"))]
+        let keeps = false;
+        self.sends == SendsTo::Group && !keeps
+    }
+
+    /// Let the sends that follow wait for the socket's room, `left_us` at most between them, and
+    /// answer how long they may.
+    #[cfg(wz_group_links)]
+    pub(super) fn let_wait(&self, left_us: u64) -> u32 {
+        if !self.waits_in_send() {
+            return 0;
+        }
+        let left_us = u32::try_from(left_us).unwrap_or(u32::MAX);
+        self.room_wait_us.store(left_us, Ordering::Relaxed);
+        left_us
+    }
+
+    /// How long the sends that follow may wait yet ([`Self::let_wait`]).
+    #[cfg(wz_group_links)]
+    pub(super) fn may_wait_us(&self) -> u32 {
+        self.room_wait_us.load(Ordering::Relaxed)
     }
 
     /// What the link over `socket` reports of itself, read once as it is made, so a rule reads a
@@ -351,12 +456,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Arm the socket's receive timeout at `ms` if it is not already. `false` when the socket
     /// cannot be armed at that value.
     fn arm(&self, peer: &DatagramPeer, ms: c_int) -> bool {
-        if peer.armed_wait_ms.get() == ms {
+        let power = power_of(ms);
+        if peer.armed_wait.get() == power {
             return true;
         }
         let took = self.datagram_socket().set_receive_timeout(ms);
         if took {
-            peer.armed_wait_ms.set(ms);
+            peer.armed_wait.set(power);
         }
         took
     }
@@ -373,7 +479,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // A socket the dial connected is handed its peer's datagrams alone: the stack dropped
         // every other source, so there is none to judge or count here. An accepting link's socket
         // of the same type is not connected: it binds to its first `InitSyn`'s source below.
-        if P::DATAGRAM.is_some_and(|one| one.connects()) && peer.dialled {
+        if P::DATAGRAM.is_some_and(|one| one.connects()) && peer.sends != SendsTo::Opener {
             return true;
         }
         // An accepting link takes the first `InitSyn`'s source as its peer: one whose locator the
@@ -622,6 +728,24 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.datagram_socket().can_set_receive_timeout() && peer.idle_wait_ms > TICK_MS
     }
 
+    /// Whether the reader `by` finds the input behind the datagram just let go of at its next wait as
+    /// well as here, and the gate that says which of the two is asked: none for a reader that says it
+    /// waits on nothing, nor for a link whose socket is not its own, as a wait on one it shares with
+    /// a port ends for another link's input too, and another's read takes this one's off it. None
+    /// where a receive finds what no wait on the socket would: input off the stack already, or a
+    /// read posted into the link's buffer, which only a receive posts.
+    #[cfg(any(test, wz_readers_wait))]
+    pub(super) fn looks_behind(&self, by: WalkedBy) -> Option<&Cell<BehindGate>> {
+        let peer = self
+            .datagram()
+            .filter(|peer| by.waits_next() && peer.sends != SendsTo::Opener)?;
+        let socket = self.datagram_socket();
+        let unknown = self.rx.behind.get() == Behind::PartMore
+            && !socket.completes_into_buffer()
+            && !socket.holds_datagram();
+        unknown.then_some(&peer.looks)
+    }
+
     /// Whether a datagram waits for the next receive: one held ahead, one the socket took off the
     /// stack already or the program queued, which a link whose pool is dry does not read, or one
     /// a receive posted completed with, or whatever lies behind the last one read (`Behind::PartMore`);
@@ -638,7 +762,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The socket's send of `bytes` to the peer, as the outcome the session counts: a send with no
     /// peer yet, or one the stack refuses, is REPORTED (R2371's rule for the lwIP driver), not
     /// swallowed. The writer is gone only where the link has ended with it: the failure is kept,
-    /// and the session's next read finds the link lost (`StreamFlow::lost`).
+    /// and the session's next read finds the link lost (`StreamFlow::lost`). One a group's socket
+    /// had no room for is lost only once its sender's wait is spent ([`Self::send_with_room`]).
     pub(super) fn send_datagram(&self, peer: &DatagramPeer, bytes: &[u8]) -> LinkSendOutcome {
         let Some(to) = peer.binding.peer() else {
             // Said for the write, which would otherwise read what refused another.
@@ -649,7 +774,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             ));
             return LinkSendOutcome::Dropped(LinkDropCause::Refused);
         };
-        let Err(fault) = self.datagram_socket().send_to(to, bytes) else {
+        let sent = self.datagram_socket().send_to(to, bytes);
+        #[cfg(wz_group_links)]
+        let sent = match sent {
+            Err(fault) if peer.sends == SendsTo::Group && lacks_room(fault) => {
+                self.send_with_room(peer, to, bytes, fault)
+            }
+            sent => sent,
+        };
+        let Err(fault) = sent else {
             return LinkSendOutcome::Sent;
         };
         LinkSendOutcome::Dropped(match fault.lost_datagram {
@@ -663,6 +796,38 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 LinkDropCause::WriterGone
             }
         })
+    }
+
+    /// Send `bytes`, which a group's socket had no room for (`refused`), once it has: waited for as
+    /// long as the datagram's sender may and has not (`DatagramPeer::let_wait`), and lost past
+    /// that. The wait it spends is the sender's, so what the datagrams it sent wait between them is
+    /// no longer. The one place a group's send waits, over every socket: the socket itself answers at
+    /// once, so no send is held by an interface that takes nothing.
+    #[cfg(wz_group_links)]
+    #[cold]
+    #[inline(never)]
+    fn send_with_room(
+        &self,
+        peer: &DatagramPeer,
+        to: SocketAddr,
+        bytes: &[u8],
+        refused: SocketFault,
+    ) -> Result<(), SocketFault> {
+        let socket = self.datagram_socket();
+        let mut left_us = u64::from(peer.may_wait_us());
+        let mut sent = Err(refused);
+        while left_us > 0 && sent.is_err_and(lacks_room) {
+            let (room, took_us) = socket.wait_writable(left_us);
+            // Counted at least a tick, as a stream's wait is, so a socket whose answer of room its
+            // send does not bear out still spends the wait.
+            left_us = match room {
+                true => left_us.saturating_sub(took_us.max(super::SERVICE_WAIT_US)),
+                false => 0,
+            };
+            sent = socket.send_to(to, bytes);
+        }
+        peer.let_wait(left_us);
+        sent
     }
 
     /// A frame lent to the session for a datagram: the socket writes the datagram's own headers,
@@ -694,11 +859,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if let Some(outcome) = self.keep_paced(peer, slot, start, len) {
             return outcome;
         }
-        self.tx
+        let sent = self
+            .tx
             .hold()
             .ring_moves()
             .send_now(slot, start, len, |frame| self.send_datagram(peer, frame))
-            .unwrap_or(LinkSendOutcome::Dropped(LinkDropCause::Oversize))
+            .unwrap_or(LinkSendOutcome::Dropped(LinkDropCause::Oversize));
+        // The wait was this frame's: the next asks for its own.
+        #[cfg(wz_group_links)]
+        peer.let_wait(0);
+        sent
     }
 
     /// The wait of a datagram link for its next datagram, which the tests of a posted receive ask
@@ -713,13 +883,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.wait_for_datagram(self.datagram().expect("a datagram link"));
     }
 
+    /// The datagram link, its peer a group (`Opening::of_group`).
+    #[cfg(all(test, wz_group_links))]
+    pub(crate) fn sending_to_a_group(mut self) -> Self {
+        if let FlowKind::Datagram(peer) = &mut self.kind {
+            P::Datagrams::held_mut(peer).sends = SendsTo::Group;
+        }
+        self
+    }
+
     /// The receive timeout the socket of a datagram link is armed with now, which the tests read.
     #[cfg(test)]
     pub(crate) fn armed_wait_ms(&self) -> c_int {
-        self.datagram()
-            .expect("a datagram link")
-            .armed_wait_ms
-            .get()
+        1 << self.datagram().expect("a datagram link").armed_wait.get()
     }
 
     /// The ends of a datagram link: none until the peer is known, a dialled link's from its
@@ -784,10 +960,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// settle: it always has room, and never waits under the session's lock. A link that paces its
     /// fragments keeps a fragment not due yet in the record it was lent: its sender waits only
     /// while those fill the ring, and on one that keeps what its socket had no room for while it
-    /// keeps any.
+    /// keeps any. A group's link that keeps none of those is told here what its sender may wait, and
+    /// waits in the send the socket refuses alone ([`Self::send_with_room`]): asking the socket
+    /// first would cost every datagram a call of the stack's.
     pub(super) fn datagram_room(&self, peer: &DatagramPeer, wait: RoomWait) -> RoomAnswer {
         #[cfg(feature = "fragment-pacing")]
         if let Some(answer) = self.wait_paced(peer, wait) {
+            #[cfg(wz_group_links)]
+            peer.let_wait(most_us(wait).saturating_sub(answer.waited_us));
             return answer;
         }
         // A group's link over a program's transport, whose socket holds the sender of a message
@@ -795,8 +975,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // program refuses, above.
         #[cfg(feature = "app-link")]
         if self.datagram_socket().room_is_asked() {
-            let (RoomWait::Drop { wait_us } | RoomWait::Block { wait_us }) = wait;
-            let (room, waited_us) = self.datagram_socket().wait_writable(wait_us);
+            let (room, waited_us) = self.datagram_socket().wait_writable(most_us(wait));
             return RoomAnswer {
                 room: if room {
                     LinkRoom::Free
@@ -806,6 +985,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 waited_us,
             };
         }
+        #[cfg(wz_group_links)]
+        peer.let_wait(most_us(wait));
+        #[cfg(not(wz_group_links))]
         let _ = (peer, wait);
         RoomAnswer::at_once(LinkRoom::Free)
     }

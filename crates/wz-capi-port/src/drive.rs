@@ -166,7 +166,7 @@ pub trait SessionDrive: Send + Sync + 'static {
     /// Idempotent.
     fn close(&self);
 
-    /// Whether [`Self::close`] has run.
+    /// Whether [`Self::close`] was called, though it may wait still, or the session's links ended it.
     fn is_closed(&self) -> bool;
 
     /// Start the read task (zenoh-pico `zp_start_read_task`); idempotent. A system that gives

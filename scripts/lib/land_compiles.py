@@ -71,6 +71,19 @@ error, and the packages that ask the core for little of it do not compile. No bu
 before the landing among them; a landing waits for that one and not for this, since what this finds is seldom more than
 an item left over.
 
+## What is compiled of a branch other branches were merged into
+
+What lands is asked for above; what is merged into a branch that lands later was asked for by nobody: most of the compile reds of
+the release cut on 2026-12-30 came in with such merges. `--beyond` asks for those of a range by hand, by the same rules and in the
+same set, and then for the forms after them: each time the one that holds the most conditions of the change that no build asked for
+so far holds (`leg_forms.forms`, `Report.beyond`), a greedy cover, as far as the day's limit goes (`DAY_SECS`). So a change is
+compiled where its own cfgs say it may break and not in one more form of a list. Those of a landing are not asked for: how long
+reading them holds one was not measured, and the record says it.
+
+It waits, says which failed with its place, and keeps a line a build in `RECORD` of the clone: whether the order puts first what
+breaks is read there. The builds named by hand above (`FULL`, `LESS`, `BESIDE`, `TESTED`, `READER`) go once it shows the order finds
+what they do.
+
 ## Who asks
 
 - Pre-push gate 1p, the hook's last, on the integrator's clone: it waits for every build, so a candidate one of whose builds failed is
@@ -89,10 +102,12 @@ every package is built by (`EVERY`). That holds more than a build opens and neve
 be, and none is left out for a file of its own.
 
     python3 -I scripts/lib/land_compiles.py --ahead BASE TIP
+    python3 -I scripts/lib/land_compiles.py --ahead BASE TIP --beyond
     python3 -I scripts/lib/land_compiles.py --given UNIT...
     python3 -I scripts/lib/land_compiles.py --selftest
 
-Exit: 0 nothing to ask, or every unit passed; 1 a unit failed; 2 usage, or what to ask could not be read; else as bx ends.
+Exit: 0 nothing to ask, or every unit passed; 1 a unit failed; 2 usage, or what to ask could not be read; else as bx ends. With
+`--beyond` a build that was not measured is 2 where none failed.
 """
 
 from __future__ import annotations
@@ -106,6 +121,7 @@ import json
 import os
 import platform
 import sys
+import time
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, NamedTuple
 
@@ -175,6 +191,14 @@ ASIDE = frozenset({"tests", "benches", "examples"})
 #: processor seconds; at three cores it took 38 and never held more than 2.4 of them. The session core's own compile, one process,
 #: is 19 of those, so more cores give nothing.
 CORES = 3
+#: The seconds, each form on the one core bx gives a unit that says none, that the forms past a range's own builds may take of a day.
+DAY_SECS = 30 * 60
+#: What a form is taken to cost while none of its package is in the record; after that, the most one of its package took.
+UNMEASURED_SECS = 300
+#: The record of what was asked past a landing's builds, below the clone's common git directory: a JSON object a line.
+RECORD = "wz-land-compiles/beyond.jsonl"
+#: The set and the command that prints the units it is given, as `leg_forms.bx_run` takes them.
+DOOR = (SET, "scripts/lib/land_compiles.py", "--given")
 #: What the units build for.
 HOST = f"{platform.machine()}-unknown-linux-gnu"
 
@@ -492,6 +516,78 @@ def ahead(root: Path, base: str, tip: str, find: Callable[[], object] = prefligh
     argv = [str(bx), "--checks", SET, "--", "python3", "-I", "scripts/lib/land_compiles.py", "--given", *leg_forms.unit_words(units)]
     start(argv[0], argv)
     raise OSError(f"{argv[0]} did not start")
+
+
+def record_of(path: Path) -> list[dict]:
+    """The lines of the record; none where there is no record. One that is no line of it is an error: the day's cost is read from it."""
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.is_file() else []
+
+
+def within(order: Iterable[tuple[leg_forms.Form, int]], record: list[dict], now: float
+           ) -> tuple[list[tuple[int, leg_forms.Form, int]], list[tuple[int, leg_forms.Form, int]]]:
+    """Of the forms in order, those the day's limit has room for at `now` and those it has not, each with its place from 1."""
+    past = [row for row in record if row["place"].startswith("beyond ")]
+    left = DAY_SECS - sum(row["secs"] or 0 for row in past if row["at"] > now - 24 * 3600)
+    dearest: dict[str, float] = {}
+    for row in past:
+        package = package_of(row["unit"])
+        dearest[package] = max(dearest.get(package, 0), row["secs"] or 0)
+    taken, over = [], []
+    for place, (form, holds) in enumerate(order, 1):
+        cost = dearest.get(form.package) or UNMEASURED_SECS
+        (taken if cost <= left else over).append((place, form, holds))
+        left -= cost if cost <= left else 0
+    return taken, over
+
+
+def order_of(root: Path, base: str, tip: str, made: list[leg_forms.Form]) -> list[tuple[leg_forms.Form, int]]:
+    """The forms of the range after the builds `made`."""
+    new, old, changed = leg_forms.of_range(root, f"{base}..{tip}")
+    return leg_forms.forms(new, old, changed, new.text(row_table.LEGS_TABLE) or "", made).beyond
+
+
+def beyond(root: Path, base: str, tip: str, run: Callable[..., leg_forms.Ran] = leg_forms.bx_run,
+           order: Callable[..., list[tuple[leg_forms.Form, int]]] = order_of, clock: Callable[[], float] = time.time) -> int:
+    """Asks for the builds of `base`..`tip` and for the forms after them that the day has room for, waits for them, says which
+    failed and keeps what each said."""
+    began, asked = clock(), asked_of(root, base, tip)
+    own = asked.asked()
+    forms = order(root, base, tip, own)
+    now = clock()
+    path = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip()) / RECORD
+    taken, over = within(forms, record_of(path), now)
+    chosen = [*(("own", n, form, 0) for n, form in enumerate(own, 1)), *(("beyond", *one) for one in taken)]
+    print(f"{SET}: {said(asked)}; then {len(taken)} of the {len(forms)} form(s) that hold what those do not, read in {now - began:.0f} s", flush=True)
+    for kind, place, form, holds in chosen:
+        print(f"{SET}: {kind} {place}: {form.unit_id()}" + (f", {holds} condition(s) more: {form.command()}" if holds else ""), flush=True)
+    for place, form, holds in over:
+        print(f"{SET}: not asked, past the day's {DAY_SECS // 60} core-minutes: beyond {place}: {form.unit_id()}, {holds} condition(s): {form.command()}", flush=True)
+    if not chosen:
+        return EXIT_OK
+    units = [asked.line(form) if kind == "own" else leg_forms.unit(form, asked.tree) for kind, _, form, _ in chosen]
+    ran = run(root, asked.tree.commit, units, door=DOOR)
+    errors = {form.unit_id(): error for _, form, error in leg_forms.failed([(place, form, holds) for _, place, form, holds in chosen], ran)}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    silent = 0
+    with open(path, "a", encoding="utf-8") as kept:
+        for kind, place, form, holds in chosen:
+            unit = form.unit_id()
+            row = ran.results.get(unit, {})
+            red = unit in errors
+            silent += not red and row.get("exit") != 0
+            kept.write(json.dumps({"at": now, "base": base, "tip": asked.tree.commit, "place": f"{kind} {place}", "of": len(forms), "unit": unit,
+                                   "conditions": holds, "exit": row.get("exit"), "secs": row.get("secs"), "read_secs": round(now - began, 1),
+                                   "error": errors.get(unit, "")}) + "\n")
+            if red:
+                print(f"{SET}: FAIL {kind} {place} of {len(own if kind == 'own' else forms)}, {unit}: {errors[unit] or 'no error printed'}\n"
+                      f"  {form.command()}", file=sys.stderr)
+    if errors:
+        return 1
+    if silent or ran.status != 0:
+        print(f"{SET}: {silent} build(s) were not measured (bx ended {ran.status}): the range is not judged", file=sys.stderr)
+        return EXIT_USAGE
+    print(f"{SET}: the {len(chosen)} build(s) compile at {asked.tree.commit[:12]}")
+    return EXIT_OK
 
 
 def said(asked: Asked) -> str:
@@ -847,7 +943,62 @@ def selftest() -> int:
         expect("a unit keeps its pass and names what it reads, no test of the package among it", unit["cache"] is True and unit["stamp"]
                and "engine/**" in unit.get("inputs", ()) and not {"other/**", "other/src/**"}.intersection(unit["inputs"]), (unit, err.getvalue()))
         with contextlib.redirect_stderr(io.StringIO()):
-            expect("a unit of another set is refused", main(["--given", json.dumps({**unit, "name": "form:app"})]) == EXIT_USAGE)
+            expect("a unit of another set is refused", main(["--given", json.dumps({**unit, "name": "lane:app"})]) == EXIT_USAGE)
+
+        # A branch others were merged into: the builds of a landing first, then the forms the order gives, as far as the day goes.
+        key = next(k for k, f in asked_of(root, first, tip).forms.items() if f.package == "app")
+        some = [leg_forms.Form(SPACE, key, "app", (name,)) for name in ("one", "two", "three")]
+        given_made: list[list[str]] = []
+        sent: list[tuple[list[str], tuple[str, ...]]] = []
+
+        def merged(exits: dict[str, int | None], status: int, secs: float, now: float) -> tuple[int, str, list[dict]]:
+            """Judges the merges `first`..`tip`: what is returned, what is said and the record's lines of it."""
+            def order(_root: Path, _base: str, _tip: str, made: list[leg_forms.Form]) -> list[tuple[leg_forms.Form, int]]:
+                given_made.append([form.unit_id() for form in made])
+                return [(form, 9 - n) for n, form in enumerate(some)]
+
+            def run(_root: Path, _tip: str, units: list[dict], door: tuple[str, ...]) -> leg_forms.Ran:
+                sent.append(([u["name"] for u in units], door))
+                rows = {u["name"]: {"name": u["name"], "exit": exits.get(u["name"], 0), "secs": secs} for u in units}
+                return leg_forms.Ran(status, rows, {})
+
+            path = root / ".git" / RECORD
+            before = len(record_of(path))
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
+                code = beyond(root, first, tip, run, order, lambda: now)
+            return code, out.getvalue(), record_of(path)[before:]
+
+        own_builds, (one, two, three) = [*ships, "compile:app"], [form.unit_id() for form in some]
+        code, text, rows = merged({}, 0, 700.0, 1000.0)
+        # Red if the order is asked for without what the landing's builds hold, or if a form goes before one of them.
+        expect("the builds of the range are asked for first, in the landing's own set, and the order is told of them",
+               code == EXIT_OK and given_made == [own_builds] and sent == [([*own_builds, one, two, three], DOOR)], (code, given_made, sent, text))
+        expect("a line is kept of each, with its place and what it took", [(r["place"], r["unit"], r["secs"], r["exit"]) for r in rows]
+               == [(f"own {n}", u, 700.0, 0) for n, u in enumerate(own_builds, 1)] + [(f"beyond {n}", u, 700.0, 0) for n, u in enumerate((one, two, three), 1)], rows)
+        # Red if the day's limit counts what a landing's builds took, or nothing: three forms took 2,100 of its 1,800 s.
+        code, text, rows = merged({}, 0, 700.0, 2000.0)
+        expect("a day that is spent asks for the range's builds alone and names what it leaves out",
+               code == EXIT_OK and sent[-1][0] == own_builds and text.count("not asked") == 3 and two in text, (sent[-1], text))
+        code, text, rows = merged({two: 101, three: None}, 1, 700.0, 1000.0 + 25 * 3600)
+        expect("a day later there is room for as many as one of the package took before",
+               sent[-1][0] == [*own_builds, one, two] and text.count("not asked") == 1, (sent[-1], text))
+        expect("a form that fails is said with its place and kept with it",
+               code == 1 and f"FAIL beyond 2 of 3, {two}" in text and [r["place"] for r in rows if r["exit"]] == ["beyond 2"], (code, text, rows))
+        # Red if a build no machine measured is taken for one that compiles.
+        code, text, rows = merged({"compile:app": None}, 2, 1.0, 1000.0 + 99 * 3600)
+        expect("one that was not measured is no pass", code == EXIT_USAGE and "not judged" in text, (code, text))
+        with contextlib.redirect_stdout(io.StringIO()):
+            nothing_asked = beyond(root, tip, tip, None, lambda *_: [])
+        expect("a range that asks for nothing runs nothing", nothing_asked == EXIT_OK)
+        # Red if what is handed to the real order is not what it takes.
+        expect("the order of a range is leg_forms' own, past the builds it is told of", order_of(root, tip, tip, []) == [])
+        refused = None
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                main(["--given", "x", "--beyond"])
+            except SystemExit as err:
+                refused = err.code
+        expect("--beyond is of a range, and refused without one", refused == EXIT_USAGE, refused)
     # The tree's own manifest. Red if the set loses the features of a path's receive task or of a session its program drives:
     # the code of the two together is what no set had compiled.
     tree = GitTree(ROOT, "HEAD")
@@ -899,13 +1050,16 @@ def main(argv: list[str], root: Path = ROOT) -> int:
     what.add_argument("--ahead", nargs=2, metavar=("BASE", "TIP"))
     what.add_argument("--given", nargs="+", metavar="UNIT")
     what.add_argument("--selftest", action="store_true")
+    parser.add_argument("--beyond", action="store_true", help="with --ahead: the forms after the range's builds too, waited for")
     args = parser.parse_args(argv)
+    if args.beyond and not args.ahead:
+        parser.error("--beyond goes with --ahead")
     if args.selftest:
         return selftest()
     try:
         if args.ahead:
-            return ahead(root, *args.ahead)
-        for unit in leg_forms.plan_units(args.given, leg_forms.COMPILE_UNIT):
+            return (beyond if args.beyond else ahead)(root, *args.ahead)
+        for unit in leg_forms.plan_units(args.given, leg_forms.COMPILE_UNIT, leg_forms.FORM_UNIT):
             print(json.dumps(unit, separators=(",", ":")))
         return EXIT_OK
     except (GitError, OSError, ValueError, KeyError, leg_forms.Unread) as err:

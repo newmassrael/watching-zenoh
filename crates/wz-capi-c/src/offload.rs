@@ -34,6 +34,13 @@
 //! its thread, so the C `drop(context)` has run when the undeclare returns: a sample waiting at
 //! that moment is not delivered, as a sample after an undeclare is not. An undeclare made from the
 //! callback itself does not wait for its own thread, which ends when the callback returns.
+//!
+//! ## Its memory
+//!
+//! Everything the lane will ever hold is taken as the subscriber is declared: the bytes that wait
+//! and those of the sample being delivered, the closure, and the thread's record. A heap with no
+//! room for any of them refuses the declaration with `Z_EUNAVAILABLE`, and a sample delivered
+//! takes no memory of the lane's.
 
 use crate::abi::{
     z_loaned_keyexpr_t, z_loaned_session_t, z_loaned_subscriber_t, z_moved_closure_sample_t,
@@ -43,12 +50,12 @@ use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::sub::{declare_subscriber_delivered, offload_of, z_subscriber_options_t, Delivery};
-use std::sync::Arc;
 
-use wz_host_sync::std_thread::StdThread;
-use wz_host_sync::{Condvar, Mutex, MutexGuard, ThreadRole};
+use wz_host_sync::{Condvar, Mutex, MutexGuard, Thread, ThreadRole};
 
+use wz_session_core::bounded::heap_box;
 use wz_session_core::delivery_lane::copied::{Admission, CopiedLane, CopiedStats, LaneSample};
+use wz_session_core::kept::Shared;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::policy::{SessionPolicy, SubscriberOverload};
@@ -138,13 +145,13 @@ fn wide(n: usize) -> u64 {
 }
 
 /// A lane and what wakes the thread that empties it.
-struct Shared {
+struct WokenLane {
     lane: Mutex<CopiedLane>,
     /// Wakes the consumer: a sample is published, or the lane is stopping.
     wake: Condvar,
 }
 
-impl Shared {
+impl WokenLane {
     /// The lane, locked. Nothing panics while it holds the lock but the lane's own bounds checks,
     /// and a lane they stopped short is still one the stop and the stats may read.
     fn lock(&self) -> MutexGuard<'_, CopiedLane> {
@@ -159,7 +166,7 @@ impl Shared {
 
 /// Stops the lane when the consumer ends, however it ends, so that a lane nobody empties refuses
 /// as stopping instead of filling and refusing without saying why.
-struct StopOnExit<'a>(&'a Shared);
+struct StopOnExit<'a>(&'a WokenLane);
 
 impl Drop for StopOnExit<'_> {
     fn drop(&mut self) {
@@ -167,11 +174,20 @@ impl Drop for StopOnExit<'_> {
     }
 }
 
-/// Run `callback` for each sample the lane admits, in order, with the lane unlocked, until the lane
-/// is stopping. A sample still waiting then is not delivered, as one after the undeclare is not.
-fn consume(shared: &Shared, callback: impl Fn(&SampleRef<'_>)) {
+/// What the thread of a lane works with: the callback, and the room each sample is copied out into
+/// before it is called.
+struct Consumer<F> {
+    callback: F,
+    /// As many bytes as the lane's area, the most one sample of it has, so a copy takes no memory.
+    scratch: Vec<u8>,
+}
+
+/// Run the callback of `consumer` for each sample the lane admits, in order, with the lane
+/// unlocked, until the lane is stopping. A sample still waiting then is not delivered, as one after
+/// the undeclare is not.
+fn consume<F: Fn(&SampleRef<'_>)>(shared: &WokenLane, consumer: &mut Consumer<F>) {
     let _stop = StopOnExit(shared);
-    let mut scratch = Vec::new();
+    let Consumer { callback, scratch } = consumer;
     loop {
         let meta = {
             let mut lane = shared.lock();
@@ -179,13 +195,13 @@ fn consume(shared: &Shared, callback: impl Fn(&SampleRef<'_>)) {
                 if lane.is_stopping() {
                     return;
                 }
-                if let Some(meta) = lane.take_head(&mut scratch) {
+                if let Some(meta) = lane.take_head(scratch) {
                     break meta;
                 }
                 lane = shared.wake.wait(lane);
             }
         };
-        callback(&LaneSample::of(&scratch, &meta).record());
+        callback(&LaneSample::of(scratch, &meta).record());
         shared.lock().complete();
     }
 }
@@ -194,16 +210,16 @@ fn consume(shared: &Shared, callback: impl Fn(&SampleRef<'_>)) {
 /// each offloaded subscriber, as the module note says why. Dropping it stops the lane and waits
 /// for the thread, which drops the callback as it ends.
 pub(crate) struct SubscriberLane {
-    shared: Arc<Shared>,
+    shared: Shared<WokenLane>,
     overload: SubscriberOverload,
-    consumer: Option<StdThread>,
+    consumer: Option<Thread>,
 }
 
 impl SubscriberLane {
     /// Start the thread of a new lane held to the delivery-lane limits of `limits`, the snapshot
     /// of the session the subscriber is declared on; `callback` runs there for each admitted
-    /// sample. `None`, with the callback dropped, for `block` (see the module note) and for a host
-    /// that starts no thread.
+    /// sample. `None`, with the callback dropped, for `block` (see the module note), for a heap with
+    /// no room for the lane, its callback or its thread, and for a host that starts no thread.
     pub(crate) fn spawn(
         limits: &SessionLimits,
         overload: SubscriberOverload,
@@ -212,13 +228,22 @@ impl SubscriberLane {
         if wz_session_core::policy_binding::in_build(overload) == SubscriberOverload::Block {
             return None;
         }
-        let shared = Arc::new(Shared {
-            lane: Mutex::new(CopiedLane::new(limits)),
+        let shared = Shared::try_boxed(WokenLane {
+            lane: Mutex::new(CopiedLane::try_new(limits)?),
             wake: Condvar::new(),
-        });
+        })
+        .ok()?;
+        let mut scratch = Vec::new();
+        scratch
+            .try_reserve_exact(limits.delivery_lane_bytes())
+            .ok()?;
+        // Boxed, as a thread's body is of a few words (`wz_host_sync::BODY_BYTES`) and a callback
+        // of any size.
+        let mut consumer = heap_box(|| Consumer { callback, scratch }).ok()?;
         let consumed = shared.clone();
         static OFFLOAD: ThreadRole = ThreadRole::new("zext-offload");
-        let consumer = OFFLOAD.spawn(move || consume(&consumed, callback)).ok()?;
+        let body = move || consume(&consumed, &mut consumer);
+        let consumer = wz_host_sync::spawn_as(&OFFLOAD, body).ok()?;
         Some(Self {
             shared,
             overload,
@@ -256,8 +281,8 @@ impl Drop for SubscriberLane {
         if let Some(consumer) = self.consumer.take() {
             // Undeclared from its own callback, the thread cannot be waited for from inside it; it
             // ends, and drops the callback, when the callback returns.
-            if !consumer.is_current() {
-                let _ = consumer.join();
+            if consumer.id() != wz_host_sync::current_thread() {
+                consumer.join();
             }
         }
     }
@@ -379,6 +404,7 @@ pub unsafe extern "C" fn wz_capi_c_subscriber_offload_stats(
 mod tests {
     use super::*;
 
+    use std::sync::Arc;
     use std::thread::ThreadId;
     use wz_host_sync::model;
     use wz_session_core::limit_binding::Quota;

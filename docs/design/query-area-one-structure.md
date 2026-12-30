@@ -221,7 +221,7 @@ walk. Deleted: `make_get_call`, `end_get_call`, `hand_admitted`, `GetCall::hand`
 **Q4 as built.** An engine's one reply body is `SessionApi::reply_query(row, key, &QueryAnswer,
 ReplyFrom)`: the answer by value, and beside it the responder and the timestamp stack a responder
 object holds (`ReplyFrom`, written by `QueryAnswer::write_as`). The cooperative engine stages it
-once (`Session::reply_query`), the routed arm writing it the same way (`reply_routed`). Writing
+once (`Session::reply_query`), a query its router handed it among them (`Session::answer_routed`). Writing
 through a responder is `wz_capi_port::answer_query`, a free function over `reply_query` by the
 responder `ByValue`, which hands each answer with what was set on it and states the row
 unanswered once one answer was refused for want of its query. zenoh-pico's doors reach their

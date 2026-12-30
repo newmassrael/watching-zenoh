@@ -164,9 +164,13 @@ jobs:
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
       traced: ${{ steps.plan.outputs.traced || '{}' }}
-      # The census's shards, read from the commit this run judges by a step of its own before the
-      # planner, so a planner that did not plan leaves them (lane_verdicts.py --check holds that).
-      census_shards: ${{ steps.census.outputs.shards }}
+      # The shards of each lane whose jobs are counted (scripts/lib/test_sets.py, "The jobs of a
+      # sharded lane"), read from the commit this run judges by a step of its own before the planner,
+      # so a planner that did not plan leaves them (lane_verdicts.py --check holds that).
+      census_shards: ${{ steps.shards.outputs.census }}
+      docs_shards: ${{ steps.shards.outputs.docs }}
+      legs_shards: ${{ steps.shards.outputs.legs }}
+      miri_shards: ${{ steps.shards.outputs.miri }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -180,11 +184,19 @@ jobs:
           submodules: true
       - name: Fetch the commit this run judges
         run: git cat-file -e "$WZ_JUDGED_SHA^{commit}" 2>/dev/null || git fetch --refmap= --no-tags --depth=1 origin "$WZ_JUDGED_SHA"
-      - name: Read the census's shards of the commit this run judges
-        id: census
+      - name: Read each counted lane's shards of the commit this run judges
+        id: shards
         run: |
-          shards="$(python3 -I scripts/lib/test_sets.py --census-shards --list --rev "$WZ_JUDGED_SHA")"
-          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          census="$(python3 -I scripts/lib/test_sets.py --shards C1cn --list --rev "$WZ_JUDGED_SHA")"
+          docs="$(python3 -I scripts/lib/test_sets.py --shards C1bzr --list --rev "$WZ_JUDGED_SHA")"
+          legs="$(python3 -I scripts/lib/test_sets.py --shards C1bnl --list --rev "$WZ_JUDGED_SHA")"
+          miri="$(python3 -I scripts/lib/test_sets.py --shards Vmiri --list --rev "$WZ_JUDGED_SHA")"
+          {
+            echo "census=$census"
+            echo "docs=$docs"
+            echo "legs=$legs"
+            echo "miri=$miri"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Restore the manifest of hosted passes
         uses: actions/cache/restore@v4
@@ -505,16 +517,16 @@ jobs:
   # unit: the job `nondefault-legs` builds each one, and hands the join the names
   # it listed.
   # THE COUNT IS DERIVED, not chosen: deploy/test-sets/shards/C1cn.txt holds
-  # it, and the landing queue's test-sets action writes it again with every
-  # filing of the time record (`test_sets.py`, "The census's jobs"). It is the
-  # least count whose heaviest shard, dealt as the shards deal, fits 1,050 s of
+  # it, and the landing queue's lane-shards action writes it again with every
+  # filing of the time record (`test_sets.py`, "The jobs of a sharded lane"). It
+  # is the least count no shard of which carries more than 1,050 s of
   # census: the 1800 s timeout less the job's own steps before the census
   # lists anything (up to 391 s, run 48848967821), on a runner a third slower
   # than the one measured. A unit no run has timed is planned at the largest
   # of its kind, so a count read from a run that reached some units only is
   # not short again: run 48848967821 ran sixteen, two were cancelled at the
   # timeout, and 489 of the census's keys had no time. This file states no
-  # count: the plan job reads that file of the commit it judges (its `census`
+  # count: the plan job reads that file of the commit it judges (its `shards`
   # step), the matrix is that reading and WZ_CENSUS_SHARDS is the job's own
   # rows, so a change that moves the count touches the derived file alone and
   # two such changes still merge. `test_sets.py --check` holds this form and
@@ -1103,7 +1115,7 @@ jobs:
   # reuses its last pass.
   #
   # Its apt list: valgrind, which zenoh-pico's leak script runs its programs under; the cmake that
-  # builds zenoh-pico's control and Mbed TLS is the runner image's. The router is the one the `interop`
+  # builds zenoh-pico's control and Mbed TLS is the runner image's. The router is the one the `router`
   # job of ci.yml built at the pin and cached; the run provides Mbed TLS and kconfiglib itself.
   #
   # NO BUDGET GATE YET, on the precedent of `pico-client-only`: the hosted runs are the
@@ -1154,15 +1166,15 @@ jobs:
 
       - name: Install the Rust toolchain the pinned zenoh release declares
         # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
-        # read from the release record, as the interop job reads it.
+        # read from the release record, as the router job reads it.
         run: |
           set -euo pipefail
           channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
           echo "zenoh's pinned release declares $channel"
           rustup toolchain install "$channel" --profile minimal
 
-      - name: Restore the zenohd the interop job built
-        # A READER of the entry `interop` of ci.yml saves: its paths and its key, whole, since a cache
+      - name: Restore the zenohd the router job built
+        # A READER of the entry `router` of ci.yml saves: its paths and its key, whole, since a cache
         # is found by both. Where none is kept the lane below builds the router as that job does,
         # and nothing here saves it.
         uses: actions/cache/restore@v4
@@ -1703,15 +1715,15 @@ jobs:
 
       - name: Install the Rust toolchain the pinned zenoh release declares
         # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
-        # read from the release record, as the interop job reads it.
+        # read from the release record, as the router job reads it.
         run: |
           set -euo pipefail
           channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
           echo "zenoh's pinned release declares $channel"
           rustup toolchain install "$channel" --profile minimal
 
-      - name: Restore the zenohd the interop job built
-        # A READER of the entry `interop` of ci.yml saves, as `pico-upstream-linux` reads it: the
+      - name: Restore the zenohd the router job built
+        # A READER of the entry `router` of ci.yml saves, as `pico-upstream-linux` reads it: the
         # router a test here asks for is then the tree's own, and is built only where none is kept.
         uses: actions/cache/restore@v4
         with:
@@ -1815,15 +1827,15 @@ jobs:
 
       - name: Install the Rust toolchain the pinned zenoh release declares
         # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
-        # read from the release record, as the interop job reads it.
+        # read from the release record, as the router job reads it.
         run: |
           set -euo pipefail
           channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
           echo "zenoh's pinned release declares $channel"
           rustup toolchain install "$channel" --profile minimal
 
-      - name: Restore the zenohd the interop job built
-        # A READER of the entry `interop` of ci.yml saves, as `pico-upstream-linux` reads it: the
+      - name: Restore the zenohd the router job built
+        # A READER of the entry `router` of ci.yml saves, as `pico-upstream-linux` reads it: the
         # router a test here asks for is then the tree's own, and is built only where none is kept.
         uses: actions/cache/restore@v4
         with:
@@ -1855,13 +1867,8 @@ jobs:
           echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
           exit 1
 
-      # Soft until it reads green on two consecutive main runs, though the race its first runs found
-      # (a key's reference count released by an undeclare outside the session lock while the read
-      # task takes a declaration; see docs/verification.md) is repaired: a repair is promoted by
-      # its green runs, not by its commit. deploy/soft_jobs.json holds the promise.
       - name: Layer Vtsan — the units' tests and the C programs under ThreadSanitizer
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'verify-tsan/Vtsan') }}
-        continue-on-error: true
         run: bash scripts/run-ci.sh --layer Vtsan
 
       - name: Keep the run-ci logs of a failed lane
@@ -1923,15 +1930,15 @@ jobs:
 
       - name: Install the Rust toolchain the pinned zenoh release declares
         # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
-        # read from the release record, as the interop job reads it.
+        # read from the release record, as the router job reads it.
         run: |
           set -euo pipefail
           channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
           echo "zenoh's pinned release declares $channel"
           rustup toolchain install "$channel" --profile minimal
 
-      - name: Restore the zenohd the interop job built
-        # A READER of the entry `interop` of ci.yml saves, as `pico-upstream-linux` reads it: the
+      - name: Restore the zenohd the router job built
+        # A READER of the entry `router` of ci.yml saves, as `pico-upstream-linux` reads it: the
         # router a test here asks for is then the tree's own, and is built only where none is kept.
         uses: actions/cache/restore@v4
         with:
@@ -1967,13 +1974,14 @@ jobs:
         with:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
-  # TWO SHARDS. Run 50408341024 spent the whole budget with 27 of the lane's parts not started, so
-  # the parts are dealt over two jobs by position (`verify_plan.py --parts miri --shard K/N`), each
-  # with the budget and the limit the one job had.
-  # DROP-PROOF INVARIANT: `shard` MUST list exactly [0 .. WZ_VMIRI_SHARDS-1]
+  # SHARDED, and the count DERIVED (scripts/lib/test_sets.py, "The jobs of a sharded lane"):
+  # deploy/test-sets/shards/Vmiri.txt holds it, the plan job reads it, and this file states none. The
+  # parts are dealt by the seconds of the layer's record of times (`miri_units.py --shard`), heaviest
+  # first, each job with the lane's whole budget and limit.
+  # DROP-PROOF INVARIANT: `shard` takes exactly [0 .. WZ_VMIRI_SHARDS-1]
   # (`shard_matrix_binding`): a shard left out is parts no job runs.
   verify-miri:
-    name: the modules of unsafe code under Miri (Layer Vmiri, shard ${{ matrix.shard }}/2)
+    name: unsafe modules under Miri (Layer Vmiri, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-miri')) }}
     runs-on: ubuntu-22.04
@@ -1981,11 +1989,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1]
+        shard: ${{ fromJSON(needs.plan.outputs.miri_shards) }}
     env:
       WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
       WZ_TRACED_ROW: ${{ matrix.shard }}
-      WZ_VMIRI_SHARDS: "2"
+      WZ_VMIRI_SHARDS: ${{ strategy.job-total }}
       WZ_VMIRI_SHARD: ${{ matrix.shard }}
     steps:
       - name: Give the tools' pools the runner's CPUs
@@ -2007,6 +2015,10 @@ jobs:
           channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' crates/wz-fuzz/rust-toolchain.toml)"
           rustup toolchain install "$channel" --profile minimal --component miri --component rust-src --no-self-update
 
+      - name: Weigh the units by the layer's time record
+        # By the tier a hosted runner's times are named by, as the census's units are weighed.
+        run: python3 -I scripts/lib/test_sets.py --timed Vmiri --tier "hosted-$ImageOS" > "$RUNNER_TEMP/vmiri-times"
+
       - name: Prerequisites ready
         id: ready
         run: echo "every prerequisite of this job's lanes passed"
@@ -2024,6 +2036,7 @@ jobs:
         # the steps before it and the part last started.
         env:
           WZ_VERIFY_BUDGET_S: "4200"
+          WZ_VMIRI_SECONDS: ${{ runner.temp }}/vmiri-times
         run: bash scripts/run-ci.sh --layer Vmiri
 
       - name: Keep the run-ci logs of a failed lane
@@ -2295,67 +2308,21 @@ jobs:
   # The prune is `nondefault`'s, for its stated reason: a job that compiles the
   # feature matrix filled the runner's disk there ("Free space left: 9 MB").
   #
-  # SHARDED (hosted run 40482567212). The one job read `elapsed 1727s of 1800s budget (95%)`
-  # with every leg green, and the table only grows. It is now a matrix over the legs'
-  # positions in the table, each shard running those congruent to it, so the two land near half
-  # the clock each. The table's order is the partition: a leg inserted mid-table moves the legs
-  # after it to the other shard, which costs nothing but the cache of that run.
-  #
-  # THREE SHARDS (hosted run 41884918361). Shard 1 of two read 25 min at round 4232 and was
-  # cancelled at `elapsed 1812s of 1800s` once round 4233 added the lwIP tcp legs on both
-  # storage profiles, its last finished leg `wz-session-core` (2943 tests); shard 0 read 25 min.
-  # A third shard puts each near two thirds of that.
-  #
-  # FOUR SHARDS (hosted runs 41974391826 and 42011089802). Shard 0 of three was cancelled at
-  # `elapsed 1812s` and `1813s` of 1800 in both, while shards 1 and 2 read 15 and 12.5 min. Its
-  # `wz-capture` leg alone read 11 and 14 min: the selector-term soundness property (round
-  # 4234) judged every seed capture on one thread, 282 s on a build machine. That test now
-  # spreads the captures over the runner's cores (86.6 s on four cores of the same machine),
-  # and a fourth shard gives back the margin the table's growth took. The partition is still
-  # position modulo the count, so the heavy leg shares its shard with a quarter of the rest.
-  #
-  # BY COST (hosted run 45051019628). Shard 1 read 99 percent of 1800 s with every leg green,
-  # its legs 1,647 s against 869, 810 and 995 for the other three: it held the 543 s
-  # `wz-capture` leg and the 227 s `wz-runtime-tokio` one. The legs are now dealt by measured
-  # cost, heaviest first to the least loaded shard (`census_shard_plan.py` over
-  # the measured seconds of each leg, keyed by its package, filter and feature CRC), which puts
-  # about 1,110 s of that run's legs in each shard. PREDICTION, for the next run to judge: each
-  # shard near 1,260 s with its own setup, 70 percent of the budget. The weights decide the
-  # balance only; a leg added later is planned at the median and named in the log.
-  # MEASURED, and the prediction above was wrong: dealt by cost the four shards read 940 to 1,717 s
-  # (runs 45595433755 to 45728104381), and three of those runs had a shard cancelled at the 1800 s
-  # limit. The legs grew to some 5,800 s, so balance alone leaves each of four shards near 80
-  # percent of the budget. Six shards, the weights refreshed from run 45654176488: 995 s of legs
-  # each as the plan deals them (1,492 s with four), with its own setup near 60 percent. PREDICTION, for the next run to judge.
-  # MEASURED, and the table outgrew six: runs 46169609955 to 46228081925 read shards at 1,601 to
-  # 1,753 s with every leg green, 93 to 97 percent, and one shard was cancelled at the limit. The
-  # legs had grown to some 7,800 s over 334 keys, 142 of them without a weight and planned at the
-  # median, so the shards read 1,006 to 1,550 s of legs. Eight shards, the weights refreshed from
-  # run 46228081925: 979 s of legs each as the plan deals them, near 1,130 s, 63 percent, with the
-  # setup each shard read there. PREDICTION, for the next run to judge.
-  # MEASURED, and the table outgrew eight: run 48298372495 had every shard cancelled at 30 minutes,
-  # 303 of its 555 build keys built (10,158 s, 34 s at the median, about twice the build machine's)
-  # and the rest never reached. The plan had read 474 keys with no row at the 8 s median of the
-  # build machine's rows, since a key's id moves with its features. Some 19,000 s of builds and legs
-  # in all, the setup 273 to 704 s a shard. Sixty minutes, the most a change run's job may take,
-  # and twelve shards: 1,600 s of legs each, 2,800 s with the slowest setup on a runner a third
-  # slower, 78 percent. PREDICTION, for the next run to judge.
-  # MEASURED, and the table outgrew twelve: run 51663364264 had six shards cancelled at 60 minutes and
-  # the others at 38 to 58, so what the table costs was not measured either. Sixteen, until the times
-  # each shard says have weighed it.
-  #
-  # The seconds are the layer's record of times (deploy/test-sets/times), which every shard's log
-  # feeds whatever its verdict (`test_sets.py`, "Timings"); a leg none has timed is planned at the
-  # median of its package's.
+  # SHARDED, and the count DERIVED (`nondefault`'s note; scripts/lib/test_sets.py, "The jobs of a
+  # sharded lane"): deploy/test-sets/shards/C1bnl.txt holds it, the plan job reads it, and this file
+  # states none. The keys are dealt by measured cost, heaviest first to the least loaded shard
+  # (`census_shard_plan.py`), and the seconds are the layer's record of times
+  # (deploy/test-sets/times), which every shard's log feeds whatever its verdict (`test_sets.py`,
+  # "Timings"); a leg none has timed is planned at the median of its package's.
   #
   # Each shard hands on the names its legs listed, which the census reads in place of building the
   # legs again (`nondefault-census-join`), whatever the shard's verdict.
   #
-  # DROP-PROOF INVARIANT (the census's, co-located on purpose): `shard` MUST list exactly
-  # [0 .. WZ_LEGS_SHARDS-1]. A missing shard is legs no job runs while everything stays green;
-  # `scripts/lib/shard_matrix_binding.py` holds the list to the count.
+  # DROP-PROOF INVARIANT (the census's, co-located on purpose): `shard` takes exactly
+  # [0 .. WZ_LEGS_SHARDS-1], by construction as the census's does. A missing shard is legs no job runs
+  # while everything stays green; `shard_matrix_binding` holds the matrix to that form.
   nondefault-legs:
-    name: non-default test legs (Layer C1bnl, shard ${{ matrix.shard }}/16)
+    name: non-default test legs (Layer C1bnl, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault-legs')) }}
     runs-on: ubuntu-22.04
@@ -2363,11 +2330,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        shard: ${{ fromJSON(needs.plan.outputs.legs_shards) }}
     env:
       WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
       WZ_TRACED_ROW: ${{ matrix.shard }}
-      WZ_LEGS_SHARDS: "16"
+      WZ_LEGS_SHARDS: ${{ strategy.job-total }}
       WZ_LEGS_SHARD: ${{ matrix.shard }}
       WZ_LEGS_NAMES_DIR: target/c1cn-leg-names
     steps:
@@ -2447,15 +2414,15 @@ jobs:
 
       - name: Install the Rust toolchain the pinned zenoh release declares
         # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
-        # read from the release record, as the interop job reads it.
+        # read from the release record, as the router job reads it.
         run: |
           set -euo pipefail
           channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
           echo "zenoh's pinned release declares $channel"
           rustup toolchain install "$channel" --profile minimal
 
-      - name: Restore the zenohd the interop job built
-        # A READER of the entry `interop` of ci.yml saves, as `pico-upstream-linux` reads it: the
+      - name: Restore the zenohd the router job built
+        # A READER of the entry `router` of ci.yml saves, as `pico-upstream-linux` reads it: the
         # router a test here asks for is then the tree's own, and is built only where none is kept.
         uses: actions/cache/restore@v4
         with:
@@ -2669,52 +2636,16 @@ jobs:
   # clock is their sum. Split six ways each shard carries about a sixth. A shard can only say "nothing above the
   # ledger"; whether a ledger line went stale needs every shard's findings, so each shard uploads
   # its file and `reduced-docs-settle` reads every shard's, refusing a set that is not one complete
-  # partition. The shard count is `WZ_DOCS_SHARDS` here and the `shard` list; change both.
+  # partition.
   #
-  # TEN SHARDS (hosted runs 46169609955 to 46228081925). The configurations grew to 1,225 when
-  # `wz-session-core` and `wz-admin` declared a set without the heap, and six shards no longer
-  # finish: the two that did read 1,519 and 1,597 s of docs for 204 configurations each, 93 and 96
-  # percent of the budget with the setup, and every other shard of those runs was cancelled at the
-  # 1800 s limit, so it judged nothing. Ten shards carry some 123 configurations each, near 1,000 s
-  # of docs at the rate the finished shards read. PREDICTION, for the next run to judge.
-  #
-  # DEALT BY CRATE (hosted runs 46568505412 to 46700106111). Dealt one configuration in turn to
-  # each shard, the ten read 1,078 to 1,604 s of docs where they finished, one or two of every
-  # run's ten were cancelled at the 1800 s limit, so settle never had a complete partition, and
-  # the lane cost 261 to 278 job-minutes a run. Every shard documented nearly every crate and so
-  # checked nearly every crate's dependencies again: in shard 0 of 46700106111, `wz` spent 91 s on
-  # 2 configurations. The gate now deals a crate's configurations to one shard together (a crate
-  # heavier than a shard's share in contiguous runs), heaviest first to the least loaded shard, by
-  # the seconds per configuration in `scripts/lib/c1bzr_crate_weights.tsv`. PREDICTION: under 261
-  # job-minutes and no shard cancelled, judged from the next run's jobs API; that run's shard
-  # logs refresh the weights (`reduced_docs_gate.py weights`).
-  #
-  # SIXTEEN SHARDS (hosted runs 47401709941 to 47633449680). The prediction failed: every one of
-  # those runs had a shard cancelled at the 1800 s limit. The 19 shards that finished read 836 to
-  # 1,620 s of docs after 143 to 224 s of setup, and the same crate's seconds per configuration
-  # moved by a quarter either way between runners (`wz-capi-coop` 7.1 to 11.5). The weights were
-  # off (`wz` weighed 38.3 and reads 17.5), but that was not the cause: the configurations grew
-  # to 1,704, some 15,300 s of docs at the refreshed weights, so ten shards carry 1,529 s each
-  # even dealt perfectly, which with the setup leaves no room for a slow runner. Sixteen deal
-  # 916 to 1,135 s at the refreshed weights. PREDICTION: no shard cancelled, every shard's docs
-  # under 1,400 s, judged from the next complete run's jobs API and shard logs.
-  #
-  # EIGHTEEN SHARDS, CUT FROM ONE LINE (hosted run 48298372495). The prediction failed again:
-  # shards 11, 14 and 15 were cancelled at the limit and the thirteen that finished read 923 to
-  # 1,359 s of docs. Two causes. The deal handed whole crates heaviest first to the least loaded
-  # shard, so the last crates left shards a crate's weight apart (1,377 s against 1,160 at this
-  # run's rates). And a cancelled shard prints no per-crate line, so its crates kept their old
-  # weights run after run: the three cancelled shards held `wz-session-lwip`, `wz-session-mcu`,
-  # `wz-ap-demo` and `zenoh`, read at 21.9, 12.4, 15.1 and 28.9 s at least where the weights said
-  # less. The gate now lays the crates end to end and cuts the line into equal lengths (a shard
-  # carries its share and at most one configuration more), each shard writes its clock a
-  # configuration at a time, and a shard cut short prints it below. At this run's rates the
-  # configurations are some 19,200 s of docs: sixteen shards would carry 1,213 s each and leave a
-  # quarter-slower runner no room, eighteen carry 1,058 to 1,077 s. PREDICTION: no shard
-  # cancelled, every shard's docs under 1,300 s, judged from the next complete run's jobs API and
-  # shard logs.
+  # DEALT BY CRATE, AND THE COUNT DERIVED. The gate lays the crates end to end, each its configurations
+  # at its measured seconds, and cuts the line into equal lengths, so a crate's dependencies are checked
+  # in one shard and none carries more than its share and one configuration. The seconds are the layer's
+  # record of times (deploy/test-sets/times), said after each configuration, so a shard cut short has
+  # said what it read. deploy/test-sets/shards/C1bzr.txt holds the count (scripts/lib/test_sets.py, "The
+  # jobs of a sharded lane"), which the plan job reads; this file states none.
   reduced-docs:
-    name: reduced-configuration docs (Layer C1bzr, shard ${{ matrix.shard }}/18)
+    name: reduced-configuration docs (Layer C1bzr, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'reduced-docs')) }}
     runs-on: ubuntu-22.04
@@ -2722,11 +2653,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+        shard: ${{ fromJSON(needs.plan.outputs.docs_shards) }}
     env:
       WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
       WZ_TRACED_ROW: ${{ matrix.shard }}
-      WZ_DOCS_SHARDS: "18"
+      WZ_DOCS_SHARDS: ${{ strategy.job-total }}
       WZ_DOCS_SHARD: ${{ matrix.shard }}
     steps:
       - name: Give the tools' pools the runner's CPUs
@@ -2810,6 +2741,10 @@ jobs:
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
+      - name: Weigh the crates by the layer's time record
+        # By the tier a hosted runner's times are named by, as the census's units are weighed.
+        run: python3 -I scripts/lib/test_sets.py --timed C1bzr --tier "hosted-$ImageOS" > "$RUNNER_TEMP/c1bzr-times"
+
       - name: Prerequisites ready
         id: ready
         run: echo "every prerequisite of this job's lanes passed"
@@ -2822,19 +2757,9 @@ jobs:
 
       - name: Layer C1bzr — the docs resolve without each feature (this shard)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('reduced-docs/C1bzr/{0}', matrix.shard)) }}
+        env:
+          WZ_DOCS_SECONDS: ${{ runner.temp }}/c1bzr-times
         run: bash scripts/run-ci.sh --layer C1bzr
-
-      - name: The clock of a shard cut short
-        # A shard that wrote no findings did not finish, and printed no per-crate line: its
-        # clock, a line per configuration it documented, is what `reduced_docs_gate.py weights`
-        # reads from this log, so the crates that made it slow weigh what they took.
-        if: always()
-        shell: bash
-        run: |
-          dir=target/c1bzr
-          if [[ ! -f "$dir/shard-${{ matrix.shard }}.json" && -f "$dir/shard-${{ matrix.shard }}.clock" ]]; then
-            cat "$dir/shard-${{ matrix.shard }}.clock"
-          fi
 
       - name: Hand this shard's findings to the settle job
         # `always()`: a shard that found something above the ledger still measured,
@@ -3236,6 +3161,11 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
+      - name: Set up Python (the parser of Python is held to CPython 3.12's own)
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: .github/python-version
+
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
@@ -3601,8 +3531,8 @@ jobs:
           path: target/zenohd-shm
           key: ${{ steps.zenohd-shm-cache.outputs.cache-primary-key }}
 
-      - name: Restore the zenohd the interop job built
-        # A READER of the entry `interop` of ci.yml saves: its paths and its key, whole, since a cache
+      - name: Restore the zenohd the router job built
+        # A READER of the entry `router` of ci.yml saves: its paths and its key, whole, since a cache
         # is found by both. One leg of Layer C1cc dials this router; where none is kept the lane
         # builds it as that job does, and it is saved after the lane.
         id: zenohd-cache
@@ -4116,46 +4046,124 @@ jobs:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   # ─────────────────────────────────────────────────────────────────
-  # OPEN-DEBT ITEM 898 — Layer E, taken out of `e2e-demo` so that job's budget
-  # margin holds. The measurement, the reason for the cut and the figures for
-  # the other half are in the comment above `e2e-demo`; this is this half.
+  # Layer E in its two halves, a job each (`WZ_E_PART`), out of `e2e-demo` so that job's budget
+  # margin holds (open-debt item 898). This one runs wz-ap-demo and the other wz binaries against
+  # zenoh-pico's programs; `e2e-pico-library` below runs the programs linked to wz's builds of the
+  # pico C library. Each builds what its own tests read and nothing of the other's: together in one
+  # job, the builds alone were 540 of its 1080 s (run 52742403083, cancelled at the limit with every
+  # leg ended). `layer_e_oracle_scope_gate.py` holds the two jobs to the lane's halves.
+  # They provision no zenoh-c and no zenohd: `capi-c-arms` and Layer Z have them.
   #
-  # WHAT IT IS. The wz-ap-demo round-trip against the zenoh-pico CLI, plus every
-  # other binary-dep fixture in `wz-integration-tests` that Layer E's
-  # `--ignored` sweep picks up. It provisions exactly what the job it left
-  # provisioned for it: the pico CLI, the default demo, and the RocksDB engine
-  # the integration tests link. It provisions no zenoh-c and no zenohd, as
-  # before (the R3100 pico-listener row moved to `capi-c-arms` for that reason).
-  #
-  # BUDGET, derived from the same three runs as the other half. Layer E alone is
-  # 284s, 295s and 304s of wall time; with 103s, 161s and 406s of setup before it
-  # (checkout, apt, toolchain, caches, the engine, the pico CLI and the demo
-  # build) the job costs 387s and 456s warm, and 710s on the run whose RocksDB
-  # engine was rebuilt. The floor at 30% needs a budget no larger than 1290s
-  # (387 / 0.30); the alarm at 90% needs one no smaller than 789s (710 / 0.90).
-  # 18 minutes (1080s) puts the three runs at 36%, 42% and 66%, with the floor
-  # at 324s and the alarm at 972s. 20 minutes would have put the cold-engine run
-  # at 59% and the fastest warm run at 32%, 27 seconds above the floor, which is
-  # how this workflow's jobs have been made to red on noise before (R311y892).
-  # Before the split that cold-engine run was 848s of 900s (94%); it is now 710s
-  # of 1080s here (66%) and 535s of 660s in `e2e-demo` (81%), the two halves
-  # having paid the setup once each.
-  #
-  # WHAT THE FIRST RUN COSTS, and it is not measured. The Swatinem key below is
-  # new, so the first hosted run compiles the third-party dependencies cold,
-  # which `e2e-demo` (the keeper of the warm entry) does not. There is no
-  # number for that here; 1080s leaves 585s between the warm run and the alarm
-  # for it, and the margin step reports where it lands. If it lands past the
-  # alarm once, that is the cold cache and not this budget, and the second run
-  # is the one to read.
+  # BUDGET. 18 minutes, the limit the undivided job had; the margin step reads each half against it.
   e2e-demo-pico:
-    name: demo-spawning pico e2e lane (Layer E)
+    name: demo-spawning pico e2e lane (Layer E, the demo half)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'e2e-demo-pico')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 18
     env:
       WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_E_PART: demo
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Budget stamp — start this job's own clock
+        # Same reason the `ci` job stamps: `timeout-minutes` measures from when
+        # the job starts, and the margin gate has to measure the same interval
+        # or it is grading something else.
+        run: date +%s > "$RUNNER_TEMP/wz_job_start"
+
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Restore apt archives (R311y882 — keep the mirror off the path)
+        # See the `e2e-demo` copy for why this cache exists and why its RESTORE
+        # and SAVE are split. Keyed per JOB, so this job's first run is cold.
+        id: apt-archives
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}
+          restore-keys: |
+            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}-
+
+      - name: Install system dependencies
+        # The package list `e2e-demo` carries: the integration tests link the
+        # RocksDB engine, the pico CLI build needs cmake, and bindgen needs
+        # clang. No `libxml2-dev` (R3009): only the jobs that run `xtask` do.
+        run: |
+          bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
+
+      - name: Save apt archives
+        # See the `feature-gates` copy for why `always()` and why the dirty gate.
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      # No rust-cache in this job, for the reason `e2e-demo` records.
+      - name: Reuse the RocksDB native engine across feature sets
+        uses: ./.github/actions/rocksdb-engine
+
+      # The build options of zenoh-pico's arms are the build configuration reader's
+      # (`wz_config.py --pico-arm-options`), which needs the pinned Kconfig interpreter.
+      - name: The pinned Kconfig interpreter
+        uses: ./.github/actions/kconfig-interpreter
+
+      - name: Build zenoh-pico CLI binaries (Layer E dep)
+        # Layer E spawns target/zenoh-pico-cli/z_put against the wz-ap-demo
+        # binary's TCP --listen endpoint. Built from the vendored submodule;
+        # the Swatinem cache covers `. -> target` only, so this is every run.
+        run: bash scripts/build-zenoh-pico-cli.sh
+
+      - name: Build wz-ap-demo binary (Layer E dep)
+        run: (cd crates && cargo build -p wz-ap-demo)
+
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
+      - name: Layer E — wz-ap-demo round-trip vs zenoh-pico z_put
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'e2e-demo-pico/E') }}
+        run: bash scripts/run-ci.sh --layer E
+
+      - name: Budget margin — this job may not approach its timeout in silence
+        # 1080s to match `timeout-minutes: 18`; the two numbers are one fact, so
+        # move that and move this.
+        if: always()
+        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1080 90 30 '${{ job.status }}'
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
+  # Layer E's other half (`e2e-demo-pico` above): what a C program sees of wz's pico library and of
+  # zenoh-pico's, each compiled against and linked to both, and upstream's example programs on wz's.
+  e2e-pico-library:
+    name: wz's pico C library against zenoh-pico's (Layer E, the library half)
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'e2e-pico-library')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_E_PART: library
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -4211,13 +4219,9 @@ jobs:
         uses: ./.github/actions/kconfig-interpreter
 
       - name: Build zenoh-pico CLI binaries (Layer E dep)
-        # Layer E spawns target/zenoh-pico-cli/z_put against the wz-ap-demo
-        # binary's TCP --listen endpoint. Built from the vendored submodule;
-        # the Swatinem cache covers `. -> target` only, so this is every run.
+        # The library the programs are compared on, and the CLI programs some of them talk to. Built
+        # from the vendored submodule, every run.
         run: bash scripts/build-zenoh-pico-cli.sh
-
-      - name: Build wz-ap-demo binary (Layer E dep)
-        run: (cd crates && cargo build -p wz-ap-demo)
 
       - name: Prerequisites ready
         id: ready
@@ -4229,8 +4233,8 @@ jobs:
           echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
           exit 1
 
-      - name: Layer E — wz-ap-demo round-trip vs zenoh-pico z_put
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'e2e-demo-pico/E') }}
+      - name: Layer E — the programs linked to wz's pico C library and to zenoh-pico's
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'e2e-pico-library/E') }}
         # The lane holds wz's build of pico's default arm to configs/zenoh-pico_defconfig,
         # which the one pinned Kconfig interpreter (kconfiglib, pinned by version and hash)
         # resolves.
@@ -4240,8 +4244,7 @@ jobs:
 
       - name: Budget margin — this job may not approach its timeout in silence
         # 1080s to match `timeout-minutes: 18`; the two numbers are one fact, so
-        # move that and move this. The floor is 30% on the same rule as the
-        # other half: the numbers above are what this job was measured to cost.
+        # move that and move this.
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1080 90 30 '${{ job.status }}'
 

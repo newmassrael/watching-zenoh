@@ -715,6 +715,10 @@ mod place {
         type Error = ();
         type Carried = wz_runtime_coop::erased_socket::Present;
 
+        fn lost_cause_of(_: &()) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
+
         fn ends(&self) -> StreamEnds<'_> {
             let (_, [local, peer], _) = self.0;
             StreamEnds::Ip {
@@ -895,6 +899,10 @@ mod over_memory {
         type Carried = wz_runtime_coop::erased_socket::Present;
 
         const WRITES_NOW: bool = true;
+
+        fn lost_cause_of(error: &Infallible) -> wz_session_core::link::LostCause {
+            match *error {}
+        }
 
         fn ends(&self) -> StreamEnds<'_> {
             let end = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447);
