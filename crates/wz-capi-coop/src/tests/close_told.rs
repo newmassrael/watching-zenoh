@@ -50,6 +50,17 @@ use crate::engine::EngineHold;
 ))]
 use crate::CoopConfig;
 
+/// What each call beside the close is told, against what the peer heard of it.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "declare",
+    feature = "interest-answer",
+    feature = "liveliness",
+    feature = "query",
+    feature = "queryable"
+))]
+mod calls;
+
 /// `beside` made on a thread of its own as the session closes, once it stands: its peer reads the
 /// session's Close whichever comes first.
 fn closed_beside(ready: fn(&Sim), beside: fn(&IpEngine)) {

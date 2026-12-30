@@ -934,8 +934,9 @@ impl<W: WordCell> RxConduitWords<W> {
     /// or passed: `since` lies further behind the one it admitted last. Read over the whole ring, so a
     /// `since` more than half of it behind is not taken for one ahead.
     #[cfg(all(
-        feature = "codec-frame",
-        any(test, all(feature = "storage-profile", feature = "session-unicast"))
+        feature = "storage-profile",
+        feature = "session-unicast",
+        feature = "codec-frame"
     ))]
     pub(crate) fn follows(&self, priority: crate::qos::Priority, since: Sn, sn: Sn) -> bool {
         let Some(last) = self.select(priority).row().reliable else {
@@ -2272,7 +2273,11 @@ mod tests {
     /// Of two numbers behind the one a channel admitted last, the one nearer to it follows the other,
     /// across the seam of the ring and where the older lies more than half of it behind; none follows
     /// itself. Turned red by a half-window read of the two (`precedes`).
-    #[cfg(feature = "codec-frame")]
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "session-unicast",
+        feature = "codec-frame"
+    ))]
     #[test]
     fn a_number_follows_another_as_it_lies_nearer_to_the_last_admitted() {
         use crate::qos::Priority;

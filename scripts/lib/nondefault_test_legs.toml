@@ -1272,6 +1272,31 @@
 "wz-capi-coop:engine::filter_scope::tests:::d050a176" = "wz-capi-coop|hook|engine::filter_scope::tests::|"
 "wz-capi-coop:engine::filter_scope::tests:::d050a176 publish-target" = ""
 
+# A session that holds a group beside its links and asks for no token (no `liveliness` of either
+# kind), with the engine's own machines and without: the engine's library is built so by these legs
+# alone, where a get's row holds the bits of a group's members in the one byte it had to spare.
+"wz-capi-coop:engine::get:::1f055f88" = "wz-capi-coop|hook|engine::get::|"
+"wz-capi-coop:engine::get:::1f055f88 driven-reader" = ""
+"wz-capi-coop:engine::get:::1f055f88 group-host" = ""
+"wz-capi-coop:engine::get:::1f055f88 listen" = ""
+"wz-capi-coop:engine::get:::1f055f88 multicast-beside-unicast" = ""
+"wz-capi-coop:engine::get:::1f055f88 query" = ""
+"wz-capi-coop:engine::get:::1f055f88 queryable" = ""
+"wz-capi-coop:engine::get:::1f055f88 read-team" = ""
+"wz-capi-coop:engine::get:::1f055f88 ticker" = ""
+"wz-capi-coop:engine::get:::1f055f88 wz-session-core/limits-zenoh" = ""
+"wz-capi-coop:engine::get:::c14bfab0" = "wz-capi-coop|hook|engine::get::|"
+"wz-capi-coop:engine::get:::c14bfab0 advanced" = ""
+"wz-capi-coop:engine::get:::c14bfab0 driven-reader" = ""
+"wz-capi-coop:engine::get:::c14bfab0 group-host" = ""
+"wz-capi-coop:engine::get:::c14bfab0 listen" = ""
+"wz-capi-coop:engine::get:::c14bfab0 multicast-beside-unicast" = ""
+"wz-capi-coop:engine::get:::c14bfab0 query" = ""
+"wz-capi-coop:engine::get:::c14bfab0 queryable" = ""
+"wz-capi-coop:engine::get:::c14bfab0 read-team" = ""
+"wz-capi-coop:engine::get:::c14bfab0 ticker" = ""
+"wz-capi-coop:engine::get:::c14bfab0 wz-session-core/limits-zenoh" = ""
+
 # The session's half of a node's gossip on a node that routes, whose router and not its own table
 # holds the locators a dial that ended goes on to (`engine::gossip::tests::`).
 "wz-capi-coop:engine::gossip:::00bb9cbb" = "wz-capi-coop|hook|engine::gossip::|"
@@ -2608,6 +2633,20 @@
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 query" = ""
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 queryable" = ""
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 time-base" = ""
+
+# What a call beside the session's close is told, against what its peer heard, over the world's
+# stream and over the links of a program's own transport (`app-transport`), whose holds another
+# thread's sends wait in. Scope `lane`: some two hundred seconds of searches.
+"wz-capi-coop:tests::close_told::calls:::960cdcb7" = "wz-capi-coop|lane|tests::close_told::calls::|"
+"wz-capi-coop:tests::close_told::calls:::960cdcb7 app-transport" = ""
+"wz-capi-coop:tests::close_told::calls:::960cdcb7 connectivity" = ""
+"wz-capi-coop:tests::close_told::calls:::960cdcb7 declare" = ""
+"wz-capi-coop:tests::close_told::calls:::960cdcb7 interest-answer" = ""
+"wz-capi-coop:tests::close_told::calls:::960cdcb7 listen" = ""
+"wz-capi-coop:tests::close_told::calls:::960cdcb7 liveliness" = ""
+"wz-capi-coop:tests::close_told::calls:::960cdcb7 model" = ""
+"wz-capi-coop:tests::close_told::calls:::960cdcb7 query" = ""
+"wz-capi-coop:tests::close_told::calls:::960cdcb7 queryable" = ""
 
 # The walks that let the rows of a closed session go, two at once, which only a build whose tests
 # sit as the session's reader (`connectivity`) compiles. Scope `lane`.

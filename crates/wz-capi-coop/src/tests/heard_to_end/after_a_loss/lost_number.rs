@@ -428,6 +428,53 @@ fn passes(sim: &Sim, engine: &IpEngine, ms: u64) {
     }
 }
 
+/// Each message let go of for a number nobody said the key of is counted once, whatever its kind and
+/// however often the number is named, whether or not anything of the session would have heard it; it is
+/// no message the session lost on its way out, and the link's end takes nothing of the count. The
+/// CONTROL is the number once its key is said, which counts nothing. Turned red by a message let go of
+/// past the one place that counts it (`Session::number_unread`), or by a count of the link's.
+#[cfg(feature = "link-facts")]
+#[test]
+fn each_message_of_a_number_nobody_said_is_counted_once() {
+    use wz_capi_port::SessionApi;
+    let counts = |engine: &IpEngine| {
+        let counts = SessionApi::session_link_counts(engine);
+        (counts.unread_key_lost, counts.messages_lost_since_open)
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (engine, peer) = dialled_a_silent(&sim, ReliableGapReconnect::Off, WhatAmI::Peer);
+        assert_eq!(counts(&engine), (0, 0), "(seed {seed:#x})");
+        let kinds = [
+            "push",
+            "push",
+            "request",
+            "subscriber",
+            "queryable",
+            "token",
+        ];
+        for (before, kind) in (0..).zip(kinds) {
+            says(&sim, &engine, &peer, by_number(kind));
+            assert_eq!(counts(&engine), (before + 1, 0), "{kind} (seed {seed:#x})");
+        }
+        let del = wz_session_core::push_build::build_push_del_aliased(NUMBER, None);
+        let del = NetworkMessage::Push(Box::new(del.expect("a delete")));
+        says(&sim, &engine, &peer, del);
+        assert_eq!(counts(&engine), (7, 0), "a delete (seed {seed:#x})");
+        let heard = hears(&engine);
+        sim.rest(&engine);
+        peer.send(Command::DeclareKeyexpr(NUMBER, KEY));
+        says(&sim, &engine, &peer, by_number("push"));
+        assert_eq!(taken(&heard), [(KEY.to_owned(), 1)], "(seed {seed:#x})");
+        assert_eq!(counts(&engine), (7, 0), "CONTROL (seed {seed:#x})");
+        peer.send(Command::Close);
+        sim.rest(&engine);
+        assert_eq!(engine.faces_up(), 0, "(seed {seed:#x})");
+        assert_eq!(counts(&engine), (7, 0), "its link gone (seed {seed:#x})");
+        SessionDrive::close(&*engine);
+    });
+}
+
 /// How often `peer` was asked for the key of `number`.
 fn asked(peer: &StandIn, number: ExprId) -> usize {
     peer.seen(|seen| {
@@ -839,7 +886,7 @@ fn a_lost_number_is_no_key_of_the_dictionary() {
             };
             let holds = |host, dials| {
                 let ids = crate::OpenKeyIds::shared(ids.clone());
-                node(host, 0xb1, dials, policy.clone(), ids)
+                node(host, 0xb1, dials, policy, ids)
             };
             let numbers = |host, dials| {
                 let policy = policy_of(ReliableGapReconnect::Off);

@@ -410,8 +410,9 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     ) -> Option<CountedFace>;
 
     /// Add to `counts` what the session counts beside its faces: the unicast links that went since
-    /// the open, and what each group's link lost in its join's life, each group once, however many
-    /// members it has.
+    /// the open, the messages whose key it could not read, what each group's link lost in its join's
+    /// life, each group once, however many members it has, and what every link and every join lost
+    /// since the open, those that ended among them.
     #[cfg(feature = "link-facts")]
     fn count_session(&self, counts: &mut wz_capi_port::SessionLinkCounts);
 
@@ -712,6 +713,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "link-facts")]
     fn count_session(&self, counts: &mut wz_capi_port::SessionLinkCounts) {
         counts.links_lost = self.engine.links_lost;
+        counts.unread_key_lost = self.engine.unread_key_lost;
+        let mut lost = self.engine.transport.links.messages_lost(&self.faces);
         #[cfg(feature = "link-loss-detail")]
         {
             counts.declared_links_lost = self.engine.declared_links_lost;
@@ -719,6 +722,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         for group in groups_of(&self.faces).joins() {
             counts.add_messages_lost(group.messages_lost_this_life());
+            lost = lost.saturating_add(group.messages_unretired());
             #[cfg(feature = "link-loss-detail")]
             {
                 counts.framed_data_lost_this_life = counts
@@ -726,6 +730,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .saturating_add(group.framed_data_lost_this_life());
             }
         }
+        counts.messages_lost_since_open = lost;
     }
 
     #[cfg(feature = "link-accessors")]
