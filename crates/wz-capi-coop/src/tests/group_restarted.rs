@@ -375,18 +375,20 @@ fn the_end_of_a_life_no_answer_names_comes_from_its_lease() {
 /// A node that starts again in place within its lease, and whose answer comes but for its end: what
 /// its old life said is told gone as that life's lease ends at the latest, whatever of the asks and
 /// answers is out by then, whenever in the lease it starts again. Turned red by a time to answer
-/// counted from anything but the last word of the old life (`MulticastDispatcher::begins`).
+/// counted in beats of the asks (`NodeDebt::former_ends`).
 #[test]
 fn a_life_whose_answer_lost_its_end_is_over_by_its_lease() {
     let mut wrong = Vec::new();
     for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
-        for part in 0..20 {
+        // The last is 10 ms ahead of the lease's end.
+        let parts = (0..20).map(|part| 7 + part * lease_ms / 20);
+        for past_ms in parts.chain([lease_ms - 10]) {
             for id in [None, Some(2)] {
                 let run = Run {
                     lease_ms,
                     new_at: OLD_AT,
                     comes: Comes::TwoDatagrams,
-                    past_ms: 7 + part * lease_ms / 20,
+                    past_ms,
                     stated: 1,
                     id,
                     asked: Asked::LosesEnd,

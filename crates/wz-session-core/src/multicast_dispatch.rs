@@ -134,7 +134,7 @@ use crate::wire_id::InterestId;
 use core::mem::MaybeUninit;
 use core::net::SocketAddr;
 use core::ptr::addr_of_mut;
-use core::sync::atomic::{AtomicU16, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU16, AtomicU32, AtomicU8, Ordering};
 
 #[cfg(all(feature = "group-key-form", wz_group_frames))]
 use crate::peer_list::Shown;
@@ -663,6 +663,10 @@ struct NodeDebt {
     /// answer ([`MulticastDispatcher::note_history_asked`]), and beside them [`Self::IN_VAIN`].
     #[cfg(feature = "liveliness-subscriber")]
     histories: AtomicU8,
+    /// When the lease of the life the node was in before it began again at its address ends, on the
+    /// session's clock cut to the word: what that life said ends then at the latest, wherever the asks
+    /// stand. 0 of none, or once it was answered for.
+    former: AtomicU32,
 }
 
 impl NodeDebt {
@@ -724,6 +728,7 @@ impl NodeDebt {
             beats: AtomicU8::new(0),
             #[cfg(feature = "liveliness-subscriber")]
             histories: AtomicU8::new(0),
+            former: AtomicU32::new(0),
         }
     }
 
@@ -749,6 +754,7 @@ impl NodeDebt {
             beats: AtomicU8::new(beats),
             #[cfg(feature = "liveliness-subscriber")]
             histories: AtomicU8::new(0),
+            former: AtomicU32::new(0),
         }
     }
 
@@ -884,6 +890,29 @@ impl NodeDebt {
         over
     }
 
+    /// The life the node was in is over at `ends_ms`, or as the one before it that is yet to end is.
+    fn former_ends(&self, now_ms: u64, ends_ms: u64) {
+        let ends_ms = self
+            .former_ms(now_ms)
+            .map_or(ends_ms, |held| held.min(ends_ms));
+        let ends_ms = ends_ms.min(now_ms.saturating_add(i32::MAX as u64));
+        // Odd, as 0 is of none.
+        self.former.store(ends_ms as u32 | 1, Ordering::Relaxed);
+    }
+
+    /// When the life the node was in before is over ([`Self::former`]).
+    fn former_ms(&self, now_ms: u64) -> Option<u64> {
+        let held = self.former.load(Ordering::Relaxed);
+        let away = held.wrapping_sub(now_ms as u32) as i32;
+        (held != 0).then(|| now_ms.saturating_add_signed(away.into()))
+    }
+
+    /// The life the node was in before is over: the host lets go of what it said.
+    fn former_over(&self) {
+        self.former.store(0, Ordering::Relaxed);
+        self.has(Self::OVER, true);
+    }
+
     /// Whether what the node declared ends by its answer alone ([`Self::DOUBTED`]).
     fn is_doubted(&self) -> bool {
         self.is(Self::DOUBTED)
@@ -995,6 +1024,9 @@ impl NodeDebt {
             self.has(left, true);
             #[cfg(feature = "liveliness-subscriber")]
             self.histories.fetch_and(!Self::IN_VAIN, Ordering::Relaxed);
+            if !self.is_doubted() {
+                self.former.store(0, Ordering::Relaxed);
+            }
         }
         self.step(Self::OWED, to);
         whole
@@ -3860,6 +3892,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     self.owes_join.owe(now_ms, true);
                 }
                 if let Some(ends_ms) = life_ends_ms {
+                    let ends_ms = self.debt_at(idx).map_or(ends_ms, |debt| {
+                        debt.former_ends(now_ms, ends_ms);
+                        debt.former_ms(now_ms).unwrap_or(ends_ms)
+                    });
+                    self.first_lapse_ms = self.first_lapse_ms.min(ends_ms);
                     let beat_ms = self.config.lease_ms / NodeDebt::PAUSE_OF_LEASE;
                     let beats = ends_ms.saturating_sub(now_ms).checked_div(beat_ms);
                     let beats = beats.unwrap_or(1).clamp(1, NodeDebt::PAUSE_OF_LEASE) as u8;
@@ -5083,6 +5120,20 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 ));
             }
             walk.first_lapse_ms = walk.first_lapse_ms.min(due_ms);
+            // The lease of a life that is over ends as a member's does, and not by the beats of the asks:
+            // one lost, or an answer, puts it off by nothing.
+            let former = slot
+                .debt
+                .former_ms(now_ms)
+                .filter(|_| !slot.debt.is_doubted());
+            if let Some(ends_ms) = former {
+                if now_ms >= ends_ms {
+                    slot.debt.former_over();
+                    self.owes_join.again.is_over();
+                } else {
+                    walk.first_lapse_ms = walk.first_lapse_ms.min(ends_ms);
+                }
+            }
             #[cfg(feature = "transport-keepalive")]
             {
                 let lease_ms = slot.rx.lease_ms().unwrap_or_default();
@@ -8834,6 +8885,40 @@ mod tests {
         assert!(!d.owes_tokens(), "CONTROL: nothing of it was lost");
         d.note_unread(0);
         assert!(d.owes_tokens(), "lost before it answered");
+    }
+
+    /// What a life that is over said ends with that life's lease wherever the asks stand, begun again
+    /// however late in it, and is let go of once: the walk of the leases tells it, and is due then. The
+    /// CONTROLs are the millisecond before, and one that ended its answer, whose life before is over by
+    /// that. Turned red by that end counted in beats of the asks (`NodeDebt::former_ends`).
+    #[test]
+    fn a_life_that_is_over_ends_with_its_lease() {
+        const HEARD_MS: u64 = 1_000;
+        for (again_ms, answers) in [(1_100, false), (5_990, false), (5_990, true)] {
+            let case = alloc::format!("again at {again_ms}, answers {answers}");
+            let mut d = running_dispatcher::<2>(5_000);
+            let at = |next| JoinBaseline {
+                next_sn_reliable: next,
+                ..sn0()
+            };
+            let _ = d.ingest_join(ZID_A, SRC_A, at(5), HEARD_MS);
+            d.note_joined(HEARD_MS, true);
+            let _ = d.ingest_join(ZID_A, SRC_A, at(0), again_ms);
+            let lease_ms = sn0().lease_ms;
+            let ends_ms = HEARD_MS + lease_ms + 1;
+            assert!(d.first_lapse_ms() <= ends_ms, "{case}");
+            if answers {
+                d.note_asked(false);
+                assert!(d.note_answered(0), "CONTROL: {case}");
+            }
+            assert_eq!(d.sweep(ends_ms - 1), 0, "it goes on, {case}");
+            assert_eq!(d.next_overdue(0), None, "CONTROL: {case}");
+            assert_eq!(d.sweep(ends_ms + 1), 0, "it goes on, {case}");
+            let over = (!answers).then_some(0);
+            assert_eq!(d.next_overdue(0), over, "{case}");
+            assert_eq!(d.takes_overdue().is_some(), !answers, "{case}");
+            assert_eq!(d.takes_overdue(), None, "told once, {case}");
+        }
     }
 
     /// A JOIN that states its next numbers by priority, as a node of zenoh's rules with QoS does over a
