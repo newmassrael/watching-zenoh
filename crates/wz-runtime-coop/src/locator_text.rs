@@ -379,25 +379,15 @@ pub fn parse_listen_locator(endpoint: &str) -> Result<Locator, DialRefused> {
     parse_endpoint::<true>(endpoint, true, true)
 }
 
-/// The text of `endpoint`, of which `view` is the reading, that its link is opened by: the text
-/// as it is written. What the engine keeps of an endpoint it dials or listens on, and what the
-/// bound of a locator's text is held to. `None` for a text whose form the build's rule refuses,
-/// its metadata or its config, which names no link ([`DialRefused::BadAddress`]); the form of a
-/// text whose link reads no key here is its reader's to judge.
-pub fn link_text<'a>(endpoint: &'a str, view: &EndpointView<'a>) -> Option<&'a str> {
-    // A `dtls/` link's config is its pre-shared key, which the host takes off and reads apart:
-    // the engine is handed the locator alone under either rule, and a config of a form the rule
-    // refuses names no link.
-    #[cfg(feature = "dtls")]
-    if view.scheme == Scheme::Dtls {
-        let read = config_extent(view.config, TLS_PSK_KEYS, PairRule::OF_THE_BUILD);
-        return (!read.malformed).then_some(view.locator);
-    }
+/// Whether the form of the endpoint `view` is the reading of is one the build's rule takes, its
+/// metadata and its config: one it refuses names no link ([`DialRefused::BadAddress`]). The form of
+/// a text whose link reads no key here ([`config_keys_of`]) is its reader's to judge.
+pub fn is_well_formed(view: &EndpointView<'_>) -> bool {
     if !PairRule::OF_THE_BUILD.is_pico() || config_keys_of(view.scheme).is_none() {
-        return Some(endpoint);
+        return true;
     }
     let read = config_extent(view.config, LinkKeys::NONE, PairRule::OF_THE_BUILD);
-    (!read.malformed && !metadata_malformed(view)).then_some(endpoint)
+    !read.malformed && !metadata_malformed(view)
 }
 
 /// Whether an open takes `endpoint` for the keys of its config: a key no reader of the build reads
@@ -417,30 +407,28 @@ pub fn admits_keys(endpoint: &str) -> bool {
     let read = match view.scheme {
         Scheme::Tls => tls_text_keys(),
         #[cfg(feature = "dtls")]
-        Scheme::Dtls => TLS_PSK_KEYS,
+        Scheme::Dtls => dtls_text_keys(),
         #[cfg(feature = "quic")]
         Scheme::Quic => quic_keys(),
         #[cfg(feature = "quic-datagram")]
         Scheme::QuicDatagram => quic_keys(),
-        // Its link reads one key by its own reader, which no set holds.
+        // Its link reads one key by its own reader, which no set holds, beside its statement's.
         Scheme::Unixpipe => {
             use wz_session_core::locator_grammar::{split_once_byte, UNIXPIPE_FILE_MASK_KEY};
             return view.admits_keys(LinkKeys::BUILT, &|pair: &str| {
                 split_once_byte(pair, b'=').is_some_and(|(key, _)| key == UNIXPIPE_FILE_MASK_KEY)
+                    || statement_keys().reads(pair)
             });
         }
         scheme => match config_keys_of(scheme) {
             Some(read) => read,
-            // Its link reads no config and refuses a text that states one.
+            // No link of the build opens it.
             None => return true,
         },
     };
-    #[cfg(all(feature = "dtls", feature = "stream-socket-buffers"))]
-    if dtls_leaves_buffers(&view) {
-        wz_session_core::diag_warn!(
-            "the endpoint {}: `so_sndbuf` and `so_rcvbuf` size no socket of the dtls transport",
-            view.locator
-        );
+    #[cfg(feature = "dtls")]
+    for key in dtls_leaves(&view).into_iter().flatten() {
+        view.tell_passed_over(key.name());
     }
     view.admits_keys(read, &|pair: &str| read.reads(pair))
 }
@@ -460,44 +448,73 @@ pub fn has_sealed_keys_alone(view: &EndpointView<'_>) -> bool {
     };
     let known = match view.scheme {
         #[cfg(feature = "dtls")]
-        Scheme::Dtls => TLS_PSK_KEYS,
+        Scheme::Dtls => dtls_text_keys(),
         _ => read,
     };
     view.admits_keys(known, &|pair: &str| read.reads(pair))
 }
 
-/// Whether `view` is a `tls/` endpoint of the `dtls` transport that states a buffer of its socket,
-/// which the host binds by the `dtls/` text of its address alone ([`dtls_address_of_tls`]).
-#[cfg(all(feature = "dtls", feature = "stream-socket-buffers"))]
-fn dtls_leaves_buffers(view: &EndpointView<'_>) -> bool {
-    use wz_session_core::locator_grammar::StreamBuffers;
-    let sized = || {
-        let read = read_link_config(view.config, tls_text_keys(), PairRule::OF_THE_BUILD);
-        read.row.buffers != StreamBuffers::NONE
+/// The keys the `tls/` endpoint of the `dtls` transport `view` is the reading of states that its
+/// `dtls/` link has no reader of: those of the socket of a stream. None of any other endpoint.
+#[cfg(feature = "dtls")]
+fn dtls_leaves(view: &EndpointView<'_>) -> [Option<LinkKey>; 5] {
+    let left = if tls_names_dtls(view) {
+        keys_off_the_row(view).without(MATERIAL_KEYS)
+    } else {
+        LinkKeys::NONE
     };
-    dtls_address_of_tls(view).is_some() && sized()
+    let words = read_link_config(view.config, left, PairRule::OF_THE_BUILD).words;
+    [
+        LinkKey::SoSndbuf,
+        LinkKey::SoRcvbuf,
+        LinkKey::Iface,
+        LinkKey::Bind,
+        LinkKey::Dscp,
+    ]
+    .map(|key| words.get(key).map(|_| key))
+}
+
+/// The keys of a sealed link's endpoint its host makes the link of: a certificate's and a pre-shared
+/// key's.
+const MATERIAL_KEYS: LinkKeys = TLS_MATERIAL_KEYS.and(TLS_PSK_KEYS);
+
+/// The keys of the `tls/` or the `dtls/` endpoint `view` is the reading of that the text its row
+/// holds leaves out: those of its material, which may be a secret or name a file by a path of any
+/// length and are no part of where the link goes, and of a `tls/` endpoint of the `dtls` transport
+/// every key of a `tls/` link its `dtls/` link has no reader of ([`tls_names_dtls`]).
+pub fn keys_off_the_row(view: &EndpointView<'_>) -> LinkKeys {
+    #[cfg(feature = "dtls")]
+    if tls_names_dtls(view) {
+        return tls_text_keys().without(link_keys(NamedLink::Dtls));
+    }
+    #[cfg(not(feature = "dtls"))]
+    let _ = view;
+    MATERIAL_KEYS
 }
 
 /// The keys of a `tls/` endpoint's config that a reader of the build reads: its link's and those
 /// of the material the link is made of.
 pub fn tls_text_keys() -> LinkKeys {
-    link_keys(NamedLink::Ip(LinkProto::Tls))
-        .and(TLS_MATERIAL_KEYS)
-        .and(TLS_PSK_KEYS)
+    link_keys(NamedLink::Ip(LinkProto::Tls)).and(MATERIAL_KEYS)
 }
 
-/// The address of the `tls/` endpoint `view` is the reading of, whose transport is `dtls`
-/// (`wz_session_core::locator_grammar::TRANSPORT_KEY`): the link it names is the `dtls/` one of
-/// that address, whose text the engine keeps in place of the `tls/` one, so the endpoint's key is
-/// found by it. Its config is read as a `tls/` link's material is, by the build's rule. `None` for
-/// any other text, one whose transport is `tls` or none among them.
+/// The keys of a `dtls/` endpoint's config that a reader of the build reads: its link's and those of
+/// the pre-shared key the link is made of.
 #[cfg(feature = "dtls")]
-pub fn dtls_address_of_tls<'a>(view: &EndpointView<'a>) -> Option<&'a str> {
-    if view.scheme != Scheme::Tls {
-        return None;
+fn dtls_text_keys() -> LinkKeys {
+    link_keys(NamedLink::Dtls).and(TLS_PSK_KEYS)
+}
+
+/// Whether `view` is a `tls/` endpoint whose transport is `dtls`
+/// (`wz_session_core::locator_grammar::TRANSPORT_KEY`): the link it names is the `dtls/` one of its
+/// address, whose text the engine keeps in place of the `tls/` one, so the endpoint's key is found
+/// by it. Its config is read as a `tls/` link's material is, by the build's rule.
+#[cfg(feature = "dtls")]
+pub fn tls_names_dtls(view: &EndpointView<'_>) -> bool {
+    view.scheme == Scheme::Tls && {
+        let read = read_link_config(view.config, tls_text_keys(), PairRule::OF_THE_BUILD);
+        read.words.get(LinkKey::Transport) == Some("dtls")
     }
-    let read = read_link_config(view.config, tls_text_keys(), PairRule::OF_THE_BUILD);
-    (read.words.get(LinkKey::Transport) == Some("dtls")).then_some(view.address)
 }
 
 /// The keys of a `#config` span the one reading of an endpoint of `scheme` reads by the build's
@@ -509,8 +526,14 @@ pub fn config_keys_of(scheme: Scheme) -> Option<LinkKeys> {
         Scheme::Tls => link_keys(NamedLink::Ip(LinkProto::Tls)),
         #[cfg(feature = "ws")]
         Scheme::Ws => link_keys(NamedLink::Ws),
+        #[cfg(feature = "dtls")]
+        Scheme::Dtls => link_keys(NamedLink::Dtls),
         #[cfg(feature = "serial")]
         Scheme::Serial => serial_keys(),
+        #[cfg(feature = "unixsock-stream")]
+        Scheme::UnixsockStream => statement_keys(),
+        #[cfg(feature = "vsock")]
+        Scheme::Vsock => statement_keys(),
         _ => return None,
     })
 }
@@ -593,9 +616,9 @@ fn reading(endpoint: &str, opens: bool) -> Reading<'_> {
         // (`link_keys`).
         #[cfg(feature = "ws")]
         Scheme::Ws => NamedLink::Ws,
-        // A DTLS link is reached at a socket address as a UDP one is. Its keys are its endpoint's
-        // config, read by the host that opens its sessions and not by this reader, which takes no
-        // `#` part of it (`reads_config`).
+        // A DTLS link is reached at a socket address as a UDP one is. Its pre-shared key is read by
+        // the host that opens its sessions and taken off the text this reader is handed, so one
+        // left in it is a key no link reads.
         #[cfg(feature = "dtls")]
         Scheme::Dtls => NamedLink::Dtls,
         #[cfg(feature = "serial")]
@@ -655,12 +678,6 @@ fn take_parts(
     link: NamedLink,
     opens: bool,
 ) -> Result<(), DialRefused> {
-    // A `dtls/` link's config is its pre-shared key, the host's, which it takes off before the
-    // engine reads the text: a text that still holds one is left to the IP reader to refuse.
-    #[cfg(feature = "dtls")]
-    if matches!(link, NamedLink::Dtls) && !view.config.is_empty() {
-        return Ok(());
-    }
     // zenoh's endpoint has no empty part, and a build of its rule that honours no metadata reads
     // none: what is left of the text is the IP reader's to refuse.
     if !PairRule::OF_THE_BUILD.is_pico() {
@@ -838,7 +855,7 @@ fn link_keys(link: NamedLink) -> LinkKeys {
         #[cfg(feature = "quic")]
         NamedLink::Quic(_) => LinkKeys::NONE,
         #[cfg(feature = "dtls")]
-        NamedLink::Dtls => LinkKeys::NONE,
+        NamedLink::Dtls => batches,
     }
 }
 
@@ -881,7 +898,7 @@ enum MetadataReader {
     /// A link that reads none of the span's keys itself: what it offers is the QoS band and
     /// class alone, read by the transport whatever the protocol.
     Link,
-    /// A `udp/` link, which carries no reliable class (upstream's reliable UDP link).
+    /// A `udp/` or a `dtls/` link, which carries no reliable class (upstream's reliable UDP link).
     Udp,
     /// A `quic/` link, which reads the class (`rel`) and how it carries its frames
     /// (`multistream`, `mixed_rel`) itself (`quic_carriage`).
@@ -892,10 +909,11 @@ enum MetadataReader {
 /// The reader of the `?metadata` span of an IP scheme's text on `link`.
 #[cfg(feature = "endpoint-metadata")]
 fn metadata_reader(link: NamedLink) -> MetadataReader {
-    if matches!(link, NamedLink::Ip(LinkProto::Udp)) {
-        MetadataReader::Udp
-    } else {
-        MetadataReader::Link
+    match link {
+        NamedLink::Ip(LinkProto::Udp) => MetadataReader::Udp,
+        #[cfg(feature = "dtls")]
+        NamedLink::Dtls => MetadataReader::Udp,
+        _ => MetadataReader::Link,
     }
 }
 
@@ -1022,16 +1040,25 @@ fn tell_passed_over(key: &str) -> bool {
     true
 }
 
-/// What a link whose text names no socket address reads past its locator: its `?metadata` span
-/// ([`metadata_part`]), and whether a part is left that no reader took, a `#config` part or a
-/// bare `?` or `#`, which the link refuses as one it does not read.
+/// Read what a link whose text names no socket address reads past its locator: its `?metadata` span
+/// ([`metadata_part`]) and of its `#config` the keys of its statement ([`statement_keys`]), any
+/// other key passed over, which the open tells ([`admits_keys`]). A bare `?` or `#` is
+/// [`DialRefused::Unsupported`].
 #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
-fn tail_past_metadata(view: &EndpointView<'_>) -> Result<bool, DialRefused> {
-    if view.metadata.is_empty() {
-        return Ok(view.tail);
+fn read_past_locator(view: &EndpointView<'_>) -> Result<(), DialRefused> {
+    if !view.metadata.is_empty() {
+        metadata_part(view.metadata, MetadataReader::Link)?;
+    } else if view.tail && view.config.is_empty() {
+        return Err(DialRefused::Unsupported);
     }
-    metadata_part(view.metadata, MetadataReader::Link)?;
-    Ok(!view.config.is_empty())
+    let read = read_link_config(view.config, statement_keys(), PairRule::OF_THE_BUILD);
+    if read.malformed {
+        return Err(DialRefused::BadAddress);
+    }
+    if read.bad.is_some() {
+        return Err(DialRefused::BadValue);
+    }
+    Ok(())
 }
 
 /// The reading of a QUIC endpoint's text, `datagrams` where its scheme names the link of
@@ -1236,15 +1263,12 @@ fn unixpipe_endpoint(endpoint: &str) -> Result<Locator, DialRefused> {
 /// (`io/zenoh-links/zenoh-link-unixsock_stream/src/lib.rs` @
 /// `pub fn get_unix_path_as_string(address: Address<'_>) -> String {`). An empty path, or one
 /// longer than a row of the build names after the scheme ([`UnixsockPath`]), is
-/// [`DialRefused::BadAddress`]. Upstream's link reads no config key, so a `#` part is
-/// [`DialRefused::Unsupported`], as on every IP scheme here; a `?metadata` span is read as on
-/// every scheme ([`tail_past_metadata`]). A listener reads the same text: a path has no port for
-/// the stack to choose.
+/// [`DialRefused::BadAddress`]. What follows the path is read as of every link no socket address
+/// names ([`read_past_locator`]). A listener reads the same text: a path has no port for the stack
+/// to choose.
 #[cfg(feature = "unixsock-stream")]
 fn unixsock_endpoint(view: &EndpointView<'_>) -> Result<Locator, DialRefused> {
-    if tail_past_metadata(view)? {
-        return Err(DialRefused::Unsupported);
-    }
+    read_past_locator(view)?;
     let path = UnixsockPath::new(view.address).ok_or(DialRefused::BadAddress)?;
     Ok(Locator::UnixsockStream(UnixsockLocator { path }))
 }
@@ -1254,18 +1278,15 @@ fn unixsock_endpoint(view: &EndpointView<'_>) -> Result<Locator, DialRefused> {
 /// wildcard, as upstream's link reads the address
 /// (`io/zenoh-links/zenoh-link-vsock/src/unicast.rs` @
 /// `pub fn get_vsock_addr(address: Address<'_>) -> ZResult<VsockAddr> {`). An address of any
-/// other shape is [`DialRefused::BadAddress`]; a `#` part is [`DialRefused::Unsupported`], as on
-/// every IP scheme here, and a `?metadata` span is read as on every scheme
-/// ([`tail_past_metadata`]). A listener reads the same text: a port of `VMADDR_PORT_ANY` is the
-/// kernel's to choose.
+/// other shape is [`DialRefused::BadAddress`]; what follows the address is read as of every link no
+/// socket address names ([`read_past_locator`]). A listener reads the same text: a port of
+/// `VMADDR_PORT_ANY` is the kernel's to choose.
 #[cfg(feature = "vsock")]
 fn vsock_endpoint(view: &EndpointView<'_>) -> Result<Locator, DialRefused> {
     use wz_session_core::locator::{
         VMADDR_CID_ANY, VMADDR_CID_HOST, VMADDR_CID_HYPERVISOR, VMADDR_CID_LOCAL, VMADDR_PORT_ANY,
     };
-    if tail_past_metadata(view)? {
-        return Err(DialRefused::Unsupported);
-    }
+    read_past_locator(view)?;
     let (cid, port) = view
         .address
         .split_once(':')
@@ -1384,6 +1405,42 @@ mod tests {
         std::assert!(!admits_keys(late));
     }
 
+    /// The waits between the tries of an endpoint are taken off the text of every link of the build,
+    /// each reading to the link its bare text names, where the build states the times of a link:
+    /// zenoh reads them off every endpoint
+    /// (`commons/zenoh-config/src/connection_retry.rs` @ `if let Some(endpoint) = endpoint {`).
+    /// Turned red by a link whose text refuses them.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn the_waits_of_an_endpoint_are_taken_on_every_link() {
+        for bare in [
+            "udp/127.0.0.1:7447",
+            "tcp/127.0.0.1:7447",
+            "tls/127.0.0.1:7447",
+            #[cfg(feature = "ws")]
+            "ws/127.0.0.1:7447",
+            #[cfg(feature = "dtls")]
+            "dtls/127.0.0.1:7447",
+            #[cfg(feature = "quic")]
+            "quic/127.0.0.1:7447",
+            #[cfg(feature = "serial")]
+            "serial//dev/ttyS0",
+            #[cfg(feature = "unixpipe")]
+            "unixpipe//tmp/wz",
+            #[cfg(feature = "unixsock-stream")]
+            "unixsock-stream//tmp/wz.sock",
+            #[cfg(feature = "vsock")]
+            "vsock/3:7447",
+        ] {
+            let stated = std::format!("{bare}#retry_period_init_ms=250;retry_period_max_ms=4000");
+            let read = parse_locator(bare);
+            std::assert!(read.is_ok(), "CONTROL: {bare}");
+            std::assert_eq!(parse_locator(&stated), read, "{stated}");
+            std::assert_eq!(parse_listen_locator(&stated), read, "{stated}");
+            std::assert!(admits_keys(&stated), "{stated}");
+        }
+    }
+
     /// A `tls/` endpoint whose transport is `dtls` names the `dtls/` link of its address, whatever
     /// key of its material or its pre-shared key stands before the transport; one whose transport
     /// is `tls` or none, and an endpoint of another scheme, name none. Turned red by a transport
@@ -1392,36 +1449,53 @@ mod tests {
     #[cfg(feature = "dtls")]
     #[test]
     fn a_tls_endpoint_of_the_dtls_transport_names_the_dtls_link_of_its_address() {
-        for (endpoint, address) in [
+        for (endpoint, named) in [
             (
                 "tls/127.0.0.1:7448#psk=000102030405060708090a0b0c0d0e0f;psk_identity=n;transport=dtls",
-                Some("127.0.0.1:7448"),
+                true,
             ),
-            ("tls/[::1]:9000?rel=0#transport=dtls", Some("[::1]:9000")),
-            ("tls/127.0.0.1:7448#transport=tls;psk_identity=n", None),
-            ("tls/127.0.0.1:7448#psk_identity=n", None),
-            ("dtls/127.0.0.1:7448#transport=dtls", None),
-            ("udp/127.0.0.1:7448#transport=dtls", None),
+            ("tls/[::1]:9000?rel=0#transport=dtls", true),
+            ("tls/127.0.0.1:7448#transport=tls;psk_identity=n", false),
+            ("tls/127.0.0.1:7448#psk_identity=n", false),
+            ("dtls/127.0.0.1:7448#transport=dtls", false),
+            ("udp/127.0.0.1:7448#transport=dtls", false),
         ] {
-            std::assert_eq!(dtls_address_of_tls(&read_endpoint(endpoint)), address, "{endpoint}");
+            std::assert_eq!(tls_names_dtls(&read_endpoint(endpoint)), named, "{endpoint}");
         }
     }
 
-    /// A `tls/` endpoint of the `dtls` transport that states a buffer is told of it, as its socket is
-    /// not sized, and is taken all the same; one of the `tls` transport, whose stream is sized, one
-    /// that states none and one of a `udp/` link are not. Turned red by a buffer left unsaid.
-    #[cfg(all(feature = "dtls", feature = "stream-socket-buffers"))]
+    /// A `tls/` endpoint of the `dtls` transport is told of each key it states of its socket that its
+    /// link reads none of, and is taken all the same; the keys its link reads, one of the `tls`
+    /// transport, whose stream reads them, one that states none and one of a `udp/` link are not
+    /// told of. Turned red by a key of the socket left unsaid, or a wait told as one.
+    #[cfg(feature = "dtls")]
     #[test]
-    fn a_tls_endpoint_of_the_dtls_transport_is_told_of_the_buffers_it_leaves() {
+    fn a_tls_endpoint_of_the_dtls_transport_is_told_of_the_keys_it_leaves() {
+        const NONE: &[LinkKey] = &[];
         for (endpoint, left) in [
-            ("tls/127.0.0.1:7448#transport=dtls;so_rcvbuf=65536", true),
-            ("tls/127.0.0.1:7448#so_sndbuf=1;transport=dtls", true),
-            ("tls/127.0.0.1:7448#transport=dtls", false),
-            ("tls/127.0.0.1:7448#transport=tls;so_rcvbuf=65536", false),
-            ("udp/127.0.0.1:7448#so_rcvbuf=65536", false),
+            #[cfg(feature = "stream-socket-buffers")]
+            (
+                "tls/127.0.0.1:7448#so_sndbuf=1;transport=dtls;so_rcvbuf=65536",
+                &[LinkKey::SoSndbuf, LinkKey::SoRcvbuf][..],
+            ),
+            #[cfg(feature = "link-socket-place")]
+            (
+                "tls/127.0.0.1:7448#transport=dtls;iface=lo",
+                &[LinkKey::Iface][..],
+            ),
+            #[cfg(feature = "link-times")]
+            (
+                "tls/127.0.0.1:7448#transport=dtls;retry_period_init_ms=250",
+                NONE,
+            ),
+            ("tls/127.0.0.1:7448#transport=dtls", NONE),
+            #[cfg(feature = "stream-socket-buffers")]
+            ("tls/127.0.0.1:7448#transport=tls;so_rcvbuf=65536", NONE),
+            #[cfg(feature = "stream-socket-buffers")]
+            ("udp/127.0.0.1:7448#so_rcvbuf=65536", NONE),
         ] {
-            let view = read_endpoint(endpoint);
-            std::assert_eq!(dtls_leaves_buffers(&view), left, "{endpoint}");
+            let leaves = dtls_leaves(&read_endpoint(endpoint));
+            std::assert!(leaves.iter().flatten().eq(left), "{endpoint}: {leaves:?}");
             std::assert!(admits_keys(endpoint), "{endpoint}");
         }
     }
@@ -2712,11 +2786,12 @@ mod tests {
         }
     }
 
-    /// The text the engine keeps of an endpoint is the text as written, whatever keys its link does
-    /// not read, and none of a text whose form zenoh-pico's rule refuses. Turned red by a text cut at
-    /// a key its link does not read, or a refused form kept.
+    /// The form of an endpoint's text is taken whatever keys its link does not read, and refused by
+    /// zenoh-pico's rule alone where a word of its config or its metadata has no `=`, on a link pico
+    /// has none of as on its own. Turned red by a form refused for a key its link does not read, or
+    /// a refused form taken.
     #[test]
-    fn the_text_kept_of_an_endpoint_is_the_text_as_written() {
+    fn the_form_of_a_text_is_judged_whatever_keys_its_link_reads() {
         for text in [
             "tcp/127.0.0.1:7447#tout=5;other=eth0",
             "tcp/127.0.0.1:7447#other=eth0;tout=5",
@@ -2724,7 +2799,7 @@ mod tests {
             "tls/127.0.0.1:7447#other=lo;enable_mtls=1",
             "vsock/3:7447#x=1",
         ] {
-            std::assert_eq!(link_text(text, &read_endpoint(text)), Some(text), "{text}");
+            std::assert!(is_well_formed(&read_endpoint(text)), "{text}");
         }
         let pico = PairRule::OF_THE_BUILD.is_pico();
         for text in [
@@ -2732,9 +2807,14 @@ mod tests {
             "tcp/127.0.0.1:7447#other=1;iface",
             #[cfg(not(feature = "endpoint-metadata"))]
             "tcp/127.0.0.1:7447?junk",
+            #[cfg(feature = "dtls")]
+            "dtls/127.0.0.1:7447#psk=00;garbage",
+            #[cfg(feature = "unixsock-stream")]
+            "unixsock-stream//tmp/wz.sock#mode",
+            #[cfg(feature = "vsock")]
+            "vsock/3:7447#x",
         ] {
-            let kept = (!pico).then_some(text);
-            std::assert_eq!(link_text(text, &read_endpoint(text)), kept, "{text}");
+            std::assert_eq!(is_well_formed(&read_endpoint(text)), !pico, "{text}");
         }
     }
 
@@ -2964,10 +3044,10 @@ mod tests {
     }
 
     /// A `dtls/` locator is read at a socket address, writes back a text that reads to it again,
-    /// and is no IP locator; a config part, whose keys are the host's that opens the sessions and
+    /// and is no IP locator; its pre-shared key, which is the host's that opens the sessions and
     /// which it takes off before the engine reads the text, is refused here, as a dial to port 0
     /// is. Turned red by a `dtls/` text read as `udp/`, or by a reader that opens a link with a
-    /// config part it does not read.
+    /// key it does not read.
     #[cfg(feature = "dtls")]
     #[test]
     fn a_dtls_locator_is_read_at_its_address_and_written_back() {
@@ -3366,7 +3446,8 @@ mod tests {
 
     /// A unixsock-stream text this engine cannot open a link from is refused for good, with the
     /// reason: no path, or one past what a row names, and a metadata span upstream does not read
-    /// as pairs, is a bad address; a config part is one no link here reads. Turned red by a reader that takes a tail into the path, as
+    /// as pairs, is a bad address; an empty config part is one no link here reads, and a key no link
+    /// here reads is passed over. Turned red by a reader that takes a tail into the path, as
     /// upstream's grammar never does.
     #[cfg(feature = "unixsock-stream")]
     #[test]
@@ -3375,13 +3456,14 @@ mod tests {
         for (text, refused) in [
             ("unixsock-stream/", DialRefused::BadAddress),
             ("unixsock-stream//tmp/wz.sock?=1", DialRefused::BadAddress),
-            (
-                "unixsock-stream//tmp/wz.sock#mode=1",
-                DialRefused::Unsupported,
-            ),
+            ("unixsock-stream//tmp/wz.sock#", DialRefused::Unsupported),
         ] {
             std::assert_eq!(parse_locator(text), Err(refused), "{text}");
         }
+        std::assert_eq!(
+            parse_locator("unixsock-stream//tmp/wz.sock#mode=1"),
+            parse_locator("unixsock-stream//tmp/wz.sock")
+        );
         let longest = std::format!("unixsock-stream/{}", "a".repeat(UNIXSOCK_PATH_LEN));
         std::assert!(parse_locator(&longest).is_ok());
         let past = std::format!("unixsock-stream/{}", "a".repeat(UNIXSOCK_PATH_LEN + 1));
@@ -3414,8 +3496,8 @@ mod tests {
 
     /// A vsock text this engine opens no link from is refused for good, with the reason: an
     /// address that is not two parts about one `:`, or a part that is neither a number nor a
-    /// name, or a metadata span upstream does not read as pairs, is a bad address; a config part
-    /// one no link here reads. Turned red by a reader that cuts at the last `:` and takes the
+    /// name, or a metadata span upstream does not read as pairs, is a bad address; an empty config
+    /// part one no link here reads, and a key no link here reads is passed over. Turned red by a reader that cuts at the last `:` and takes the
     /// rest as the context.
     #[cfg(feature = "vsock")]
     #[test]
@@ -3428,10 +3510,14 @@ mod tests {
             ("vsock/3:-2", DialRefused::BadAddress),
             ("vsock/3:4294967296", DialRefused::BadAddress),
             ("vsock/3:7447?=1", DialRefused::BadAddress),
-            ("vsock/3:7447#x=1", DialRefused::Unsupported),
+            ("vsock/3:7447#", DialRefused::Unsupported),
         ] {
             std::assert_eq!(parse_locator(text), Err(refused), "{text}");
         }
+        std::assert_eq!(
+            parse_locator("vsock/3:7447#x=1"),
+            parse_locator("vsock/3:7447")
+        );
     }
 
     /// A build without vsock links refuses a vsock text as a scheme it does not carry.

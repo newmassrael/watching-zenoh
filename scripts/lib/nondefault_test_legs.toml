@@ -2372,7 +2372,12 @@
 "wz-capi-coop:tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool:b68839c6 query" = ""
 "wz-capi-coop:tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool:b68839c6 queryable" = ""
 
-# What such a session is lent where its groups' rings are the pipelines' of their links: the plan
+# The rows a plan of that form lays out are as many as the arena counts: a gossip held in rows adds
+# its own to every other row of the build.
+"wz-capi-coop:tests::arena::a_plan_with_every_row_holds_exactly_arena_rows:b38b3a6d" = "wz-capi-coop|hook|tests::arena::a_plan_with_every_row_holds_exactly_arena_rows|"
+"wz-capi-coop:tests::arena::a_plan_with_every_row_holds_exactly_arena_rows:b38b3a6d gossip" = ""
+
+# What a session that joins groups is lent where its groups' rings are the pipelines' of their links: the plan
 # lays none and states their frames' length.
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:23eb779a" = "wz-capi-coop|hook|tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each|"
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:23eb779a group-host" = ""
@@ -2922,6 +2927,10 @@
 "wz-capi-coop:tests::driven_host:::969ec4c0 driven-reader" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 listen" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 read-team" = ""
+
+# The phase of a session whose close waits (`session-state`): closing until the session ended.
+"wz-capi-coop:tests::ended_session::a_session_whose_close_waits_reads_closed_and_has_not_ended:7e5ee120" = "wz-capi-coop|hook|tests::ended_session::a_session_whose_close_waits_reads_closed_and_has_not_ended|"
+"wz-capi-coop:tests::ended_session::a_session_whose_close_waits_reads_closed_and_has_not_ended:7e5ee120 session-state" = ""
 
 # Why an endpoint of a session is no link, asked of the session with no callback (`call-cause`): a
 # name with no address, a node that refuses, answers nothing or is full, and a port held elsewhere.
@@ -3880,6 +3889,15 @@
 "wz-capi-coop:tests::handshake_faults:::6eaadac3" = "wz-capi-coop|lane|tests::handshake_faults::|"
 "wz-capi-coop:tests::handshake_faults:::6eaadac3 connectivity" = ""
 "wz-capi-coop:tests::handshake_faults:::6eaadac3 link-dtls" = ""
+
+# The tag two ends know the Close of their datagram link by (`datagram-close-tag`), over `udp/` in the
+# simulated world, which brings a datagram again in a build with a query.
+"wz-capi-coop:tests::handshake_faults::link_tag:::68a1e1b5" = "wz-capi-coop|hook|tests::handshake_faults::link_tag::|"
+"wz-capi-coop:tests::handshake_faults::link_tag:::68a1e1b5 connectivity" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::68a1e1b5 datagram-close-tag" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::68a1e1b5 query" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::68a1e1b5 queryable" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::68a1e1b5 udp-listen" = ""
 
 # A network that carries each datagram twice costs a `udp/` port no value, read by the test, by reads
 # beside each other and by a team of owners (`read-team`).
@@ -5865,6 +5883,16 @@
 "wz-capi-coop:tests::shared_memory:::f30da8fd transport-shm" = ""
 "wz-capi-coop:tests::shared_memory:::f30da8fd tx-held-wait" = ""
 
+# A buffer put while a send on one face holds the session, in the one-lock form
+# (`WZ_COOP_VALUE_LOCKS=off`), the only one that keeps a put for its other faces.
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7" = "wz-capi-coop|hook|tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer|"
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 connectivity" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 listen" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 query" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 queryable" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 transport-shm" = ""
+
 # The same buffer put by passes of an admission retry, put to all of its faces or none
 # (`atomic-tx`), and a get whose value is one, to a peer, to the session's own queryable and on a
 # group of shared memory.
@@ -6501,6 +6529,7 @@
 "wz-capi-pico:*:24b1f6a5 conformance-digest" = ""
 "wz-capi-pico:*:24b1f6a5 connect-joins-group" = ""
 "wz-capi-pico:*:24b1f6a5 connectivity" = ""
+"wz-capi-pico:*:24b1f6a5 datagram-close-tag" = ""
 "wz-capi-pico:*:24b1f6a5 declaration-refusal-excludes" = ""
 "wz-capi-pico:*:24b1f6a5 declaration-repeats-once" = ""
 "wz-capi-pico:*:24b1f6a5 device-requires" = ""
@@ -9039,6 +9068,20 @@
 "wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe session-step" = ""
 "wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe time-base" = ""
 
+# Each callback that goes on until its session reads closed, by each door that closes the session,
+# over a link and in a group, searched (`model`), over the build of the row above.
+"wz-capi-pico:models::close_awaited:::6c658efe" = "wz-capi-pico|hook|models::close_awaited::|"
+"wz-capi-pico:models::close_awaited:::6c658efe advanced" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe app-transport" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe config-drive" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe liveliness" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe model" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe peer" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe query" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe queryable" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe session-step" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe time-base" = ""
+
 # A replay cache dropped beside the read tasks of its sessions, searched (`model`): the drop waits
 # for the room a link is about to have (`models::dropped_cache::`).
 "wz-capi-pico:models::dropped_cache:::611eb4e2" = "wz-capi-pico|hook|models::dropped_cache::|"
@@ -11110,6 +11153,12 @@
 "wz-runtime-coop:udp_link:::62975aee -default" = ""
 "wz-runtime-coop:udp_link:::62975aee fragment-pacing" = ""
 "wz-runtime-coop:udp_link:::62975aee session-slot" = ""
+
+# A `udp/` port that hands a Close to the link of the tag it says (`datagram-close-tag`).
+"wz-runtime-coop:udp_link::tests::a_close_that_says_a_tag:261d6c32" = "wz-runtime-coop|hook|udp_link::tests::a_close_that_says_a_tag|"
+"wz-runtime-coop:udp_link::tests::a_close_that_says_a_tag:261d6c32 alloc" = ""
+"wz-runtime-coop:udp_link::tests::a_close_that_says_a_tag:261d6c32 datagram-close-tag" = ""
+"wz-runtime-coop:udp_link::tests::a_close_that_says_a_tag:261d6c32 udp-listen" = ""
 "wz-runtime-coop:udp_link::tests::a_placed_socket_is_on_its_device_with_its_mark:2356639d" = "wz-runtime-coop|hook|udp_link::tests::a_placed_socket_is_on_its_device_with_its_mark|"
 "wz-runtime-coop:udp_link::tests::a_placed_socket_is_on_its_device_with_its_mark:2356639d link-socket-place" = ""
 "wz-runtime-coop:udp_link::tests::a_placed_socket_is_on_its_device_with_its_mark:2356639d quic" = ""
@@ -12259,6 +12308,11 @@
 "wz-session-core:group_locator:::4bf4d7a9 tx-fragment-credit" = ""
 "wz-session-core:group_locator:::4bf4d7a9 tx-held-wait" = ""
 
+# A kept publish whose payload is a buffer of shared memory (`transport-shm`): the handed table keeps
+# the buffer and none of its bytes.
+"wz-session-core:handed:::2bccd729" = "wz-session-core|hook|handed::|"
+"wz-session-core:handed:::2bccd729 transport-shm" = ""
+
 # A publish addressed to a set of nodes (`publish-targets`): the handed table keeps none of it.
 "wz-session-core:handed:::a443a241" = "wz-session-core|hook|handed::|"
 "wz-session-core:handed:::a443a241 publish-targets" = ""
@@ -12281,6 +12335,7 @@
 "wz-session-core:handshake_encode:::41cdb491 codec-keep-alive" = ""
 "wz-session-core:handshake_encode:::41cdb491 codec-open-body" = ""
 "wz-session-core:handshake_encode:::41cdb491 codec-push" = ""
+"wz-session-core:handshake_encode:::41cdb491 datagram-close-tag" = ""
 "wz-session-core:handshake_encode:::41cdb491 pubsub-put" = ""
 "wz-session-core:handshake_encode:::41cdb491 session-fixed-storage" = ""
 "wz-session-core:handshake_encode:::41cdb491 session-unicast" = ""
@@ -12580,6 +12635,12 @@
 "wz-session-core:link_settings:::9102cf10 link-write-filter" = ""
 "wz-session-core:link_settings:::9102cf10 session-unicast" = ""
 
+# The tag of a datagram link: the entry it is said by, and what each end makes of it
+# (`datagram-close-tag`).
+"wz-session-core:link_tag:::9f695c6a" = "wz-session-core|hook|link_tag::|"
+"wz-session-core:link_tag:::9f695c6a datagram-close-tag" = ""
+"wz-session-core:link_tag:::9f695c6a storage-profile" = ""
+
 # The shares of a listen list's port rows, a listener entry's budget of handshakes or the
 # session's (`listen-set`, `listen_shares`).
 "wz-session-core:listen_shares::tests:::cb16041a" = "wz-session-core|hook|listen_shares::tests::|"
@@ -12723,6 +12784,7 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-concurrent-reads" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-holds-endpoint" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-joins-group" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-datagram-close-tag" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-address-reader" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-ext-body-rules" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-group-key-form" = ""

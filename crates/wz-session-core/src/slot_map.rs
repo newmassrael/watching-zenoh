@@ -256,14 +256,14 @@ impl Slots<'_> {
     /// low half; `None` for a slot that holds none.
     pub fn live_generation(self, place: usize) -> Option<u32> {
         let slot = self.marks.get(place)?;
-        (slot.state == State::Live).then_some(slot.generation)
+        (slot.state == State::LIVE).then_some(slot.generation)
     }
 
     /// The whole generation of the retired row in the slot at `place`, held there by a pin:
     /// [`Self::live_generation`] of a row removed while pinned.
     pub fn retired_generation(self, place: usize) -> Option<u32> {
         let slot = self.marks.get(place)?;
-        (slot.state == State::Retired).then_some(slot.generation)
+        (slot.state == State::RETIRED).then_some(slot.generation)
     }
 }
 
@@ -327,22 +327,23 @@ pub enum Discarded {
     AfterCalls,
 }
 
-/// What a slot holds.
+/// What a slot holds. A byte and not an enum: in a held slot of a [`ChainSlots`], which no handle and no
+/// walk over slots reads, it is its owner's to note in ([`ChainedMark::note`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum State {
+struct State(u8);
+
+impl State {
     /// No row: the slot is on the free list.
-    Free,
+    const FREE: Self = Self(0);
     /// A row the table names.
-    Live,
+    const LIVE: Self = Self(1);
     /// A row removed while pinned, kept until its last pin is given back.
-    Retired,
+    const RETIRED: Self = Self(2);
     /// No row, and off the free list until the table has no other slot to give: freed at the last
     /// generation a handle's half names apart from those the slot served since it was put there
     /// ([`Core::next_generation`], [`Core::revive`]).
-    Spent,
-}
+    const SPENT: Self = Self(3);
 
-impl State {
     /// The state a walk looks for: a retired row's, or a live one's.
     fn walked(retired: bool) -> Self {
         if retired {
@@ -381,7 +382,7 @@ impl Meta {
     const FREED: Self = Self {
         generation: 0,
         link: NIL,
-        state: State::Free,
+        state: State::FREE,
         mark: 0,
     };
 
@@ -390,7 +391,7 @@ impl Meta {
         Self {
             generation: floor,
             link: 0,
-            state: State::Live,
+            state: State::LIVE,
             mark: 0,
         }
     }
@@ -407,7 +408,7 @@ impl Meta {
     fn retires(&mut self) -> bool {
         let now = self.link == 0;
         if !now {
-            self.state = State::Retired;
+            self.state = State::RETIRED;
         }
         now
     }
@@ -417,7 +418,7 @@ impl Meta {
     #[inline(always)]
     fn holds(&self, handle: RawHandle, retired_too: bool) -> bool {
         self.named() == handle.generation()
-            && (self.state == State::Live || (retired_too && self.state == State::Retired))
+            && (self.state == State::LIVE || (retired_too && self.state == State::RETIRED))
     }
 }
 
@@ -473,6 +474,17 @@ impl ChainedMark<'_> {
     /// Mark the row.
     fn set_mark(&mut self, mark: u8) {
         self.0.mark = mark;
+    }
+
+    /// What the chain's owner noted in the byte that says of any other slot what it holds
+    /// ([`State`]): nothing of its own before it is set.
+    fn note(&self) -> u8 {
+        self.0.state.0
+    }
+
+    /// Note `note` there.
+    fn set_note(&mut self, note: u8) {
+        self.0.state = State(note);
     }
 }
 
@@ -745,7 +757,7 @@ impl Core {
         }
         // No pins.
         slot.link = 0;
-        slot.state = State::Live;
+        slot.state = State::LIVE;
         self.held = self.held.saturating_add(1);
         Some((at, slot.named()))
     }
@@ -757,7 +769,7 @@ impl Core {
             return;
         };
         slot.generation = self.floor;
-        slot.state = State::Free;
+        slot.state = State::FREE;
         slot.link = NIL;
         self.link_free(meta, at);
     }
@@ -819,7 +831,7 @@ impl Core {
         row.set_run(0);
         row.set_mark(0);
         slot.link = NIL;
-        slot.state = State::Free;
+        slot.state = State::FREE;
         self.held = self.held.saturating_sub(1);
         self.link_free(meta, at);
     }
@@ -832,12 +844,12 @@ impl Core {
         slot.link = 0;
         self.held = self.held.saturating_sub(1);
         let Some(next) = self.next_generation(slot.generation) else {
-            slot.state = State::Spent;
+            slot.state = State::SPENT;
             return false;
         };
         slot.generation = next;
         self.high = self.high.max(next);
-        slot.state = State::Free;
+        slot.state = State::FREE;
         slot.link = NIL;
         true
     }
@@ -868,14 +880,14 @@ impl Core {
             return false;
         }
         for at in 0..meta.at.len() {
-            let Some(slot) = meta.get_mut(at).filter(|slot| slot.state == State::Spent) else {
+            let Some(slot) = meta.get_mut(at).filter(|slot| slot.state == State::SPENT) else {
                 continue;
             };
             let Some(next) = slot.generation.checked_add(1) else {
                 continue;
             };
             slot.generation = next;
-            slot.state = State::Free;
+            slot.state = State::FREE;
             slot.link = NIL;
             self.high = self.high.max(next);
             self.link_free(meta.reborrow(), at);
@@ -948,7 +960,7 @@ impl Core {
         let at = handle.place();
         let slot = Self::find_slot(&mut meta, handle, true)?;
         slot.link = slot.link.checked_sub(1)?;
-        if slot.link == 0 && slot.state == State::Retired {
+        if slot.link == 0 && slot.state == State::RETIRED {
             self.free(meta, at);
             Some(Unpinned::Freed(at))
         } else {
@@ -962,7 +974,7 @@ impl Core {
     fn rank(meta: Marks<'_>, place: usize) -> usize {
         (0..place)
             .map_while(|at| meta.get(at))
-            .filter(|slot| slot.state == State::Live)
+            .filter(|slot| slot.state == State::LIVE)
             .count()
     }
 
@@ -971,7 +983,7 @@ impl Core {
     fn nth_live(meta: Marks<'_>, rank: usize) -> Option<(usize, u16)> {
         (0..meta.at.len())
             .map_while(|at| Some((at, meta.get(at)?)))
-            .filter(|(_, slot)| slot.state == State::Live)
+            .filter(|(_, slot)| slot.state == State::LIVE)
             .nth(rank)
             .map(|(at, slot)| (at, slot.named()))
     }
@@ -1330,6 +1342,18 @@ impl ChainSlots {
         let _ = self.with(|head| head.held(at, |mut row| row.set_mark(mark)));
     }
 
+    /// What the owner of the held row at `at` noted beside its mark ([`Self::set_note`]), a byte that
+    /// says nothing before it did.
+    pub(crate) fn note(self, at: u16) -> u8 {
+        self.with(|head| head.held(at, |row| row.note()))
+            .unwrap_or_default()
+    }
+
+    /// Note `note` at the held row at `at`, until it is released.
+    pub(crate) fn set_note(self, at: u16, note: u8) {
+        let _ = self.with(|head| head.held(at, |mut row| row.set_note(note)));
+    }
+
     /// Have the held row at `heir` note what the one at `at` does: its mark and the two rows it names.
     /// The row each is linked to is its own.
     pub(crate) fn note_as(self, heir: u16, at: u16) {
@@ -1679,7 +1703,7 @@ fn standing_in_slots<L: RowLayout>(
     // SAFETY: the metadata of the slots made, which the borrow of the columns `at` was read off
     // keeps from change while this reads it.
     let slot = unsafe { Marks::over(at.marks) }.get(place)?;
-    let stands = slot.state == State::Live && slot.generation == generation;
+    let stands = slot.state == State::LIVE && slot.generation == generation;
     // SAFETY: `place` is a slot made, which has a row.
     stands.then(|| unsafe { at.rows.row(at.marks, place, stride) })
 }
@@ -1879,7 +1903,7 @@ impl<L: RowLayout> RawSlots<'_, L> {
         // SAFETY: the rows are the column of the table whose made slots are `marks`.
         let place = unsafe { self.rows.place_over(self.marks.at, at, self.stride)? };
         let slot = self.marks.read().get(place)?;
-        if slot.state != State::Retired {
+        if slot.state != State::RETIRED {
             return None;
         }
         let handle = RawHandle::in_walk(place, slot.named())?;
@@ -1894,7 +1918,7 @@ impl<L: RowLayout> RawSlots<'_, L> {
             self.rows,
             self.stride,
             cursor,
-            State::Live,
+            State::LIVE,
         )
         .map(|(bits, row)| (RawHandle::of(bits), row))
     }
@@ -3134,7 +3158,7 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead> SlotMap<K, T, N, P, H> {
         let marks = unsafe { Marks::over(at.marks) };
         let stride = Self::STRIDE;
         let mut cursor = 0;
-        while let Some((_, row)) = next_in_slots(marks, at.rows, stride, &mut cursor, State::Live) {
+        while let Some((_, row)) = next_in_slots(marks, at.rows, stride, &mut cursor, State::LIVE) {
             // SAFETY: the place of a slot this table made, whose `Option<T>` the table's borrow
             // keeps from change.
             if unsafe { RowCell::<H, T>::row_at(row).as_ref() }
@@ -3442,7 +3466,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
                 self.cells.rows,
                 self.stride(),
                 &mut cursor,
-                State::Live,
+                State::LIVE,
             )?;
             // SAFETY: the place of a slot the table made.
             let Some(row) = (unsafe { Self::row(place) }) else {
@@ -3468,7 +3492,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
     /// holder of that pin reads of a row no lookup of the live rows finds.
     pub fn retired(&self, handle: Handle<K>) -> Option<&'a T> {
         let slot = self.marks.get(handle.place())?;
-        if slot.state != State::Retired || slot.named() != handle.generation() {
+        if slot.state != State::RETIRED || slot.named() != handle.generation() {
             return None;
         }
         // SAFETY: the place of a slot this table holds a row in.
@@ -3486,7 +3510,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
     /// none.
     pub fn held_at(&self, place: usize) -> Option<HeldRow<'a, K, T, H>> {
         let slot = self.marks.get(place)?;
-        if !matches!(slot.state, State::Live | State::Retired) {
+        if !matches!(slot.state, State::LIVE | State::RETIRED) {
             return None;
         }
         let handle = Handle::at(place, slot.named())?;
@@ -3502,7 +3526,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
     /// counts the holders of a row it retired at the row's head reads.
     pub fn retired_head(&self, handle: Handle<K>) -> Option<NonNull<H>> {
         let slot = self.marks.get(handle.place())?;
-        if slot.state != State::Retired || slot.named() != handle.generation() {
+        if slot.state != State::RETIRED || slot.named() != handle.generation() {
             return None;
         }
         // SAFETY: the place of a slot this table holds a row in.
@@ -3557,13 +3581,13 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
     /// The next live row at or after `cursor`, the cursor moved past it, so a caller can walk the
     /// table while it changes it.
     pub fn next_from(&self, cursor: &mut usize) -> Option<(Handle<K>, &'a T)> {
-        self.next_in(cursor, State::Live)
+        self.next_in(cursor, State::LIVE)
     }
 
     /// The next retired row at or after `cursor`, the cursor moved past it: one removed while
     /// pinned, which keeps its slot until its last pin is given back.
     pub fn next_retired_from(&self, cursor: &mut usize) -> Option<(Handle<K>, &'a T)> {
-        self.next_in(cursor, State::Retired)
+        self.next_in(cursor, State::RETIRED)
     }
 
     /// The next row at or after `cursor` whose slot is in `state`, the cursor moved past it: one
@@ -3584,7 +3608,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
     /// (a match cache kept against a count that moves with every insert and removal).
     pub(crate) fn live_handle_at(&self, place: usize) -> Option<(Handle<K>, &'a T)> {
         let slot = self.marks.get(place)?;
-        if slot.state != State::Live {
+        if slot.state != State::LIVE {
             return None;
         }
         let handle = Handle::at(place, slot.named())?;
@@ -3901,7 +3925,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
     /// call reads it.
     pub fn retired_mut(&mut self, handle: Handle<K>) -> Option<&mut T> {
         let slot = self.marks.read().get(handle.place())?;
-        if slot.state != State::Retired || slot.named() != handle.generation() {
+        if slot.state != State::RETIRED || slot.named() != handle.generation() {
             return None;
         }
         // SAFETY: the place of a slot made, which has a row, reached through the table's mutable lend.
@@ -3927,7 +3951,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
                 .place_over(self.marks.at, at as usize, self.stride())?
         };
         let slot = self.marks.read().get(place)?;
-        (slot.state == State::Retired)
+        (slot.state == State::RETIRED)
             .then(|| Handle::at(place, slot.named()))
             .flatten()
     }
@@ -3936,7 +3960,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
     /// [`SlotsRef::live_handle_at`] for a reader that changes the row.
     pub(crate) fn live_handle_at_mut(&mut self, place: usize) -> Option<(Handle<K>, &mut T)> {
         let slot = self.marks.read().get(place)?;
-        if slot.state != State::Live {
+        if slot.state != State::LIVE {
             return None;
         }
         let handle = Handle::at(place, slot.named())?;
@@ -3968,7 +3992,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
         let rows = self.cells.rows;
         let mut cursor = 0;
         core::iter::from_fn(move || loop {
-            let (bits, row) = next_row(marks, rows, stride, &mut cursor, State::Live)?;
+            let (bits, row) = next_row(marks, rows, stride, &mut cursor, State::LIVE)?;
             // SAFETY: the place of a live row of this table, reached through its mutable lend,
             // which the walk holds for as long as the rows it hands out; the walk hands each row
             // out once, as it moves past each slot once.

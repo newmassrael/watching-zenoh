@@ -729,7 +729,7 @@ fn a_walk_step_s_word_names_the_handle_it_was_made_of() {
 fn the_walk_names_the_last_slot_a_table_makes() {
     let live = Meta {
         generation: 7,
-        state: State::Live,
+        state: State::LIVE,
         ..Meta::FREED
     };
     let mut meta = std::vec![Meta::FREED; MAX_SLOTS];
@@ -742,11 +742,11 @@ fn the_walk_names_the_last_slot_a_table_makes() {
         unsafe { Marks::over(MarksAt::column(NonNull::from(&mut *meta).cast(), MAX_SLOTS)) };
     let mut cursor = MAX_SLOTS - 2;
     let (bits, place) =
-        next_row(marks, rows, 1, &mut cursor, State::Live).expect("the last nameable slot");
+        next_row(marks, rows, 1, &mut cursor, State::LIVE).expect("the last nameable slot");
     assert_eq!(Some(RawHandle::of(bits)), RawHandle::at(MAX_SLOTS - 1, 7));
     assert_eq!(place.as_ptr(), first.as_ptr().wrapping_add(MAX_SLOTS - 1));
     assert_eq!(cursor, MAX_SLOTS);
-    assert_eq!(next_row(marks, rows, 1, &mut cursor, State::Live), None);
+    assert_eq!(next_row(marks, rows, 1, &mut cursor, State::LIVE), None);
     assert_eq!(cursor, MAX_SLOTS, "the walk stays at the column's end");
 }
 
@@ -1101,7 +1101,7 @@ fn a_slot_freed_past_the_generations_its_handle_names_apart_is_spent() {
             slots.take_free(marks_of(&mut meta)).is_none(),
             "nor is it taken again"
         );
-        assert_eq!(meta.first().map(|slot| slot.state), Some(State::Spent));
+        assert_eq!(meta.first().map(|slot| slot.state), Some(State::SPENT));
         assert_eq!(meta.first().map(|slot| slot.generation), Some(last));
         assert!(slots.high >= last, "the next session's floor reads past it");
         assert!(meta.push(Meta::FREED).is_ok());
@@ -1200,7 +1200,7 @@ fn a_slot_at_the_end_of_its_generations_is_not_put_back() {
     let mut slots = Core::new(4);
     for generation in [u32::MAX, u32::from(u16::MAX)] {
         let mut spent = Meta::FREED;
-        spent.state = State::Spent;
+        spent.state = State::SPENT;
         spent.generation = generation;
         assert!(meta.push(spent).is_ok());
     }
@@ -1208,7 +1208,7 @@ fn a_slot_at_the_end_of_its_generations_is_not_put_back() {
     assert_eq!(slots.high, 1 << 16);
     assert_eq!(slots.take_free(marks_of(&mut meta)), Some((1, 0)));
     assert!(slots.take_free(marks_of(&mut meta)).is_none());
-    assert_eq!(meta.first().map(|slot| slot.state), Some(State::Spent));
+    assert_eq!(meta.first().map(|slot| slot.state), Some(State::SPENT));
     assert!(
         !slots.revive(marks_of(&mut meta)),
         "nothing is left to put back"

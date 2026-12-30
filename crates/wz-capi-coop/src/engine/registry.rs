@@ -4597,7 +4597,7 @@ pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     again: bool,
 ) -> bool {
-    use wz_session_core::declare::remote::{named_token, named_token_key, nameless};
+    use wz_session_core::declare::remote::{named_token, named_token_key, nameless, NAMELESS};
     use wz_session_core::wire_id::{entity_sender, sender_entity_id, sender_tag, EntityId};
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let (sender, declare) = (record.sender(), record.view());
@@ -4620,6 +4620,11 @@ pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
     let Some(key) = named_token_key(declare, spaces, composed) else {
         return taken_back && held.any(|(held, _)| says(held));
     };
+    // One said by its key is found by it among those of the address, and is no other's then.
+    let by_key = |held: u64| entity_sender(held) == sender && sender_entity_id(0, held) >= NAMELESS;
+    if id == 0 && tokens.iter().any(|(held, on)| on == key && by_key(held)) {
+        return false;
+    }
     // By the same id at another address first, as a node that opens its transport anew says it.
     let ids = [id, nameless(id)].map(|id| sender_entity_id(0, id));
     let alike = |held: u64| ids.contains(&sender_entity_id(0, held));
@@ -5525,7 +5530,7 @@ mod tests {
                 .lend_span(Some(limits.key_arena_bytes()))?;
             let keys = crate::region::StateRegion::place(block.0, &limits, app_rows, blocks);
             let registry = crate::region::StateRegion::registry_at(block.0);
-            lend_peer_pools(arena.arena_mut(), keys, peers.pools)?;
+            lend_peer_pools(arena.arena_mut(), keys, peers.pools, faces == 1)?;
             let sets = Sets::reserved(
                 arena.arena_mut(),
                 keys,

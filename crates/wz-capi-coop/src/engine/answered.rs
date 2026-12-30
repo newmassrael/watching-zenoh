@@ -1076,7 +1076,7 @@ mod tests {
         assert_eq!(keep(2, true), Ok(true));
         assert_eq!(keep(3, false), Err(AfterRefused::Over));
         assert!(table.waits.load(Ordering::SeqCst), "one waits");
-        let run = |over: &dyn Fn(bool, QueryRow) -> bool| {
+        let run = |over: &dyn Fn(OverAsk, QueryRow) -> bool| {
             table.run(
                 over,
                 &PortCallbacks::run_after,
@@ -1157,7 +1157,7 @@ mod tests {
         program.node.set(&node);
         let run = |came: bool, quiet: bool| {
             table.run(
-                &|room, _| room && came,
+                &|asks, _| asks == OverAsk::Room && came,
                 &PortCallbacks::run_after,
                 #[cfg(wz_owes_answers)]
                 FacesAsked {
@@ -1342,7 +1342,7 @@ mod tests {
         let asked = Cell::new(0);
         let run = |gone: bool| {
             table.run(
-                &|room, _| !room,
+                &|asks, _| asks != OverAsk::Room,
                 &PortCallbacks::run_after,
                 FacesAsked {
                     looked: &|_| true,
@@ -1534,7 +1534,7 @@ mod tests {
         }
         fn run(table: &Answered<PortCallbacks>) {
             table.run(
-                &|room, row| !room && row == ROW,
+                &|asks, row| asks != OverAsk::Room && row == ROW,
                 &PortCallbacks::run_after,
                 FacesAsked {
                     looked: &|_| true,
@@ -1653,7 +1653,9 @@ mod tests {
             assert_eq!(table.run_again(NonNull::from(&nodes.stands)), Ok(()));
             let run = || {
                 table.run(
-                    &|room, row| !room && row == ROW && ended.load(Ordering::SeqCst),
+                    &|asks, row| {
+                        asks != OverAsk::Room && row == ROW && ended.load(Ordering::SeqCst)
+                    },
                     &PortCallbacks::run_after,
                     FacesAsked {
                         looked: &|_| true,

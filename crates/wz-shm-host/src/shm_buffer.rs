@@ -223,26 +223,95 @@ impl ShmSendBuffer for ShmBuffer {
     }
 }
 
+/// What a receiver's bytes keep of a buffer, which the last call that reads them may let go of while
+/// the bytes stand: the one body of that, whatever the bytes are of ([`let_go`]).
+pub(crate) struct UntilLastCall<T> {
+    value: ManuallyDrop<T>,
+    let_go: AtomicBool,
+}
+
+impl<T> UntilLastCall<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self {
+            value: ManuallyDrop::new(value),
+            let_go: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn get(&self) -> &T {
+        debug_assert!(
+            !self.let_go.load(Ordering::Relaxed),
+            "a buffer's bytes are read after they let go of it"
+        );
+        &self.value
+    }
+
+    /// Drop the value now. A second call does nothing.
+    ///
+    /// # Safety
+    /// Nothing reads the value through this again ([`Self::get`]), nor anything it lent.
+    pub(crate) unsafe fn let_go(&self) {
+        if !self.let_go.swap(true, Ordering::Relaxed) {
+            // SAFETY: the value is read out once, by the swap; no drop runs on it after, and the
+            // caller says nothing reads it.
+            drop(unsafe { core::ptr::read(&*self.value) });
+        }
+    }
+}
+
+impl<T> Drop for UntilLastCall<T> {
+    fn drop(&mut self) {
+        // SAFETY: `self` is being dropped, so nothing reads the value after.
+        unsafe { self.let_go() };
+    }
+}
+
+/// Have `view` let go of the buffer of shared memory it is, once its receiver holds the buffer by a
+/// value of its own (a clone of [`ReceivedBuffer::buffer`], or what [`SharedView::holder`] gave): that
+/// value is then the buffer's one holder in this process, unless its sender kept another, as upstream
+/// moves the message there. Bytes another holds as well, and bytes of any other storage, are left as
+/// they are.
+///
+/// # Safety
+/// Neither `view` nor any bytes of it are read after: the engine told the call it handed them in as
+/// the last that reads them (`wz_session_core::sink::LastCall`).
+pub unsafe fn let_go(view: &RxBytes) {
+    if !view.is_sole() {
+        return;
+    }
+    let Some((storage, _)) = view.host_storage() else {
+        return;
+    };
+    if let Some(received) = storage.downcast_ref::<ReceivedBuffer>() {
+        // SAFETY: the caller's, and no other bytes share the storage.
+        unsafe { received.held().let_go() };
+    } else if let Some(shared) = storage.downcast_ref::<SharedView>() {
+        // SAFETY: as above.
+        unsafe { shared.holder.let_go() };
+    }
+}
+
 /// A holder handed to a receiver of the session that sent it, without a reference of its own.
 pub struct SharedView {
-    holder: Arc<dyn ShmBufHolder>,
+    holder: UntilLastCall<Arc<dyn ShmBufHolder>>,
 }
 
 impl SharedView {
     fn view(holder: Arc<dyn ShmBufHolder>) -> Option<RxBytes> {
         let len = bytes_of(holder.buffer()).len();
+        let holder = UntilLastCall::new(holder);
         RxBytes::shared(Arc::new(Self { holder }), 0..len)
     }
 
     /// What holds the buffer: a host gets its own value back out of it.
     pub fn holder(&self) -> &Arc<dyn ShmBufHolder> {
-        &self.holder
+        self.holder.get()
     }
 }
 
 impl RxStorage for SharedView {
     fn as_slice(&self) -> &[u8] {
-        bytes_of(self.holder.buffer())
+        bytes_of(self.holder().buffer())
     }
 
     fn shm_chunk(&self) -> Option<&dyn ShmChunkView> {
@@ -258,7 +327,7 @@ impl ShmChunkView for SharedView {
     /// The buffer is the sender's as much as this receiver's, so it is the only holder exactly
     /// when its header counts one.
     fn is_unique(&self) -> bool {
-        self.holder.buffer().ref_count() == 1
+        self.holder().buffer().ref_count() == 1
     }
 
     /// Never written through: the sender holds the same buffer.
@@ -1419,6 +1488,43 @@ mod tests {
             "the session is handed the bytes"
         );
         assert_eq!(bytes.bytes(), b"view");
+    }
+
+    /// The bytes a receiver of the sending session is handed let go of the holder they share, once, where
+    /// they are the storage's only bytes, and so do a received buffer's; bytes another holds as well keep
+    /// it. Turned red by a let-go that asks nothing of the storage, knows one kind of view alone, or lets
+    /// go of it a second time as the bytes drop.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a buffer of its own pool is a POSIX segment, which the interpreter cannot make"
+    )]
+    fn a_views_sole_bytes_let_go_of_what_they_hold() {
+        let owner = Arc::new(issued(b"view"));
+        let holder: Arc<dyn ShmBufHolder> = owner.clone();
+        let shared = ShmBuffer::new(Arc::clone(&holder), ReceiverView::Shared);
+        let view = shared.receiver_view().expect("the holder itself");
+        drop(shared);
+        assert_eq!(Arc::strong_count(&owner), 3, "CONTROL: the view holds it");
+        let other = view.clone();
+        // SAFETY: nothing is let go of, as another holds the storage.
+        unsafe { let_go(&view) };
+        assert_eq!(Arc::strong_count(&owner), 3, "another holds the bytes");
+        drop(other);
+        for _ in 0..2 {
+            // SAFETY: neither `view` nor its storage is read below.
+            unsafe { let_go(&view) };
+        }
+        assert_eq!(Arc::strong_count(&owner), 2);
+        drop(view);
+        assert_eq!(Arc::strong_count(&owner), 2, "let go of once");
+
+        let held = ShmBuffer::new(holder, ReceiverView::Held);
+        let view = held.receiver_view().expect("a holder of its own");
+        assert_eq!(owner.buffer().ref_count(), 2, "CONTROL: one of its own");
+        // SAFETY: neither `view` nor its storage is read below.
+        unsafe { let_go(&view) };
+        assert_eq!(owner.buffer().ref_count(), 1);
     }
 
     /// The transport's copy holds the bytes and offers a receiver of the session no view; no bytes

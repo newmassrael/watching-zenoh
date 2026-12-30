@@ -919,8 +919,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
  *
  * Upstream reads only whether a session is closed (z_session_is_closed).
  * These read the phase before the open of a session zext_open left prepared,
- * the closing one of a close zext_close stopped, and whether the session
- * still owes its program a get's end or a query's Final. */
+ * the closing one of a close that waits or that zext_close stopped, and whether
+ * the session still owes its program a get's end or a query's Final. */
 typedef uint8_t zext_session_phase_t;
 #define ZEXT_SESSION_PREPARED ((zext_session_phase_t)1) /* made by zext_open
                                                            under
@@ -959,8 +959,11 @@ typedef struct zext_session_state_t {
 #if defined(ZEXT_FEATURE_SESSION_STATE) && ZEXT_FEATURE_SESSION_STATE == 1
 /* Where session is in its life, written to out no further than its
  * struct_size, with no callback. Z_OK, a closed session read as
- * ZEXT_SESSION_CLOSED; ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for
- * a struct_size short of the struct. out is written only with Z_OK.
+ * ZEXT_SESSION_CLOSED, and one whose close waits for a callback of the session
+ * as ZEXT_SESSION_CLOSING until that wait is over, though z_session_is_closed
+ * answers true from the call of the close; ZEXT_ERR_NULL for a NULL session or
+ * out; Z_EINVAL for a struct_size short of the struct. out is written only with
+ * Z_OK.
  * Since revision @abi-revision(session-state).
  * Requires: session-state. Experimental. */
 ZEXT_API z_result_t ZEXT_CALL

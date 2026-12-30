@@ -7458,6 +7458,54 @@ mod alive {
         });
     }
 
+    /// A token a member declares by its key alone, under the id `0`, is that member's as one it numbers
+    /// is: another member's on the same key is another, each goes with its own member, and one said
+    /// again at another address of its node is the same token, which its node takes back there. The
+    /// CONTROL is both told alive. Turned red by a token held under no member
+    /// (`MappingSpaces::sourced`), which stays as its member goes, or by one that stays at the address
+    /// it was said at (`registry::name_token`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_token_a_member_declares_by_its_key_is_that_members() {
+        use LivelinessSampleKind::{Delete, Put};
+        const MOVES: u8 = 9;
+        const LEAVES: u8 = 10;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let (_subscriber, heard) = subscribe(&session, "demo/alive/**", true);
+            turns.for_ms(50);
+            opens_anew(&network, MOVES, 0, &[(0, SHARED), (0, OF_TWO)]);
+            turns.for_ms(50);
+            let both = [(Put, SHARED.to_owned()), (Put, OF_TWO.to_owned())];
+            assert_eq!(taken(&heard), both, "CONTROL");
+            opens_anew(&network, LEAVES, 0, &[(0, SHARED), (0, OF_THREE)]);
+            turns.for_ms(50);
+            let others = [(Put, SHARED.to_owned()), (Put, OF_THREE.to_owned())];
+            assert_eq!(taken(&heard), others, "the other's too");
+            opens_anew(&network, MOVES, 1, &[(0, SHARED), (0, OF_TWO)]);
+            turns.for_ms(50);
+            assert_eq!(taken(&heard), [], "one node's, at whichever address");
+            let from = moved_to(MOVES, 1);
+            let back = fx::declare(fx::undecl_token_naming(0, 0, OF_TWO));
+            let back = encode_frame_with_declare(2, fx::stamped(back), true);
+            hand_in_from(&network, 1, &from, &back);
+            turns.for_ms(50);
+            assert_eq!(taken(&heard), [(Delete, OF_TWO.to_owned())], "taken back");
+            let mut close = [0u8; 8];
+            let len = encode_multicast_close_into_slice(&mut close).expect("a close");
+            for (member, nth, own) in [(LEAVES, 0, OF_THREE), (MOVES, 1, SHARED)] {
+                hand_in_from(&network, 1, &moved_to(member, nth), &close[..len]);
+                turns.for_ms(50);
+                let gone = [(Delete, own.to_owned())];
+                assert_eq!(taken(&heard), gone, "with member {member}");
+            }
+            SessionDrive::close(&*session);
+        });
+    }
+
     /// What a member did not say again as it opened its transport anew is told gone by a lease after the
     /// address it said it at ended, and nothing else of it, whether or not it answers what it is asked:
     /// the group is asked for no token that stands. What it did say again stands until the

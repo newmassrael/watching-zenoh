@@ -1267,12 +1267,19 @@ typedef struct zext_session_counts_t {
                              next frame, by a group member's JOIN, or, on a
                              datagram link, by the keep-alive of a peer that
                              says its last number again in it. One that comes
-                             behind that is not read, and is counted here alone. A frame carries one message or more; a
-                             message sent in fragments takes a frame for each,
-                             so it counts as many as its fragments that did not
-                             arrive. NOT counted: the last frames of a peer that
-                             says nothing after them, and a number its sender
-                             says it left out */
+                             behind that is not read, and is counted here alone.
+                             Those a member sent after its lease ran out here are
+                             counted as its next JOIN comes, but for the ones
+                             that did arrive (frames_refused). A frame carries
+                             one message or more; a message sent in fragments
+                             takes a frame for each, so it counts as many as its
+                             fragments that did not arrive. NOT counted: the last
+                             frames of a peer that says nothing after them; a
+                             number its sender says it left out; and, of a member
+                             whose lease ran out, those of one whose place in the
+                             table another node took since, or whose numbers are
+                             more than 65,536 further on, which nothing tells
+                             from those of one that began again */
   uint64_t frames_refused; /* the frames, and the fragments, received of a
                               group's nodes the session turned away, its table
                               of members full, or let go of as their lease ran

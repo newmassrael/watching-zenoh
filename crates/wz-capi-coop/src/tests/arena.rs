@@ -1930,6 +1930,26 @@ fn a_session_of_groups_alone_lays_out_the_first_place_beside_them() {
     assert_eq!(places_of(3, 1), 3, "a group among three faces");
 }
 
+/// A session of one link lends its peer every row the pools have past those kept, as no other peer
+/// comes beside it, and one of a group alone holds some back, as a member may join it later. Turned
+/// red by a group's face counted as the session's one face (`ArenaPlan::lone_peer`).
+#[cfg(all(feature = "group", wz_face_spans))]
+#[test]
+fn a_group_alone_is_no_session_of_one_peer() {
+    let lone = |groups| {
+        client_config()
+            .with(|config| CoopConfig {
+                max_faces: 0,
+                ..config
+            })
+            .joining(groups)
+            .plan(&SessionLimits::defaults())
+            .expect("lays an arena out")
+            .lone_peer()
+    };
+    assert_eq!((lone(vec![]), lone(vec![group_join(1_024)])), (true, false));
+}
+
 /// Each face's peer tables are lent no stage: the answers to its peer's Interests and the
 /// engine's queryable's replies are written where they are made. Nor is the `Final`s' stage lent
 /// a row: a peer's queries owe theirs in the rows of the queryables' plane. `MAX_PENDING_REPLIES`

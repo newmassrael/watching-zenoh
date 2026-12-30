@@ -200,9 +200,13 @@ UNITS: tuple[Unit, ...] = (
     # profile leaves out: a team that reads its links (`read-team`, of `link-tasks`), a lease and a
     # dispatch task of a path's own (`link-dispatch`), tasks started with attributes and deadlines of
     # the program's (`task-deadlines`), and a close that tells each link's peer from the thread that
-    # calls it. The threads a lane that observes races is for, so that lane alone runs it.
+    # calls it. Beside them what the profile leaves out and those tasks reach: values handed to the
+    # session's own subscribers and queryables, an entity changed as they read it, the detail of a
+    # link one of them ended and the pace it is dialled again at. The threads a lane that observes
+    # races is for, so that lane alone runs it.
     Unit("library-tasks", "wz-capi-coop", "library", lanes=RACES,
-         tests_with=("std", "close-tells-peers", "link-dispatch", "task-deadlines")),
+         tests_with=("std", "close-tells-peers", "link-dispatch", "task-deadlines", "entity-change",
+                     "link-loss-detail", "local-queryable", "local-subscriber", "reconnect-pace")),
     Unit("library", "wz-runtime-coop", "library", least=886),
     Unit("library", "wz-session-core", "library", lanes=SAFETY, least=5538),
     # The C library's memory instruments, `#[ignore]`d in every default sweep: an allocation failed at

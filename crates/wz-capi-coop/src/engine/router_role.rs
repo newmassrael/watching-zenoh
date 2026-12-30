@@ -1920,9 +1920,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Ask the session's liveliness get `get` names, on `keyexpr`, of the router, whose leg of it
     /// the issue held: the tokens of the other nodes its tables hold are handed to the get's row
-    /// now, and a router above it is asked for the rest, which it answers and ends under an
+    /// now, and the nodes that may hold others (a router above it, a peer that has not ended its
+    /// initial declarations) are asked for the rest, which they answer and end under an
     /// interest of the session's own (`Self::hand_routed_token_up`, `Self::end_routed_tokens_get`).
-    /// Where no router above is asked, the get's leg on the router ends here, which `ended` notes
+    /// Where no other node is asked, the get's leg on the router ends here, which `ended` notes
     /// for the caller to hand out. Whether the router was asked.
     #[cfg(feature = "liveliness-get")]
     pub(super) fn route_snapshot(
@@ -1940,7 +1941,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let interest = role.local.interest();
         let keys = role.router.local_tokens_alive(keyexpr);
-        // Held before a router above is asked, so no answer finds the get missing.
+        // Held before another node is asked, so no answer finds the get missing.
         role.local.tokens().ask(interest, get, keys.clone());
         for key in &keys {
             self.hand_routed_token_reply(get, key);
@@ -1987,9 +1988,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The router above ended the answers to the liveliness get it asked under `interest`: that
-    /// get's leg on the router ends, the last ending the get, handed out once the session is let go
-    /// of. An interest no get of the session's holds ends nothing.
+    /// Every node the router asked ended its answer to the liveliness get asked under `interest`:
+    /// that get's leg on the router ends, the last ending the get, handed out once the session is
+    /// let go of. An interest no get of the session's holds ends nothing.
     #[cfg(feature = "liveliness-get")]
     fn end_routed_tokens_get(&self, role: &RouterRole<L, C, Abi>, interest: u64) {
         let Some(get) = role.local.tokens().end_get(interest) else {

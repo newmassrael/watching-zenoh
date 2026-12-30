@@ -398,6 +398,10 @@ z_result_t wz_capi_c_config_validate_topology_with_external(
  * array with a non-zero count). A NULL `out` is the one case with
  * nowhere to write. A z_view_string_t read from a verdict borrows from
  * it and is valid until it is dropped; nothing is copied to you.
+ *
+ * A heap with no room for the rows leaves a gravestone and never a part
+ * of the table: Z_EINVAL for a verdict, and the refusal's own code for a
+ * refusal. The string functions above do the same with their string.
  * ------------------------------------------------------------------ */
 
 /* Owned / loaned / moved. One pointer each: wz's own types, with no
