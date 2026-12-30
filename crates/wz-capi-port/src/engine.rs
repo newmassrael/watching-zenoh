@@ -1225,8 +1225,9 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// the query's key, [`ReplyError::KeyExprNotMatch`], unless the query accepts any), and with
     /// [`ReplyError::NoQuery`] when no callback of the query runs on the calling thread and no
     /// keep of it is held, which is the provided answer, of an engine that answers no query by its
-    /// row. A closed session, and a query whose link has since been lost, send nothing and refuse
-    /// the answer with [`ReplyError::NoRoom`], so an answer no one takes is told to its program.
+    /// row. A closed session sends nothing and refuses the answer with
+    /// [`ReplyError::SessionClosed`], and a query whose link has since been lost with
+    /// [`ReplyError::NoRoom`], so an answer no one takes is told to its program.
     fn reply_query(
         &self,
         row: QueryRow,
