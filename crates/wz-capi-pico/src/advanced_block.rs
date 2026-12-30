@@ -682,7 +682,7 @@ unsafe fn answer_cache_with(
     };
     let now = wz_node_time::timestamp_source::wall_clock_ntp64();
     #[cfg(not(feature = "replay-cache"))]
-    let _ = answer_by(&**engine, row, view.keyexpr, by, &mut |out| {
+    let _ = answer_by(engine, row, view.keyexpr, by, &mut |out| {
         cache.answer(key, view, &mut *out, now, filter);
     });
     #[cfg(feature = "replay-cache")]
