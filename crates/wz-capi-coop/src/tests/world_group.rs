@@ -113,14 +113,15 @@ const LAID_AGAIN_ON: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0
 
 /// What a test holds of the interface a member's endpoint names: the names the member asked it
 /// by, whether the name moved since, which the next ask finds once, whether the half then lays its
-/// link again beneath the session, whether the interface is away, and how often the member joined
-/// by it.
+/// link again beneath the session, whether the interface is away, whether it returned since, which
+/// the next ask finds once too, and how often the member joined by it.
 #[derive(Debug, Default)]
 struct Lan {
     asked: std::sync::Mutex<Vec<String>>,
     moved: std::sync::atomic::AtomicBool,
     lays_again: std::sync::atomic::AtomicBool,
     away: std::sync::atomic::AtomicBool,
+    returned: std::sync::atomic::AtomicBool,
     joins: std::sync::atomic::AtomicUsize,
     /// The one number each join's socket is waited on by, as a host gives a socket the number of
     /// one closed before it; 0 for the number the world gives.
@@ -183,6 +184,8 @@ impl GroupReceive for Receiver {
         }
         if lan.away.load(Relaxed) {
             LookedAt::Away
+        } else if lan.returned.swap(false, Relaxed) {
+            LookedAt::Returned
         } else {
             LookedAt::Stands
         }
@@ -1028,6 +1031,182 @@ fn a_link_laid_again_keeps_the_members_session_and_its_peers() {
         );
         SessionDrive::close(&*member);
         SessionDrive::close(&*peer);
+    });
+}
+
+/// A member whose interface goes and returns within its lease, once and again, is told gone by
+/// nobody: neither its peer's listeners of its token nor its own of the peer's hear a DELETE, it
+/// joins nothing anew. CONTROL: a half ended by the same return has the member told its peer went.
+/// Turned red by a pump that ends the session of a half that joined again on its own sockets
+/// (`GroupPump::look_at_interface`).
+#[cfg(all(
+    feature = "liveliness",
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push",
+    feature = "udp-listen"
+))]
+#[test]
+fn an_interface_that_returns_within_the_lease_has_nobody_told_that_a_member_is_gone() {
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::{Arc, Mutex};
+
+    use wz_capi_port::{ListenerAsk, LivelinessSink, SessionDrive, WireKey};
+    use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+
+    use super::sim::{each_seed, SESSION_HOST};
+
+    /// What a node's listeners heard of the other's token.
+    type Heard = Arc<Mutex<Vec<LivelinessSampleKind>>>;
+    /// `node` holds a token on `own` and hears of the one on `theirs`.
+    fn watched(node: &MemberEngine, own: &str, theirs: &str) -> Heard {
+        let heard = Heard::default();
+        let into = heard.clone();
+        let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+            into.lock().unwrap().push(sample.kind);
+        });
+        for (key, ask) in [
+            (own, ListenerAsk::token(())),
+            (theirs, ListenerAsk::liveliness_subscriber(false, sink)),
+        ] {
+            node.declare_entity_on_wire(key, WireKey::literal(), None, ask)
+                .expect("the session declares it");
+        }
+        heard
+    }
+
+    each_seed(|seed| {
+        for ends in [false, true] {
+            let sim = Sim::new(seed);
+            let lan: &'static Lan = Box::leak(Box::default());
+            let groups = WorldGroups {
+                host: SESSION_HOST,
+                lan: Some(lan),
+            };
+            let member = open_member_on(&sim, groups, 0xb6, |_| {}, |_| {});
+            let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+            let peer = open_member(&sim, other, 0xa1, |_| {});
+            let turn = |ms| {
+                sim.advance_ms(ms);
+                for _ in 0..3 {
+                    for session in [&member, &peer] {
+                        assert_eq!(SessionDrive::step_once(&**session, 0), Ok(()), "{seed:#x}");
+                    }
+                }
+            };
+            for _ in 0..4 {
+                turn(1_000);
+            }
+            let heard = [
+                watched(&member, "demo/node/b6", "demo/node/a1"),
+                watched(&peer, "demo/node/a1", "demo/node/b6"),
+            ];
+            turn(1_000);
+            turn(1_000);
+            let told = || heard.each_ref().map(|heard| heard.lock().unwrap().clone());
+            use LivelinessSampleKind::{Delete, Put};
+            assert_eq!(told(), [[Put], [Put]], "CONTROL: both alive ({seed:#x})");
+            for _ in 0..2 {
+                lan.away.store(true, Relaxed);
+                turn(1_000);
+                turn(500);
+                lan.away.store(false, Relaxed);
+                (if ends { &lan.moved } else { &lan.returned }).store(true, Relaxed);
+                for _ in 0..4 {
+                    turn(500);
+                }
+                assert!(!lan.returned.load(Relaxed), "asked ({seed:#x})");
+            }
+            let joins = lan.joins.load(Relaxed);
+            if ends {
+                let own = &told()[0];
+                assert!(own.contains(&Delete), "CONTROL: {own:?} ({seed:#x})");
+                assert_eq!(joins, 3, "CONTROL: joined at each return ({seed:#x})");
+            } else {
+                assert_eq!(told(), [[Put], [Put]], "nobody told gone ({seed:#x})");
+                assert_eq!(joins, 1, "joined once ({seed:#x})");
+            }
+            SessionDrive::close(&*member);
+            SessionDrive::close(&*peer);
+        }
+    });
+}
+
+/// A member whose half joined its group again on the sockets it has sends the group its JOIN at
+/// once, with no look that found the interface away before. CONTROL: a world that differs in the
+/// return alone, whose member's word was refused too, sends none until its next beacon. Turned red by a
+/// pump that leaves the members to its next beacon (`GroupPump::look_at_interface`).
+#[cfg(all(
+    feature = "connectivity",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push",
+    feature = "udp-listen"
+))]
+#[test]
+fn a_member_in_its_group_again_on_its_own_sockets_tells_it_at_once() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use wz_capi_port::{ListenerAsk, SessionDrive, WireKey};
+    use wz_codecs::wire_const;
+
+    use super::sim::{each_seed, SESSION_HOST};
+
+    each_seed(|seed| {
+        let sent = [false, true].map(|returned| {
+            let sim = Sim::new(seed);
+            let lan: &'static Lan = Box::leak(Box::default());
+            let groups = WorldGroups {
+                host: SESSION_HOST,
+                lan: Some(lan),
+            };
+            // The word the host refuses is said between two beacons.
+            let unnamed = |config: &mut crate::tests::Stated| {
+                config.groups[0].endpoint = "udp/239.7.7.7:7447".to_owned();
+                config.groups[0].profile.join_interval_ms = 60_000;
+            };
+            let member = open_member_on(&sim, groups, 0xb7, unnamed, |_| {});
+            // The network is given a group's datagram once for each host in it beside its sender's.
+            let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+            let peer = open_member(&sim, other, 0xa1, |_| {});
+            let turn = || {
+                sim.advance_ms(1_000);
+                for _ in 0..3 {
+                    assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
+                }
+            };
+            for _ in 0..3 {
+                turn();
+            }
+            lan.returned.store(returned, Relaxed);
+            sim.keep_datagrams();
+            sim.refuse_next_datagram_of(SESSION_HOST, 0, libc::ENETUNREACH);
+            let token = ListenerAsk::token(());
+            (member.declare_entity_on_wire("demo/node/b7", WireKey::literal(), None, token))
+                .expect("the session declares it");
+            turn();
+            assert_eq!(lan.asked.lock().unwrap().len(), 1, "asked ({seed:#x})");
+            assert_eq!(lan.joins.load(Relaxed), 1, "joined once ({seed:#x})");
+            let sent: Vec<u8> = (sim.kept_datagrams().iter())
+                .filter(|sent| sent.from.ip() == SESSION_HOST)
+                .map(|sent| sent.bytes[0] & 0x1f)
+                .collect();
+            SessionDrive::close(&*member);
+            SessionDrive::close(&*peer);
+            sent
+        });
+        let joins = sent.each_ref().map(|sent| {
+            let joins = sent.iter().filter(|mid| **mid == wire_const::T_MID_JOIN);
+            joins.count()
+        });
+        assert_eq!(joins, [0, 1], "a JOIN at once: {sent:?} ({seed:#x})");
     });
 }
 

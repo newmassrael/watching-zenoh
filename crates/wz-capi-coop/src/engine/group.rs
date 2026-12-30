@@ -6003,7 +6003,8 @@ impl<
     /// sends from now is answered: the session goes on as it is, its members, numbers and
     /// declarations its own still. Where the half laid none its carrier is down, which ends the
     /// session at the step made next, and the group's life joins again; as it does of a group whose
-    /// rules judge it by the interface it was joined on. One that is away leaves the group as it is.
+    /// rules judge it by the interface it was joined on. One that is away leaves the group as it is,
+    /// and one that returned has the half join it again on its own sockets, the session going on.
     /// A link laid again and one whose interface is back are told the members by a JOIN at this
     /// step: they heard nothing of the session meanwhile.
     pub(super) fn look_at_interface(&mut self, now_us: u64) -> Option<SocketAddr> {
@@ -6033,10 +6034,11 @@ impl<
             lays_again,
         });
         let away = looked == LookedAt::Away;
-        let back = self.looks.told(away, now_us, self.row.looks_apart_us);
+        let back =
+            self.looks.told(away, now_us, self.row.looks_apart_us) || looked == LookedAt::Returned;
         let laid = match looked {
             LookedAt::LaidAgain(from) => Some(from),
-            LookedAt::Stands | LookedAt::Away => None,
+            LookedAt::Stands | LookedAt::Away | LookedAt::Returned => None,
         };
         #[cfg(wz_owners)]
         {
