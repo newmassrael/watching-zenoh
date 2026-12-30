@@ -961,7 +961,7 @@ fn send_span<F: TimeFilter>(
                     sent = out.send(parts.before(&after));
                 });
                 skip = after.went.get();
-                if stops && sent == Err(ReplyError::NoRoom) {
+                if stops && matches!(sent, Err(ReplyError::NoRoom | ReplyError::SessionClosed)) {
                     stopped = true;
                     return false;
                 }
