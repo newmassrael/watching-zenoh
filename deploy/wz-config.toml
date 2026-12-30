@@ -5611,10 +5611,10 @@ read = "snapshot"
 wire = "none"
 help = '''
 The operations of a session of the C ABI that write to
-its faces at once: each decides what it sends under the session's lock into
+its links at once: each decides what it sends under the session's lock into
 one of these slots, reserved when the session opens, and writes it to each
-face after the lock. The program's threads that call the session at once are
-what fills them, not its faces. One that finds every slot taken waits for one,
+link after the lock. The program's threads that call the session at once are
+what fills them, not its links. One that finds every slot taken waits for one,
 with no bound and whatever its congestion control: none is refused or dropped
 for it.
 '''
@@ -7605,8 +7605,8 @@ read = "snapshot"
 # `wire` is none: a link past the limit is closed before a byte of its handshake is answered.
 wire = "none"
 help = '''
-The faces a session that listens holds besides the one it dials: the links it
-accepts, those still in their handshake among them, and those it attaches. A
+The links a session that listens holds besides the one it dials: those it
+accepts, the ones still in their handshake among them, and those it attaches. A
 link that arrives past it is closed unread. The cooperative engine lends each
 face its tables and each link its buffers from the session's memory when it
 opens, so a session may lower this and never raise it. The zenoh-pico
@@ -7670,10 +7670,10 @@ read = "snapshot"
 # `wire` is none: a refused declaration is answered with nothing; its face is not told.
 wire = "none"
 help = '''
-The subscribers a node that routes holds for all its faces at once, those its
+The subscribers a node that routes holds for all its links at once, those its
 clients declared and those its mesh neighbours sourced. A declaration that
 would add one more is refused and counted: it is not held, not passed on,
-and its withdrawal finds nothing. A declaration of an id the face holds
+and its withdrawal finds nothing. A declaration of an id the link holds
 already changes no count and is taken.
 '''
 
@@ -7701,10 +7701,10 @@ read = "snapshot"
 # `wire` is none: a refused declaration is answered with nothing; its face is not told.
 wire = "none"
 help = '''
-The queryables a node that routes holds for all its faces at once, those its
+The queryables a node that routes holds for all its links at once, those its
 clients declared and those its mesh neighbours sourced. A declaration that
 would add one more is refused and counted: it is not held, not passed on,
-and its withdrawal finds nothing. A declaration of an id the face holds
+and its withdrawal finds nothing. A declaration of an id the link holds
 already changes no count and is taken.
 '''
 
@@ -7732,10 +7732,10 @@ read = "snapshot"
 # `wire` is none: a refused declaration is answered with nothing; its face is not told.
 wire = "none"
 help = '''
-The liveliness tokens a node that routes holds for all its faces at once, those its
+The liveliness tokens a node that routes holds for all its links at once, those its
 clients declared and those its mesh neighbours sourced. A declaration that
 would add one more is refused and counted: it is not held, not passed on,
-and its withdrawal finds nothing. A declaration of an id the face holds
+and its withdrawal finds nothing. A declaration of an id the link holds
 already changes no count and is taken.
 '''
 
@@ -7763,11 +7763,11 @@ read = "snapshot"
 # `wire` is none: the interest is answered as one that asks for nothing later.
 wire = "none"
 help = '''
-The future interests a node that routes holds for all its faces at once, one
+The future interests a node that routes holds for all its links at once, one
 row for each kind of declaration an interest asks for. An interest that would
 add a row past it is answered with what the node holds now and its final, and
 is not kept: nothing declared later is pushed for it, and the refusal is
-counted. An interest of an id the face holds already changes no count.
+counted. An interest of an id the link holds already changes no count.
 '''
 
 [limit.pico]
@@ -7839,9 +7839,9 @@ read = "snapshot"
 # bound does, and no byte a peer is sent changes.
 wire = "none"
 help = '''
-How many buffers, each as long as PICO_FRAG_MAX_BYTES, the faces of a session
+How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of a session
 whose policy reassembly-router is on share to rejoin fragmented messages in:
-one pool for the session, whatever its faces. A chain holds one from its
+one pool for the session, whatever its links. A chain holds one from its
 first fragment until it ends, and the message it rejoined keeps it until its
 records are handed out. A reliable first fragment that finds none free is
 left unread on its link until a buffer is given back; a best-effort one is
@@ -9250,13 +9250,13 @@ read = "snapshot"
 wire = "none"
 help = '''
 How many bytes a session holds of the droppable publishes it owes its other
-faces when a publish finds the session held by a send that waits on one face:
-the publish is dropped on that face and kept, in room the session took at open,
+links when a publish finds the session held by a send that waits on one link:
+the publish is dropped on that link and kept, in room the session took at open,
 until whoever holds the session next sends it to the others. The room is cut
 into places of the batch the session advertises, one publish to a place, its key,
 payload and attachment together; a publish longer than a place, or one that
-finds every place held, is dropped on every face. The room is reserved only
-when the held-publish-drop policy keeps such publishes for the other faces. At
+finds every place held, is dropped on every link. The room is reserved only
+when the held-publish-drop policy keeps such publishes for the other links. At
 least 1; a session may lower it and never raise it.
 '''
 
@@ -11485,11 +11485,11 @@ on_node = "any"
 since = 2
 help = '''
 What a droppable publish is dropped on when it finds the session held by a send
-that waits on one of its faces, in a session that holds every face under one
-lock. `held-faces` drops it on the faces the send waits on and keeps it, in
+that waits on one of its links, in a session that holds every link under one
+lock. `held-faces` drops it on the links the send waits on and keeps it, in
 HANDED_LEG_BYTES of room the session reserves when it opens, until whoever
-holds the session next sends it to the other faces, as each of zenoh's
-transports drops only on its own queue. `every-face` drops it on every face at
+holds the session next sends it to the other links, as each of zenoh's
+transports drops only on its own queue. `every-face` drops it on every link at
 once and reserves no room, as zenoh-pico, whose peers share one transmit lock,
 does.
 '''
@@ -12121,7 +12121,7 @@ wire = "visible"
 on_node = "router"
 since = 2
 help = '''
-Whether a session answers a peer's Interest on a unicast face. Off, as
+Whether a session answers a peer's Interest on a unicast link. Off, as
 zenoh-pico's unicast session, the Interest is not answered, and a new peer is
 told the session's declarations once, ended by the DeclareFinal of interest 0.
 On, the peer is answered the session's declarations its Interest reaches and
@@ -13807,7 +13807,7 @@ on_node = "session"
 since = 2
 help = '''
 What a listening session tells a peer whose connection it has no room for: it
-holds as many links as max_faces admits, or no place or memory for another.
+holds as many links as it takes, or has no place or memory for another.
 `close-with-reason` is zenoh's: the session reads what the peer sent, writes a
 Close of the link with the reason MAX_LINKS, which the peer's handshake reads
 in place of its answer, and closes the connection. `fin`, as zenoh-pico's

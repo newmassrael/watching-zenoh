@@ -287,10 +287,13 @@ typedef uint8_t zext_send_outcome_t;
 /* Its publisher's write filter held it back, nothing matching it; Z_OK. */
 #define ZEXT_SEND_HELD_BACK ((zext_send_outcome_t)1)
 /* Addressed to a node, or to a set of nodes one of which, no established link
- * reached when the write was made; or a write that hands a link_report, made
- * with no link up and no subscriber of the session's own to take it; nothing
- * sent, Z_OK. A session that holds no transport refuses such a write instead
- * (send-without-link = refuse; zext/session.h, "before the transport"). */
+ * reached when the write was made, which the library's log is told too
+ * (zext/node.h); or a write made with no link up and no subscriber of the
+ * session's own to take it, in a build with publication-fallback (before
+ * revision @abi-revision(report-tells-no-route), only where it hands a
+ * link_report too); nothing sent, Z_OK. A session that holds no transport
+ * refuses such a write instead (send-without-link = refuse; zext/session.h,
+ * "before the transport"). */
 #define ZEXT_SEND_NO_ROUTE ((zext_send_outcome_t)2)
 /* Dropped for congestion, as the code says. */
 #define ZEXT_SEND_DROPPED ((zext_send_outcome_t)3)
@@ -431,7 +434,7 @@ typedef struct zext_link_outcome_t {
 #define ZEXT_GROUP_ENTRIES_PER_MEMBER ((uint8_t)1)
 
 /* What became of each send of one get, link by link, in an array the program
- * owns (link-report): one entry for each face or group a send of it was
+ * owns (link-report): one entry for each link or group a send of it was
  * decided for, in the order the session decided them, a group once unless
  * group_entries says otherwise. entries
  * and capacity are the program's, entries NULL only with a capacity of zero.

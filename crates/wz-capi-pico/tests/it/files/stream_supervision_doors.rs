@@ -417,6 +417,45 @@ fn a_supervisor_with_no_time_base_runs_on_the_library_s_clock() {
     drop_supervisor(&mut owned);
 }
 
+/// An array longer than the process's limit is refused where it is given, with a code no other
+/// refusal of the call has; one as long as the limit is filled. Turned red by an array taken whose
+/// last rows no stream can have.
+#[test]
+fn an_array_longer_than_the_processs_limit_is_refused_when_it_is_given() {
+    let _program = crate::programs::admit();
+    let limit = wz_session_core::caps::E2E_SUPERVISED_STREAMS;
+    let mut slots: Vec<zext_stream_slot_t> =
+        (0..=limit).map(|_| unsafe { std::mem::zeroed() }).collect();
+    let mut values = vec![0u8; limit + 1];
+    let mut new = |rows: usize| unsafe {
+        let mut owned = std::mem::zeroed::<zext_owned_stream_supervisor_t>();
+        let code = zext_stream_supervisor_new(
+            &mut owned,
+            slots.as_mut_ptr(),
+            rows,
+            values.as_mut_ptr(),
+            1,
+            0,
+            std::ptr::null(),
+        );
+        (code, owned)
+    };
+    let (code, mut refused) = new(limit + 1);
+    assert_eq!(code, Z_ERR_OVERFLOW);
+    assert!(!unsafe { zext_internal_stream_supervisor_check(&refused) });
+    drop_supervisor(&mut refused);
+
+    let (code, mut owned) = new(limit);
+    assert_eq!(code, Z_OK);
+    let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
+    let add = || unsafe { zext_stream_supervisor_add(this, 10, 2, 1, false, std::ptr::null_mut()) };
+    for _ in 0..limit {
+        assert_eq!(add(), Z_OK);
+    }
+    assert_eq!(add(), Z_ERR_OVERFLOW);
+    drop_supervisor(&mut owned);
+}
+
 #[test]
 fn what_the_table_cannot_hold_is_refused_with_the_code_the_header_names() {
     let _program = crate::programs::admit();

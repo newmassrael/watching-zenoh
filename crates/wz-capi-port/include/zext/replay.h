@@ -374,14 +374,26 @@ typedef struct zext_replay_subscriber_counts_t {
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
-  uint64_t late_replies;
+  uint64_t late_replies; /* of an abandoned round's query: neither judged nor
+                            handed on, as the live samples have gone on ahead */
   uint64_t unknown_replies;
   uint64_t duplicates;
   uint64_t stale;
   uint64_t held;
   uint64_t table_full;
   uint64_t abandoned; /* rounds: a deadline passed, the store of held samples
-                         was full, or a query was answered with an error */
+                         was full, or a query was answered with an error: the
+                         sum of the four counts after it */
+  uint64_t abandoned_no_progress;  /* no reply came within progress_ms; since
+                                      revision
+                                      @abi-revision(replay-abandoned-by-cause),
+                                      as the three after it */
+  uint64_t abandoned_round_time;   /* the round lasted round_ms, replies coming
+                                      all the while */
+  uint64_t abandoned_hold_full;    /* a live sample came that held had no room
+                                      for */
+  uint64_t abandoned_query_failed; /* every query ended, one of them answered
+                                      with an error */
   uint64_t frames_given_up; /* segmented: a piece never came */
   uint64_t unjoined_pieces; /* segmented: not a piece, bad CRC, no place */
   uint64_t declarations_lost; /* since revision

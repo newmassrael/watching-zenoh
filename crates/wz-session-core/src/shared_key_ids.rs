@@ -238,7 +238,7 @@ impl fmt::Display for KeyIdsRefused {
                  keys by the key-id dictionary (key-wire-form `shared`)",
             ),
             Self::OnUseNotCarried => f.write_str(
-                "the key-wire form is `on-use`, which this build or its engine does not carry \
+                "the key-wire form is `on-use`, which this build does not carry \
                  (keyexpr-declare-on-use)",
             ),
             Self::GroupsWithoutDictionary => f.write_str(

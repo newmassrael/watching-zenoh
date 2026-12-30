@@ -1,0 +1,13 @@
+summary = '''
+The `report` of a write's options (`zext_put`, `zext_delete`, `zext_publisher_put`,
+`zext_publisher_delete`) reads `ZEXT_SEND_NO_ROUTE` for a write made with no link up and no subscriber of
+the session's own to take it, where it read `ZEXT_SEND_SENT` unless the write handed a `link_report`
+too. The code is `Z_OK` as before, a write with a retry among them. A program that reads `report` as a
+yes or no to _SENT now sees the writes nobody was there for. The log is told of a write addressed to a
+node no link reaches and of a get that asked nobody, which it was not.
+'''
+change = "meaning"
+reason = '''
+A program that asked what became of its write was told that it was sent where no node was there to take it. It is the choice of the owner's delegate, under the owner's principle of 2026-12-26 that an existing public contract is put right without asking.
+'''
+approved_by = "the owner's delegate, 2026-12-30"

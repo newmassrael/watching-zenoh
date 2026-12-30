@@ -67,7 +67,7 @@ impl Pieces for CrcParamsError {
                 out,
                 "a CRC width of ",
                 w,
-                " bits is not supported (the engine implements 8, 16, 32 and 64)"
+                " bits is not supported (this library has 8, 16, 32 and 64)"
             ),
             Self::DoesNotFit { what, value, width } => put_pieces!(
                 out,

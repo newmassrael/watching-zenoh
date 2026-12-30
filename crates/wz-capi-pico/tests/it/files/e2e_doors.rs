@@ -996,6 +996,20 @@ fn a_receiver_keyed_by_sender_keeps_a_slot_per_sender_and_counts_the_rest() {
             (v.status, v.unslotted),
             (ZEXT_E2E_UNSLOTTED, ZEXT_E2E_NOT_LISTED)
         );
+        // The same frame damaged says what it failed, not who sent it, and is not counted.
+        let mut damaged = fa.clone();
+        *damaged.last_mut().expect("a frame") ^= 1;
+        let (_, v) = judge(&rx2, 0, &damaged, 0);
+        assert_eq!(
+            (v.status, v.failed, v.unslotted),
+            (ZEXT_E2E_INTEGRITY, ZEXT_E2E_FAILED_CRC, ZEXT_E2E_SLOTTED)
+        );
+        assert_eq!(v.has & ZEXT_E2E_HAS_STREAM, 0);
+        assert_eq!(
+            zext_e2e_receiver_get_counts(zext_e2e_receiver_loan(&rx2), &mut counts),
+            Z_OK
+        );
+        assert_eq!((counts.not_listed, counts.full), (1, 0));
         // More slots than the build allows.
         let mut many = indexed(wz_session_core::caps::E2E_SENDER_SLOTS + 1);
         many.keying = ZEXT_E2E_KEYING_SENDERS_ARRIVAL;

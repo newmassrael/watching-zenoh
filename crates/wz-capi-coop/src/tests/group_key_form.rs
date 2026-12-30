@@ -664,6 +664,51 @@ fn a_member_is_read_by_the_list_its_last_join_said() {
     });
 }
 
+/// What a member of another list says by its numbers is counted at the member that cannot read it, one a
+/// message, a put, a delete, a query, a reply and a declaration each, and none of it as lost on its way
+/// out. The CONTROLs are its key said whole and what a member of the same list says by its number.
+/// Turned red by a count past the turn a group's member takes in `Session::number_unread`.
+#[cfg(feature = "link-facts")]
+#[test]
+fn what_a_member_of_another_list_says_by_number_is_counted_unread() {
+    let counts = |member: &Member| {
+        let counts = SessionApi::session_link_counts(&**member);
+        (counts.unread_key_lost, counts.messages_lost_since_open)
+    };
+    each_seed(|seed| {
+        let world = World::new(seed);
+        let reads = world.open(1, Holds::Same);
+        let same = world.open(2, Holds::Same);
+        let other = world.open(3, Holds::Other);
+        serve(&other, "lab/**", ELSE, b"by the other list");
+        world.meet(&[&reads, &same, &other]);
+        let told = |what: &str, unread: u64| {
+            world.turns.for_ms(200);
+            assert_eq!(counts(&reads), (unread, 0), "{what} (seed {seed:#x})");
+        };
+        told("CONTROL: nothing named by number", 0);
+        put(&other, OUTSIDE, b"whole");
+        put(&same, KEY, b"by the shared list");
+        told("CONTROL: each read", 0);
+        put(&other, ELSE, b"by the other list");
+        told("a put", 1);
+        let del = PublishOptions::del().with_locality(Locality::Remote);
+        other
+            .publish_on_wire_all(ELSE, &WireKey::literal(), &[], &del)
+            .expect("a delete the group carries");
+        told("a delete", 2);
+        let _ = ask(&other, ELSE);
+        told("a query", 3);
+        declare(&other, ELSE, ListenerAsk::token(()));
+        told("a declaration", 4);
+        let replies = ask(&reads, "lab/**");
+        told("a reply", 5);
+        let lost = of("", b"Reply lost");
+        assert_eq!(*replies.lock().unwrap(), [lost], "(seed {seed:#x})");
+        close(&[&reads, &same, &other]);
+    });
+}
+
 /// A value put before a member joined, kept by the publisher's cache, reaches the late member's
 /// subscriber: its reply names the listed key by its number, and the cache's own declarations, on a
 /// key below it, by the number and what follows. The late member asks on a key with a wildcard, which
@@ -873,6 +918,54 @@ fn an_answer_told_in_turns_names_its_keys_by_their_numbers() {
             );
             assert_eq!(world.said(KEY), holds == Holds::Nothing, "{holds:?}");
             close(&[&says, &beside, &late]);
+        }
+    });
+}
+
+/// A member that joins late is told the tokens that stand beside the subscribers and queryables where the
+/// session names its group's keys by a list and the member says the same or none, as one that holds
+/// the list asks for no token. The CONTROL is a member of another list and a group of no list, whose
+/// member asks for the tokens it wants: neither is told one, and each is told the subscriber. Turned
+/// red by tokens told by no list (`GroupNotes::owe_newcomer`), whose liveliness subscriber without
+/// history would be told of what stood before it.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_late_member_of_the_list_is_told_the_tokens_that_stand() {
+    use wz_codecs::declare::DeclareVariantIn;
+    use wz_session_core::network_message::NetworkMessage;
+    const LATE: u8 = 9;
+    let digest = |holds: Holds| holds.ids().expect("a list").digest();
+    let cases = [
+        (Holds::Same, digest(Holds::Same), true),
+        (Holds::Same, None, true),
+        (Holds::Same, digest(Holds::Other), false),
+        (Holds::Nothing, None, false),
+    ];
+    each_seed(|seed| {
+        for (nth, (holds, says, told)) in cases.into_iter().enumerate() {
+            let world = World::new(seed);
+            let session = world.open(1, holds);
+            let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+            declare(&session, KEY, ListenerAsk::subscriber(Locality::Any, sink));
+            declare(&session, KEY, ListenerAsk::token(()));
+            world.turns.for_ms(300);
+            let since = world.network.datagrams.lock().unwrap().len();
+            hand_in(&world.network, 1, LATE, &beacon_of(LATE, says));
+            world.turns.for_ms(300);
+            let (mut subscribers, mut tokens) = (0, 0);
+            for (_, datagram) in &world.network.datagrams.lock().unwrap()[since..] {
+                walk_datagram(datagram, |message| {
+                    if let Some(NetworkMessage::Declare(declare)) = message {
+                        match &declare.body {
+                            DeclareVariantIn::CodecZenohDeclSubscriber(_) => subscribers += 1,
+                            DeclareVariantIn::CodecZenohDeclToken(_) => tokens += 1,
+                            _ => {}
+                        }
+                    }
+                });
+            }
+            assert_eq!((subscribers, tokens), (1, usize::from(told)), "case {nth}");
+            close(&[&session]);
         }
     });
 }

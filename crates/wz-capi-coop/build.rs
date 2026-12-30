@@ -294,6 +294,12 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
+    println!("cargo:rustc-check-cfg=cfg(wz_replies_together)");
+    // A group's datagram takes as many replies as it holds of an answer whose maker says which come
+    // after each, as a replay cache's does (`GroupTx::replies`).
+    if set("CARGO_FEATURE_GROUP") && set("CARGO_FEATURE_REPLAY_CACHE") {
+        println!("cargo:rustc-cfg=wz_replies_together");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_asks_again)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_by_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");

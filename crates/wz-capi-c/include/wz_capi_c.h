@@ -519,7 +519,7 @@ bool wz_capi_c_internal_config_verdict_check(
  * a member stated as null is known to be absent:
  *
  *   zid               the peer's zid, lowercase hex as zenoh spells it.
- *                     null: a face the node could not attribute to any
+ *                     null: a link the node could not attribute to any
  *                     peer, which only rules naming no zid govern.
  *   link_protocol     the protocol of the link, as access_control's
  *                     `link_protocols` spells it (tcp, udp, tls, quic, ...).
@@ -1833,7 +1833,7 @@ z_result_t wz_capi_c_liveliness_get_ext(const z_loaned_session_t *session,
  * wz_capi_c_time_base_drop. The program's drop(context), when it is not
  * NULL, runs once, after the last read, when the last reference goes.
  *
- * NOT A NODE'S. A config that opens a node forwarding between its faces
+ * NOT A NODE'S. A config that opens a node forwarding between its links
  * (a router, or a peer that keeps its south apart) is not timed by a
  * time base: z_open of such a config that names one is refused with
  * Z_EINVAL rather than run on the system's clock.

@@ -171,6 +171,8 @@ fn client(bytes: &[u8]) {
             loss_detail_result: i8::MAX,
             reserved: [u8::MAX; 3],
             dispatch_lost: u64::MAX,
+            unread_key_lost: u64::MAX,
+            messages_lost_since_open: u64::MAX,
         },
     };
     // SAFETY: the listening session is live until it is dropped below; `links` is writable.

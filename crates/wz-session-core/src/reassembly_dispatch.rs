@@ -1304,7 +1304,7 @@ where
             crate::diag_warn!(
                 "reassembly: a fragmented message reached {attempted} bytes, past this \
                  node's bound of {} (PICO_FRAG_MAX_BYTES or transport/link/rx/max_message_size, \
-                 capped by the reassembly slot of {CAP}); the message is dropped, and later ones past \
+                 capped by the {CAP} the build has for one); the message is dropped, and later ones past \
                  the bound are counted without a log",
                 self.max_message_bytes()
             );
@@ -2038,8 +2038,9 @@ where
             PoolOverflow::Reject => None,
             PoolOverflow::DiagnosticEvent => {
                 crate::diag_warn!(
-                    "reassembly/slot-pool-full: all {SLOTS} reassembly slots hold an open \
-                     chain, so a new chain is refused (pool overflow policy diagnostic-event)"
+                    "reassembly/slot-pool-full: {SLOTS} fragmented messages are arriving, as many as \
+                     there is room for, so a new one is refused (policy reassembly-pool-overflow, \
+                     diagnostic-event)"
                 );
                 None
             }

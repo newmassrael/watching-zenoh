@@ -143,6 +143,16 @@ pub struct SessionLinkCounts {
     /// saturating; [`Self::UNREAD`] where the engine runs no dispatch task. Each link of a path
     /// reports its path's lane, so no sum over the links is this.
     pub dispatch_lost: u64,
+    /// The messages the session received since it opened and let go of for naming their key by a
+    /// number it could not read: one of a group's member that says another list of keys, or one its
+    /// sender is not known to have declared nor the session's list to hold. Of a link's peer and of a
+    /// group's member alike, saturating, reset by no link's life. [`Self::UNREAD`] where the engine
+    /// keeps no such count. None of them is in a count of what was lost on its way out.
+    pub unread_key_lost: u64,
+    /// The messages of [`Self::messages_lost_this_life`] of every link and every group's join the
+    /// session had since it opened, those that ended among them, each once, saturating: a count that
+    /// never falls. [`Self::UNREAD`] where the engine keeps no such count.
+    pub messages_lost_since_open: u64,
 }
 
 impl Default for SessionLinkCounts {
@@ -161,6 +171,8 @@ impl Default for SessionLinkCounts {
             loss_detail_result: 0,
             reserved: [0; 3],
             dispatch_lost: Self::UNREAD,
+            unread_key_lost: Self::UNREAD,
+            messages_lost_since_open: Self::UNREAD,
         }
     }
 }

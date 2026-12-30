@@ -133,8 +133,23 @@ pub fn multicast_tx_reply_named<R>(
     ids: &crate::shared_key_ids::KeyIds,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
+    let writer = multicast_reply_writer(parts, ids)?;
+    Some(reply_of(parts, &writer, f))
+}
+
+/// The writer of a reply whose key goes by the list `ids`, as [`multicast_tx_reply_named`] writes it:
+/// `None` when its parts make no reply.
+#[cfg(all(
+    feature = "group-key-form",
+    feature = "alloc",
+    feature = "codec-response"
+))]
+pub fn multicast_reply_writer<'p>(
+    parts: &'p crate::reply_stage::ReplyParts<'p>,
+    ids: &crate::shared_key_ids::KeyIds,
+) -> Option<crate::lent_response::ResponseWriter<'p>> {
     use crate::shared_key_ids::ReplyKey;
-    let writer = crate::lent_response::ResponseWriter::on_wire_by(
+    crate::lent_response::ResponseWriter::on_wire_by(
         crate::reply_stage::WireReply::of(parts),
         || match ids.group_key(parts.keyexpr) {
             None => ReplyKey::Literal,
@@ -145,8 +160,7 @@ pub fn multicast_tx_reply_named<R>(
             },
         },
     )
-    .ok()?;
-    Some(reply_of(parts, &writer, f))
+    .ok()
 }
 
 #[cfg(all(feature = "alloc", feature = "codec-response"))]
@@ -155,18 +169,31 @@ fn reply_of<R>(
     writer: &crate::lent_response::ResponseWriter<'_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> R {
+    let write = |out: &mut crate::tx_buf::Layout<'_>| writer.write_wire(out);
+    let size = || writer.encoded_len().unwrap_or(0);
+    multicast_tx_reply_written(parts, size, &write, f)
+}
+
+/// `f` handed the message `write` lays out in `size` bytes as one lent for the call: the reply of
+/// `parts`, or that and the replies of its QoS behind it in its frame, counted as the one reply.
+#[cfg(all(feature = "alloc", feature = "codec-response"))]
+pub fn multicast_tx_reply_written<R>(
+    parts: &crate::reply_stage::ReplyParts<'_>,
+    size: impl FnOnce() -> usize,
+    write: &impl Fn(&mut crate::tx_buf::Layout<'_>) -> Result<(), sce_forge_runtime::codec::CodecError>,
+    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
+) -> R {
     // Counted as the owned `Response` the same parts build is.
     #[cfg(feature = "transport-stats")]
     let class = crate::network_message::reply_parts_stats_class(parts.keyexpr, &parts.kind);
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
-    let write = |out: &mut crate::tx_buf::Layout<'_>| writer.write_wire(out);
     f(&crate::transport_tx::OutboundMessage::reply(
         parts.qos,
         true,
-        crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0)),
+        crate::transport_tx::size_hint(size),
         class,
-        crate::tx_buf::WireWriter::new(&write),
+        crate::tx_buf::WireWriter::new(write),
     ))
 }
 

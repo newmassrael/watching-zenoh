@@ -98,7 +98,7 @@ fn refused_of_fallback_or_report(opts: &PublishOptions<'_>) -> Result<(), Statem
     {
         return Err(StatementNotHonoured::TargetPeer);
     }
-    if opts.states_link_report() && !reports_sends(opts) {
+    if opts.states_link_report() && !reports_sends(opts) && opts.report_refused(notes_sends(opts)) {
         return Err(StatementNotHonoured::LinkReport);
     }
     Ok(())
@@ -128,17 +128,25 @@ pub(in crate::engine) fn carries_asks(
 /// node; of any other publish a retry's report stays refused.
 #[cfg(wz_publish_statements)]
 fn reports_sends(opts: &PublishOptions<'_>) -> bool {
+    #[cfg(feature = "publish-reached-targets")]
+    let to_a_list = opts
+        .target_nodes()
+        .is_some_and(|nodes| !nodes.all_or_none());
+    #[cfg(not(feature = "publish-reached-targets"))]
+    let to_a_list = false;
+    notes_sends(opts) && (!opts.states_admission_retry() || to_a_list)
+}
+
+/// Whether each face the publish made with `opts` is sent on is noted in the report it states, by
+/// the take that decides it and by each pass of its retry: what a report that is not the caller's
+/// is told of a publish whose report the caller is refused ([`reports_sends`]).
+#[cfg(wz_publish_statements)]
+fn notes_sends(opts: &PublishOptions<'_>) -> bool {
     #[cfg(feature = "publish-targets")]
-    let (to_a_set, to_a_list) = match opts.target_nodes() {
-        Some(nodes) => (nodes.all_or_none(), !nodes.all_or_none()),
-        None => (false, false),
-    };
+    let to_a_set = opts.target_nodes().is_some_and(|nodes| nodes.all_or_none());
     #[cfg(not(feature = "publish-targets"))]
-    let (to_a_set, to_a_list) = (false, false);
-    cfg!(wz_write_reports)
-        && !opts.states_atomic_tx()
-        && (!opts.states_admission_retry() || to_a_list)
-        && !to_a_set
+    let to_a_set = false;
+    cfg!(wz_write_reports) && !opts.states_atomic_tx() && !to_a_set
 }
 
 #[cfg(all(test, feature = "link-sets"))]
@@ -357,6 +365,48 @@ mod fallback_tests {
                 Err(StatementNotHonoured::LinkReport)
             }
         );
+    }
+
+    /// A report the publish goes on without is refused nowhere, and is told where the publish's sends
+    /// are noted all the same: a retry's are, in a build whose legs fill a report, and the
+    /// all-or-none form's are not. The CONTROL is a publish whose report is filled, which asks the
+    /// report nothing. Turned red by a publish refused for a report its caller did not ask, or by one
+    /// told as noted whose legs note nothing.
+    #[cfg(all(feature = "link-report", wz_publish_statements))]
+    #[test]
+    fn a_publish_that_goes_without_its_report_is_told_whether_its_sends_are_noted() {
+        #[derive(Debug, Default)]
+        struct Unasked(std::sync::Mutex<Vec<bool>>);
+        impl wz_session_core::link_report::LinkReport for Unasked {
+            fn note(
+                &self,
+                _: Option<wz_session_core::link_restriction::LinkSlot>,
+                _: Option<&wz_session_core::session_zid::SessionZid>,
+                _: wz_session_core::link_report::LinkOutcome,
+            ) -> Option<usize> {
+                None
+            }
+            fn settle(&self, _: usize, _: wz_session_core::link_report::LinkOutcome) {}
+            fn goes_without(&self, noted: bool) -> bool {
+                self.0.lock().unwrap().push(noted);
+                true
+            }
+        }
+        let unasked = Unasked::default();
+        let stated = PublishOptions::put().with_link_report(&unasked);
+        let retried = stated.clone().with_admission_retry(
+            wz_session_core::admission_retry::AdmissionRetry::new(2, 5_000)
+                .expect("a further pass"),
+        );
+        let judged = |opts: &PublishOptions<'_>| {
+            let judged = refused_of_publish(opts, || false, || false, || false);
+            assert_eq!(judged, Ok(()));
+            core::mem::take(&mut *unasked.0.lock().unwrap())
+        };
+        let fills = cfg!(wz_write_reports);
+        assert_eq!(judged(&stated), if fills { vec![] } else { vec![false] });
+        assert_eq!(judged(&retried), [fills], "a retry");
+        assert_eq!(judged(&stated.with_atomic_tx()), [false], "all or none");
     }
 
     /// A report is refused by its name beside the all-or-none form, a set of nodes or a retry the
