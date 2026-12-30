@@ -209,14 +209,22 @@ impl WindowsUdpSocket {
         &self,
         interface: GroupInterface,
     ) -> Result<(), WindowsNetError> {
-        match (bound_at(self.socket), interface) {
+        Self::leave_by(self.socket, interface)
+    }
+
+    /// [`Self::set_multicast_interface`] of the socket `socket`.
+    pub(super) fn leave_by(
+        socket: ws::SOCKET,
+        interface: GroupInterface,
+    ) -> Result<(), WindowsNetError> {
+        match (bound_at(socket), interface) {
             (SocketAddr::V4(_), GroupInterface::Routing | GroupInterface::V4(_)) => {
                 let address = match interface {
                     GroupInterface::V4(address) => address,
                     _ => Ipv4Addr::UNSPECIFIED,
                 };
                 set_option(
-                    self.socket,
+                    socket,
                     ws::IPPROTO_IP,
                     ws::IP_MULTICAST_IF,
                     &in_addr(address),
@@ -225,7 +233,7 @@ impl WindowsUdpSocket {
             }
             (SocketAddr::V6(_), GroupInterface::Routing) => Ok(()),
             (SocketAddr::V6(_), GroupInterface::Index(index)) => {
-                set_option(self.socket, ws::IPPROTO_IPV6, ws::IPV6_MULTICAST_IF, &index)
+                set_option(socket, ws::IPPROTO_IPV6, ws::IPV6_MULTICAST_IF, &index)
                     .map_err(WindowsNetError::MulticastOption)
             }
             _ => Err(WindowsNetError::InterfaceFamily),
@@ -752,6 +760,11 @@ impl DatagramSocket for WindowsUdpSocket {
 wz_runtime_coop::with_heap_link_seams! {
     #[cfg(feature = "host-multicast")]
     impl WindowsUdpSocket {
+        /// The handle Winsock knows this socket by.
+        pub(super) fn handle(&self) -> ws::SOCKET {
+            self.socket
+        }
+
         /// What a wait for room on this socket names it by.
         pub(crate) fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
             Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))

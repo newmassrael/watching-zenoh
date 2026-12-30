@@ -131,8 +131,8 @@ pub enum HostError {
     /// The heap had no room for what the subscriber's callbacks and jobs share, so nothing was
     /// declared.
     NoRoom,
-    /// A gate of each link on its history was asked of a subscriber that asks no history, which
-    /// is what the gate waits on, so nothing was declared.
+    /// The history of each new link was asked of a subscriber that asks no history, so nothing was
+    /// declared.
     #[cfg(feature = "link-history-gate")]
     LinkGateWithoutHistory,
 }
@@ -164,7 +164,7 @@ impl core::fmt::Display for HostError {
             }
             #[cfg(feature = "link-history-gate")]
             Self::LinkGateWithoutHistory => f.write_str(
-                "a link's gate waits on the history of the node it reaches, and the subscriber asks none",
+                "each new link was to have its node's history asked, and the subscriber asks no history",
             ),
         }
     }
@@ -220,8 +220,8 @@ struct Shared<E: SubscriberHost> {
     source_jobs: [SourceJob; OWN_ROWS],
     /// Those of the rows past them ([`Shared::job_of`]).
     more_jobs: JobBlocks,
-    /// The gate of each link the live samples come over, where the subscriber asked for them
-    /// ([`links`]): read and written in the column's turn alone.
+    /// What is known of each link the live samples come over, where the subscriber asked for their
+    /// history ([`links`]): read and written in the column's turn alone.
     #[cfg(feature = "link-history-gate")]
     links: UnsafeCell<Option<links::Gates>>,
     /// The share the machine holds samples back in, which its hold-back names by its
@@ -509,7 +509,7 @@ impl<E: SubscriberHost> Shared<E> {
     }
 }
 
-// SAFETY: the machine and the gates of the links are reached by the engine's walks, each made by
+// SAFETY: the machine and what is known of the links are reached by the engine's walks, each made by
 // one thread at a time as the engine's column contract has them, save one from inside a walk on its
 // thread, which reaches the state only once the walk around it let go of it; the sample callback is
 // called shared, as its maker lets it be; every other field is `Send` and `Sync`.
@@ -528,8 +528,8 @@ enum Finish {
     /// The get that asks a node once more for every history it holds, by the source of it the tag
     /// names.
     Again(SourceTag),
-    /// The history get of one link's node, whose end opens the gate the ticket closed
-    /// ([`links::stops`]), before the machine is walked.
+    /// The history get of the node one new link reaches, whose row the ticket names
+    /// ([`links::reads`]).
     #[cfg(feature = "link-history-gate")]
     Link(wz_session_core::link_gate::GateTicket),
 }
@@ -571,10 +571,17 @@ impl Finish {
                 state.ended_beside_others()
             }
             Self::Source(tag) => state.recovery_ended(tag),
-            // Its end opened its gate before the walk reached the machine.
             #[cfg(feature = "link-history-gate")]
-            Self::Link(_) => Run::NONE,
+            Self::Link(_) => state.ended_beside_others(),
         }
+    }
+
+    /// Whether it is of the get asked of the node one new link reaches.
+    fn is_of_link(self) -> bool {
+        #[cfg(feature = "link-history-gate")]
+        return matches!(self, Self::Link(_));
+        #[cfg(not(feature = "link-history-gate"))]
+        false
     }
 
     /// The source of the finish's gets, or none for a get of every publisher's history, as the machine
@@ -908,7 +915,7 @@ struct Rows<E: SubscriberHost> {
     late_publishers: Option<EntityRow>,
     heartbeat: Option<EntityRow>,
     detection_token: Option<EntityRow>,
-    /// The watch of the session's faces that meets the links the gates close on, stopped first.
+    /// The watch of the session's faces that meets the links whose nodes are asked, stopped first.
     #[cfg(feature = "link-history-gate")]
     face_watch: Option<u64>,
 }
@@ -1461,8 +1468,8 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
         let history = options.history;
         let base = shared.base();
 
-        // The links that stand now, whose history the startup get asks, with their gates open; met
-        // before the subscription, while nothing else reaches the part.
+        // The links that stand now, whose history the startup get asks; met before the subscription,
+        // while nothing else reaches the part.
         #[cfg(feature = "link-history-gate")]
         if options.link_history {
             // SAFETY: the subscription is not declared yet, so this declaration holds the part alone.
@@ -1483,12 +1490,12 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
         attach_machine(engine, shared, subscriber)
             .map_err(HostError::of("the engine holds no subscriber's machine"))?;
         *attached = true;
-        // Each link that comes up from here closes its gate; one met between the links read above
-        // and the watch is met by its first sample.
+        // Each link that comes up from here has its node asked, but one the startup get asks
+        // ([`links::every_link_asked`]), as it does one that came since the links were read above.
         #[cfg(feature = "link-history-gate")]
         if options.link_history {
             rows.face_watch = Some(links::watch(engine, subscriber).map_err(HostError::of(
-                "the engine tells no face that comes up or goes, which a link's gate is closed by",
+                "the engine tells no face that comes up or goes, which a link's history is asked by",
             ))?);
         }
         // A subscription its session's close retracted at once names the null id, as
@@ -1776,7 +1783,7 @@ unsafe fn write_shared_part<E: SubscriberHost>(
                 if history.is_some() {
                     state.owe_history(false);
                 }
-                // The gate of each link that comes up asks its node's history.
+                // The node of each link that comes up is asked its history as it does.
                 #[cfg(feature = "link-history-gate")]
                 let detects = !options.link_history;
                 #[cfg(not(feature = "link-history-gate"))]
@@ -2065,7 +2072,7 @@ unsafe fn ask_history<E: SubscriberHost>(
     let parameters = GetParameters::history(shared.contract, shared.late.0, shared.late.1);
     let mut timeout_ms = shared.timeout_ms;
     let watched = match (finish, E::upgrade(&shared.engine)) {
-        (Finish::Source(_) | Finish::History | Finish::Again(_), Some(engine)) => {
+        (_, Some(engine)) => {
             let now = engine.now_ms();
             let at = (now, engine.silence_ms());
             let by = now.saturating_add(u64::from(timeout_ms));
@@ -2086,8 +2093,6 @@ unsafe fn ask_history<E: SubscriberHost>(
             // SAFETY: the caller's.
             unsafe { watch(shared, &engine, now) }
         }
-        #[cfg(feature = "link-history-gate")]
-        (Finish::Link(_), _) => false,
         (_, None) => false,
     };
     // A node that comes between the count noted for this get and the links it chooses is asked by it.
@@ -2105,6 +2110,11 @@ unsafe fn ask_history<E: SubscriberHost>(
         let nodes = shared.life().nodes_asked();
         // SAFETY: the caller's.
         unsafe { decide(shared, |state| state.every_node_asked(noted, nodes)) };
+        #[cfg(feature = "link-history-gate")]
+        if let Some(engine) = E::upgrade(&shared.engine) {
+            // SAFETY: the caller's.
+            unsafe { links::every_link_asked(&engine, shared, nodes) };
+        }
     }
     if watched && asked == Asked::Done {
         // SAFETY: the caller's.
@@ -2162,6 +2172,12 @@ unsafe fn note_nodes<E: SubscriberHost>(shared: &Shared<E>, engine: &E) {
 unsafe fn await_next_node<E: SubscriberHost>(shared: &Shared<E>, every: bool) {
     // SAFETY: the caller's.
     if !unsafe { asks_nodes(shared) } {
+        #[cfg(feature = "link-history-gate")]
+        // SAFETY: the caller's.
+        if every && unsafe { links::gates(shared) } {
+            // SAFETY: the caller's.
+            unsafe { links::await_link(shared) };
+        }
         return;
     }
     if !every {
@@ -2295,7 +2311,8 @@ unsafe fn asks_begun<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) -> b
             }
         }
     }
-    let Some(engine) = E::upgrade(&shared.engine).filter(|_| finish == Finish::History) else {
+    let every = !matches!(finish, Finish::Source(_) | Finish::Again(_));
+    let Some(engine) = E::upgrade(&shared.engine).filter(|_| every) else {
         return asked;
     };
     // SAFETY: the caller's.
@@ -2433,9 +2450,9 @@ unsafe fn ask_opening<E: SubscriberHost>(shared: &Shared<E>) {
 /// Whether the subscriber asks nodes for a history that may wait for one.
 ///
 /// # Safety
-/// In the column's turn, the gates borrowed for no call of this.
+/// In the column's turn, what is known of the links borrowed for no call of this.
 unsafe fn asks_nodes<E: SubscriberHost>(shared: &Shared<E>) -> bool {
-    // The gate of each link that comes up asks its node's history.
+    // The node of each link that comes up is asked its history as it does.
     // SAFETY: the caller's.
     #[cfg(feature = "link-history-gate")]
     if unsafe { links::gates(shared) } {
@@ -2464,6 +2481,14 @@ unsafe fn lacks_node<E: SubscriberHost>(shared: &Shared<E>) -> bool {
 #[cold]
 #[inline(never)]
 unsafe fn ask_awaited<E: SubscriberHost>(shared: &Shared<E>) {
+    // SAFETY: the caller's.
+    #[cfg(feature = "link-history-gate")]
+    if !unsafe { asks_nodes(shared) } {
+        // The link it comes by has it asked ([`links`]), but one that had no room.
+        // SAFETY: the caller's.
+        unsafe { links::ask_lapsed(shared) };
+        return;
+    }
     // SAFETY: the caller's.
     let since = unsafe { decide(shared, |state| state.nodes_at_ask()) };
     if !E::upgrade(&shared.engine).is_some_and(|engine| engine.awaits_node_after(since, None)) {
@@ -2904,6 +2929,42 @@ unsafe fn ask_unasked<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, now
     false
 }
 
+/// The get of `finish` ended with its answer whole but for a message of it that may be lost
+/// ([`GetOutcome::Holed`]): the history it asked for is asked for once more, before what is held back
+/// goes on ([`State::asks_holed`]), of every node where it was. One that asked a node again is its
+/// second already, and is counted as one that came short.
+///
+/// # Safety
+/// As [`decide`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn ask_holed<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) {
+    if matches!(finish, Finish::Again(_)) {
+        // SAFETY: the caller's.
+        return unsafe { decide(shared, State::count_unheard) };
+    }
+    #[cfg(feature = "link-history-gate")]
+    if let Finish::Link(ticket) = finish {
+        // SAFETY: the caller's.
+        return unsafe { links::ask_holed(shared, ticket) };
+    }
+    // SAFETY: the caller's.
+    if !unsafe { decide(shared, |state| state.asks_holed(finish.of())) } {
+        return;
+    }
+    let Some(tag) = finish.of() else {
+        // SAFETY: the caller's.
+        unsafe { ask_history(shared, GetOn::History, Finish::History, false) };
+        return;
+    };
+    // SAFETY: the caller's.
+    let asked = unsafe { decide(shared, |state| state.asked_more(tag)) };
+    if let Some(AskedMore::History(source)) = asked {
+        // SAFETY: the caller's.
+        unsafe { ask_begun(shared, &source, finish) };
+    }
+}
+
 /// A get of `finish` ended as `end` says: its step, what it hands on, and what is asked next.
 /// Whether it is owed to the next node, below where one came.
 ///
@@ -2917,9 +2978,12 @@ unsafe fn get_ended<E: SubscriberHost>(
     end: GetOutcome,
     now: u64,
 ) -> bool {
-    let of_every = matches!(finish, Finish::History | Finish::Again(_));
+    let of_every = !matches!(finish, Finish::Source(_));
+    // What is left of a link's own is asked for already.
+    let left = !finish.is_of_link();
     // SAFETY: the caller's.
-    if matches!(end, GetOutcome::Cut) && (of_every || unsafe { is_of_time(shared, finish) }) {
+    if left && matches!(end, GetOutcome::Cut) && (of_every || unsafe { is_of_time(shared, finish) })
+    {
         // SAFETY: the caller's.
         unsafe {
             await_next_node(shared, true);
@@ -2931,7 +2995,7 @@ unsafe fn get_ended<E: SubscriberHost>(
             }
         }
     }
-    if matches!(end, GetOutcome::Unasked) {
+    if left && matches!(end, GetOutcome::Unasked) {
         // SAFETY: the caller's.
         if unsafe { ask_unasked(shared, finish, now) } {
             return false;
@@ -2940,6 +3004,10 @@ unsafe fn get_ended<E: SubscriberHost>(
     if matches!(end, GetOutcome::TimedOut) {
         // SAFETY: the caller's.
         unsafe { ask_again(shared, finish) };
+    }
+    if matches!(end, GetOutcome::Holed) {
+        // SAFETY: the caller's.
+        unsafe { ask_holed(shared, finish) };
     }
     // One whose node went before it answered is asked of the next, below where one came.
     let owed = match (finish, end) {
@@ -3016,12 +3084,12 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
     };
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(at) };
-    // A sample a link's gate drops, or a link's get's end, is done with at the gate.
+    #[cfg(not(feature = "link-history-gate"))]
+    let live = Came::Live;
+    // A sample over a new link has its node's history asked before it is walked.
     // SAFETY: the caller's: in the column's turn.
     #[cfg(feature = "link-history-gate")]
-    if unsafe { links::stops(shared, &entry, now) } {
-        return;
-    }
+    let live = unsafe { links::reads(shared, &entry) };
     // SAFETY: as above.
     if unsafe { decide(shared, |state| state.awaits_node()) } {
         // SAFETY: as above.
@@ -3042,7 +3110,7 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
     match entry {
         Entry::Sample(view) => {
             // SAFETY: as above.
-            let mut run = unsafe { step_of(shared, Delivery::of(view), Came::Live, now) };
+            let mut run = unsafe { step_of(shared, Delivery::of(view), live, now) };
             if run.stopped_at_first() {
                 // SAFETY: as above.
                 run = unsafe { admit_first(shared, view, now) };
@@ -3101,7 +3169,7 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         }
         #[cfg(not(feature = "advanced-retention"))]
         Entry::Tick(Job::Retention) => {}
-        // Taken up above, before the gates.
+        // Taken up above, before the links.
         Entry::Turn(_) => {}
     }
     // SAFETY: as above.
@@ -3488,7 +3556,7 @@ unsafe fn source_job<E: SubscriberHost>(owner: *mut c_void, word: u64) -> bool {
     true
 }
 
-// The gate of each link a subscriber's live samples come over.
+// The history of the node each new link reaches.
 #[cfg(feature = "link-history-gate")]
 mod links;
 

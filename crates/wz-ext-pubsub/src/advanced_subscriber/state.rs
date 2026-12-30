@@ -2043,6 +2043,10 @@ impl Outlet<'_> {
 pub(crate) enum Came {
     /// As it was put.
     Live,
+    /// As it was put, over a link whose node's history is in, or by no link: none of the history asked
+    /// of another link's node ([`State::ask_link`]) comes before it.
+    #[cfg(feature = "link-history-gate")]
+    Beside,
     /// By an answer of the entity this names (`held::answerer_of_notes`), zero for one that names none.
     Answer(#[cfg_attr(not(feature = "advanced-history"), allow(dead_code))] u32),
 }
@@ -2558,6 +2562,9 @@ pub struct State {
     /// change is therefore not merely reassuring, it is the proof.
     #[cfg(feature = "advanced-history")]
     global_pending_queries: usize,
+    /// How many of those ask the node one new link reaches ([`Self::ask_link`]).
+    #[cfg(feature = "link-history-gate")]
+    links_asked: u16,
     /// What is so of the subscriber of [`Self::SOURCE_JOBS`] and the marks after it.
     #[cfg(feature = "advanced-recovery")]
     marks: Marks,
@@ -2688,10 +2695,14 @@ impl State {
     /// And a second beside it or after it, whose answer brings again what the first brought.
     #[cfg(feature = "engine-host")]
     const REPEATS: Marks = Marks(1 << 4);
+    /// An answer brought a new sample since a history that may have a hole was last asked for again
+    /// ([`Self::asks_holed`]).
+    #[cfg(feature = "engine-host")]
+    const BRINGS: Marks = Marks(1 << 5);
     /// A get of the history was cut from its node, and no node came since to ask it of: it comes short
     /// once the wait for one is over ([`Self::history_cut`]).
     #[cfg(feature = "engine-host")]
-    const CUT: Marks = Marks(1 << 5);
+    const CUT: Marks = Marks(1 << 6);
 }
 
 impl State {
@@ -2744,6 +2755,8 @@ impl State {
             retransmission: false,
             #[cfg(feature = "advanced-history")]
             global_pending_queries: 0,
+            #[cfg(feature = "link-history-gate")]
+            links_asked: 0,
             #[cfg(feature = "advanced-recovery")]
             marks: Marks::NONE,
             #[cfg(feature = "advanced-history")]
@@ -2859,6 +2872,8 @@ impl State {
             left_empty(core::ptr::addr_of_mut!((*at).lost));
             core::ptr::addr_of_mut!((*at).retransmission).write(retransmission);
             core::ptr::addr_of_mut!((*at).global_pending_queries).write(global_pending_queries);
+            #[cfg(feature = "link-history-gate")]
+            left_empty(core::ptr::addr_of_mut!((*at).links_asked));
             let jobs = if source_jobs {
                 Self::SOURCE_JOBS
             } else {
@@ -2899,6 +2914,8 @@ impl State {
                 lost: _,
                 retransmission: _,
                 global_pending_queries: _,
+                #[cfg(feature = "link-history-gate")]
+                    links_asked: _,
                 marks: _,
                 rests: _,
                 nodes_at_ask: _,
@@ -3409,15 +3426,24 @@ impl State {
     /// arm), over the order its source's key names ([`ordered_by`]). What the sample lets go on is handed by its host once it let go of the
     /// state ([`Run`]).
     pub(crate) fn admit(&mut self, sample: Delivery<'_>, came: Came, now_ms: u64) -> Run {
-        let live = matches!(came, Came::Live);
+        let live = !matches!(came, Came::Answer(_));
         #[cfg(feature = "advanced-history")]
         let answerer = match came {
-            Came::Live => 0,
             Came::Answer(answerer) => answerer,
+            _ => 0,
         };
         let retransmission = self.retransmission;
         #[cfg(feature = "advanced-history")]
         let held_for_history = self.global_pending_queries != 0;
+        #[cfg(feature = "link-history-gate")]
+        let held_for_history = held_for_history
+            && !(matches!(came, Came::Beside)
+                && self.global_pending_queries <= usize::from(self.links_asked));
+        // Over a new link, or one that is not known, while a link's history is out.
+        #[cfg(feature = "link-history-gate")]
+        let over_new_link = matches!(came, Came::Live) && self.links_asked != 0;
+        #[cfg(not(feature = "link-history-gate"))]
+        let over_new_link = false;
         #[cfg(not(feature = "advanced-history"))]
         let held_for_history = false;
         #[cfg(feature = "engine-host")]
@@ -3500,10 +3526,26 @@ impl State {
         if !live && state.owed == Owes::Answer {
             state.silent_by = silent_after(now_ms, silence_ms, state.attempt, state.owed_by);
         }
+        // What the source is to hand on next is in that history, whatever is live before it.
+        #[cfg(feature = "link-history-gate")]
+        if over_new_link && matches!(source, SourceKey::Sequenced(_)) && state.delivers() {
+            state.marks.set(SourceState::ANSWERS, true);
+        }
         if matches!(source, SourceKey::Sequenced(_)) {
             match state.life_of(key, live) {
                 Life::Same => {}
                 Life::Before => return run,
+                // The answer begins the life that what came live over a new link is of.
+                #[cfg(feature = "link-history-gate")]
+                Life::Over
+                    if !live
+                        && (out.held.as_ref())
+                            .and_then(|held| held.first(&state.held, Order::Sn))
+                            .and_then(|(first, _)| stamp_of(key).zip(stamp_of(first)))
+                            .is_some_and(|(answer, first)| stamped_after(answer, first, 1)) =>
+                {
+                    state.begin_again(key);
+                }
                 // What the source holds back is of the life that is over, and goes on before the
                 // one that begins.
                 Life::Over if state.held.len() != 0 => {
@@ -3516,6 +3558,7 @@ impl State {
             // A number past the last once the source's history is in: it came anew by a link.
             #[cfg(feature = "advanced-history")]
             if live
+                && !over_new_link
                 && state.pending_queries == 0
                 && state
                     .last_sn()
@@ -3580,7 +3623,10 @@ impl State {
                     .then_some(max_history_depth),
                 Some(last) => {
                     let sn = sn_of(key);
-                    let past = sn != last.wrapping_add(1) && sn_follows(last, sn);
+                    // No number tells whether what a source that came anew sends next is of the life
+                    // before, which the history of its link does.
+                    let next = sn == last.wrapping_add(1) && !(over_new_link && state.is_renewed());
+                    let past = !next && sn_follows(last, sn);
                     if retransmission || state.went.has(SourceState::FILLS) {
                         past.then_some(usize::MAX)
                     } else {
@@ -4469,6 +4515,41 @@ impl State {
         }
     }
 
+    /// The history of the node one new link reaches is about to be asked for, `again` where an answer
+    /// may have had a hole: a get of every publisher's to the machine, but that what is live over
+    /// another link does not wait for it ([`Came::Beside`]).
+    #[cfg(feature = "link-history-gate")]
+    pub(super) fn ask_link(&mut self, again: bool) {
+        self.open_global_history_slot();
+        self.links_asked = self.links_asked.saturating_add(1);
+        self.unheard.set(Self::BRINGS, !again);
+    }
+
+    /// A get [`Self::ask_link`] counted ended with an answer that may have a hole: whether it is asked
+    /// for again, as [`Self::asks_holed`] says of every publisher's. The gets of the other links go on.
+    #[cfg(feature = "link-history-gate")]
+    pub(super) fn asks_link_holed(&mut self) -> bool {
+        let brought = self.unheard.has(Self::BRINGS);
+        if !brought {
+            self.count_unheard();
+        }
+        brought
+    }
+
+    /// A get [`Self::ask_link`] counted is over, before the machine takes its end.
+    #[cfg(feature = "link-history-gate")]
+    pub(super) fn link_answered(&mut self) {
+        // None is counted of a need that was given up, whose ends may come still.
+        self.links_asked = self.links_asked.saturating_sub(1);
+    }
+
+    /// What waited for a node to ask ([`Self::await_node`]) waits for the history of the one a new link
+    /// reaches, which was asked.
+    #[cfg(feature = "link-history-gate")]
+    pub(super) fn node_asked_by_link(&mut self) {
+        self.waits_for_no_node();
+    }
+
     /// R2555 — open a GLOBAL history slot for a publisher with no readable
     /// identity. Upstream's `states.global_pending_queries += 1` in the third
     /// liveliness arm.
@@ -4577,6 +4658,7 @@ impl State {
     fn brought_new(&mut self, tag: SourceTag, now_ms: u64) {
         let (silence_ms, patience_ms) = (self.silence_ms, self.patience_ms);
         self.heard_by = now_ms.saturating_add(u64::from(patience_ms));
+        self.unheard.set(Self::BRINGS, true);
         if silence_ms == 0 || patience_ms == 0 {
             return;
         }
@@ -5028,6 +5110,10 @@ impl State {
             let debt = usize::from(self.marks.has(Self::HISTORY_OWED));
             let out = self.global_pending_queries.saturating_sub(debt);
             let takes = self.every_attempt.ended(out, end);
+            #[cfg(feature = "link-history-gate")]
+            if self.every_attempt.need() != need {
+                self.links_asked = 0;
+            }
             self.global_pending_queries = debt + takes.unwrap_or_else(|| out - 1);
             return takes.is_some();
         };
@@ -5080,6 +5166,11 @@ impl State {
             self.note_owed(silent);
             return None;
         }
+        // One of every node's asks for a link's too.
+        #[cfg(feature = "link-history-gate")]
+        {
+            self.links_asked = 0;
+        }
         if is_come(over, now_ms) {
             self.marks.set(Self::WATCHED, false);
             self.every_attempt.over();
@@ -5110,6 +5201,50 @@ impl State {
         self.asked_more(tag)
     }
 
+    /// A get of a history ended whose answer may lack a sample no number tells
+    /// ([`GetOutcome::Holed`]), of the source `of` names or of every publisher's for none: whether the
+    /// history is asked for again, as it is once and then for as long as the answers bring a new sample,
+    /// each losing others of a burst. One that brought none is counted as one that came short. Not for
+    /// a hole of a source with numbers, which they tell. The gets of more than one need are given up for
+    /// the one asked, as [`Self::silent_every`] gives them up; that of every publisher's is counted.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn asks_holed(&mut self, of: Option<SourceTag>) -> bool {
+        let debt = usize::from(self.marks.has(Self::HISTORY_OWED));
+        let brought = self.unheard.has(Self::BRINGS);
+        let attempt = match of.map(|tag| self.sources.tagged_mut(tag)) {
+            None => &mut self.every_attempt,
+            Some(Some((source, state)))
+                if !matches!(source, SourceKey::Sequenced(_)) || !state.delivers() =>
+            {
+                if state.pending_queries > 1 && state.attempt.step() == 0 {
+                    state.attempt.over();
+                    state.pending_queries = 1;
+                }
+                &mut state.attempt
+            }
+            _ => return false,
+        };
+        if attempt.step() != 0 && !brought {
+            self.count_unheard();
+            return false;
+        }
+        if of.is_none() {
+            if self.global_pending_queries > debt + 1 && attempt.step() == 0 {
+                attempt.over();
+                self.global_pending_queries = debt + 1;
+                // One of every node's asks for a link's too.
+                #[cfg(feature = "link-history-gate")]
+                {
+                    self.links_asked = 0;
+                }
+            }
+            self.global_pending_queries += 1;
+        }
+        attempt.again();
+        self.unheard.set(Self::BRINGS, false);
+        true
+    }
+
     /// What is asked again for the source `tag` names, a get of its own not having reached the node
     /// that keeps it: none for what a subscriber that recovers nothing would ask as a hole, but for what
     /// went for the room.
@@ -5124,7 +5259,7 @@ impl State {
     /// What the source `tag` names lacks: what follows its last sample by its number, or its whole
     /// history where nothing of it was handed on.
     #[cfg(feature = "engine-host")]
-    fn asked_more(&mut self, tag: SourceTag) -> Option<AskedMore> {
+    pub(super) fn asked_more(&mut self, tag: SourceTag) -> Option<AskedMore> {
         let (source, state) = self.sources.tagged_mut(tag)?;
         Some(match source {
             SourceKey::Sequenced(source) if state.delivers() => AskedMore::Hole(RecoveryRequest {

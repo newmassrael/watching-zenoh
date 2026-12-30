@@ -937,11 +937,15 @@ pub(crate) enum Standing {
     Away,
     /// The link laid again would stand on another interface, or send from another address.
     Moved,
+    /// It is there as the link was laid, and was gone meanwhile or may have been: its address was
+    /// given again, so what the system took with the interface is to be asked for again.
+    #[cfg(any(windows, test))]
+    Returned,
 }
 
 /// An address of an interface as Windows gave it, which one given again is told from: neither the
 /// address nor the interface's index says it, as an adapter set down and up again may have both, and
-/// the memberships taken by the address before are of the one that went. Its interface is told by
+/// the memberships taken before went with it. Its interface is told by
 /// its LUID, which stays an adapter's own where the index may change.
 #[cfg(any(windows, all(test, feature = "host-multicast")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -959,8 +963,8 @@ pub(crate) struct GivenAddress {
 #[cfg(any(windows, all(test, feature = "host-multicast")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AddressNow {
-    /// Its interface holds it and has a network: when it was given.
-    Held(i64),
+    /// Its interface holds it and has a network: when it was given, and the index its interface has.
+    Held { at: i64, index: u32 },
     /// Its interface holds it and has no network, or may not use it yet.
     Down,
     /// Its interface holds it no more, or is no more.
@@ -982,15 +986,24 @@ impl GivenAddress {
         }
     }
 
+    /// The address itself.
+    pub(crate) const fn address(&self) -> IpAddr {
+        self.address
+    }
+
     /// What became of the interface a link was laid on by this address, of which the system says
     /// `now`; `list` is what its table of adapters says, read only where the address is gone, as
-    /// only the table tells what the link's name stands for since. One that was gone is another once
-    /// it is back, whatever it is told by.
+    /// only the table tells what the link's name stands for since. One given again and one that was
+    /// gone are held as given now, and told returned once.
     pub(crate) fn stands(&mut self, now: AddressNow, list: impl FnOnce() -> Standing) -> Standing {
         match now {
             AddressNow::Unread => Standing::Here,
-            AddressNow::Held(at) if at == self.given_at && !self.was_gone => Standing::Here,
-            AddressNow::Held(_) => Standing::Moved,
+            AddressNow::Held { at, .. } if at == self.given_at && !self.was_gone => Standing::Here,
+            AddressNow::Held { at, .. } => {
+                self.given_at = at;
+                self.was_gone = false;
+                Standing::Returned
+            }
             AddressNow::Down => {
                 self.was_gone = true;
                 Standing::Away
@@ -1022,7 +1035,7 @@ pub(crate) fn given_address(address: IpAddr, index: u32) -> Option<GivenAddress>
         given_at: row.CreationTimeStamp,
         was_gone: false,
     };
-    matches!(address_now(&given), AddressNow::Held(_)).then_some(given)
+    matches!(address_now(&given), AddressNow::Held { .. }).then_some(given)
 }
 
 /// What the system says of `given` now, asked of its own row and its interface's, each filled where
@@ -1062,7 +1075,10 @@ pub(crate) fn address_now(given: &GivenAddress) -> AddressNow {
     // SAFETY: the row is this frame's, its family and LUID set as the call asks, and is written for
     // the call alone.
     match unsafe { GetIpInterfaceEntry(&mut interface) } {
-        NO_ERROR if interface.Connected => AddressNow::Held(row.CreationTimeStamp),
+        NO_ERROR if interface.Connected => AddressNow::Held {
+            at: row.CreationTimeStamp,
+            index: row.InterfaceIndex,
+        },
         NO_ERROR => AddressNow::Down,
         code => refused(code),
     }
@@ -1873,32 +1889,36 @@ mod tests {
         }
     }
 
-    /// A link laid by an address stands while its interface holds that one, and is to be laid again
-    /// once the address is another: given at another time, of either family, elsewhere by the table,
-    /// or back after it was gone or had no network, though it is told by the same interface, address
-    /// and time. While it is away it is away, and a system that does not say leaves the link. The
-    /// table of adapters is read only where the address is gone. Turned red by a link judged by the
-    /// table alone (`listed_standing`), or by an absence not kept (`GivenAddress::stands`).
+    /// A link laid by an address stands while its interface holds that one, is told returned once
+    /// where it was given at another time, of either family, or is back after it was gone or had no
+    /// network, though it is told by the same interface, address and time, and moved where the table
+    /// has it elsewhere. While it is away it is away, and a system that does not say leaves the link.
+    /// The table of adapters is read only where the address is gone. Turned red by a link judged by
+    /// the table alone (`listed_standing`), by an absence not kept, or by a return told again
+    /// (`GivenAddress::stands`).
     #[cfg(feature = "host-multicast")]
     #[test]
     fn a_link_stands_by_the_address_it_was_laid_by_and_not_by_one_given_again() {
-        use AddressNow::{Down, Gone, Held, Unread};
-        use Standing::{Away, Here, Moved};
+        use AddressNow::{Down, Gone, Unread};
+        use Standing::{Away, Here, Moved, Returned};
 
+        let held = |at| AddressNow::Held { at, index: 3 };
         let unread = || panic!("the table is read for an address that is not gone");
         for own in [ip("10.0.0.5"), ip("fe80::5")] {
             let laid = GivenAddress::stated(own, 6, 40);
             let mut stays = laid;
-            for now in [Held(40), Unread, Held(40)] {
+            for now in [held(40), Unread, held(40)] {
                 assert_eq!(stays.stands(now, unread), Here, "{own} {now:?}");
             }
             assert_eq!(stays, laid, "nothing was gone");
-            assert_eq!(stays.stands(Held(41), unread), Moved, "{own} given again");
+            assert_eq!(stays.stands(held(41), unread), Returned, "{own} given again");
+            assert_eq!(stays.stands(held(41), unread), Here, "{own} told once");
             for (gone, table) in [(Gone, Away), (Down, Away)] {
                 let mut left = laid;
                 assert_eq!(left.stands(gone, || table), Away, "{own} {gone:?}");
                 assert_eq!(left.stands(Unread, unread), Here, "{own}: not said");
-                assert_eq!(left.stands(Held(40), unread), Moved, "{own} back {gone:?}");
+                assert_eq!(left.stands(held(40), unread), Returned, "{own} back {gone:?}");
+                assert_eq!(left, laid, "{own}: held as it was given");
             }
             for (table, stands) in [(Away, Away), (Moved, Moved), (Here, Moved)] {
                 let mut left = laid;
@@ -1918,7 +1938,11 @@ mod tests {
         interface_indices_of_address(own, &mut index).expect("the table of adapters");
         let given = given_address(own, index[0]).expect("the loopback holds its address");
         for _ in 0..2 {
-            assert_eq!(address_now(&given), AddressNow::Held(given.given_at));
+            let held = AddressNow::Held {
+                at: given.given_at,
+                index: index[0],
+            };
+            assert_eq!(address_now(&given), held);
         }
         let elsewhere = ip("192.0.2.1");
         assert_eq!(given_address(elsewhere, index[0]), None);
