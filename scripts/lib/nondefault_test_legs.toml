@@ -4930,6 +4930,37 @@
 "wz-capi-coop:tests::path_lease:::714e0762 model" = ""
 "wz-capi-coop:tests::path_lease:::714e0762 time-base" = ""
 
+# The same where the faces share the send lock and no send waits for room with it held
+# (`reader-never-waits` without `face-send-places`). Scope `lane`, as the leg beside it.
+"wz-capi-coop:tests::place_turn:::a48d27e5" = "wz-capi-coop|lane|tests::place_turn::|"
+"wz-capi-coop:tests::place_turn:::a48d27e5 -default" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 admission-retry" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 atomic-tx" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 c-library-form" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 declaration-refusal-excludes" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 group-host" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 host-pages" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 host-sys" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 lease-expiry-close" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 link-loss-detail" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 link-report" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 listen" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 liveliness" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 liveliness-get" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 local-queryable" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 lookup-walk" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 model" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 publish-targets" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 push" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 query" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 queryable" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 reader-never-waits" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 request-put-del" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 scout" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 std" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 threads" = ""
+"wz-capi-coop:tests::place_turn:::a48d27e5 tx-held-wait" = ""
+
 # A droppable put beside a send of another thread, on a form whose sends wait for room with no
 # place held (`reader-never-waits`), under each schedule the model checker searches (`model`).
 # Scope `lane`: the searches took 183 s, and the two of a wait for room or for two turns

@@ -28604,7 +28604,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let turn = || {
             #[cfg(wz_behind_waiters)]
-            let wait_us = self.turn_left_us(at, wait);
+            let wait_us = self.turn_left_us(Some(at), wait);
             #[cfg(not(wz_behind_waiters))]
             let wait_us = self.at_most_stated(Some(at), self.wait_before_drop_us);
             if wait_us == 0 {

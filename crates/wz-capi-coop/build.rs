@@ -247,6 +247,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_turns)");
+    println!("cargo:rustc-check-cfg=cfg(wz_lock_turns)");
     println!("cargo:rustc-check-cfg=cfg(wz_drops_whole)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_legs)");
     println!("cargo:rustc-check-cfg=cfg(wz_request_after_take)");
@@ -264,6 +265,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_room_asks)");
     println!("cargo:rustc-check-cfg=cfg(wz_session_tries)");
     println!("cargo:rustc-check-cfg=cfg(wz_held_waits)");
+    println!("cargo:rustc-check-cfg=cfg(wz_held_rooms)");
     println!("cargo:rustc-check-cfg=cfg(wz_program_writes)");
     println!("cargo:rustc-check-cfg=cfg(wz_filter_matches)");
     println!("cargo:rustc-check-cfg=cfg(wz_row_reaches)");
@@ -704,6 +706,13 @@ fn main() {
     if place_turns {
         println!("cargo:rustc-cfg=wz_place_turns");
     }
+    // Where the faces share the session's send lock and no send waits for room with it held, a
+    // droppable publish that finds that lock held waits for its turn on it the same way
+    // (`Session::send_to_publish`).
+    let lock_turns = pushes && send_lock && !in_place;
+    if lock_turns {
+        println!("cargo:rustc-cfg=wz_lock_turns");
+    }
     // Where sends wait in place, a holder may be waiting for its link's room: a publish marks the
     // face's row while its send holds the place, and a droppable publish that finds the place held
     // tells that send, which its queue profile answers, from a hold of the session's own, which it
@@ -914,6 +923,11 @@ fn main() {
     // other holds anything from.
     if set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link {
         println!("cargo:rustc-cfg=wz_held_waits");
+        // Where it asks them itself, by the waits the table of rooms names (`LinkRooms::within`):
+        // not where it waits for its turn on the send lock, whose holder waits for no room.
+        if !lock_turns {
+            println!("cargo:rustc-cfg=wz_held_rooms");
+        }
     }
     // A try of the session's lock that waits for nothing (`Session::try_lock`): a droppable put's
     // take where another send may hold the session and no send lock is tried before it, and in
