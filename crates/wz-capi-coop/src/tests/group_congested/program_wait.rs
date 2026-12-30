@@ -288,6 +288,7 @@ fn a_put_the_programs_full_stack_never_takes_ends_with_its_own_wait() {
 /// again every JOIN's time is answered. CONTROL: the member asked in the wait. Turned red by a wait that
 /// a JOIN or an answer of the session's lengthens.
 #[cfg(all(
+    wz_path_tasks,
     feature = "threads",
     feature = "interest-answer",
     feature = "listen",

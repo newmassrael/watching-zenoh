@@ -103,6 +103,7 @@ impl Scene {
                     self.sim.beside_stepping(
                         &self.member,
                         std::rc::Rc::new(move || {
+                            #[cfg(wz_path_tasks)]
                             let _ = member.path_lease_turn(0);
                             let _ = member.read_as_its_own(0);
                         }),
