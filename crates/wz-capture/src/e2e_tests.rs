@@ -785,7 +785,6 @@ fn integers_are_checked_for_what_they_are() {
         ("9", "1 to 8 bytes"),
         ("4.5", "not a plain unsigned decimal number"),
         ("-1", "not a plain unsigned decimal number"),
-        ("007", "not a plain unsigned decimal number"),
         ("0x4", "not a plain unsigned decimal number"),
         ("\"0x\"", "not hexadecimal digits"),
         ("\"4 \"", "not an unsigned integer"),
@@ -803,6 +802,20 @@ fn integers_are_checked_for_what_they_are() {
             "/fields/0/bytes",
             reason,
         );
+    }
+    // A number led by a zero is no number of JSON5, so the document is refused where it begins.
+    let led_by_zero = swap(
+        FIELDS,
+        r#"{"name": "crc", "bytes": 4}"#,
+        r#"{"name": "crc", "bytes": 007}"#,
+    );
+    let text = doc(&led_by_zero, CRC, LENGTH, COUNTER);
+    match Profile::parse(&text) {
+        Err(DocError::Syntax { offset, expected }) => assert_eq!(
+            (Some(offset), expected),
+            (text.find("007"), "no digit after a leading 0")
+        ),
+        other => panic!("expected a Syntax refusal, got {other:?}"),
     }
     // The same widths spelled as strings are fine, which is the point of them.
     for spelled in ["\"4\"", "\"0x4\"", "\"0X4\""] {

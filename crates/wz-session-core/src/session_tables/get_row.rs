@@ -136,6 +136,8 @@ pub enum GetFate {
     /// says what it was: a reply to the get it may have been. Its callback is owed that word after what
     /// it held, where nothing cut it before.
     Holed = 10,
+    /// As [`Self::Holed`], and a reply was handed after the last such message: nothing was lost past it.
+    HoledEarlier = 11,
 }
 
 /// Beside the fate it will end with, the byte of a standing get some peer of which will send no
@@ -148,8 +150,24 @@ const CUT: u8 = 0x10;
 /// reply of one was lost or may have been, whatever cut it first ([`GetRow::lacks_some`]).
 #[cfg(feature = "storage-profile")]
 const LACKS: u8 = 0x20;
-#[cfg(not(feature = "storage-profile"))]
-const LACKS: u8 = 0;
+
+/// Beside whether a get's replies show their timestamps ([`EXPOSES`]): a message of a node that owes it a
+/// Final was lost, a reply it may have been, and no reply was let through since.
+#[cfg(feature = "storage-profile")]
+const LOST_SINCE: u8 = 0x02;
+
+/// Beside it too: the call begun for the get's last reply let through hands it as one that came after such
+/// a loss ([`crate::reply_sink::ReplyRef::after_loss`]).
+#[cfg(feature = "storage-profile")]
+const HANDS_AFTER: u8 = 0x04;
+
+/// A get's replies are handed with their timestamps.
+const EXPOSES: u8 = 0x01;
+
+/// What a new get's row says of its replies, handed with their timestamps where `expose` ([`EXPOSES`]).
+pub(super) fn replies_said(expose: bool) -> AtomicU8 {
+    AtomicU8::new(u8::from(expose) * EXPOSES)
+}
 
 /// The byte of a standing get that will end [`GetFate::Unlinked`] if nobody answers it.
 const UNLINKED: u8 = CUT | GetFate::Unlinked as u8;
@@ -176,6 +194,7 @@ impl GetFate {
             8 => Self::Short,
             9 => Self::Unlinked,
             10 => Self::Holed,
+            11 => Self::HoledEarlier,
             _ => Self::Standing,
         }
     }
@@ -193,6 +212,7 @@ impl GetFate {
                 | Self::Short
                 | Self::Unlinked
                 | Self::Holed
+                | Self::HoledEarlier
         )
     }
 
@@ -208,6 +228,7 @@ impl GetFate {
                 | Self::Short
                 | Self::Unlinked
                 | Self::Holed
+                | Self::HoledEarlier
         )
     }
 
@@ -225,6 +246,7 @@ impl GetFate {
             | Self::Short
             | Self::Unlinked
             | Self::Holed
+            | Self::HoledEarlier
             | Self::Closed => {
                 matches!(self, Self::Standing)
             }
@@ -256,7 +278,7 @@ impl FateCell {
         if MAY_TELL_CUT {
             let byte = self.0.load(Ordering::Relaxed);
             if byte & CUT != 0 {
-                return GetFate::of(byte & !(CUT | LACKS));
+                return GetFate::of(byte & (CUT - 1));
             }
         }
         GetFate::Answered
@@ -337,8 +359,9 @@ pub struct GetRow<Key, Cb, L> {
     pub(super) until: u64,
     pub(super) fate: FateCell,
     /// Whether a reply is handed with its timestamp (`entity-timestamp-opt-in`), read once as the
-    /// get is asked.
-    pub(super) expose: bool,
+    /// get is asked, and what a loss says of the replies ([`LOST_SINCE`], [`HANDS_AFTER`]): written
+    /// with the session held, and read by the call that runs.
+    pub(super) replies: AtomicU8,
     /// Of a query, the request id its legs carry that is not its handle's
     /// (`crate::wire_id::NarrowRequests`), 0 for one that carries its handle's ([`Self::narrow`]).
     /// Of a snapshot, how far the session's own tokens were handed to it: 0 where they do not
@@ -382,7 +405,7 @@ impl<Key: fmt::Debug, Cb: fmt::Debug, L: fmt::Debug> fmt::Debug for GetRow<Key, 
             .field("owed", &self.owed)
             .field("until", &self.until)
             .field("fate", &self.fate.get())
-            .field("expose", &self.expose)
+            .field("expose", &self.exposes())
             .field("owner", &self.owner)
             .field("callback", &self.callback)
             .finish_non_exhaustive()
@@ -408,7 +431,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             owed,
             until,
             fate: FateCell::standing(),
-            expose,
+            replies: replies_said(expose),
             beside: 0,
             #[cfg(feature = "session-multicast")]
             members_over: MembersOver::NONE,
@@ -578,14 +601,61 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         self.fate.0.load(Ordering::Relaxed) & LACKS != 0
     }
 
-    /// The fate a standing get with no leg left ends with, what cut it on the way read off its byte.
-    pub(super) fn over(&self) -> GetFate {
-        self.fate.over()
+    /// A message of a node that owes the get a Final was lost, a reply it may have been, with the session
+    /// held: the next reply let through comes after it.
+    #[cfg(feature = "storage-profile")]
+    pub(super) fn loses(&self) {
+        let said = self.replies.load(Ordering::Relaxed);
+        self.replies.store(said | LOST_SINCE, Ordering::Relaxed);
+    }
+
+    /// A reply is let through, with the session held: whether it comes after such a loss ([`Self::loses`]),
+    /// which no reply after it does.
+    #[cfg(feature = "storage-profile")]
+    pub(super) fn passes_loss(&self) -> bool {
+        let said = self.replies.load(Ordering::Relaxed);
+        self.replies.store(said & !LOST_SINCE, Ordering::Relaxed);
+        said & LOST_SINCE != 0
+    }
+
+    /// Say whether the reply the call begun now is to hand comes after such a loss ([`Self::passes_loss`]),
+    /// with the session held.
+    #[cfg(feature = "storage-profile")]
+    pub(super) fn hands_after_loss(&self, after: bool) {
+        let said = self.replies.load(Ordering::Relaxed) & !HANDS_AFTER;
+        let hands = if after { HANDS_AFTER } else { 0 };
+        self.replies.store(said | hands, Ordering::Relaxed);
+    }
+
+    /// Whether the reply the call that runs hands came after such a loss ([`Self::hands_after_loss`]).
+    #[cfg(feature = "storage-profile")]
+    pub fn after_loss(&self) -> bool {
+        self.replies.load(Ordering::Relaxed) & HANDS_AFTER != 0
+    }
+
+    /// The fate a standing get with no leg left ends with, what cut it on the way read off its byte. Where
+    /// the tables keep what a loss says of a get's replies (`tells`), a get that lost one ends as what
+    /// came after its last loss says.
+    pub(super) fn over(&self, tells: bool) -> GetFate {
+        let over = self.fate.over();
+        #[cfg(feature = "storage-profile")]
+        if tells && over == GetFate::Holed && self.replies.load(Ordering::Relaxed) & LOST_SINCE == 0
+        {
+            return GetFate::HoledEarlier;
+        }
+        #[cfg(not(feature = "storage-profile"))]
+        let _ = tells;
+        over
     }
 
     /// Whether a reply is handed with its timestamp.
     pub fn exposes(&self) -> bool {
-        self.expose || !crate::timestamp_visibility::HIDES
+        self.shows_time() || !crate::timestamp_visibility::HIDES
+    }
+
+    /// Whether the get was asked to show its replies' timestamps.
+    pub(super) fn shows_time(&self) -> bool {
+        self.replies.load(Ordering::Relaxed) & EXPOSES != 0
     }
 
     /// The request id a query's legs carry that is not its handle's, 0 for one whose legs carry
@@ -826,15 +896,19 @@ mod tests {
     #[test]
     fn a_get_a_face_left_owing_its_final_ends_lost() {
         let whole = row(None);
-        assert_eq!(whole.over(), GetFate::Answered, "CONTROL: no face left it");
+        assert_eq!(
+            whole.over(false),
+            GetFate::Answered,
+            "CONTROL: no face left it"
+        );
         let left = row(None);
         left.cut(GetFate::Lost);
         assert_eq!(left.fate(), GetFate::Standing);
         if !MAY_TELL_CUT {
-            assert_eq!(left.over(), GetFate::Answered);
+            assert_eq!(left.over(false), GetFate::Answered);
             return;
         }
-        assert_eq!(left.over(), GetFate::Lost);
+        assert_eq!(left.over(false), GetFate::Lost);
         assert!(left.give_fate(GetFate::Lost));
         assert!(left.fate().hands() && left.fate().cut_short());
         assert!(!left.give_fate(GetFate::TimedOut));
@@ -851,7 +925,7 @@ mod tests {
             let both = row(None);
             both.cut(first);
             both.cut(then);
-            assert_eq!(both.over(), first, "what cut it first");
+            assert_eq!(both.over(false), first, "what cut it first");
             assert!(both.give_fate(first));
             assert!(both.fate().hands() && both.fate().cut_short());
         }
@@ -864,7 +938,7 @@ mod tests {
             let both = row(None);
             both.cut(GetFate::Unlinked);
             both.cut(then);
-            assert_eq!(both.over(), then, "a link to be opened gives way");
+            assert_eq!(both.over(false), then, "a link to be opened gives way");
         }
         let due = row(None);
         due.cut(GetFate::Lost);
@@ -882,13 +956,52 @@ mod tests {
             let get = row(None);
             let _ = first.map(|why| get.cut(why));
             assert!(!get.lacks_some());
-            let over = get.over();
+            let over = get.over(false);
             get.lack();
             assert!(get.lacks_some());
-            assert_eq!((get.fate(), get.over()), (GetFate::Standing, over));
+            assert_eq!((get.fate(), get.over(false)), (GetFate::Standing, over));
             assert!(get.give_fate(GetFate::TimedOut));
             get.lack();
             assert_eq!(get.fate(), GetFate::TimedOut);
+        }
+    }
+
+    /// A loss is told by the next reply let through and by none after, and by the end where none came past
+    /// it; the call that hands that reply reads it though the get's end is given meanwhile. Turned red by
+    /// an end that takes back what the call is to read, by a loss a later reply tells
+    /// again, or by one told by a get that was cut for another reason first and hides that.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_loss_is_told_by_the_reply_after_it_or_by_the_end() {
+        if !MAY_TELL_CUT {
+            return;
+        }
+        let lose = |get: &Row| {
+            get.cut(GetFate::Holed);
+            get.loses();
+        };
+        for first in [None, Some(GetFate::Lost)] {
+            let get = row(None);
+            assert!(!get.passes_loss(), "CONTROL: nothing was lost");
+            let _ = first.map(|why| get.cut(why));
+            lose(&get);
+            let over = |past| first.unwrap_or(past);
+            assert_eq!(get.over(true), over(GetFate::Holed));
+            assert_eq!(get.fate(), GetFate::Standing);
+            assert!(get.passes_loss());
+            get.hands_after_loss(true);
+            assert!(get.after_loss());
+            assert!(!get.passes_loss(), "told once");
+            assert_eq!(get.over(true), over(GetFate::HoledEarlier));
+            lose(&get);
+            assert_eq!(get.over(true), over(GetFate::Holed), "lost again");
+            let end = get.over(true);
+            assert!(get.give_fate(end));
+            assert_eq!(get.fate(), end);
+            assert!(get.after_loss(), "the call that runs reads it still");
+            get.hands_after_loss(false);
+            assert!(!get.after_loss());
+            assert_eq!(get.fate(), end);
         }
     }
 
@@ -903,12 +1016,16 @@ mod tests {
         }
         let nobody = row(None);
         nobody.cut(GetFate::Unlinked);
-        assert_eq!(nobody.over(), GetFate::Unlinked, "CONTROL: nobody answered");
+        assert_eq!(
+            nobody.over(false),
+            GetFate::Unlinked,
+            "CONTROL: nobody answered"
+        );
         let told = row(None);
         told.cut(GetFate::Unlinked);
         told.answered();
         assert_eq!(told.fate(), GetFate::Standing);
-        assert_eq!(told.over(), GetFate::Answered);
+        assert_eq!(told.over(false), GetFate::Answered);
         for why in [
             GetFate::Lost,
             GetFate::Unasked,
@@ -923,7 +1040,7 @@ mod tests {
                 }
                 left.cut(why);
                 left.answered();
-                assert_eq!(left.over(), why, "answer first: {answer_first}");
+                assert_eq!(left.over(false), why, "answer first: {answer_first}");
             }
         }
     }

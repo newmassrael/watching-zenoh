@@ -3678,6 +3678,18 @@
 "wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 queryable" = ""
 "wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 std" = ""
 
+# What a session with a lease task of its own says to its group while a put waits for the room of the
+# program's full stack: the module over the crate's defaults with the answers to a member's Interest,
+# which no other row of the module builds with such a task. NOT YET MEASURED.
+"wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286" = "wz-capi-coop|hook|tests::group_congested::program_wait::what_the_session_says|"
+"wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286 app-transport" = ""
+"wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286 group" = ""
+"wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286 interest-answer" = ""
+"wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286 lease-beside-read" = ""
+"wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286 listen" = ""
+"wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286 query" = ""
+"wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286 queryable" = ""
+
 # A droppable put behind one that waits for a full group's room with the group's place held, on two
 # threads, searched (`model`): 8 s.
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a" = "wz-capi-coop|hook|tests::group_congested::turns::|"

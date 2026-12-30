@@ -97,6 +97,10 @@ const COUNTED: u32 = 1 << 11;
 /// ([`mark_answered`]).
 #[cfg(feature = "advanced-history")]
 const ANSWERED: u32 = COUNTED;
+/// And of one an answer brought, that every answer that did lost something right before it
+/// ([`mark_answered`]).
+#[cfg(feature = "advanced-history")]
+const LOOSE: u32 = 1 << 31;
 /// A record was written in the block; one with neither this nor [`QUEUE`] is another holder's.
 const KEPT: u32 = 1 << 12;
 /// The block holds a [`Queue`].
@@ -115,7 +119,8 @@ const PUT_MOVED: u32 = 1 << 1;
 const PUT_UNKEPT: u32 = 1 << 2;
 const QOS_AT: u32 = 16;
 const STAMP_LEN_AT: u32 = 24;
-const _: () = assert!(ZID_BYTES < 1 << (u32::BITS - STAMP_LEN_AT));
+const STAMP_LEN: u32 = 0x1f;
+const _: () = assert!(ZID_BYTES <= STAMP_LEN as usize);
 
 /// The low bits of a record's `rest` that count the bytes its block has past it, the others the record
 /// before it by its id. A block of the record's own length leaves fewer than [`FAR`]; one that leaves as
@@ -526,7 +531,7 @@ impl Record {
                 let zid: &'t [u8] = match source_info.filter(|_| has(OWN_STAMP)) {
                     Some(source) => source.zid(),
                     None => {
-                        let len = (shape >> STAMP_LEN_AT) as usize;
+                        let len = (shape >> STAMP_LEN_AT & STAMP_LEN) as usize;
                         core::slice::from_raw_parts(field(len), len)
                     }
                 };
@@ -701,20 +706,40 @@ fn shape_at(block: NonNull<u8>) -> *mut u32 {
     unsafe { addr_of_mut!((*block.cast::<Record>().as_ptr()).shape) }
 }
 
-/// Mark the sample held at `record` as one an answer brought, or as one none did.
+/// What the answers that brought a sample held said of what came right before it.
 #[cfg(feature = "advanced-history")]
-pub(crate) fn mark_answered(record: NonNull<Record>, answered: bool) {
-    let mark = if answered { ANSWERED } else { 0 };
-    let shape = shape_at(record.cast());
-    // SAFETY: a held block's word, its holder's alone.
-    unsafe { shape.write(shape.read() & !ANSWERED | mark) };
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Answered {
+    /// None brought it.
+    Not,
+    /// Each lost something there.
+    Loose,
+    /// One lost nothing there: what its cache has before it came too, or nothing is.
+    Linked,
 }
 
-/// Whether an answer brought the sample held at `record` ([`mark_answered`]).
+/// Mark the sample held at `record` as one the answers brought as `answered` says.
 #[cfg(feature = "advanced-history")]
-pub(crate) fn is_answered(record: NonNull<Record>) -> bool {
+pub(crate) fn mark_answered(record: NonNull<Record>, answered: Answered) {
+    let mark = match answered {
+        Answered::Not => 0,
+        Answered::Loose => ANSWERED | LOOSE,
+        Answered::Linked => ANSWERED,
+    };
+    let shape = shape_at(record.cast());
+    // SAFETY: a held block's word, its holder's alone.
+    unsafe { shape.write(shape.read() & !(ANSWERED | LOOSE) | mark) };
+}
+
+/// How answers brought the sample held at `record` ([`mark_answered`]).
+#[cfg(feature = "advanced-history")]
+pub(crate) fn answered(record: NonNull<Record>) -> Answered {
     // SAFETY: as [`mark_answered`]'s, read alone.
-    unsafe { shape_at(record.cast()).read() & ANSWERED != 0 }
+    match unsafe { shape_at(record.cast()).read() } & (ANSWERED | LOOSE) {
+        0 => Answered::Not,
+        ANSWERED => Answered::Linked,
+        _ => Answered::Loose,
+    }
 }
 
 /// A block of `table` of at least `bytes` bytes, by its id, and the bytes it has: its record, or
