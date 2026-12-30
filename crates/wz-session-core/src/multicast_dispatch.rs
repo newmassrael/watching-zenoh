@@ -8520,26 +8520,30 @@ mod tests {
             d.ingest_join(ZID_A, SRC_A, sn0(), 0);
             assert_eq!(d.sweep(100_000), 1, "its lease ran out");
             d.ingest_join(ZID_A, SRC_A, sn0(), 100_000);
-            assert!(d.takes_anothers(100_001), "CONTROL: wanted");
-            d.note_asked(1, 1);
-            d.note_tokens_answered(0);
-            assert_eq!(d.note_anothers_answered(0, || true, || left), !left);
+            assert!(d.takes_anothers(100_001, false), "CONTROL: wanted");
+            d.note_asked(false);
+            assert_eq!(d.note_anothers_answered(0, || left), !left);
             assert_eq!(d.asks_returned(), left);
             if !left {
-                assert!(!d.takes_anothers(200_000), "nothing is owed any more");
+                assert!(
+                    !d.takes_anothers(200_000, false),
+                    "nothing is owed any more"
+                );
                 continue;
             }
-            assert!(!d.takes_anothers(200_000), "its own is next");
+            assert!(!d.takes_anothers(200_000, false), "its own is next");
             let mut now_ms = 200_000;
             while !d.takes_ask(now_ms, &ZID_B) {
                 now_ms += 1;
                 assert!(now_ms < 202_000, "within a beat of the lease or two");
             }
-            d.note_asked(1, 1);
-            assert!(d.takes_anothers(now_ms + 8_000), "CONTROL: owed still");
-            d.note_asked(1, 1);
-            d.note_tokens_answered(0);
-            assert!(d.note_answered(0, || true), "the whole of it");
+            d.note_asked(false);
+            assert!(
+                d.takes_anothers(now_ms + 8_000, false),
+                "CONTROL: owed still"
+            );
+            d.note_asked(false);
+            assert!(d.note_answered(0), "the whole of it");
         }
     }
 

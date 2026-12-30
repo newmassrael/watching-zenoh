@@ -701,8 +701,10 @@ enum Read {
 
 /// What a member holds is held on where the session, which lost something of it, reads another
 /// member's ask behind the first datagram of the answer to it: none of its tokens or subscribers is
-/// told gone, whichever of the datagrams named it. One it ended by what was lost is told gone once, by
-/// the answer to the session's own ask, a beat of the lease after its last at the latest. The CONTROLs
+/// told gone, whichever of the datagrams named it. A subscriber it ended by what was lost is told gone
+/// once, by the answer to the session's own ask, a beat of the lease after its last at the latest; a
+/// token so ended is held as it was last heard, as in the session's first release, since the tokens of
+/// a member never let go of are asked for by none (`MulticastDispatcher::owes_tokens`). The CONTROLs
 /// are the ask read in its turn, whose answer spares the session its own where it names all the member
 /// said, and what the member declared told. Turned red by an answer to another's ask that lets go of
 /// what it did not say (`MulticastDispatcher::note_answered`), or by one that is taken for none where it
@@ -831,12 +833,14 @@ fn an_answer_to_anothers_ask_lets_go_of_nothing() {
                     again += answers(&mut world, &mut node, &mut asker_next, left);
                 }
                 let told = world.takes_told();
-                let right = if ended {
+                // Of a member that was never let go of, its tokens are asked for by none.
+                let asked_for = kind == Kind::Subscriber;
+                let right = if ended && asked_for {
                     matches!(&told[..], [(at, Delete, key)] if *at <= BEAT_MS + SOON_MS && key == NEW)
                 } else {
                     told.is_empty()
                 };
-                let spared = read == Read::Ahead && !ended;
+                let spared = !asked_for || read == Read::Ahead && !ended;
                 if !right || (again == 0) != spared {
                     wrong.push(format!("{case}: asked {again} times: {told:?}"));
                 }

@@ -739,8 +739,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// Hold what `from` declared as `to` did from here on, two senders the ids of the rows name
-    /// ([`crate::wire_id::entity_sender`]): where `tokens`, a token under no name its node gave it, as those of `from`
-    /// end with it ([`Self::set_aside`]), but one told gone, whose row stays; any other row
+    /// ([`crate::wire_id::entity_sender`]): where `tokens`, a token under no name its node gave it, as
+    /// those of `from` end with it ([`Self::set_aside`]), but one told gone, whose row stays; any other row
     /// under its id of `to`, or, where `to` declared
     /// another key by that id, one of the two under an id it declares nothing by, both marked as not
     /// said again, but one of a key `to` declared by that id itself, whose row stays. Whether any went over, which is then to be asked for. No key's reach

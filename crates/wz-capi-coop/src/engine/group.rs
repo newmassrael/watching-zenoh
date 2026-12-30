@@ -3443,10 +3443,11 @@ impl<
     /// Ask the group by `interest_id` for all its members declared and hold, as what one of them
     /// declared is owed (`MulticastDispatcher::asks_returned`) and as this session joins: every
     /// kind a loss takes back, the keyexprs where the members declare them, which they answer ahead
-    /// of what is named by them, and their `tokens` where one owes some (`Self::asks_tokens`). One Interest, so one datagram. Not the declarations to come, which a
-    /// member says unasked: one that held the ask for them would say its own once more to a session
-    /// that may be gone, and that no end of it reaches where another member never ends its answer. A
-    /// node of zenoh's rules refuses an ask of these kinds held alone
+    /// of what is named by them, and their `tokens` where one owes some (`Self::asks_tokens`). One
+    /// Interest, so one datagram. Not the declarations to come, which a member says unasked: one that
+    /// held the ask for them would say its own once more to a session that may be gone, and that no
+    /// end of it reaches where another member never ends its answer. A node of zenoh's rules refuses
+    /// an ask of these kinds held alone
     /// (`zenoh/src/net/routing/dispatcher/interests.rs` @
     /// `Current interests may only refer to tokens (illegal)`), and answers a member of a group none
     /// either way (`zenoh/src/net/routing/gateway.rs` @ `Arc::new(DummyPrimitives),`). Whether it was
@@ -3559,8 +3560,8 @@ impl<
     }
 
     /// Take the ask `id` another member made its group, for the members' `tokens` too or not, for this
-    /// session's own. Whether it was taken
-    /// (`MulticastDispatcher::takes_anothers`). Under the row's send place and the session's lock.
+    /// session's own. Whether it was taken (`MulticastDispatcher::takes_anothers`). Under the row's
+    /// send place and the session's lock.
     #[cfg(feature = "interest-answer")]
     pub(super) fn takes_anothers(
         &self,

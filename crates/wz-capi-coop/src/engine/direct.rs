@@ -4909,10 +4909,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// A group's member table grows a row past the most it grew to: the plane's queue of the
-    /// changes held untold takes room for that row's two (`FacePlane::room_for`), of the heap as
-    /// the row is, so a change of the member is never refused a seat. Where the heap refuses it,
-    /// the JOIN is refused as the table's own row would be.
     #[cfg(all(feature = "group", feature = "liveliness"))]
     fn given(&self) -> wz_session_core::wire_id::EntityId {
         let last = |core: &EngineState<L, C, Abi>| tables(&core.app).last_entity_id();
@@ -4932,6 +4928,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// A group's member table grows a row past the most it grew to: the plane's queue of the
+    /// changes held untold takes room for that row's two (`FacePlane::room_for`), of the heap as
+    /// the row is, so a change of the member is never refused a seat. Where the heap refuses it,
+    /// the JOIN is refused as the table's own row would be.
     #[cfg(all(feature = "group", feature = "connectivity"))]
     fn room_for_member(&self) -> bool {
         self.engine.faces.room_for(1)
