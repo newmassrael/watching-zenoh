@@ -10408,6 +10408,50 @@ fn a_live_sample_waits_for_an_answer_with_no_end_ten_gets_times() {
     }
 }
 
+/// A history whose publisher numbers its samples is heard whole before the live one that waits for it,
+/// though it takes ten gets' times several times over, as each number that comes is one less to come. One whose
+/// answer brings the same number on and on is waited for no longer than any other with no end. Turned red
+/// by a wait counted from the live sample however the history goes on, or by one that starts anew with
+/// every answer (`SourceState::waits_from`).
+#[test]
+fn a_numbered_history_is_heard_whole_however_long_it_takes() {
+    const ROOM: usize = 1 << 20;
+    const FROM: u64 = 1_000;
+    const LAST: u32 = 200;
+    let every_ms = get_timeout() / 4;
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+
+    counting_where_silent((ROOM, 0), &options, |script, delivered, losses| {
+        script.time_comes(FROM);
+        script.callback(0)(&sample(LAST, LAST as u8).record());
+        for sn in 0..LAST {
+            script.time_comes(FROM + u64::from(sn + 1) * every_ms);
+            script.reply(0, 0, &reply(sn, sn as u8));
+            assert!(delivered.lock().unwrap().is_empty(), "held at {sn}");
+        }
+        script.answer_leg(0, 0);
+        let whole: Vec<u8> = (0..=LAST as u8).collect();
+        assert_eq!(*delivered.lock().unwrap(), whole);
+        assert_eq!(losses.load(Ordering::SeqCst), 0);
+    });
+
+    counting_where_silent((ROOM, 0), &options, |script, delivered, _losses| {
+        let heard = || delivered.lock().unwrap().contains(&(LAST as u8));
+        script.time_comes(FROM);
+        script.callback(0)(&sample(LAST, LAST as u8).record());
+        let mut nth = 0;
+        while !heard() && nth * every_ms < 20 * get_timeout() {
+            nth += 1;
+            script.time_comes(FROM + nth * every_ms);
+            script.reply(0, 0, &reply(1, 1));
+        }
+        let limit = 10 * get_timeout() + every_ms;
+        let most = limit + get_timeout() / 4 + every_ms;
+        assert!((limit..=most).contains(&(nth * every_ms)), "answer {nth}");
+        assert_eq!(*delivered.lock().unwrap(), [1, LAST as u8]);
+    });
+}
+
 /// So does one past a hole, where the get that asks for it is answered on and on with nothing of its
 /// publisher: the hole is told and it goes on. One whose hole fills goes on after all of it, however long
 /// that takes, as each number that goes on is one less to wait for. Turned red by a wait that starts
