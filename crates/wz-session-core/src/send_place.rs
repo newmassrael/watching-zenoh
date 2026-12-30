@@ -1816,6 +1816,20 @@ impl PlaceState {
 
 #[cfg(wz_data_send)]
 impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
+    /// Send what a window answered as one left open (`PlaceState::send_told`): what became of it, as a
+    /// push of all of it at once would be answered.
+    #[cfg(wz_told_window)]
+    pub(crate) fn flush_told<W: PlaceWire + ?Sized>(&mut self, wire: &W) -> PushOutcome
+    where
+        L: BatchLend<W>,
+    {
+        let Self { lend, sns, state } = self;
+        let io = &mut IoOf { lend, wire };
+        state.lost = false;
+        let given_up = state.send_told(io, sns);
+        state.pushed(io, given_up)
+    }
+
     /// Write `body`, a network message of `message`'s lane, into the batch, and send the batch
     /// unless the window holds it, its room waited for as the sender's `tx_queue` says.
     ///
@@ -1946,6 +1960,28 @@ impl PlaceState {
         }
     }
 
+    /// Send the batch of a window answered as one (`PushDeadline::rides_told`), waiting for nothing.
+    /// Every message of it is its one sender's, who says it again where the link has no room for the
+    /// batch: none is lost then, and the frame's number is the next frame's, so its peers are shown no
+    /// gap. Whether it was given up so.
+    #[cfg(wz_told_window)]
+    fn send_told<
+        L: BatchLend<W>,
+        W: PlaceWire + ?Sized,
+        S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized,
+    >(
+        &mut self,
+        io: &mut IoOf<'_, L, W>,
+        sns: &mut PlaceSn<S>,
+    ) -> bool {
+        let lane = self.lane();
+        let given_up = self.send_batch(io, false, self.messages);
+        if given_up {
+            sns.give_back(lane.priority, lane.reliable);
+        }
+        given_up
+    }
+
     /// [`Self::send_batch`] of a batch a window filled, which the lender's link may leave in its
     /// ring for the batches behind it (`BatchLend::offer_parked`), so the batches of a window
     /// leave together; a link with no room for it now leaves it to the send. Whether it was given
@@ -2039,14 +2075,16 @@ impl PlaceState {
         // Nothing is open in front of most messages, so the batch is asked for before the call. A
         // batch the window filled may wait in its link's ring for the batches behind it.
         if self.len != 0 {
-            #[cfg(any(wz_link_parks, test))]
-            let given_up = if ride.in_window {
-                self.park_batch(io, may_wait)
-            } else {
-                self.send_batch(io, may_wait, 0)
+            #[cfg(wz_told_window)]
+            let told = deadline.made().is_told().then(|| self.send_told(io, sns));
+            #[cfg(not(wz_told_window))]
+            let told = None;
+            let given_up = match told {
+                Some(given_up) => given_up,
+                #[cfg(any(wz_link_parks, test))]
+                None if ride.in_window => self.park_batch(io, may_wait),
+                None => self.send_batch(io, may_wait, 0),
             };
-            #[cfg(not(any(wz_link_parks, test)))]
-            let given_up = self.send_batch(io, may_wait, 0);
             #[cfg(wz_bands_share_ring)]
             if ride.in_window {
                 io.wire.filled(lane.priority);
@@ -4184,6 +4222,57 @@ mod tests {
         place.batch_stop(&socket);
         assert_eq!(socket.seen()[3], frame(true, 2, &[b"klmn"]));
         assert_eq!(advertised(&place), (3, 1));
+    }
+
+    /// The batch of a window answered as one is given back to its sender where the link has no room
+    /// for it: as a message fills it, which is then not written, and as the window ends. Nothing of it
+    /// is counted lost, and the frame said again takes the number it had. Turned red by a batch of
+    /// such a window sent as any other (`PlaceState::send_told`), or a number kept
+    /// (`PlaceSn::give_back`).
+    #[cfg(wz_told_window)]
+    #[test]
+    fn a_told_window_gives_its_batch_back_where_there_is_no_room() {
+        let socket = Socket::with_room(1);
+        let mut place = place(8, false);
+        let windowed = PlaceRide {
+            in_window: true,
+            reserved: false,
+        };
+        let say = |place: &mut Place, bytes| {
+            let mut deadline = PushDeadline::probe(false, &waits(0));
+            deadline.rides_told();
+            let body = body(bytes);
+            place
+                .push_riding(
+                    &socket,
+                    message(true, false),
+                    WireWriter::new(&body),
+                    windowed,
+                    &mut deadline,
+                )
+                .expect("no chain is refused")
+        };
+        assert_eq!(say(&mut place, b"abcd"), PushOutcome::Pushed);
+        assert_eq!(say(&mut place, b"efgh"), PushOutcome::Pushed);
+        assert_eq!(socket.seen(), [frame(true, 0, &[b"abcd"])]);
+        assert_eq!(say(&mut place, b"ijkl"), PushOutcome::Congested, "filled");
+        assert_eq!(advertised(&place).0, 1, "the number of the frame refused");
+        assert_eq!(place.flush_told(&socket), PushOutcome::Pushed, "none open");
+
+        assert_eq!(say(&mut place, b"ef"), PushOutcome::Pushed);
+        assert_eq!(say(&mut place, b"gh"), PushOutcome::Pushed);
+        assert_eq!(place.flush_told(&socket), PushOutcome::Congested, "ended");
+        assert_eq!(advertised(&place).0, 1);
+        #[cfg(feature = "link-loss-count")]
+        assert_eq!(socket.lost.get(), 0, "its sender says it again");
+        assert_eq!(socket.waits.get(), 0);
+
+        socket.room.set(1);
+        assert_eq!(say(&mut place, b"ef"), PushOutcome::Pushed);
+        assert_eq!(say(&mut place, b"gh"), PushOutcome::Pushed);
+        assert_eq!(place.flush_told(&socket), PushOutcome::Pushed);
+        assert_eq!(socket.seen()[1], frame(true, 1, &[b"ef", b"gh"]));
+        assert_eq!(advertised(&place).0, 2);
     }
 
     /// A message past the whole batch leaves as a chain of fragments, each a datagram of its own,

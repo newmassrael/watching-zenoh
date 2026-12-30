@@ -14011,6 +14011,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         ask: RoomAsk,
     ) -> crate::tx_deadline::PushOutcome {
         use crate::tx_deadline::PushOutcome;
+        #[cfg(wz_told_window)]
+        if self.tx.conduits.told_refused() {
+            return PushOutcome::Congested;
+        }
         #[cfg(feature = "tx-kept-chain")]
         let named = self.chain_sender() != 0;
         #[cfg(not(feature = "tx-kept-chain"))]
@@ -14025,11 +14029,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             sent => sent,
         };
         match sent {
-            Ok(Dispatched::Sent) => PushOutcome::Pushed,
-            Err(SendWireError::Codec(refused)) => PushOutcome::Refused(refused),
-            Err(SendWireError::TransportUnavailable) => PushOutcome::Lost,
+            Ok(Dispatched::Sent) => return PushOutcome::Pushed,
+            Err(SendWireError::Codec(refused)) => return PushOutcome::Refused(refused),
+            Err(SendWireError::TransportUnavailable) => return PushOutcome::Lost,
+            _ => {}
+        }
+        #[cfg(wz_told_window)]
+        self.tx.conduits.refuse_told();
+        match sent {
             Err(SendWireError::HeldConduit) => PushOutcome::Held,
-            Ok(_) | Err(_) => PushOutcome::Congested,
+            _ => PushOutcome::Congested,
         }
     }
 
@@ -14282,6 +14291,41 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     self.flush_open_batch();
                 }
             });
+    }
+
+    /// Open a window for messages all of one sender, sent to the group by [`Self::send_message`] with
+    /// no wait ([`RoomAsk::Tries`]) and answered as one by [`Self::end_told_window`]: they leave in as
+    /// few frames as hold them. The link that has no room for one of those frames refuses the message
+    /// that filled it and every one after it, and what the frame held is no loss: its sender, who was
+    /// answered that each went, says all of them again. Without `room` it refuses them from the
+    /// first. What was open before leaves ahead of it. A window the caller keeps open takes the
+    /// messages itself.
+    #[cfg(wz_told_window)]
+    pub fn begin_told_window(&self, room: bool) {
+        if !self.tx.conduits.caller_window_open() {
+            self.flush_open_batch();
+            self.tx.conduits.begin_told();
+            if !room {
+                self.tx.conduits.refuse_told();
+            }
+        }
+    }
+
+    /// Send what [`Self::begin_told_window`]'s window left open and close it: whether everything said
+    /// in it left. What left of it where not all did stays said.
+    #[cfg(wz_told_window)]
+    pub fn end_told_window(&self) -> bool {
+        if self.tx.conduits.caller_window_open() {
+            return true;
+        }
+        // As a message that asks for room once is sent, so a frame its link lets go of is refused.
+        let (lost, left) = crate::transport_tx::TxRoute {
+            group: crate::transport_tx::RouteGroup::of_message(true, true),
+            ..self.route()
+        }
+        .end_told();
+        self.settle_drained(lost);
+        left
     }
 
     /// Open the link's window for good with this session's own senders as its writer, for a link

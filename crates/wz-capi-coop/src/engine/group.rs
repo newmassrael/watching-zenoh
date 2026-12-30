@@ -3483,13 +3483,11 @@ impl<
     /// held alone (`zenoh/src/net/routing/dispatcher/interests.rs` @
     /// `Current interests may only refer to tokens (illegal)`), and a member says them anyway;
     /// `Self::end_ask` ends it. Whether it was asked: not where the session's egress rules refuse
-    /// it, nor where the group had no room for it, which is asked it behind the session's next JOIN.
-    /// Under the row's send place and the session's lock.
+    /// it, nor where the group had no room for it. Under the row's send place and the session's lock.
     pub(super) fn ask_returned(
         &self,
         push: &GroupTx<K, C>,
         interest_id: wz_session_core::wire_id::InterestId,
-        tokens: TokenAsks,
     ) -> bool {
         #[cfg(feature = "access-acl-multicast")]
         if told_refused(
@@ -3509,15 +3507,24 @@ impl<
         } else {
             entities
         };
-        if !self.ask_held(push, u64::from(interest_id), kinds, true) {
-            self.cells().await_join(AWAITS_OWN_ASK);
-            return false;
-        }
+        self.ask_held(push, u64::from(interest_id), kinds, true)
+    }
+
+    /// The ask `interest_id` ([`Self::ask_returned`]) left with the asks `tokens` made ahead of it.
+    pub(super) fn note_asked(
+        &self,
+        interest_id: wz_session_core::wire_id::InterestId,
+        tokens: TokenAsks,
+    ) {
         self.cells().asked_returned.at(self.held()).set(interest_id);
         if let Some(table) = self.table() {
             table.note_asked(tokens.taken, tokens.made);
         }
-        true
+    }
+
+    /// The group had no room for all this session asks it: it is asked behind the session's next JOIN.
+    pub(super) fn owe_ask(&self) {
+        self.cells().await_join(AWAITS_OWN_ASK);
     }
 
     /// Whether a member that hears this session ask may take the ask as its own: this session answers
@@ -3551,7 +3558,8 @@ impl<
         ask: &MemberAsk<'_>,
     ) {
         if self.asks_for_all() {
-            answer_at_once(push, tables, ask, self.slot.row().facts().answering);
+            // One cut short is said again with its ask (`GroupTx::together`).
+            let _ = answer_at_once(push, tables, ask, self.slot.row().facts().answering);
         }
     }
 
@@ -3616,14 +3624,23 @@ pub(super) struct GroupTx<K: ?Sized + DynSink, C: ClockSource> {
     steps: RowSteps,
 }
 
+/// How much of what was said together left ([`GroupTx::together`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Left {
+    All,
+    /// Some of its datagrams, the socket having no room for one after them.
+    Part,
+    None,
+}
+
 /// Answer `ask` from its first row as it is read, nothing of it kept: up to the reply the socket
-/// refused, with no Final sent then and the rest owed as declarations (`GroupTx::owe_declarations`).
+/// refused, with no Final sent then. The place it stopped at, `None` where it is written whole.
 fn answer_at_once<K: ?Sized + DynSink, C: ClockSource + 'static, Abi: EngineCallbacks>(
     tx: &GroupTx<K, C>,
     tables: &super::CoopTables<Abi>,
     ask: &MemberAsk<'_>,
     answering: Answering,
-) {
+) -> Option<usize> {
     let mut progress = AnswerProgress::start(tables);
     let whole = super::replay::answer_member(
         tables,
@@ -3632,9 +3649,7 @@ fn answer_at_once<K: ?Sized + DynSink, C: ClockSource + 'static, Abi: EngineCall
         answering,
         MemberReplies::new(&|reply| StageReplies::of(tx).offer(reply)),
     );
-    if !whole {
-        tx.owe_declarations(progress.stopped_at());
-    }
+    (!whole).then(|| progress.stopped_at())
 }
 
 /// The asks for tokens a member made one right after another, as a read of the group hears them: what
@@ -3844,13 +3859,37 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
-    /// `say`, which sends the group several messages it hears as one: they leave in as few datagrams
-    /// as hold them. Under the row's send place.
-    pub(super) fn together<U>(&self, say: impl FnOnce() -> U) -> U {
-        self.actions.set_auto_batching(true);
+    /// `say`, which sends the group several messages it hears as one, each asking for room once: they
+    /// leave in as few datagrams as hold them. How much of it left: what did not, `say`'s messages
+    /// answered as sent among it, is its caller's to say again and counted nowhere. Under the row's send
+    /// place.
+    pub(super) fn together<U>(&self, say: impl FnOnce() -> U) -> (U, Left) {
+        // Sent among them, these would be told as gone with a datagram that was refused.
+        #[cfg(wz_group_beside)]
+        self.join_if_let_go();
+        self.join_if_awaited();
+        #[cfg(wz_owes_answers)]
+        let room = self.row.finals.is_empty() || self.send_finals();
+        #[cfg(not(wz_owes_answers))]
+        let room = true;
+        let numbered = self.actions.frames_numbered();
+        #[cfg(any(wz_peer_progress, wz_owes_answers))]
+        let taken = self.taken();
+        self.actions.begin_told_window(room);
         let said = say();
-        self.actions.end_auto_batching();
-        said
+        let all = self.actions.end_told_window();
+        self.arm_if_lost();
+        let left = if all {
+            Left::All
+        } else if self.actions.frames_numbered() != numbered {
+            Left::Part
+        } else {
+            // A frame numbered and given back is none the link took.
+            #[cfg(any(wz_peer_progress, wz_owes_answers))]
+            self.steps.taken.set(taken);
+            Left::None
+        };
+        (said, left)
     }
 
     /// Whether the group was asked by `id` by this session, and not by a member whose ask it took as
@@ -6569,7 +6608,20 @@ impl<
         tables: &super::CoopTables<Abi>,
         ask: &MemberAsk<'_>,
     ) {
-        answer_at_once(tx, tables, ask, self.slot.row().facts().answering);
+        if let Some(from) = self.answer_part(tx, tables, ask) {
+            tx.owe_declarations(from);
+        }
+    }
+
+    /// Answer `ask` among what is said together (`GroupTx::together`), nothing owed of what is left
+    /// out: the place it stopped at, `None` where it was written whole.
+    pub(super) fn answer_part(
+        &self,
+        tx: &GroupTx<K, C>,
+        tables: &super::CoopTables<Abi>,
+        ask: &MemberAsk<'_>,
+    ) -> Option<usize> {
+        answer_at_once(tx, tables, ask, self.slot.row().facts().answering)
     }
 
     /// Whether Interests of members wait for their answer, and for no JOIN ([`Self::keep_asked`]).
