@@ -5323,7 +5323,8 @@ mod tests {
         use wz_runtime_coop::session_drive::{AnySet, ReadySet, WaitOn};
 
         use super::super::{
-            LaterMarks, LentSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, PooledSession,
+            HeldLink, LaterMarks, LentSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass,
+            PooledSession,
         };
         use super::{reclaim_whole, RUN};
         use crate::atomic::{AtomicBool, AtomicUsize, Ordering};
