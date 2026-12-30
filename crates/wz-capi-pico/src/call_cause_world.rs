@@ -698,6 +698,179 @@ fn a_put_after_its_link_was_reset_tells_the_reset() {
     }
 }
 
+/// While a session dials again after the network reset its one link, the stream made and nothing
+/// answered on it, a put, a get and every kind's declaration tell the reset and its number: no link
+/// came up since. The CONTROL is the put the first link takes, and the dial begun anew. Turned red by
+/// a call told of the link being made, which ended for nothing, or of no end.
+#[test]
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+fn a_call_while_a_new_dial_goes_unanswered_tells_the_last_links_end() {
+    let world = World::new();
+    let listening = world.listening();
+    let client = world.dialling();
+    // SAFETY: a session of the world's.
+    let zs = unsafe { z_session_loan(client.place()) };
+    // SAFETY: as above; the put takes its payload.
+    let put = || unsafe {
+        let mut payload = one_byte();
+        z_put(zs, &key("demo/again"), z_bytes_move(&mut payload), null())
+    };
+    world.turns_to_rest();
+    assert_eq!(put(), Z_OK, "CONTROL: the link takes it");
+    world.turns_to_rest();
+    let dials = world.dials();
+    world.fault(&client, Fault::Reset);
+    world.lose_batch(0);
+    world.turns_until("the dial again", || world.dials() > dials);
+    world.turns_to_rest();
+    let why = Why {
+        kind: LinkCauseKind::Reset,
+        native: 104,
+        links_lost: 1,
+        slot: LinkSlot::dial(0).map(LinkSlot::get),
+    };
+    let mut untold = Vec::new();
+    let mut tells = |what: String, code: ZResult| {
+        if code == Z_OK || last().why != why {
+            untold.push((what, code, last().why));
+        }
+    };
+    tells("put".into(), put());
+    // SAFETY: as above; the get takes its closure.
+    tells("get".into(), unsafe {
+        let mut closure: z_owned_closure_reply_t = zeroed();
+        assert_eq!(z_closure_reply(&mut closure, None, None, null_mut()), Z_OK);
+        let closure = z_closure_reply_move(&mut closure);
+        z_get(zs, &key("demo/again"), c"".as_ptr(), closure, null_mut())
+    });
+    for kind in KINDS {
+        // SAFETY: as above; a refused declaration makes nothing to let go of.
+        tells(format!("{kind:?}"), unsafe {
+            declare(kind, zs, "demo/again").0
+        });
+    }
+    world.end([client, listening]);
+    assert_eq!(untold, []);
+}
+
+/// More bytes than one message carries, none of them written: the pages come zeroed from the
+/// system. A 32-bit address space has no such slice.
+#[cfg(all(
+    not(wz_additional_apart),
+    feature = "config-policy",
+    target_pointer_width = "64"
+))]
+struct PastAMessage(*mut u8, std::alloc::Layout);
+
+#[cfg(all(
+    not(wz_additional_apart),
+    feature = "config-policy",
+    target_pointer_width = "64"
+))]
+impl PastAMessage {
+    fn new() -> Self {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        let layout = Layout::array::<u8>(u32::MAX as usize + 1).expect("a layout of 4 GiB");
+        // SAFETY: the layout is not of size zero.
+        let pages = unsafe { System.alloc_zeroed(layout) };
+        assert!(!pages.is_null(), "4 GiB of address space");
+        Self(pages, layout)
+    }
+
+    /// A payload that describes the pages where they lie.
+    fn payload(&self) -> z_owned_bytes_t {
+        // SAFETY: zero is a payload of nothing; the pages stand until the test ends, which no call
+        // it makes keeps them past.
+        unsafe {
+            let mut payload: z_owned_bytes_t = zeroed();
+            let made =
+                crate::platform::z_bytes_from_static_buf(&mut payload, self.0, self.1.size());
+            assert_eq!(made, Z_OK);
+            payload
+        }
+    }
+}
+
+#[cfg(all(
+    not(wz_additional_apart),
+    feature = "config-policy",
+    target_pointer_width = "64"
+))]
+impl Drop for PastAMessage {
+    fn drop(&mut self) {
+        use std::alloc::{GlobalAlloc, System};
+        // SAFETY: the block taken under this layout, which nothing reads any more.
+        unsafe { System.dealloc(self.0, self.1) }
+    }
+}
+
+/// A put of more bytes than one message carries tells its length, of the session and of a
+/// publisher. The CONTROL is the put of one byte. Turned red by one told as a failure of a cause
+/// unknown.
+#[test]
+#[cfg(all(
+    not(wz_additional_apart),
+    feature = "config-policy",
+    target_pointer_width = "64"
+))]
+fn a_put_past_what_a_message_carries_tells_its_length() {
+    let past = PastAMessage::new();
+    let world = World::new();
+    let listening = world.listening();
+    let client = world.dialling();
+    let heard = Cell::new(0usize);
+    // SAFETY: sessions of the world's; every value is this frame's until the call takes it.
+    unsafe {
+        // A publisher's put goes out only where a subscriber hears its key.
+        let on = key("demo/long");
+        let mut closure: z_owned_closure_sample_t = zeroed();
+        let count = (&raw const heard).cast_mut().cast();
+        assert_eq!(
+            z_closure_sample(&mut closure, Some(hears), None, count),
+            Z_OK
+        );
+        let mut subscriber: z_owned_subscriber_t = zeroed();
+        let hearing = z_session_loan(listening.place());
+        let closure = z_closure_sample_move(&mut closure);
+        assert_eq!(
+            z_declare_subscriber(hearing, &mut subscriber, &on, closure, null()),
+            Z_OK
+        );
+        let zs = z_session_loan(client.place());
+        let mut publisher: z_owned_publisher_t = zeroed();
+        assert_eq!(z_declare_publisher(zs, &mut publisher, &on, null()), Z_OK);
+        world.turns_to_rest();
+        for by_publisher in [false, true] {
+            let put = |mut payload: z_owned_bytes_t| {
+                let payload = z_bytes_move(&mut payload);
+                if by_publisher {
+                    z_publisher_put(z_publisher_loan(&publisher), payload, null())
+                } else {
+                    z_put(zs, &on, payload, null())
+                }
+            };
+            assert_eq!(put(one_byte()), Z_OK, "CONTROL: {by_publisher}");
+            world.turns_to_rest();
+            let before = fail_for_a_key();
+            let code = put(past.payload());
+            assert_eq!(code, Z_ERR_TRANSPORT_TX_FAILED);
+            let told = Failure {
+                why: Why {
+                    links_lost: 1,
+                    slot: LinkSlot::dial(0).map(LinkSlot::get),
+                    ..Why::of(LinkCauseKind::TooLong)
+                },
+                ..next(before, code, LinkCauseKind::TooLong)
+            };
+            assert_eq!(last(), told, "by a publisher: {by_publisher}");
+        }
+        z_publisher_drop(z_publisher_move(&mut publisher));
+        z_subscriber_drop(z_subscriber_move(&mut subscriber));
+    }
+    world.end([client, listening]);
+    assert_eq!(heard.get(), 2, "the puts of one byte alone");
+}
+
 /// A call that has a message to send over the one link of its session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sends {
@@ -958,10 +1131,13 @@ enum Query {
     Closed,
     /// The reply is made inside the session's own send on it.
     InSend,
+    /// It stands, and the reply is of more bytes than a message carries.
+    #[cfg(target_pointer_width = "64")]
+    Long,
 }
 
 /// A reply its query's link did not take tells why: the link's end, the want of room of one that
-/// stands, or the state of a session closed or in its own transport's send. The CONTROL is the reply
+/// stands, the state of a session closed or in its own transport's send, or the reply's own length. The CONTROL is the reply
 /// made before. Turned red by a refused reply told as a failure of a cause unknown.
 #[test]
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
@@ -985,6 +1161,8 @@ fn a_reply_its_link_refuses_tells_why() {
         (Query::Full, link(LinkCauseKind::SendRoom, 0)),
         (Query::Closed, state),
         (Query::InSend, state),
+        #[cfg(target_pointer_width = "64")]
+        (Query::Long, Why::of(LinkCauseKind::TooLong)),
     ] {
         let world = World::moving(STEP_MS);
         let mut serving = world.listening();
@@ -1056,6 +1234,14 @@ fn a_reply_its_link_refuses_tells_why() {
                     assert_eq!(reply(), Z_OK, "the reply the send is of");
                     let made = inside.lock().unwrap().take();
                     made.expect("the send was made")
+                }
+                #[cfg(target_pointer_width = "64")]
+                Query::Long => {
+                    let past = PastAMessage::new();
+                    let mut payload = past.payload();
+                    let payload = z_bytes_move(&mut payload);
+                    let code = z_query_reply(z_query_loan(&raw const kept), &on, payload, null());
+                    (code, last().why)
                 }
             };
             let code = if meets == Query::Closed {
