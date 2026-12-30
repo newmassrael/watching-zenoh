@@ -1360,6 +1360,9 @@ fn answer_awaited<
     tx: &super::group::GroupTx<SinkOf<L>, C>,
     reads: bool,
 ) {
+    // A build that answers no Interest leaves a member nothing to be answered apart.
+    #[cfg(not(feature = "interest-answer"))]
+    let _ = reads;
     let awaited = notes.take_awaited(tx);
     if awaited & super::group::AWAITS_OWN_ASK != 0 {
         session.ask_returned(notes.at(), tx);
