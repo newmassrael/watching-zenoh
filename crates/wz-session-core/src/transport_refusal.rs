@@ -376,6 +376,8 @@ impl Refusal {
             }
             Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer) => LinkCauseKind::PeerRefused,
             Refusal::HandshakeClosed(_) => LinkCauseKind::AnswerRefused,
+            Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost) => LinkCauseKind::AnswerLost,
+            Refusal::HandshakeEnded(HandshakeLoss::SessionHeld) => LinkCauseKind::OldSession,
             Refusal::HandshakeEnded(how) if how.is_refusal() => LinkCauseKind::AnswerRefused,
             Refusal::ScoutNotSent | Refusal::ScoutSocketsLost | Refusal::GroupLinkDidNotOpen => {
                 LinkCauseKind::NoSocket
@@ -393,7 +395,13 @@ impl Refusal {
     #[cfg(feature = "call-cause")]
     pub fn handshake_cause(self, told: HandshakeTold) -> LinkCause {
         let of_its_own = self.link_cause();
-        if of_its_own.kind == LinkCauseKind::AnswerRefused {
+        // This end's own judgment of what the far end sent, which its Close after says less of.
+        let judged_here = match self {
+            Refusal::HandshakeClosed(_) => of_its_own.kind == LinkCauseKind::AnswerRefused,
+            Refusal::HandshakeEnded(how) => how.is_refusal(),
+            _ => false,
+        };
+        if judged_here {
             return of_its_own;
         }
         if let Some(reason) = told.peer_close {
@@ -1192,6 +1200,14 @@ mod tests {
                 Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
                 LinkCauseKind::AnswerRefused,
             ),
+            (
+                Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost),
+                LinkCauseKind::AnswerLost,
+            ),
+            (
+                Refusal::HandshakeEnded(HandshakeLoss::SessionHeld),
+                LinkCauseKind::OldSession,
+            ),
             (Refusal::GroupLinkDidNotOpen, LinkCauseKind::NoSocket),
             (Refusal::ScoutNotSent, LinkCauseKind::NoSocket),
             (Refusal::ScoutSocketsLost, LinkCauseKind::NoSocket),
@@ -1247,12 +1263,19 @@ mod tests {
             LinkCauseKind::Timeout,
             "a link that says nothing of a dial no one answered"
         );
-        assert_eq!(
-            Refusal::HandshakeEnded(HandshakeLoss::PatchRefused)
-                .handshake_cause(closed(CloseReason::Generic))
-                .kind,
-            LinkCauseKind::AnswerRefused
-        );
+        for (how, kind) in [
+            (HandshakeLoss::PatchRefused, LinkCauseKind::AnswerRefused),
+            (HandshakeLoss::OpenAckLost, LinkCauseKind::AnswerLost),
+            (HandshakeLoss::SessionHeld, LinkCauseKind::OldSession),
+        ] {
+            assert_eq!(
+                Refusal::HandshakeEnded(how)
+                    .handshake_cause(closed(CloseReason::Generic))
+                    .kind,
+                kind,
+                "{how:?}"
+            );
+        }
     }
 
     /// A group refused for its cap names the key and the rows its table holds, which may be fewer

@@ -9942,7 +9942,7 @@ mod coop_open_refusal_tests {
                     Why {
                         kind: cause.kind,
                         native: cause.native,
-                        links_lost: 0,
+                        links_failed: 0,
                         slot: at.slot().map(|slot| slot.get()),
                     },
                     "{open:?}"
