@@ -289,22 +289,20 @@ fn deletes_and_gets_of_another_thread_past_a_batch_leave_the_group_what_it_took(
 /// The session is stepped by the test's thread, and tells what it tells again in turns of one every ten
 /// milliseconds where `paced`.
 fn declaring(seed: u64, paced: bool) -> Member {
-    let member = Member::under(seed, Some(this_thread), |_limits, _policy| {
-        #[cfg(feature = "declaration-sync-pacing")]
+    let member = Member::under(seed, Some(this_thread), |limits, policy| {
         if paced {
             use wz_session_core::policy::DeclarationSyncPacing;
-            _policy
+            policy
                 .select_declaration_sync_pacing(DeclarationSyncPacing::On)
                 .expect("a build with the pacing admits it on");
-            _limits
+            limits
                 .select_declaration_sync_burst_messages(1)
                 .expect("a test build takes a burst of one");
-            _limits
+            limits
                 .select_declaration_sync_interval_ms(10)
                 .expect("a test build takes the interval");
         }
     });
-    assert!(!paced || cfg!(feature = "declaration-sync-pacing"));
     let _ = member.engine.step_reported(0).expect("the member steps");
     member
 }
@@ -338,7 +336,7 @@ fn declarations_of_another_thread_past_a_batch_all_leave_the_group_once() {
         Closes,
         DeclaresAndPuts,
     }
-    for paced in [false, cfg!(feature = "declaration-sync-pacing")] {
+    for paced in [false, true] {
         for then in [Then::Steps, Then::Closes, Then::DeclaresAndPuts] {
             each_seed(|seed| {
                 let case = format!("{then:?}, paced: {paced}");

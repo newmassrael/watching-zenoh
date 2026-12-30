@@ -1206,11 +1206,11 @@ pub(super) struct RowCells {
     /// Where the walk that tells the group again what stands goes on from, past one, once a
     /// declaration or an ask found no room within its wait (`GroupTx::owe_telling`), or a member's
     /// answer was cut (`GroupTx::owe_declarations`, marked [`DECLARATIONS_ALONE`]): `0` while the
-    /// group is owed none, and [`ENDS_ALONE`] while it is owed the ends of rows that went and
-    /// nothing that stands (`GroupFace::owe_ends`). Beside the place, the walk that members met
+    /// group is owed none. Beside the place, whether it is owed what it was never told, ahead of that
+    /// walk ([`HELD`]), the walk that members met
     /// since are owed behind this one ([`NEWCOMERS`]), and the kinds this one leaves out
-    /// ([`LEAVES_OUT`]). Written under the row's send place or the
-    /// session's lock, let go of under both, and read without either as the row's due is made. A place
+    /// ([`LEAVES_OUT`]). Written under the
+    /// session's lock, let go of under the row's send place too, and read without either as the row's due is made. A place
     /// counts rows of the session's tables ([`walk_place_past`]), so 32 bits hold it on every target.
     untold: crate::atomic::AtomicU32,
     /// The id of the last Interest in what the members declared, asked as the session joined and as
@@ -3085,37 +3085,38 @@ impl<
     }
 
     /// Owe the group the ends [`Self::tell_ends`] had no room or no place for, told by its row's
-    /// next walk (`GroupNotes::tell_untold`), with nothing that stands told again for them. Under
+    /// next walk (`GroupNotes::tell_untold`), with nothing it was told told again for them. Under
     /// the session's lock.
     #[cfg(not(wz_told_at_once))]
     pub(super) fn owe_ends(&self) {
-        // One owed what stands is told the ends ahead of it already.
-        let _ = self.cells().untold.compare_exchange(
-            0,
-            ENDS_ALONE,
-            Ordering::Release,
-            Ordering::Relaxed,
-        );
+        self.cells().untold.fetch_or(HELD, Ordering::Release);
     }
 
-    /// Owe the group what stands behind the ends it is owed ([`Self::owe_ends`]): `false`, and
-    /// nothing done, where its row's walk is owed none, the ends being the operation's under way.
-    /// Under the session's lock, which that walk holds.
+    /// Whether the group is owed what it was never told ([`HELD`]), which a declaration made now goes
+    /// behind ([`Self::tell_held`]). Under the session's lock.
     #[cfg(not(wz_told_at_once))]
-    pub(super) fn owe_behind_ends(&self) -> bool {
-        let untold = &self.cells().untold;
-        let owes = untold.load(Ordering::Relaxed) != 0;
-        if owes {
-            untold.store(1, Ordering::Release);
+    #[inline(always)]
+    pub(super) fn holds_back(&self) -> bool {
+        self.cells().untold.load(Ordering::Relaxed) & HELD != 0
+    }
+
+    /// Tell the group what it was never told ([`tell_held_of`]) through `tx`, held as
+    /// [`Self::tell_ends`] holds it, for an operation whose declaration went behind it: what it has no
+    /// room for stays owed, counted as a declaration told as it is made is.
+    #[cfg(not(wz_told_at_once))]
+    pub(super) fn tell_held(&self, tx: &GroupTx<K, C>, tables: &mut super::CoopTables<Abi>) {
+        if !tell_held_of(tables, (self.at(), self.nth()), self.declarations(), tx) {
+            self.cells().count_told_drop();
+            tx.owe_telling();
         }
-        owes
     }
 
     /// Tell the group `change` in its own words ([`tell_group`]), through `push`, as its
-    /// declarations say. A group whose session ended is told nothing.
+    /// declarations say: one it had no room for is owed it (`GroupTx::owe_telling`). A group whose
+    /// session ended is told nothing. Under the session's lock.
     pub(super) fn tell(&self, push: &GroupTx<K, C>, change: &Delta<'_>) {
-        if !self.has_ended() {
-            tell_group_as_made(self.declarations(), push, change);
+        if !self.has_ended() && !tell_group_as_made(self.declarations(), push, change) {
+            push.owe_telling();
         }
     }
 
@@ -3645,7 +3646,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     fn owes_telling(&self) -> bool {
         let owed = self.cells().untold.load(Ordering::Relaxed);
         #[cfg(feature = "interest-answer")]
-        let owed = if owed & KEYS_KNOWN == 0 { owed } else { 0 };
+        let owed = if owed & (HELD | KEYS_KNOWN) == KEYS_KNOWN {
+            0
+        } else {
+            owed
+        };
         owed != 0
     }
 
@@ -4351,10 +4356,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 
     /// Tell the group `change` in its own words ([`tell_group`]), as its declarations say: what a
     /// plan's leg to the group's row writes, under the row's send place
-    /// (`Session::write_group_leg`).
+    /// (`Session::write_group_leg`). Whether it had room for it.
     #[cfg(wz_plans)]
-    pub(super) fn tell(&self, change: &Delta<'_>) {
-        tell_group_as_made(self.declarations(), self, change);
+    pub(super) fn tell(&self, change: &Delta<'_>) -> bool {
+        tell_group_as_made(self.declarations(), self, change)
     }
 
     /// Offer `message`, a reply lent for the call, at once, with no wait for the socket.
@@ -4529,11 +4534,16 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
-    /// Owe the group what stands of the session's declarations and asks, told again from the first
-    /// by the row's next walk: one of them, which no member keeps asking for, found no room. The row
-    /// is due at once and the session's reader woken.
+    /// Owe the group what it was never told of the session's declarations and asks, told by the row's
+    /// next walk (`GroupNotes::tell_untold`): one of them, which no member keeps asking for, found no
+    /// room. Where nothing says what it was told (`wz_told_at_once`), all that stands is told again.
+    /// The row is due at once and the session's reader woken. Under the session's lock.
     pub(super) fn owe_telling(&self) {
-        self.cells().untold.store(1, Ordering::Release);
+        let untold = &self.cells().untold;
+        #[cfg(not(wz_told_at_once))]
+        untold.fetch_or(HELD, Ordering::Release);
+        #[cfg(wz_told_at_once)]
+        untold.store(1, Ordering::Release);
         self.arm_row();
     }
 
@@ -4546,14 +4556,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     pub(super) fn owe_declarations(&self, from: usize) {
         let untold = &self.cells().untold;
         let owed = untold.load(Ordering::Relaxed);
-        #[cfg(not(wz_told_at_once))]
-        let owed = if owed == ENDS_ALONE { 0 } else { owed };
         let past = walk_place_past(from);
         let owes = if owed & WALK_PLACE == 0 {
-            past | DECLARATIONS_ALONE | (owed & NEWCOMERS)
+            past | DECLARATIONS_ALONE | (owed & (NEWCOMERS | HELD))
         } else {
             // A walk under way goes back no further than the answer it had not told the rest of.
-            past.min(owed & WALK_PLACE) | (owed & (DECLARATIONS_ALONE | NEWCOMERS))
+            past.min(owed & WALK_PLACE) | (owed & (DECLARATIONS_ALONE | NEWCOMERS | HELD))
         };
         untold.store(owes, Ordering::Release);
         self.arm_row();
@@ -5804,20 +5812,13 @@ impl<
             0
         };
         let untold = &self.cells().untold;
-        let was = untold.load(Ordering::Relaxed);
-        #[cfg(not(wz_told_at_once))]
-        let owed = if was == ENDS_ALONE { 0 } else { was };
-        #[cfg(wz_told_at_once)]
-        let owed = was;
+        let owed = untold.load(Ordering::Relaxed);
         let owes = if owed & WALK_PLACE == 0 {
-            NEWCOMERS | known
+            NEWCOMERS | known | (owed & HELD)
         } else {
             owed | NEWCOMERS
         };
-        // A holder of the row's send place alone may owe a walk of all that stands meanwhile: only
-        // where this one is owed already and marked anew (`Self::note_asked`), as a member's JOIN is
-        // answered under that place.
-        let _ = untold.compare_exchange(was, owes, Ordering::Release, Ordering::Relaxed);
+        untold.store(owes, Ordering::Release);
     }
 
     /// The JOIN of [`Self::take_owed_join`] did not leave: the group's next step sends it, due at
@@ -6147,20 +6148,28 @@ impl<
         owes_answer || self.cells().untold.load(Ordering::Acquire) != 0
     }
 
-    /// Tell the group again, from `tables` through `tx`, held as [`Self::answer_member`] holds them,
-    /// what stands of the session's declarations and asks, where one of them found no room
-    /// (`GroupTx::owe_telling`), or of its declarations alone, where a member's answer was cut
-    /// (`GroupTx::owe_declarations`), from where the walk before it stopped: at the first the group
-    /// has no room for, which the row's next walk goes on from. A member told one twice holds it once. With
-    /// the row's place and the session held, what goes later is retracted behind this walk.
+    /// Tell the group what it is owed, from `tables` through `tx`, held as [`Self::answer_member`] holds
+    /// them. With the row's place and the session held, what goes later is retracted behind this.
     ///
-    /// The ends the group is owed go first (`GroupFace::tell_ends`), so an id is retracted before a
-    /// declaration takes it; nothing of what stands is told while one is left.
+    /// What it was never told goes first and whole, as each of it was to go as it was made
+    /// ([`tell_held_of`]), in no turns. Nothing is told again while one of it is left, nor where the
+    /// session `leaves`: its Close ends what is told again with it.
+    ///
+    /// Then what it was told is told again: its declarations, where a member's answer was cut
+    /// (`GroupTx::owe_declarations`), from where the walk before it stopped: at the first the group
+    /// has no room for, which the row's next walk goes on from. A member told one twice holds it once.
+    /// Where nothing says what a group was told (`wz_told_at_once`), so is what found no room
+    /// (`GroupTx::owe_telling`), with all that stands.
     ///
     /// The walk the members met since are owed (`GroupNotes::owe_newcomers`) begins as the one under way
     /// ends, of the kinds some of them did not ask for. A session that tells its declarations in turns
     /// (`declaration-sync-pacing`) tells a burst of them here and the next on the row's next walk.
-    pub(super) fn tell_untold(&self, tx: &GroupTx<K, C>, tables: &mut super::CoopTables<Abi>) {
+    pub(super) fn tell_untold(
+        &self,
+        tx: &GroupTx<K, C>,
+        tables: &mut super::CoopTables<Abi>,
+        leaves: bool,
+    ) {
         let untold = &self.cells().untold;
         let owed = untold.load(Ordering::Relaxed);
         if owed == 0 {
@@ -6168,15 +6177,19 @@ impl<
         }
         let Answering { group, told, .. } = self.slot.row().facts().answering;
         #[cfg(not(wz_told_at_once))]
-        {
-            if !tell_ends_of(tables, self.at(), told, tx) {
+        let owed = {
+            if owed & HELD != 0 && !tell_held_of(tables, (self.at(), group), told, tx) {
                 return;
             }
-            if owed == ENDS_ALONE {
-                untold.store(0, Ordering::Release);
+            let owed = owed & !HELD;
+            untold.store(owed, Ordering::Release);
+            if owed == 0 || leaves {
                 return;
             }
-        }
+            owed
+        };
+        #[cfg(wz_told_at_once)]
+        let _ = leaves;
         #[cfg(feature = "interest-answer")]
         let owed = if owed & WALK_PLACE == 0 {
             let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&tx.actions.clock);
@@ -6208,7 +6221,7 @@ impl<
             }
         }
         let again = super::replay::ToldAgain {
-            asks: owed & DECLARATIONS_ALONE == 0,
+            asks: cfg!(wz_told_at_once) && owed & DECLARATIONS_ALONE == 0,
             #[cfg(feature = "interest-answer")]
             kinds: !(((owed & LEAVES_OUT) >> LEAVES_OUT_AT) as u8),
             #[cfg(feature = "interest-answer")]
@@ -7236,12 +7249,13 @@ fn ask(
     .map(|interest| multicast_tx_interest(&interest, send))
 }
 
-/// The mark of a group owed the ends of rows that went alone (`RowCells::untold`): past every place
-/// of the walk of what stands, and with no mark that its members know the keys ([`KEYS_KNOWN`]).
-#[cfg(all(not(wz_told_at_once), feature = "interest-answer"))]
-const ENDS_ALONE: u32 = !KEYS_KNOWN;
-#[cfg(all(not(wz_told_at_once), not(feature = "interest-answer")))]
-const ENDS_ALONE: u32 = u32::MAX;
+/// The mark of a group owed what it was never told (`RowCells::untold`): the ends of rows that went
+/// (`GroupFace::owe_ends`) and the declarations it had no room for as they were made
+/// (`GroupTx::owe_telling`), which its row's told set names none of (`tell_held_of`).
+#[cfg(not(wz_told_at_once))]
+const HELD: u32 = 1 << (u32::BITS - 7);
+#[cfg(wz_told_at_once)]
+const HELD: u32 = 0;
 
 /// The mark on the place the walk of what stands goes on from (`RowCells::untold`) of a group owed
 /// the declarations alone, and nothing the session asks (`GroupTx::owe_declarations`): a bit past
@@ -7270,28 +7284,26 @@ const LEAVES_OUT_AT: u32 = u32::BITS - 6;
 const KEYS_KNOWN: u32 = (InterestKinds::KEYEXPRS.bits() as u32) << LEAVES_OUT_AT;
 
 /// The bits of the place such a walk goes on from, past one.
-const WALK_PLACE: u32 = !(DECLARATIONS_ALONE | NEWCOMERS | LEAVES_OUT);
+const WALK_PLACE: u32 = !(DECLARATIONS_ALONE | NEWCOMERS | LEAVES_OUT | HELD);
 
 /// The place `at` past one, as the walk's word holds it beside its marks.
 fn walk_place_past(at: usize) -> u32 {
     u32::try_from(at).map_or(WALK_PLACE, |at| at.saturating_add(1).min(WALK_PLACE))
 }
 
-/// Tell a group `change` as it is made ([`tell_group`], `GroupTx::tells`): one the group
-/// had no room for is owed it, told again by the walk of its row (`GroupTx::owe_telling`). An end is
+/// Tell a group `change` as it is made ([`tell_group`], `GroupTx::tells`): `false` where the group
+/// had no room for it and is to be owed it (`GroupTx::owe_telling`). An end is
 /// told so where no row is kept past its going (`wz_told_at_once`), so none told again would be it.
 fn tell_group_as_made<K: ?Sized + DynSink, C: ClockSource + 'static>(
     told: GroupDeclarations,
     push: &GroupTx<K, C>,
     change: &Delta<'_>,
-) {
+) -> bool {
     let ends = matches!(
         change,
         Delta::KeyexprGone(_) | Delta::EntityGone { .. } | Delta::InterestEnds { .. }
     );
-    if !tell_group(told, push, change, Telling::AsMade) && !ends {
-        push.owe_telling();
-    }
+    tell_group(told, push, change, Telling::AsMade) || ends
 }
 
 /// Tell a group whose declarations are `told`, through `push`, `change`, a change of the session's declarations as the links are told it
@@ -7529,6 +7541,24 @@ fn tell_ends_of<K: ?Sized + DynSink, C: ClockSource + 'static, Abi: EngineCallba
     super::replay::tell_group_ends(tables, at, &mut |end| {
         tell_group(told, tx, end, Telling::Again)
     })
+}
+
+/// Tell the group `group`, its face's place in `tables` and which of the session's groups it is, whose
+/// declarations are `told`, through `tx`, offered at once, what it was never told: the ends of the rows
+/// it was told that went ([`tell_ends_of`]), so an id is retracted before a declaration takes it, then
+/// each declaration that stands and it is not held as told, in the order a peer is told them
+/// (`replay::tell_group_held`). Whether none is left.
+#[cfg(not(wz_told_at_once))]
+fn tell_held_of<K: ?Sized + DynSink, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    tables: &mut super::CoopTables<Abi>,
+    group: (usize, NthGroup),
+    told: GroupDeclarations,
+    tx: &GroupTx<K, C>,
+) -> bool {
+    tell_ends_of(tables, group.0, told, tx)
+        && super::replay::tell_group_held(tables, group, &mut |change| {
+            tell_group(told, tx, change, Telling::Again)
+        })
 }
 
 /// A write filter's ask of each group's members' declarations, its texts borrowed from the

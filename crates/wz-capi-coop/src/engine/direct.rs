@@ -18370,7 +18370,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     answer_awaited(&mut held.0, notes, tx);
                     let _ = notes.answer_owed(tx, super::tables(&held.0.app));
                     if self.group_is_written(notes.at()) {
-                        notes.tell_untold(tx, super::tables_mut(&mut held.0.app));
+                        let leaves = self.is_closing();
+                        notes.tell_untold(tx, super::tables_mut(&mut held.0.app), leaves);
                     }
                 }
             }),
@@ -26029,7 +26030,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let entries = (0..plan::PLAN_ENTRIES).filter(|index| leg.entries & (1 << index) != 0);
             for index in entries {
                 if let Some(change) = plan.entry(index) {
-                    group.tell(&super::replay::told_back(change, plan));
+                    let change = super::replay::told_back(change, plan);
+                    if !group.tell(&change) {
+                        self.group_refused(face, group, &change);
+                    }
                 }
                 #[cfg(feature = "queryable")]
                 if let Some(own) = own.filter(|_| plan.is_own(index)) {
@@ -26040,6 +26044,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "queryable"))]
         let _ = own;
         face.words.legs.written(slot.at());
+    }
+
+    /// `group`, the group's send part the caller holds in `face`'s row's send place, had no room for
+    /// `change`, which it was held as told as the plan was decided: it is owed it, noted under the
+    /// session's lock, taken behind that place as every send on the row takes the two.
+    #[cfg(all(wz_plans, feature = "group"))]
+    #[cold]
+    #[inline(never)]
+    fn group_refused(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        group: &GroupTxOf<L, C>,
+        change: &super::replay::Delta<'_>,
+    ) {
+        let Some(mut held) = self.live() else {
+            return;
+        };
+        #[cfg(not(wz_told_at_once))]
+        if let Some(of) = super::group::NthGroup::at_place(face.at()) {
+            super::replay::untell_group(tables_mut(&mut held.0.app), (face.at(), of), change);
+        }
+        #[cfg(wz_told_at_once)]
+        let _ = (&mut held, face, change);
+        group.owe_telling();
     }
 
     /// The leg of an answer to the row at place `at`, read under the take that decides it, as a
@@ -30010,26 +30038,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 for _ in 0..count {
                     group.stage_reply(&reply());
                 }
-            }
-        }
-    }
-
-    /// Owe each group of the session what stands of its declarations and asks
-    /// (`GroupTx::owe_telling`), as one of them that found no room owes it.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "group",
-        feature = "app-transport",
-        feature = "liveliness"
-    ))]
-    pub(crate) fn owe_groups_telling(&self) {
-        for (_, row) in self.direct.group_rows() {
-            let turn = self.place_turn();
-            let mut send = row.site.hold_send_under(turn.key());
-            let tx = send.as_mut().and_then(|send| send.tx());
-            if let Some(group) = tx.and_then(|tx| tx.group()) {
-                group.owe_telling();
             }
         }
     }
