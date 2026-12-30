@@ -30512,14 +30512,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The link the query of `row` came by did not take a reply to it, which its maker was refused
     /// for: noted as that link ended, or for want of room where it stands. No other link is read, as
-    /// none was asked. A query of the session's own came by none.
+    /// none was asked. A query of the session's own came by none, nor did one its router handed it.
     #[cfg(all(feature = "call-cause", feature = "queryable"))]
     #[cold]
     #[inline(never)]
     pub fn note_refused_reply(&self, row: wz_capi_port::QueryRow) {
         use wz_session_core::link::{LinkCause, LinkCauseKind};
         wz_session_core::write_failure::forget();
-        if row.generation == wz_session_core::query_plane::LOCAL_QUERY {
+        #[cfg(any(feature = "router", feature = "local-queryable"))]
+        if super::is_of_no_link(row) {
             return;
         }
         let found = self

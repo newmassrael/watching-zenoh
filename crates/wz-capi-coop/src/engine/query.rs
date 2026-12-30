@@ -157,8 +157,8 @@ pub(super) struct Answer {
 
 /// Where a reply of one answer is written: by the engine, where the answer's record says
 /// ([`Answer::at`], read off the row for the reply): onto that place's link, into the link's
-/// transmit slot under the session's lock, or to the session's own get. Nothing is staged outside
-/// the link's own open frame, where zenoh-pico's `z_query_reply` sends its reply at the call
+/// transmit slot under the session's lock, to the session's own get, or to the router that handed the
+/// session the query. Nothing is staged outside the link's own open frame, where zenoh-pico's `z_query_reply` sends its reply at the call
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`),
 /// so a query is answered with no buffer of its replies and as many replies as its queryable makes;
@@ -334,10 +334,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.close_held() {
             return Err(Refusal::Closed);
         }
-        #[cfg(feature = "router")]
-        if row.generation == super::router_role::ROUTED_QUERY {
-            return self.keep_routed(row);
-        }
         match self
             .plane
             .with_holds(|holds| holds.keep(row.generation, row.rid))
@@ -380,13 +376,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let in_transport = shut.is_some() && self.is_in_program_call();
         if !in_transport && (shut.is_some() || self.is_closing()) {
             return Err(ReplyError::SessionClosed);
-        }
-        #[cfg(feature = "router")]
-        if row.generation == super::router_role::ROUTED_QUERY {
-            if in_transport {
-                return Err(ReplyError::NoRoom);
-            }
-            return self.reply_routed(row.rid, answer, from);
         }
         let Some(found) = self
             .plane
@@ -473,7 +462,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The replies a query whose selector carries `parameters` accepts, read as the session's API
     /// reads them.
-    #[cfg(feature = "local-queryable")]
+    #[cfg(any(feature = "local-queryable", feature = "router"))]
     pub(super) fn accepts(&self, parameters: Option<&[u8]>) -> ReplyKeyExpr {
         ReplyKeyExpr::from_parameter_bytes_in(self.reply_keys, parameters)
     }
