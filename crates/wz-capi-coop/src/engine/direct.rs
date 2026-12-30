@@ -23695,10 +23695,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 Turn::Named(number) => {
                     if reask.named(false, now_us, &pace) {
-                        wz_session_core::diag_warn!(
-                            "face {at}: its peer did not say the key it numbers {number}, whose \
-                             declaration its link lost: what it sends on that key, and on any other \
-                             it lost the declaration of, is dropped while its link stands"
+                        super::dropped::tell_of_link_to(
+                            &zid,
+                            format_args!(
+                                "its peer did not say the key it numbers {number}, whose \
+                                 declaration the link lost: what it sends on that key, and on any \
+                                 other the link lost the declaration of, is dropped while the link \
+                                 stands"
+                            ),
                         );
                     }
                     false
