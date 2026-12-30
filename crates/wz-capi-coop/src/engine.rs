@@ -27010,6 +27010,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             spent: core::cell::Cell::new(false),
             #[cfg(wz_replies_together)]
             most: core::cell::Cell::new(None),
+            #[cfg(wz_replies_paced)]
+            turn: core::cell::Cell::new(None),
+            #[cfg(wz_replies_paced)]
+            sent: core::cell::Cell::new(0),
         };
         // The place the query came by, kept in its row as it arrived and read off it for the
         // reply: a reply goes there while the place holds the session the query came on, and is
@@ -27020,7 +27024,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_replies_together)]
             made.most
                 .set(Some(core.engine.limits.max_reply_payload_bytes()));
-            match Self::reply_fits(core, made.parts) {
+            // The turns of a paced session, of an answer whose maker comes back for the rest: one none
+            // of which is left to the reply is refused as one the socket had no room for.
+            #[cfg(wz_replies_paced)]
+            let turn = made
+                .answer
+                .goes_on
+                .then(|| core.replies_left(made.answer.at))
+                .flatten();
+            #[cfg(wz_replies_paced)]
+            made.turn.set(turn);
+            let fits = Self::reply_fits(core, made.parts);
+            #[cfg(wz_replies_paced)]
+            let fits = fits.and(match turn {
+                Some(0) => Err(ReplyError::NoRoom),
+                _ => Ok(()),
+            });
+            match fits {
                 Ok(()) => Some(made.answer.at),
                 Err(refusal) => {
                     made.went.set(Some(Err(refusal)));
@@ -27039,6 +27059,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.plane.note_stale();
         }
         let told = reply.told();
+        // One that waits for its turn was offered to no socket, so it neither ends the turn nor is lost.
+        #[cfg(wz_replies_paced)]
+        match reply.turn.get() {
+            Some(0) if told == Err(ReplyError::NoRoom) => return told,
+            Some(_) if stale == Some(false) => {
+                let sent = told.is_ok().then_some(reply.sent.get());
+                if let Some(mut core) = self.live() {
+                    core.0.replies_told(answer.at, sent);
+                }
+            }
+            _ => {}
+        }
         // One refused with no link to send it on, the session closed or in its program's own call,
         // or another link in its place, is lost on none.
         #[cfg(all(wz_owes_answers, feature = "link-facts"))]
@@ -27510,8 +27542,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if awaited == Awaited::OverShort {
             self.give_up_answer(row);
         }
+        // Read before the table of what waits is held, under which nothing of the session is.
+        #[cfg(wz_replies_paced)]
+        let in_turn = awaited == Awaited::Room && self.waits_its_turn(row);
+        #[cfg(all(wz_owes_answers, not(wz_replies_paced)))]
+        let in_turn = false;
         #[cfg(wz_owes_answers)]
-        let waits = |row| self.answers(row) && (awaited != Awaited::Room || self.ask_room(row));
+        let waits =
+            |row| self.answers(row) && (awaited != Awaited::Room || in_turn || self.ask_room(row));
         // Each reply waited for its link's room in its call, so no more comes after it.
         #[cfg(not(wz_owes_answers))]
         let waits = |row| self.answers(row) && awaited != Awaited::Room;
@@ -27522,6 +27560,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // SAFETY: the caller's.
         let kept = unsafe { self.answered.keep(node, row, waits) };
+        #[cfg(wz_replies_paced)]
+        if in_turn {
+            self.wake_turn(row);
+        }
         // One kept past the table's queries is no longer known by its own.
         #[cfg(wz_owes_answers)]
         if awaited == Awaited::Room && kept != Ok(true) {
@@ -31136,10 +31178,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "task-deadlines")]
             let _ = self.stop_reader(None);
         }
-        #[cfg(feature = "group")]
-        if self.joins_groups {
-            self.write_group_rows();
-        }
+        let _last = self.write_rows_left();
         // Whether the close may wait for a reader or for a close before it: one from inside a call of
         // the session's, or by the thread that sits in the reader's seat, may be what they wait for.
         #[cfg(feature = "threads")]
@@ -31276,7 +31315,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ))]
         self.let_go_of_watches(joins);
         #[cfg(any(feature = "listen", feature = "group"))]
-        let read_us = self.drain_links();
+        let read_us = self.drain_links(_last);
         // Its one link's own end drains its close, with the session held: no row beside it keeps a
         // reader that waits for the session.
         #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -31391,10 +31430,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// writes what they owe under the session's lock, the last one ending them, and the wait between
     /// two turns is made with nothing held. A full link to another session of the thread is not waited
     /// for, since that one reads only as the program steps it: it is left owing (`LeftToSteps`), and
-    /// the session stands with it (`direct::Session::let_go_links`). How long, in microseconds, the
+    /// the session stands with it (`direct::Session::let_go_links`). Nor is one the `last`
+    /// writes waited for as long as the close waits for a room. How long, in microseconds, the
     /// links left owing and those whose peers are still to be read out are given for it.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn drain_links(&self) -> u64 {
+    fn drain_links(&self, last: direct::last_writes::LastWrites) -> u64 {
         #[cfg(all(wz_peer_progress, wz_runtime_link_owes))]
         self.tell_silences();
         let mut sleep = sleep_us;
@@ -31413,9 +31453,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.engine.transport.links.close_turn(
                     &core.faces,
                     now,
-                    // The room of a session its program drives comes of the program's own calls
-                    // after this one: its close offers each link what it holds once.
-                    (!self.program_drives()).then_some(on),
+                    on,
+                    // The room of a link the program carries comes of the program's own calls after
+                    // this one, where its steps drive the session: its close offers it what it holds
+                    // once.
+                    |at, by_the_program| {
+                        (by_the_program && self.program_drives())
+                            || (last == direct::last_writes::LastWrites::Spent
+                                && self.is_owed_at(at))
+                    },
                     #[cfg(wz_reads_out_beside)]
                     &LeftToSteps(&self.reading_out),
                     #[cfg(not(wz_reads_out_beside))]

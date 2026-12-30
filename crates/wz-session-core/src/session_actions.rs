@@ -12418,6 +12418,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The peer took a key back of its number in the reliable frame `sn` of `priority`
     /// ([`Self::brings_late_keys`]). Nothing on a link that brings each message once.
+    #[cfg(feature = "codec-frame")]
     #[cold]
     pub fn note_key_taken_back(&self, sn: u64, priority: Priority) {
         if !self.link.brings_each_once() {

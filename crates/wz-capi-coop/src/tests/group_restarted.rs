@@ -752,3 +752,52 @@ fn what_a_member_holds_is_there_soon_where_the_link_is_cut_twice() {
     }
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }
+
+/// What the last life of a node said is told gone by the ask right after the first, where the node
+/// starts again at another address with its lease yet to run: its first answer leaves the token out,
+/// and the next ask is for tokens, a beat of the lease later, whichever id the new life's own token
+/// has. Turned red by that ask waited for till a JOIN of the node (`MulticastDispatcher::begins`),
+/// or by a first answer that ends what is owed (`NodeDebt::answered`).
+#[test]
+fn the_last_life_of_a_node_met_at_another_address_is_gone_by_the_second_ask() {
+    let mut wrong = Vec::new();
+    for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
+        for holds in [None, Some((1, NEW)), Some((2, NEW))] {
+            let mut world = Hears::opens(lease_ms);
+            world.passes(1_500);
+            let mut node = Node {
+                at: OLD_AT,
+                next: 0,
+                holds: Some((1, OLD)),
+            };
+            world.hears(&node, &join(lease_ms, 0));
+            world.hears(&node, &token(0, (1, OLD), None));
+            node.next = 1;
+            world.goes_on(&mut node, lease_ms, 1_000, Deaf::For(0));
+            assert_eq!(world.takes_told().len(), 1, "CONTROL: its token");
+            world.passes(lease_ms * 3 / 10);
+            assert!(world.takes_told().is_empty(), "CONTROL: its lease runs");
+            let mut node = Node {
+                at: NEW_AT,
+                next: 0,
+                holds,
+            };
+            world.hears(&node, &join(lease_ms, 0));
+            if let Some(held) = holds {
+                world.hears(&node, &token(0, held, None));
+                node.next = 1;
+            }
+            world.goes_on(&mut node, lease_ms, lease_ms / 2, Deaf::For(0));
+            let told = world.takes_told();
+            let of = |kind| told.iter().filter(move |told| told.1 == kind);
+            let gone: Vec<_> = of(Delete).collect();
+            let by = lease_ms / 8 + SOON_MS;
+            let ends = matches!(gone[..], [(at, _, key)] if *at <= by && key == OLD);
+            if !ends || of(Put).count() != usize::from(holds.is_some()) {
+                wrong.push(format!("{lease_ms} {holds:?}: by {by}: {told:?}"));
+            }
+            SessionDrive::close(&*world.session);
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
