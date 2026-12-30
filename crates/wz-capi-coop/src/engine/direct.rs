@@ -9837,6 +9837,11 @@ const OWED_SPENT: u8 = 1;
 #[cfg(wz_replies_wait)]
 const OWED_ANEW: u8 = 2;
 
+/// The mark in `PeerProgress::since_ms` of a rest no blocking send has waited in: such a send, which may
+/// end its link, counts it from its own begin. None in a build whose droppable messages keep no mark.
+#[cfg(any(wz_peer_progress, wz_owes_answers))]
+const FOR_DROPS: u32 = if cfg!(wz_drop_marks) { 1 << 31 } else { 0 };
+
 /// Since when the peer of a link takes nothing of what it was sent: one fact of the link, which
 /// every send that waits for its room reads against a bound of its own, so a peer that stopped is
 /// waited for once by them all and not once by each: the sends of the program, and the read for what
@@ -9849,7 +9854,8 @@ struct PeerProgress {
     /// What the peer had taken as it was last found to have moved, zero for a link no send found
     /// without room.
     acked: AtomicU32,
-    /// When that was, in milliseconds of the engine's clock rounded up, which wraps.
+    /// When that was, in milliseconds of the engine's clock rounded up, which wraps, and whether only
+    /// messages that may be dropped waited since ([`FOR_DROPS`]).
     since_ms: AtomicU32,
     /// The count by which the peer has taken one more message since one that may be dropped was last
     /// waited for there in vain, zero for a link none was: until then none waits there again, so a peer
@@ -9965,10 +9971,24 @@ impl PeerProgress {
     /// The peer has taken `acked` by `now_us`: its rest counts from now where that is another count
     /// than the one that stands here.
     fn stands_at(&self, acked: u32, now_us: u64) {
+        self.rests_from(acked, now_us, 0);
+    }
+
+    /// [`Self::stands_at`], asked for a message that may be dropped: a rest that begins so is counted for
+    /// its like alone, and one a blocking send began goes on for both.
+    #[cfg(wz_drop_marks)]
+    fn stands_for_drops_at(&self, acked: u32, now_us: u64) {
+        self.rests_from(acked, now_us, FOR_DROPS);
+    }
+
+    fn rests_from(&self, acked: u32, now_us: u64, whose: u32) {
         let acked = acked.max(1);
-        if self.acked.load(Ordering::Acquire) != acked {
+        if self.acked.load(Ordering::Acquire) != acked
+            || self.since_ms.load(Ordering::Relaxed) & FOR_DROPS > whose
+        {
+            let now_ms = now_us.div_ceil(1_000) as u32;
             self.since_ms
-                .store(now_us.div_ceil(1_000) as u32, Ordering::Relaxed);
+                .store((now_ms & !FOR_DROPS) | whose, Ordering::Relaxed);
             self.acked.store(acked, Ordering::Release);
         }
     }
@@ -9981,8 +10001,8 @@ impl PeerProgress {
 
     fn rested_us(&self, now_us: u64) -> u64 {
         let since_ms = self.since_ms.load(Ordering::Relaxed);
-        let rested_ms = ((now_us / 1_000) as u32).wrapping_sub(since_ms);
-        if rested_ms > i32::MAX as u32 {
+        let rested_ms = ((now_us / 1_000) as u32).wrapping_sub(since_ms) & !FOR_DROPS;
+        if rested_ms > !FOR_DROPS / 2 {
             return 0;
         }
         u64::from(rested_ms)
@@ -9998,7 +10018,9 @@ impl PeerProgress {
         any(feature = "listen", feature = "group")
     ))]
     fn rests_for_us(&self, acked: u32, now_us: u64) -> Option<u64> {
-        (self.acked.load(Ordering::Acquire) == acked.max(1)).then(|| self.rested_us(now_us))
+        let stands = self.acked.load(Ordering::Acquire) == acked.max(1)
+            && self.since_ms.load(Ordering::Relaxed) & FOR_DROPS == 0;
+        stands.then(|| self.rested_us(now_us))
     }
 }
 
@@ -10037,6 +10059,42 @@ mod peer_progress_tests {
             500_000,
             "another link"
         );
+    }
+
+    /// Messages that may be dropped count on in a rest whoever began it, and a blocking send in one that
+    /// a blocking send began: it counts a rest only they waited in anew, for them too, and nobody is told
+    /// of that one. Turned red by a rest of theirs that ends a blocking send's wait, or by one each
+    /// of them counts anew.
+    #[cfg(wz_drop_marks)]
+    #[test]
+    fn a_rest_droppable_messages_began_is_counted_by_them_alone() {
+        // About where the clock that counts the rest wraps, and well before.
+        for start_us in [1_000_000, ((1 << 31) - 50) * 1_000] {
+            let progress = PeerProgress::new();
+            let at = |ms: u64| start_us + ms * 1_000;
+            progress.stands_for_drops_at(7, at(0));
+            progress.stands_for_drops_at(7, at(60));
+            assert_eq!(progress.left_us(100_000, at(60)), 40_000, "counted on");
+            assert_eq!(super::FOR_DROPS, 1 << 31);
+            #[cfg(all(wz_runtime_link_owes, any(feature = "listen", feature = "group")))]
+            assert_eq!(progress.rests_for_us(7, at(60)), None, "told of to nobody");
+            progress.stands_at(7, at(70));
+            assert_eq!(progress.left_us(100_000, at(70)), 100_000, "a blocking one");
+            progress.stands_for_drops_at(7, at(90));
+            assert_eq!(
+                progress.left_us(100_000, at(90)),
+                80_000,
+                "goes on for both"
+            );
+            progress.stands_at(7, at(100));
+            assert_eq!(
+                progress.left_us(100_000, at(100)),
+                70_000,
+                "and for its like"
+            );
+            progress.stands_for_drops_at(8, at(110));
+            assert_eq!(progress.left_us(100_000, at(110)), 100_000, "it moved");
+        }
     }
 
     /// A peer given up on is behind until it took one message more of what it had to take then, all of
@@ -25458,6 +25516,49 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some((took, behind)) = Self::taken_by_peer(&mut held) {
             face.words.progress.falls_behind(took, behind, bytes);
         }
+    }
+
+    /// How long a message of `bytes` that may be dropped may still wait at `now_us` for the peer of the
+    /// link at place `at`, whose rest `limit_us` bounds: the rest is the link's, as a blocking send counts
+    /// it ([`Self::progress_left_us`]), so messages that each leave by a deadline of their own spend one
+    /// wait together, and the one that finds it over has the peer fall behind as one that waited it all
+    /// ([`Self::falls_behind`]). What the peer took is read as the wait `begins`, where a message fell
+    /// behind before and once the bound is reached. Asked with nothing of the session held, it waits for
+    /// no place: a link another thread sends on just then leaves the message its own wait.
+    #[cfg(wz_drop_marks)]
+    pub(super) fn drop_rest_left_us(
+        &self,
+        at: usize,
+        bytes: u32,
+        limit_us: u64,
+        now_us: u64,
+        begins: bool,
+    ) -> u64 {
+        let Some(face) = self.direct.get(at) else {
+            return limit_us;
+        };
+        let progress = &face.words.progress;
+        if self.is_behind(at, bytes) {
+            return 0;
+        }
+        if !begins {
+            let left_us = progress.left_us(limit_us, now_us);
+            if left_us != 0 {
+                return left_us;
+            }
+        }
+        let Lend::Lent(mut held) = hold_written(face, false) else {
+            return limit_us;
+        };
+        let Some((took, behind)) = Self::taken_by_peer(&mut held) else {
+            return limit_us;
+        };
+        progress.stands_for_drops_at(took, now_us);
+        let left_us = progress.left_us(limit_us, now_us);
+        if left_us == 0 {
+            progress.falls_behind(took, behind, bytes);
+        }
+        left_us
     }
 
     /// How long a send may still wait at `now_us` for the peer of the link at place `at` to take more
