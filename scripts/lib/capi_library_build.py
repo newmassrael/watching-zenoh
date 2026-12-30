@@ -1068,15 +1068,19 @@ def profdata_tool(cwd: pathlib.Path) -> pathlib.Path:
 
 def make_record(built: Resolution, target: str, record: pathlib.Path, extra: list[str], *, release_form: bool = False,
                 without: Iterable[str] = (), host: str | None = None, profdata: pathlib.Path | None = None,
-                rustc: str | None = None, recorder: Callable[..., bytes] = profile_scenes.record,
+                rustc: str | None = None, recorder: Callable[..., bytes] | None = None,
                 headers: Callable[[pathlib.Path], None] | None = None,
                 runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
                 scenes_file: pathlib.Path | None = None) -> None:
     """Write the record of the library `built` to `record` and its key beside it (module doc): the library
     compiled as its release is with its runs counted, and every scene of the list beside `record` (or
     `scenes_file`, where `record` is written apart from it) run against it on this host (`host`, this one's when not given), whose own library it must be, with the
-    headers of its arm (`headers`, which stages them) before the program."""
+    headers of its arm (`headers`, which stages them) before the program. `recorder` is `profile_scenes.record`
+    where none is given: named here and by no default, which whoever imports this module reads, and with it the
+    whole environment a scene is run with (lane_digest.py)."""
     import pico_windows_package
+
+    recorder = recorder or profile_scenes.record
 
     lib, out_dir = built.lib, built.out_dir
     why = library_profile.target_refusal(target)
