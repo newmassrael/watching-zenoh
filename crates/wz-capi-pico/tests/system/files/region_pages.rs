@@ -1472,14 +1472,30 @@ fn two_sessions_hold_no_more_pages_than_counted() {
     feature = "app-transport",
     feature = "query",
     feature = "queryable",
+    not(feature = "session-memory"),
     not(feature = "gossip")
 ))]
 const MOST_PAGES_DIALLING: usize = 7;
 
+/// The runs those pages lie in, each part of [`MOST_PAGES_DIALLING`] one run.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    feature = "session-memory",
+    not(feature = "gossip")
+))]
+const MOST_RUNS_DIALLING: usize = 3;
+
 /// A dialling session at rest holds no more pages than counted ([`MOST_PAGES_DIALLING`]), whatever
-/// bounds the build gives its tables. Turned red by a part of the state as long as those bounds that
-/// lies among the fields an open writes and moves the link's buffers behind them onto a page of
-/// their own, as the sets of the rows told do inside the tables (`RowSetsApart`).
+/// bounds the build gives its tables. A build that reports what a session holds has the fields of its
+/// features in the body, whose pages are their size's (`MOST_PAGES_APART`): there the pages apart from
+/// the body and ahead of it are counted, and the runs they all lie in. Turned red by a part of the
+/// state as long as those bounds that lies among the fields an open writes and moves the link's
+/// buffers behind them onto a page of their own, as the sets of the rows told do inside the tables
+/// (`RowSetsApart`).
 #[cfg(all(
     target_os = "linux",
     feature = "link-tcp",
@@ -1505,13 +1521,36 @@ fn a_dialling_session_at_rest_holds_no_more_pages_than_counted() {
     at_rest();
     let (start, end) = joined.dialler.reservation.expect("the dialler's block");
     let held = present_pages(start, end);
+    #[cfg(feature = "session-memory")]
+    let state = state_bytes(&joined.dialler.session);
     joined.close();
-    let pages = held.iter().filter(|held| **held).count();
-    assert!(
-        pages <= MOST_PAGES_DIALLING,
-        "a dialling session holds {pages} pages, at most {MOST_PAGES_DIALLING}: {}",
-        held_runs(&held)
-    );
+    let runs = held_runs(&held);
+    #[cfg(not(feature = "session-memory"))]
+    {
+        let pages = held.iter().filter(|held| **held).count();
+        assert!(
+            pages <= MOST_PAGES_DIALLING,
+            "a dialling session holds {pages} pages, at most {MOST_PAGES_DIALLING}: {runs}"
+        );
+    }
+    #[cfg(feature = "session-memory")]
+    {
+        let (_, [_, most_apart]) = MOST_PAGES_APART[0];
+        let apart = pages_apart(&held, state);
+        assert!(
+            apart <= most_apart,
+            "a dialling session holds {apart} pages apart from its body, at most {most_apart}: {runs}"
+        );
+        let ahead = pages_ahead(&held, state);
+        assert!(
+            ahead <= MOST_PAGES_AHEAD,
+            "it holds {ahead} pages before what nothing wrote, at most {MOST_PAGES_AHEAD}: {runs}"
+        );
+        assert!(
+            runs.split(',').count() <= MOST_RUNS_DIALLING,
+            "they lie in at most {MOST_RUNS_DIALLING} runs: {runs}"
+        );
+    }
 }
 
 /// An advanced subscriber's declaration writes few pages of its session's block, however long the
@@ -1814,6 +1853,33 @@ fn bound_addresses(bytes: Option<usize>) {
     }
 }
 
+/// Refuse the process every thread more, by a bound of none (`RLIMIT_NPROC`), or give it back as many
+/// as it may have. The bound takes no address of the process, so what its runtime maps for itself, a
+/// sanitizer's above all, is refused nothing, as it is under a bound of addresses.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "multi-thread",
+    feature = "query",
+    feature = "queryable"
+))]
+fn refuse_threads(refused: bool) {
+    // SAFETY: the limits are this frame's, and moving its own soft bound is the process's to do.
+    unsafe {
+        let mut limits = std::mem::zeroed::<libc::rlimit>();
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NPROC, &mut limits), 0);
+        limits.rlim_cur = if refused { 0 } else { limits.rlim_max };
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NPROC, &limits), 0);
+    }
+    if refused {
+        assert!(
+            std::thread::Builder::new().spawn(|| ()).is_err(),
+            "CONTROL: the host gives no thread, but to the superuser, whom the bound does not hold"
+        );
+    }
+}
+
 /// What the open of a session that listens on `port` answers, and the session.
 #[cfg(all(
     target_os = "linux",
@@ -1847,11 +1913,27 @@ fn assert_told(said: &str) {
     assert!(told.iter().any(|line| line.starts_with(said)), "{told:?}");
 }
 
-/// An open whose session's block fits the addresses left and whose read task's stack does not is
-/// refused as zenoh-pico's is, whose task creation fails, by the one code of a thread not given
-/// ([`each_function_that_starts_a_task_answers_one_code_for_no_thread`]), the log telling
-/// that it was the thread; it keeps no address, and the next open with addresses left is answered.
-/// Turned red by a refusal with no record, or by one that keeps the block or a part of it.
+/// The opens refused for want of a thread one after another, past the first: more than the pages the
+/// host's allocator grows its heap by at once, so a page kept by each of them is told from that.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "multi-thread",
+    feature = "query",
+    feature = "queryable"
+))]
+const REFUSED_OPENS: usize = 128;
+
+/// An open whose read task the host gives no thread is refused as zenoh-pico's is, whose task creation
+/// fails, by the one code of a thread not given
+/// ([`each_function_that_starts_a_task_answers_one_code_for_no_thread`]), the log telling that it was
+/// the thread; none of many keeps a page of addresses, and the next open given a thread is answered.
+/// What the first keeps is not judged: the host's allocator and its cache of stacks keep what they
+/// mapped for later. Under a sanitizer (`wz_sanitized`, `build.rs`) the addresses are not
+/// judged at all: its runtime maps its own for each allocation and thread, and the lane judges the
+/// answers and every access of the refusal's path. Turned red by a refusal with no record, or by one
+/// that keeps the block or a page of it.
 #[cfg(all(
     target_os = "linux",
     feature = "link-tcp",
@@ -1875,30 +1957,37 @@ fn an_open_whose_read_task_gets_no_thread_says_so_and_keeps_nothing() {
     let _alone = alone();
     #[cfg(feature = "log-sink")]
     tell_log();
-    let joined = Joined::open();
-    let (start, end) = joined.listener.reservation.expect("the listener's block");
-    let before = mapped_bytes();
-    // Room for the block and for a few pages more, below the stack of a thread.
-    bound_addresses(Some(before + (end - start) + (1 << 20)));
+    let (opened, session) = open_listener(7450);
+    assert_eq!(opened, Z_OK, "CONTROL: the host gives a thread");
+    // SAFETY: the session is this test's, open, and closed once.
+    unsafe { close(session) };
+    refuse_threads(true);
     let (refused, _) = open_listener(7450);
-    let after = mapped_bytes();
-    bound_addresses(None);
+    #[cfg(not(wz_sanitized))]
+    let before = mapped_bytes();
+    let again: Vec<_> = (0..REFUSED_OPENS).map(|_| open_listener(7450).0).collect();
+    #[cfg(not(wz_sanitized))]
+    let kept = mapped_bytes().saturating_sub(before);
+    refuse_threads(false);
     assert_eq!(refused, wz_capi_pico::result::Z_ERR_SYSTEM_TASK_FAILED);
-    assert_eq!(after, before, "the refused open keeps no address");
+    assert_eq!(again, [refused; REFUSED_OPENS]);
+    #[cfg(not(wz_sanitized))]
+    assert!(
+        kept < REFUSED_OPENS * PAGE,
+        "{REFUSED_OPENS} refused opens keep {kept} bytes of addresses"
+    );
     #[cfg(feature = "log-sink")]
     assert_told("the system gave no thread for the session's read task");
     let (opened, session) = open_listener(7450);
     assert_eq!(opened, Z_OK, "the port and the memory were given back");
     // SAFETY: the session is this test's, open, and closed once.
     unsafe { close(session) };
-    joined.close();
 }
 
 /// Every function that starts a task answers the same code where the host gives no thread for it,
 /// and starts the task once the host does: the program's own task, the read task by its start and
-/// by the start of a session left prepared, and the stream supervisor's. The process is bounded to
-/// fewer addresses than a thread's stack takes. Turned red by any of them answered by another's
-/// code, or by one that keeps a refused task as running.
+/// by the start of a session left prepared, and the stream supervisor's ([`refuse_threads`]). Turned
+/// red by any of them answered by another's code, or by one that keeps a refused task as running.
 #[cfg(all(
     target_os = "linux",
     feature = "link-tcp",
@@ -1991,8 +2080,7 @@ fn each_function_that_starts_a_task_answers_one_code_for_no_thread() {
         zext_stream_supervisor_start_task(zext_stream_supervisor_loan(&supervisor), 1000)
     };
 
-    // A few pages more than the process holds, below the stack of a thread.
-    bound_addresses(Some(mapped_bytes() + (1 << 20)));
+    refuse_threads(true);
     let mut refused: Vec<(&str, ZResult)> = Vec::with_capacity(8);
     refused.push(("z_task_init", program()));
     refused.push(("zp_start_read_task", read()));
@@ -2002,7 +2090,7 @@ fn each_function_that_starts_a_task_answers_one_code_for_no_thread() {
     }));
     #[cfg(feature = "e2e-supervision")]
     refused.push(("zext_stream_supervisor_start_task", polls()));
-    bound_addresses(None);
+    refuse_threads(false);
     for (function, code) in refused {
         assert_eq!(code, -79, "{function}");
     }
