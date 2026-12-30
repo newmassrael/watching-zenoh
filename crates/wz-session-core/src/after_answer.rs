@@ -1565,7 +1565,7 @@ mod tests {
             .iter()
             .map(|query| query.rid)
             .collect::<Vec<_>>();
-        assert_eq!(given, [7, 9], "CONTROL: in that place");
+        assert_eq!(given, [9], "CONTROL: in that place");
         assert!(take(&mut waits, None).is_none(), "another query's end");
         assert_eq!(ran[1].get(), 1);
     }

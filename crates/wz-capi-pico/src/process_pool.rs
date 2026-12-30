@@ -1026,9 +1026,12 @@ const fn mark_bytes(slots: usize) -> usize {
 /// The pools in the order they lie in the region, each by its kind's number, which the ABI fixes
 /// (`ZEXT_OBJECT_POOL_KIND_*`): the configs' first, right past the head and the arena's control,
 /// so the one object an open writes in the pools shares their page; the rest in the order of their
-/// numbers, but for the wide ones last ([`WIDE`]), so the pools of few slots lie on the pages of one
-/// another.
+/// numbers, but for the wide ones after them ([`WIDE`]), so the pools of few slots lie on the pages
+/// of one another, and past every other's slots the dictionaries', whose marks start a page of their
+/// own ([`dictionary_room`]).
 const LAID: [u8; POOLS] = {
+    // The number of the dictionaries' pool, past every pool's in a build of none.
+    const DICTIONARIES: usize = PAYLOADS_END + TOKEN_POOLS;
     let mut order = [Kind::Config as u8; POOLS];
     let mut rest: &mut [u8] = &mut order;
     if let [_, tail @ ..] = rest {
@@ -1037,7 +1040,7 @@ const LAID: [u8; POOLS] = {
     let mut number = 0;
     let mut wide: &[u8] = &WIDE;
     while let [slot, tail @ ..] = rest {
-        while number == Kind::Config as u8 || is_wide(number) {
+        while number == Kind::Config as u8 || is_wide(number) || number as usize == DICTIONARIES {
             number += 1;
         }
         if (number as usize) < POOLS {
@@ -1046,6 +1049,8 @@ const LAID: [u8; POOLS] = {
         } else if let [first, more @ ..] = wide {
             *slot = *first;
             wide = more;
+        } else {
+            *slot = DICTIONARIES as u8;
         }
         rest = tail;
     }
@@ -5706,12 +5711,16 @@ mod tests {
         );
     }
 
-    /// The wide pools lie past every other, so the small ones share pages. Turned red by an order of the
-    /// kinds' numbers alone (`LAID`).
+    /// The wide pools lie past every other but the dictionaries', whose marks start a page of their
+    /// own, so the small ones share pages. Turned red by an order of the kinds' numbers alone
+    /// (`LAID`).
     #[test]
     fn the_wide_pools_lie_last() {
-        let last = &LAID[LAID.len() - WIDE.len()..];
-        assert_eq!(last, WIDE);
+        let (kinds, dictionaries) = LAID.split_at(LAID.len() - DICTIONARY_POOLS);
+        assert_eq!(&kinds[kinds.len() - WIDE.len()..], WIDE);
+        assert!(dictionaries
+            .iter()
+            .all(|pool| *pool as usize == PAYLOADS_END + TOKEN_POOLS));
     }
 
     /// A count of memory taken whole stands for the host's default alone: a build's own number is its own.
