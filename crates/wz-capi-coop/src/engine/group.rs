@@ -7171,13 +7171,18 @@ impl<
         }
     }
 
-    /// Have the walk of the step [`Self::walk_begins`] began wait once in the group's receive, and
-    /// read all the group holds after it where it `drains` it
-    /// (`wz_session_core::group_step::GroupStep::waits_once`).
-    pub(super) fn waits_once(&mut self, drains: bool) {
+    /// Have the walk of the step [`Self::walk_begins`] began wait once at most, and end by
+    /// `deadline_us` where it is of a read that has one
+    /// (`wz_session_core::group_step::GroupStep::waits_once`,
+    /// `wz_session_core::group_step::GroupStep::ends_by`).
+    pub(super) fn reads_end_once(&mut self, deadline_us: Option<u64>) {
+        let Some(deadline_us) = deadline_us else {
+            return;
+        };
         // SAFETY: as `Self::place_mut`.
         if let Some(step) = unsafe { self.row.place.as_mut() }.step.as_mut() {
-            step.waits_once(drains);
+            step.waits_once();
+            step.ends_by(deadline_us);
         }
     }
 

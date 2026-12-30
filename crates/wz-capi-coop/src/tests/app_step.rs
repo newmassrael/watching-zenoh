@@ -2685,7 +2685,8 @@ mod two_stacks {
             &[&subject, &far],
             Some(&near),
             "both links to come up",
-            || subject.faces_up() == 2,
+            // Each end knows of its own link by a step of its own.
+            || subject.faces_up() == 2 && near.engine.faces_up() == 1 && far.faces_up() == 1,
         );
         assert_eq!(
             idle(&sim, &subject),

@@ -1706,115 +1706,234 @@ fn a_step_that_waited_in_a_groups_receive_reads_the_burst_it_found() {
     });
 }
 
-/// A step that waited in its group's receive hands out all the group holds by then, however far past
-/// the datagrams a step of no wait reads, by whichever call of the program's, and returns: a program
-/// that puts its values in bursts and steps its session between them would lose to a full socket what
-/// a step left there. Where the callbacks of what the group holds run for longer than the step was to
-/// wait, it returns within that time and the one callback it ends in, and the steps after it hand out
-/// the rest. CONTROL: a read asked for one unit takes one where the program alone reads the session.
-/// Turned red by a step that reads up to a count of datagrams (`Session::step_group`, a run that drains
-/// nothing), or by one that reads until the group holds nothing, whatever its time. Run under each seed
-/// of `SEEDS`.
-#[cfg(all(feature = "multicast-beside-unicast", feature = "push"))]
+/// A step hands out all its group's socket holds as it reads, however far past the datagrams one pass of
+/// the rows reads, and returns: whichever call of the program's makes it, whether it waits in the
+/// group's receive, beside the session's rows, or for nothing, and with a link beside the group or none.
+/// A program that steps its session between bursts would lose to a full socket what a step left there.
+/// Where the callbacks run for longer than the step may wait and the member puts a value more at each, so
+/// the socket never runs dry, the step returns within that time and the callback it ends in, and the
+/// steps after it hand out the rest; one with no time ends with what was there and a socket's worth, and
+/// the group hears its member all the while. A value on the link is handed out in the first
+/// pass, though the group holds more than that pass reads. CONTROL: a read asked for one unit takes one
+/// where the program alone reads the session. Turned red by a step of one pass
+/// (`Session::read_what_is_there`), by passes that go on whatever the step's time, by a pass that reads one
+/// row until it is dry, or by a run that ends by no time (`GroupTime::Within`). Run under each seed of
+/// `SEEDS`.
+#[cfg(all(
+    feature = "listen",
+    feature = "multicast-beside-unicast",
+    feature = "push"
+))]
 #[test]
 fn a_step_hands_out_all_its_group_holds_within_its_time() {
     use super::sim::{each_seed, SESSION_HOST};
     use std::sync::{Arc, Mutex};
     use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, SubscriberSink, WireKey};
     use wz_runtime_coop::ClockSource;
+    use wz_session_core::caps::GROUP_READS_PER_MOVE;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::sink::SampleRef;
 
     const KEY: &str = "demo/step/full";
     const VALUES: u8 = 100;
+    const ON_THE_LINK: u8 = 200;
+    /// What the member puts at each callback that takes its time: it is always ahead of its reader.
+    const AHEAD: u8 = 201;
+    /// What a step of no time takes of a socket that never runs dry at most: a socket's worth, the
+    /// member's JOINs among them, the rest of its last pass and the link's value.
+    const MOST: usize = 256 + GROUP_READS_PER_MOVE + 1;
     const {
-        assert!(VALUES as usize > 2 * wz_session_core::caps::GROUP_RECEIVE_BURST);
+        assert!(VALUES as usize > 2 * GROUP_READS_PER_MOVE);
     }
-    /// How long a step waits for input at most, and a callback that takes its time runs.
+    /// How long a step waits for input at most, how long a callback runs that takes its time, and the
+    /// lease the member tells its group, which the callbacks of all there is outlast.
     const WAIT_US: u64 = 100_000;
-    const SLOW_US: u64 = 5_000;
+    const SLOW_US: u64 = 30_000;
+    const LEASE_MS: u64 = 1_500;
+    const {
+        assert!(VALUES as u64 * SLOW_US > LEASE_MS * 1_000);
+    }
 
     type Step = fn(&MemberEngine) -> bool;
-    let by: [(&str, Step, bool); 4] = [
-        ("spun", |own| SessionDrive::spin_once(own), false),
+    let by: [(&str, Step, Option<u64>, bool); 5] = [
+        (
+            "spun",
+            |own| SessionDrive::spin_once(own),
+            Some(WAIT_US),
+            false,
+        ),
         (
             "stepped",
             |own| SessionDrive::step_once(own, 100).is_ok(),
+            Some(WAIT_US),
             false,
         ),
-        ("read", |own| SessionDrive::read(own, false).is_ok(), false),
+        (
+            "stepped with no time",
+            |own| SessionDrive::step_once(own, 0).is_ok(),
+            None,
+            false,
+        ),
+        (
+            "read",
+            |own| SessionDrive::read(own, false).is_ok(),
+            Some(WAIT_US),
+            false,
+        ),
         (
             "read by one",
             |own| SessionDrive::read(own, true).is_ok(),
+            Some(WAIT_US),
             cfg!(not(feature = "threads")),
         ),
     ];
+    let put = |payload: u8, on: &dyn Fn(&[u8], &PublishOptions)| {
+        let options = PublishOptions::put().with_locality(Locality::Remote);
+        on(&[payload], &options);
+    };
+    // Whether the group's receive waits, and whether a link is up beside it.
+    let beside = [(true, false), (false, false), (true, true), (false, true)];
     each_seed(|seed| {
-        for (by, step, one) in by {
-            for slow in [false, true] {
-                let case = format!("seed {seed:#x}, {by}, callbacks that take time: {slow}");
-                let sim = Sim::new(seed);
-                let other = open_member_on(
-                    &sim,
-                    WorldGroups::on(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), |_| {}),
-                    0xc5,
-                    |config| config.max_faces = 0,
-                    |_| {},
-                );
-                let _other_turned = sim.beside(&other);
-                let groups = WorldGroups::on(SESSION_HOST, |groups| groups.waits = true);
-                let own = open_member_on(&sim, groups, 0xa1, |config| config.max_faces = 0, |_| {});
-                let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
-                let (into, clock) = (heard.clone(), sim.clock());
-                let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    into.lock().unwrap().extend_from_slice(sample.payload);
-                    if slow {
-                        clock.advance_us(SLOW_US);
-                    }
-                });
-                own.declare_entity_on_wire(
-                    KEY,
-                    WireKey::literal(),
-                    None,
-                    ListenerAsk::subscriber(Locality::Any, sink),
-                )
-                .expect("the session declares the subscriber");
-                let own_turned = sim.beside(&own);
-                sim.turns_with_time(5, "each to know the other", || {
-                    own.group_member_zids().len() == 1 && other.group_member_zids().len() == 1
-                });
-                sim.turns_to_rest();
-                drop(own_turned);
-                sim.waits_block();
-                for value in 0..VALUES {
-                    let _ = other.publish_on_wire_all(
-                        KEY,
-                        &WireKey::literal(),
-                        &[value],
-                        &PublishOptions::put().with_locality(Locality::Remote),
+        for (by, step, time_us, one) in by {
+            for (waits, link) in beside {
+                for slow in [false, true] {
+                    let case = format!(
+                        "seed {seed:#x}, {by}, waits in the group's receive: {waits}, a link: {link}, \
+                         callbacks that take time: {slow}"
                     );
-                }
-                let began_us = sim.clock().now_us();
-                assert!(step(&own), "{case}");
-                let took_us = sim.clock().now_us() - began_us;
-                let first = heard.lock().unwrap().len();
-                assert!(took_us <= WAIT_US + SLOW_US, "{case}: {took_us} us");
-                match (one, slow) {
-                    (true, _) => assert_eq!(first, 1, "CONTROL: {case}"),
-                    (false, false) => assert_eq!(first, usize::from(VALUES), "{case}"),
-                    (false, true) => assert!(0 < first && first < usize::from(VALUES), "{case}"),
-                }
-                for _ in 0..VALUES {
+                    let sim = Sim::new(seed);
+                    let other = open_member_on(
+                        &sim,
+                        WorldGroups::on(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), |_| {}),
+                        0xc5,
+                        |config| config.max_faces = 0,
+                        |_| {},
+                    );
+                    let other_turned = sim.beside(&other);
+                    let groups = WorldGroups::on(SESSION_HOST, |groups| groups.waits = waits);
+                    let at = format!("tcp/{SESSION_HOST}:7447");
+                    let own = open_member_on(
+                        &sim,
+                        groups,
+                        0xa1,
+                        |config| {
+                            config.max_faces = usize::from(link);
+                            config.groups[0].profile.lease_ms = LEASE_MS;
+                            config.groups[0].profile.join_interval_ms = LEASE_MS / 3;
+                            if link {
+                                config.set_listen([at.as_str()]);
+                            }
+                        },
+                        |_| {},
+                    );
+                    let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+                    let own_turned = sim.beside(&own);
+                    let peer = link.then(|| {
+                        let config = client_config().dial([at.as_str()]);
+                        let policy = crate::engine::resolve_policy(&config);
+                        let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 6));
+                        sim.open_ip_keyed(host, config, policy, crate::OpenKeyIds::none())
+                            .expect("the peer's link comes up")
+                    });
+                    let peer_turned = peer.as_ref().map(|peer| sim.beside(peer));
+                    let (into, clock) = (heard.clone(), sim.clock());
+                    let hears = EngineHold::downgrade(&other);
+                    let told = case.clone();
+                    let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().extend_from_slice(sample.payload);
+                        if slow {
+                            clock.advance_us(SLOW_US);
+                            let other = hears.upgrade().expect("the other member stands");
+                            let _ = SessionDrive::step_once(&*other, 0);
+                            assert_eq!(other.group_member_zids().len(), 1, "{told}: heard");
+                            put(AHEAD, &|payload, options| {
+                                let _ = other.publish_on_wire_all(
+                                    KEY,
+                                    &WireKey::literal(),
+                                    payload,
+                                    options,
+                                );
+                            });
+                        }
+                    });
+                    own.declare_entity_on_wire(
+                        KEY,
+                        WireKey::literal(),
+                        None,
+                        ListenerAsk::subscriber(Locality::Any, sink),
+                    )
+                    .expect("the session declares the subscriber");
+                    sim.turns_with_time(5, "each to know the other", || {
+                        own.group_member_zids().len() == 1 && other.group_member_zids().len() == 1
+                    });
+                    sim.turns_to_rest();
+                    // The test's thread alone steps the member from here on.
+                    drop(own_turned);
+                    for value in 0..VALUES {
+                        put(value, &|payload, options| {
+                            let _ = other.publish_on_wire_all(
+                                KEY,
+                                &WireKey::literal(),
+                                payload,
+                                options,
+                            );
+                        });
+                    }
+                    if let Some(peer) = &peer {
+                        put(ON_THE_LINK, &|payload, options| {
+                            let _ = peer.publish_on_wire_all(
+                                KEY,
+                                &WireKey::literal(),
+                                payload,
+                                options,
+                            );
+                        });
+                    }
+                    sim.turns_to_rest();
+                    drop((other_turned, peer_turned));
+                    sim.waits_block();
+                    let all = usize::from(VALUES) + usize::from(link);
+                    let began_us = sim.clock().now_us();
                     assert!(step(&own), "{case}");
+                    let took_us = sim.clock().now_us() - began_us;
+                    let first = heard.lock().unwrap().clone();
+                    if let Some(time_us) = time_us {
+                        // The link's row is turned behind the callback the group's reads ended in.
+                        let ends_us = time_us + SLOW_US * (1 + u64::from(link));
+                        assert!(took_us <= ends_us, "{case}: {took_us} us");
+                    }
+                    if one {
+                        assert_eq!(first.len(), 1, "CONTROL: {case}");
+                    } else if slow && time_us.is_some() {
+                        assert!(0 < first.len() && first.len() < all, "{case}: {first:?}");
+                    } else {
+                        if slow {
+                            let handed = first.len();
+                            assert!(all < handed && handed <= MOST, "{case}: {handed}");
+                            let held = first.iter().filter(|value| **value != AHEAD);
+                            assert_eq!(held.count(), all, "{case}: {first:?}");
+                        } else {
+                            assert_eq!(first.len(), all, "{case}: {first:?}");
+                        }
+                        let on_the_link = first.iter().position(|value| *value == ON_THE_LINK);
+                        assert!(
+                            !link || on_the_link.is_some_and(|at| at <= GROUP_READS_PER_MOVE),
+                            "{case}: {on_the_link:?}"
+                        );
+                    }
+                    for _ in 0..all {
+                        assert!(step(&own), "{case}");
+                    }
+                    let mut heard = heard.lock().unwrap().clone();
+                    heard.retain(|value| *value < VALUES);
+                    assert_eq!(heard, (0..VALUES).collect::<Vec<_>>(), "{case}: each once");
+                    SessionDrive::close(&*own);
+                    SessionDrive::close(&*other);
+                    if let Some(peer) = &peer {
+                        SessionDrive::close(&**peer);
+                    }
                 }
-                assert_eq!(
-                    *heard.lock().unwrap(),
-                    (0..VALUES).collect::<Vec<_>>(),
-                    "{case}: each value once"
-                );
-                SessionDrive::close(&*own);
-                SessionDrive::close(&*other);
             }
         }
     });
