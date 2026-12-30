@@ -10163,7 +10163,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     fn wake_reader_of(&self, at: usize) {
         #[cfg(wz_owners)]
-        if self.wake_owner(at) && self.standing.stage() == Standing::OPEN {
+        if self.wake_owner(at) && !self.has_ended() {
             return;
         }
         #[cfg(not(wz_owners))]
@@ -32208,7 +32208,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline]
     pub(super) fn hand_over_close(&self) {
         #[cfg(all(wz_leaders, wz_close_waits_place))]
-        let ends = self.standing.stage() != Standing::OPEN;
+        let ends = self.has_ended();
         #[cfg(not(all(wz_leaders, wz_close_waits_place)))]
         let ends = self.standing.released();
         if ends {

@@ -475,9 +475,9 @@ impl Drop for PublisherState {
 
 impl PublisherState {
     /// The publisher's loan and facts, where its filter's row keeps them; `None` once its session
-    /// is closed, which undeclares the row.
+    /// ended, which undeclares the row.
     fn row(&self) -> Option<(&RowLoan, &FilterFacts)> {
-        if self.engine.is_closed() {
+        if self.engine.has_ended() {
             return None;
         }
         // SAFETY: the words are the row's, which stands while the publisher does on an open

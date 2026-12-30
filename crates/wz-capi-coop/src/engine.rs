@@ -1463,7 +1463,7 @@ impl ProgramDrive {
 #[cfg(all(test, feature = "std"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LifeWords {
-    /// The close ended ([`Session::is_closed`]).
+    /// The session ended ([`Session::has_ended`]).
     pub(crate) closed: bool,
     /// The close began.
     pub(crate) closing: bool,
@@ -1512,9 +1512,9 @@ pub enum SessionPhase {
     Starting,
     /// Open: its links are opened, or were with the open.
     Open,
-    /// A close has begun and not closed it: a declaration or a get made now is refused as one on
-    /// a closed session, while what it declared is served and what it asked goes on
-    /// ([`Session::begin_closing`], or a close still waiting for its read task).
+    /// A close has begun and stopped short of closing it: a declaration or a get made now is refused
+    /// as one on a closed session, while what it declared is served and what it asked goes on
+    /// ([`Session::begin_closing`]). A close that closes it reads [`Self::Closed`] from its call.
     Closing,
     /// Closed.
     Closed,
@@ -1531,9 +1531,8 @@ pub struct Life {
 }
 
 impl Life {
-    /// Whether the session is closed, or its close began: ended by a move of its links, or the
-    /// program's close begun, whose close may still wait for the read task before the session is
-    /// marked closed. It takes nothing new.
+    /// Whether the session is closed ([`Session::is_closed`]) or marked closing
+    /// ([`Session::begin_closing`]). It takes nothing new.
     pub const fn is_closed(self) -> bool {
         self.closed
     }
@@ -3955,9 +3954,10 @@ pub struct Session<
     /// (`let_go_later`): a lock of its own, taken inside no other and holding none.
     #[cfg(feature = "app-transport")]
     let_go_later: Mutex<LeftInCall<let_go_later::LetGoLater<Abi>>>,
-    /// Whether the program's close has begun: a declaration or a get made from then on is refused
-    /// as one on a closed session, while the close may still wait for the read task to stop
-    /// before it marks the session closed (`standing`), which ends what the session reads.
+    /// Whether the session takes nothing new of its program, which began to close it: a declaration
+    /// or a get made from then on is refused as one on a closed session. A close that stops short
+    /// leaves this alone set, the session open ([`Self::begin_closing`]); one that closes it raises
+    /// its stage (`standing`) after this.
     closing: AtomicBool,
     /// Where the session stands once closed, while the peers of its links are read to their ends by
     /// the reads of the program's other sessions (`wz_runtime_coop::reading_out`).
@@ -4135,7 +4135,9 @@ impl wz_runtime_coop::faces::LeavesOwing for LeftStanding {
     }
 }
 
-/// How far the session's close came, in one word a reader reads whole: open, closed (what the
+/// How far the session's close came, in one word a reader reads whole: open, begun (its close was
+/// called and waits for what of the session runs, which goes on: the session is closed to its
+/// program, [`Session::is_closed`], and has not ended, [`Session::has_ended`]), closed (what the
 /// session reads ends there, by its close or by its links' end), closing (its close is under way
 /// and takes the rows once it released them, waiting for their links meanwhile with nothing of the
 /// session held), then released by the close (its rows close whole from there). A
@@ -4157,16 +4159,21 @@ type StandingWord = wz_session_core::app_link_table::LinkCallsWord;
 #[cfg(not(feature = "app-transport"))]
 type StandingWord = crate::atomic::portable::AtomicU8;
 
+// The last stage lies whole in the bits the word that holds the calls keeps for it.
+#[cfg(feature = "app-transport")]
+const _: () = assert!(StandingWord::stage(Standing::OVER as u32) == Standing::OVER);
+
 impl Standing {
     const OPEN: u8 = 0;
-    const CLOSED: u8 = 1;
+    const BEGUN: u8 = 1;
+    const CLOSED: u8 = 2;
     #[cfg(feature = "threads")]
-    const CLOSING: u8 = 2;
+    const CLOSING: u8 = 3;
     #[cfg(feature = "threads")]
-    const RELEASED: u8 = 3;
+    const RELEASED: u8 = 4;
     /// Released, and the time its close gave its links' peers is over.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    const EXPIRED: u8 = 4;
+    const EXPIRED: u8 = 5;
     /// The stage of a close that ended past [`Self::EXPIRED`].
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     const EXPIRED_ENDED: u8 = Self::EXPIRED + Self::ENDED;
@@ -4177,7 +4184,7 @@ impl Standing {
     const ENDED: u8 = 2;
     /// The last stage: the session was released, no call of it runs and no row of it holds a link,
     /// which stays so, as a released session begins none. A close from here on returns at its door.
-    const OVER: u8 = 7;
+    const OVER: u8 = 8;
 
     fn new() -> Self {
         #[cfg(feature = "app-transport")]
@@ -4278,8 +4285,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     pub fn shut(&self) -> Option<Shut> {
         let word = self.standing.0.load(Ordering::Acquire);
-        // The word of a session at [`Standing::OPEN`], and with no call out where its word counts them.
-        if word == 0 {
+        // A session at a stage below [`Standing::CLOSED`], and with no call out where its word
+        // counts them, which lie above the stages.
+        #[cfg(feature = "app-transport")]
+        let ended = u32::from(Standing::CLOSED);
+        #[cfg(not(feature = "app-transport"))]
+        let ended = Standing::CLOSED;
+        if word < ended {
             return None;
         }
         #[cfg(feature = "app-transport")]
@@ -4352,7 +4364,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if StandingWord::calls(word) && self.rooms.waits().calls_program_for(calls_at) {
             return Some(Shut::InCall);
         }
-        (StandingWord::stage(word) != Standing::OPEN).then_some(Shut::Closed)
+        (StandingWord::stage(word) >= Standing::CLOSED).then_some(Shut::Closed)
     }
 
     /// Raise the stage of the session's close to `stage`. [`Standing::RELEASED`] and what follows
@@ -29747,7 +29759,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn share_history_queryables(&self, share: usize) -> Result<(), HistoryShareRefused> {
         // The tables of a build that lays out no row have nothing to add under the lock.
         if !wz_session_core::session_tables::HistoryQueryables::LAID_OUT {
-            return Err(match self.is_closed() {
+            return Err(match self.has_ended() {
                 true => HistoryShareRefused::Closed,
                 false => HistoryShareRefused::PastKept { reserved: 0 },
             });
@@ -29782,7 +29794,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// still opening, one the program closed meanwhile, and one opened by the call that opened it,
     /// which answered itself.
     pub fn opening_failed(&self) -> Option<OpenError> {
-        if !self.opens_by_steps() || !Session::is_closed(self) {
+        if !self.opens_by_steps() || !Session::has_ended(self) {
             return None;
         }
         self.lock_called().0.engine.ended_by.clone()
@@ -30671,17 +30683,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The session's [`SessionApi::is_closed`].
+    /// The session's [`SessionApi::is_closed`]: closed from the moment its close was called, though
+    /// that close may wait still for a callback, which may ask this to end by it, as zenoh-pico's
+    /// close marks its session before it waits (`vendor/zenoh-pico/src/session/utils.c` @
+    /// `_z_atomic_bool_store(&zn->_is_closed, true, _z_memory_order_release);`) and zenoh's takes the
+    /// session's primitives first (`zenoh/src/api/session.rs` @
+    /// `let primitives = zwrite!(self.0.state).primitives.take();`).
     pub fn is_closed(&self) -> bool {
         // Not `Self::shut`: a session closed is so inside a call into the program too.
         self.standing.stage() != Standing::OPEN
+    }
+
+    /// Whether what the session reads and answers came to its end, by its close or with its links:
+    /// its rows may be let go of from here on. A session closed to its program whose close waits
+    /// still ([`Self::is_closed`]) has not: what of it runs goes on to its end.
+    pub fn has_ended(&self) -> bool {
+        self.standing.stage() >= Standing::CLOSED
     }
 
     /// Each word of the session's life as it lies now ([`LifeWords`]).
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn life_words(&self) -> LifeWords {
         LifeWords {
-            closed: Session::is_closed(self),
+            closed: Session::has_ended(self),
             closing: self.closing.load(Ordering::Acquire),
             dial_opened: self.dial_opened.load(Ordering::Acquire),
             links_held: !matches!(
@@ -31200,10 +31224,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return wz_capi_port::Retraction::found(
                 self.undeclare_decl_watch::<DETACHED>(id),
-                || {
-                    wz_capi_port::SessionApi::is_closed(self)
-                        || self.decl_watches.of_earlier_session(id)
-                },
+                || self.has_ended() || self.decl_watches.of_earlier_session(id),
             );
         }
         // A matching listener on a filter is a row of the one table of entities, named by its
@@ -31829,6 +31850,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(self)
     }
 
+    /// Mark the session closed to its program, whatever its close still waits for: from here on
+    /// nothing new is declared or asked (`Self::is_closing`) and [`Self::is_closed`] says so, in that
+    /// order, so a call that reads the session closed is refused. What of the session runs goes on.
+    #[inline(always)]
+    pub(crate) fn mark_closed_to_the_program(&self) {
+        self.closing.store(true, Ordering::Release);
+        self.raise(Standing::BEGUN);
+    }
+
     /// The session's [`SessionDrive::close`].
     pub fn close(&self) {
         if self.standing.over() {
@@ -31836,9 +31866,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(test)]
         self.takes.closes_run.fetch_add(1, Ordering::Relaxed);
-        // From here on nothing new is declared or asked (`Self::is_closing`), whatever the close
-        // still waits for.
-        self.closing.store(true, Ordering::Release);
+        self.mark_closed_to_the_program();
         // Whether the close waits for the calls in flight on other threads, as an undeclaration
         // does (`Self::join`): read before any lock, and not from inside a delivery, whose call
         // may be below on this stack.
@@ -32410,9 +32438,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     pub fn read_task_is_running(&self) -> bool {
         // A task armed for the program's thread serves the session as one running does. The
-        // library's own thread ends unstopped only once the session closed.
+        // library's own thread ends unstopped only once the session ended.
         let runs =
-            self.reader_run.load(Ordering::Acquire) & TASK_RUNS != 0 && !Session::is_closed(self);
+            self.reader_run.load(Ordering::Acquire) & TASK_RUNS != 0 && !Session::has_ended(self);
         // One whose stop gave up at its deadline runs until its thread ends.
         #[cfg(feature = "task-deadlines")]
         let runs = runs
@@ -32472,7 +32500,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<(), SessionClosed> {
         #[cfg(feature = "driven-reader")]
         if self.driven_read_armed() {
-            return if Session::is_closed(self) {
+            return if Session::has_ended(self) {
                 Err(SessionClosed)
             } else {
                 Ok(())
@@ -33460,7 +33488,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }) {
             return Ok(facts);
         }
-        if !Session::is_closed(self) || self.closing.load(Ordering::Acquire) {
+        if !Session::has_ended(self) || self.closing.load(Ordering::Acquire) {
             return Err(Declined::Closed);
         }
         let core = self.lock_called();
@@ -34234,10 +34262,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Session::is_closed(self)
     }
 
-    // The close marks itself before it marks the session closed.
+    // The close marks itself before it ends the session.
     #[inline(always)]
     fn is_let_go(&self) -> bool {
-        Session::is_closed(self) && self.is_closing()
+        Session::has_ended(self) && self.is_closing()
     }
 
     #[inline(always)]

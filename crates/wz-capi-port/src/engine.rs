@@ -627,7 +627,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         None
     }
 
-    /// Whether the session has been closed. Every operation after that answers as a closed
+    /// Whether the session has been closed: from the moment its close is called, though that close
+    /// may wait still, or once its links ended it. Every operation after that answers as a closed
     /// session does: nothing is sent and nothing is declared.
     fn is_closed(&self) -> bool;
 
