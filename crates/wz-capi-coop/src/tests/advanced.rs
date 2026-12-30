@@ -599,6 +599,7 @@ fn what_a_history_brought_goes_on_and_is_counted_once_the_last_link_is_lost() {
                         numbered,
                         detects,
                         redials,
+                        #[cfg(feature = "local-queryable")]
                         keeps: false,
                     };
                     cut.under_each_holder(seed, &what);
@@ -670,6 +671,7 @@ struct Cut {
     detects: bool,
     redials: bool,
     /// Whether a queryable of the session keeps the query of each get, let go of past the loss.
+    #[cfg(feature = "local-queryable")]
     keeps: bool,
 }
 
@@ -844,8 +846,13 @@ impl Cut {
                 sim.rest(&engine);
             }
         };
+        // A get whose query is kept stands past the link.
+        #[cfg(all(feature = "connectivity", feature = "local-queryable"))]
+        let ends_with_the_link = !self.keeps;
+        #[cfg(all(feature = "connectivity", not(feature = "local-queryable")))]
+        let ends_with_the_link = true;
         #[cfg(feature = "connectivity")]
-        if ended && !self.keeps {
+        if ended && ends_with_the_link {
             assert_eq!(
                 *at_the_end.lock().unwrap(),
                 Some(vec![1, 2, 3]),
