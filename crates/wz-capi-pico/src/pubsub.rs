@@ -159,9 +159,10 @@ fn kind_of_refused(refused: FanoutError) -> wz_session_core::link::LinkCauseKind
         FanoutError::RetrySpent => LinkCauseKind::SendRoom,
         #[cfg(feature = "replay-cache")]
         FanoutError::ComesBack => LinkCauseKind::SendRoom,
-        FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush => {
-            LinkCauseKind::Unstated
-        }
+        FanoutError::NotHonoured(_)
+        | FanoutError::RetriedChain
+        | FanoutError::NoPush
+        | FanoutError::SessionClosed => LinkCauseKind::Unstated,
         FanoutError::EntityGone => LinkCauseKind::StaleHandle,
         FanoutError::ExceedsCapacity => LinkCauseKind::TooLong,
         _ => LinkCauseKind::Other,
@@ -188,6 +189,9 @@ fn code_of_refused(refused: FanoutError) -> ZResult {
         // Its publisher was undeclared, its caller keeping a copy of the handle: refused as a second
         // undeclaration of it is, and never the `Z_OK` of a write nobody subscribed to.
         FanoutError::EntityGone => crate::result::Z_ERR_ENTITY_UNKNOWN,
+        // The session's close overtook the write: answered as one its door finds closed
+        // (`life_refusal`).
+        FanoutError::SessionClosed => Z_ERR_SESSION_CLOSED,
         FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
@@ -210,8 +214,8 @@ fn code_of_refused(refused: FanoutError) -> ZResult {
 /// `_z_atomic_bool_store(&zn->_is_closed, true, _z_memory_order_release);`), so upstream still
 /// sends a write made after the close and answers `Z_OK`; wz's close ends the session's links,
 /// so such a write cannot be sent and is answered as one on a closed session. A close that
-/// begins after this reading finds the write taken already, as zenoh-pico's session check is
-/// read once at its door.
+/// begins after this reading overtakes the write or finds it taken: the engine says which
+/// (`FanoutError::SessionClosed`), and a write overtaken is answered the same code.
 // Out of line: every door calls this one body, the reading of the session in it alone.
 #[inline(never)]
 pub(crate) fn life_refusal(engine: &crate::session::Engine) -> ZResult {
@@ -358,6 +362,17 @@ mod publish_code_tests {
         );
     }
 
+    /// A publication the session's close overtook answers what one its door finds closed does, never
+    /// `Z_OK` nor the failed send of one that may be made again. Turned red by
+    /// `FanoutError::SessionClosed` left to `code_of_refused`'s last arm.
+    #[test]
+    fn a_publication_the_close_overtook_answers_the_closed_session() {
+        assert_eq!(
+            publish_code(Err(FanoutError::SessionClosed)),
+            crate::result::Z_ERR_SESSION_CLOSED
+        );
+    }
+
     /// A put left to the nodes is told what any put is, whatever its sends came to, one a standing link
     /// missed among them. Turned red by an answer of its own for one of them.
     #[cfg(feature = "replay-cache")]
@@ -376,6 +391,7 @@ mod publish_code_tests {
             Err(FanoutError::NoRoom),
             Err(FanoutError::ComesBack),
             Err(FanoutError::EntityGone),
+            Err(FanoutError::SessionClosed),
             Err(FanoutError::ExceedsCapacity),
         ] {
             let put = || FilteredPut::Sent(told);

@@ -454,8 +454,6 @@ pub(in crate::engine) enum Answer<'p> {
     /// legs after it send it too, and ask nothing again, and the session's own subscribers are
     /// handed it on that key.
     Through(&'p str),
-    /// Held back by its write filter (`FilteredPut::Suppressed`): nothing is sent.
-    HeldBack,
     /// Of an entity the tables hold no more, which nothing names the key of
     /// (`FanoutError::EntityGone`): nothing is sent.
     Gone,
@@ -487,6 +485,9 @@ pub(in crate::engine) enum Answer<'p> {
     /// it; or every link its take found was lost before one took it (`Session::unless_lost`).
     #[cfg(any(feature = "router", wz_puts_let_go))]
     Again,
+    /// Made on a session closed by then: sent to no link and handed to none of the session's own
+    /// subscribers, answered as `Session::closed_put` says.
+    Closed,
 }
 
 /// What a put's first leg that held the session answered (`Session::decide_put`): the key it
@@ -536,11 +537,11 @@ impl<'p> Asked<'p> {
         matches!(
             answer,
             Some(
-                Answer::HeldBack
-                    | Answer::Gone
+                Answer::Gone
                     | Answer::NotPlain
                     | Answer::Dropped
                     | Answer::Unlinked
+                    | Answer::Closed
             )
         )
     }
@@ -2082,7 +2083,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_send_lock)]
         let (answer, sent) = {
             let (decided, sent) = self.put_on_faces(put, droppable, remote);
-            (decided.unwrap_or_else(|| self.closed_answer(put)), sent)
+            (decided.unwrap_or_else(|| self.closed_answer()), sent)
         };
         #[cfg(wz_face_places)]
         let (answer, sent) = {
@@ -2131,11 +2132,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // (`SendWait::answer`).
             #[cfg(not(wz_dial_alone))]
             let sent = wait.answer(sent);
+            #[cfg(wz_dial_alone)]
+            let sent = sent.map_err(|error| {
+                if self.closed_under(error) {
+                    FanoutError::SessionClosed
+                } else {
+                    error
+                }
+            });
             // As `Self::lost_first` reads it, off the session's links: they are the ones the put's
             // legs walk here, each lent under the session's lock.
             #[cfg(wz_puts_let_go)]
             asked.again_if(|| {
-                if sent.is_err() || wait.took() || self.put_went_before() {
+                if let Err(error) = sent {
+                    return self.closed_under(error);
+                }
+                if wait.took() || self.put_went_before() {
                     return false;
                 }
                 let lost = self.none_stands(|_, _| true);
@@ -2163,7 +2175,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // handed it.
         #[cfg(feature = "local-subscriber")]
         let keyexpr = match answer {
-            Answer::HeldBack => return self.count_held_back(put.filter()),
             Answer::Gone => return FilteredPut::Sent(Err(FanoutError::EntityGone)),
             Answer::NotPlain => return FilteredPut::NotPlain,
             #[cfg(not(wz_one_link))]
@@ -2171,6 +2182,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "publish-targets")]
             Answer::NodesUnreached => return Self::nodes_unreached(),
             Answer::Unlinked => return self.unlinked(),
+            Answer::Closed => return FilteredPut::Sent(self.closed_put()),
             #[cfg(feature = "app-transport")]
             Answer::InCall => return FilteredPut::Sent(Err(FanoutError::NoRoom)),
             // Made again no oftener than what decided it moves: a session turns into a node once, and
@@ -2181,7 +2193,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(feature = "local-subscriber"))]
         match answer {
-            Answer::HeldBack => return self.count_held_back(put.filter()),
             Answer::Gone => return FilteredPut::Sent(Err(FanoutError::EntityGone)),
             Answer::NotPlain => return FilteredPut::NotPlain,
             #[cfg(not(wz_one_link))]
@@ -2189,6 +2200,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "publish-targets")]
             Answer::NodesUnreached => return Self::nodes_unreached(),
             Answer::Unlinked => return self.unlinked(),
+            Answer::Closed => return FilteredPut::Sent(self.closed_put()),
             #[cfg(feature = "app-transport")]
             Answer::InCall => return FilteredPut::Sent(Err(FanoutError::NoRoom)),
             #[cfg(any(feature = "router", wz_puts_let_go))]
@@ -2407,38 +2419,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// What came of a put's leg the session took no part of (`Session::shut`): nothing sent, and on
-    /// one whose caller is inside a call of its links' into the program, no room.
-    #[cfg(any(wz_face_places, wz_send_lock, feature = "local-subscriber"))]
+    /// The answer to a put on a closed session, which sent nothing of it. One inside a call the
+    /// session's links make into the program is answered as that call is, whatever became of the
+    /// session.
     #[cold]
-    pub(in crate::engine) fn taken_by_no_session(&self) -> Result<usize, FanoutError> {
-        if self.is_in_program_call() {
-            Err(FanoutError::NoRoom)
-        } else {
-            Ok(0)
-        }
-    }
-
-    /// The answer to `put` on a closed session, which holds nothing back, as
-    /// `wz_capi_port::SessionApi::write_filter_holds_back` answers, for a publish its caller
-    /// names; a write of a filter's entity on one has no row to name its key, and sends nothing.
-    /// A closed session has no face up, so a publish to a set of nodes is judged by its own node
-    /// alone.
-    pub(in crate::engine) fn closed_answer<'p>(&self, put: &PutOn<'p>) -> Answer<'p> {
+    pub(in crate::engine) fn closed_answer<'p>(&self) -> Answer<'p> {
         #[cfg(feature = "app-transport")]
         if self.is_in_program_call() {
             return Answer::InCall;
         }
-        #[cfg(feature = "publish-targets")]
-        if let PutBy::Options(opts) = put.by {
-            let own = self.own_node().under(opts.allowed_destination);
-            if opts.target().unreached(own, |_| false) {
-                return Answer::NodesUnreached;
-            }
-        }
-        match put.named {
-            PutNamed::Given { keyexpr, .. } => Answer::Through(keyexpr),
-            PutNamed::Row(_) => Answer::HeldBack,
+        Answer::Closed
+    }
+
+    /// What a put on a closed session is told: its end, as a put its door finds closed is. One that
+    /// ended with its last link, closed by nobody, takes the put where it takes any message no link
+    /// sent (`Self::answers_unsent`).
+    #[cold]
+    pub(in crate::engine) fn closed_put(&self) -> Result<usize, FanoutError> {
+        let told = self.is_closing();
+        #[cfg(wz_answers_unsent)]
+        let told = told || self.answers_unsent();
+        if told {
+            Err(FanoutError::SessionClosed)
+        } else {
+            Ok(0)
         }
     }
 
@@ -2472,10 +2476,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             judged || (to_links && wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED);
         // A publish no publisher made has no filter to ask, and takes nothing to learn it.
         if let (Some(keyexpr), PutBy::Options(_), false) = (given, put.by, judged) {
-            return Answer::Through(keyexpr);
+            return if self.shut().is_some() {
+                self.closed_answer()
+            } else {
+                Answer::Through(keyexpr)
+            };
         }
         let Some(fresh) = Fresh::live(self) else {
-            return self.closed_answer(put);
+            return self.closed_answer();
         };
         // Held until the answer is returned, as the take it was decided under.
         let goes = fresh.decide(|state| {
@@ -2654,11 +2662,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         remote: bool,
     ) -> (Answer<'p>, Result<usize, FanoutError>) {
         let Ok(held) = self.place_for_door(self.direct.dial()) else {
-            return (self.closed_answer(put), Ok(0));
+            return (self.closed_answer(), Ok(0));
         };
         let ((answer, sent), refused) = self.on_dial(held, droppable, |tx: LinkTxOf<'_, C, L>| {
             let Some(fresh) = Fresh::live(self) else {
-                return (self.closed_answer(put), Ok(0));
+                return (self.closed_answer(), Ok(0));
             };
             let goes = fresh.decide(|state| {
                 Self::decide_put(
@@ -2914,7 +2922,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let fresh = match Fresh::to_publish(self, droppable && first_pass, leg) {
             ToPublish::Live(fresh) => fresh,
             ToPublish::Closed => {
-                asked.answer_first(self.closed_answer(put));
+                asked.answer_first(self.closed_answer());
                 return Ok(0);
             }
             ToPublish::DroppedOn {
@@ -3319,9 +3327,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (!self.lost_first(&sent, &wait, reached)).then_some(sent)
     }
 
+    /// Whether a put that came to `error` lost its links to the session's close: no link took it, and
+    /// it is one on a closed session, which it is told (`FanoutError::SessionClosed`) whichever of
+    /// the two its legs found gone. The close marks the session before it ends a link. A session
+    /// that ended with its last link was closed by nobody, and a put in it is one its link lost.
+    #[cfg(any(wz_puts_let_go, wz_dial_alone))]
+    #[cold]
+    fn closed_under(&self, error: FanoutError) -> bool {
+        error == FanoutError::LinkLost && self.is_closing() && self.shut() == Some(Shut::Closed)
+    }
+
     /// Whether nothing of a put became a peer's since every face of `reached`, those the take that
     /// decided it found up, lost the link it found before any took the put: `sent`, what the put
-    /// came to, names no failure and no link told its `wait` it took it. The put is then made again
+    /// came to, names no failure, or that loss on a session closed since (`Self::closed_under`), and
+    /// no link told its `wait` it took it. The put is then made again
     /// (`Answer::Again`), so that what it is answered, or sent on, is what a put begun after the loss
     /// is: its caller cannot tell which came first. One that waited on the links it lost can, and is
     /// told its failure (`SendWait::lost`). This is the one other reading of a link lost between a
@@ -3336,7 +3355,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
         reached: &DroppedOn,
     ) -> bool {
-        if sent.is_err() || wait.took() {
+        if let Err(error) = *sent {
+            return self.closed_under(error);
+        }
+        if wait.took() {
             return false;
         }
         let lost = !reached.is_empty()
@@ -3681,7 +3703,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let leg_place = deciding.leg_place();
         let fresh = match Fresh::to_publish(self, droppable, leg_place) {
             ToPublish::Live(fresh) => fresh,
-            ToPublish::Closed => return (None, self.taken_by_no_session()),
+            ToPublish::Closed => return (Some(self.closed_answer()), Ok(0)),
             ToPublish::DroppedOn { told, .. } => {
                 self.count_unsent_drop();
                 let answer = Some(self.dropped_answer(put));
@@ -3977,7 +3999,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let send = if remote {
             match self.send_to_publish(droppable) {
                 ToPublish::Live(send) => Some(send),
-                ToPublish::Closed => return (None, self.taken_by_no_session()),
+                ToPublish::Closed => return (Some(self.closed_answer()), Ok(0)),
                 ToPublish::DroppedOn { told, .. } => {
                     self.count_unsent_drop();
                     let answer = Some(self.dropped_answer(put));
@@ -3994,7 +4016,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The session's lock after the send lock, waited for: a holder of it sends nothing with it
         // held but under the send lock, and lets it go once its step is done.
         let Some(fresh) = Fresh::live(self) else {
-            return (None, self.taken_by_no_session());
+            return (Some(self.closed_answer()), Ok(0));
         };
         #[cfg_attr(not(wz_two_ways), allow(unused_mut))]
         let mut goes = fresh.decide(|state| {
@@ -7733,7 +7755,7 @@ mod asked_tests {
         assert!(!asked.stops(), "CONTROL: no leg answered yet");
         asked.answer_first(Answer::Through("k"));
         assert!(!asked.stops(), "the legs after a sent put send it");
-        for answer in [Answer::HeldBack, Answer::Gone, Answer::NotPlain] {
+        for answer in [Answer::Closed, Answer::Gone, Answer::NotPlain] {
             let asked = Asked::new();
             asked.answer_first(answer);
             assert!(asked.stops(), "{answer:?} stops the legs after it");
