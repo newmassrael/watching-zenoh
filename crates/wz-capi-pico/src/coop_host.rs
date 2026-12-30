@@ -153,7 +153,7 @@ mod os_host {
     pub(crate) fn dtls<C>(
         tls: &wz_platform::tls_material::SessionTls,
         clock: &C,
-    ) -> Result<HostDtls<C>, impl core::fmt::Display>
+    ) -> Result<HostDtls<C>, wz_capi_coop::tls::dtls::DtlsRefused>
     where
         C: wz_capi_coop::ClockSource + Clone + 'static,
     {

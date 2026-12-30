@@ -86,6 +86,9 @@ pub(crate) fn is_dtls(endpoint: &str) -> bool {
     endpoint.starts_with("dtls/")
 }
 
+/// Why the sessions of a config's `dtls/` links could not be made.
+pub type DtlsRefused = HostTlsError<TlsError>;
+
 /// The DTLS sessions of a host's `dtls/` links: their keys, each its endpoint's, and how a
 /// session is opened over the datagram sockets `U` binds in their network, on the clock `C` its
 /// retransmissions are timed by.
@@ -108,7 +111,7 @@ impl<U: DatagramSocket, C: ClockSource + Clone> HostDtls<U, C> {
         local: IpAddr,
         tls: &SessionTls,
         clock: C,
-    ) -> Result<Self, HostTlsError<TlsError>> {
+    ) -> Result<Self, DtlsRefused> {
         let mut made = Self {
             net,
             local,

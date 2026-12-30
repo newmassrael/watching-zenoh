@@ -8584,7 +8584,7 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
             reading.tls.session.refuse_empty_roots,
             false,
         );
-        material_refused(refused)
+        material_refused(refused.is_out_of_memory(), refused)
     })?;
     // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
     // links the config chose, or over both, whose cells hold a link of either.
@@ -9093,9 +9093,10 @@ impl Drop for HostChannels {
     }
 }
 
-/// The code of an open whose TLS material makes no channel, `refused` told in the library's log as the
-/// library says it: the code is every such refusal's. Which of the config's keys is at fault is told
-/// where the config is read (`crate::tls_config::tell_refused_material`).
+/// The code of an open whose TLS makes no channel, `refused` told in the library's log as the library
+/// says it: that memory ran out where the library had none to start or to read the material in, and
+/// one code for every refusal of the material. Which of the config's keys is at fault is told where
+/// the config is read (`crate::tls_config::tell_refused_material`).
 #[cfg(any(
     feature = "tls-mbedtls",
     feature = "transport-link-tls",
@@ -9103,9 +9104,13 @@ impl Drop for HostChannels {
 ))]
 #[cold]
 #[inline(never)]
-fn material_refused(refused: impl core::fmt::Display) -> ZResult {
+fn material_refused(out_of_memory: bool, refused: impl core::fmt::Display) -> ZResult {
     wz_session_core::diag_error!("z_open: {refused}");
-    crate::result::Z_EINVAL
+    if out_of_memory {
+        crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
+    } else {
+        crate::result::Z_EINVAL
+    }
 }
 
 impl LinkSources<'_> {
@@ -9159,7 +9164,7 @@ impl LinkSources<'_> {
             // SAFETY: a field of the caller's place, which nothing else reaches.
             unsafe { &mut *core::ptr::addr_of_mut!((*at).tls) },
         )
-        .map_err(material_refused)?;
+        .map_err(|refused| material_refused(refused.is_out_of_memory(), refused))?;
         // The sessions of the `dtls/` links, each of the key its endpoint states: a key the
         // library refuses fails the open, as a `tls/` link's does, and the channel written above
         // is let go of where it lies.
@@ -9168,7 +9173,7 @@ impl LinkSources<'_> {
             let dtls = crate::coop_host::dtls(self.tls, clock).map_err(|refused| {
                 // SAFETY: written whole above, reached by nothing else, and read by nothing after.
                 unsafe { (*core::ptr::addr_of_mut!((*at).tls)).assume_init_drop() };
-                material_refused(refused)
+                material_refused(refused.is_out_of_memory(), refused)
             })?;
             // SAFETY: a field of the caller's place.
             unsafe { core::ptr::addr_of_mut!((*at).dtls).write(core::mem::MaybeUninit::new(dtls)) };

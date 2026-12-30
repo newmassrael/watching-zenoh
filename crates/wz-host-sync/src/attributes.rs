@@ -32,9 +32,9 @@
 //! out as above.
 
 #[cfg(any(unix, windows))]
-use alloc::boxed::Box;
+use core::alloc::Layout;
 #[cfg(any(unix, windows))]
-use alloc::sync::Arc;
+use core::ptr::NonNull;
 #[cfg(any(unix, windows))]
 use core::sync::atomic::Ordering;
 
@@ -257,11 +257,27 @@ const REFUSALS: [AttributeRefused; 4] = [
 ];
 
 /// What a thread with attributes and its spawn share: the attributes it sets on itself, and the
-/// word it tells the spawn by whether the host took them, which the spawn waits on.
+/// word it tells the spawn by whether the host took them, which the spawn waits on. It lies in one
+/// block of the heap with the thread's body ([`Carried`]), given back by the last of the two that
+/// lets go of it.
 #[cfg(any(unix, windows))]
 struct Told {
     word: AtomicU32,
+    /// Of the spawn and the thread, those that hold the block.
+    holders: core::sync::atomic::AtomicU32,
     attributes: ThreadAttributes,
+    /// End the body beside this, run first where asked to: the one thing that knows its type.
+    end: unsafe fn(NonNull<Told>, bool),
+    /// The block's, whose last holder knows the body's type no more.
+    layout: Layout,
+}
+
+/// The block a start with attributes takes: what is told, first in it, and the thread's body.
+#[cfg(any(unix, windows))]
+#[repr(C)]
+struct Carried<F> {
+    told: Told,
+    body: F,
 }
 
 #[cfg(any(unix, windows))]
@@ -369,52 +385,111 @@ pub fn spawn_attributed_by<F: FnOnce() + Send + 'static>(
     spawn_told(role, attributes, Some(start_by), body)
 }
 
-/// A thread's body in a block of its own, run once or let go of unrun: where it lies and the one
-/// function that does either, so no table of a trait object's stands in the image's data.
+/// One of the two holds of a [`Carried`] block, given back with the last.
 #[cfg(any(unix, windows))]
-struct BoxedBody {
-    at: core::ptr::NonNull<()>,
-    /// End the body at the address, run first where asked to.
-    end: unsafe fn(core::ptr::NonNull<()>, bool),
+struct Hold(NonNull<Told>);
+
+#[cfg(any(unix, windows))]
+impl core::ops::Deref for Hold {
+    type Target = Told;
+
+    fn deref(&self) -> &Told {
+        // SAFETY: the block stands while this holds it, and what is told is reached shared alone.
+        unsafe { self.0.as_ref() }
+    }
 }
 
-// SAFETY: made of a `Send` body alone (`Self::new`), which it owns.
 #[cfg(any(unix, windows))]
-unsafe impl Send for BoxedBody {}
-
-#[cfg(any(unix, windows))]
-impl BoxedBody {
-    fn new<F: FnOnce() + Send + 'static>(body: F) -> Self {
-        /// # Safety
-        /// `at` is a `Box<F>` let go of as a pointer, taken back here once.
-        unsafe fn end<F: FnOnce()>(at: core::ptr::NonNull<()>, run: bool) {
-            // SAFETY: the caller's contract.
-            let body = unsafe { Box::from_raw(at.cast::<F>().as_ptr()) };
-            if run {
-                body();
+impl Drop for Hold {
+    fn drop(&mut self) {
+        if self.holders.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let layout = self.layout;
+            // SAFETY: the last hold is gone, so nothing reaches the block, whose body was ended by
+            // the thread's part before its hold went; it was reserved with this layout.
+            unsafe {
+                self.0.drop_in_place();
+                alloc::alloc::dealloc(self.0.as_ptr().cast::<u8>(), layout);
             }
         }
-        Self {
-            at: core::ptr::NonNull::from(Box::leak(Box::new(body))).cast(),
-            end: end::<F>,
-        }
+    }
+}
+
+/// The thread's part of a [`Carried`] block: its hold, and the body, run once or let go of unrun.
+#[cfg(any(unix, windows))]
+struct OnThread(NonNull<Told>);
+
+// SAFETY: made of a `Send` body alone (`carry`), which it owns; what is told is atomic, or written
+// before the thread is made and only read after.
+#[cfg(any(unix, windows))]
+unsafe impl Send for OnThread {}
+
+#[cfg(any(unix, windows))]
+impl OnThread {
+    fn told(&self) -> &Told {
+        // SAFETY: the block stands while this holds it, and what is told is reached shared alone.
+        unsafe { self.0.as_ref() }
     }
 
     /// Run the body.
     fn run(self) {
-        let body = core::mem::ManuallyDrop::new(self);
-        // SAFETY: `at` and `end` were made together of one body, and nothing reaches it after:
-        // the value it was held by is not dropped.
-        unsafe { (body.end)(body.at, true) }
+        let part = core::mem::ManuallyDrop::new(self);
+        let end = part.told().end;
+        // SAFETY: `end` was made with the block for the body in it, and nothing ends it again: the
+        // value it was held by is not dropped.
+        unsafe { end(part.0, true) }
     }
 }
 
 #[cfg(any(unix, windows))]
-impl Drop for BoxedBody {
+impl Drop for OnThread {
     fn drop(&mut self) {
+        let end = self.told().end;
         // SAFETY: as in `run`, which drops no value it ran.
-        unsafe { (self.end)(self.at, false) }
+        unsafe { end(self.0, false) }
     }
+}
+
+/// `attributes` and `body` in one block of the heap, held by the spawn and by the thread to be;
+/// [`AttributeRefused::NoRoom`], the body dropped, where the heap has no room for it. One block, so
+/// the thread's record holds a word of it whatever the body's size, and a start is refused at one
+/// place.
+#[cfg(any(unix, windows))]
+fn carry<F: FnOnce() + Send + 'static>(
+    attributes: &ThreadAttributes,
+    body: F,
+) -> Result<(Hold, OnThread), AttributeRefused> {
+    /// # Safety
+    /// `at` is a [`Carried`] block of a body `F`, ended once, by the thread's part, whose hold
+    /// goes with it.
+    unsafe fn end<F: FnOnce()>(at: NonNull<Told>, run: bool) {
+        // SAFETY: the caller's contract: the body lies in the block and is taken out of it once.
+        let body = unsafe { (&raw const (*at.cast::<Carried<F>>().as_ptr()).body).read() };
+        // The block goes before the body runs, which may be as long as the thread lives.
+        drop(Hold(at));
+        if run {
+            body();
+        }
+    }
+    let layout = Layout::new::<Carried<F>>();
+    // SAFETY: a block that holds what is told has a size.
+    let block = unsafe { alloc::alloc::alloc(layout) }.cast::<Carried<F>>();
+    let block = NonNull::new(block).ok_or(AttributeRefused::NoRoom)?;
+    // SAFETY: the block is this call's alone, sized and aligned for what is written.
+    unsafe {
+        block.write(Carried {
+            told: Told {
+                word: AtomicU32::new(PENDING),
+                holders: core::sync::atomic::AtomicU32::new(2),
+                attributes: *attributes,
+                end: end::<F>,
+                layout,
+            },
+            body,
+        });
+    }
+    // SAFETY: a place in the block, whose first bytes it is.
+    let told = unsafe { NonNull::new_unchecked(&raw mut (*block.as_ptr()).told) };
+    Ok((Hold(told), OnThread(told)))
 }
 
 /// [`spawn_attributed`], with a deadline of the start in a build with `thread-deadlines`.
@@ -444,16 +519,11 @@ fn spawn_told<F: FnOnce() + Send + 'static>(
     if !waits {
         return Ok(crate::spawn_sized(role, attributes.stack_bytes, body)?);
     }
-    let told = Arc::new(Told {
-        word: AtomicU32::new(PENDING),
-        attributes: *attributes,
-    });
-    let on_thread = Arc::clone(&told);
-    // Boxed so the thread's record holds two words of it, whatever the body's size.
-    let body = BoxedBody::new(body);
+    let (told, on_thread) = carry(attributes, body)?;
     let thread = crate::spawn_sized(role, attributes.stack_bytes, move || {
-        if on_thread.tell(on_thread.attributes.apply_here()) {
-            body.run();
+        let told = on_thread.told();
+        if told.tell(told.attributes.apply_here()) {
+            on_thread.run();
         }
     })?;
     #[cfg(not(feature = "thread-deadlines"))]
@@ -804,6 +874,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
     use std::sync::mpsc::channel;
+    use std::sync::Arc;
 
     /// What `read` reads on a thread started with `attributes`, or the spawn's refusal.
     fn seen_with<T: Send + 'static>(
@@ -970,22 +1041,59 @@ mod tests {
         assert!(!ran.load(Ordering::SeqCst), "a refused thread ran its body");
     }
 
-    /// A boxed body is run once or let go of unrun, what it holds let go of once either way.
-    /// Turned red by a run that lets go of it twice or not at all (`BoxedBody::run`), or a body
-    /// run as it is let go of.
+    /// A heap that fills up at any allocation of a start with an attribute to set refuses the start
+    /// as one with no room, its body dropped unrun; the CONTROL is the start with room for all, whose
+    /// body runs. Turned red by an allocation that ends the program when it is refused, a refusal of
+    /// another name, or a body kept.
     #[test]
-    fn a_boxed_body_is_run_once_or_let_go_of_unrun() {
+    fn a_start_with_attributes_answers_a_heap_that_fills_up_at_each_allocation() {
+        let allowed = on_host::allowed_here().expect("the host reads a thread's CPUs");
+        let attributes = ThreadAttributes {
+            affinity: allowed,
+            ..ThreadAttributes::HOST
+        };
+        let ran = Arc::new(AtomicBool::new(false));
+        let mut given = 0;
+        let thread = loop {
+            let on_thread = Arc::clone(&ran);
+            let body = move || on_thread.store(true, Ordering::SeqCst);
+            match crate::tests::refused_past(given, || spawn_attributed(None, &attributes, body)) {
+                Ok(thread) => break thread,
+                Err(refused) => assert_eq!(refused, AttributeRefused::NoRoom, "{given} given"),
+            }
+            assert_eq!(
+                Arc::strong_count(&ran),
+                1,
+                "{given} given: the body is gone"
+            );
+            assert!(!ran.load(Ordering::SeqCst), "{given} given: unrun");
+            given += 1;
+            assert!(given < 64, "a start asks for a few allocations");
+        };
+        thread.join();
+        assert!(ran.load(Ordering::SeqCst), "CONTROL: room for all");
+        assert!(given > 0, "a start asks the heap");
+    }
+
+    /// A carried body is run once or let go of unrun, what it holds let go of once either way, and
+    /// what is told beside it stands for the spawn after. Turned red by a run that lets go of it
+    /// twice or not at all (`OnThread::run`), or a body run as it is let go of.
+    #[test]
+    fn a_carried_body_is_run_once_or_let_go_of_unrun() {
         for run in [true, false] {
             let held = Arc::new(AtomicBool::new(false));
             let in_body = Arc::clone(&held);
-            let body = BoxedBody::new(move || in_body.store(true, Ordering::SeqCst));
+            let body = move || in_body.store(true, Ordering::SeqCst);
+            let carried = carry(&ThreadAttributes::HOST, body);
+            let (told, on_thread) = carried.expect("the heap has room");
             assert_eq!(Arc::strong_count(&held), 2, "CONTROL: the body holds it");
             if run {
-                body.run();
+                on_thread.run();
             } else {
-                drop(body);
+                drop(on_thread);
             }
             assert_eq!(held.load(Ordering::SeqCst), run);
+            assert_eq!(told.holders.load(Ordering::SeqCst), 1, "the spawn's");
             assert_eq!(Arc::strong_count(&held), 1, "let go of once");
         }
     }
@@ -1104,10 +1212,8 @@ mod tests {
     #[cfg(feature = "thread-deadlines")]
     #[test]
     fn a_start_given_up_at_its_deadline_runs_nothing_of_its_body() {
-        let late = Told {
-            word: AtomicU32::new(PENDING),
-            attributes: ThreadAttributes::HOST,
-        };
+        let told = || carry(&ThreadAttributes::HOST, || ()).expect("the heap has room");
+        let (late, _unrun) = told();
         assert_eq!(
             late.answer(Some(crate::monotonic_ns())),
             Err(AttributeRefused::TimedOut)
@@ -1117,10 +1223,7 @@ mod tests {
             "a thread told after the spawn gave up ran its body"
         );
         assert_eq!(late.answer(None), Err(AttributeRefused::TimedOut));
-        let first = Told {
-            word: AtomicU32::new(PENDING),
-            attributes: ThreadAttributes::HOST,
-        };
+        let (first, _unrun) = told();
         assert!(
             first.tell(Ok(())),
             "CONTROL: a thread told first runs its body"

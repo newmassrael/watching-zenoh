@@ -1347,7 +1347,11 @@ fn an_endpoints_keepalives_a_tick_spends_the_lease_with_are_refused_before_a_dia
 /// CONTROL is the open whose every allocation is given, the last of each form. Turned red by an open that takes a block of the heap
 /// by a door that ends the program, that answers a refusal of the heap by another name, that goes on
 /// without the endpoint the heap had no room for, or that keeps a block past its refusal.
+// The C library's form alone promises it: its sessions fix their storage at the open, where a heap
+// engine's hold a handshake's chains, cookie and key in values that grow, and end the program at a
+// refusal as every growing value does.
 #[cfg(all(
+    feature = "c-library-form",
     feature = "link-dispatch",
     feature = "group",
     feature = "listen",
