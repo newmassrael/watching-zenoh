@@ -619,6 +619,35 @@ fn a_number_first_named_beside_another_ask_is_asked_for_at_once() {
     });
 }
 
+/// A declaration by the number a peer is asked the key of has the peer asked for what it declares too,
+/// with no clock moved, where no lost frame is told of: a peer that answers for no number says its
+/// declarations again no later for the message before them. The number is asked for once. Turned red by
+/// an ask that waits for the number's to end (`Reask::unknown_number`).
+#[test]
+fn a_declaration_by_the_number_asked_for_is_asked_for_at_once() {
+    each_seed(|seed| {
+        for kind in ["subscriber", "queryable", "token"] {
+            let what = format!("{kind} (seed {seed:#x})");
+            let sim = Sim::new(seed);
+            let (engine, peer) = dialled_a_silent(&sim, ReliableGapReconnect::Off, WhatAmI::Peer);
+            let heard = hears(&engine);
+            sim.rest(&engine);
+            let asks = || peer.seen(|seen| seen.interest_ids.len());
+            let before = asks();
+            says(&sim, &engine, &peer, by_number("push"));
+            assert_eq!(asks(), before + 1, "CONTROL: {what}");
+            assert_eq!(asked(&peer, NUMBER), 1, "CONTROL: for the key, {what}");
+            says(&sim, &engine, &peer, by_number(kind));
+            says(&sim, &engine, &peer, by_number("push"));
+            assert_eq!(asks(), before + 2, "for all it declares, {what}");
+            assert_eq!(asked(&peer, NUMBER), 1, "{what}");
+            assert_eq!(taken(&heard), [], "CONTROL: {what}");
+            assert_eq!(engine.faces_up(), 1, "{what}");
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
 /// A session that holds no dictionary and a silent peer that dialled it over datagrams, and what the
 /// session's subscriber is handed.
 fn beside_a_dialler(seed: u64) -> (Sim, EngineHold<IpEngine>, StandIn, Samples) {
