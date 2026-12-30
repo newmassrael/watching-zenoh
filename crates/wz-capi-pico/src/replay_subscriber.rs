@@ -297,7 +297,7 @@ pub struct zext_replay_subscriber_counts_t {
     /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
     /// on every target.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// Replies of an abandoned round's query, dropped.
+    /// Replies of an abandoned round's query, neither judged nor handed on.
     pub late_replies: u64,
     /// Replies of no query in flight, dropped.
     pub unknown_replies: u64,
@@ -309,7 +309,7 @@ pub struct zext_replay_subscriber_counts_t {
     pub held: u64,
     /// Publishers not taken because every row was in use.
     pub table_full: u64,
-    /// Rounds abandoned: a deadline passed, the hold was full, or a query was answered with an error.
+    /// Rounds abandoned: the sum of the four counts at the end of the struct.
     pub abandoned: u64,
     /// Under `segmented`, frames given up with a piece missing.
     pub frames_given_up: u64,
@@ -322,6 +322,15 @@ pub struct zext_replay_subscriber_counts_t {
     /// `zext_replay_subscriber_poll` where the session holds as many listeners as it admits. Since revision
     /// @abi-revision(replay-declarations-lost), so a struct of an older program ends before it.
     pub declarations_lost: u64,
+    /// Of `abandoned`, the rounds no reply came to within the progress deadline. Since revision
+    /// @abi-revision(replay-abandoned-by-cause), as the three after it.
+    pub abandoned_no_progress: u64,
+    /// Of `abandoned`, the rounds that lasted the round deadline, replies coming all the while.
+    pub abandoned_round_time: u64,
+    /// Of `abandoned`, the rounds a live sample came to that the store of held samples had no room for.
+    pub abandoned_hold_full: u64,
+    /// Of `abandoned`, the rounds whose queries all ended, one of them answered with an error.
+    pub abandoned_query_failed: u64,
 }
 
 // The C header's layout, with no padding, on every target.
@@ -329,7 +338,11 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(offset_of!(zext_replay_subscriber_counts_t, late_replies) == 8);
     assert!(offset_of!(zext_replay_subscriber_counts_t, declarations_lost) == 80);
-    assert!(size_of::<zext_replay_subscriber_counts_t>() == 88);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, abandoned_no_progress) == 88);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, abandoned_round_time) == 96);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, abandoned_hold_full) == 104);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, abandoned_query_failed) == 112);
+    assert!(size_of::<zext_replay_subscriber_counts_t>() == 120);
 };
 
 impl Default for zext_replay_subscriber_counts_t {
@@ -348,6 +361,10 @@ impl Default for zext_replay_subscriber_counts_t {
             frames_given_up: 0,
             unjoined_pieces: 0,
             declarations_lost: 0,
+            abandoned_no_progress: 0,
+            abandoned_round_time: 0,
+            abandoned_hold_full: 0,
+            abandoned_query_failed: 0,
         }
     }
 }
@@ -1427,10 +1444,14 @@ pub unsafe extern "C" fn zext_replay_subscriber_get_counts(
             stale: state.dropped.stale,
             held: counts.held,
             table_full: counts.table_full,
-            abandoned: counts.abandoned,
+            abandoned: counts.abandoned(),
             frames_given_up: state.joiner.as_ref().map_or(0, PieceJoiner::abandoned),
             unjoined_pieces: state.joiner.as_ref().map_or(0, PieceJoiner::unjoined),
             declarations_lost: state.dropped.declarations_lost,
+            abandoned_no_progress: counts.abandoned_no_progress,
+            abandoned_round_time: counts.abandoned_round_time,
+            abandoned_hold_full: counts.abandoned_hold_full,
+            abandoned_query_failed: counts.abandoned_query_failed,
         });
         Z_OK
     })
@@ -1620,12 +1641,12 @@ mod tests {
     }
 
     /// A program compiled before `declarations_lost` was added states a struct that ends where
-    /// it begins, and is served. Turned red by a base that counts the field added later.
+    /// it begins, and is served. Turned red by a base that counts a field added later.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn an_older_counts_struct_ends_before_the_declarations_lost() {
         assert_eq!(<zext_replay_subscriber_counts_t as SizedOut>::BASE, 80);
-        assert_eq!(core::mem::size_of::<zext_replay_subscriber_counts_t>(), 88);
+        assert_eq!(core::mem::size_of::<zext_replay_subscriber_counts_t>(), 120);
     }
 
     /// What the watch's events mean to the subscriber: a queryable on its key appearing, any
