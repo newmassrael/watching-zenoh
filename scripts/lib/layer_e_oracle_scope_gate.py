@@ -58,11 +58,12 @@ import retarget_test_refs  # noqa: E402
 import test_sources  # noqa: E402
 
 #: What `--check` reads of the tree (changed_gate_selftests.py).
-ARM_READS = {"--check": ("crates/wz-integration-tests/tests/**", "scripts/run-ci.sh")}
+ARM_READS = {"--check": ("crates/wz-integration-tests/tests/**", "scripts/run-ci.sh", ".github/workflows/nightly.yml")}
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TEST_DIR = pathlib.Path("crates/wz-integration-tests/tests")
 RUN_CI = pathlib.Path("scripts/run-ci.sh")
+NIGHTLY = pathlib.Path(".github/workflows/nightly.yml")
 
 #: Helpers that resolve a binary Layer E does NOT build. Each names a FAMILY,
 #: not a file: the zenohd-provisioning lane builds these from the pinned
@@ -110,6 +111,23 @@ UNPROVISIONED_HELPERS = (
     "zenoh_c_oracle",
     "zenoh_c_shared_library",
 )
+
+#: What a test names to run a program on wz's build of the pico C library: the resolvers of
+#: `crates/wz-integration-tests/src/lib.rs` that return that library, a form or an arm of it, or
+#: compile a program against it, and the module of the conformance suite's upper testers, one of which is
+#: linked to it. Such a test reads fixtures no other test of the sweep does, so the lane's two halves
+#: (`HALVES`) each build what their own tests read.
+LIBRARY_NAMES = re.compile(
+    r"\b(?:wz_capi_pico_\w+|PicoLibraryForm|PicoHeaderArm|compile_pico_example_against_wz_capi\w*|pico_cdylib_\w+|upper_tester)\b"
+)
+#: The halves of the sweep: the tests whose module runs a program on wz's pico library, by itself or
+#: through a module beside it it takes from, and every other one.
+DEMO, LIBRARY = "demo", "library"
+HALVES = (DEMO, LIBRARY)
+#: The half a hosted job runs, as its `env` states it.
+HALF_RUN = re.compile(r"^\s+WZ_E_PART:\s*(\S+)\s*$", re.M)
+#: A module beside this one a test's code takes from (`super::coop_peer_to_pico::...`).
+SIBLING = re.compile(r"\b(?:super|crate::files)::(\w+)")
 
 #: The sweep line is found by the crate it runs, so a rename of the lane
 #: function cannot hide it.
@@ -252,12 +270,46 @@ def attributes_of(raw: str, code: str) -> dict[int, list[str]]:
     return stacks
 
 
+def library_modules(root: pathlib.Path) -> set[pathlib.Path]:
+    """The test sources whose tests run a program on wz's pico library (`LIBRARY_NAMES`), each by
+    its own code or by a module beside it that does, however far."""
+    codes = {path: corpus.strip_code(path.read_text(errors="replace")) for path in test_sources.files(root / TEST_DIR)}
+    takes = {path: {path.with_name(stem + ".rs") for stem in SIBLING.findall(code)} for path, code in codes.items()}
+    found = {path for path, code in codes.items() if LIBRARY_NAMES.search(code)}
+    while grown := {path for path, beside in takes.items() if beside & found} - found:
+        found |= grown
+    return found
+
+
+def half_modules(root: pathlib.Path) -> dict[str, set[str]]:
+    """The modules of the sweep's selected tests, as libtest's filters name them, by half. ValueError
+    where one name is in both: a filter would take a half's tests into the other."""
+    selected, _, _ = scan(root)
+    library = library_modules(root)
+    halves: dict[str, set[str]] = {half: set() for half in HALVES}
+    for name, path, spelled in selected:
+        halves[LIBRARY if path in library else DEMO].add(spelled.removesuffix(name))
+    both = sorted(halves[DEMO] & halves[LIBRARY])
+    if both:
+        raise ValueError(f"module(s) of both halves of the sweep: {', '.join(both)}")
+    return halves
+
+
+def halves_unrun(workflow: str) -> str | None:
+    """What is wrong with the halves the jobs of `workflow` (nightly.yml) run: each is run by one job,
+    since a half no job runs is tests that stay green by never running."""
+    run = HALF_RUN.findall(workflow)
+    if sorted(run) == sorted(HALVES):
+        return None
+    return "%s runs the half(s) %s of Layer E, not each of %s once" % (NIGHTLY, run or "none", ", ".join(HALVES))
+
+
 def scan(root: pathlib.Path):
     """`(selected, offenders)` -- both derived, neither listed."""
     text_ci = sweep_text(root)
     tokens = tokens_in(text_ci)
     form = stated_form(text_ci)
-    selected: list[tuple[str, str, str]] = []
+    selected: list[tuple[str, pathlib.Path, str]] = []
     offenders: list[tuple[str, str, str]] = []
     for path in test_sources.files(root / TEST_DIR):
         text = path.read_text(errors="replace")
@@ -277,7 +329,7 @@ def scan(root: pathlib.Path):
                 continue
             if any(tok in test_path(path, name) for tok in tokens):
                 continue
-            selected.append((name, path.name, test_path(path, name)))
+            selected.append((name, path, test_path(path, name)))
             reasons = [r for attr in attrs for r in IGNORE_REASON.findall(attr)]
             body = code[m.end():fns[at + 1].start() if at + 1 < len(fns) else len(code)]
             other_forms = sorted({w.lower() for w in FORM_NAMED.findall(body)} - {form})
@@ -291,11 +343,15 @@ def scan(root: pathlib.Path):
     return selected, offenders, tokens
 
 
-def selected_of(root: pathlib.Path, family: str) -> int:
-    """How many of the tests the sweep selects carry `family` in the name libtest runs them by:
-    the count the sweep checks its own run of that family against."""
+def selected_of(root: pathlib.Path, family: str) -> dict[str, int]:
+    """How many of the tests the sweep selects carry `family` in the name libtest runs them by, in
+    each half: the count a half checks its own run of that family against."""
     selected, _, _ = scan(root)
-    return sum(1 for _, _, path in selected if family in path)
+    library = library_modules(root)
+    counts = dict.fromkeys(HALVES, 0)
+    for _, path, spelled in selected:
+        counts[LIBRARY if path in library else DEMO] += family in spelled
+    return counts
 
 
 def main() -> int:
@@ -306,7 +362,13 @@ def main() -> int:
     ap.add_argument(
         "--selected",
         metavar="FAMILY",
-        help="print how many selected tests carry FAMILY in their name; none is a failure",
+        help="print how many selected tests of --half carry FAMILY in their name; none in either half is a failure",
+    )
+    ap.add_argument("--half", choices=HALVES)
+    ap.add_argument(
+        "--library-modules",
+        action="store_true",
+        help="print the modules whose selected tests run a program on wz's pico library, one a line",
     )
     args = ap.parse_args()
     if args.selftest:
@@ -314,9 +376,18 @@ def main() -> int:
 
     root = pathlib.Path(args.root)
     try:
+        if args.library_modules:
+            modules = half_modules(root)
+            if not modules[LIBRARY] or not modules[DEMO]:
+                print("FAIL: a half of Layer E's sweep selects no test", file=sys.stderr)
+                return 1
+            print("\n".join(sorted(modules[LIBRARY])))
+            return 0
         if args.selected is not None:
-            count = selected_of(root, args.selected)
-            if count == 0:
+            if args.half is None:
+                ap.error("--selected takes --half")
+            counts = selected_of(root, args.selected)
+            if not any(counts.values()):
                 print(
                     "FAIL: Layer E's sweep selects no test carrying %r: a family the sweep is "
                     "asked to count has stopped being selected, or stopped being named so"
@@ -324,11 +395,16 @@ def main() -> int:
                     file=sys.stderr,
                 )
                 return 1
-            print(count)
+            print(counts[args.half])
             return 0
+        print("layer-e-oracle-scope: %s" % ", ".join(
+            "%d module(s) of the %s half" % (len(modules), half) for half, modules in half_modules(root).items()))
+        unrun = halves_unrun((root / NIGHTLY).read_text(encoding="utf-8"))
+        if unrun:
+            raise ValueError(unrun)
         selected, offenders, tokens = scan(root)
-    except SweepUnreadable as exc:
-        print("FAIL: %s" % exc)
+    except (SweepUnreadable, ValueError) as exc:
+        print("FAIL: %s" % exc, file=sys.stderr if args.library_modules or args.selected else sys.stdout)
         return 1
     print(
         "layer-e-oracle-scope: %d ignored test(s) selected after %d skip token(s); "
@@ -514,13 +590,54 @@ def selftest() -> int:
             + "#[test]\nfn a_unit_test_of_the_coop_engine() {}\n",
             encoding="utf-8")
         for family, want in (("coop_engine", 1), ("no_such_family", 0)):
-            got = selected_of(tmp, family)
+            got = sum(selected_of(tmp, family).values())
             if got != want:
                 print("  selftest FAIL  %s counted %d selected, want %d" % (family, got, want))
                 failures += 1
             else:
                 print("  selftest ok    %s: %d selected, the skipped and unignored ones not"
                       % (family, got))
+
+        # The halves: a test is the library's where its module, or a module it takes from however
+        # far, names a build of wz's pico library in its code. Red if a name in a comment decides, if
+        # what a module takes from another is missed, or if one module's name stands for two halves.
+        files = tmp / TEST_DIR / "it" / "files"
+        files.mkdir(parents=True)
+        (tmp / TEST_DIR / "it" / "main.rs").write_text("mod files;\n", encoding="utf-8")
+        (tmp / TEST_DIR / "case.rs").unlink()
+        leg = "#[test]\n" + IGN + "fn a_leg() {\n%s}\n"
+        for stem, body in (("harness", "pub fn library() { wz_capi_pico_cdylib(); }\n"),
+                           ("middle", "use super::harness::library;\n"),
+                           ("runs_it", leg % "    super::middle::go();\n"),
+                           ("names_it", leg % "    let arm = PicoHeaderArm::Local;\n"),
+                           ("says_it", leg % "    // unlike wz_capi_pico_cdylib\n")):
+            (files / (stem + ".rs")).write_text(body, encoding="utf-8")
+        got_halves = half_modules(tmp)
+        if got_halves != {DEMO: {"files::says_it::"}, LIBRARY: {"files::names_it::", "files::runs_it::"}}:
+            print("  selftest FAIL  the halves of the sweep: %r" % got_halves)
+            failures += 1
+        else:
+            print("  selftest ok    a half holds the tests that run a program on wz's pico library")
+        if selected_of(tmp, "names") != {DEMO: 0, LIBRARY: 1}:
+            print("  selftest FAIL  a family counted in the half it is not in")
+            failures += 1
+        # Red if a half no job runs, or two do, is passed.
+        jobs = ["  a:\n    env:\n      WZ_E_PART: demo\n", "  b:\n    env:\n      WZ_E_PART: library\n"]
+        if halves_unrun("".join(jobs)) is not None or not all(map(halves_unrun, (jobs[0], jobs[0] * 2, ""))):
+            print("  selftest FAIL  the halves the hosted jobs run")
+            failures += 1
+        else:
+            print("  selftest ok    each half is run by one hosted job")
+        twin = tmp / TEST_DIR / "system" / "files"
+        twin.mkdir(parents=True)
+        (twin.parent / "main.rs").write_text("mod files;\n", encoding="utf-8")
+        (twin / "names_it.rs").write_text(leg % "", encoding="utf-8")
+        try:
+            half_modules(tmp)
+            print("  selftest FAIL  one module name in both halves passed")
+            failures += 1
+        except ValueError:
+            print("  selftest ok    one module name in both halves is refused")
 
         # A sweep this gate cannot find must FAIL, never pass silently.
         (tmp / RUN_CI).write_text("layer_e() { echo nothing; }\n", encoding="utf-8")

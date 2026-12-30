@@ -20085,13 +20085,21 @@ layer_e_ap_demo_round_trip() {
         _pico_fixture_lacks "Layer E" || return 1
         return 0
     fi
-    # A LEG LEDGER. The lane has three halves that read nothing of each other: the tokio
-    # engine's builds and its sweep, the defconfig's resolution, and the cooperative engine's
-    # builds and its sweep. Each step used to stop the lane at its first red, so a defect in one
-    # half hid every defect after it: from 2026-11-26 to 11-30 four reds surfaced one at a time,
-    # each only once the one before it was repaid (the defconfig comparison, a second panic
-    # handler, a missing clang, a wildcard subscriber held to an extension). Each leg now runs
-    # whatever its siblings did, and skips only when a leg whose output it reads did not pass.
+    # TWO HALVES that read nothing of each other, each a hosted job (`WZ_E_PART`), so that a job
+    # builds what its own tests read: `demo`, the wz binaries and the tests that drive them against
+    # zenoh-pico's programs, and `library`, wz's builds of the pico C library, the programs linked
+    # to them and the defconfig they are configured by. Which test is whose is derived from what its
+    # module calls (`layer_e_oracle_scope_gate.py`, `LIBRARY_NAMES`), so a new test names no half.
+    local part="${WZ_E_PART:-all}"
+    case "$part" in
+        all | demo | library) ;;
+        *)
+            echo "  E FAIL: WZ_E_PART=$part is none of all, demo, library" >&2
+            return 1
+            ;;
+    esac
+    # A LEG LEDGER: each leg runs whatever its siblings did, and skips only when a leg whose output
+    # it reads did not pass, so a red of one half never hides one of the other.
     _runci_legs_open E || return 1
     _e_build_wz_binaries() {
         # The demo every test of the sweep that spawns one names (`wz_ap_demo_binary_with`), made
@@ -20364,9 +20372,17 @@ layer_e_ap_demo_round_trip() {
         # refuses a family it selects none of, and the sweep must pass exactly that many, so a
         # renamed form or a feature that compiles the forms out is a failure and not a smaller pass.
         # libtest names each test it runs only when it is not quiet, so the sweep is not.
-        local coop_legs out coop_ran
-        coop_legs="$(python3 scripts/lib/layer_e_oracle_scope_gate.py --selected coop_engine)" || return 1
-        out="$(_runci_guarded_test "E the cooperative sweep" cargo test -p wz-integration-tests --no-fail-fast -- --ignored \
+        # The one sweep of both halves: the library's runs the modules the gate names, the demo's
+        # every module but those, both under the one `--skip` list.
+        local half="$1" label="$2" modules module coop_legs out coop_ran
+        local -a of_half=()
+        modules="$(python3 scripts/lib/layer_e_oracle_scope_gate.py --library-modules)" || return 1
+        while read -r module; do
+            [[ "$half" == library ]] || of_half+=(--skip)
+            of_half+=("$module")
+        done <<<"$modules"
+        coop_legs="$(python3 scripts/lib/layer_e_oracle_scope_gate.py --selected coop_engine --half "$half")" || return 1
+        out="$(_runci_guarded_test "$label" cargo test -p wz-integration-tests --no-fail-fast -- --ignored "${of_half[@]}" \
             --skip wz_e2e_ --skip multicast --skip zenohd --skip wz_router --skip wz_peer \
             --skip wz_storage_host --skip zenoh_ext --skip inert --skip apfull \
             --skip wz_plugin --skip capi_c --skip analyzer --skip zenoh_zget \
@@ -20378,7 +20394,7 @@ layer_e_ap_demo_round_trip() {
             --skip every_library_ --skip one_call_builds_every_upper_tester 2>&1 | tee /dev/stderr)" || return 1
         coop_ran="$(awk '/^test [^ ]*coop_engine[^ ]* \.\.\. ok$/ { n++ } END { print n + 0 }' <<<"$out")"
         if [[ "$coop_ran" != "$coop_legs" ]]; then
-            echo "  E FAIL: the sweep passed ${coop_ran} cooperative form(s) of a leg, and the gate that reads its --skip list derives ${coop_legs}"
+            echo "  E FAIL: the sweep of the $half half passed ${coop_ran} cooperative form(s) of a leg, and the gate that reads its --skip list derives ${coop_legs}"
             return 1
         fi
     }
@@ -20439,13 +20455,18 @@ layer_e_ap_demo_round_trip() {
     # here, as Layer C1st does (the script is idempotent and hash-pinned): it lives in the
     # checkout's target/, so a checkout the lane runs in for the first time (a build machine's
     # slot) has none, and the lane failed there before it built anything.
-    _runci_leg kconfiglib -- bash scripts/provision-kconfiglib.sh >/dev/null
-    _runci_leg wz-binaries -- _e_build_wz_binaries
-    _runci_leg coop-reference --after kconfiglib -- pico_build_coop_reference
-    _runci_leg defconfig --after kconfiglib -- _e_defconfig_is_the_default_arm
-    _runci_leg coop-arms --after kconfiglib -- _e_build_coop_arms
-    _runci_leg sweep --after wz-binaries,coop-reference,coop-arms -- _e_sweep
-    _runci_leg coop-sweep --after coop-reference,coop-arms -- _e_coop_sweep
+    if [[ "$part" != library ]]; then
+        _runci_leg wz-binaries -- _e_build_wz_binaries
+        _runci_leg sweep --after wz-binaries -- _e_sweep demo "E the cooperative sweep"
+    fi
+    if [[ "$part" != demo ]]; then
+        _runci_leg kconfiglib -- bash scripts/provision-kconfiglib.sh >/dev/null
+        _runci_leg coop-reference --after kconfiglib -- pico_build_coop_reference
+        _runci_leg defconfig --after kconfiglib -- _e_defconfig_is_the_default_arm
+        _runci_leg coop-arms --after kconfiglib -- _e_build_coop_arms
+        _runci_leg library-sweep --after coop-reference,coop-arms -- _e_sweep library "E the pico library sweep"
+        _runci_leg coop-sweep --after coop-reference,coop-arms -- _e_coop_sweep
+    fi
     _runci_legs_close
 }
 
