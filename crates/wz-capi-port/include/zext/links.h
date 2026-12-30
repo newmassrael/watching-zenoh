@@ -1329,8 +1329,10 @@ typedef struct zext_endpoint_facts_t {
  * that was up and went is told by its own event and counts as no failed try.
  * Z_OK; ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for a struct_size
  * short of the struct; ZEXT_ERR_NOT_FOUND for a slot the session has no
- * endpoint in; ZEXT_ERR_SESSION_CLOSED for a closed session. out is written
- * only with Z_OK. Since revision @abi-revision(call-cause).
+ * endpoint in; ZEXT_ERR_SESSION_CLOSED for a session the program closed. A
+ * session that closed by itself, as a client does whose endpoints came to no
+ * link, answers until the program closes it. out is written only with Z_OK.
+ * Since revision @abi-revision(call-cause).
  * Requires: call-cause. Stable. */
 #if defined(ZEXT_FEATURE_CALL_CAUSE) && ZEXT_FEATURE_CALL_CAUSE == 1
 ZEXT_API z_result_t ZEXT_CALL

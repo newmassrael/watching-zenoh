@@ -92,6 +92,13 @@ impl EndpointRefusal {
         }
     }
 
+    /// The refusal as the library's log tells it, its endpoint left out: the word of why, then in
+    /// parentheses what its link was told of the handshake's end where that says more, such as a
+    /// peer that closed it for want of room and not of right.
+    pub const fn told(&self) -> EndpointRefusalTold<'_> {
+        EndpointRefusalTold(self)
+    }
+
     /// The refusal as a program prints it, `text` being its endpoint's: the text of the row the
     /// refusal names in the config the session was opened with, the text the program named for
     /// one named apart, empty for none.
@@ -438,6 +445,21 @@ impl Refusal {
     }
 }
 
+/// An endpoint's refusal as the log tells it ([`EndpointRefusal::told`]).
+#[derive(Debug, Clone, Copy)]
+pub struct EndpointRefusalTold<'a>(&'a EndpointRefusal);
+
+impl core::fmt::Display for EndpointRefusalTold<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.0.why.cause())?;
+        #[cfg(feature = "call-cause")]
+        if self.0.cause.kind != self.0.why.link_cause().kind {
+            write!(f, " ({})", self.0.cause)?;
+        }
+        Ok(())
+    }
+}
+
 /// The refusal with its endpoint named by its row ([`EndpointAt`]); [`EndpointRefusal::reads_as`]
 /// reads it with the endpoint's text.
 impl core::fmt::Display for EndpointRefusal {
@@ -771,6 +793,35 @@ mod tests {
 
     use super::*;
     use std::string::ToString;
+
+    /// A handshake the peer closed is told in the log with what the Close said: a full peer apart
+    /// from one that refused this node, whose word is one, and one that ended for what its word
+    /// says is told by the word alone. Turned red by a cause left out, or one written twice.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn a_peers_close_is_told_with_what_it_said() {
+        let closed = Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer);
+        let told = |reason: CloseReason| {
+            let cause = closed.handshake_cause(HandshakeTold {
+                peer_close: Some(reason as u8),
+                ..HandshakeTold::default()
+            });
+            EndpointRefusal::new(EndpointAt::Dial(0), closed)
+                .told_as(cause)
+                .told()
+                .to_string()
+        };
+        assert_eq!(
+            told(CloseReason::MaxSessions),
+            "handshake_closed_by_peer (the peer is full (native 3))"
+        );
+        assert_eq!(
+            told(CloseReason::Invalid),
+            "handshake_closed_by_peer (refused by the peer (native 2))"
+        );
+        let alone = EndpointRefusal::new(EndpointAt::Dial(0), closed);
+        assert_eq!(alone.told().to_string(), "handshake_closed_by_peer");
+    }
 
     /// A refusal reads as its endpoint's text, read where it is reported from the config's row it
     /// names, then why: the text cut at the last whole character within a row's length, so one
