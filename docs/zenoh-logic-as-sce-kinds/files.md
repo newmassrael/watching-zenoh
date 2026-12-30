@@ -317,6 +317,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/open/ahead.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/open/region.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/owed.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/owed_finals.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/own_msg.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/parked.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/path_tasks.rs` | S7 | |
@@ -409,6 +410,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/heard_to_end.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/heard_to_end/after_a_loss/asked_again.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/heard_to_end/after_a_loss/last_word.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/heard_to_end/after_a_loss/lost_number.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/keeps_between.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_dtls.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/key_at_first_match.rs` | excluded: test | Test-only file by its name. |

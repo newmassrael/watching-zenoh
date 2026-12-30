@@ -1291,8 +1291,10 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
                     sn: head.sn,
                 },
             ));
-            // The gates stand where the Open seeded them, but the peer's first frame has been.
-            if crate::sn::GAPS_ARE_REACTED_TO {
+            // The gates stand where the Open seeded them, but the peer's first frame has been. A link
+            // that may bring a frame late asks no such thing of the Open, and reads it for another
+            // (`SessionLinkActions::brings_late_keys`).
+            if crate::sn::GAPS_ARE_REACTED_TO && read_for.actions.link.brings_each_once() {
                 read_for
                     .actions
                     .with_facts(|facts| facts.handshake.peer_said = Said::Nothing);
@@ -2699,6 +2701,10 @@ fn end_by<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?
 /// none, so a receive reads records with one reader whether it lends them or not. A walk that
 /// fails cannot say where the records end, and answers all of it, as a frame whose records do not
 /// decode is read no further.
+///
+/// `late` is the frame's head where a key it declares may be news
+/// ([`SessionLinkActions::brings_late_keys`]): `on_event` is told each such declaration
+/// ([`EventSink::late_key`](crate::driver_loop::EventSink::late_key)), and of no other record.
 // Out of line: no Frame of the traffic is dropped, and the walk it makes is as large as the one that
 // reads a Frame.
 #[cfg(feature = "codec-frame")]
@@ -2707,22 +2713,26 @@ fn end_by<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?
 fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
     rules: crate::ext_admit::ChainRules,
     payload: &[u8],
+    late: Option<crate::peer_row::RxHead>,
     on_event: &mut F,
 ) -> usize {
     // Records stepped over are no records received: none is counted.
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+    let (sn, priority) = late.map_or((0, crate::qos::Priority::DEFAULT), |head| {
+        (head.sn, head.priority)
+    });
     let mut walk = crate::driver_loop::LentWalk::new(
         rules,
         payload,
         true,
-        0,
-        crate::qos::Priority::DEFAULT,
+        sn,
+        priority,
         false,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut uncounted,
     )
-    .unlent();
+    .unlent(late.is_some());
     on_event
         .walk_lent(&mut walk)
         .map_or(payload.len(), |(read, _)| read)
@@ -2784,9 +2794,12 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
             // `impl<R: BacktrackableReader> Drop for FrameReader<'_, R> {`).
             HeadAdmission::Dropped => {
                 core::hint::cold_path();
+                let late = Some(gates.head)
+                    .filter(|head| read_for.actions.brings_late_keys(read_for.peer, *head));
                 let end = records_at.saturating_add(pass_over_records(
                     read_for.actions.chain_rules(),
                     unit.get(records_at..).unwrap_or_default(),
+                    late,
                     on_event,
                 ));
                 return (end, false);
@@ -5046,8 +5059,12 @@ mod walk_admission_tests {
             handed: 0,
             told: 0,
         };
-        let read =
-            super::pass_over_records(crate::ext_admit::ChainRules::BUILD, &payload, &mut host);
+        let read = super::pass_over_records(
+            crate::ext_admit::ChainRules::BUILD,
+            &payload,
+            None,
+            &mut host,
+        );
         assert_eq!(read, records, "the walk ends where the KeepAlive starts");
         assert_eq!(
             (host.asked, host.handed, host.told),

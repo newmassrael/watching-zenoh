@@ -1750,7 +1750,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         ))]
         let peer_table = peers
             .subscribers
-            .mapping_spaces_over(&peers.keys, self.tables.own_space());
+            .mapping_spaces_over(&peers.keys, self.tables.own_space())
+            .in_declarations();
         #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
         let own_tables = &self.tables;
         #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
@@ -1909,7 +1910,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             record,
             peers
                 .subscribers
-                .mapping_spaces_over(&peers.keys, self.tables.own_space()),
+                .mapping_spaces_over(&peers.keys, self.tables.own_space())
+                .in_declarations(),
             answers,
         );
         #[cfg(all(
@@ -1925,6 +1927,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 peers
                     .subscribers
                     .mapping_spaces_over(&peers.keys, self.tables.own_space())
+                    .in_declarations()
                     .from_sender(record.sender()),
                 self.tables.queryables(),
                 answers,
@@ -2020,7 +2023,10 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             if !taken.ahead.tokens {
                 let (own, subscribers) = self.tables.liveliness_mut();
                 let face = peers.face_link();
-                let spaces = peers.subscribers.mapping_spaces_over(&peers.keys, own);
+                let spaces = peers
+                    .subscribers
+                    .mapping_spaces_over(&peers.keys, own)
+                    .in_declarations();
                 let mut tokens = crate::table_view::TableViewMut::from_set(
                     &mut peers.remote,
                     crate::table_view::SetLent::new(&peers.keys, face),
@@ -2198,9 +2204,14 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     ) {
         if !taken.replies {
             requesters.dispatch_record(record, || {
-                peers
+                let spaces = peers
                     .subscribers
-                    .mapping_spaces_over(&peers.keys, self.tables.own_space())
+                    .mapping_spaces_over(&peers.keys, self.tables.own_space());
+                #[cfg(feature = "codec-declare")]
+                if record.declare().is_some() {
+                    return spaces.in_declarations();
+                }
+                spaces
             });
         }
     }

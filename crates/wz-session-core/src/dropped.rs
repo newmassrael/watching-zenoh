@@ -8,7 +8,8 @@
 //! what follows it in its frame goes with it; and a reply, or the end of the replies, to a request
 //! no query of the session waits for. A third is read and not kept: a declaration the rows of the
 //! face have no place for. So is an Interest past those a session keeps of a peer, whose
-//! publisher is told that a subscriber stands. And a query past those a session keeps unanswered is handed to no
+//! publisher is told that a subscriber stands. A message that names its key by a number whose
+//! declaration never came is handed to nobody. And a query past those a session keeps unanswered is handed to no
 //! queryable, its requester answered with an error. A node past the members a session holds of a
 //! group is heard no further, and a message sent in fragments that finds no buffer to rejoin in, or
 //! is longer than the longest the session rejoins, is lost: its sender cannot know the bound and is
@@ -58,6 +59,9 @@ pub enum Dropped {
     /// A key the peer declared by an id, which found no room: the peer's rows or those its session's
     /// peers share are full, the keys' arena is, or the key is longer than one a session keeps.
     KeyId,
+    /// A message that names its key by this number, which the peer is not known to have said the key
+    /// of.
+    KeyNumber(crate::wire_id::ExprId),
     /// A put or a query on a key of this many bytes, named by an id with more after it, past the
     /// longest a session composes ([`PEER_KEYEXPR_BYTES`](crate::caps::PEER_KEYEXPR_BYTES)).
     KeyLength(usize),
@@ -156,6 +160,10 @@ impl core::fmt::Display for Dropped {
                  SESSION_MAX_PEER_KEYEXPR_ALIASES, KEY_ARENA_BYTES or too long a key): messages \
                  that name it are dropped",
             ),
+            Self::KeyNumber(number) => write!(
+                f,
+                "drops the values of number {number}, whose key it does not know"
+            ),
             Self::KeyLength(len) => write!(
                 f,
                 "dropped a put or a query on a key of {len} bytes, past the longest a session reads \
@@ -241,8 +249,8 @@ impl DroppedLog {
                 Dropped::Declaration(DeclKind::Subscriber) => (3, false),
                 Dropped::Declaration(DeclKind::Queryable) => (4, false),
                 Dropped::Declaration(DeclKind::Token) => (5, false),
-                // One count, as both are keys past what a session holds of a peer.
-                Dropped::KeyId | Dropped::KeyLength(_) => (6, false),
+                // One count, as each is a key the session does not hold of its peer.
+                Dropped::KeyId | Dropped::KeyNumber(_) | Dropped::KeyLength(_) => (6, false),
                 Dropped::Query(_) => (7, false),
                 Dropped::Interest => return Some(1),
                 Dropped::Fragments | Dropped::Overlong => {
@@ -303,7 +311,7 @@ mod tests {
         let mut log = DroppedLog::default();
         let answers = [kind(0x17), Dropped::Reply(999), Dropped::RepliesEnd(999)];
         let refused = REFUSED.into_iter().chain([
-            Dropped::KeyId,
+            Dropped::KeyNumber(9),
             Dropped::Query(999),
             Dropped::Fragments,
             Dropped::Overlong,

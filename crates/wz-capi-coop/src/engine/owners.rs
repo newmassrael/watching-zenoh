@@ -718,6 +718,21 @@ impl Owned {
         self.on.is_some()
     }
 
+    /// The face's read slot was found held by another thread, the face's link of generation `link`:
+    /// the turn it was due stays owed where the wait or an earlier turn asked it (`came`), and the
+    /// set lets go of the link until that turn holds it again, as it would find it ready at every
+    /// wait while the holder is yet to run.
+    pub(crate) fn left_to_the_holder(&mut self, link: u16, came: bool, set: &AnySet) {
+        if !came {
+            return;
+        }
+        self.owed = true;
+        self.room = false;
+        if let Some(on) = self.on.take().filter(|_| self.link == link) {
+            set.let_go(on);
+        }
+    }
+
     /// Hold the link no more: the socket the set held was closed and another has its number.
     #[cfg(feature = "group")]
     pub(crate) fn forget(&mut self) {
@@ -1952,10 +1967,15 @@ impl OwnerPool {
 
     /// Tell the owner `member` its share changed, and end its wait.
     fn tell(&self, member: usize) {
+        self.move_share(member);
+        self.wake(member);
+    }
+
+    /// The share of the owner `member` changed, which it reads at its next turn.
+    fn move_share(&self, member: usize) {
         if let Some(shares) = self.place(member).map(|place| &place.share) {
             shares.fetch_add(1, Ordering::Release);
         }
-        self.wake(member);
     }
 
     /// End the wait of the owner `member`: what was armed for one of its faces from another thread
@@ -1990,8 +2010,9 @@ impl OwnerPool {
 
     /// Give row `at` of the run `run` of `of`'s session to the owner holding the fewest faces,
     /// one of those the session's start made (`Self::open_owners`): the row is marked that
-    /// owner's and the owner told, which takes the row in (`Self::sync`) and holds its link in its
-    /// set at its first turn of it. `of`'s `reach` holds the session for the pool while one of its
+    /// owner's and its share moved, at which it takes the row in (`Self::sync`) and holds its link in
+    /// its set at its first turn of it. It is not woken: the caller holds the face's read slot, and
+    /// wakes it once it let go of that (`Session::give_owner`). `of`'s `reach` holds the session for the pool while one of its
     /// faces is owned. `false` where no owner runs or the session has no place for the run
     /// (`seat_run`): the face stays with the seat.
     pub(crate) fn give(&'static self, of: SessionReach<'_>, run: usize, at: usize) -> bool {
@@ -2012,7 +2033,7 @@ impl OwnerPool {
         }
         owners.give(at, RowOwner::new(member, run));
         drop(state);
-        self.tell(member);
+        self.move_share(member);
         true
     }
 
@@ -3288,6 +3309,13 @@ mod tests {
                     run,
                     at,
                 )
+                && {
+                    // As the seat does once it let go of the face's slot.
+                    if let Some(member) = self.owners.owner_of(at) {
+                        pool.wake(member);
+                    }
+                    true
+                }
         }
     }
 
@@ -4984,6 +5012,8 @@ mod tests {
         #[derive(Default)]
         struct ModelSet {
             held: std::sync::Mutex<Vec<WaitOn>>,
+            /// A wake no wait took yet.
+            woken: AtomicBool,
         }
 
         impl ModelSet {
@@ -5009,7 +5039,9 @@ mod tests {
                 self.held.lock().unwrap().retain(|held| *held != on);
             }
 
-            fn wake(&self) {}
+            fn wake(&self) {
+                self.woken.store(true, Ordering::Release);
+            }
 
             fn wait(&self, _keys: &mut [usize], _timeout_ms: u32) -> usize {
                 unreachable!("each test turns its owners itself")
@@ -5245,6 +5277,42 @@ mod tests {
                 assert!(
                     holds(&owner, 1) && sets[0].holds(WaitOn::Socket(1)),
                     "CONTROL: the turn after the give holds the row"
+                );
+            });
+        }
+
+        /// A row given under its read slot, its owner woken once the slot is let go of, as the seat
+        /// gives it (`Session::give_owner`), beside an owner that turned before the wake and one that
+        /// took the wake for its turn: the owner holds the row, or a wake is left that ends its next
+        /// wait, whose turn holds it. Turned red by a wake made before the slot is let
+        /// go of: in some schedule the turn the wake asked for finds the slot held and none is left.
+        #[test]
+        fn an_owner_given_a_row_under_its_slot_holds_it_or_is_yet_to_be_woken() {
+            check_with(search(), || {
+                let (pool, sets, session) = owners_made(1);
+                let mut owner = OwnerLoop::new(0);
+                turn(pool, &mut owner);
+                let took = || sets[0].woken.swap(false, Ordering::AcqRel);
+                scope(|threads| {
+                    let seat = threads.spawn(|| {
+                        assert!(session.take_slot(1), "CONTROL: the row is no owner's yet");
+                        assert!(give(pool, &session, 1), "an owner runs for the row");
+                        session.let_slot_go(1);
+                        pool.wake(0);
+                    });
+                    let turning = threads.spawn(|| {
+                        took();
+                        turn(pool, &mut owner);
+                    });
+                    seat.join();
+                    turning.join();
+                });
+                if took() {
+                    turn(pool, &mut owner);
+                }
+                assert!(
+                    holds(&owner, 1),
+                    "the owner waits with no wake to come for a row it does not hold"
                 );
             });
         }

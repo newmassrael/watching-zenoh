@@ -5,12 +5,18 @@
 //! `query_timeout_ms`, or that the end of its link cuts, over the simulated world: every value is
 //! heard once, for as long as they keep coming.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::*;
 use crate::advanced::{
     ze_advanced_subscriber_declare_background_sample_miss_listener, ze_advanced_subscriber_loan,
     ze_advanced_subscriber_move, ze_declare_advanced_subscriber, ze_owned_advanced_subscriber_t,
     ze_undeclare_advanced_subscriber, zext_advanced_subscriber_get_losses,
     zext_advanced_subscriber_losses_t,
+};
+use crate::pubsub::{z_timestamp_new, z_timestamp_t};
+use crate::query::{
+    z_query_reply, z_query_reply_err, z_query_reply_options_default, z_query_reply_options_t,
 };
 use crate::sample_miss::{ze_miss_t, ze_moved_closure_miss_t, ze_owned_closure_miss_t};
 use crate::sim_world::Fault;
@@ -446,5 +452,127 @@ fn a_history_that_stops_is_told_once() {
         };
         assert_eq!((came.told, came.lost), (told, lost), "{of:?}: {came:?}");
         assert_eq!((came.twice, came.back), (0, 0), "{of:?}");
+    }
+}
+
+/// A node that answers for a history, each query with the first of its values and an error after it: it
+/// has the rest, and gives it from the second query on where it `heals`.
+struct Faulty {
+    heals: bool,
+    asked: AtomicUsize,
+    /// The times of its three values.
+    stamps: [z_timestamp_t; 3],
+}
+
+unsafe extern "C" fn answers_faulty(query: *const z_loaned_query_t, context: *mut c_void) {
+    const FAULTY: &CStr = c"demo/faulty";
+    let faulty = &*context.cast_const().cast::<Faulty>();
+    let whole = faulty.asked.fetch_add(1, Ordering::SeqCst) != 0 && faulty.heals;
+    let bytes = |of: &[u8]| {
+        let mut payload: z_owned_bytes_t = core::mem::zeroed();
+        assert_eq!(
+            z_bytes_copy_from_buf(&mut payload, of.as_ptr(), of.len()),
+            Z_OK
+        );
+        payload
+    };
+    let given = if whole { 3 } else { 1 };
+    for (value, stamp) in (1..).zip(&faulty.stamps[..given]) {
+        let mut stamp = *stamp;
+        let mut options: z_query_reply_options_t = core::mem::zeroed();
+        z_query_reply_options_default(&mut options);
+        options.timestamp = &mut stamp;
+        let (key, mut payload) = (view(FAULTY), bytes(&[value]));
+        let replied = z_query_reply(
+            query,
+            z_view_keyexpr_loan(&key),
+            z_bytes_move(&mut payload),
+            &options,
+        );
+        assert_eq!(replied, Z_OK);
+    }
+    if !whole {
+        let mut payload = bytes(b"no more of it");
+        let replied = z_query_reply_err(query, z_bytes_move(&mut payload), core::ptr::null());
+        assert_eq!(replied, Z_OK);
+    }
+}
+
+/// A history one of whose answerers says an error is not whole, though every query of it ends: it is
+/// asked for once more, each value heard once and in order, and given up, counted once, where that
+/// answer is the same again. Turned red by an error that is nothing to the subscriber
+/// (`PicoReply::hand`), or by a history asked for on and on, or given up with no word.
+#[test]
+fn a_history_an_answerer_says_an_error_of_is_not_whole() {
+    for heals in [true, false] {
+        // SAFETY: the handles are of this frame, over sessions of the world's, let go of below; what the
+        // queryable lends outlives the world's end.
+        unsafe {
+            let world = World::moving(STEP_MS);
+            let serving = world.listening();
+            let mut now: z_timestamp_t = core::mem::zeroed();
+            let stamped = z_timestamp_new(&mut now, z_session_loan(serving.place()));
+            assert_eq!(stamped, Z_OK);
+            let faulty = Box::new(Faulty {
+                heals,
+                asked: AtomicUsize::new(0),
+                stamps: [3, 2, 1].map(|before: u64| z_timestamp_t {
+                    time: now.time - (before << 32),
+                    ..now
+                }),
+            });
+            let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+            let context = core::ptr::from_ref(&*faulty).cast_mut().cast();
+            let made = z_closure_query(&mut closure, Some(answers_faulty), None, context);
+            assert_eq!(made, Z_OK);
+            let key = view(c"demo/faulty/@adv/**");
+            let declared = z_declare_background_queryable(
+                z_session_loan(serving.place()),
+                z_view_keyexpr_loan(&key),
+                z_closure_query_move(&mut closure),
+                core::ptr::null(),
+            );
+            assert_eq!(declared, Z_OK);
+            let asking = world.dialling();
+            world.turns_to_rest();
+
+            let heard = Heard::default();
+            let mut options: ze_advanced_subscriber_options_t = core::mem::zeroed();
+            ze_advanced_subscriber_options_default(&mut options);
+            options.history.is_enabled = true;
+            let mut closure = z_moved_closure_sample_t {
+                _this: z_owned_closure_sample_t {
+                    context: Arc::into_raw(Arc::clone(&heard)).cast_mut().cast(),
+                    call: Some(on_heard),
+                    drop: Some(on_heard_done),
+                },
+            };
+            let key = view(c"demo/faulty");
+            let mut subscriber: ze_owned_advanced_subscriber_t = core::mem::zeroed();
+            let declared = ze_declare_advanced_subscriber(
+                z_session_loan(asking.place()),
+                &mut subscriber,
+                z_view_keyexpr_loan(&key),
+                &mut closure,
+                &mut options,
+            );
+            assert_eq!(declared, Z_OK);
+            world.turns_to_rest();
+
+            let mut losses = zext_advanced_subscriber_losses_t {
+                struct_size: size_of::<zext_advanced_subscriber_losses_t>(),
+                ..core::mem::zeroed()
+            };
+            let subscribed = ze_advanced_subscriber_loan(&subscriber);
+            let told = zext_advanced_subscriber_get_losses(subscribed, &mut losses);
+            assert_eq!(told, Z_OK);
+            let on: &[&[u8]] = if heals { &[&[1], &[2], &[3]] } else { &[&[1]] };
+            assert_eq!(*heard.lock().expect("no test failed in it"), on);
+            assert_eq!(losses.unattributed, u64::from(!heals));
+            assert_eq!(faulty.asked.load(Ordering::SeqCst), 2, "once more, alone");
+            let moved = ze_advanced_subscriber_move(&mut subscriber);
+            assert_eq!(ze_undeclare_advanced_subscriber(moved), Z_OK);
+            world.end([asking, serving]);
+        }
     }
 }

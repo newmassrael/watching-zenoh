@@ -91,7 +91,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, feature = "std"))]
         held.0.delivery.counts.counted_push(lookups);
         let Some(sample) = sample else {
-            return;
+            return self.push_unread(held, face, record);
         };
         // The payload lies in the buffer the link lent it from: a subscriber that keeps it takes a
         // share of that buffer.
@@ -142,7 +142,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let sender = record.sender();
         let Some(len) = held.0.hand().composed_key_len(face, sender, &parts) else {
-            return;
+            return self.key_unread(&mut held.0, face, sender, &parts);
         };
         if len > LongKeyexprRow::CAPACITY {
             super::super::dropped::tell(
@@ -178,7 +178,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, feature = "std"))]
         held.0.delivery.counts.counted_push(lookups);
         let Some(owned) = owned else {
-            return;
+            return self.push_unread(held, face, record);
         };
         // The projection's key is resolved apart from the peer's table: no plan is read for it.
         let mut sample = owned.record();
@@ -199,6 +199,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_two_ways)]
             record,
         );
+    }
+
+    /// The Push `record` of face `face` was handed to nobody, read under `held`: what its key was
+    /// named by is told where that is why ([`Session::key_unread`]).
+    #[cold]
+    #[inline(never)]
+    fn push_unread(
+        &self,
+        mut held: LiveCore<'_, L, C, Abi>,
+        face: HeldFace,
+        record: &InPlaceRecord<'_, '_>,
+    ) {
+        if let Some(parts) = record.push_key() {
+            self.key_unread(&mut held.0, face, record.sender(), &parts);
+        }
     }
 
     /// Stamp `sample`, a received Push, where the node's clock stamps, before any subscriber is
