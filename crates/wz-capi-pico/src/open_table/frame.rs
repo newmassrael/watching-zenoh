@@ -379,6 +379,7 @@ impl<'t> Row<'t> {
     }
 
     /// Its rows.
+    #[cfg(any(feature = "entity-link-table", feature = "link-settings"))]
     pub(crate) fn rows(&self, at: usize) -> Rows<'t> {
         match self.cell(at) {
             Cell::Rows(rows) => rows,
@@ -636,6 +637,7 @@ pub(crate) enum Put<'p> {
     Word(u32),
     Long(u64),
     Raw(&'p [u8]),
+    #[cfg(any(feature = "entity-link-table", feature = "link-settings"))]
     Rows(&'p dyn Fn(&mut Out)),
 }
 
@@ -731,6 +733,7 @@ impl Out {
                     (Put::Word(word), Kind::Word) => out.word(word),
                     (Put::Long(long), Kind::Long) => out.push(&long.to_le_bytes()),
                     (Put::Raw(raw), Kind::Raw) => out.counted(&[raw]),
+                    #[cfg(any(feature = "entity-link-table", feature = "link-settings"))]
                     (Put::Rows(write), Kind::Rows(within)) => {
                         out.fields = within;
                         out.sized(write);
