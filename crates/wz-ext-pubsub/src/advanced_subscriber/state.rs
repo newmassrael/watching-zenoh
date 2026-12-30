@@ -2592,8 +2592,8 @@ pub struct State {
     patience_ms: u32,
     #[cfg(feature = "engine-host")]
     heard_by: u64,
-    /// The low bits of the instant of the last answer, or of the last get asked where none came since
-    /// ([`Self::is_quiet`]).
+    /// The low bits of the instant of the last sample, an answer's or a live one, or of the last get
+    /// asked where none came since ([`Self::is_quiet`]).
     #[cfg(feature = "engine-host")]
     stirred: u32,
     /// What is so of [`Self::UNHEARD`] and the marks after it.
@@ -3450,13 +3450,14 @@ impl State {
         }
         #[cfg(feature = "engine-host")]
         let waits_until = now_ms.saturating_add(u64::from(self.patience_ms));
-        #[cfg(feature = "engine-host")]
-        if !live {
-            self.stirred = now_ms as u32;
-        }
         // A live sample there is no room for ends a wait nothing is on its way for.
         #[cfg(feature = "engine-host")]
         let quiet = live && self.is_quiet(now_ms);
+        // An answer comes behind what its link carries before it.
+        #[cfg(feature = "engine-host")]
+        {
+            self.stirred = now_ms as u32;
+        }
         #[cfg(not(feature = "engine-host"))]
         let quiet = false;
         // Only a second get brings again what went on for the room.
@@ -4891,8 +4892,10 @@ impl State {
         self.unheard.set(Self::ASKED, before);
     }
 
-    /// Whether nothing is on its way at `now_ms` of what the sources wait for: no answer came for longer
-    /// than one that comes is ever silent between two of its samples, nor was a get asked since.
+    /// Whether nothing is on its way at `now_ms` of what the sources wait for: no sample came for longer
+    /// than an answer that comes is ever silent between two of its own, nor was a get asked since. Over a
+    /// slow link the live ones put before the answer come first, however long that takes: while they do,
+    /// the wait is over by the get's own end alone.
     #[cfg(feature = "engine-host")]
     fn is_quiet(&self, now_ms: u64) -> bool {
         const BETWEEN_MS: u32 = 1_000;
