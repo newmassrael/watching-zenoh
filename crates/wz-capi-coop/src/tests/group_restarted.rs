@@ -414,3 +414,341 @@ fn what_a_silent_node_declared_stands_where_a_join_of_it_came_late() {
         }
     }
 }
+
+/// A session that hears tokens, and what it was told of, each at its ms of [`Hears::now`].
+struct Hears {
+    turns: Turns,
+    network: Arc<Network>,
+    session: crate::EngineHold<super::group_stack::WorldMember>,
+    told: Arc<Mutex<Told>>,
+    now: Arc<Mutex<u64>>,
+    /// How many of the session's datagrams the node read.
+    read: usize,
+}
+
+/// A node that answers what it is asked, as it stands in one life at one address.
+struct Node {
+    at: &'static str,
+    /// The next number of its reliable channel.
+    next: u64,
+    holds: Option<(u64, &'static str)>,
+}
+
+impl Hears {
+    fn opens(lease_ms: u64) -> Self {
+        let turns = Turns::new(1);
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        config.groups[0].profile.lease_ms = lease_ms;
+        config.groups[0].profile.join_interval_ms = JOIN_MS;
+        let session = turns.open(&network, 1, config).expect("the member joins");
+        let told: Arc<Mutex<Told>> = Arc::default();
+        let now = Arc::new(Mutex::new(0));
+        let (into, at) = (Arc::clone(&told), Arc::clone(&now));
+        let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+            let at = *at.lock().unwrap();
+            into.lock()
+                .unwrap()
+                .push((at, sample.kind, sample.keyexpr.to_owned()));
+        });
+        session
+            .declare_entity_on_wire(
+                "demo/alive/**",
+                WireKey::literal(),
+                None,
+                ListenerAsk::liveliness_subscriber(true, sink),
+            )
+            .expect("the engine has liveliness");
+        Self {
+            turns,
+            network,
+            session,
+            told,
+            now,
+            read: 0,
+        }
+    }
+
+    fn hears(&self, node: &Node, datagram: &[u8]) {
+        hand_in_from(&self.network, 1, node.at, datagram);
+        self.turns.turn_of(3, 0);
+    }
+
+    fn passes(&mut self, ms: u64) {
+        for _ in 0..ms {
+            self.turns.turn_of(1, 1);
+            *self.now.lock().unwrap() += 1;
+        }
+        self.read = self.network.datagrams.lock().unwrap().len();
+    }
+
+    /// The node goes on for `ms` from here, and hears of the session what `deaf` leaves.
+    fn goes_on(&mut self, node: &mut Node, lease_ms: u64, ms: u64, deaf: Deaf) {
+        let mut loses = matches!(deaf, Deaf::FirstAsk);
+        for ms in 0..ms {
+            if ms % JOIN_MS == 0 {
+                let next = node.next;
+                self.hears(node, &join(lease_ms, next));
+            } else if ms % 100 == 0 {
+                self.hears(node, &[wz_session_core::wire_const::T_MID_KEEP_ALIVE]);
+            }
+            self.turns.turn_of(1, 1);
+            *self.now.lock().unwrap() += 1;
+            let mut asked = Vec::new();
+            {
+                let said = self.network.datagrams.lock().unwrap();
+                for (_, datagram) in &said[self.read..] {
+                    walk_datagram(datagram, |message| {
+                        if let Some(NetworkMessage::Interest(interest)) = message {
+                            let body = interest_body(&interest.header_c_or_f);
+                            if let Some(body) = body.filter(|_| interest.c()) {
+                                asked.push((interest.interest_id, body.to()));
+                            }
+                        }
+                    });
+                }
+                self.read = said.len();
+            }
+            let lost = match deaf {
+                Deaf::For(deaf_ms) => ms < deaf_ms,
+                Deaf::FirstAsk => !asked.is_empty() && core::mem::take(&mut loses),
+            };
+            if lost {
+                continue;
+            }
+            for (ask, tokens) in asked {
+                if let Some(held) = node.holds.filter(|_| tokens) {
+                    self.hears(node, &token(node.next, held, Some(ask)));
+                    node.next += 1;
+                }
+                let ends = fx::declare_envelope_decl_final_with_interest(ask);
+                self.hears(
+                    node,
+                    &encode_frame_with_declare(node.next, fx::stamped(ends), true),
+                );
+                node.next += 1;
+            }
+        }
+    }
+
+    /// What was told since the last time, counted from here on anew.
+    fn takes_told(&self) -> Vec<(u64, LivelinessSampleKind, String)> {
+        *self.now.lock().unwrap() = 0;
+        core::mem::take(&mut *self.told.lock().unwrap())
+    }
+}
+
+/// What of the session's asks is lost on the way to a node, from when it is met.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Deaf {
+    For(u64),
+    FirstAsk,
+}
+
+const DEAF: [Deaf; 4] = [
+    Deaf::For(0),
+    Deaf::FirstAsk,
+    Deaf::For(4_000),
+    Deaf::For(60_000),
+];
+
+impl Deaf {
+    /// By when a node that answers was asked in the hearing of it, the lease being `lease_ms`.
+    fn heard_by(self, lease_ms: u64) -> u64 {
+        match self {
+            Self::For(0) => SOON_MS,
+            Self::FirstAsk => lease_ms / 4 + SOON_MS,
+            Self::For(ms) if ms < lease_ms => ms + lease_ms / 4 + SOON_MS,
+            Self::For(ms) => ms + lease_ms.max(JOIN_MS) + SOON_MS,
+        }
+    }
+}
+
+/// A member that stood still past its lease, and is heard again in the life it said its token in, is
+/// told there again within a lease of it whatever of the asks is lost, and once; one that took the
+/// token back as it stood still is told gone, where it was told there, as soon as it answers. The
+/// CONTROL is its going, told as its lease ends. Turned red by a member asked at its JOINs
+/// (`MulticastDispatcher::note_joined`), by one asked a number of times alone (`AskAgain::APART`), or
+/// by a loss that lets go of the rows (`TokenNews::keeps`).
+#[test]
+fn what_a_member_heard_again_declared_is_there_again_within_a_lease() {
+    let mut wrong = Vec::new();
+    for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
+        for deaf in DEAF {
+            for holds in [true, false] {
+                let mut world = Hears::opens(lease_ms);
+                world.passes(1_500);
+                let mut node = Node {
+                    at: OLD_AT,
+                    next: 0,
+                    holds: Some((1, OLD)),
+                };
+                world.hears(&node, &join(lease_ms, 0));
+                world.hears(&node, &token(0, (1, OLD), None));
+                node.next = 1;
+                world.goes_on(&mut node, lease_ms, 1_000, Deaf::For(0));
+                assert_eq!(world.takes_told().len(), 1, "CONTROL: its token");
+                world.passes(lease_ms * 3 / 2);
+                let gone = world.takes_told();
+                assert!(
+                    matches!(&gone[..], [(at, Delete, _)] if *at <= lease_ms + GONE_MS),
+                    "CONTROL: {gone:?}"
+                );
+                if !holds {
+                    // Its retraction is lost.
+                    node.holds = None;
+                    node.next += 1;
+                }
+                let answered = deaf.heard_by(lease_ms);
+                world.goes_on(&mut node, lease_ms, answered + 3 * lease_ms, deaf);
+                let told = world.takes_told();
+                let by = answered.min(lease_ms + GONE_MS);
+                let kinds: Vec<_> = told.iter().map(|(_, kind, _)| *kind).collect();
+                let right = if holds {
+                    kinds == [Put] && told[0].0 <= by
+                } else if answered <= lease_ms {
+                    kinds.is_empty()
+                } else {
+                    // Told by the lease where no answer came by then.
+                    (kinds.is_empty() || kinds == [Put, Delete])
+                        && told.last().is_none_or(|(at, ..)| *at <= answered)
+                };
+                if !right {
+                    wrong.push(format!("{lease_ms} {deaf:?} {holds}: by {by}: {told:?}"));
+                }
+                SessionDrive::close(&*world.session);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// How a node whose word is asked for comes to be met.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Met {
+    /// It said its token before the session joined.
+    First,
+    /// It starts again past its lease, or within it, with another token.
+    Lost,
+    Restarts,
+    /// It goes on at another address, all it holds with it.
+    Moves,
+}
+
+/// A node met first, begun again or moved, whose asks are lost, is asked for as long as it is not
+/// heard to answer, and what it holds is told there soon after it can hear; what its life before
+/// said ends with that life, and is never told there again. Turned red by an ask made a number of
+/// times (`AskAgain::APART`), or by the rows of a life that is over told there
+/// (`DirectSink::name_as_beside`).
+#[test]
+fn what_a_node_holds_is_asked_for_until_it_answers() {
+    let mut wrong = Vec::new();
+    for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
+        for deaf in DEAF {
+            for met in [Met::First, Met::Lost, Met::Restarts, Met::Moves] {
+                let mut world = Hears::opens(lease_ms);
+                let mut node = Node {
+                    at: OLD_AT,
+                    next: 0,
+                    holds: Some((1, OLD)),
+                };
+                if met == Met::First {
+                    node.next = 1;
+                } else {
+                    world.passes(1_500);
+                    world.hears(&node, &join(lease_ms, 0));
+                    world.hears(&node, &token(0, (1, OLD), None));
+                    node.next = 1;
+                    world.goes_on(&mut node, lease_ms, 100, Deaf::For(0));
+                    if met == Met::Lost {
+                        world.passes(lease_ms * 3 / 2);
+                    }
+                    let held = 1 + usize::from(met == Met::Lost);
+                    assert_eq!(world.takes_told().len(), held, "CONTROL: {met:?}");
+                    node.next = 0;
+                }
+                match met {
+                    Met::First => {}
+                    Met::Lost | Met::Restarts => node.holds = Some((2, NEW)),
+                    Met::Moves => node.at = NEW_AT,
+                }
+                let answered = deaf.heard_by(lease_ms);
+                world.goes_on(&mut node, lease_ms, answered + 3 * lease_ms, deaf);
+                let told = world.takes_told();
+                let of = |kind, key: &str| {
+                    let of = told.iter().filter(|(_, was, on)| *was == kind && on == key);
+                    of.map(|(at, ..)| *at).collect::<Vec<_>>()
+                };
+                let (old, new) = (of(Put, OLD), of(Put, NEW));
+                let gone = of(Delete, OLD);
+                let soon = |at: &[u64]| matches!(at, [at] if *at <= answered);
+                let right = match met {
+                    Met::First => soon(&old) && gone.is_empty(),
+                    Met::Lost => old.is_empty() && gone.is_empty() && soon(&new),
+                    Met::Restarts => old.is_empty() && gone.len() == 1 && soon(&new),
+                    // Told gone where it did not answer by the end of a lease of the new address.
+                    Met::Moves => old.len() == gone.len() && (gone.is_empty() || soon(&old)),
+                };
+                if !right {
+                    wrong.push(format!(
+                        "{lease_ms} {deaf:?} {met:?}: by {answered}: {told:?}"
+                    ));
+                }
+                SessionDrive::close(&*world.session);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// A session whose own link is cut as soon as it joined its group again is told what a member holds
+/// as soon as the member answers it over the last one, whichever ask of it was lost on the way. The
+/// CONTROL is the first cut, by which the member's token was told gone. Turned red by a member that
+/// stood as the session joined asked again at its own JOINs alone (`MulticastDispatcher::begins`).
+#[test]
+fn what_a_member_holds_is_there_soon_where_the_link_is_cut_twice() {
+    let mut wrong = Vec::new();
+    for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
+        for deaf in [Deaf::For(0), Deaf::FirstAsk, Deaf::For(300)] {
+            for rest_ms in [0, 1, 50] {
+                let mut world = Hears::opens(lease_ms);
+                world.passes(1_500);
+                let mut node = Node {
+                    at: OLD_AT,
+                    next: 0,
+                    holds: Some((1, OLD)),
+                };
+                world.hears(&node, &join(lease_ms, 0));
+                world.hears(&node, &token(0, (1, OLD), None));
+                node.next = 1;
+                world.goes_on(&mut node, lease_ms, 1_000, Deaf::For(0));
+                for cuts in 2..=3 {
+                    world.network.cut(1);
+                    let mut waits = 0..30_000;
+                    while world.network.joins_of(1) < cuts {
+                        assert!(waits.next().is_some(), "CONTROL: joined again");
+                        world.passes(1);
+                    }
+                    if cuts == 2 {
+                        world.goes_on(&mut node, lease_ms, rest_ms, Deaf::For(rest_ms));
+                    }
+                }
+                let before = world.takes_told();
+                assert!(
+                    before.iter().any(|told| told.1 == Delete),
+                    "CONTROL: {before:?}"
+                );
+                let answered = deaf.heard_by(lease_ms);
+                world.goes_on(&mut node, lease_ms, answered + 2 * lease_ms, deaf);
+                let told = world.takes_told();
+                if !matches!(&told[..], [(at, Put, _)] if *at <= answered) {
+                    wrong.push(format!(
+                        "{lease_ms} {deaf:?} {rest_ms}: by {answered}: {told:?}"
+                    ));
+                }
+                SessionDrive::close(&*world.session);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}

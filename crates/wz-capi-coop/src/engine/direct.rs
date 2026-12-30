@@ -1358,6 +1358,10 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     /// that left or that said again all it declares without them.
     #[cfg(feature = "liveliness")]
     left: bool,
+    /// Whether the member they are of said of none that it is over, and may be met again: its tokens
+    /// are told gone and their rows stay (`TokenNews::keeps`).
+    #[cfg(feature = "liveliness")]
+    keeps: bool,
     /// Whether the token handed last waits for the id it names, held on another key
     /// (`DirectSink::declare_renumbered`).
     #[cfg(feature = "liveliness")]
@@ -1519,6 +1523,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 notes: super::group::GroupNotes::of(records.actions),
                 #[cfg(feature = "liveliness")]
                 left: false,
+                #[cfg(feature = "liveliness")]
+                keeps: false,
                 #[cfg(feature = "liveliness")]
                 id_held: core::cell::Cell::new(false),
                 answered: 0,
@@ -2420,17 +2426,29 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "threads")]
         self.let_go();
         let at = self.records.face.at();
+        let mut goes_on = false;
         if let (Some(group), Some(mut held)) = (&self.group, self.engine.live()) {
             let place = held.0.faces.get_mut(at);
             if let Some((place, heir)) = place.zip(group.notes.heir_of(&lost.peer)) {
+                goes_on = true;
                 if place.row.peer.remote_mut().hand_over(lost.sender, heir) {
                     group.notes.note_handed_on(heir);
                 }
             }
         }
+        #[cfg(feature = "liveliness")]
+        self.keeps_tokens(
+            !goes_on
+                && lost.reason
+                    != wz_session_core::multicast_peer_lost::MulticastPeerLostReason::Closed,
+        );
+        #[cfg(not(feature = "liveliness"))]
+        let _ = goes_on;
         self.retract_rows(wz_session_core::multicast_member_scope::MemberRows::of(
             lost.sender,
         ));
+        #[cfg(feature = "liveliness")]
+        self.keeps_tokens(false);
     }
 
     /// Hand out the retraction of each of `rows`, as a record its member sent. A token it takes back
@@ -2497,7 +2515,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// Ask the group for what its members declared, as what one of them did is owed: a member let go
     /// of at its lease was met again, whose loss took back what it declared, or a number of its
     /// reliable channel was lost; it, which lost nothing, says none of it again of itself
-    /// (`Groups::ask_returned`). Asked again at a JOIN of the member while its answer was not heard
+    /// (`Groups::ask_returned`). Asked again by the group's lease while its answer was not heard
     /// to its end (`Self::heard_returned`), and the last ask ended at one once none is owed. Behind the JOIN its arrival is
     /// answered with (`Self::answer_arrival`), which the member admits this session by where it
     /// had let go of it too; under the row's send place and then the session's lock, as a member's
@@ -2536,7 +2554,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Let the member met at `addr` name keys by the ids its node declared at another address it
-    /// stands at: one that opened its transport anew there goes on by them.
+    /// stands at: one that opened its transport anew there goes on by them. What the member let go of
+    /// in its row was told gone with stays for one that goes on in that life alone.
     // Out of line: an arrival is never a record's path.
     #[cfg(feature = "group")]
     #[cold]
@@ -2548,9 +2567,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let (Some(group), Some(mut held)) = (&self.group, self.engine.live()) else {
             return;
         };
-        let place = held.0.faces.get_mut(at);
-        if let Some((place, (to, from))) = place.zip(group.notes.beside(addr)) {
+        let Some(place) = held.0.faces.get_mut(at) else {
+            return;
+        };
+        if let Some((to, from)) = group.notes.beside(addr) {
             place.row.peer.share_aliases(from, to);
+        }
+        // Another life, or another node, stands where the one that said them was let go of.
+        #[cfg(feature = "liveliness")]
+        if let Some(member) = group.notes.tag_at(addr).filter(|_| !group.notes.goes_on()) {
+            place.row.peer.tokens_mut().forget_let_go(member);
         }
     }
 
@@ -2570,6 +2596,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         let place = held.0.faces.get_mut(at);
         if let Some((place, member)) = place.zip(group.notes.tag_at(addr)) {
+            #[cfg(feature = "liveliness")]
+            if !group.notes.is_doubted(member) {
+                place.row.peer.tokens_mut().forget_let_go(member);
+            }
             place.row.peer.remote_mut().mark_member_unheard(member);
             // Behind the JOIN it is owed, as one that starts takes nothing of a node it met none of.
             group.notes.await_join(super::group::AWAITS_OWN_ASK);
@@ -2622,11 +2652,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // What its node said at another address it stands at and did not say again is no more either.
             let mut next = Some(answered.into());
             let mut after = 0;
+            let at = self.records.face.at();
             while let Some(member) = next {
                 self.retract_rows(MemberRows::unheard_of(member));
                 #[cfg(feature = "threads")]
                 self.let_go();
-                let held = self.engine.live();
+                let mut held = self.engine.live();
+                #[cfg(feature = "liveliness")]
+                if let Some(place) = held.as_mut().and_then(|held| held.0.faces.get_mut(at)) {
+                    place.row.peer.tokens_mut().forget_let_go(member);
+                }
+                #[cfg(not(feature = "liveliness"))]
+                let _ = (at, &mut held);
                 let group = self.group.as_ref().filter(|_| held.is_some());
                 next = group.and_then(|group| group.notes.next_beside(answered.into(), after));
                 after = next.unwrap_or_default();
@@ -2635,34 +2672,37 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
-    /// Hand out the retraction of each token a node said in a life or at an address that is over, and
-    /// did not say again by the end of the time it had to answer
-    /// (`MulticastDispatcher::takes_overdue`). Whether that time was over.
+    /// Hand out, of each node that did not answer by the end of the time it had
+    /// (`MulticastDispatcher::takes_overdue`), the retraction of each token it said in a life or at an
+    /// address that is over, and again each token its loss told gone in the life it goes on with.
+    /// Whether that time was over, and then whether the group is to be asked now too.
     #[cfg(all(feature = "group", feature = "liveliness"))]
     #[cold]
     #[inline(never)]
-    fn let_go_overdue(&mut self) -> bool {
+    fn let_go_overdue(&mut self) -> Option<bool> {
         use wz_session_core::multicast_member_scope::MemberRows;
         #[cfg(feature = "threads")]
         self.let_go();
         let held = self.engine.live();
         let group = self.group.as_ref().filter(|_| held.is_some());
-        if !group.is_some_and(|group| group.notes.takes_overdue()) {
-            return false;
-        }
+        let asks = group?.notes.takes_overdue()?;
         drop(held);
+        let at = self.records.face.at();
         let mut after = 0;
         loop {
             let held = self.engine.live();
             let group = self.group.as_ref().filter(|_| held.is_some());
-            let next = group.and_then(|group| group.notes.next_waited(after));
+            let next = group.and_then(|group| group.notes.next_overdue(after));
             drop(held);
-            let Some(member) = next else {
-                return true;
+            let Some((member, ends)) = next else {
+                return Some(asks);
             };
-            self.retract_rows(MemberRows::nameless_of(member));
-            #[cfg(feature = "threads")]
-            self.let_go();
+            if ends {
+                self.retract_rows(MemberRows::nameless_of(member));
+                #[cfg(feature = "threads")]
+                self.let_go();
+            }
+            self.engine.hand_let_go_tokens(at, member);
             after = member;
         }
     }
@@ -2688,6 +2728,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn retracts_member(&mut self, left: bool) {
         if let Some(group) = &mut self.group {
             group.left = left;
+        }
+    }
+
+    /// Note whether the tokens of the member the records handed from here on retract keep their rows.
+    #[cfg(all(feature = "group", feature = "liveliness"))]
+    fn keeps_tokens(&mut self, keeps: bool) {
+        if let Some(group) = &mut self.group {
+            group.keeps = keeps;
         }
     }
 
@@ -4052,6 +4100,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "group")]
         {
             (room.owed, room.returned) = self.answers_a_return(declare);
+            room.news
+                .keeps(self.group.as_ref().is_some_and(|group| group.keeps));
         }
         let moved = self.declare(&mut core.0, declare, Some(&mut room));
         if matches!(room.lent, TokenLent::Nothing) {
@@ -4287,10 +4337,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         if returned {
             #[cfg(feature = "liveliness")]
-            let over = self.let_go_overdue();
+            let asks = self.let_go_overdue().unwrap_or(true);
             #[cfg(not(feature = "liveliness"))]
-            let over = false;
-            if !over {
+            let asks = true;
+            if asks {
                 self.ask_returned();
             }
         }
