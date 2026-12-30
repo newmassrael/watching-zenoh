@@ -3293,12 +3293,39 @@ impl<
 
     /// Tell the group what it was never told ([`tell_held_of`]) through `tx`, held as
     /// [`Self::tell_ends`] holds it, for an operation whose declaration went behind it: what it has no
-    /// room for stays owed, counted as a declaration told as it is made is.
+    /// room for stays owed, and is lost only where it is never told ([`Self::count_untold`]).
     #[cfg(not(wz_told_at_once))]
     pub(super) fn tell_held(&self, tx: &GroupTx<K, C>, tables: &mut super::CoopTables<Abi>) {
         if !tell_held_of(tables, (self.at(), self.nth()), self.declarations(), tx) {
-            self.cells().count_told_drop();
             tx.owe_telling();
+        }
+    }
+
+    /// Count lost what the group was never told as the session closes, one for each end and each
+    /// declaration, which it is held as told from then on. Where nothing says what it was told
+    /// (`wz_told_at_once`), one for the declarations it is owed. Under the session's lock.
+    #[cfg(feature = "link-facts")]
+    pub(super) fn count_untold(&self, tables: &mut super::CoopTables<Abi>) {
+        if self.has_ended() {
+            return;
+        }
+        #[cfg(not(wz_told_at_once))]
+        if self.holds_back() {
+            let count = &mut |_: &Delta<'_>| {
+                self.cells().count_told_drop();
+                true
+            };
+            let at = self.at();
+            super::replay::tell_group_ends(tables, at, count);
+            super::replay::tell_group_held(tables, (at, self.nth()), count);
+        }
+        #[cfg(wz_told_at_once)]
+        {
+            let _ = tables;
+            let owed = self.cells().untold.load(Ordering::Relaxed);
+            if owed & WALK_PLACE != 0 && owed & DECLARATIONS_ALONE == 0 {
+                self.cells().count_told_drop();
+            }
         }
     }
 
@@ -4715,12 +4742,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 
     /// Send `message`, which tells the group what the session declares or asks, offered at once: its
     /// teller holds the session or the turn of every change after it, and the group is owed what it
-    /// had no room for (`GroupNotes::tell_untold`). Where nothing is told again (`wz_told_at_once`)
-    /// one told as it is made waits for the group's room instead.
+    /// had no room for (`GroupNotes::tell_untold`), so none is counted lost here. Where nothing says
+    /// what it was told (`wz_told_at_once`) one told as it is made waits for the group's room instead.
     fn tells(&self, message: &OutboundMessage<'_>, telling: Telling) -> PushOutcome {
         match telling {
             #[cfg(wz_told_at_once)]
-            Telling::AsMade => self.push(message, RoomAsk::Waits),
+            Telling::AsMade => self.leaving_open(|| self.send(message, RoomAsk::Waits)),
             #[cfg(not(wz_told_at_once))]
             Telling::AsMade => self.push(message, RoomAsk::Tries),
             Telling::Again => self.send(message, RoomAsk::Tries),
@@ -7549,7 +7576,11 @@ fn tell_group_as_made<K: ?Sized + DynSink, C: ClockSource + 'static>(
         change,
         Delta::KeyexprGone(_) | Delta::EntityGone { .. } | Delta::InterestEnds { .. }
     );
-    tell_group(told, push, change, Telling::AsMade) || ends
+    let found = tell_group(told, push, change, Telling::AsMade);
+    if ends && !found {
+        push.cells().count_told_drop();
+    }
+    found || ends
 }
 
 /// Tell a group whose declarations are `told`, through `push`, `change`, a change of the session's declarations as the links are told it
