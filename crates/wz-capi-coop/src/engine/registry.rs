@@ -931,6 +931,11 @@ pub(crate) struct Told {
         all(feature = "liveliness", feature = "listen")
     ))]
     pub(super) departed: bool,
+    /// The number of the last declaration watch declared before the face's peer ended its initial
+    /// declarations, as it last ended them beside a watch: what a watch whose catch-up had not read
+    /// the face then is told it by (`decl_watch::ReadFace::synced_for`).
+    #[cfg(feature = "declarations-synced-event")]
+    pub(super) synced_at: u32,
 }
 
 // Nothing told yet of a face that has just come, and the face has not gone.
@@ -948,6 +953,8 @@ wz_session_core::zero_empty!(Told {
         all(feature = "liveliness", feature = "listen")
     ))]
     departed,
+    #[cfg(feature = "declarations-synced-event")]
+    synced_at,
 });
 
 impl Told {
@@ -1227,6 +1234,14 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
             .map(|place| &mut *place.row)
     }
 
+    #[cfg(feature = "declarations-synced-event")]
+    fn keep_synced(&mut self, face: HeldFace, number: u32) {
+        let place = self.get_mut(face.at());
+        if let Some(place) = place.filter(|place| holds(place, face.id())) {
+            place.told.synced_at = number;
+        }
+    }
+
     // Written into its one caller (`ControlParts::with_face`), as the body `with` is written into it:
     // a frame for either is one more call for every Declare read.
     #[inline(always)]
@@ -1419,6 +1434,11 @@ pub(super) trait FaceSets {
 
     /// The set of the face `face` names, to write, while that face holds its place.
     fn set_mut(&mut self, face: HeldFace) -> Option<&mut FaceRow>;
+
+    /// Keep `number`, the last declaration watch's, of the face `face` names, as its peer ended its
+    /// initial declarations ([`Told::synced_at`]).
+    #[cfg(feature = "declarations-synced-event")]
+    fn keep_synced(&mut self, face: HeldFace, number: u32);
 
     /// Hand `with` the set of the face `face` names, to write, and the sets of the other faces
     /// the table holds, to read: whether that face holds its place, `with` not run where not.
@@ -2011,16 +2031,19 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     /// What the declaration watches are told after a dispatch of face `face`: that its peer ended
     /// its initial declarations, when it had not before the dispatch (`was_final`) and has now,
     /// and that what they are told next is a group's until a link's frame says otherwise, so a
-    /// group's members are never told as a link's peer.
+    /// group's members are never told as a link's peer. The face keeps the last watch declared before
+    /// that end, for the watches whose catch-up is still to read it (`Told::synced_at`).
     #[inline(always)]
     fn tell_watches_after(
-        &self,
+        &mut self,
         face: HeldFace,
         #[cfg(feature = "declarations-synced-event")] was_final: bool,
     ) {
         #[cfg(feature = "declarations-synced-event")]
         if !was_final && declarations_final(&*self.faces, face) {
-            self.decl_watches.heard_synced();
+            if let Some(number) = self.decl_watches.heard_synced() {
+                self.faces.keep_synced(face, number);
+            }
         }
         #[cfg(any(
             feature = "remote-declaration-watch",
@@ -5145,6 +5168,10 @@ pub(super) mod test_faces {
             // SAFETY: a held place holds a whole set.
             held.then(|| unsafe { &mut **self.sets[face.at()].assume_init_mut() })
         }
+
+        // No catch-up of a watch reads these faces.
+        #[cfg(feature = "declarations-synced-event")]
+        fn keep_synced(&mut self, _: HeldFace, _: u32) {}
 
         fn split_with(
             &mut self,
