@@ -302,6 +302,10 @@ their own callback or thread writes (`PROGRAM_OWN_RACES`, each by its file, its 
 variables). Under ThreadSanitizer they run on past a report, and every report is read: one whose two
 accesses both have such a named function innermost, on a line that names the variable, is counted and
 passed over, and any other, one access of the library's enough, fails the scenario as before.
+The receiver of the perf pair ends on one droppable message sent behind a flood, and a library under a
+sanitizer reads that flood several times slower than the control, built without one, so which play
+hears its end says how slow the sanitizer is. Built against such a library it is held to all but that
+end where the kernel was dropping datagrams at its socket to the last (`end_dropped`).
 
 On Windows the sanitizer is AddressSanitizer alone, MSVC's compiler having no other, and the DLL is
 the package's link (`pico_windows_package.release_link_commands`: the profile, its limits and
@@ -894,7 +898,9 @@ class Scenario:
     `tls/` with the root, the certificate and the key the subject carries in its text
     (`inline_pems`), handed to a program as `TLS_ROUTER`. `fed_by`: the role whose messages alone the
     other process ends on, so `FED_GRACE_S` after that role's process ended nothing is left that could
-    end it, and the play is over."""
+    end it, and the play is over. `fed_says`: of a scenario whose feeder may lose the message that end waits on,
+    the line the fed process prints once it hears the last of what comes before that message, and the one it
+    prints once it ended (`end_dropped`)."""
 
     subject: Proc
     peer: Proc | None = None
@@ -910,6 +916,7 @@ class Scenario:
     hosts: tuple[str, ...] = HOSTS
     tls: bool = False
     fed_by: str | None = None
+    fed_says: tuple[str, str] | None = None
 
     @property
     def id(self) -> str:
@@ -1079,6 +1086,10 @@ FRAGMENT_GOT = (r"\[rx\]: Received packet on test/zenoh-pico-fragment, len: 1000
 # What the receiving side of the perf pair prints for a length it counted, and once the end packet came.
 PERF_COUNTED = r"(?m)^End test for pkt len: [0-9]+, msg nb: [0-9]+, time ms: [0-9]+$"
 PERF_ENDED = r"(?m)^End of test$"
+# What it prints as it hears the first of the last length the sending side puts before its end packet.
+PERF_LAST = r"(?m)^Starting test for pkt len: 8$"
+# How long the sending side puts each length (`TEST_DURATION_US`), the last one up to its end packet.
+PERF_LENGTH_S = 10.0
 PERF_UP = "Start listening."
 # Any argument puts the perf pair in its peer arm, both sides in the group below with no router; its
 # client arm (no argument) is not judged (`ARMS_NOT_JUDGED`).
@@ -1143,10 +1154,11 @@ def program_test_scenarios() -> list[Scenario]:
                  witnesses=(("subject", FRAGMENT_GOT),), **fixed),
         # The sending side puts each of 18 lengths for 10 s.
         Scenario(p(test, "z_perf_tx", PERF_PEER), p(test, "z_perf_rx", PERF_PEER, ready=PERF_UP), router=False,
-                 witnesses=(("peer", PERF_COUNTED), ("peer", PERF_ENDED)), fed_by="subject", bound_s=300.0),
+                 witnesses=(("peer", PERF_COUNTED), ("peer", PERF_ENDED)), fed_by="subject",
+                 fed_says=(PERF_LAST, PERF_ENDED), bound_s=300.0),
         Scenario(p(test, "z_perf_rx", PERF_PEER, ready=PERF_UP), p(test, "z_perf_tx", PERF_PEER), first="subject",
                  router=False, witnesses=(("subject", PERF_COUNTED), ("subject", PERF_ENDED)), fed_by="peer",
-                 bound_s=300.0),
+                 fed_says=(PERF_LAST, PERF_ENDED), bound_s=300.0),
         Scenario(p(test, "z_test_peer_unicast"), router=False, witnesses=(("subject", PEER_CONNECTIONS),),
                  listens=FIXED_NETWORK["z_test_peer_unicast"], bound_s=200.0),
         # Each of the four nodes puts five samples and queries five times; each asserts it received
@@ -2594,13 +2606,37 @@ def missing_witnesses(sc: Scenario, texts: dict[str, str], port: int | None = No
             if not re.search(witness_pattern(pattern, port), texts.get(role, ""), re.M)]
 
 
-def judge(sc: Scenario, records: list[Record], bound_s: float, port: int | None = None) -> list[str]:
-    """Why a played scenario is not a pass; empty when it is."""
+def end_dropped(sc: Scenario, records: list[Record], slowed: set[str]) -> Record | None:
+    """The process of a play that did not end because the kernel dropped the message its end waits on, where that says
+    nothing of the library: it is in a role of `slowed`, built against a library under a sanitizer, which reads slower
+    than the feeder sends as no control beside it does; its feeder ended as it should; it heard the last of what the
+    feeder sent before that message, so it was reading to the end; and the kernel still dropped datagrams at its sockets
+    while the feeder sent that last (`PERF_LENGTH_S`). One that lacks any of these is held to its end as every other
+    is, a play with nothing dropped first of all. That the library hands on the end that does arrive is held by the
+    same scenario against a library under no sanitizer, which reads as fast as zenoh-pico."""
+    if sc.fed_says is None:
+        return None
+    fed = next((rec for rec in records if rec.role != sc.fed_by), None)
+    feeder = next((rec for rec in records if rec.role == sc.fed_by), None)
+    if (fed is None or feeder is None or fed.role not in slowed or fed.status is not None or feeder.status != 0
+            or not fed.drops or fed.dropped_s is None or feeder.ended_s is None
+            or feeder.ended_s - fed.dropped_s >= PERF_LENGTH_S or not re.search(sc.fed_says[0], fed.text)):
+        return None
+    return fed
+
+
+def judge(sc: Scenario, records: list[Record], bound_s: float, port: int | None = None,
+          slowed: set[str] = frozenset()) -> list[str]:
+    """Why a played scenario is not a pass; empty when it is. `slowed`: the roles built against a library under a
+    sanitizer, of which one whose end the kernel dropped (`end_dropped`) is held to all but that end."""
     why = []
+    unended = end_dropped(sc, records, slowed)
     for rec in records:
         marker = next((m for m in STUB_MARKERS if m in rec.text), None)
         if marker is not None:
             why.append(f"the {rec.role} compiled to its stub main (it printed '{marker}')")
+        if rec is unended:
+            continue
         if rec.proc.ends and rec.status is None:
             feeder = next((r for r in records if r.role == sc.fed_by and r.status is not None), None)
             limit = f"{bound_s:.0f} s"
@@ -2614,6 +2650,8 @@ def judge(sc: Scenario, records: list[Record], bound_s: float, port: int | None 
             why.append(f"the {rec.role} exited {rec.status} before it was stopped")
     texts = {rec.role: rec.text for rec in records}
     for role, pattern in missing_witnesses(sc, texts, port):
+        if unended is not None and (role, pattern) == (unended.role, sc.fed_says[1]):
+            continue
         why.append(f"the {role} printed no line matching /{witness_pattern(pattern, port)}/")
     return why
 
@@ -2845,6 +2883,8 @@ def scenario_findings(sc: Scenario) -> list[str]:
     if sc.fed_by is not None and (sc.peer is None or sc.fed_by not in roles or sc.attempts != 1):
         findings.append(f"{sc.id}: a process ends on what another sends, once started, and the scenario has no such "
                         "two")
+    if sc.fed_says is not None and (sc.fed_by is None or sc.fed_says[1] not in [pattern for _, pattern in sc.witnesses]):
+        findings.append(f"{sc.id}: says what a fed process prints at its end, and none is fed or held to that line")
     if any(PORT in pattern for _, pattern in sc.witnesses) and not sc.router:
         findings.append(f"{sc.id}: a witness names the port of a router the scenario does not start")
     if sc.router_port is not None and not sc.router:
@@ -5745,9 +5785,16 @@ class Runner:
         played = self.played(sc, exes, tag, self.told(sc, set(letters.values())))
         if played.unmeasured:
             return played.unmeasured, False, self.shown(sc, tag, played), played.records
-        why = judge(sc, played.records, sc.bound_s, played.port) + self.reported(
-            sc, played.records, {role for role, _ in order_of(sc) if letters[role] == LIBRARY}, self.work(sc, tag))
-        return self.read(sc, tag, played, why, {role for role, _ in order_of(sc) if letters[role] == LIBRARY})
+        library = {role for role, _ in order_of(sc) if letters[role] == LIBRARY}
+        slowed = library if self.libs[LIBRARY].instrumentation.sanitizer else set()
+        unended = end_dropped(sc, played.records, slowed)
+        if unended is not None:
+            say(f"pico-upstream on {self.host.name} {self.host.width}: {sc.id}: the {unended.role} was stopped and is "
+                f"held to all but its end: it runs slowed under {self.libs[LIBRARY].instrumentation.title}, heard the "
+                f"{sc.fed_by} to its last message but the droppable one it ends on{dropped_at(unended)}")
+        why = judge(sc, played.records, sc.bound_s, played.port, slowed) + self.reported(
+            sc, played.records, library, self.work(sc, tag))
+        return self.read(sc, tag, played, why, library)
 
     def script_attempt(self, case: ScriptCase, letter: str, tag: str) -> tuple[str, bool, str, list[Record]]:
         """One play of a script case with every program it starts built against the library `letter`
@@ -9103,6 +9150,44 @@ def selftest() -> int:
                                                    "datagram(s) at its UDP sockets")
            and all(judge(perf, [replace(stalled_rx, drops=n)], 300.0)[0] == "the peer did not end within 300 s"
                    for n in (0, None)), judge(perf, [stalled_rx], 300.0))
+    perf_rx = SCENARIO_BY_ID["tests/z_perf_rx"]
+    counted = ("Start listening.\nStarting test for pkt len: 16\nEnd test for pkt len: 16, msg nb: 3, time ms: 9999\n"
+               "Starting test for pkt len: 8\n")
+    flooded = [Record("subject", perf_rx.subject, None, counted, drops=60406455, dropped_s=185.1),
+               Record("peer", perf_rx.peer, 0, "Sending end pkt\n", ended_s=185.2)]
+
+    def held_to(fed: dict, feeder: dict | None = None, slowed: set[str] = {"subject"}) -> list[str]:
+        return judge(perf_rx, [replace(flooded[0], **fed), replace(flooded[1], **(feeder or {}))], 300.0, None, slowed)
+
+    # Red if the end a flood drops in front of a library under a sanitizer is held against it, or if anything else of
+    # the play stops being: each case below lacks one thing the kernel's drop is told by.
+    expect("a receiver slowed by a sanitizer whose end the kernel dropped behind a flood it read to the last is held to "
+           "all but that end, in either order of the pair",
+           held_to({}) == [] and judge(perf, [replace(flooded[1], role="subject", proc=perf.subject),
+                                              replace(flooded[0], role="peer", proc=perf.peer)], 300.0, None, {"peer"}) == [],
+           held_to({}))
+    still_red = {
+        "a library under no sanitizer": held_to({}, slowed=set()),
+        "zenoh-pico's receiver": held_to({}, slowed={"peer"}),
+        "nothing dropped": held_to({"drops": 0}),
+        "drops not read": held_to({"drops": None, "dropped_s": None}),
+        "drops of an earlier length alone": held_to({"dropped_s": 170.0}),
+        "a receiver that stopped reading": held_to({"text": counted.replace("Starting test for pkt len: 8\n", "")}),
+        "a sender that did not end": held_to({}, {"status": None}),
+        "a sender that failed": held_to({}, {"status": 1}),
+        "a receiver that crashed": held_to({"status": 66}),
+        "a receiver that counted no length": held_to({"text": "Start listening.\nStarting test for pkt len: 8\n"}),
+    }
+    passes = sorted(name for name, why in still_red.items() if not why)
+    expect("a receiver that did not end for any other cause fails its scenario", passes == [], passes)
+    expect("a scenario that says a fed process's end with no feeder, or an end it is not held to, is a finding",
+           all(any("says what a fed process prints" in f for f in scenario_findings(sc)) for sc in (
+               replace(perf_rx, fed_by=None), replace(perf_rx, fed_says=(PERF_LAST, "another line")))))
+    len_array, puts_for = (re.search(pattern, (PICO / "tests/z_perf_tx.c").read_text(encoding="utf-8"), re.S)
+                           for pattern in (r"len_array\[\] = \{([^}]*)\}", r"#define TEST_DURATION_US (\d+)"))
+    expect("the last length the sending side puts, and for how long, are its text's",
+           re.search(PERF_LAST, f"Starting test for pkt len: {len_array[1].split(',')[-1].strip()}\n") is not None
+           and int(puts_for[1]) == PERF_LENGTH_S * 1_000_000, (len_array[1], puts_for[1]))
     dropped_trip = PlayResult.from_json(json.loads(json.dumps(PlayResult("", lost, None, None).to_json())))
     expect("a sandboxed play hands back what the kernel dropped at each process's sockets, and when it last did",
            [(rec.drops, rec.dropped_s) for rec in dropped_trip.records] == [(None, None), (5, 190.02)],
