@@ -871,7 +871,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "query")]
     #[cfg_attr(wz_leaves_answers, inline(never))]
     #[cfg_attr(not(wz_leaves_answers), inline(always))]
-    fn hand_get(&self, hand: GetHand<'_, '_, Abi>) -> Option<GetCall<Abi>> {
+    pub(super) fn hand_get(&self, hand: GetHand<'_, '_, Abi>) -> Option<GetCall<Abi>> {
         #[cfg(test)]
         self.takes.hand_outs.fetch_add(1, Ordering::Relaxed);
         match hand {
