@@ -1,9 +1,0 @@
-summary = '''
-`zext_session_links_t` appends `messages_lost_since_open` (the `link-facts` capability):
-`messages_lost_this_life` of every link and every join of a group a session had since it opened, those
-that ended among them, each message once, saturating. It never falls, and a link's losses are in it when
-the program is told that the link ended, so a session that dials nothing again reads what it lost after
-its link went. A member that leaves a group moves nothing. A program sized before it is written up to
-`unread_key_lost`.
-'''
-change = "addition"

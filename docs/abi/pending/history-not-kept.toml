@@ -1,0 +1,6 @@
+summary = '''
+`zext_session_counts_t` appends `history_not_kept` (the `session-counts` capability): the puts an
+advanced publisher sent and its cache did not keep. `ZEXT_LINK_LOST_MESSAGES_UNREAD` in a library that
+keeps no such count. A program sized before it is written up to `history_dropped`.
+'''
+change = "addition"

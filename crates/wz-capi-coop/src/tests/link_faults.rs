@@ -951,25 +951,18 @@ fn a_dialled_face_counts_what_it_lost_over_every_life_of_its_link() {
 /// The CONTROL is the count of the life a link is in, which starts again. Turned red by an ended link
 /// that takes its count with it (`LinkSupervisor::link_in`), by one counted beside its next life, and by
 /// one kept after its end is told.
-#[cfg(all(feature = "link-facts", feature = "connectivity"))]
+#[cfg(all(feature = "session-counts", feature = "connectivity"))]
 #[test]
 fn what_ended_links_lost_stays_in_the_count_since_the_open() {
     use wz_capi_port::{BatchStep, EngineHolder, SessionApi, SessionDrive};
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
     type Holder = crate::EngineHold<IpEngine>;
     let counts = |side: &IpEngine| {
-        let counts = SessionApi::session_link_counts(side);
-        #[cfg(feature = "session-counts")]
-        assert_eq!(
-            SessionApi::session_counts(side)
-                .expect("an open session reads its counts")
-                .messages_lost,
-            counts.messages_lost_since_open,
-            "one count, asked at two places"
-        );
+        let since_open =
+            SessionApi::session_counts(side).expect("an open session reads its counts");
         (
-            counts.messages_lost_this_life,
-            counts.messages_lost_since_open,
+            SessionApi::session_link_counts(side).messages_lost_this_life,
+            since_open.messages_lost,
         )
     };
     each_seed(|seed| {
@@ -987,8 +980,9 @@ fn what_ended_links_lost_stays_in_the_count_since_the_open() {
                     }
                     let engine = <Holder as EngineHolder>::upgrade(&session)
                         .expect("the session stands while it tells");
-                    let counts = SessionApi::session_link_counts(&*engine);
-                    into.lock().unwrap().push(counts.messages_lost_since_open);
+                    let counts =
+                        SessionApi::session_counts(&*engine).expect("a session that tells is open");
+                    into.lock().unwrap().push(counts.messages_lost);
                 })),
             )
             .expect("an open session watches its faces");

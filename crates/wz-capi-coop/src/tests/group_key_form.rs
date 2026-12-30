@@ -487,15 +487,16 @@ fn a_member_is_read_by_the_list_its_last_join_said() {
 }
 
 /// What a member of another list says by its numbers is counted at the member that cannot read it, one a
-/// message, a put, a delete, a query, a reply and a declaration each, and none of it as lost on its way
-/// out. The CONTROLs are its key said whole and what a member of the same list says by its number.
+/// message, a put, a delete, a query, a reply and a declaration each, once among the messages it let go
+/// of too, and none of it as lost on its way out. The CONTROLs are its key said whole and what a member of the same list says by its number.
 /// Turned red by a count past the turn a group's member takes in `Session::number_unread`.
-#[cfg(feature = "link-facts")]
+#[cfg(feature = "session-counts")]
 #[test]
 fn what_a_member_of_another_list_says_by_number_is_counted_unread() {
     let counts = |member: &Member| {
-        let counts = SessionApi::session_link_counts(&**member);
-        (counts.unread_key_lost, counts.messages_lost_since_open)
+        let counts = SessionApi::session_counts(&**member).expect("the session is open");
+        assert_eq!(counts.rx_n_dropped, counts.unread_key_lost, "{counts:?}");
+        (counts.unread_key_lost, counts.messages_lost)
     };
     each_seed(|seed| {
         let world = World::new(seed);

@@ -143,7 +143,8 @@ typedef uint8_t zext_link_role_t;
 /* lost_frames of a link whose count the session could not read: a group's
  * member, whose frames the group's link sends. */
 #define ZEXT_LINK_LOST_FRAMES_UNREAD UINT64_MAX
-/* messages_lost_this_life of a link whose count the session could not read. */
+/* messages_lost_this_life of a link whose count the session could not read, and
+ * each count of zext_session_counts_t the library does not keep. */
 #define ZEXT_LINK_LOST_MESSAGES_UNREAD UINT64_MAX
 /* links_lost of a session whose count the library does not keep. */
 #define ZEXT_LINKS_LOST_UNREAD UINT64_MAX
@@ -1085,9 +1086,9 @@ typedef struct zext_link_facts_t {
                                         group's member's among them */
 } zext_link_facts_t;
 
-/* Sized as zext_link_facts_t is: the base ends at accepted_synced. A program
- * compiled before unread_key_lost sized it to end at dispatch_lost, and one
- * compiled before messages_lost_since_open to end at unread_key_lost. */
+/* Sized as zext_link_facts_t is: the base ends at accepted_synced. What the
+ * links lost since the session opened, and what it received and let go of, are
+ * zext_session_get_counts's. */
 typedef struct zext_session_links_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -1138,41 +1139,6 @@ typedef struct zext_session_links_t {
                              paths lost since the open, summed, saturating;
                              ZEXT_DISPATCH_LOST_UNREAD where the session runs
                              no dispatch task */
-  uint64_t unread_key_lost; /* since revision @abi-revision(unread-key-lost):
-                               the messages the session RECEIVED since it
-                               opened, over its links and its groups, and let
-                               go of because it could not read the number that
-                               names their key: one of a group's member that
-                               says another list of keys (group-key-form), or a
-                               number its sender is not known to have declared
-                               and the session's list does not hold, as after a
-                               declaration the link lost. A put, a delete, a
-                               query, a reply to a get that still waits for it
-                               and a declaration count one each; saturating,
-                               reset by no link's life. NOT counted: an
-                               Interest, and what a session that routes hands
-                               its router. A message here was not lost on its
-                               way out, so it is in none of
-                               messages_lost_this_life,
-                               messages_lost_every_life,
-                               messages_lost_since_open and dispatch_lost;
-                               ZEXT_LINK_LOST_MESSAGES_UNREAD for a count the
-                               session does not keep */
-  uint64_t messages_lost_since_open; /* since revision
-                                        @abi-revision(messages-lost-since-open):
-                                        messages_lost_this_life of every link
-                                        and every group's join the session had
-                                        since it opened, those that ended among
-                                        them, summed, each message once,
-                                        saturating: it never falls, a link that
-                                        came back is counted in both its lives,
-                                        and a link's losses are in it when the
-                                        program is told the link ended. A
-                                        member that leaves a group moves
-                                        nothing: what the group's link lost is
-                                        the group's join's, whoever was there;
-                                        ZEXT_LINK_LOST_MESSAGES_UNREAD for a
-                                        count the session does not keep */
 } zext_session_links_t;
 
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \
@@ -1208,27 +1174,124 @@ zext_session_get_links(const z_loaned_session_t *session,
 /* ================================================ what a session counted since it opened
  *
  * What a session counted since it opened, over every link it held and every
- * join of a group, those up and those gone: no link's life resets a count,
- * and each saturates. The transport counters carry upstream's names, which
- * upstream keeps for a transport's life and reads through its admin space;
- * zenoh-pico keeps none. Read with no callback; nothing is sent and nothing
- * waits. Sized by the program, struct_size first: 80 bytes on every target. */
+ * join of a group, those up and those gone: no link's life resets a count, it
+ * never falls, and it saturates. The one place that says what the session
+ * lost, each cause apart. Read with no callback; nothing is sent and nothing
+ * waits.
+ *
+ * A count the library does not keep reads ZEXT_LINK_LOST_MESSAGES_UNREAD,
+ * never 0: 0 says that nothing of the kind was lost. tx_bytes, rx_bytes,
+ * tx_n_msgs, rx_n_msgs and tx_n_dropped are the transport's counters under
+ * upstream's names, which cost every message a step, so a library built
+ * without them (the delivered one is) reads all five so.
+ *
+ * WHICH COUNT. On its way out: messages_lost, messages; frames_lost, the
+ * frames that carried them or parts of them. On its way in: rx_n_dropped, what
+ * arrived and was let go of, unread_key_lost those of them whose key could not
+ * be read; numbers_missed, what never arrived; refused_member_frames, what a
+ * node outside the group's table sent. Of a history: history_dropped and
+ * history_not_kept. A sample a dispatch lane lost after it was received is in
+ * none of them: zext_session_links_t's dispatch_lost counts it.
+ *
+ * Sized by the program, struct_size first: 120 bytes on every target. The base
+ * ends at links_lost, 80 bytes; a program sized so is written that far. */
 typedef struct zext_session_counts_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
-  uint64_t tx_bytes;     /* bytes written on the links, as on the wire */
-  uint64_t rx_bytes;     /* bytes read off the links, as on the wire */
-  uint64_t tx_n_msgs;    /* network messages sent */
-  uint64_t rx_n_msgs;    /* network messages received */
+  uint64_t tx_bytes;     /* bytes written on the links, as on the wire;
+                            ZEXT_LINK_LOST_MESSAGES_UNREAD in a library built
+                            without the transport's counters */
+  uint64_t rx_bytes;     /* bytes read off the links, as on the wire;
+                            ZEXT_LINK_LOST_MESSAGES_UNREAD as tx_bytes */
+  uint64_t tx_n_msgs;    /* network messages sent;
+                            ZEXT_LINK_LOST_MESSAGES_UNREAD as tx_bytes */
+  uint64_t rx_n_msgs;    /* network messages received;
+                            ZEXT_LINK_LOST_MESSAGES_UNREAD as tx_bytes */
   uint64_t tx_n_dropped; /* messages not put on the wire: no room, or a
-                            write the link refused */
-  uint64_t rx_n_dropped; /* messages received and dropped */
-  uint64_t messages_lost; /* the sum of every life's messages_lost_this_life,
-                             every link and every join of a group */
+                            write the link refused;
+                            ZEXT_LINK_LOST_MESSAGES_UNREAD as tx_bytes.
+                            messages_lost says what was lost */
+  uint64_t rx_n_dropped; /* the messages the session received, whole or in
+                            part, and let go of, each once, whatever let go of
+                            it. A put, a delete, a query, a reply, a liveliness
+                            token or another declaration counts one:
+                            - sent in fragments, with no buffer left to rejoin
+                              it in, or past the longest the session rejoins;
+                            - on a key, or with parameters or an attachment,
+                              longer than the session reads, or with a value in
+                              shared memory the library does not map;
+                            - naming its key by a number the session cannot
+                              read (unread_key_lost);
+                            - a declaration, or the key of a number, past the
+                              rows the session keeps of its peers;
+                            - a query past those kept unanswered, whose asker
+                              is answered with an error;
+                            - a reply its get no longer waits for, as one that
+                              comes after the get's timeout or its end, or one
+                              with no room to wait for the get's callback;
+                            - a kind the library does not read, with what
+                              followed it in its frame, one for all of it.
+                            NOT counted: what the program's own settings leave
+                            out (a reply a get's consolidation or keys leave
+                            out, what an access rule or a filter refuses); a
+                            value no subscriber is declared for; a message that
+                            came twice; an Interest past the rows, which is
+                            answered; the end of replies no get waits for; a
+                            message in fragments its link or its sender cut
+                            short; what a session that routes hands its router.
+                            A refused member's frames and numbers never received
+                            are counted apart (refused_member_frames,
+                            numbers_missed). Since revision
+                            @abi-revision(received-drops-counted) all of these;
+                            before it, the first line alone */
+  uint64_t messages_lost; /* the messages (a put, a delete, a query, a reply, a
+                             declaration) handed to a link or a group's link
+                             that were not put on the wire, for any cause on the
+                             session's side: messages_lost_this_life of every
+                             link and every group's join since the session
+                             opened, those that ended among them, each message
+                             once. A link that came back is counted in both its
+                             lives, and a link's losses are in it when the
+                             program is told the link ended. A member that
+                             leaves a group moves nothing: what the group's link
+                             lost is the group's join's, whoever was there */
   uint64_t frames_lost;   /* frames a link did not write, every link */
   uint64_t links_lost;    /* as zext_session_links_t's links_lost */
+  uint64_t unread_key_lost; /* since revision @abi-revision(unread-key-lost):
+                               of rx_n_dropped, the messages let go of because
+                               the session could not read the number that names
+                               their key: one of a group's member that says
+                               another list of keys (group-key-form), or a
+                               number its sender is not known to have declared
+                               and the session's list does not hold, as after a
+                               declaration the link lost. A put, a delete, a
+                               query, a reply to a get that still waits for it
+                               and a declaration count one each. NOT counted: an
+                               Interest, and what a session that routes hands
+                               its router */
+  uint64_t numbers_missed; /* since revision @abi-revision(numbers-missed): the
+                              numbers of frames of its peers and its groups'
+                              members that never arrived, read off the gap the
+                              next one left; ZEXT_LINK_LOST_MESSAGES_UNREAD for
+                              a count the session does not keep */
+  uint64_t refused_member_frames; /* since revision
+                                     @abi-revision(refused-member-frames): the
+                                     frames received of a group's nodes the
+                                     session turned away, its table of members
+                                     full; ZEXT_LINK_LOST_MESSAGES_UNREAD for a
+                                     count the session does not keep */
+  uint64_t history_dropped; /* since revision @abi-revision(history-dropped):
+                               the samples of a history let go of before the
+                               subscriber that asked for them was handed them;
+                               ZEXT_LINK_LOST_MESSAGES_UNREAD for a count the
+                               session does not keep */
+  uint64_t history_not_kept; /* since revision
+                                @abi-revision(history-not-kept): the puts an
+                                advanced publisher sent and its cache did not
+                                keep; ZEXT_LINK_LOST_MESSAGES_UNREAD for a count
+                                the session does not keep */
 } zext_session_counts_t;
 
 #if defined(ZEXT_FEATURE_SESSION_COUNTS) && ZEXT_FEATURE_SESSION_COUNTS == 1
@@ -1236,8 +1299,9 @@ typedef struct zext_session_counts_t {
  * struct_size. Z_OK; ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for a
  * struct_size short of the struct; ZEXT_ERR_SESSION_CLOSED for a closed
  * session. out is written only with Z_OK.
- * Since revision @abi-revision(session-counts).
- * Requires: session-counts. Experimental. */
+ * Since revision @abi-revision(session-counts), and Stable since
+ * @abi-revision(session-counts-stable).
+ * Requires: session-counts. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_get_counts(const z_loaned_session_t *session,
                         zext_session_counts_t *out);

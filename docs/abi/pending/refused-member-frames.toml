@@ -1,0 +1,7 @@
+summary = '''
+`zext_session_counts_t` appends `refused_member_frames` (the `session-counts` capability): the frames
+received of a group's nodes the session turned away, its table of members full.
+`ZEXT_LINK_LOST_MESSAGES_UNREAD` in a library that keeps no such count. A program sized before it is
+written up to `numbers_missed`.
+'''
+change = "addition"

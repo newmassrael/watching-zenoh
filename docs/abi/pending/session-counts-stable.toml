@@ -1,0 +1,5 @@
+summary = '''
+`zext_session_get_counts` is Stable: it was Unstable. Its struct grows at its end alone, and a program
+is written no further than the `struct_size` it states.
+'''
+change = "addition"

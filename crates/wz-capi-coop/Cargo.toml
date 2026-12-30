@@ -1544,13 +1544,15 @@ call-cause = [
     "wz-session-core/call-cause",
     "wz-runtime-coop/call-cause",
 ]
-# What a session counted since its open, read with no callback (`Session::session_counts`): the
-# transport counters of every link it held and every join of a group, those up and those let go of
-# (`wz-runtime-coop`'s `lifetime-counts`, a join's retired where its end is read), the messages and
-# frames its links lost in every life, and the links it lost. Upstream keeps a transport's counters
-# for the transport's life and reads them through its admin space; this keeps them for the
-# session's. Off, which is pico's build, the engine answers the port's `None`.
-session-counts = ["link-facts", "transport-stats", "wz-runtime-coop/lifetime-counts"]
+# What a session counted since its open, read with no callback (`Session::session_counts`), over
+# every link it held and every join of a group, those up and those let go of (`wz-runtime-coop`'s
+# `lifetime-counts`, a join's retired where its end is read): the messages and frames its links lost
+# in every life, the links it lost, and the messages it received and let go of, counted where each is
+# dropped, so a message sent or handed on costs nothing. With `transport-stats`, the transport
+# counters too, which upstream keeps for the transport's life and reads through its admin space;
+# without it each reads as not kept. Off, which is pico's build, the engine answers the port's
+# `None`.
+session-counts = ["link-facts", "wz-runtime-coop/lifetime-counts"]
 # Where a session is in its life (`Session::phase`: prepared, starting, open, closing, closed)
 # and a close begun with nothing closed (`Session::begin_closing`), which a close that stops at a
 # failed step or at what is still owed leaves the session in. Upstream reads only whether a
