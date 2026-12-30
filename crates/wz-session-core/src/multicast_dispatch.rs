@@ -1120,7 +1120,10 @@ impl AskAgain {
     fn due_ms(&self, paused_ms: u64, beat_ms: u64) -> u64 {
         match self.left() {
             0 => u64::MAX,
-            left => paused_ms.saturating_add(u64::from(Self::apart(left) - 1) * beat_ms),
+            left => {
+                let past = u64::from(Self::apart(left).saturating_sub(1));
+                paused_ms.saturating_add(beat_ms.saturating_mul(past))
+            }
         }
     }
 
@@ -3214,9 +3217,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     self.owes_join.owe(now_ms, true);
                 }
                 if let Some(ends_ms) = life_ends_ms {
-                    let beat_ms = (self.config.lease_ms / NodeDebt::PAUSE_OF_LEASE).max(1);
-                    let beats = ends_ms.saturating_sub(now_ms) / beat_ms;
-                    let beats = beats.clamp(1, NodeDebt::PAUSE_OF_LEASE) as u8;
+                    let beat_ms = self.config.lease_ms / NodeDebt::PAUSE_OF_LEASE;
+                    let beats = ends_ms.saturating_sub(now_ms).checked_div(beat_ms);
+                    let beats = beats.unwrap_or(1).clamp(1, NodeDebt::PAUSE_OF_LEASE) as u8;
                     self.owes_join.owe_ahead_of_ask(beats);
                 }
                 let Some(peer) = self.peers.get_mut(idx) else {
