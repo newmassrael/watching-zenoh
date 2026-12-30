@@ -37,7 +37,7 @@ use crate::publisher::{
 };
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 use crate::publisher::{z_reliability_t, Z_RELIABILITY_RELIABLE};
-use crate::result::{publish_refusal, ZResult, Z_EINVAL, Z_ENULL, Z_OK};
+use crate::result::{delete_code, publish_refusal, ZResult, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::stated_on;
 
@@ -554,7 +554,7 @@ pub(crate) unsafe fn delete_stated(
         let wire = unsafe { crate::keyexpr::keyexpr_wire(key_expr, held.engine_ref()) };
         match delete_outbound(held.engine_ref(), keyexpr, &wire, &publish) {
             Ok(_) => Z_OK,
-            Err(why) => publish_refusal(why, held.unsent()),
+            Err(why) => delete_code(publish_refusal(why, held.unsent())),
         }
     })
 }

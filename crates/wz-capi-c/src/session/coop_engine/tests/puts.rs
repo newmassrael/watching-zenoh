@@ -1199,6 +1199,64 @@ fn a_put_by_a_key_joined_to_a_declared_one_reaches_the_whole_key() {
     world.end([client, peer]);
 }
 
+/// A delete the close overtakes, the session's or a publisher's, answers as one made on a closed
+/// session does, and is never told apart from any other refusal, as zenoh-c's is not
+/// (`zenoh-c/src/put.rs` @ `match del.wait() {`, `zenoh-c/src/publisher.rs` @
+/// `if let Err(e) = del.wait() {`). CONTROL: a delete before the close is sent. Turned red by a
+/// delete answered with the code a put is: the close that comes between the door's look at the
+/// session and the engine's names the closed session.
+#[test]
+fn a_delete_the_close_overtakes_is_not_told_of_the_closed_session() {
+    use wz_host_sync::model;
+
+    let search = model::Search {
+        preemptions: 1,
+        ..model::Search::default()
+    };
+    model::check_with(search, || {
+        let (world, mut session) = super::pair::alone();
+        let publisher = publisher_of(&session, CROSSING);
+        // SAFETY: the session and the publisher are open here, and stand until the world ends.
+        let (lent, published) = unsafe {
+            (
+                z_session_loan(&*session) as usize,
+                crate::publisher::z_publisher_loan(&publisher) as usize,
+            )
+        };
+        let deletes = move || {
+            // SAFETY: as above; the doors take a session another thread closes.
+            unsafe {
+                [
+                    crate::publisher::z_publisher_delete(
+                        published as *const crate::abi::z_loaned_publisher_t,
+                        std::ptr::null_mut(),
+                    ),
+                    on_key(CROSSING, |ke| {
+                        crate::put::z_delete(
+                            lent as *const crate::abi::z_loaned_session_t,
+                            ke,
+                            std::ptr::null_mut(),
+                        )
+                    }),
+                ]
+            }
+        };
+        assert_eq!(deletes(), [Z_OK; 2], "CONTROL: an open session");
+        model::scope(|scope| {
+            let beside = scope.spawn(deletes);
+            assert_eq!(world.close(&mut session), Z_OK);
+            for told in beside.join() {
+                assert!(
+                    [Z_OK, crate::result::Z_EGENERIC].contains(&told),
+                    "a delete beside the close answered {told}"
+                );
+            }
+        });
+        undeclare_publisher(publisher);
+        world.end([session]);
+    });
+}
+
 /// What a client answers once its one link is lost, to a put and a delete of its own and of its
 /// publisher, is what `send-without-link` says: success under `accept`, the value this ABI opens at,
 /// as zenoh-c's put is told nothing of a link that failed under it (`zenoh-c/src/put.rs` @

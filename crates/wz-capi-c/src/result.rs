@@ -72,6 +72,17 @@ pub fn publish_refusal(why: wz_capi_port::FanoutError, unsent: SendWithoutLink) 
     }
 }
 
+/// What a delete answers where a put is answered `code` ([`publish_refusal`]): the same, but that a
+/// closed session has no code of its own, as zenoh-c answers every refusal of its deletes with the one
+/// (`zenoh-c/src/put.rs` @ `match del.wait() {`, `zenoh-c/src/publisher.rs` and
+/// `zenoh-c/src/advanced_publisher.rs` @ `if let Err(e) = del.wait() {`).
+pub(crate) fn delete_code(code: ZResult) -> ZResult {
+    match code {
+        Z_ESESSION_CLOSED => Z_EGENERIC,
+        code => code,
+    }
+}
+
 /// What the engine's refusal to watch the session's transports is answered with: the error zenoh-c
 /// declares a listener of them on a closed session with, and `Z_EUNAVAILABLE` for an engine that
 /// has no room for another watcher, as the other declares of this ABI answer.
@@ -345,6 +356,17 @@ mod tests {
             Z_OK,
             "a lost link is nothing zenoh-c's put is told of"
         );
+    }
+
+    /// A delete is answered as a put refused for the same is, but for a session that closed, which
+    /// is a failed delete like any other. Turned red by a delete that names the closed session.
+    #[test]
+    fn a_delete_names_no_closed_session() {
+        use wz_capi_port::FanoutError;
+        let deleted = |why| delete_code(publish_refusal(why, SendWithoutLink::Accept));
+        assert_eq!(deleted(FanoutError::SessionClosed), Z_EGENERIC);
+        assert_eq!(deleted(FanoutError::HeldConduit), Z_OK, "CONTROL");
+        assert_eq!(deleted(FanoutError::NoPush), Z_EUNAVAILABLE, "CONTROL");
     }
 
     /// A put whose link was lost is a failed put to the caller of a session that states
