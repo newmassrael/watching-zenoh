@@ -101,8 +101,14 @@ use core::cmp::Ordering;
 use core::fmt;
 #[cfg(feature = "shared-key-ids")]
 use core::mem::size_of;
+#[cfg(feature = "group-key-form")]
+use core::ptr::NonNull;
+#[cfg(feature = "group-key-form")]
+use wz_heap::Block;
+#[cfg(feature = "group-key-form")]
+use wz_own::{CountLayout, DynCount, Owed};
 
-use crate::bounded::heap_text_copy;
+use crate::bounded::{heap_text_copy, push_heap_row};
 #[cfg(feature = "shared-key-ids")]
 use crate::caps;
 #[cfg(feature = "shared-key-ids")]
@@ -156,8 +162,73 @@ pub enum BlockDoor {}
 pub struct ListHolders {
     /// The zids, each its sixteen bytes as one little-endian number: `None` for no node.
     #[cfg(feature = "group-key-form")]
-    zids: Option<alloc::sync::Arc<Vec<u128>>>,
+    zids: Option<Zids>,
 }
+
+/// The zids of [`ListHolders`], one list for each of its holders.
+// Not an `Arc`, whose making ends the program where the heap refuses it.
+#[cfg(feature = "group-key-form")]
+#[derive(Clone)]
+struct Zids(Owed<HeldZids>);
+
+#[cfg(feature = "group-key-form")]
+#[repr(C)]
+struct HeldZids {
+    holders: DynCount,
+    zids: Vec<u128>,
+}
+
+// SAFETY: the count is the first field of the value, which the last run of it gives back.
+#[cfg(feature = "group-key-form")]
+unsafe impl CountLayout for HeldZids {
+    type Target = Self;
+
+    fn count(at: NonNull<Self>) -> NonNull<DynCount> {
+        at.cast()
+    }
+}
+
+#[cfg(feature = "group-key-form")]
+impl Zids {
+    /// `zids` with one holder, or the refusal of a heap with no room for the holding.
+    fn of(zids: Vec<u128>) -> Result<Self, HeapRefused> {
+        /// # Safety
+        /// `count` is that of a [`HeldZids`] of [`Zids::of`], with no holder left.
+        unsafe fn let_go(count: NonNull<DynCount>) {
+            // SAFETY: the caller's: `Block::into_raw` answered the place, given back once.
+            drop(unsafe { Block::from_raw(count.cast::<HeldZids>()) });
+        }
+        let held = Block::try_new(HeldZids {
+            holders: DynCount::new(let_go),
+            zids,
+        })
+        .map_err(|_| HeapRefused)?;
+        // SAFETY: the value was made with a count of one, which this takes over.
+        Ok(Self(unsafe { Owed::from_raw(Block::into_raw(held)) }))
+    }
+
+    fn as_slice(&self) -> &[u128] {
+        // SAFETY: this holder's count keeps the value, which no one writes once it is made.
+        unsafe { &self.0.at().as_ref().zids }
+    }
+}
+
+#[cfg(feature = "group-key-form")]
+impl fmt::Debug for Zids {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_slice().fmt(f)
+    }
+}
+
+#[cfg(feature = "group-key-form")]
+impl PartialEq for Zids {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+#[cfg(feature = "group-key-form")]
+impl Eq for Zids {}
 
 impl ListHolders {
     /// No node.
@@ -171,10 +242,13 @@ impl ListHolders {
 impl ListHolders {
     /// The nodes of `zids`, each the sixteen bytes of a zid as one little-endian number. What an open
     /// refuses of them is `KeyIdsAtOpen::check_under`'s to say.
-    pub fn new(zids: Vec<u128>) -> Self {
-        Self {
-            zids: (!zids.is_empty()).then(|| alloc::sync::Arc::new(zids)),
-        }
+    pub fn new(zids: Vec<u128>) -> Result<Self, HeapRefused> {
+        Ok(Self {
+            zids: match zids.is_empty() {
+                true => None,
+                false => Some(Zids::of(zids)?),
+            },
+        })
     }
 
     /// The zid `text` spells as `z_id_to_string` writes one: at most 32 lowercase hexadecimal
@@ -193,9 +267,10 @@ impl ListHolders {
 
     /// Whether the node of `zid` is one of them.
     pub fn has(&self, zid: &crate::session_zid::SessionZid) -> bool {
-        self.zids
-            .as_ref()
-            .is_some_and(|zids| zids.contains(&u128::from_le_bytes(zid.to_padded())))
+        self.zids.as_ref().is_some_and(|zids| {
+            zids.as_slice()
+                .contains(&u128::from_le_bytes(zid.to_padded()))
+        })
     }
 
     /// Whether a session may be opened with them: no more than a group has members, each a node's zid
@@ -629,6 +704,8 @@ struct Placing<'a> {
     door: Option<BlockDoor>,
     /// What is placed so far; none before the first entry.
     ids: Option<Making>,
+    /// Whether an entry was refused as the block had no room for it, not for a fault of its own.
+    no_room: bool,
 }
 
 #[cfg(feature = "shared-key-ids")]
@@ -640,6 +717,7 @@ impl<'a> Placing<'a> {
             from,
             door,
             ids: None,
+            no_room: false,
         }
     }
 
@@ -656,7 +734,8 @@ impl<'a> Placing<'a> {
                 .map_or(1, |more| more.saturating_add(1))
                 .min(caps::MAX_SHARED_KEY_IDS);
             let text = ahead.min(entries.saturating_mul(end));
-            self.ids = Some(Making::taken(self.door, entries, text)?);
+            self.ids = Making::taken(self.door, entries, text);
+            self.no_room |= self.ids.is_none();
         }
         self.ids.as_mut()
     }
@@ -690,7 +769,10 @@ impl<'a> Placing<'a> {
                 }
             }
         }
-        ids.insert(at, entry)?;
+        if ids.insert(at, entry).is_none() {
+            self.no_room = true;
+            return None;
+        }
         let entries = ids.rows_mut();
         // The order by key is no fact of the entries it lies in, so what of it the entries past
         // this one took along goes back, and what comes after this one's rank a place further.
@@ -740,6 +822,7 @@ impl<'a> Placing<'a> {
         let ids = self.ids.as_mut()?;
         let at = ids.text().len();
         if !write(ids) {
+            self.no_room = true;
             return None;
         }
         let len = ids.text().len().checked_sub(at)?;
@@ -794,7 +877,10 @@ impl<'a> Placing<'a> {
         for place in 0..ids.rows().len() {
             let at = u32::try_from(ids.text().len()).ok()?;
             let entry = ids.rows().get(place).copied()?;
-            ids.push_text(entry.key(document))?;
+            if ids.push_text(entry.key(document)).is_none() {
+                self.no_room = true;
+                return None;
+            }
             let kept = ids.rows_mut().get_mut(place)?;
             kept.at = at;
             kept.tail = 0;
@@ -870,6 +956,7 @@ impl KeyIds {
             from: 0,
             door: None,
             ids: Some(Making::taken(None, given.len(), text)?),
+            no_room: false,
         };
         for &(_, id, key) in given {
             placing.place_key(id, |ids| ids.push_text(key).is_some())?;
@@ -1569,6 +1656,24 @@ impl KeyIdsAtOpen {
         }
     }
 
+    /// These key ids again, or the refusal of a heap with no room for the forms: the dictionary and
+    /// its holders are shared.
+    pub fn try_copy(&self) -> Result<Self, HeapRefused> {
+        let mut links = Vec::new();
+        links
+            .try_reserve_exact(self.links.len())
+            .map_err(|_| HeapRefused)?;
+        for (locator, form) in &self.links {
+            links.push((heap_text_copy(locator).ok_or(HeapRefused)?, *form));
+        }
+        Ok(Self {
+            #[cfg(feature = "shared-key-ids")]
+            ids: self.ids.clone(),
+            links,
+            holders: self.holders.clone(),
+        })
+    }
+
     /// State `form` for the link to `locator`, in place of a form stated for it before: refused,
     /// with every form as it was, where the heap has no room for it.
     pub fn set_link(&mut self, locator: &str, form: KeyWireForm) -> Result<(), HeapRefused> {
@@ -1753,7 +1858,11 @@ fn read_holders<'a>(value: &'a Json5Value, refusals: &mut Refusals<'a>) -> ListH
         refuse(refusals, KeyIdsReason::NotAnArray { member: HOLDERS });
         return ListHolders::NONE;
     };
-    let mut zids = Vec::with_capacity(items.len());
+    let mut zids = Vec::new();
+    if zids.try_reserve_exact(items.len()).is_err() {
+        refuse(refusals, KeyIdsReason::NoRoom);
+        return ListHolders::NONE;
+    }
     for (at, item) in items.iter().enumerate() {
         let zid = match item {
             Json5Value::String(text) => ListHolders::zid_of(text),
@@ -1764,7 +1873,10 @@ fn read_holders<'a>(value: &'a Json5Value, refusals: &mut Refusals<'a>) -> ListH
             None => refuse(refusals, KeyIdsReason::NotAZid { at }),
         }
     }
-    ListHolders::new(zids)
+    ListHolders::new(zids).unwrap_or_else(|HeapRefused| {
+        refuse(refusals, KeyIdsReason::NoRoom);
+        ListHolders::NONE
+    })
 }
 
 /// The endpoints' forms `zext/key-ids/links` states, in its order.
@@ -1917,7 +2029,7 @@ pub fn read_member_in(
     in_domain: impl Fn(KeyWireForm) -> bool,
 ) -> Result<KeyIdsAtOpen, Refused> {
     let mut read = KeyIdsAtOpen::default();
-    let depth = max_depth.checked_sub(1).ok_or(Refused)?;
+    let depth = max_depth.checked_sub(1).ok_or(Refused::Value)?;
     open_object(lex)?;
     #[cfg(feature = "shared-key-ids")]
     let mut dictionary = false;
@@ -1945,7 +2057,7 @@ pub fn read_member_in(
             first(&mut links)?;
             read.links = lexed_links(lex, depth, &in_domain)?;
         } else {
-            return Err(Refused);
+            return Err(Refused::Value);
         }
         after_member(lex)?;
     }
@@ -2029,11 +2141,13 @@ fn lexed_dictionary(
     let mut take = |row: &mut Row<'_>| {
         let id = row.whole(0).and_then(|id| ExprId::try_from(id).ok());
         let (Some(id), Some(key)) = (id, row.written(1)) else {
-            return Err(Refused);
+            return Err(Refused::Value);
         };
-        placing
-            .place_written(id, key, key.at(), row.end())
-            .ok_or(Refused)
+        match placing.place_written(id, key, key.at(), row.end()) {
+            Some(()) => Ok(()),
+            None if placing.no_room => Err(Refused::NoRoom),
+            None => Err(Refused::Value),
+        }
     };
     match alike.and_then(|alike| document.get(from..alike)) {
         Some(alike) if lex.passes(alike) => {
@@ -2045,7 +2159,8 @@ fn lexed_dictionary(
     if placing.ids.is_none() {
         return Ok(None);
     }
-    let read = placing.made(lex.pos()).ok_or(Refused)?;
+    // Every entry is placed: what is left to refuse is the room for their text.
+    let read = placing.made(lex.pos()).ok_or(Refused::NoRoom)?;
     Ok(Some(match live {
         Some(live) if *live == read => live.clone(),
         _ => read,
@@ -2060,10 +2175,11 @@ fn lexed_holders(lex: &mut Lexer<'_>, depth: usize) -> Result<ListHolders, Refus
     lex.next_token()?;
     open_list(lex, depth)?;
     while next_element(lex)? {
-        zids.push(ListHolders::zid_of(&read_text(lex)?).ok_or(Refused)?);
+        let zid = ListHolders::zid_of(&read_text(lex)?).ok_or(Refused::Value)?;
+        push_heap_row(&mut zids, zid).map_err(|_| Refused::NoRoom)?;
         after_element(lex)?;
     }
-    Ok(ListHolders::new(zids))
+    ListHolders::new(zids).map_err(|HeapRefused| Refused::NoRoom)
 }
 
 /// `zext/key-ids/links` at `lex`, in its order.
@@ -2084,17 +2200,16 @@ fn lexed_links(
     ];
     let mut links: Vec<(String, KeyWireForm)> = Vec::new();
     read_rows(lex, depth, &LINK, &mut |link| {
-        let (Some(locator), Some(form)) = (link.text(0), link.text(1)) else {
-            return Err(Refused);
+        let (Some(locator), Some(form)) = (link.text(0)?, link.text(1)?) else {
+            return Err(Refused::Value);
         };
         if locator.is_empty() || links.iter().any(|(stated, _)| *stated == locator) {
-            return Err(Refused);
+            return Err(Refused::Value);
         }
         let form = key_wire_form_named(&form)
             .filter(|named| in_domain(*named))
-            .ok_or(Refused)?;
-        links.push((locator, form));
-        Ok(())
+            .ok_or(Refused::Value)?;
+        push_heap_row(&mut links, (locator, form)).map_err(|_| Refused::NoRoom)
     })?;
     Ok(links)
 }
@@ -4809,11 +4924,11 @@ mod document_tests {
         ];
         for (member, reasons) in cases {
             assert_eq!(key_id_reasons(&document(member)), reasons, "{member}");
-            assert_eq!(lexed(member), Err(Refused), "{member}");
+            assert_eq!(lexed(member), Err(Refused::Value), "{member}");
         }
         let twice = r#"{ holders: [ "1" ], holders: [ "2" ] }"#;
         assert!(statements_from_json5(&document(twice)).is_err());
-        assert_eq!(lexed(twice), Err(Refused));
+        assert_eq!(lexed(twice), Err(Refused::Value));
     }
 
     /// What no open takes of the nodes stated, each told by its place: zid 0, a zid stated twice, in
@@ -4849,7 +4964,9 @@ mod document_tests {
             assert_eq!(judged(&read).err(), refused, "{texts}");
         }
         let limit = caps::MAX_GROUP_MEMBERS;
-        let nodes = |count: usize| of(ListHolders::new((1..=count as u128).collect()));
+        let nodes = |count: usize| {
+            of(ListHolders::new((1..=count as u128).collect()).expect("the heap has room"))
+        };
         assert_eq!(judged(&nodes(limit)), Ok(()), "CONTROL");
         let stated = limit + 1;
         assert_eq!(
@@ -4876,7 +4993,7 @@ mod document_tests {
         let read = DictionaryReading::of(member, None);
         assert_eq!(
             read_member_in(&mut lex, 8, read, form_in_domain),
-            Err(Refused)
+            Err(Refused::Value)
         );
     }
 
@@ -5539,7 +5656,7 @@ mod document_tests {
                 1,
                 DictionaryReading::of(LIST, None).beside(Some(&live))
             ),
-            Err(Refused)
+            Err(Refused::Value)
         );
     }
 
@@ -5963,7 +6080,7 @@ mod forms_tests {
                 DictionaryReading::of(dictionary, None),
                 form_in_domain
             ),
-            Err(Refused)
+            Err(Refused::Value)
         );
     }
 }

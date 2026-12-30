@@ -1111,8 +1111,8 @@ impl<'t> KeyAsText<'t> {
     /// one its mode-dependent form states for that mode.
     fn for_mode(self, mode: Option<usize>) -> Result<Value<'t>, ZResult> {
         let mut lex = Lexer::new(self.value);
-        let stated = read_stated(self.form, self.per_mode, &mut lex, MEMBER_DEPTH)
-            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+        let stated =
+            read_stated(self.form, self.per_mode, &mut lex, MEMBER_DEPTH).map_err(code_of)?;
         Ok(match stated {
             Stated::One(value) => value,
             Stated::PerMode(values) => mode
@@ -1219,22 +1219,26 @@ impl<'t> Written<'t> {
     }
 
     /// The group locators of the listen list beside the one the listen key takes, in the list's
-    /// order: none when the list names one locator or none.
+    /// order: none when the list names one locator or none. One the heap has no room to read is
+    /// answered as refused, since it may be a group.
     #[cfg(feature = "session-groups")]
-    pub(crate) fn listened_beside(&self) -> impl Iterator<Item = Json5Str<'t>> + '_ {
+    pub(crate) fn listened_beside(
+        &self,
+    ) -> impl Iterator<Item = Result<alloc::string::String, ZResult>> + '_ {
         let (list, kept) = self.beside.unzip();
         let kept = kept.flatten();
         let beside = Locators(list.map(Lexer::new))
             .enumerate()
             .filter(move |(at, _)| Some(*at) != kept)
             .filter_map(|(_, value)| match value {
-                Value::Locator(locator) => Some(locator),
+                Value::Locator(locator) => Some(decoded(locator)),
                 _ => None,
             });
         // The unicast locators of the list are the key's own rows.
         #[cfg(feature = "listen-set")]
-        let beside = beside.filter(|locator| {
-            decoded(*locator).is_ok_and(|text| crate::session::is_group_endpoint(&text))
+        let beside = beside.filter(|read| {
+            read.as_ref()
+                .map_or(true, |text| crate::session::is_group_endpoint(text))
         });
         beside
     }
@@ -1294,7 +1298,7 @@ impl<'t> DocumentKeys<'t> {
             per_mode,
             value: lex.since(&start),
         };
-        self.rows.push(row).map_err(|_| Refused)
+        self.rows.push(row).map_err(|_| Refused::Value)
     }
 
     /// The rows read.
@@ -1312,7 +1316,7 @@ impl<'t> DocumentKeys<'t> {
         const MEMBERS: [&str; 3] = ["endpoint", "binds", "accept-pending"];
         // The list, each object and its list of binds: three levels.
         if depth < 3 {
-            return Err(Refused);
+            return Err(Refused::Value);
         }
         open_list(lex, depth)?;
         while next_element(lex)? {
@@ -1323,7 +1327,7 @@ impl<'t> DocumentKeys<'t> {
                 let at = MEMBERS
                     .iter()
                     .position(|known| name.eq_str(known))
-                    .ok_or(Refused)?;
+                    .ok_or(Refused::Value)?;
                 mark(&mut seen, at)?;
                 match at {
                     0 if lex.at_string() => endpoint = Some(lex.string()?),
@@ -1345,20 +1349,20 @@ impl<'t> DocumentKeys<'t> {
                                         .max_accept_pending()
                                         .admits(usize::from(most))
                             })
-                            .ok_or(Refused)?;
+                            .ok_or(Refused::Value)?;
                     }
-                    _ => return Err(Refused),
+                    _ => return Err(Refused::Value),
                 }
                 after_member(lex)?;
             }
-            let endpoint = endpoint.ok_or(Refused)?;
+            let endpoint = endpoint.ok_or(Refused::Value)?;
             self.entries
                 .push(EntryStated {
                     endpoint,
                     binds,
                     accept_pending,
                 })
-                .map_err(|_| Refused)?;
+                .map_err(|_| Refused::Value)?;
             after_element(lex)?;
         }
         Ok(())
@@ -1445,10 +1449,7 @@ impl<'t> DocumentKeys<'t> {
             let Value::Locator(locator) = value else {
                 continue;
             };
-            let mut text = alloc::string::String::new();
-            locator
-                .decode_into(&mut text)
-                .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+            let text = decoded(locator)?;
             if crate::session::is_group_endpoint(&text) {
                 first_group = first_group.or(Some((at, locator)));
             } else if unicast.replace((at, locator)).is_some() {
@@ -1528,14 +1529,18 @@ impl<'t> DocumentKeys<'t> {
     }
 }
 
-/// `locator` decoded, or `Z_ERR_CONFIG_INVALID_VALUE` for one that does not decode.
-#[cfg(feature = "listen-set")]
-fn decoded(locator: Json5Str<'_>) -> Result<alloc::string::String, ZResult> {
-    let mut text = alloc::string::String::new();
-    locator
-        .decode_into(&mut text)
-        .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
-    Ok(text)
+/// `locator` decoded: `Z_ERR_CONFIG_INVALID_VALUE` for one that does not decode, and
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` where the heap has no room for its text.
+pub(crate) fn decoded(locator: Json5Str<'_>) -> Result<alloc::string::String, ZResult> {
+    wz_session_core::json5_rows::decoded(locator).map_err(code_of)
+}
+
+/// The code a door answers a refusal of a document's reader with.
+pub(crate) fn code_of(refused: Refused) -> ZResult {
+    match refused {
+        Refused::Value => Z_ERR_CONFIG_INVALID_VALUE,
+        Refused::NoRoom => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    }
 }
 
 /// The address of a locator's text: the text up to its first `#`, before which no setting of
@@ -1649,7 +1654,7 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                 after_member(lex)?;
                 continue;
             };
-            let object = open.get_mut(within).ok_or(Refused)?;
+            let object = open.get_mut(within).ok_or(Refused::Value)?;
             let (read, id, place) = match object.names {
                 Names::Ids(form) => (Read::Leaf(Leaf::Value(form)), Some(name), 0),
                 Names::Members(members) => {
@@ -1661,7 +1666,7 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                     if within == 0 && self.keys.is_none() && !or_null {
                         (Read::Leaf(Leaf::Over), None, place)
                     } else {
-                        let (at, read) = found.ok_or(Refused)?;
+                        let (at, read) = found.ok_or(Refused::Value)?;
                         // `null` for `zext` states nothing and is not counted, as the zenoh-c
                         // ABI's reader of the same document keeps the last value of a member
                         // stated twice.
@@ -1679,12 +1684,12 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                 Read::Object(names, _) if lex.peek() == Some(b'{') => {
                     lex.bump();
                     within = within.saturating_add(1);
-                    *open.get_mut(within).ok_or(Refused)? = Within { names, seen: 0 };
+                    *open.get_mut(within).ok_or(Refused::Value)? = Within { names, seen: 0 };
                     continue;
                 }
                 Read::Object(_, or_null) => {
                     if !or_null || !read_null(lex)? {
-                        return Err(Refused);
+                        return Err(Refused::Value);
                     }
                 }
                 Read::Unset(text) => read_unset(text, lex)?,
@@ -1712,7 +1717,7 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                     form,
                     per_mode,
                 }) => {
-                    let keys = self.keys.as_deref_mut().ok_or(Refused)?;
+                    let keys = self.keys.as_deref_mut().ok_or(Refused::Value)?;
                     keys.read_key(key, form, per_mode, lex, depth)?;
                 }
                 Read::Leaf(Leaf::Value(form)) => self.read_one(form, id, lex)?,
@@ -1720,7 +1725,7 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                 Read::Leaf(Leaf::Rows(form)) => self.rows.read_rows(form, lex)?,
                 #[cfg(feature = "listen-set")]
                 Read::Leaf(Leaf::ListenEntries) => {
-                    let keys = self.keys.as_deref_mut().ok_or(Refused)?;
+                    let keys = self.keys.as_deref_mut().ok_or(Refused::Value)?;
                     keys.read_entries(lex, depth)?;
                 }
             }
@@ -1747,7 +1752,7 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
             match read {
                 Read::Over(members, _) if value.peek() == Some(b'{') => {
                     value.bump();
-                    *open.get_mut(within).ok_or(Refused)? = (members, place);
+                    *open.get_mut(within).ok_or(Refused::Value)? = (members, place);
                     within = within.saturating_add(1);
                 }
                 _ => {
@@ -1763,7 +1768,7 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                 let Some(outer) = within.checked_sub(1) else {
                     return Ok(());
                 };
-                let (members, object) = *open.get(outer).ok_or(Refused)?;
+                let (members, object) = *open.get(outer).ok_or(Refused::Value)?;
                 if let Some(name) = value.next_member()? {
                     break match find(members, name) {
                         Some((at, read)) => (read, at.saturating_add(usize::from(members.at))),
@@ -1788,11 +1793,15 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
     ) -> Result<(), Refused> {
         let (mut id_room, mut word_room) = (KnownRoom::new(), KnownRoom::new());
         let id = match named {
-            Some(name) => name.text_in(&mut id_room).ok_or(Refused)?,
+            Some(name) => name.text_in(&mut id_room).ok_or(Refused::Value)?,
             None => "",
         };
         let value = if lex.at_string() {
-            OneValue::Word(lex.string()?.text_in(&mut word_room).ok_or(Refused)?)
+            OneValue::Word(
+                lex.string()?
+                    .text_in(&mut word_room)
+                    .ok_or(Refused::Value)?,
+            )
         } else if form.is_micros() {
             OneValue::Whole(read_micros(lex)?)
         } else {
@@ -1810,9 +1819,9 @@ const NO_END_US: u64 = i64::MAX as u64;
 /// a wait with no end (`io/zenoh-transport/src/manager.rs` @ `fn duration_from_i64us(`).
 fn read_micros(lex: &mut Lexer<'_>) -> Result<u64, Refused> {
     if !lex.at_number() {
-        return Err(Refused);
+        return Err(Refused::Value);
     }
-    micros_of(lex.number()?).ok_or(Refused)
+    micros_of(lex.number()?).ok_or(Refused::Value)
 }
 
 /// [`read_micros`] of the text of a number; `None` for one zenoh's reader refuses: a hexadecimal one
@@ -1872,7 +1881,7 @@ pub(crate) fn read_null(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
     }
     match lex.keyword()? {
         Json5Keyword::Null => Ok(true),
-        Json5Keyword::True | Json5Keyword::False => Err(Refused),
+        Json5Keyword::True | Json5Keyword::False => Err(Refused::Value),
     }
 }
 
@@ -1884,7 +1893,7 @@ fn read_unset(text: Option<IdAt>, lex: &mut Lexer<'_>) -> Result<(), Refused> {
             Some(text) if lex.at_string() => is_text(lex.string()?, text),
             _ => false,
         };
-    unset.then_some(()).ok_or(Refused)
+    unset.then_some(()).ok_or(Refused::Value)
 }
 
 /// The whole document `lex` holds: an object and nothing after it, at most
@@ -1903,7 +1912,7 @@ pub(crate) fn read_document<'t, R: ReadsRows<'t> + ?Sized>(
     if lex.at_end() {
         Ok(())
     } else {
-        Err(Refused)
+        Err(Refused::Value)
     }
 }
 
@@ -1913,9 +1922,9 @@ fn mark(seen: &mut u64, at: usize) -> Result<(), Refused> {
     let bit = u32::try_from(at)
         .ok()
         .and_then(|at| 1u64.checked_shl(at))
-        .ok_or(Refused)?;
+        .ok_or(Refused::Value)?;
     if *seen & bit != 0 {
-        return Err(Refused);
+        return Err(Refused::Value);
     }
     *seen |= bit;
     Ok(())
@@ -1937,11 +1946,11 @@ fn read_stated<'t>(
         // zenoh takes `null` for a value left unset, and for a mode's list of endpoints, but not
         // for the list of every mode, which it holds with no word for one it was not given.
         if matches!(form, Form::Endpoints(_)) && at_keyword(lex) {
-            return Err(Refused);
+            return Err(Refused::Value);
         }
         return Ok(Stated::One(read_value(form, lex, depth)?));
     }
-    let inner = depth.checked_sub(1).ok_or(Refused)?;
+    let inner = depth.checked_sub(1).ok_or(Refused::Value)?;
     open_object(lex)?;
     let mut values = [Value::Nothing; 3];
     let mut seen = 0u64;
@@ -1949,9 +1958,9 @@ fn read_stated<'t>(
         let at = WhatAmI::NAMES
             .iter()
             .position(|mode| name.eq_str(mode))
-            .ok_or(Refused)?;
+            .ok_or(Refused::Value)?;
         mark(&mut seen, at)?;
-        let slot = values.get_mut(at).ok_or(Refused)?;
+        let slot = values.get_mut(at).ok_or(Refused::Value)?;
         *slot = read_value(form, lex, inner)?;
         after_member(lex)?;
     }
@@ -1965,7 +1974,7 @@ fn read_value<'t>(form: Form, lex: &mut Lexer<'t>, depth: usize) -> Result<Value
             (Json5Keyword::Null, _) => Ok(Value::Nothing),
             (Json5Keyword::True, Form::Bool) => Ok(Value::Literal("true")),
             (Json5Keyword::False, Form::Bool) => Ok(Value::Literal("false")),
-            _ => Err(Refused),
+            _ => Err(Refused::Value),
         };
     }
     match form {
@@ -1975,23 +1984,23 @@ fn read_value<'t>(form: Form, lex: &mut Lexer<'t>, depth: usize) -> Result<Value
                 .into_iter()
                 .find(|known| mode.eq_str(known))
                 .map(Value::Literal)
-                .ok_or(Refused)
+                .ok_or(Refused::Value)
         }
         Form::Endpoints(list) if depth > 0 && lex.peek() == Some(b'[') => read_endpoints(list, lex),
         Form::Int32 if lex.at_number() => {
-            let number = signed_of(lex.number()?).ok_or(Refused)?;
-            i32::try_from(number).map_err(|_| Refused)?;
+            let number = signed_of(lex.number()?).ok_or(Refused::Value)?;
+            i32::try_from(number).map_err(|_| Refused::Value)?;
             Ok(Value::Number(number))
         }
         Form::Millis => i64::try_from(read_whole(lex)?)
             .map(Value::Number)
-            .map_err(|_| Refused),
+            .map_err(|_| Refused::Value),
         Form::GroupAddress if lex.at_string() => {
             let group = Value::Group(lex.string()?);
             judge_group_address(group)?;
             Ok(group)
         }
-        _ => Err(Refused),
+        _ => Err(Refused::Value),
     }
 }
 
@@ -1999,10 +2008,10 @@ fn read_value<'t>(form: Form, lex: &mut Lexer<'t>, depth: usize) -> Result<Value
 /// the one reading a scout and an open's lookup read the key by (`crate::scout`).
 fn judge_group_address(group: Value<'_>) -> Result<(), Refused> {
     let mut text = LocatorText::new();
-    group.write_text(&mut text).map_err(|_| Refused)?;
+    group.write_text(&mut text).map_err(|_| Refused::Value)?;
     read_udp_endpoint(&text, PairRule::OF_THE_BUILD)
         .map(|_| ())
-        .map_err(|_| Refused)
+        .map_err(|_| Refused::Value)
 }
 
 /// Whether `locator` is an endpoint of `list` some open of this build takes, by the open's own
@@ -2015,16 +2024,16 @@ fn judge_group_address(group: Value<'_>) -> Result<(), Refused> {
 /// taken, as the open reads it as none written; one that writes a value the open would read as none
 /// or as another's ([`loses_no_value`]) is refused.
 fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
-    let mut decoded = alloc::string::String::new();
+    let written;
     let text = match locator.plain() {
         Some(text) => text,
         None => {
-            locator.decode_into(&mut decoded).map_err(|_| Refused)?;
-            &decoded
+            written = wz_session_core::json5_rows::decoded(locator)?;
+            &written
         }
     };
     if !loses_no_value(text) {
-        return Err(Refused);
+        return Err(Refused::Value);
     }
     let takes = |side| crate::endpoint::checked(text, side).is_ok();
     let group = crate::session::is_group_endpoint(text);
@@ -2037,7 +2046,7 @@ fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
             udp: true,
         }),
     };
-    taken.then_some(()).ok_or(Refused)
+    taken.then_some(()).ok_or(Refused::Value)
 }
 
 /// Whether each value the metadata and the config of `endpoint` write is under a name and in its own
@@ -2087,14 +2096,14 @@ fn next_locator<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>>, Refused
         return Ok(None);
     }
     if !lex.at_string() {
-        return Err(Refused);
+        return Err(Refused::Value);
     }
     let locator = lex.string()?;
     lex.skip_trivia()?;
     match lex.peek() {
         Some(b',') => lex.bump(),
         Some(b']') => {}
-        _ => return Err(Refused),
+        _ => return Err(Refused::Value),
     }
     Ok(Some(locator))
 }
@@ -2837,12 +2846,12 @@ mod tests {
             fn passes(&mut self, _: usize) {}
 
             fn take(&mut self, _: ValueForm, _: &str, _: OneValue<'_>) -> Result<(), Refused> {
-                Err(Refused)
+                Err(Refused::Value)
             }
 
             #[cfg(wz_document_rows)]
             fn read_rows(&mut self, _: RowsForm, _: &mut Lexer<'t>) -> Result<(), Refused> {
-                Err(Refused)
+                Err(Refused::Value)
             }
         }
         for text in [

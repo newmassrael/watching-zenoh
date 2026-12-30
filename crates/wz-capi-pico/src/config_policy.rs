@@ -54,6 +54,8 @@ mod kept;
 #[cfg(feature = "config-policy")]
 use core::ffi::{c_char, CStr};
 
+#[cfg(all(feature = "config-document", feature = "entity-link-table"))]
+use wz_session_core::bounded::push_heap_row;
 #[cfg(feature = "config-document")]
 use wz_session_core::caps;
 #[cfg(feature = "config-document")]
@@ -62,10 +64,7 @@ use wz_session_core::diag::Doublings;
 use wz_session_core::json5_lex::Json5Error;
 #[cfg(all(feature = "config-document", feature = "gossip"))]
 use wz_session_core::json5_lex::Json5Keyword;
-#[cfg(all(
-    feature = "config-document",
-    any(feature = "gossip", feature = "session-groups")
-))]
+#[cfg(all(feature = "config-document", feature = "gossip"))]
 use wz_session_core::json5_lex::Json5Str;
 #[cfg(feature = "config-document")]
 use wz_session_core::json5_lex::Lexer;
@@ -125,7 +124,7 @@ use crate::config_members::Unread;
 #[cfg(all(feature = "config-document", feature = "gossip"))]
 use crate::config_members::{at_keyword, read_null, KnownRoom};
 #[cfg(feature = "config-document")]
-use crate::config_members::{DocumentKeys, OneValue, ReadsRows, ValueForm};
+use crate::config_members::{code_of, DocumentKeys, OneValue, ReadsRows, ValueForm};
 #[cfg(feature = "config-document")]
 use crate::ffi::guarded;
 #[cfg(feature = "config-document")]
@@ -175,6 +174,11 @@ pub(crate) struct PolicyStatements;
 
 #[cfg(not(feature = "config-policy"))]
 impl PolicyStatements {
+    /// These statements again.
+    pub(crate) fn try_copy(&self) -> Option<Self> {
+        Some(Self)
+    }
+
     /// A config that stated nothing: what a scout opens under, and the tests.
     #[cfg(test)]
     pub(crate) const fn none() -> Self {
@@ -278,7 +282,7 @@ fn under(profile: Option<&'static Profile>) -> &'static SessionPolicy {
 /// profile, the policies and the limits as the build's own rows and values, which an open writes
 /// over the build's.
 #[cfg(feature = "config-policy")]
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct PolicyStatements {
     /// The profile `zext_config_set_profile` named; it replaces the profile the document names.
     profile: Option<&'static Profile>,
@@ -291,6 +295,16 @@ pub(crate) struct PolicyStatements {
 
 #[cfg(feature = "config-policy")]
 impl PolicyStatements {
+    /// These statements again, or `None` where the heap has no room for a table of them.
+    pub(crate) fn try_copy(&self) -> Option<Self> {
+        Some(Self {
+            profile: self.profile,
+            #[cfg(feature = "config-document")]
+            document: self.document.try_copy()?,
+            stated: self.stated,
+        })
+    }
+
     /// A config that stated nothing: what a scout opens under, and the tests.
     #[cfg(test)]
     pub(crate) fn none() -> Self {
@@ -451,7 +465,10 @@ impl PolicyStatements {
     ) -> Result<wz_session_core::shared_key_ids::KeyIdsAtOpen, ZResult> {
         #[cfg(feature = "config-document")]
         let stated = match &self.document.tables {
-            Some(tables) => tables.key_ids.clone(),
+            Some(tables) => tables
+                .key_ids
+                .try_copy()
+                .map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?,
             None => Default::default(),
         };
         #[cfg(not(feature = "config-document"))]
@@ -675,7 +692,7 @@ impl PolicyStatements {
 /// ([`PolicyStatements::stated`]). `Default` is a document with no `zext`
 /// member, which states nothing.
 #[cfg(feature = "config-document")]
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct DocumentRows {
     said: DocumentSaid,
     limits: LimitSet,
@@ -709,6 +726,27 @@ struct DocumentSaid {
     /// The members it states that no reader reads, which the open tells the log of.
     #[cfg(feature = "log-sink")]
     unread: Unread,
+}
+
+#[cfg(feature = "config-document")]
+impl DocumentRows {
+    /// These rows again, or `None` where the heap has no room for a table of them.
+    fn try_copy(&self) -> Option<Self> {
+        Some(Self {
+            said: self.said,
+            limits: self.limits,
+            #[cfg(any(
+                feature = "key-wire-forms",
+                feature = "entity-link-table",
+                feature = "session-groups",
+                feature = "config-e2e"
+            ))]
+            tables: match &self.tables {
+                Some(tables) => Some(tables.try_copy()?),
+                None => None,
+            },
+        })
+    }
 }
 
 #[cfg(feature = "config-document")]
@@ -751,7 +789,7 @@ impl DocumentSaid {
         feature = "config-e2e"
     )
 ))]
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct DocumentTables {
     #[cfg(feature = "key-wire-forms")]
     key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
@@ -765,6 +803,31 @@ struct DocumentTables {
     /// clones share.
     #[cfg(feature = "config-e2e")]
     e2e: Option<alloc::sync::Arc<crate::config_e2e::E2eStatement>>,
+}
+
+#[cfg(all(
+    feature = "config-document",
+    any(
+        feature = "key-wire-forms",
+        feature = "entity-link-table",
+        feature = "session-groups",
+        feature = "config-e2e"
+    )
+))]
+impl DocumentTables {
+    /// These tables again, or `None` where the heap has no room for a row of them.
+    fn try_copy(&self) -> Option<Self> {
+        Some(Self {
+            #[cfg(feature = "key-wire-forms")]
+            key_ids: self.key_ids.try_copy().ok()?,
+            #[cfg(feature = "entity-link-table")]
+            link_sets: crate::link_table::copy_stated(&self.link_sets)?,
+            #[cfg(feature = "session-groups")]
+            groups: self.groups.try_copy()?,
+            #[cfg(feature = "config-e2e")]
+            e2e: self.e2e.clone(),
+        })
+    }
 }
 
 #[cfg(all(
@@ -831,11 +894,11 @@ impl RuntimeRows {
     /// as the resolution refuses a limit a layer states twice.
     fn state(&mut self, limit: &'static str, value: LimitValue) -> Result<(), Refused> {
         if self.stated().iter().any(|held| held.limit == limit) {
-            return Err(Refused);
+            return Err(Refused::Value);
         }
         let (Some(row), Some(next)) = (self.stated.get_mut(self.len), self.len.checked_add(1))
         else {
-            return Err(Refused);
+            return Err(Refused::Value);
         };
         *row = LimitStatement::new(limit, value);
         self.len = next;
@@ -875,7 +938,7 @@ impl RuntimeRows {
 #[cfg(all(feature = "config-document", feature = "gossip"))]
 fn read_flag(lex: &mut Lexer<'_>) -> Result<Option<bool>, Refused> {
     if !at_keyword(lex) {
-        return Err(Refused);
+        return Err(Refused::Value);
     }
     Ok(match lex.keyword()? {
         Json5Keyword::True => Some(true),
@@ -905,14 +968,14 @@ fn read_roles(
     let mut roles = wz_router_core::gossip::WhatAmIMatcher::empty();
     while next_element(lex)? {
         if !lex.at_string() {
-            return Err(Refused);
+            return Err(Refused::Value);
         }
         let mut room = KnownRoom::new();
-        let text = lex.string()?.text_in(&mut room).ok_or(Refused)?;
+        let text = lex.string()?.text_in(&mut room).ok_or(Refused::Value)?;
         roles = match [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client]
             .into_iter()
             .find(|mode| text == mode.to_str())
-            .ok_or(Refused)?
+            .ok_or(Refused::Value)?
         {
             WhatAmI::Router => roles.router(),
             WhatAmI::Peer => roles.peer(),
@@ -937,9 +1000,9 @@ fn read_mode_rows<'t, T: Copy>(
     let mut seen = crate::gossip::ByMode::<()>::default();
     let mut next = Some(first);
     while let Some(member) = next {
-        let mode = mode_named(&member).ok_or(Refused)?;
+        let mode = mode_named(&member).ok_or(Refused::Value)?;
         if seen.row_mut(mode).replace(()).is_some() {
-            return Err(Refused);
+            return Err(Refused::Value);
         }
         *table.row_mut(mode) = if read_null(lex)? {
             None
@@ -968,10 +1031,10 @@ fn read_roles_by_mode(
     }
     // The table and each row's list: two levels.
     if depth < 2 {
-        return Err(Refused);
+        return Err(Refused::Value);
     }
     open_object(lex)?;
-    let first = lex.next_member()?.ok_or(Refused)?;
+    let first = lex.next_member()?.ok_or(Refused::Value)?;
     read_mode_rows(lex, first, |lex| read_roles(lex, depth.saturating_sub(1)))
 }
 
@@ -982,15 +1045,15 @@ fn read_strategy(
 ) -> Result<wz_router_core::gossip::AutoConnectStrategy, Refused> {
     use wz_router_core::gossip::AutoConnectStrategy;
     if !lex.at_string() {
-        return Err(Refused);
+        return Err(Refused::Value);
     }
     let mut room = KnownRoom::new();
-    let text = lex.string()?.text_in(&mut room).ok_or(Refused)?;
+    let text = lex.string()?.text_in(&mut room).ok_or(Refused::Value)?;
     AutoConnectStrategy::ALL
         .iter()
         .copied()
         .find(|strategy| text == strategy.to_config_str())
-        .ok_or(Refused)
+        .ok_or(Refused::Value)
 }
 
 /// The rest of a `{ to_router, to_peer, to_client }` table whose `{` was read, `next` its first
@@ -1009,10 +1072,10 @@ fn read_targets<'t>(
         } else if member.eq_str("to_client") {
             &mut to_client
         } else {
-            return Err(Refused);
+            return Err(Refused::Value);
         };
         if slot.replace(read_strategy(lex)?).is_some() {
-            return Err(Refused);
+            return Err(Refused::Value);
         }
         after_member(lex)?;
         next = lex.next_member()?;
@@ -1035,7 +1098,7 @@ fn read_strategies(
         return read_strategy(lex).map(wz_router_core::gossip::AutoConnectStrategies::Unique);
     }
     if depth == 0 {
-        return Err(Refused);
+        return Err(Refused::Value);
     }
     open_object(lex)?;
     let first = lex.next_member()?;
@@ -1058,7 +1121,7 @@ fn read_strategies_by_mode(
         return read_strategies(lex, depth).map(crate::gossip::ByMode::every);
     }
     if depth == 0 {
-        return Err(Refused);
+        return Err(Refused::Value);
     }
     open_object(lex)?;
     match lex.next_member()? {
@@ -1086,7 +1149,7 @@ impl DocumentRows {
             (false, false, false, false, false);
         while let Some(name) = lex.next_member()? {
             let mut room = KnownRoom::new();
-            match name.text_in(&mut room).ok_or(Refused)? {
+            match name.text_in(&mut room).ok_or(Refused::Value)? {
                 "enabled" => {
                     first(&mut enabled)?;
                     self.said.gossip.enabled = read_flag(lex)?;
@@ -1108,7 +1171,7 @@ impl DocumentRows {
                     self.said.gossip.autoconnect_strategy =
                         read_strategies_by_mode(lex, Self::GOSSIP_KEY_DEPTH)?;
                 }
-                _ => return Err(Refused),
+                _ => return Err(Refused::Value),
             }
             after_member(lex)?;
         }
@@ -1121,21 +1184,30 @@ impl DocumentRows {
 /// `Z_ERR_CONFIG_INVALID_VALUE` for one it refuses, `Z_ERR_CONFIG_FAILED_INSERT` past the rows a
 /// config holds.
 #[cfg(all(feature = "config-document", feature = "session-groups"))]
-fn listened_rows<'t>(
-    entries: impl Iterator<Item = Json5Str<'t>>,
+fn listened_rows(
+    entries: impl Iterator<Item = Result<alloc::string::String, ZResult>>,
 ) -> Result<crate::session_groups::StatedGroups, ZResult> {
     use crate::session_groups::{GroupOptions, GroupRow, StatedGroups};
     let mut rows = StatedGroups::default();
     for entry in entries {
-        let mut text = alloc::string::String::new();
-        entry
-            .decode_into(&mut text)
-            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
-        let row = GroupRow::judged(None, &text, GroupOptions::default())
-            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
-        rows.state(row)?;
+        let row = GroupRow::judged(None, &entry?, GroupOptions::default())
+            .map_err(|code| code_of(refusal_of(code)))?;
+        if rows.is_full() {
+            return Err(crate::result::Z_ERR_CONFIG_FAILED_INSERT);
+        }
+        rows.state(row).map_err(|code| code_of(refusal_of(code)))?;
     }
     Ok(rows)
+}
+
+/// The refusal of a group's row answered `code` where the rows are not full: the heap's, or the
+/// row's own.
+#[cfg(all(feature = "config-document", feature = "session-groups"))]
+fn refusal_of(code: ZResult) -> Refused {
+    match code {
+        crate::result::Z_ERR_CONFIG_FAILED_INSERT => Refused::NoRoom,
+        _ => Refused::Value,
+    }
 }
 
 /// A group row's `loopback` by its name: `session`, which states none, `os-default`, `on` or
@@ -1150,7 +1222,7 @@ fn loopback_named(
         "os-default" => Ok(Some(MulticastLoopback::OsDefault)),
         "on" => Ok(Some(MulticastLoopback::On)),
         "off" => Ok(Some(MulticastLoopback::Off)),
-        _ => Err(Refused),
+        _ => Err(Refused::Value),
     }
 }
 
@@ -1189,19 +1261,22 @@ impl DocumentRows {
         let two_bytes = |value: Option<u64>| value.map(u16::try_from).transpose();
         let mut rows = StatedGroups::default();
         read_rows(lex, Self::EXT_MEMBER_DEPTH, &ROW, &mut |row| {
-            let endpoint = row.text(0).ok_or(Refused)?;
-            let id = row.text(1);
-            let loopback = row.text(2);
+            let endpoint = row.text(0)?.ok_or(Refused::Value)?;
+            let id = row.text(1)?;
+            let loopback = row.text(2)?;
             let options = GroupOptions {
                 loopback: loopback.as_deref().map_or(Ok(None), loopback_named)?,
-                members: two_bytes(row.whole(3)).map_err(|_| Refused)?,
-                batch_bytes: two_bytes(row.whole(4)).map_err(|_| Refused)?,
+                members: two_bytes(row.whole(3)).map_err(|_| Refused::Value)?,
+                batch_bytes: two_bytes(row.whole(4)).map_err(|_| Refused::Value)?,
             };
-            let row = GroupRow::judged(id.as_deref(), &endpoint, options).map_err(|_| Refused)?;
+            let row = GroupRow::judged(id.as_deref(), &endpoint, options).map_err(refusal_of)?;
             if row.id.is_some() && rows.rows().iter().any(|held| held.id == row.id) {
-                return Err(Refused);
+                return Err(Refused::Value);
             }
-            rows.state(row).map_err(|_| Refused)
+            if rows.is_full() {
+                return Err(Refused::Value);
+            }
+            rows.state(row).map_err(refusal_of)
         })?;
         if !rows.is_empty() {
             self.tables_mut().groups = rows;
@@ -1357,31 +1432,30 @@ impl DocumentRows {
             alloc::vec::Vec::new();
         read_rows(lex, Self::EXT_MEMBER_DEPTH, &ROW, &mut |row| {
             if sets.len() == crate::link_table::MOST_SETS {
-                return Err(Refused);
+                return Err(Refused::Value);
             }
             #[cfg(not(feature = "named-link-sets"))]
             let set = StatedSet {
-                slots: row.whole(0).ok_or(Refused)?,
+                slots: row.whole(0).ok_or(Refused::Value)?,
             };
             #[cfg(feature = "named-link-sets")]
             let set = {
                 use wz_session_core::link_restriction::LinkName;
-                let named = |text: &str| LinkName::new(text).map_err(|_| Refused);
-                if let Some(name) = row.text(2) {
+                let named = |text: &str| LinkName::new(text).map_err(|_| Refused::Value);
+                if let Some(name) = row.text(2)? {
                     let name = named(&name)?;
                     if names.contains(&name) {
-                        return Err(Refused);
+                        return Err(Refused::Value);
                     }
-                    names.push(name);
+                    push_heap_row(&mut names, name).map_err(|_| Refused::NoRoom)?;
+                }
+                let mut groups = alloc::vec::Vec::new();
+                for id in &row.names(1).unwrap_or_default() {
+                    push_heap_row(&mut groups, named(id)?).map_err(|_| Refused::NoRoom)?;
                 }
                 StatedSet {
                     slots: row.whole(0).unwrap_or(0),
-                    groups: row
-                        .names(1)
-                        .unwrap_or_default()
-                        .iter()
-                        .map(|id| named(id))
-                        .collect::<Result<_, _>>()?,
+                    groups,
                 }
             };
             #[cfg(not(feature = "named-link-sets"))]
@@ -1389,10 +1463,9 @@ impl DocumentRows {
             #[cfg(feature = "named-link-sets")]
             let names_none = set.slots == 0 && set.groups.is_empty();
             if names_none {
-                return Err(Refused);
+                return Err(Refused::Value);
             }
-            sets.push(set);
-            Ok(())
+            push_heap_row(&mut sets, set).map_err(|_| Refused::NoRoom)
         })?;
         if !sets.is_empty() {
             self.tables_mut().link_sets = sets;
@@ -1413,20 +1486,21 @@ impl DocumentRows {
                 node = Some(wz_session_core::json5_rows::read_text(lex)?);
             } else if field.eq_str("catalog") && catalog.is_none() {
                 if lex.peek() != Some(b'{') {
-                    return Err(Refused);
+                    return Err(Refused::Value);
                 }
                 let start = lex.clone();
                 lex.skip_value(Self::E2E_CATALOG_DEPTH)?;
                 catalog = Some(lex.since(&start));
             } else {
-                return Err(Refused);
+                return Err(Refused::Value);
             }
             after_member(lex)?;
         }
         let (Some(node), Some(catalog)) = (node, catalog) else {
-            return Err(Refused);
+            return Err(Refused::Value);
         };
-        let statement = crate::config_e2e::E2eStatement::read(&node, catalog).ok_or(Refused)?;
+        let statement =
+            crate::config_e2e::E2eStatement::read(&node, catalog).ok_or(Refused::Value)?;
         self.tables_mut().e2e = Some(alloc::sync::Arc::new(statement));
         Ok(())
     }
@@ -1451,8 +1525,11 @@ fn read_document_text<'r, 't: 'r>(
         rows.document = text;
     }
     let mut lex = Lexer::new(text);
-    crate::config_members::read_document(&mut lex, keys, &mut rows)
-        .map_err(|_| document_refused_at(text, lex.pos()))
+    crate::config_members::read_document(&mut lex, keys, &mut rows).map_err(|refused| match refused
+    {
+        Refused::Value => document_refused_at(text, lex.pos()),
+        Refused::NoRoom => code_of(refused),
+    })
 }
 
 /// The code of the document `text`, refused where its reader stopped at `stopped`, and why in the
@@ -1612,9 +1689,9 @@ impl<'r> RowsReader<'r> {
     /// `zext/profile`: the id of a profile of the build, a session's statement.
     fn take_profile(&mut self, id: &str) -> Result<(), Refused> {
         if matches!(self.of, DocumentOf::Runtime(_)) {
-            return Err(Refused);
+            return Err(Refused::Value);
         }
-        self.rows.said.profile = Some(composed_profile(id).ok_or(Refused)?);
+        self.rows.said.profile = Some(composed_profile(id).ok_or(Refused::Value)?);
         Ok(())
     }
 
@@ -1626,14 +1703,14 @@ impl<'r> RowsReader<'r> {
             // No limit of a session: a runtime's, where the document is one's.
             Err(LimitNotAdmitted::NoLimitOfASession) => {
                 let DocumentOf::Runtime(rows) = &mut self.of else {
-                    return Err(Refused);
+                    return Err(Refused::Value);
                 };
                 let entry = policy_document::runtime_limit(limit)
                     .and_then(|place| RUNTIME_LIMITS.get(place))
-                    .ok_or(Refused)?;
+                    .ok_or(Refused::Value)?;
                 rows.state(entry.id(), value)
             }
-            Err(LimitNotAdmitted::Refused) => Err(Refused),
+            Err(LimitNotAdmitted::Refused) => Err(Refused::Value),
         }
     }
 }
@@ -1658,10 +1735,10 @@ impl<'t> ReadsRows<'t> for RowsReader<'_> {
             // Whether the open is handed a transport of the program's is the open's to judge. A
             // build that carries none refuses `application` here, as no open of it could carry it.
             (ValueForm::Transport, OneValue::Word(id)) => {
-                let transport = DocumentTransport::from_id(id).ok_or(Refused)?;
+                let transport = DocumentTransport::from_id(id).ok_or(Refused::Value)?;
                 #[cfg(not(feature = "app-transport"))]
                 if transport == DocumentTransport::Application {
-                    return Err(Refused);
+                    return Err(Refused::Value);
                 }
                 self.rows.said.transport = Some(transport);
             }
@@ -1670,21 +1747,21 @@ impl<'t> ReadsRows<'t> for RowsReader<'_> {
             // is no address of a node is refused alike.
             (ValueForm::OwnedAddress, OneValue::Word(text)) => {
                 let address = wz_session_core::zid_derivation::parse_owned_address(text)
-                    .map_err(|_| Refused)?;
+                    .map_err(|_| Refused::Value)?;
                 self.rows.said.owned_address = Some(address);
             }
             // Each policy of the build once; a session's statements.
             (ValueForm::Policies, OneValue::Word(value)) => {
                 let DocumentOf::Session(stated) = &mut self.of else {
-                    return Err(Refused);
+                    return Err(Refused::Value);
                 };
                 if !stated.admit_of_document(&OPENING_POLICY, id.as_bytes(), value.as_bytes()) {
-                    return Err(Refused);
+                    return Err(Refused::Value);
                 }
             }
             // A whole number a `usize` holds or `unbounded`.
             (ValueForm::Limits, OneValue::Whole(whole)) => {
-                let whole = usize::try_from(whole).map_err(|_| Refused)?;
+                let whole = usize::try_from(whole).map_err(|_| Refused::Value)?;
                 self.take_limit(id, LimitValue::Integer(whole))?;
             }
             (ValueForm::Limits, OneValue::Word(UNBOUNDED)) => {
@@ -1699,7 +1776,7 @@ impl<'t> ReadsRows<'t> for RowsReader<'_> {
             (ValueForm::WaitBeforeClose, OneValue::Whole(us)) => {
                 self.rows.said.waits.before_close_us = Some(us);
             }
-            _ => return Err(Refused),
+            _ => return Err(Refused::Value),
         }
         Ok(())
     }
@@ -1732,7 +1809,7 @@ impl<'t> ReadsRows<'t> for RowsReader<'_> {
             RowsForm::Groups => self.rows.read_groups(lex),
             // A session's statement, which a runtime's document does not make.
             #[cfg(feature = "config-e2e")]
-            RowsForm::E2e if matches!(self.of, DocumentOf::Runtime(_)) => Err(Refused),
+            RowsForm::E2e if matches!(self.of, DocumentOf::Runtime(_)) => Err(Refused::Value),
             #[cfg(feature = "config-e2e")]
             RowsForm::E2e => self.rows.read_e2e(lex),
             #[cfg(feature = "gossip")]
@@ -2260,6 +2337,238 @@ mod tests {
             // SAFETY: the owned config is live or already null.
             unsafe { z_config_drop(z_config_move(&mut self.0)) }
         }
+    }
+
+    /// What a config keeps on the heap, stated by its document and by its doors.
+    #[cfg(all(
+        feature = "config-document",
+        feature = "shared-key-ids",
+        feature = "link-settings",
+        feature = "session-groups"
+    ))]
+    fn stated_on_the_heap() -> Config {
+        use wz_session_core::link_settings::LinkSettings;
+        use wz_session_core::policy::KeyWireForm;
+        const LINK: &str = "tcp/192.0.2.7:7447";
+        let mut config = Config::new();
+        assert_eq!(
+            config.document(
+                "{ zext: { \"key-ids\": { dictionary: [ { id: 9, key: \"lab/one\" } ], \
+                 links: [ { locator: \"tcp/192.0.2.8:7447\", form: \"shared\" } ] }, \
+                 groups: [ { id: \"cell\", endpoint: \"udp/224.0.0.226:7450#iface=lo\" } ] } }"
+            ),
+            Z_OK
+        );
+        #[cfg(feature = "entity-link-table")]
+        {
+            config.state_mut().policies.document.tables_mut().link_sets =
+                alloc::vec![crate::link_table::StatedSet {
+                    slots: 1 << 1,
+                    #[cfg(feature = "named-link-sets")]
+                    groups: alloc::vec![
+                        wz_session_core::link_restriction::LinkName::new("cell").expect("a name")
+                    ],
+                }];
+        }
+        let beside = config.state_mut().beside_mut();
+        beside
+            .key_ids
+            .set_link(LINK, KeyWireForm::Declared)
+            .expect("the heap has room");
+        beside
+            .link_settings
+            .state(LINK, LinkSettings::default())
+            .expect("the heap has room");
+        let row = crate::session_groups::GroupRow::judged(
+            Some("site"),
+            "udp/224.0.0.227:7450#iface=lo",
+            Default::default(),
+        )
+        .expect("a group's row");
+        beside.groups.state(row).expect("the heap has room");
+        config
+    }
+
+    /// Each allocation of a config's clone refused alone: the clone states what the config does,
+    /// or the door answers that memory ran out and hands out none. The CONTROL is the call whose
+    /// every allocation is given. Turned red by a table copied by a `Clone`, which ends the
+    /// program at a refusal, and by one left out of the copy.
+    #[cfg(all(
+        feature = "config-document",
+        feature = "shared-key-ids",
+        feature = "link-settings",
+        feature = "session-groups"
+    ))]
+    #[test]
+    fn a_clone_is_whole_or_refused_as_the_heaps_at_each_allocation_refused_alone() {
+        use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        let config = stated_on_the_heap();
+        let same = |copy: &ConfigState| {
+            let of = |state: &ConfigState| {
+                let tables = state.policies.document.tables();
+                #[cfg(feature = "entity-link-table")]
+                let sets = &tables.link_sets;
+                #[cfg(not(feature = "entity-link-table"))]
+                let sets = ();
+                std::format!(
+                    "{:?} {:?} {:?} {:?}",
+                    tables.key_ids,
+                    sets,
+                    tables.groups,
+                    state.beside().map(|beside| (
+                        &beside.key_ids,
+                        &beside.link_settings,
+                        &beside.groups
+                    ))
+                )
+            };
+            of(config.state()) == of(copy)
+        };
+        let mut given = 0;
+        loop {
+            let mut copy = Config(z_owned_config_t::null_value());
+            let (code, reached) = crate::test_heap::refused_at(given, || {
+                // SAFETY: a live config and a live place for its copy.
+                unsafe {
+                    crate::config::z_config_clone(
+                        &mut copy.0,
+                        crate::config::z_config_loan(&config.0),
+                    )
+                }
+            });
+            if copy.0.handle.is_null() {
+                assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY, "allocation {given}");
+            } else {
+                assert_eq!(code, Z_OK, "allocation {given}");
+                assert!(
+                    same(copy.state()),
+                    "allocation {given}: a clone that lost a row"
+                );
+            }
+            if !reached {
+                assert_eq!(code, Z_OK, "CONTROL: every one given");
+                break;
+            }
+            given += 1;
+        }
+        assert!(given > 8, "each table asks the heap: {given}");
+    }
+
+    /// Each allocation of a document's reading refused alone: the config states what the document
+    /// does, or the door answers that memory ran out and the config states nothing. The CONTROL is
+    /// the reading whose every allocation is given. Turned red by a value read into memory asked
+    /// for with no answer, which ends the program, and by a refusal answered as the document's.
+    #[cfg(all(
+        feature = "config-document",
+        feature = "group-key-form",
+        feature = "entity-link-table",
+        feature = "listen-set",
+        feature = "session-groups"
+    ))]
+    #[test]
+    fn a_document_is_whole_or_refused_as_the_heaps_at_each_allocation_refused_alone() {
+        use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        // The keys and the locators written with an escape are decoded apart from the document.
+        let text = CString::new(
+            r#"{ listen: { endpoints: [ "tcp/192.0.2.1:7447", "tcp/192.0.2.\u0032:7447",
+                   "udp/224.0.0.228:7450#iface=lo", "udp/224.0.0.229:7450#iface=lo" ] },
+                 zext: { "key-ids": {
+                     dictionary: [ { id: 9, key: "lab/heap/one" }, { id: 4, key: "lab/heap/tw\u006f" } ],
+                     links: [ { locator: "tcp/192.0.2.8:7447", form: "shared" } ],
+                     holders: [ "a1" ] },
+                   "link-sets": [ { links: [1] }, { links: [0, 2] } ],
+                   groups: [ { id: "cell", endpoint: "udp/224.0.0.226:7450#iface=lo" } ] } }"#,
+        )
+        .expect("no NUL");
+        let mut given = 0;
+        loop {
+            let mut config = Config::new();
+            let at = config.loaned();
+            let (code, reached) = crate::test_heap::refused_at(given, || {
+                // SAFETY: a live config and a live string.
+                unsafe { zext_config_apply_document(at, text.as_ptr()) }
+            });
+            let state = config.state();
+            let tables = state.policies.document.tables();
+            let listens = state.get(crate::config::Z_CONFIG_LISTEN_KEY).is_some();
+            let listed = state
+                .beside()
+                .map_or(0, |beside| beside.listed_groups.rows().len());
+            let stated = (
+                tables.key_ids.ids.as_ref().map_or(0, |ids| ids.len()),
+                tables.key_ids.links.len(),
+                tables.key_ids.holders != Default::default(),
+                tables.link_sets.len(),
+                tables.groups.rows().len(),
+                (listens, listed),
+            );
+            match code {
+                Z_OK => assert_eq!(stated, (2, 1, true, 2, 1, (true, 2)), "allocation {given}"),
+                _ => {
+                    assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY, "allocation {given}");
+                    assert_eq!(
+                        stated,
+                        (0, 0, false, 0, 0, (false, 0)),
+                        "allocation {given}"
+                    );
+                }
+            }
+            if !reached {
+                assert_eq!(code, Z_OK, "CONTROL: every one given");
+                break;
+            }
+            given += 1;
+        }
+        assert!(given > 10, "each member asks the heap: {given}");
+    }
+
+    /// Each allocation refused alone of the two tables an open copies of a config's document: the
+    /// open is answered, never ended. The CONTROL is the copy whose every allocation is given.
+    /// Turned red by a copy of either that asks the heap for a place it must be given.
+    #[cfg(all(
+        feature = "config-document",
+        feature = "shared-key-ids",
+        feature = "link-settings",
+        feature = "session-groups"
+    ))]
+    #[test]
+    fn an_opens_copies_of_a_document_are_refused_as_the_heaps() {
+        use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        let config = stated_on_the_heap();
+        let state = config.state();
+        let mut refusals = 0;
+        for given in 0.. {
+            let (copied, reached) = crate::test_heap::refused_at(given, || {
+                state.policies.document_key_ids().map(|_| ())
+            });
+            if !reached {
+                assert_eq!(copied, Ok(()), "CONTROL: every one given");
+                break;
+            }
+            assert_eq!(
+                copied,
+                Err(Z_ERR_SYSTEM_OUT_OF_MEMORY),
+                "allocation {given}"
+            );
+            refusals += 1;
+        }
+        #[cfg(feature = "entity-link-table")]
+        for given in 0.. {
+            let (copied, reached) = crate::test_heap::refused_at(given, || {
+                crate::link_table::LinkSets::of_config(
+                    state,
+                    #[cfg(feature = "named-link-sets")]
+                    None,
+                )
+                .is_some()
+            });
+            assert_eq!(copied, !reached, "allocation {given}");
+            if !reached {
+                break;
+            }
+            refusals += 1;
+        }
+        assert!(refusals >= 2, "the forms and a locator: {refusals}");
     }
 
     /// The policies a later stage may decide.
@@ -2981,10 +3290,7 @@ mod tests {
                     })
                     .unwrap_or_else(|never| match never {});
                 for group in written.listened_beside() {
-                    let mut read = String::new();
-                    group
-                        .decode_into(&mut read)
-                        .expect("a locator of the document decodes");
+                    let read = group.expect("a locator of the document decodes");
                     said.push(format!("listened beside {read}"));
                 }
                 Ok(said)
@@ -3937,7 +4243,8 @@ mod tests {
             config.state(),
             #[cfg(feature = "named-link-sets")]
             None,
-        );
+        )
+        .expect("the heap has room");
         assert_eq!(table.set(1), Some(only(&[1])));
         assert_eq!(table.set(2), Some(only(&[0, 2])));
         assert_eq!(table.set(3), None);
