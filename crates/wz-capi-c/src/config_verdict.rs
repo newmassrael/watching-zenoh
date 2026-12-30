@@ -310,8 +310,7 @@ fn defect_lines<D: std::fmt::Debug + std::fmt::Display>(defects: &[D]) -> String
 /// `out` must be valid and writable for a `z_owned_string_t`.
 unsafe fn write_string(out: *mut z_owned_string_t, text: &str) -> ZResult {
     // SAFETY: the caller's contract.
-    unsafe { *out = crate::string::owned_string_from(text.as_bytes()) };
-    Z_OK
+    unsafe { crate::string::copy_into(out, text.as_bytes(), Z_EINVAL) }
 }
 
 /// R2300 (open-debt item 631) — render the config a STOCK ZENOH NODE would

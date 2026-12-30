@@ -425,8 +425,9 @@ unsafe fn write_string(str_out: *mut z_owned_string_t, text: &str) {
     if str_out.is_null() {
         return;
     }
-    // SAFETY: the caller's contract.
-    unsafe { *str_out = crate::string::owned_string_from(text.as_bytes()) };
+    // SAFETY: the caller's contract. The accessors answer nothing: a heap with no room for the text
+    // leaves the null string.
+    let _ = unsafe { crate::string::copy_into(str_out, text.as_bytes(), Z_EINVAL) };
 }
 
 /// Write `text` into `str_out`, or the null string where there is none, as zenoh-c writes an
@@ -436,15 +437,13 @@ unsafe fn write_string(str_out: *mut z_owned_string_t, text: &str) {
 /// `str_out` must be null or valid and writable.
 #[inline]
 unsafe fn write_optional_string(str_out: *mut z_owned_string_t, text: Option<&str>) {
-    if str_out.is_null() {
-        return;
+    match text {
+        // SAFETY: the caller's contract, delegated.
+        Some(text) => unsafe { write_string(str_out, text) },
+        None if str_out.is_null() => {}
+        // SAFETY: the caller's contract; non-null by the arm above.
+        None => unsafe { *str_out = crate::string::null_string() },
     }
-    let value = match text {
-        Some(text) => crate::string::owned_string_from(text.as_bytes()),
-        None => crate::string::null_string(),
-    };
-    // SAFETY: the caller's contract.
-    unsafe { *str_out = value };
 }
 
 // ---------------------------------------------------------------------------
@@ -884,11 +883,10 @@ pub unsafe extern "C" fn z_link_interfaces(
             return;
         }
         // SAFETY: the caller's contract, delegated.
-        let names: Vec<String> = unsafe { link_state(link) }
-            .map(|s| s.interfaces.iter().map(String::from).collect())
-            .unwrap_or_default();
+        let state = unsafe { link_state(link) };
+        let names = state.into_iter().flat_map(|s| s.interfaces.iter());
         // SAFETY: the caller's contract.
-        unsafe { *interfaces_out = crate::string_array::owned_string_array_from(&names) };
+        unsafe { *interfaces_out = crate::string_array::owned_string_array_from(names) };
     });
 }
 
@@ -2681,7 +2679,7 @@ mod tests {
         link: *const z_loaned_link_t,
         read: unsafe extern "C" fn(*const z_loaned_link_t, *mut z_owned_string_t),
     ) -> Option<String> {
-        let stale = crate::string::owned_string_from(b"stale");
+        let stale = crate::string::owned_string_from(b"stale").expect("room for the text");
         // SAFETY: a bitwise copy the accessor writes over without reading, so the stale text,
         // which shows that it wrote, is still `stale`'s alone to drop.
         let mut out = unsafe { std::ptr::read(&stale) };

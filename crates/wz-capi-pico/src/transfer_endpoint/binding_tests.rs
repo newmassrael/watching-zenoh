@@ -1177,7 +1177,9 @@ fn a_bound_endpoint_takes_a_node_s_sample_and_none_of_its_own_session_s() {
         let other = End::of(&STREAMED, &world, to, 2);
         ready(&world, &other, &receiver);
 
-        beside.send_to(&message(50), z_id_t { id: [0; 16] });
+        // The endpoint reads the message where it lies until it is over.
+        let whole = message(50);
+        beside.send_to(&whole, z_id_t { id: [0; 16] });
         beside.drive();
         assert_eq!(receiver_ends(&beside), [ZEXT_TRANSFER_END_SENT]);
         assert_eq!(put_bytes(own, STREAM, &WHOLE), Z_OK);

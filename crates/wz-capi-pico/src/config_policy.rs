@@ -792,7 +792,7 @@ struct DocumentTables {
     /// What `zext/e2e` states, read and judged once (`crate::config_e2e`), which the config's
     /// clones share.
     #[cfg(feature = "config-e2e")]
-    e2e: Option<alloc::sync::Arc<crate::config_e2e::E2eStatement>>,
+    e2e: Option<wz_session_core::kept::Shared<crate::config_e2e::E2eStatement>>,
 }
 
 #[cfg(all(
@@ -1490,7 +1490,8 @@ impl DocumentRows {
             return Err(Refused::Value);
         };
         let statement = crate::config_e2e::E2eStatement::read(&node, catalog)?;
-        self.tables_mut().e2e = Some(alloc::sync::Arc::new(statement));
+        let shared = wz_session_core::kept::Shared::try_boxed(statement);
+        self.tables_mut().e2e = Some(shared.map_err(|_| Refused::NoRoom)?);
         Ok(())
     }
 }
@@ -2516,6 +2517,32 @@ mod tests {
             given += 1;
         }
         assert!(given > 10, "each member asks the heap: {given}");
+    }
+
+    /// Each allocation of the reading of a document that states `zext/e2e` refused alone: the config
+    /// states the protection, or the door answers that memory ran out and the config states none.
+    /// Turned red by a catalog or a statement read into memory asked for with no answer, which ends
+    /// the program, and by a refusal answered as the document's.
+    #[cfg(feature = "config-e2e")]
+    #[test]
+    fn a_document_of_e2e_is_whole_or_refused_as_the_heaps() {
+        let text = CString::new(std::format!(
+            "{{ zext: {{ e2e: {{ node: 'dst', catalog: {} }} }} }}",
+            crate::config_e2e::SYNTHETIC_CATALOG
+        ))
+        .expect("no NUL");
+        let taken = crate::test_heap::each_refused(|given| {
+            let mut config = Config::new();
+            let at = config.loaned();
+            let (code, reached) = crate::test_heap::refused_at(given, || {
+                // SAFETY: a live config and a live string.
+                unsafe { zext_config_apply_document(at, text.as_ptr()) }
+            });
+            let stated = config.state().policies.document_e2e().is_some();
+            assert_eq!(stated, code == Z_OK, "allocation {given}");
+            (code, reached)
+        });
+        assert!(taken > 10, "the catalog and its statement: {taken}");
     }
 
     /// Each allocation refused alone of the two tables an open copies of a config's document: the

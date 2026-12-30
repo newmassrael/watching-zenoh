@@ -7432,7 +7432,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     beside: &'a mut OpenBeside<'t>,
     #[cfg(feature = "session-groups")] listed: &'a mut Vec<wz_capi_port::group::GroupJoin<&'t str>>,
     #[cfg(feature = "config-e2e")] e2e: &mut Option<
-        alloc::sync::Arc<crate::config_e2e::SessionE2e>,
+        wz_session_core::kept::Shared<crate::config_e2e::SessionE2e>,
     >,
     (mut config_at, ahead): (
         ValuePlace<'a, wz_capi_coop::CoopConfig>,
@@ -7477,12 +7477,15 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     // The table of the config's `zext/e2e`, made from the statement the document door judged,
     // before anything is dialled or bound.
     #[cfg(feature = "config-e2e")]
-    if let Some(statement) = cfg.policies.document_e2e() {
-        *e2e = Some(alloc::sync::Arc::new(crate::config_e2e::SessionE2e::make(
-            statement,
-            crate::config_e2e::E2eClock::of(cfg),
-        )?));
-    }
+    let sample_judge = match cfg.policies.document_e2e() {
+        Some(statement) => {
+            let clock = crate::config_e2e::E2eClock::of(cfg);
+            let table = e2e.insert(crate::config_e2e::SessionE2e::shared(statement, clock)?);
+            let judge = wz_capi_coop::SessionSampleJudge::of(table.clone());
+            Some(judge.map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?)
+        }
+        None => None,
+    };
     // A build without the multicast transport was refused a group by the reading.
     #[cfg(not(feature = "multicast-transport"))]
     debug_assert!(group.is_none());
@@ -7690,11 +7693,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             scout_answer: None,
             // The judge of the end-to-end protection the config's document states.
             #[cfg(feature = "config-e2e")]
-            sample_judge: e2e.clone().map(|e2e| {
-                wz_capi_coop::SessionSampleJudge(
-                    e2e as alloc::sync::Arc<dyn wz_session_core::sink::SampleJudge>,
-                )
-            }),
+            sample_judge,
             // zenoh-pico judges no sample it receives.
             #[cfg(not(feature = "config-e2e"))]
             sample_judge: None,
@@ -8401,7 +8400,7 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
     options: *const z_open_options_t,
     read: ConfigRead<'a, 't, 'r, 'cfg>,
     #[cfg(feature = "config-e2e")] e2e: &mut Option<
-        alloc::sync::Arc<crate::config_e2e::SessionE2e>,
+        wz_session_core::kept::Shared<crate::config_e2e::SessionE2e>,
     >,
     places: (
         ValuePlace<'a, EngineMaking<'a, 't>>,
@@ -8771,7 +8770,7 @@ unsafe fn assemble_stated<'a>(
     stated: &mut OpenStated<'_, '_>,
     mut prepared: ValueWritten<'a, PreparedSession>,
     #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))] e2e: Option<
-        alloc::sync::Arc<crate::config_e2e::SessionE2e>,
+        wz_session_core::kept::Shared<crate::config_e2e::SessionE2e>,
     >,
 ) -> AssembledOpen<'a> {
     let OpenStated {

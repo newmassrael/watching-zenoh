@@ -13,7 +13,8 @@ use crate::abi::{
 };
 use crate::ffi::{guard_val, guarded};
 use crate::result::Z_OK;
-use crate::string::owned_string_from;
+use crate::string::{null_string, owned_string_from};
+use wz_session_core::bounded::{heap_box, push_heap_row, CapacityFull};
 
 /// Behind a `z_owned_string_array_t` handle: the owned strings and the loaned
 /// views handed back by index.
@@ -36,7 +37,7 @@ use crate::string::owned_string_from;
 /// at. Every pointer handed out by `z_string_array_get` stays valid for the
 /// lifetime of the array, which is a stronger guarantee than the immutable
 /// version had — it now survives growth as well as stillness.
-pub(crate) struct StringArrayState {
+struct StringArrayState {
     // `clippy::vec_box` fires here and is WRONG for this type: the lint's premise
     // is that the `Vec` already heap-allocates, so the `Box` buys nothing. What
     // it buys is exactly what the doc above needs — an element address that
@@ -46,8 +47,9 @@ pub(crate) struct StringArrayState {
     entries: Vec<Box<z_owned_string_t>>,
 }
 
-/// R2259 (open-debt item 593) — build an OWNED string array over `values`, the
-/// one constructor callers outside this module use.
+/// R2259 (open-debt item 593) — build an OWNED string array of copies of `values`, the
+/// one constructor callers outside this module use: the null array when the heap has no room for
+/// all of them.
 ///
 /// `z_link_interfaces` is the second producer of a `z_owned_string_array_t`
 /// (`z_hello_locators` was the first), and it lives in another module. Exposing
@@ -56,22 +58,34 @@ pub(crate) struct StringArrayState {
 /// this crate minted, dropped exactly once by `StringArrayState::drop` — is one
 /// this function establishes and a caller cannot break.
 ///
-/// Gated on its one consumer, `z_link_interfaces`, which the no-unstable arms do not
-/// compile — an ungated definition is dead code there, and `-D warnings` is right about that.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-pub(crate) fn owned_string_array_from(values: &[String]) -> z_owned_string_array_t {
-    let handle = Box::into_raw(Box::new(StringArrayState::from_strings(values))) as Handle;
-    z_owned_string_array_t::from_handle(handle)
+/// Gated on its consumers, `z_hello_locators` and `z_link_interfaces`: an ungated definition is
+/// dead code in a build with neither, and `-D warnings` is right about that.
+#[cfg(any(test, feature = "scout", not(feature = "zenoh-c-no-unstable-api")))]
+pub(crate) fn owned_string_array_from<'a>(
+    values: impl Iterator<Item = &'a str>,
+) -> z_owned_string_array_t {
+    StringArrayState::copied(values.map(str::as_bytes)).map_or_else(
+        |CapacityFull(())| z_owned_string_array_t::null_value(),
+        StringArrayState::into_owned,
+    )
 }
 
 impl StringArrayState {
-    #[cfg(any(test, feature = "scout", not(feature = "zenoh-c-no-unstable-api")))]
-    pub(crate) fn from_strings(values: &[String]) -> Self {
-        Self {
-            entries: values
-                .iter()
-                .map(|value| Box::new(owned_string_from(value.as_bytes())))
-                .collect(),
+    /// The array of a copy of each of `values`, or the refusal of a heap with no room for them.
+    fn copied<'a>(values: impl Iterator<Item = &'a [u8]>) -> Result<Self, CapacityFull<()>> {
+        let mut state = Self::empty();
+        for value in values {
+            state.push(|| owned_string_from(value))?;
+        }
+        Ok(state)
+    }
+
+    /// The owned array over this state: the null one, the state let go of, when the heap has no
+    /// room to keep it.
+    fn into_owned(self) -> z_owned_string_array_t {
+        match heap_box(|| self) {
+            Ok(state) => z_owned_string_array_t::from_handle(Box::into_raw(state) as Handle),
+            Err(CapacityFull(())) => z_owned_string_array_t::null_value(),
         }
     }
 
@@ -82,10 +96,26 @@ impl StringArrayState {
         }
     }
 
-    /// R311y568 — append one entry and report the NEW length, which is what
-    /// upstream's two push functions return.
-    fn push(&mut self, entry: z_owned_string_t) -> usize {
-        self.entries.push(Box::new(entry));
+    /// R311y568 — append the entry `entry` makes, or the refusal of the heap with the array as it
+    /// was. The entry's places are taken first: an entry made and then given no place would have
+    /// nobody to let it go.
+    fn push(
+        &mut self,
+        entry: impl FnOnce() -> Result<z_owned_string_t, CapacityFull<()>>,
+    ) -> Result<(), CapacityFull<()>> {
+        self.entries.try_reserve(1).map_err(|_| CapacityFull(()))?;
+        let mut place = heap_box(null_string)?;
+        *place = entry()?;
+        push_heap_row(&mut self.entries, place).map_err(|_| CapacityFull(()))
+    }
+
+    /// [`Self::push`] answered as upstream's two push functions are: the length the array has
+    /// after it, which a heap with no room for the entry leaves as it was.
+    fn push_counted(
+        &mut self,
+        entry: impl FnOnce() -> Result<z_owned_string_t, CapacityFull<()>>,
+    ) -> usize {
+        let _ = self.push(entry);
         self.entries.len()
     }
 }
@@ -215,7 +245,8 @@ pub unsafe extern "C" fn z_internal_string_array_null(this_: *mut z_owned_string
 ///
 /// Empty is not the same as the gravestone: this array CHECKS as present and can
 /// be pushed to, while `z_internal_string_array_null` produces one that does
-/// not. The same two-state distinction [`crate::string`] records for strings.
+/// not. The same two-state distinction [`crate::string`] records for strings. A heap with no
+/// room for the array leaves the null one.
 ///
 /// # Safety
 /// `this_` must be null or valid and writable.
@@ -225,9 +256,8 @@ pub unsafe extern "C" fn z_string_array_new(this_: *mut z_owned_string_array_t) 
         if this_.is_null() {
             return;
         }
-        let handle = Box::into_raw(Box::new(StringArrayState::empty())) as Handle;
         // SAFETY: the caller's contract.
-        unsafe { *this_ = z_owned_string_array_t::from_handle(handle) };
+        unsafe { *this_ = StringArrayState::empty().into_owned() };
     });
 }
 
@@ -268,7 +298,7 @@ unsafe fn string_array_state_mut<'a>(
 }
 
 /// Append a BORROW of `value` and report the new length (zenoh-c
-/// `z_string_array_push_by_alias`).
+/// `z_string_array_push_by_alias`), which is the old one when the heap has no room for the entry.
 ///
 /// Stores a VIEW — the entry's `owned` slot stays null, so dropping the array
 /// does not free the caller's buffer. The caller must keep `value` alive for as
@@ -294,17 +324,19 @@ pub unsafe extern "C" fn z_string_array_push_by_alias(
         // The VIEW shape: a borrow of the caller's buffer, whose drop is a
         // no-op. `view_string_over` takes `&str`, and this is bytes that may not
         // be UTF-8, so the struct is built directly rather than through it.
-        state.push(z_owned_string_t {
-            ptr: bytes.as_ptr(),
-            len: bytes.len(),
-            owned: std::ptr::null_mut(),
-            _pad: 0,
+        state.push_counted(|| {
+            Ok(z_owned_string_t {
+                ptr: bytes.as_ptr(),
+                len: bytes.len(),
+                owned: std::ptr::null_mut(),
+                _pad: 0,
+            })
         })
     })
 }
 
 /// Append a COPY of `value` and report the new length (zenoh-c
-/// `z_string_array_push_by_copy`).
+/// `z_string_array_push_by_copy`), which is the old one when the heap has no room for the entry.
 ///
 /// # Safety
 /// `this_` must be null or a valid loaned string array; `value` must be null or a
@@ -323,11 +355,12 @@ pub unsafe extern "C" fn z_string_array_push_by_copy(
         let Some(bytes) = (unsafe { crate::string::loaned_string_bytes(value) }) else {
             return state.entries.len();
         };
-        state.push(owned_string_from(bytes))
+        state.push_counted(|| owned_string_from(bytes))
     })
 }
 
-/// Deep-copy a string array (zenoh-c `z_string_array_clone`).
+/// Deep-copy a string array (zenoh-c `z_string_array_clone`): the null array when the heap has no
+/// room for the whole copy.
 ///
 /// ## Every entry becomes OWNED, including the aliased ones
 ///
@@ -357,21 +390,20 @@ pub unsafe extern "C" fn z_string_array_clone(
         let Some(state) = (unsafe { string_array_state(this_) }) else {
             return;
         };
-        let mut copy = StringArrayState::empty();
-        for entry in &state.entries {
+        let entries = state.entries.iter().map(|entry| {
             // SAFETY: each entry is a live owned-or-view string this state
             // holds; read through the same accessor `z_string_data` uses.
-            let bytes = unsafe {
+            unsafe {
                 crate::string::loaned_string_bytes(
                     entry.as_ref() as *const z_owned_string_t as *const z_loaned_string_t
                 )
             }
-            .unwrap_or(&[]);
-            copy.push(owned_string_from(bytes));
+            .unwrap_or(&[])
+        });
+        if let Ok(copy) = StringArrayState::copied(entries) {
+            // SAFETY: the caller's contract.
+            unsafe { *dst = copy.into_owned() };
         }
-        let handle = Box::into_raw(Box::new(copy)) as Handle;
-        // SAFETY: the caller's contract.
-        unsafe { *dst = z_owned_string_array_t::from_handle(handle) };
     });
 }
 
@@ -408,11 +440,8 @@ mod tests {
     /// `z_scout.c` holds one locator pointer while asking for the next.
     #[test]
     fn the_string_array_reads_by_index_and_keeps_its_pointers_stable() {
-        let handle = Box::into_raw(Box::new(StringArrayState::from_strings(&[
-            "tcp/127.0.0.1:7447".to_string(),
-            "udp/127.0.0.1:7447".to_string(),
-        ]))) as Handle;
-        let owned = z_owned_string_array_t::from_handle(handle);
+        let owned =
+            owned_string_array_from(["tcp/127.0.0.1:7447", "udp/127.0.0.1:7447"].into_iter());
         // SAFETY: `owned` is a live array this test built.
         unsafe {
             let loaned = z_string_array_loan(&owned);
@@ -469,7 +498,7 @@ mod tests {
         unsafe {
             let mut arr = z_owned_string_array_t::null_value();
             z_string_array_new(&mut arr);
-            let mut first = crate::string::owned_string_from(b"first");
+            let mut first = crate::string::owned_string_from(b"first").expect("room for the text");
             assert_eq!(
                 z_string_array_push_by_copy(
                     z_string_array_loan_mut(&mut arr),
@@ -488,7 +517,8 @@ mod tests {
             )
             .to_vec();
 
-            let mut filler = crate::string::owned_string_from(b"filler");
+            let mut filler =
+                crate::string::owned_string_from(b"filler").expect("room for the text");
             for _ in 0..64 {
                 z_string_array_push_by_copy(
                     z_string_array_loan_mut(&mut arr),
@@ -521,6 +551,86 @@ mod tests {
             crate::string::z_string_drop(&mut m1);
             first = z_owned_string_t::null_value();
             let _ = &first;
+        }
+    }
+
+    /// Each allocation of the doors that make an array and add to it refused alone: the array is the
+    /// null one, or keeps the entries it had and answers how many those are. Turned red by a row or
+    /// a text whose place ends the program, and by a copy that leaves an entry out.
+    #[test]
+    fn a_full_heap_is_answered_by_the_arrays_doors() {
+        use wz_host_test_support::heap_count::refused_at;
+
+        type Push =
+            unsafe extern "C" fn(*mut z_loaned_string_array_t, *const z_loaned_string_t) -> usize;
+
+        let text = crate::string::view_string_over("tcp/192.0.2.1:7447");
+        // SAFETY: each array is a local, null or made by a door and let go of once.
+        unsafe {
+            let text = crate::string::z_view_string_loan(&text);
+            let made = || {
+                let mut array = z_owned_string_array_t::null_value();
+                z_string_array_new(&mut array);
+                assert_eq!(
+                    z_string_array_push_by_copy(z_string_array_loan_mut(&mut array), text),
+                    1
+                );
+                array
+            };
+            let let_go = |mut array: z_owned_string_array_t| {
+                z_string_array_drop(core::ptr::from_mut(&mut array).cast());
+            };
+            // How many allocations `run` asks for, the array it answers holding `refused` entries
+            // (none: the null array) where one is refused and `whole` where none is.
+            let each = |refused: Option<usize>,
+                        whole: usize,
+                        run: &dyn Fn(usize) -> (z_owned_string_array_t, bool)|
+             -> usize {
+                for given in 0.. {
+                    let (array, reached) = run(given);
+                    let held = z_internal_string_array_check(&array)
+                        .then(|| z_string_array_len(z_string_array_loan(&array)));
+                    let_go(array);
+                    if !reached {
+                        assert_eq!(held, Some(whole));
+                        return given;
+                    }
+                    assert_eq!(held, refused, "allocation {given}");
+                }
+                unreachable!("a call asks for a bounded number of blocks")
+            };
+            assert!(
+                each(None, 0, &|given| {
+                    let mut array = z_owned_string_array_t::null_value();
+                    let ((), reached) = refused_at(given, || z_string_array_new(&mut array));
+                    (array, reached)
+                }) > 0
+            );
+            for push in [
+                z_string_array_push_by_copy as Push,
+                z_string_array_push_by_alias as Push,
+            ] {
+                assert!(
+                    each(Some(1), 2, &|given| {
+                        let mut array = made();
+                        let at = z_string_array_loan_mut(&mut array);
+                        let (len, reached) = refused_at(given, || push(at, text));
+                        assert_eq!(len, z_string_array_len(at), "the door answers the length");
+                        (array, reached)
+                    }) > 0
+                );
+            }
+            assert!(
+                each(None, 1, &|given| {
+                    let from = made();
+                    let mut array = z_owned_string_array_t::null_value();
+                    let ((), reached) = refused_at(given, || {
+                        z_string_array_clone(&mut array, z_string_array_loan(&from))
+                    });
+                    let_go(from);
+                    (array, reached)
+                }) > 1
+            );
         }
     }
 }

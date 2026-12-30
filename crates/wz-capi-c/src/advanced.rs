@@ -100,9 +100,7 @@ use crate::result::{
 };
 use crate::session::{session_handle, EngineHold};
 use crate::sized::{read_in, SizedIn};
-use crate::sub::{
-    state_handle, z_subscriber_options_t, CClosure, SubscriberHolder, SUBSCRIBER_SET,
-};
+use crate::sub::{z_subscriber_options_t, CClosure, StatePlace, SubscriberHolder, SUBSCRIBER_SET};
 use crate::zid::{z_id_t, Z_ID_SIZE};
 
 use wz_capi_port::{ListenerAsk, LivelinessSink, Refusal, WireKey};
@@ -1686,7 +1684,7 @@ unsafe fn declare_subscriber_state(
     let engine = held.engine();
     let subscriber = {
         let miss = miss.clone();
-        let inner = crate::sub::make_subscriber_callback(Arc::new(cclosure));
+        let inner = crate::sub::make_subscriber_callback(cclosure);
         EngineSubscriber::declare_with_miss_listener(
             &engine,
             ke,
@@ -2146,6 +2144,9 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
         // detection that could not subscribe (`Z_EGENERIC`), but for a session whose entity ids
         // are spent, which this ABI answers as it answers every declaration it cannot number.
         // Told of the key, as the liveliness door's subscriber is.
+        let Ok(place) = StatePlace::take() else {
+            return Z_EUNAVAILABLE;
+        };
         let sink = LivelinessSink::shared(crate::liveliness::make_liveliness_callback(Arc::new(
             cclosure,
         )));
@@ -2159,7 +2160,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
             Err(Refusal::NoEntityId) => return Z_EUNAVAILABLE,
             Err(_) => return Z_EGENERIC,
         };
-        let handle = state_handle(SubscriberHolder {
+        let handle = place.handle(SubscriberHolder {
             engine: state.engine.clone(),
             row,
         });

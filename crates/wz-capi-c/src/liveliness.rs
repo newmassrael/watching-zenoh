@@ -48,7 +48,7 @@ use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::result::{ZResult, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::SampleMarshal;
-use crate::sub::{state_handle, CClosure, SubscriberHolder};
+use crate::sub::{CClosure, StatePlace, SubscriberHolder};
 
 /// zenoh-c `z_liveliness_token_options_t` (`zenoh_commons.h:859-861`) — a single
 /// `uint8_t _dummy`, i.e. no options yet. Reproduced rather than skipped because
@@ -421,6 +421,11 @@ pub(crate) unsafe fn declare_subscriber_on(
         // already told is not told again (`zenoh/src/net/routing/hat/peer/token.rs` @
         // `fn maybe_propagate_token(`) and goes when no face holds a token on it
         // (`zenoh/src/net/routing/dispatcher/token.rs` @ `pub(crate) fn undeclare_token(`).
+        // The place its handle stands on is taken first, so a heap with no room for it refuses
+        // while nothing is declared.
+        let Ok(place) = StatePlace::take() else {
+            return Z_EUNAVAILABLE;
+        };
         let sink = LivelinessSink::shared(make_liveliness_callback(Arc::new(cclosure)));
         let engine = held.engine();
         let row = match engine.declare_entity_on_link_set(
@@ -437,7 +442,7 @@ pub(crate) unsafe fn declare_subscriber_on(
             }
             Err(_) => return Z_EUNAVAILABLE,
         };
-        let handle = state_handle(SubscriberHolder { engine, row });
+        let handle = place.handle(SubscriberHolder { engine, row });
         // SAFETY: the caller's contract; the slot was gravestoned above.
         unsafe { *subscriber = z_owned_subscriber_t::from_handle(handle) };
         Z_OK

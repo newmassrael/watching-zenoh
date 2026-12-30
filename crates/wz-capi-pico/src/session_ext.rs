@@ -92,7 +92,7 @@ pub(crate) struct PicoSessionExt {
     /// What the session runs of its config's `zext/e2e`, whose supervisor
     /// `zext_session_get_stream_supervisor` hands out; the engine holds it too, as its judge.
     #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
-    pub(crate) e2e: Option<alloc::sync::Arc<crate::config_e2e::SessionE2e>>,
+    pub(crate) e2e: Option<wz_session_core::kept::Shared<crate::config_e2e::SessionE2e>>,
     /// Whether the session's advanced subscribers sweep the sources that went away, as its
     /// `advanced-source-retention` policy says ([`crate::advanced::sweeps_sources`]).
     #[cfg(feature = "advanced")]
@@ -158,7 +158,7 @@ pub(crate) struct ExtParts<'a> {
     pub(crate) link_sets: crate::link_table::LinkSets,
     /// What the session runs of its config's `zext/e2e`.
     #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
-    pub(crate) e2e: Option<alloc::sync::Arc<crate::config_e2e::SessionE2e>>,
+    pub(crate) e2e: Option<wz_session_core::kept::Shared<crate::config_e2e::SessionE2e>>,
     /// Which of the session's endpoints its one transport was opened on, which its admin space
     /// reports as the transport's link.
     #[cfg(feature = "admin-space")]

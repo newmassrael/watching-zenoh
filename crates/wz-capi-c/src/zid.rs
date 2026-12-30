@@ -57,9 +57,9 @@ use std::ffi::c_void;
 
 use crate::abi::{z_closure_drop_callback_t, z_loaned_session_t, z_owned_string_t};
 use crate::ffi::{guard_val, guarded, CClosure};
-use crate::result::{ZResult, Z_ENULL, Z_OK};
+use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
-use crate::string::owned_string_from;
+use crate::string::copy_into;
 
 /// The zid width zenoh puts on the wire.
 pub const Z_ID_SIZE: usize = 16;
@@ -303,14 +303,15 @@ pub unsafe extern "C" fn z_id_to_string(zid: *const z_id_t, dst: *mut z_owned_st
         }
         if zid.is_null() {
             // SAFETY: the caller's contract.
-            unsafe { *dst = owned_string_from(b"") };
+            let _ = unsafe { copy_into(dst, b"", Z_EINVAL) };
             return;
         }
         // SAFETY: the caller's contract.
         let bytes = unsafe { &(*zid).id };
         let text = wz_session_core::zid_hex::zid_to_zenoh_hex(bytes);
-        // SAFETY: the caller's contract.
-        unsafe { *dst = owned_string_from(text.as_bytes()) };
+        // SAFETY: the caller's contract. The door answers nothing: a heap with no room for the text
+        // leaves the null string.
+        let _ = unsafe { copy_into(dst, text.as_bytes(), Z_EINVAL) };
     });
 }
 
@@ -460,7 +461,7 @@ mod tests {
 
     /// Read an owned string back out as bytes.
     unsafe fn rendered(id: &z_id_t) -> Vec<u8> {
-        let mut out = owned_string_from(b"");
+        let mut out = crate::string::null_string();
         z_id_to_string(id, &mut out);
         let loaned = z_view_string_loan(&out);
         let bytes =

@@ -591,7 +591,9 @@ pub unsafe extern "C" fn z_encoding_to_string(
         let hint = unsafe { loaned_hint(this_) }.unwrap_or(&DEFAULT_ENCODING);
         let rendered =
             wz_session_core::encoding_hint::hint_to_string_in(hint, EncodingDialect::ZenohC);
-        unsafe { *out_str = crate::string::owned_string_from(rendered.as_bytes()) };
+        // SAFETY: the caller's contract. The door answers nothing: a heap with no room for the text
+        // leaves the null string.
+        let _ = unsafe { crate::string::copy_into(out_str, rendered.as_bytes(), Z_EINVAL) };
     });
 }
 
