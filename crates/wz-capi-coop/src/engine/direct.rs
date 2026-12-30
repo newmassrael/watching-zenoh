@@ -13188,6 +13188,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// End the session at its opening, `why` kept for the program (`Self::opening_failed`).
     #[cold]
     fn end_opening(&self, why: OpenError) {
+        tell_ended(&why);
         self.lock_called().0.engine.ended_by = Some(why);
         self.end_with_links();
     }
@@ -19693,6 +19694,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             why
         };
+        tell_ended(&why);
         core.engine.ended_by = Some(why);
     }
 

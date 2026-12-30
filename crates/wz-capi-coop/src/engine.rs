@@ -13749,6 +13749,34 @@ fn walk_ended(refusal: Option<TransportRefusal>) -> OpenError {
     refusal.map_or(OpenError::NoEndpoint, OpenError::from)
 }
 
+/// Say in the log that the session ends by itself, for `why`: a program that was answered its open
+/// before the links came is told of it by nothing else than the refusals of its later calls. Once a
+/// session, as it ends once.
+#[cold]
+#[inline(never)]
+fn tell_ended(why: &OpenError) {
+    if !wz_session_core::diag::Doublings::TELLS {
+        return;
+    }
+    match why {
+        OpenError::Unreachable(at) | OpenError::Listen(at) | OpenError::Group(at)
+            if !matches!(at.why, Refusal::LinkLost) =>
+        {
+            wz_session_core::diag_warn!(
+                "the session closes, as no link came of its endpoints; the last was {}: {}",
+                at.endpoint,
+                at.told()
+            );
+        }
+        OpenError::PartialConnectivity(_) => wz_session_core::diag_warn!(
+            "the session closes, as no link came of an endpoint it is told to reach"
+        ),
+        _ => {
+            wz_session_core::diag_warn!("the session closes: its link ended, and it opens no other")
+        }
+    }
+}
+
 /// The refusal of an open whose dial role's walk ended the session, `why`: partial connectivity
 /// where the session listens and was told to fail on its endpoints to dial (`partial`,
 /// `LinkPlan::rest_or_require`), as zenoh-pico's peer whose listener opened maps its failed peers
@@ -32449,17 +32477,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         counts
     }
 
-    /// The session's [`SessionApi::endpoint_facts`], in one hold of the session.
+    /// The session's [`SessionApi::endpoint_facts`], in one hold of the session. One that ended by
+    /// itself answers too until its program closes it, no endpoint up: why none came to a link is
+    /// what the program would know, and nothing else keeps it.
     #[cfg(feature = "call-cause")]
     pub(crate) fn endpoint_facts(
         &self,
         slot: LinkSlot,
     ) -> Result<Option<wz_capi_port::EndpointFacts>, Declined> {
-        self.read_live(|core| {
+        if let Some(facts) = self.read_live(|core| {
             core.engine
                 .endpoint_facts(slot, |kind| holds_endpoint(core, kind))
-        })
-        .ok_or(Declined::Closed)
+        }) {
+            return Ok(facts);
+        }
+        if !Session::is_closed(self) || self.closing.load(Ordering::Acquire) {
+            return Err(Declined::Closed);
+        }
+        let core = self.lock_called();
+        if core.0.engine.ended_by.is_none() {
+            return Err(Declined::Closed);
+        }
+        Ok(core
+            .0
+            .engine
+            .endpoint_facts(slot, |_| false)
+            .map(|facts| wz_capi_port::EndpointFacts { up: false, ..facts }))
     }
 
     /// The session's [`SessionApi::session_counts`]: what it counted since its open, `None` once
