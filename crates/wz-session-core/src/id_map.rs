@@ -12,8 +12,8 @@
 //! against [`crate::id_map::IdMap`] and only the storage swaps with the profile.
 //!
 //! - **growable** (`alloc` on, `bounded-heapless` off: the AP profile) is a
-//!   `GrowableIdMap`: the `hashbrown::HashMap` the registries
-//!   always held, whose room never refuses; the declared capacity is advisory.
+//!   `GrowableIdMap`: a `BTreeMap`, whose room never refuses; the declared capacity is
+//!   advisory.
 //! - **fixed** (`alloc` off, or `bounded-heapless` on: the MCU profiles) is a
 //!   [`crate::id_map::FixedIdMap`]: `N` rows in an inline array.
 //! - **lent** (the cooperative engine's tables, lent at a session's open) is a
@@ -38,13 +38,13 @@
 //! `peer_tables` module), so one peer filling its own changes nothing in
 //! another's.
 //!
-//! The linear scan is deliberate. The capacities are single digits to a few
+//! The fixed table's linear scan is deliberate. Its capacities are single digits to a few
 //! dozen (`caps::MAX_PEER_KEYEXPR_ALIASES`, `caps::MAX_REMOTE_DECLS`), a lookup is
 //! one comparison per row on a table that lives in cache, and an indexed
 //! no-alloc map would spend more RAM than the rows it indexes.
 
 #[cfg(feature = "alloc")]
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 
 #[cfg(feature = "alloc")]
 use crate::bounded::{BoundedVec, Static};
@@ -53,6 +53,7 @@ use crate::bounded::{CapacityFull, KeyMaker, KeyUnkept, Profile, Storage};
 use crate::row_pool::RowList;
 use crate::session_tables::{Presence, Present};
 use core::fmt;
+use core::ops::RangeInclusive;
 
 /// A table of values by the id the peer gave them.
 ///
@@ -116,6 +117,17 @@ pub trait IdMap<V> {
     where
         V: 'a;
 
+    /// The binding of the least id of `ids` whose value `which` accepts. No value is handed to
+    /// `which` twice, nor in an order a caller may rely on. What a walk in ascending id asks for each
+    /// step, with the last id it was answered to start past: a backing whose room is not its type's
+    /// reads the rows it asks `which` of and no other past those a lookup reads, so the whole walk
+    /// costs a lookup for each binding it takes.
+    fn least(
+        &self,
+        ids: RangeInclusive<u64>,
+        which: &mut dyn FnMut(&V) -> bool,
+    ) -> Option<(u64, &V)>;
+
     /// How many NEW ids were refused since the table was made, for want of room
     /// or past the bound [`Self::bind_within`] asked, or as [`Self::count_refused`]
     /// counts them. Zero on the growable backing while no bound refuses, as its room
@@ -154,6 +166,13 @@ pub trait IdRead<'a, V: 'a>: Copy {
     /// Every binding, in no order a caller may rely on, for as long as `'a`.
     fn into_entries(self) -> impl Iterator<Item = (u64, &'a V)> + 'a;
 
+    /// The binding of the least id of `ids` whose value `which` accepts ([`IdMap::least`]).
+    fn least(
+        &self,
+        ids: RangeInclusive<u64>,
+        which: &mut dyn FnMut(&V) -> bool,
+    ) -> Option<(u64, &'a V)>;
+
     /// How many NEW ids were refused since the table was made ([`IdMap::refusals`]).
     fn refusals(&self) -> u32;
 
@@ -174,6 +193,14 @@ impl<'a, V: 'a, T: IdMap<V> + ?Sized> IdRead<'a, V> for &'a T {
 
     fn into_entries(self) -> impl Iterator<Item = (u64, &'a V)> + 'a {
         T::entries(self)
+    }
+
+    fn least(
+        &self,
+        ids: RangeInclusive<u64>,
+        which: &mut dyn FnMut(&V) -> bool,
+    ) -> Option<(u64, &'a V)> {
+        T::least(*self, ids, which)
     }
 
     fn refusals(&self) -> u32 {
@@ -234,6 +261,14 @@ impl<V, T: IdMap<V> + ?Sized> IdMap<V> for &mut T {
         V: 'a,
     {
         T::entries(self)
+    }
+
+    fn least(
+        &self,
+        ids: RangeInclusive<u64>,
+        which: &mut dyn FnMut(&V) -> bool,
+    ) -> Option<(u64, &V)> {
+        T::least(self, ids, which)
     }
 
     fn refusals(&self) -> u32 {
@@ -354,6 +389,21 @@ impl<V, const N: usize> IdMap<V> for FixedIdMap<V, N> {
         V: 'a,
     {
         self.rows.iter().map(|(k, v)| (*k, v))
+    }
+
+    fn least(
+        &self,
+        ids: RangeInclusive<u64>,
+        which: &mut dyn FnMut(&V) -> bool,
+    ) -> Option<(u64, &V)> {
+        let mut least: Option<(u64, &V)> = None;
+        for (id, value) in &self.rows {
+            let lower = least.is_none_or(|(least, _)| *id < least);
+            if lower && ids.contains(id) && which(value) {
+                least = Some((*id, value));
+            }
+        }
+        least
     }
 
     fn refusals(&self) -> u32 {
@@ -569,6 +619,26 @@ pub trait PeerIds<V, H>: Default {
     {
         // SAFETY: the caller's.
         unsafe { self.lend_ref(keys, slot) }.into_entries()
+    }
+
+    /// The binding of the least id of `ids` whose value `which` accepts, the table lent `keys` for its
+    /// slot `slot` for this read alone, as [`IdRead::least`] of the table [`Self::lend_ref`] lends
+    /// answers, in one call where its rows lie apart from it.
+    ///
+    /// # Safety
+    /// As [`Self::lend`]'s.
+    unsafe fn least_lent<'a>(
+        &'a self,
+        keys: &'a H,
+        slot: crate::row_pool::PeerSlot,
+        ids: RangeInclusive<u64>,
+        which: &mut dyn FnMut(&V) -> bool,
+    ) -> Option<(u64, &'a V)>
+    where
+        V: 'a,
+    {
+        // SAFETY: the caller's.
+        unsafe { self.lend_ref(keys, slot) }.least(ids, which)
     }
 
     /// How many ids are bound, as [`IdRead::count`] of the table [`Self::lend_ref`] lends
@@ -800,6 +870,21 @@ impl<V, const N: usize> PeerIds<V, crate::key_arena::LentKeys> for PooledIdMap<V
     }
 
     #[inline]
+    unsafe fn least_lent<'a>(
+        &'a self,
+        keys: &'a crate::key_arena::LentKeys,
+        slot: crate::row_pool::PeerSlot,
+        ids: RangeInclusive<u64>,
+        which: &mut dyn FnMut(&V) -> bool,
+    ) -> Option<(u64, &'a V)>
+    where
+        V: 'a,
+    {
+        // SAFETY: as `lend`'s.
+        unsafe { self.rows.least_lent_id(keys, slot, ids, which) }
+    }
+
+    #[inline]
     unsafe fn count_lent(
         &self,
         _: &crate::key_arena::LentKeys,
@@ -966,78 +1051,19 @@ impl<'a, V: 'a, T: PeerIds<V, H> + 'a, H: 'a> IdRead<'a, V> for PairedIds<'a, T,
         unsafe { <T as PeerIds<V, H>>::entries_lent(self.table, self.keys, self.slot) }
     }
 
+    fn least(
+        &self,
+        ids: RangeInclusive<u64>,
+        which: &mut dyn FnMut(&V) -> bool,
+    ) -> Option<(u64, &'a V)> {
+        // SAFETY: as `find`'s.
+        unsafe { <T as PeerIds<V, H>>::least_lent(self.table, self.keys, self.slot, ids, which) }
+    }
+
     fn refusals(&self) -> u32 {
         // SAFETY: as `find`'s.
         unsafe { <T as PeerIds<V, H>>::refusals_lent(self.table, self.keys, self.slot) }
     }
-}
-
-/// How many ids from the first of a range [`least_bound`] looks up before it reads every row: an
-/// application counts its ids up, its entities of every kind in one count, so the next id of a kind
-/// is a few past the last.
-#[cfg(all(
-    feature = "session-multicast",
-    feature = "alloc",
-    feature = "codec-declare",
-    feature = "codec-frame",
-    feature = "codec-join",
-    feature = "codec-close",
-    feature = "storage-profile"
-))]
-const NEAR_IDS: usize = 64;
-
-/// The least id of `ids` that `rows` binds. A walk that takes a table's ids in ascending order asks
-/// it once for each, so the ids next to the range's first are looked up, and every row is read only
-/// where none of them is bound: a walk of ids that count up reads each row once, not once for each id.
-#[cfg(all(
-    feature = "session-multicast",
-    feature = "alloc",
-    feature = "codec-declare",
-    feature = "codec-frame",
-    feature = "codec-join",
-    feature = "codec-close",
-    feature = "storage-profile"
-))]
-pub(crate) fn least_bound<'a, V: 'a>(
-    rows: impl IdRead<'a, V>,
-    ids: core::ops::RangeInclusive<u64>,
-) -> Option<u64> {
-    least_told(ids, &|id| rows.find(id).is_some(), &|each| {
-        for (id, _) in rows.into_entries() {
-            each(id);
-        }
-    })
-}
-
-/// [`least_bound`] of a table that says whether it binds an id, `bound`, and hands each id it binds,
-/// `walk`: one body for the tables of every row.
-#[cfg(all(
-    feature = "session-multicast",
-    feature = "alloc",
-    feature = "codec-declare",
-    feature = "codec-frame",
-    feature = "codec-join",
-    feature = "codec-close",
-    feature = "storage-profile"
-))]
-fn least_told(
-    ids: core::ops::RangeInclusive<u64>,
-    bound: &dyn Fn(u64) -> bool,
-    walk: &dyn Fn(&mut dyn FnMut(u64)),
-) -> Option<u64> {
-    let near = ids.clone().take(NEAR_IDS).find(|&id| bound(id));
-    if near.is_some() {
-        return near;
-    }
-    #[cfg(test)]
-    crate::slot_map::finds::one();
-    let mut least = None;
-    walk(&mut |id| {
-        if ids.contains(&id) && least.is_none_or(|least| id < least) {
-            least = Some(id);
-        }
-    });
-    least
 }
 
 /// The bound a bind of a pooled table of at most `N` ids takes a row for a NEW id under: `N` where
@@ -1165,6 +1191,14 @@ impl<V, const N: usize> IdMap<V> for LentIds<'_, V, N> {
         self.rows.iter()
     }
 
+    fn least(
+        &self,
+        ids: RangeInclusive<u64>,
+        which: &mut dyn FnMut(&V) -> bool,
+    ) -> Option<(u64, &V)> {
+        self.rows.least_id(ids, which)
+    }
+
     fn refusals(&self) -> u32 {
         *self.refused
     }
@@ -1201,18 +1235,25 @@ impl<'a, V: 'a, const N: usize> IdRead<'a, V> for LentIdsRef<'a, V, N> {
         self.rows.iter()
     }
 
+    fn least(
+        &self,
+        ids: RangeInclusive<u64>,
+        which: &mut dyn FnMut(&V) -> bool,
+    ) -> Option<(u64, &'a V)> {
+        self.rows.least_id(ids, which)
+    }
+
     fn refusals(&self) -> u32 {
         self.refused
     }
 }
 
-/// The growable backing of [`IdMap`]: the `hashbrown` map the registries always
-/// held, whose room refuses nothing, and the count of the NEW ids a bound refused
-/// ([`IdMap::bind_within`]). The count is the table's own for the reason
+/// The growable backing of [`IdMap`]: a map in the order of the ids, whose room refuses
+/// nothing, and the count of the NEW ids a bound refused ([`IdMap::bind_within`]). The count is the table's own for the reason
 /// [`FixedIdMap`]'s is: a refusal is counted where it is made, whichever refused.
 #[cfg(feature = "alloc")]
 pub struct GrowableIdMap<V> {
-    map: HashMap<u64, V>,
+    map: BTreeMap<u64, V>,
     refused: u32,
 }
 
@@ -1221,14 +1262,9 @@ impl<V> GrowableIdMap<V> {
     /// An empty table.
     pub fn new() -> Self {
         Self {
-            map: HashMap::new(),
+            map: BTreeMap::new(),
             refused: 0,
         }
-    }
-
-    /// The bindings as the map holds them, for a reader that takes the map itself.
-    pub fn as_map(&self) -> &HashMap<u64, V> {
-        &self.map
     }
 }
 
@@ -1291,6 +1327,23 @@ impl<V> IdMap<V> for GrowableIdMap<V> {
         V: 'a,
     {
         self.map.iter().map(|(k, v)| (*k, v))
+    }
+
+    fn least(
+        &self,
+        ids: RangeInclusive<u64>,
+        which: &mut dyn FnMut(&V) -> bool,
+    ) -> Option<(u64, &V)> {
+        // A walk that asks past the last of its ids asks for none, which `range` panics at.
+        if ids.is_empty() {
+            return None;
+        }
+        let found = self.map.range(ids).find(|&(_, value)| {
+            #[cfg(test)]
+            crate::slot_map::finds::one();
+            which(value)
+        });
+        found.map(|(id, value)| (*id, value))
     }
 
     fn refusals(&self) -> u32 {
@@ -2134,7 +2187,33 @@ mod tests {
             assert!(table.bind(id, 0).is_ok());
         }
         assert_eq!((table.count(), table.refusals()), (64, 0));
-        assert_eq!(table.as_map().len(), 64);
+    }
+
+    /// Every backing answers the least id of a range whose value is taken, and none of a range that
+    /// ended, which a walk asks for past its last id. Turned red by a backing that answers an id out of
+    /// the range, one that takes a value refused, or one that panics at a range that ended.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn the_least_of_a_range_is_answered_alike() {
+        fn answers<M: IdMap<u32> + Default>() {
+            let mut table = M::default();
+            for (id, value) in [(9, 1), (3, 0), (u64::MAX, 1), (5, 1)] {
+                assert!(table.bind(id, value).is_ok());
+            }
+            let least = |ids: RangeInclusive<u64>, takes: u32| {
+                let found = table.least(ids, &mut |value| *value >= takes);
+                found.map(|(id, value)| (id, *value))
+            };
+            assert_eq!(least(0..=u64::MAX, 0), Some((3, 0)));
+            assert_eq!(least(0..=u64::MAX, 1), Some((5, 1)));
+            assert_eq!(least(6..=9, 0), Some((9, 1)));
+            assert_eq!(least(6..=8, 0), None);
+            assert_eq!(least(10..=u64::MAX, 0), Some((u64::MAX, 1)));
+            let (past, end) = (10, 9);
+            assert_eq!(least(past..=end, 0), None);
+        }
+        answers::<FixedIdMap<u32, 4>>();
+        answers::<GrowableIdMap<u32>>();
     }
 
     /// Under a bound of two, below the room of either backing: the third NEW id is refused

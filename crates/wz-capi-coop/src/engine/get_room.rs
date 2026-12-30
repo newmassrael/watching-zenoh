@@ -358,14 +358,15 @@ mod tests {
     #[cfg(feature = "listen")]
     #[test]
     fn a_node_is_waited_for_while_the_opening_stands_and_a_later_one_always() {
+        use wz_capi_port::Comers;
         let mut room = GetRoom::new();
         assert!(!room.node_came(), "CONTROL: nobody waits");
-        assert!(room.awaits_next(false));
+        assert!(room.awaits_next(Comers::Opening));
         assert!(room.node_came());
         room.opened();
-        assert!(!room.awaits_next(false));
+        assert!(!room.awaits_next(Comers::Opening));
         assert!(!room.node_came(), "a column answered no waits for nothing");
-        assert!(room.awaits_next(true));
+        assert!(room.awaits_next(Comers::Later));
         assert!(room.node_came());
     }
 }

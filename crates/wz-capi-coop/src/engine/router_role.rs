@@ -27,8 +27,9 @@
 //! A queryable of the session that answers other nodes is a queryable the router hosts, in the
 //! same way: what the router hands it is a query it keeps (`FaceRouter::hold_current_query`),
 //! copied and handed by the session's own entry to that queryable's row alone, under a generation
-//! of its own that no link takes ([`ROUTED_QUERY`]). Its replies go to the router's hold, which
-//! routes them to the face that asked, and the router sends the query's Final once the callback
+//! of its own that no link takes ([`ROUTED_QUERY`]). What holds it and what its answer came to its
+//! row says, in the one ledger of the queries the session answers. Its replies go to the router's hold,
+//! which routes them to the face that asked, and the router sends the query's Final once the callback
 //! has returned and the program let go of every keep of it.
 
 mod becomes;
@@ -76,10 +77,12 @@ use super::pinned::GetHand;
 use super::pinned::{FirstPin, Walk};
 #[cfg(feature = "liveliness")]
 use wz_router_core::local_face::HeardTokens;
-#[cfg(feature = "queryable")]
-use wz_router_core::local_face::{AnswerKeep, AnswerRelease, RoutedQuery, RoutedTo};
 use wz_router_core::local_face::{HandOut, LocalFace, MatchAnswer, MatchAnswers};
+#[cfg(feature = "queryable")]
+use wz_router_core::local_face::{RoutedQuery, RoutedReply, RoutedTo};
 use wz_router_core::router_forward::{LocalFaceEvent, MatchPlane};
+#[cfg(feature = "queryable")]
+use wz_session_core::query_plane::OWN_PLACE;
 #[cfg(feature = "queryable")]
 use wz_session_core::query_sink::ReplyOut;
 
@@ -1917,9 +1920,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Ask the session's liveliness get `get` names, on `keyexpr`, of the router, whose leg of it
     /// the issue held: the tokens of the other nodes its tables hold are handed to the get's row
-    /// now, and a router above it is asked for the rest, which it answers and ends under an
+    /// now, and the nodes that may hold others (a router above it, a peer that has not ended its
+    /// initial declarations) are asked for the rest, which they answer and end under an
     /// interest of the session's own (`Self::hand_routed_token_up`, `Self::end_routed_tokens_get`).
-    /// Where no router above is asked, the get's leg on the router ends here, which `ended` notes
+    /// Where no other node is asked, the get's leg on the router ends here, which `ended` notes
     /// for the caller to hand out. Whether the router was asked.
     #[cfg(feature = "liveliness-get")]
     pub(super) fn route_snapshot(
@@ -1937,7 +1941,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let interest = role.local.interest();
         let keys = role.router.local_tokens_alive(keyexpr);
-        // Held before a router above is asked, so no answer finds the get missing.
+        // Held before another node is asked, so no answer finds the get missing.
         role.local.tokens().ask(interest, get, keys.clone());
         for key in &keys {
             self.hand_routed_token_reply(get, key);
@@ -1984,9 +1988,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The router above ended the answers to the liveliness get it asked under `interest`: that
-    /// get's leg on the router ends, the last ending the get, handed out once the session is let go
-    /// of. An interest no get of the session's holds ends nothing.
+    /// Every node the router asked ended its answer to the liveliness get asked under `interest`:
+    /// that get's leg on the router ends, the last ending the get, handed out once the session is
+    /// let go of. An interest no get of the session's holds ends nothing.
     #[cfg(feature = "liveliness-get")]
     fn end_routed_tokens_get(&self, role: &RouterRole<L, C, Abi>, interest: u64) {
         let Some(get) = role.local.tokens().end_get(interest) else {
@@ -2020,17 +2024,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand `query`, which the router handed the queryable it hosts for the row the query names,
     /// to that row's callback, with nothing held (`run_queryable`).
-    /// The query is answered while the call runs and while the program keeps it
-    /// (`Self::keep_routed`), its replies written through the router's hold
-    /// (`Self::reply_routed`). A row undeclared since answers nothing: the router's hold is let
-    /// go of, and the router sends the query's Final. The replies written while the call runs leave
-    /// with that Final where the session of the link that asked holds them for it
-    /// (`query-replies-with-final`), and by themselves where the program keeps the query.
+    /// It takes a row of the session's own ledger as a link's query does (`FinalHolds`), held by the
+    /// call and by each keep of the program's, and one that finds none free is refused as a link's is,
+    /// with an Err that says so and its Final. Its replies are written through the router's hold
+    /// (`Self::answer_routed`), which is let go of with the last of what holds it
+    /// (`Self::end_routed`): the router sends the query's Final. A row undeclared since answers
+    /// nothing. The replies written while the call runs leave with that Final where the session of the
+    /// link that asked holds them for it (`query-replies-with-final`), and by themselves where the
+    /// program keeps the query.
     #[cfg(feature = "queryable")]
     fn hand_routed_query(&self, role: &RouterRole<L, C, Abi>, query: RoutedQuery) {
         let reply = Arc::clone(query.reply());
         let held = reply.hold_replies();
-        role.local.begin_answer(query.rid(), Arc::clone(&reply));
+        self.answer_handed(role, &query, &reply);
+        if held {
+            drop(query);
+            reply.end_with_replies();
+        }
+    }
+
+    /// Answer `query`, which `reply` answers (`Self::hand_routed_query`): by its queryable's callback,
+    /// or refused.
+    #[cfg(feature = "queryable")]
+    fn answer_handed(
+        &self,
+        role: &RouterRole<L, C, Abi>,
+        query: &RoutedQuery,
+        reply: &RoutedReply,
+    ) {
+        let asked = query.record();
+        let (rid, qos) = (query.rid(), asked.qos);
+        let accept = self.accepts(asked.parameters);
+        let taken = self.plane.with_holds(|holds| {
+            let taken = holds.arrive_answering(ROUTED_QUERY, rid, OWN_PLACE, Some(accept), qos);
+            holds.owe(ROUTED_QUERY, rid, qos);
+            taken
+        });
+        if !taken {
+            if let Some(refusal) = ReplyParts::refusal(rid, qos) {
+                // As the Err of an answer cut short (`Self::end_routed`).
+                let _ = reply.reply(&refusal);
+            }
+            return;
+        }
+        role.local.begin_answer(rid, Arc::clone(reply));
         let call = self.live().and_then(|held| {
             let handle =
                 wz_session_core::session_tables::SubscriberHandle::from_bits(query.to().row.row)?;
@@ -2044,136 +2081,71 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let call = super::EntityInHand::new(self, call);
                 self.run_queryable(
                     call.row(),
-                    &query.record(),
+                    &asked,
                     ROUTED_QUERY,
                     // No gate names a query that came over no link of the session's.
                     #[cfg(feature = "link-history-gate")]
                     query.to().link.unwrap_or(ROUTED_QUERY),
                 );
             }
-            None => {
-                self.release_routed(query.rid(), super::query::Release::Hold);
-            }
-        }
-        if held {
-            drop(query);
-            reply.end_with_replies();
+            None => self.end_routed(rid, super::query::Release::Hold),
         }
     }
 
-    /// Keep the query the router handed that `row` names while the router answers it, from
-    /// whichever thread makes the keep: one hold more of it, so its Final waits for the program's
-    /// release. `None`, holding nothing, for a query the router no longer answers.
+    /// One reply to the query the router handed that `parts` names by its request id, which the router
+    /// routes to the face that asked. Refused as [`Self::send_reply`] says, and
+    /// [`ReplyError::NoQuery`] once its answer ended.
     #[cfg(feature = "queryable")]
-    pub(super) fn keep_routed(
-        &self,
-        row: wz_capi_port::QueryRow,
-    ) -> Result<Option<wz_capi_port::QueryRow>, wz_capi_port::Refusal> {
-        let Some(role) = self.router.get() else {
-            return Ok(None);
-        };
-        match role.local.keep_answer(row.rid) {
-            AnswerKeep::Kept => Ok(Some(row)),
-            AnswerKeep::NotAnswering => Ok(None),
-            AnswerKeep::CountFull => Err(wz_capi_port::Refusal::TableFull),
+    #[inline(never)]
+    pub(super) fn answer_routed(&self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
+        match self.live() {
+            Some(core) => Self::reply_fits(&core.0, parts)?,
+            None => return Err(ReplyError::NoRoom),
         }
-    }
-
-    /// Write one reply to the query the router handed that `rid` names, staged from `answer` as
-    /// `from` names it into a responder built as the router's handler's was, which routes it to
-    /// the face that asked. Nothing, refusing nothing, for a query the router no longer answers
-    /// (its querier gone, or its time out); [`ReplyError::NoQuery`] for one neither handed to a
-    /// callback running now nor kept, and [`ReplyError::NoRoom`] for one whose answer is given up.
-    #[cfg(feature = "queryable")]
-    pub(super) fn reply_routed(
-        &self,
-        rid: wz_session_core::wire_id::RequestId,
-        answer: &wz_session_core::query_sink::QueryAnswer<'_>,
-        from: wz_session_core::query_sink::ReplyFrom<'_>,
-    ) -> Result<(), ReplyError> {
+        // Out of the session's lock and the list's: the reply is routed, which takes the router's
+        // tables.
         let role = self.router.get().ok_or(ReplyError::NoQuery)?;
-        let reply = role.local.answer_reply(rid)?;
-        // The router's responder holds no clock of the session, so a reply left bare is stamped
-        // before it is handed one.
-        #[cfg(feature = "node-clock")]
-        let (stamp, mut stamped);
-        #[cfg(feature = "node-clock")]
-        let answer = match answer {
-            wz_session_core::query_sink::QueryAnswer::Sample(parts) if parts.wants_stamp() => {
-                stamp = self.reply_clock().and_then(|clock| clock.next_stamp());
-                stamped = **parts;
-                stamped.timestamp = stamp
-                    .as_ref()
-                    .map(wz_session_core::reply_stage::ReplyStamp::parts);
-                &wz_session_core::query_sink::QueryAnswer::Sample(&stamped)
-            }
-            _ => answer,
-        };
-        let mut staged = Ok(());
-        // Out of the list's lock: the reply is routed, which takes the router's tables.
-        reply.reply(&mut |out: &mut dyn ReplyOut| staged = answer.write_as(from, out));
-        // Its requester was handed an Err in its place (`ReplyPass`).
-        if staged == Err(ReplyError::PayloadTooLarge) {
-            role.local.answer_cut(rid);
-        }
-        staged
+        let reply = role.local.answer_reply(parts.rid);
+        reply.ok_or(ReplyError::NoQuery)?.reply(parts)
     }
 
-    /// The program gives up the answer to the query the router handed that `rid` names: it takes no
-    /// other reply, and its end leaves behind an Err (`Self::release_routed`).
-    #[cfg(feature = "replay-cache")]
-    pub(super) fn give_up_routed(&self, rid: wz_session_core::wire_id::RequestId) {
-        if let Some(role) = self.router.get() {
-            role.local.give_up_answer(rid);
-        }
-    }
-
-    /// Whether the query the router handed that `rid` names is being answered: its callback runs
-    /// or the program keeps it.
-    #[cfg(feature = "replay-cache")]
-    pub(super) fn answers_routed(&self, rid: wz_session_core::wire_id::RequestId) -> bool {
-        self.router
-            .get()
-            .is_some_and(|role| role.local.answers(rid))
-    }
-
-    /// Let go of what `release` names of the query the router handed that `rid` names: its
-    /// callback's hold as the call returns, or one keep of it as the program lets it go. The last
-    /// let go of drops the router's hold, out of the list's lock, and the router sends the Final,
-    /// behind an Err where the program gave the answer up. Whether this ended the answer with every
-    /// reply of it gone to its requester.
+    /// Let go of what `release` names of the query the router handed that `rid` names
+    /// (`Self::answer`): the last let go of drops what answers it, and the router sends the Final,
+    /// behind an Err where the answer fell short of a reply. Inside a call of the program's own transport
+    /// it is left to the session's next read: the router's sends would wait for the send place the call is
+    /// made under.
     #[cfg(feature = "queryable")]
-    pub(super) fn release_routed(
+    pub(super) fn end_routed(
         &self,
         rid: wz_session_core::wire_id::RequestId,
         release: super::query::Release,
-    ) -> bool {
-        let Some(role) = self.router.get() else {
-            return false;
-        };
-        let release = match release {
-            super::query::Release::Hold => AnswerRelease::Hold,
-            // A keep given back twice lets go of no hold of its callback's.
-            super::query::Release::Kept => AnswerRelease::Keep,
-            super::query::Release::Turn => return false,
-        };
-        let Some(end) = role.local.release_answer(rid, release) else {
-            return false;
-        };
-        #[cfg(feature = "replay-cache")]
-        if end.owes_err {
-            use wz_session_core::query_sink::{ErrParts, QueryAnswer, ReplyFrom};
-            let cut = ErrParts::new(
-                None,
-                None,
-                wz_session_core::reply_stage::ReplyParts::CUT_PAYLOAD,
-            );
-            end.reply.reply(&mut |out: &mut dyn ReplyOut| {
-                // A query the router no longer answers is told nothing, as its Final is not.
-                let _ = QueryAnswer::Err(&cut).write_as(ReplyFrom::default(), out);
-            });
+    ) {
+        use super::let_go_later::LetGoLater;
+        use super::query::Release;
+        // A turn holds nothing of the query, and no link's replies.
+        if release == Release::Turn || self.leaves(LetGoLater::Routed(rid, release)) {
+            return;
         }
-        end.whole
+        let turn = self.end_hold(ROUTED_QUERY, rid, release, false);
+        let whole = turn.due.is_some() && !turn.short;
+        if let (Some(qos), Some(role)) = (turn.due, self.router.get()) {
+            let reply = role.local.end_answer(rid);
+            let cut = ReplyParts::cut(rid, qos).filter(|_| turn.short);
+            if let (Some(reply), Some(cut)) = (&reply, &cut) {
+                // A query the router no longer answers is told nothing, as its Final is not.
+                let _ = reply.reply(cut);
+            }
+        }
+        #[cfg(feature = "replay-cache")]
+        self.run_own_answered(
+            wz_capi_port::QueryRow {
+                generation: ROUTED_QUERY,
+                rid,
+            },
+            whole,
+        );
+        #[cfg(not(feature = "replay-cache"))]
+        let _ = whole;
     }
 
     /// Hand `sample` to the subscriber `row`, by the one hand-out every sample takes

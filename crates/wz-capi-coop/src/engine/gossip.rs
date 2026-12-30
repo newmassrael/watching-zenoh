@@ -34,7 +34,7 @@ use wz_router_core::gossip::rows::{
 use wz_router_core::gossip::GossipDial;
 use wz_router_core::gossip::GossipPolicy;
 use wz_router_core::heard_again::HeardAgain;
-use wz_session_core::bounded::{BoundedVec, Static};
+use wz_session_core::bounded::BoundedVec;
 use wz_session_core::caps;
 use wz_session_core::driver_loop::InPlaceRecord;
 #[cfg(feature = "declare")]
@@ -50,13 +50,13 @@ pub(in crate::engine) mod gateways;
 #[cfg(wz_gossip_rows)]
 pub(crate) mod held;
 #[cfg(wz_gossip_rows)]
-use held::{HeardCells, OwedSpace, Store};
+use held::{DialRows, HeardCells, OwedSpace, Store};
 
 // The gossip over a store that grows with the peers, where the build grows with them.
 #[cfg(not(wz_gossip_rows))]
 mod grown;
 #[cfg(not(wz_gossip_rows))]
-use grown::{HeardCells, OwedSpace, Store};
+use grown::{DialRows, HeardCells, OwedSpace, Store};
 
 /// What the handshake of a face said of its far end, as the session's gossip reads a face: its
 /// zid, its role in the 2-bit wire form and the region bound it announced, a value of its own
@@ -93,7 +93,7 @@ pub(crate) struct SessionGossip {
     /// not dialled a second time, and one whose dial ends is dialled at its next locator
     /// ([`Self::dial_ended`]). As many as can be under way at once: a dial is a face, and the
     /// session admits each one `MAX_FACES` admits beside the dial role's.
-    dialling: BoundedVec<Dialling, { caps::MAX_FACES + 1 }, Static>,
+    dialling: DialRows,
     /// The publications the session heard of late, by which it knows one that comes by two gateways.
     heard: HeardAgain<HeardCells>,
     /// Whether one can come by two links: the session is linked to a gateway and to another node.
@@ -101,7 +101,7 @@ pub(crate) struct SessionGossip {
 }
 
 /// A dial the session's gossip began to a node ([`SessionGossip::dialling`]).
-struct Dialling {
+pub(crate) struct Dialling {
     zid: SessionZid,
     face: FaceId,
     /// How many of the node's locators come after the one dialled.
@@ -146,9 +146,8 @@ impl Dialling {
 
 impl SessionGossip {
     /// The gossip of a session with zid `zid` and role `whatami` under `policy`, as the ABI
-    /// resolved it from its configuration, over `store`, owing into `owed` and keeping what it hears in
-    /// `heard`: `None` for a session
-    /// that does not gossip (no policy), for a client, which is a leaf no node is introduced to (the
+    /// resolved it from its configuration, over `store`, owing into `owed`, keeping its
+    /// dials in `dialling` and what it hears in `heard`: `None` for a session that does not gossip (no policy), for a client, which is a leaf no node is introduced to (the
     /// ABIs resolve a client's policy to none, as zenoh's client runs no gossip), for a zid the
     /// table cannot hold, and for a store with no row for the session's own node.
     fn over(
@@ -157,6 +156,7 @@ impl SessionGossip {
         policy: Option<GossipPolicy>,
         store: Store,
         owed: OwedSpace,
+        dialling: DialRows,
         heard: impl FnOnce() -> HeardCells,
     ) -> Option<Self> {
         if whatami == WhatAmI::Client {
@@ -167,7 +167,7 @@ impl SessionGossip {
                 GossipTable::with_policy(store, zid, whatami, policy?)?,
                 owed,
             ),
-            dialling: BoundedVec::new_static(),
+            dialling,
             heard: HeardAgain::over(heard()),
             listens: false,
         })

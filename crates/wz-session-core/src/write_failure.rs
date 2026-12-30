@@ -18,7 +18,7 @@ use crate::atomic64::AtomicU64;
 
 use wz_platform::os::ThreadWords;
 
-use crate::link::{LinkCause, LinkCauseKind};
+use wz_link_cause::{LinkCause, LinkCauseKind};
 
 /// The words of a thread that hold one note of 64 bits.
 const WORDS: usize = size_of::<u64>().div_ceil(size_of::<usize>());

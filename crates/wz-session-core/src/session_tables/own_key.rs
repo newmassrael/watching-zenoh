@@ -579,6 +579,23 @@ impl<C> RowAsk<'_, '_, C> {
         }
     }
 
+    /// Whether the entity's row could not answer by the rule `links` is read by: a liveliness
+    /// subscriber's, whichever rule it is. What the other holders of a token's key are to its row is
+    /// kept as one set of slots (`KeyHolders`), which tells no two conditions of a link apart.
+    fn refuses_rule_of(&self, links: RowLinks) -> bool {
+        #[cfg(feature = "entity-link-rules")]
+        {
+            links.rule() != crate::link_restriction::LinkRule::EITHER
+                && matches!(self, Self::Listener(place)
+                    if place.as_ref().map(ListenerAsk::kind) == Some(ListenerKind::Tokens))
+        }
+        #[cfg(not(feature = "entity-link-rules"))]
+        {
+            let _ = links;
+            false
+        }
+    }
+
     /// The kind the session's key gate admits the entity's key in: `None` for a liveliness
     /// subscriber, whose key is an Interest's pattern and no data key, as the gate's note says of
     /// a query's selector, and for an order of a kind this build keeps no row of.
@@ -634,8 +651,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Declare the entity on `key`, its key named as `stated` says, whose row keeps what `entity`
-    /// asks, in one take, in zenoh-pico's order: a set the session honours none of refused by
-    /// name (`links`, `None` for every link), the key admitted by the closed key gate in the
+    /// asks, in one take, in zenoh-pico's order: a set the session honours none of, and one a
+    /// liveliness subscriber reads by a rule, refused by name (`links`, `None` for every link),
+    /// the key admitted by the closed key gate in the
     /// entity's role, the entity's own declaration found or made
     /// ([`Self::declare_keyexpr_on`], which writes `evicted`), a write filter's entity numbered, and the
     /// row, its key named and owned as the declaration left it and retracted as its kind names.
@@ -681,7 +699,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let retract = or_refuse!(entity.retract(), why => refused(why));
         let filters = matches!(entity, RowAsk::WriteFilter(_));
         let cut = or_refuse!(stated.cut(key, longest), why => DeclareRefusal::at_key(why));
-        if links.is_some() && !self.declare_rules.honours() {
+        if links.is_some_and(|links| !self.declare_rules.honours() || entity.refuses_rule_of(links))
+        {
             cold_path();
             return Err(refused(Refusal::NotHonoured(StatementNotHonoured::Links)));
         }

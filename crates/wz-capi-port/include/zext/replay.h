@@ -408,7 +408,9 @@ typedef struct zext_replay_subscriber_counts_t {
                                  subscriber then reads what each peer holds from
                                  the start and asks a publisher it missed; until
                                  it has, the rounds may miss a publisher or wait
-                                 on one that went */
+                                 on one that went. At least how many peers
+                                 declared one the session had no room for: those
+                                 publishers are missed while their links last */
 } zext_replay_subscriber_counts_t;
 
 typedef struct zext_owned_replay_subscriber_t {

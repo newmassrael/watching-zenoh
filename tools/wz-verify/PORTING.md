@@ -214,7 +214,6 @@ of `(?=`, `(?!`, `(?<=`, `(?<!` and backreferences), each with what it needs:
 | `gates/literal_key_gate.rs` | `\b(?!\s*[!(])`, `(?!mut\b)` | look-aheads over a run and a word |
 | `gates/test_double_knob_gate.rs` | `\b(?!\s*(?:...)?=[^=])`, `\b(?!\s*=[^=])` | look-aheads over runs |
 | `gates/upstream_citation_anchor_gate.rs` | `(?!:\d)`, `(?![\w-]\|\.\w)` | look-aheads two characters wide (searched per token, as its header says) |
-| `gates/deterministic_test_layer_gate.rs` | `(?<![A-Za-z0-9_:])(?<![^.]\.)` | a second look-behind two characters wide |
 
 A `\b` the rewrite cannot place (one after a repetition that can read nothing, with no fixed
 character on either side, such as `(?:a?)*\b`) also runs on the VM; no gate's pattern has one. A

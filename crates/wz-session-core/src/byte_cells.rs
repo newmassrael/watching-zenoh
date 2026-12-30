@@ -238,12 +238,21 @@ const _: () = assert!(
 /// that holder for the table's place, a word more per buffer of the session's memory.
 ///
 /// A handle, as a lent table is: a copy names the same buffers.
-// Laid out alike whatever its flag, so a [`PayloadCell`] names a handle without its flag.
+// Laid out alike whatever its flag, so a [`PayloadCell`] names a handle without its flag. Where the
+// block a table lies in is a system's pages, its first cell may lie apart from the others
+// (`Self::apart`), and the cells' length is counted from the buffers', so the handle is no longer
+// for it. Elsewhere a table's cells lie one after another and the length is kept.
 #[derive(Debug)]
 #[repr(C)]
 pub struct CountedByteCells<F: CellFlag = Cell<bool>> {
+    /// Where the first cell lies of a table whose cells lie one after another; of one whose first
+    /// lies apart, where it would lie right before the others.
     cells: NonNull<u8>,
     size: usize,
+    /// Where the first cell lies.
+    #[cfg(any(unix, windows))]
+    first: NonNull<u8>,
+    #[cfg(not(any(unix, windows)))]
     stride: usize,
     count: usize,
     /// How far the table's memory is committed, where the open left part of it for the first use
@@ -293,9 +302,15 @@ impl<F: CellFlag> CountedByteCells<F> {
     /// as any copy of the counted table or any buffer it lends.
     pub unsafe fn within(cells: NonNull<u8>, count: usize, size: usize) -> Option<Self> {
         let stride = Self::stride_for(size)?;
+        // Counted from the length wherever it is asked (`Self::stride`).
+        #[cfg(any(unix, windows))]
+        let _ = stride;
         (size != 0).then_some(Self {
             cells,
             size,
+            #[cfg(any(unix, windows))]
+            first: cells,
+            #[cfg(not(any(unix, windows)))]
             stride,
             count,
             #[cfg(wz_rows_late)]
@@ -304,12 +319,69 @@ impl<F: CellFlag> CountedByteCells<F> {
         })
     }
 
+    /// [`Self::within`] with the first cell at `first` and the others one after another from `rest`,
+    /// what lies between the two another's: a table whose first buffer alone is used by most of its
+    /// owners has it on the page of what is used with it. `None` as there.
+    ///
+    /// # Safety
+    /// As [`Self::within`] for the first cell and for the `count - 1` from `rest`.
+    #[cfg(any(unix, windows))]
+    pub unsafe fn apart(
+        first: NonNull<u8>,
+        rest: NonNull<u8>,
+        count: usize,
+        size: usize,
+    ) -> Option<Self> {
+        let stride = Self::stride_for(size)?;
+        // SAFETY: the caller's, for the cells the table reaches: it reaches none at the place of the
+        // first of a run, which `first` names instead.
+        let table = unsafe { Self::within(rest, count, size) }?;
+        // A cell before the others', which no claim reaches: an address alone, and never null, as a
+        // block with a cell before them is not at the start of the address space.
+        let cells = NonNull::new(rest.as_ptr().wrapping_sub(stride))?;
+        Some(Self {
+            cells,
+            first,
+            ..table
+        })
+    }
+
+    /// The bytes from one cell to the next.
+    #[inline(always)]
+    const fn stride(&self) -> usize {
+        // Within the address space, as `stride_for` found at the making.
+        #[cfg(any(unix, windows))]
+        {
+            (self.size.wrapping_add(HEAD_MASK) & !HEAD_MASK).wrapping_add(CELL_HEAD)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            self.stride
+        }
+    }
+
+    /// How many cells lie ahead of the run the others lie in: the first of a table whose first lies
+    /// apart, none of any other.
+    #[cfg(wz_rows_late)]
+    #[inline(always)]
+    fn ahead(&self) -> usize {
+        #[cfg(any(unix, windows))]
+        {
+            usize::from(self.first != self.cells)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            0
+        }
+    }
+
     /// Have the table commit the memory of a buffer as a claim first comes to it, where `late` says it
     /// is not committed yet. Said before the table lends one; every copy made after says the same.
     ///
     /// # Safety
-    /// `late` was made for the column these cells are (`OpenCommit::column_of_many`), of the block they
-    /// lie in, and stands as long as any copy of the table.
+    /// `late` was made for the column these cells are, those past the first where it lies apart
+    /// (`OpenCommit::column_of_many`), of the block they lie in, and stands as long as any copy of the
+    /// table.
     #[cfg(wz_rows_late)]
     pub(crate) unsafe fn leave(&mut self, late: wz_heap::late_commit::SharedRef) {
         self.late = Some(late);
@@ -320,7 +392,9 @@ impl<F: CellFlag> CountedByteCells<F> {
     fn reached(&self) -> usize {
         #[cfg(wz_rows_late)]
         if let Some(late) = &self.late {
-            return late.rows().committed_rows(self.stride, self.count);
+            let ahead = self.ahead();
+            let column = self.count.saturating_sub(ahead);
+            return ahead.saturating_add(late.rows().committed_rows(self.stride(), column));
         }
         self.count
     }
@@ -346,6 +420,9 @@ impl<F: CellFlag> CountedByteCells<F> {
         Self {
             cells: NonNull::dangling(),
             size: 0,
+            #[cfg(any(unix, windows))]
+            first: NonNull::dangling(),
+            #[cfg(not(any(unix, windows)))]
             stride: CELL_HEAD,
             count: 0,
             #[cfg(wz_rows_late)]
@@ -356,15 +433,12 @@ impl<F: CellFlag> CountedByteCells<F> {
 
     /// The head of buffer `at`, below the count.
     fn head_at(&self, at: usize) -> NonNull<CellHead<F::Count>> {
-        // SAFETY: `at` is below the count, so the offset lies inside the table's bytes.
-        unsafe {
-            NonNull::new_unchecked(
-                self.cells
-                    .as_ptr()
-                    .add(at.wrapping_mul(self.stride))
-                    .cast::<CellHead<F::Count>>(),
-            )
-        }
+        let run = self.cells;
+        #[cfg(any(unix, windows))]
+        let run = if at == 0 { self.first } else { run };
+        let cell = run.as_ptr().wrapping_add(at.wrapping_mul(self.stride()));
+        // SAFETY: `at` is below the count, so this is a cell of the table's, which is not null.
+        unsafe { NonNull::new_unchecked(cell.cast::<CellHead<F::Count>>()) }
     }
 
     /// The count of buffer `at`, below the count.
@@ -389,7 +463,7 @@ impl<F: CellFlag> CountedByteCells<F> {
         // nothing reads it now.
         unsafe {
             addr_of_mut!((*head.as_ptr()).room)
-                .write(self.stride.wrapping_sub(CELL_HEAD) | RECEIVE_CELL)
+                .write(self.stride().wrapping_sub(CELL_HEAD) | RECEIVE_CELL)
         };
         Some(CountedBuf {
             head,
@@ -405,10 +479,14 @@ impl<F: CellFlag> CountedByteCells<F> {
         let late = self.late.as_ref()?.rows();
         let mut from = from;
         while from < self.count {
-            let needed = self.stride.saturating_mul(from.saturating_add(1));
-            // SAFETY: the cells are the column `late` was made for (`Self::leave`), whose block stands
-            // as they do, and a cell below the count lies in it.
-            if !unsafe { late.reach(self.cells, needed) } {
+            // The column starts at the first cell past those ahead of it, none of which waits.
+            let ahead = self.ahead();
+            let column = self.head_at(ahead).cast::<u8>();
+            let rows = from.saturating_add(1).saturating_sub(ahead);
+            let needed = self.stride().saturating_mul(rows);
+            // SAFETY: the cells past those are the column `late` was made for (`Self::leave`), whose
+            // block stands as they do, and a cell below the count lies in it.
+            if !unsafe { late.reach(column, needed) } {
                 return None;
             }
             let reached = self.reached();
@@ -465,13 +543,25 @@ impl<F: CellFlag> CountedByteCells<F> {
     /// The head of the buffer whose bytes hold `at`, `None` for an address in no buffer of the
     /// table (a head among them).
     pub fn head_of(&self, at: *const u8) -> Option<NonNull<CellHead<F::Count>>> {
-        let offset = (at as usize).checked_sub(self.cells.as_ptr() as usize)?;
-        let cell = offset.checked_div(self.stride)?;
-        let within = offset.checked_rem(self.stride)?;
+        let cell = self.cell_in(self.cells, at);
+        // The run's place before the others is no cell of the table where the first lies apart.
+        #[cfg(any(unix, windows))]
+        let cell = match self.cell_in(self.first, at) {
+            Some(0) => Some(0),
+            _ => cell.filter(|cell| *cell > 0),
+        };
+        cell.map(|cell| self.head_at(cell))
+    }
+
+    /// The cell of the table whose buffer holds `at`, of a run of its cells from `run` on.
+    fn cell_in(&self, run: NonNull<u8>, at: *const u8) -> Option<usize> {
+        let offset = (at as usize).checked_sub(run.as_ptr() as usize)?;
+        let cell = offset.checked_div(self.stride())?;
+        let within = offset.checked_rem(self.stride())?;
         let in_bytes = within
             .checked_sub(CELL_HEAD)
             .is_some_and(|byte| byte < self.size);
-        (cell < self.count && in_bytes).then(|| self.head_at(cell))
+        (cell < self.count && in_bytes).then_some(cell)
     }
 }
 
@@ -1487,7 +1577,7 @@ mod tests {
 
     /// Memory for a counted table in a test, aligned as an arena's cells are.
     #[repr(C, align(16))]
-    struct Aligned([u8; 96]);
+    struct Aligned<const BYTES: usize = 96>([u8; BYTES]);
 
     /// A buffer of a counted table is free only once its last holder goes: its link's claim and a
     /// share a payload took each hold it, the other buffer is claimed while it is held, and the
@@ -1687,6 +1777,56 @@ mod tests {
         }
     }
 
+    /// A counted table whose first cell lies apart lends it first and the others one after another
+    /// from where they start, and finds an address in the buffer it lies in and in none where it lies
+    /// between the two, at the place a cell of the others' run would have before them among those.
+    /// Turned red by a buffer lent right past the first, or by an address of another's between them
+    /// found in one.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_counted_tables_first_cell_may_lie_apart() {
+        let mut memory = Aligned([0; 256]);
+        let at = NonNull::from(&mut memory).cast::<u8>();
+        // SAFETY: three cells of a head and 16 bytes, the first at the start and the others from byte
+        // 128 on, aligned to 16 and zero, all in this frame, which outlives the table and every claim
+        // of it.
+        let table = unsafe { CountedByteCells::<Cell<bool>>::apart(at, at.add(128), 3, 16) }
+            .expect("buffers of bytes");
+        let held: std::vec::Vec<_> = (0..3).map(|_| table.claim().unwrap()).collect();
+        let start = at.as_ptr() as usize;
+        let offsets: std::vec::Vec<_> = held
+            .iter()
+            .map(|buffer| buffer.as_slice().as_ptr() as usize - start)
+            .collect();
+        assert_eq!(offsets, [16, 144, 176]);
+        assert!(table.claim().is_none(), "every one is held");
+        for buffer in &held {
+            // SAFETY: the head lies in `memory`, which outlives every holder.
+            assert_eq!(unsafe { buffer.head().as_ref() }.room, 16 | RECEIVE_CELL);
+            assert_eq!(
+                table.head_of(buffer.as_slice().as_ptr()),
+                Some(buffer.head())
+            );
+        }
+        for between in [32, 48, 96, 112, 127] {
+            let at = at.as_ptr().wrapping_add(between);
+            assert_eq!(table.head_of(at), None, "byte {between} is another's");
+        }
+        assert_eq!(table.head_of(at.as_ptr().wrapping_add(192)), None);
+
+        let mut memory = Aligned([0; 256]);
+        let at = NonNull::from(&mut memory).cast::<u8>();
+        // SAFETY: as above, of one cell and none past it.
+        let one = unsafe { CountedByteCells::<Cell<bool>>::apart(at, at.add(128), 1, 16) }
+            .expect("a buffer of bytes");
+        let _held = one.claim().expect("the first");
+        assert!(
+            one.claim().is_none(),
+            "no cell where the others would start"
+        );
+        assert_eq!(one.head_of(at.as_ptr().wrapping_add(144)), None);
+    }
+
     /// A counted table is made over zero memory as it lies: its making writes no head, so a page
     /// of it no claim has taken stays unwritten, and the claim that takes a buffer writes the head
     /// whole, again at each claim. Turned red by a `within` that writes the heads, or by a claim
@@ -1721,9 +1861,19 @@ mod tests {
     /// where none of them is free, and is dry only while the system has none to give for the next: a
     /// claim made once it has takes one. Turned red by a claim that reads the head of a buffer that
     /// waits, by one that commits while a buffer is free, or by a refusal that stands for good.
+    /// A table whose first cell lies apart, committed with what it lies beside, commits those past it
+    /// alike: turned red by a count of the column that leaves the first out, or takes it in.
     #[cfg(wz_rows_late)]
     #[test]
     fn a_counted_table_commits_a_buffer_as_a_claim_first_comes_to_it() {
+        commits_a_buffer_as_a_claim_first_comes_to_it(0);
+        #[cfg(any(unix, windows))]
+        commits_a_buffer_as_a_claim_first_comes_to_it(1);
+    }
+
+    /// The case above of a table `apart` of whose cells, the first or none, lie apart from its column.
+    #[cfg(wz_rows_late)]
+    fn commits_a_buffer_as_a_claim_first_comes_to_it(apart: usize) {
         use wz_heap::late_commit::{LateBlock, LateRef, OpenCommit, SharedRef, CHUNK, PAGE};
         std::thread_local! {
             static DOOR: Cell<(bool, usize)> = const { Cell::new((true, 0)) };
@@ -1746,15 +1896,22 @@ mod tests {
         let rows = unsafe {
             let mut walk = OpenCommit::new(base, 0, LateRef::new(NonNull::from(&account)));
             let rows = walk
-                .column_of_many(0, PAGE, COUNT, 2)
+                .column_of_many(apart * 2 * PAGE, PAGE, COUNT - apart, 2 - apart)
                 .expect("the door answers");
             assert!(walk.finish(64 * PAGE));
             rows
         };
-        // SAFETY: the cells are zero, the column the count was made for, and both outlive the table.
+        // SAFETY: the cells are zero, those past the first where it lies apart the column the count was
+        // made for, and both outlive the table.
         let table = unsafe {
-            let mut table = CountedByteCells::<Cell<bool>>::within(base, COUNT, size)
-                .expect("buffers of bytes");
+            #[cfg(any(unix, windows))]
+            let table = match apart {
+                0 => CountedByteCells::<Cell<bool>>::within(base, COUNT, size),
+                _ => CountedByteCells::apart(base, base.add(2 * PAGE), COUNT, size),
+            };
+            #[cfg(not(any(unix, windows)))]
+            let table = CountedByteCells::<Cell<bool>>::within(base, COUNT, size);
+            let mut table = table.expect("buffers of bytes");
             table.leave(SharedRef::new(NonNull::from(&rows)));
             table
         };

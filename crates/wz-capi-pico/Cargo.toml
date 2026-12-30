@@ -1201,6 +1201,14 @@ close-tells-peers = [
     "wz-capi-coop?/close-tells-peers",
     "wz-session-core/carries-close-tells-peers",
 ]
+# `datagram-close-tag`: a datagram link whose two ends know the Close of their session from a late one
+# of another session of the same addresses, by a tag the messages of its handshake and its Close
+# carry, for sessions whose policy of the same name is on (the engine's feature of the same name).
+# Off, as in zenoh-pico, a Close ends the link of the address it came from.
+datagram-close-tag = [
+    "wz-capi-coop?/datagram-close-tag",
+    "wz-session-core/carries-datagram-close-tag",
+]
 # `initial-final-every-peer-link`: a session whose policy of the same name is on tells every link it
 # meets a peer on, its first transport too, the `DeclareFinal` of the initial interest once the
 # session's declarations were told it, as zenoh's peer tells every new face
@@ -2226,6 +2234,7 @@ pinning-lock = [
     "handshake-regions",
     "lease-expiry-close",
     "close-tells-peers",
+    "datagram-close-tag",
     "initial-final-every-peer-link",
     "ext-body-rules",
     "scouting-ext-read-past",

@@ -5,15 +5,13 @@
 //! ledger.
 //!
 //! `scripts/run-ci.sh` and CI run this gate as `scripts/wz-verify.sh reduced_docs_gate`, in place
-//! of its script. The script stays for `measure`, `weights` and `ledger --write`, which build or
-//! write, and for the modules that import it (`reduced_points_gate`), until they are ported.
+//! of its script. The script stays for `measure` and `ledger --write`, which build or write, and for the modules that import it (`reduced_points_gate`), until they are ported.
 //!
 //! The port of `scripts/lib/reduced_docs_gate.py`, whose docstring states what is measured, what
 //! a finding and a refusal are, why the ledger is read in both directions and how the shards are
 //! dealt. Its pure modes are ported: `settle` and `ledger` over the shard files `measure` wrote,
-//! and `--selftest`. `measure`, which runs `cargo doc` once per reduced configuration, `weights`,
-//! which rewrites `c1bzr_crate_weights.tsv`, and `ledger --write`, which rewrites the ledger, are
-//! not: each refuses with exit 2 and one stderr line naming the script. The readers
+//! and `--selftest`. `measure`, which runs `cargo doc` once per reduced configuration, and
+//! `ledger --write`, which rewrites the ledger, are not: each refuses with exit 2 and one stderr line naming the script. The readers
 //! `reduced_points_gate.py` imports are pub, and so is the deal `measure` shards by.
 //!
 //! Deliberate differences:
@@ -27,10 +25,9 @@
 //!    type it cannot.
 //! 3. A set the partition check prints is in sorted order; Python prints a set in its hash order,
 //!    which for strings changes with every process.
-//! 4. A ledger count is ASCII digits within a u64, and a position's line and column and a log's
-//!    count and seconds are ASCII digits within an i64: a digit of another script or a larger
-//!    number, which Python reads, makes a malformed ledger line, a position that is no guard and a
-//!    log line that is not counted.
+//! 4. A ledger count is ASCII digits within a u64, and a position's line and column are ASCII digits
+//!    within an i64: a digit of another script or a larger number, which Python reads, makes a
+//!    malformed ledger line and a position that is no guard.
 //! 5. The selftest's fixtures are in memory (a corpus for the guard's source, texts for the shard
 //!    files), and a failed check prints `AssertionError: <case>: <what>` with exit 1, where the
 //!    script prints a traceback.
@@ -45,7 +42,7 @@ use std::sync::LazyLock;
 
 use serde_json::{json, Map, Value};
 use wz_corpus::argparse::{Arg, Cli};
-use wz_corpus::py::{self as wzpy, split_ws, splitlines, strip, J};
+use wz_corpus::py::{self as wzpy, splitlines, strip, J};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::Outside;
 use wz_corpus::Corpus;
@@ -76,15 +73,7 @@ pub const GUARD: &str = "compile_error!";
 pub const REFUSED: &str = "refused: ";
 /// The ledger, relative to the root.
 pub const LEDGER: &str = "scripts/lib/reduced_docs_ledger.txt";
-const WEIGHTS: &str = "scripts/lib/c1bzr_crate_weights.tsv";
 
-/// `  C1bzr: wz-session-core, 40 configuration(s), 308s`, after a hosted log's timestamp or not.
-static CRATE_LINE: LazyLock<Re> = LazyLock::new(|| {
-    Re::new(
-        r"C1bzr: (\S+), (\d+) configuration\(s\), (\d+)s\s*$",
-        pyre::NONE,
-    )
-});
 /// `wz-workload/src/mutation.rs:6:76: error: unresolved link to ...`
 static PLACED: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^([^\s:][^:]*):(\d+):(\d+): (error.*)$", pyre::NONE));
@@ -475,64 +464,6 @@ pub fn deal<S: AsRef<str>>(
     Ok(owner)
 }
 
-/// `<crate> <seconds per configuration>` lines; `#` starts a comment.
-pub fn read_weights(text: &str) -> Result<BTreeMap<String, f64>, String> {
-    let mut weights = BTreeMap::new();
-    for (index, raw) in splitlines(text).into_iter().enumerate() {
-        let number = index + 1;
-        let line = strip(raw.split('#').next().unwrap_or_default());
-        if line.is_empty() {
-            continue;
-        }
-        let fields = split_ws(line);
-        let read = match (fields.first(), fields.get(1)) {
-            (Some(krate), Some(rate)) => wzpy::float(rate).map(|rate| (*krate, rate)),
-            _ => None,
-        };
-        let Some((krate, rate)) = read else {
-            return Err(format!(
-                "line {number}: {} is not '<crate> <seconds per configuration>'",
-                py_str(raw)
-            ));
-        };
-        if fields.len() != 2 || rate < 0.0 || weights.contains_key(krate) {
-            return Err(format!(
-                "line {number}: {} is malformed or repeats a crate",
-                py_str(raw)
-            ));
-        }
-        weights.insert(krate.to_string(), rate);
-    }
-    Ok(weights)
-}
-
-/// `round(value, 1)`: correctly rounded to one decimal. No float lies exactly halfway between
-/// two tenths, so the rounding of the exact binary value is Python's too.
-fn round_tenth(value: f64) -> f64 {
-    format!("{value:.1}").parse().unwrap_or(value)
-}
-
-/// Seconds per configuration of each crate, summed over every per-crate line of the logs.
-pub fn crate_rates<'a>(lines: impl IntoIterator<Item = &'a str>) -> BTreeMap<String, f64> {
-    let mut counted: BTreeMap<String, (i64, f64)> = BTreeMap::new();
-    for line in lines {
-        let Some(found) = CRATE_LINE.search(line) else {
-            continue;
-        };
-        let (Some(count), Some(seconds)) = (ascii_int(found.g(2)), ascii_int(found.g(3))) else {
-            continue;
-        };
-        let tally = counted.entry(found.g(1).to_string()).or_insert((0, 0.0));
-        tally.0 += count;
-        tally.1 += seconds as f64;
-    }
-    counted
-        .into_iter()
-        .filter(|(_, (count, _))| *count != 0)
-        .map(|(krate, (count, seconds))| (krate, round_tenth(seconds / count as f64)))
-        .collect()
-}
-
 /// `str(OSError)` of a file that could not be opened.
 fn os_error(e: &std::io::Error, path: &str) -> String {
     let (errno, what) = match e.kind() {
@@ -754,7 +685,7 @@ fn not_ported(what: &str) -> Report {
 }
 
 /// The script's subcommands, in the order its parser adds them; a test holds them to the script.
-const COMMANDS: [&str; 5] = ["measure", "parts", "settle", "weights", "ledger"];
+const COMMANDS: [&str; 4] = ["measure", "parts", "settle", "ledger"];
 
 /// The subcommands as argparse lists them in a usage line, `{a,b}`.
 fn braced_commands() -> String {
@@ -780,10 +711,11 @@ static MEASURE: Cli = Cli::new(&[
     Arg::value(&["--shards"], "shards").int().default("1"),
     Arg::value(&["--only"], "only"),
     Arg::value(&["--without"], "without"),
+    Arg::value(&["--seconds"], "seconds").metavar("FILE"),
+    Arg::value(&["--timed-tier"], "timed_tier").metavar("TIER"),
 ]);
 static PARTS: Cli = Cli::new(&[Arg::flag(&["--members"], "members")]);
 static SETTLE: Cli = Cli::new(&[Arg::many(&[], "files")]);
-static WEIGHTS_CLI: Cli = Cli::new(&[Arg::many(&[], "logs")]);
 static LEDGER_CLI: Cli = Cli::new(&[Arg::flag(&["--write"], "write"), Arg::many(&[], "files")]);
 
 /// The top parser's `error`.
@@ -851,7 +783,6 @@ fn run(cx: &Context, argv: &[String]) -> Report {
         "measure" => &MEASURE,
         "parts" => &PARTS,
         "settle" => &SETTLE,
-        "weights" => &WEIGHTS_CLI,
         "ledger" => &LEDGER_CLI,
         _ => {
             let choices: Vec<String> = COMMANDS.iter().map(|c| py_str(c)).collect();
@@ -874,7 +805,6 @@ fn run(cx: &Context, argv: &[String]) -> Report {
     match command.as_str() {
         "measure" => not_ported("`measure` runs `cargo doc` over every reduced configuration"),
         "parts" => not_ported("`parts` lists the lane's parts for the planner"),
-        "weights" => not_ported(&format!("`weights` rewrites {WEIGHTS}")),
         "ledger" if args.flag("write") => {
             not_ported(&format!("`ledger --write` rewrites {LEDGER}"))
         }
@@ -1103,26 +1033,6 @@ fn case_deal() -> Result<(), String> {
     })
 }
 
-fn case_weights() -> Result<(), String> {
-    let read = read_weights("# rates\nwz 7.5\n\nzenoh 2  # cheap\n")?;
-    ensure(read == rates(&[("wz", 7.5), ("zenoh", 2.0)]), || {
-        format!("{read:?}")
-    })?;
-    for bad in ["wz\n", "wz x\n", "wz 1 2\n", "wz -1\n", "wz 1\nwz 2\n"] {
-        ensure(read_weights(bad).is_err(), || {
-            format!("accepted weights {}", py_str(bad))
-        })?;
-    }
-    let logged = [
-        "2026-12-02T00:11:48.5874461Z   C1bzr: wz, 2 configuration(s), 91s",
-        "  C1bzr: wz, 3 configuration(s), 9s",
-        "  C1bzr: zenoh, 0 configuration(s), 0s",
-        "  C1bzr: shard 0 of 10: 132 of 1313 configuration(s)",
-    ];
-    let got = crate_rates(logged);
-    ensure(got == rates(&[("wz", 20.0)]), || format!("{got:?}"))
-}
-
 /// A shard file's text.
 fn shard_text(shard: i64, dealt: &str, findings: &Value) -> String {
     json!({
@@ -1178,7 +1088,6 @@ const CASES: &[Case] = &[
     ("ledger both ways", case_ledger_both_ways),
     ("guard", case_guard),
     ("deal", case_deal),
-    ("weights", case_weights),
     ("one deal", case_one_deal),
     ("round trip", case_round_trip),
 ];
@@ -1314,23 +1223,6 @@ mod tests {
     #[test]
     fn reduced_docs_gate_deals_by_cutting_the_laid_line() {
         assert_eq!(case_deal(), Ok(()));
-    }
-
-    #[test]
-    fn reduced_docs_gate_reads_weights_and_rates() {
-        assert_eq!(case_weights(), Ok(()));
-        assert_eq!(
-            read_weights("wz -1\n"),
-            Err("line 1: 'wz -1' is malformed or repeats a crate".to_string())
-        );
-        assert_eq!(
-            read_weights("x\nwz\n"),
-            Err("line 1: 'x' is not '<crate> <seconds per configuration>'".to_string())
-        );
-        assert_eq!(
-            crate_rates(["C1bzr: a, 3 configuration(s), 1s"]),
-            rates(&[("a", 0.3)])
-        );
     }
 
     #[test]
@@ -1514,7 +1406,6 @@ mod tests {
                 &["parts", "--members"][..],
                 "`parts` lists the lane's parts",
             ),
-            (&["weights", "log"][..], "`weights` rewrites"),
             (&["ledger", "--write", "f"][..], "`ledger --write` rewrites"),
         ] {
             let report = ReducedDocs.main(&cx, &argv(args));

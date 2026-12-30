@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The last reliable frame of a node that says nothing more is lost: the keep-alives of the quiet
-//! link repeat its number, by which its peer finds the loss and asks again. The two nodes are
-//! sessions of the simulated world, one end of a datagram link each.
+//! link repeat its number, by which its peer finds the loss and asks again. And how long a network may
+//! lose everything a node says and its keep-alives still hold the link. The two nodes are sessions of
+//! the simulated world, one end of a datagram link each.
 
 use wz_capi_port::ListenerAsk;
 #[cfg(feature = "keep-alive-after-send")]
@@ -235,6 +236,96 @@ fn a_quiet_link_that_loses_keep_alives_asks_for_nothing() {
         assert!(
             (2 * numbered..=NUMBERED_MOST * numbered).contains(&numbered_bytes),
             "{numbered_bytes} bytes in {numbered} datagrams (seed {seed:#x})"
+        );
+    });
+}
+
+/// A network that loses everything both ways for less than a lease ends no link, where what is left
+/// of the lease is longer than one keep-alive interval: whatever a node said last while it was out,
+/// it speaks again within an interval of the network's return. A session that states no pace holds
+/// this wherever in an interval the outage falls. The CONTROL is the same outage under zenoh-pico's
+/// `tick`, whose line is silent for up to two intervals past the value it said as the network came
+/// back, and is lost. Turned red by a `keep-alive-pace` that defaults to `tick`, by a due counted
+/// from anything but the last send (`drive::take_keepalive_due`), or by a lease judged short.
+#[cfg(feature = "keep-alive-after-send")]
+#[test]
+fn an_outage_shorter_than_the_lease_less_an_interval_ends_no_link() {
+    use super::super::super::sim::Carried;
+    use std::sync::atomic::AtomicBool;
+    use wz_session_core::session_init_params::KeepAliveConf;
+
+    const TURN_MS: u64 = 100;
+    const INTERVAL_MS: u64 = KeepAliveConf::PICO.interval_ms(ROUTER_LEASE_MS);
+    /// Two turns under the bound: one for the turn the keep-alive's due falls in, one for the
+    /// lease's.
+    const OUTAGE_TURNS: u64 = (ROUTER_LEASE_MS - INTERVAL_MS) / TURN_MS - 2;
+
+    /// What an outage that begins `after_ms` into the quiet link does: whether each end held it.
+    fn outlives(seed: u64, policy: SessionPolicy, after_ms: u64) -> bool {
+        let sim = Sim::new(seed);
+        let nodes = nodes_under(&sim, policy);
+        let _rows = nodes.each_ref().map(|node| subscribes(&sim, node));
+        let says = || {
+            for node in &nodes {
+                node.publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    b"x",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                )
+                .expect("a put on a link that is up is sent, though the network loses it");
+            }
+            sim.turns_to_rest();
+        };
+        let passes = |ms| {
+            sim.advance_ms(ms);
+            sim.turns_to_rest();
+        };
+        passes(after_ms);
+        says();
+        let (out, dialled) = <(Arc<AtomicBool>, Arc<AtomicBool>)>::default();
+        sim.carry_by({
+            let (out, dialled) = (out.clone(), dialled.clone());
+            move |_, bytes| {
+                if bytes[0] & 0x1f == wz_codecs::wire_const::T_MID_INIT {
+                    dialled.store(true, Ordering::SeqCst);
+                }
+                if out.load(Ordering::SeqCst) {
+                    Carried::Lost
+                } else {
+                    Carried::Once
+                }
+            }
+        });
+        out.store(true, Ordering::SeqCst);
+        for _ in 0..OUTAGE_TURNS {
+            passes(TURN_MS);
+        }
+        says();
+        out.store(false, Ordering::SeqCst);
+        (0..2 * ROUTER_LEASE_MS / TURN_MS).all(|_| {
+            passes(TURN_MS);
+            // A link lost is dialled again, and may be up again within the turn.
+            !dialled.load(Ordering::SeqCst) && nodes.iter().all(|node| node.faces_up() == 1)
+        })
+    }
+
+    let unstated = policy_of(ReliableGapReconnect::Off);
+    let mut ticks = unstated;
+    ticks
+        .select_keep_alive_pace(KeepAlivePace::Tick)
+        .expect("a build with the pace carries both values");
+    each_seed(|seed| {
+        let phases = || (0..INTERVAL_MS).step_by(5 * TURN_MS as usize);
+        for after_ms in phases() {
+            assert!(
+                outlives(seed, unstated, after_ms),
+                "an outage {after_ms} ms into the quiet link (seed {seed:#x})"
+            );
+        }
+        assert!(
+            phases().any(|after_ms| !outlives(seed, ticks, after_ms)),
+            "CONTROL: under tick one of them ends it (seed {seed:#x})"
         );
     });
 }

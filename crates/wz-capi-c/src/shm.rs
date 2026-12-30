@@ -113,6 +113,7 @@ use crate::abi::{z_loaned_bytes_t, z_owned_bytes_t, Handle};
 use crate::bytes::BytesState;
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
+use wz_session_core::bounded::heap_copy;
 use wz_shm_host::shm_buffer::IssuedBuffer;
 use wz_shm_host::shm_reader::{
     global_client_storage, ChunkID, PosixShmClient, ProtocolID, SegmentID, ShmClient,
@@ -2994,16 +2995,16 @@ pub unsafe extern "C" fn z_bytes_from_shm(
             return Z_ENULL;
         };
         let payload = match &boxed.backing {
-            ChunkBacking::Issued { payload, .. } => crate::bytes::Payload::Issued(payload.clone()),
+            ChunkBacking::Issued { payload, .. } => {
+                Some(crate::bytes::Payload::Issued(payload.clone()))
+            }
             ChunkBacking::Received { .. } => {
-                crate::bytes::Payload::Owned(boxed.as_slice().to_vec())
+                heap_copy(boxed.as_slice()).map(crate::bytes::Payload::Owned)
             }
         };
         drop(boxed);
-        let state = Box::into_raw(Box::new(BytesState::of(payload))) as Handle;
         // SAFETY: `this_` was checked non-null above.
-        unsafe { *this_ = z_owned_bytes_t::from_handle(state) };
-        Z_OK
+        unsafe { crate::bytes::install(this_, payload) }
     })
 }
 

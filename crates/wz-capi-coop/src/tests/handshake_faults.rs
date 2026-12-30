@@ -24,6 +24,15 @@ use super::sim::{each_seed, Carried, IpEngine, SetClock, Sim, SESSION_HOST};
 use super::{client_config, config_zid};
 use crate::{CoopConfig, CoopLinks, EngineHold, OpenError, Session};
 
+// The tag two ends know the messages of their link by; the world brings a datagram again where the
+// build has a query.
+#[cfg(all(
+    feature = "datagram-close-tag",
+    feature = "query",
+    feature = "queryable"
+))]
+mod link_tag;
+
 /// The four messages of a handshake, in their order.
 const HANDSHAKE: [Message; 4] = [
     Message::InitSyn,

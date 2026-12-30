@@ -3,7 +3,7 @@
 //
 //! This ABI's judgement of an endpoint's text, `<protocol>/<address>[?metadata][#config]`, before a
 //! session of the cooperative engine dials or listens on it: by the one reading the engine reads
-//! the text by (`wz_capi_coop::locator_text::link_text`) and the one text it keeps of it
+//! the text by (`wz_capi_coop::locator_text::is_well_formed`) and the one text it keeps of it
 //! (`wz_capi_coop::open_source::RowText`), so the door and the engine cannot read an endpoint
 //! apart.
 
@@ -115,7 +115,7 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<Checked<'_>, crate::
             _ => return Err(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID),
         }
     } else {
-        read.unwrap_or(RowText::unread(endpoint))
+        RowText::of(endpoint)
     };
     // Judged for every scheme here, so a text past its row is refused as the endpoint's and not by
     // the assembly, which has no code of pico's for it.
@@ -465,9 +465,11 @@ mod tests {
         );
     }
 
-    /// The text the engine is handed of `written`.
-    fn handed(written: &str) -> &str {
-        wz_capi_coop::locator_text::link_text(written, &read_endpoint(written)).unwrap_or(written)
+    /// The text the engine is handed of `written`: its row's.
+    fn handed(written: &str) -> String {
+        let mut row = wz_session_core::locator_directory::LocatorText::new();
+        assert!(wz_capi_coop::open_source::row_text_into(written, &mut row));
+        row.as_str().to_owned()
     }
 
     /// An endpoint is handed to the engine as it is written, a key its link does not read left in
@@ -482,7 +484,7 @@ mod tests {
             "udp/127.0.0.1:9000#join=1;tout=5;iface=a=b",
             "ws/127.0.0.1:9000#path=x;tout=5",
             "serial//dev/ttyS0#baudrate=9600;exclusive=false",
-            "tls/127.0.0.1:9000#iface=lo;root_ca_certificate=/ca.pem;so_rcvbuf=1",
+            "tls/127.0.0.1:9000#iface=lo;so_rcvbuf=1",
             "quic/127.0.0.1:9000#path=x",
         ] {
             assert_eq!(handed(written), written);
@@ -533,9 +535,9 @@ mod tests {
         }
     }
 
-    /// A `dtls/` endpoint is handed to the engine as its locator, its config being the pre-shared
-    /// key the open reads apart, and refused as a `tls/` one is where a word has no `=`. Turned red by a `dtls/` endpoint handed over as written, which the
-    /// engine refuses for its config.
+    /// A `dtls/` endpoint is handed to the engine without the pre-shared key the open reads apart, and
+    /// refused as a `tls/` one is where a word has no `=`. Turned red by a `dtls/` endpoint handed
+    /// over as written, which the engine refuses for its key, or by one cut at its config.
     #[cfg(feature = "link-dtls")]
     #[test]
     fn a_dtls_endpoint_is_handed_over_as_its_locator() {
@@ -544,7 +546,14 @@ mod tests {
                 "dtls/127.0.0.1:9000#psk=000102030405060708090a0b0c0d0e0f;psk_identity=n",
                 "dtls/127.0.0.1:9000",
             ),
-            ("dtls/[::1]:9000?rel=0#psk_identity=n", "dtls/[::1]:9000"),
+            (
+                "dtls/[::1]:9000?rel=0#psk_identity=n",
+                "dtls/[::1]:9000?rel=0",
+            ),
+            (
+                "dtls/127.0.0.1:9000#psk_identity=n;batch_size=1024",
+                "dtls/127.0.0.1:9000#batch_size=1024",
+            ),
             ("dtls/127.0.0.1:9000", "dtls/127.0.0.1:9000"),
         ] {
             assert_eq!(handed(written), expected, "{written}");
@@ -803,6 +812,7 @@ mod tests {
             ("tcp/:9000", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
             ("tcp/[]:9000", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
             ("tcp/[::zz]:9000", Z_ERR_GENERIC),
+            ("tcp/a/b:9000", Z_ERR_GENERIC),
             ("tcp/[h]:9000", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
             ("tcp/[h:1]:9000", Z_ERR_GENERIC),
             ("tcp/[::1:9000", Z_ERR_GENERIC),

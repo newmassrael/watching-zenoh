@@ -368,22 +368,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand what waited for the calls the step just made, the step's links let go of
     /// (`Self::link_call_ended`): by an owner of the pool where the step was the seat's, which makes no
-    /// call that may stand.
+    /// call that may stand. Whether anything waited.
     #[cfg(wz_leaders)]
     #[inline(always)]
-    pub(super) fn hand_waited(&self) {
-        if self.waits_owed.load(Ordering::Acquire) {
+    pub(super) fn hand_waited(&self) -> bool {
+        let owed = self.waits_owed.load(Ordering::Acquire);
+        if owed {
             cold_path();
             #[cfg(wz_owners)]
             if self.give_calls(SeatCalls {
                 gets_ended: true,
                 ..SeatCalls::default()
             }) {
-                return;
+                return owed;
             }
             self.waits_owed.store(false, Ordering::Release);
             self.hand_what_waited();
         }
+        owed
     }
 
     /// Leave what waits still for the calls of the gets owed to the pool (`OwnerPool::owe`), from an

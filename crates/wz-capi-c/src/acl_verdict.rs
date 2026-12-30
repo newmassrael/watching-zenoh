@@ -53,27 +53,30 @@
 #![allow(non_camel_case_types)]
 
 use std::ffi::{c_char, CStr};
+use std::fmt::Write;
 
 use wz_open_plan::zenoh_config::{
     acl_config_with_origins, AclRuleOrigin, CompiledAcl, ZENOH_LAYOUT_VERSION,
 };
-use wz_open_plan::zenoh_config_finding::{BlamedSite, Finding};
+use wz_open_plan::zenoh_config_finding::Finding;
 use wz_router_core::interceptor::{
     AclDecision, AclFlow, AclJudgement, AclMessage, AclPolicy, Attribute, DecidedBy,
     PartialSubject, Permission, Zid,
 };
+use wz_session_core::bounded::{heap_rows, CapacityFull};
 use wz_session_core::json::escape_into;
-use wz_session_core::json5::{self, Json5Value};
+use wz_session_core::json5::{self, Json5Error, Json5Value};
 use wz_session_core::keyexpr_canon::validate_keyexpr;
 use wz_session_core::link::InterceptorLink;
+use wz_session_core::text_out::{HeapText, TextOut};
 use wz_session_core::zid_hex::zenoh_hex_to_zid;
 
 use crate::abi::{z_loaned_config_t, z_owned_string_t};
-use crate::config_verdict::node_config;
-use crate::config_verdict_rows::{publish, wz_capi_c_owned_config_verdict_t};
+use crate::config_verdict::{node_config, write_string};
+use crate::config_verdict_rows::{publish, wz_capi_c_owned_config_verdict_t, Refused};
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
-use crate::string::{copy_into, null_string};
+use crate::string::null_string;
 
 /// Why the questions argument, or one question in it, cannot be read.
 ///
@@ -88,7 +91,7 @@ enum QuestionRefusal {
     /// The questions text is not JSON5.
     QuestionsNotJson5 {
         /// The parser's own words.
-        reason: String,
+        reason: Json5Error,
     },
     /// The questions text is not a list.
     QuestionsNotAList,
@@ -118,6 +121,8 @@ enum QuestionRefusal {
         /// The member.
         member: &'static str,
     },
+    /// The heap had no room to read the questions: a refusal of the moment, not of a question.
+    NoRoom,
 }
 
 impl std::fmt::Display for QuestionRefusal {
@@ -142,24 +147,26 @@ impl std::fmt::Display for QuestionRefusal {
                 let expected = words_of(member);
                 write!(f, "question {index}: {member} must be {expected}")
             }
+            QuestionRefusal::NoRoom => f.write_str("no room on the heap to read the questions"),
         }
     }
 }
 
 impl QuestionRefusal {
     /// The code the door returns when this is the first refusal: `Z_ENULL`
-    /// for nothing to read, `Z_EPARSE` for text that could not be read, the
-    /// split `Refusal::code` makes.
+    /// for nothing to read, `Z_EINVAL` for a heap with no room, `Z_EPARSE` for
+    /// text that could not be read, the split `Refusal::code` makes.
     fn code(&self) -> ZResult {
         match self {
             QuestionRefusal::NoQuestions => Z_ENULL,
+            QuestionRefusal::NoRoom => Z_EINVAL,
             _ => Z_EPARSE,
         }
     }
 
-    /// This refusal as a row: about no node and no config key.
-    fn finding(&self) -> Finding {
-        Finding::describing(self, None, vec![BlamedSite::at(None, None)])
+    /// Add this refusal to the call's, as a row about no node and no config key.
+    fn told_in(&self, refused: &mut Refused) {
+        refused.add(self.code(), Finding::describing(self, None, Vec::new()));
     }
 }
 
@@ -191,35 +198,26 @@ struct Question {
     subject: PartialSubject,
 }
 
-/// Read the questions text: every question, or every refusal in it.
-fn read_questions(text: &str) -> Result<Vec<Question>, Vec<QuestionRefusal>> {
-    let doc = match json5::parse(text) {
-        Ok(doc) => doc,
-        Err(e) => {
-            let reason = e.to_string();
-            return Err(vec![QuestionRefusal::QuestionsNotJson5 { reason }]);
-        }
-    };
+/// Read the questions text: every question, with every refusal in it added to
+/// `refused`.
+fn read_questions(text: &str, refused: &mut Refused) -> Result<Vec<Question>, QuestionRefusal> {
+    let doc = json5::parse(text).map_err(|reason| QuestionRefusal::QuestionsNotJson5 { reason })?;
     let Json5Value::Array(items) = doc else {
-        return Err(vec![QuestionRefusal::QuestionsNotAList]);
+        return Err(QuestionRefusal::QuestionsNotAList);
     };
-    let mut questions = Vec::with_capacity(items.len());
-    let mut refused = Vec::new();
-    for (index, item) in items.iter().enumerate() {
+    let mut questions =
+        heap_rows(items.len()).map_err(|CapacityFull(())| QuestionRefusal::NoRoom)?;
+    for (index, item) in items.into_iter().enumerate() {
         match read_question(index, item) {
             Ok(question) => questions.push(question),
-            Err(refusal) => refused.push(refusal),
+            Err(refusal) => refusal.told_in(refused),
         }
     }
-    if refused.is_empty() {
-        Ok(questions)
-    } else {
-        Err(refused)
-    }
+    Ok(questions)
 }
 
-/// Read one question at `index`.
-fn read_question(index: usize, item: &Json5Value) -> Result<Question, QuestionRefusal> {
+/// Read one question at `index`, which keeps the texts `item` holds.
+fn read_question(index: usize, item: Json5Value) -> Result<Question, QuestionRefusal> {
     let Json5Value::Object(members) = item else {
         return Err(QuestionRefusal::QuestionNotAnObject { index });
     };
@@ -227,20 +225,22 @@ fn read_question(index: usize, item: &Json5Value) -> Result<Question, QuestionRe
     let mut subject = PartialSubject::UNKNOWN;
     for (name, value) in members {
         match name.as_str() {
-            "flow" => match text_of(value).and_then(AclFlow::from_upstream_str) {
+            "flow" => match text_of(&value).and_then(AclFlow::from_upstream_str) {
                 Some(parsed) => flow = Some(parsed),
                 None => return invalid(index, "flow"),
             },
-            "message" => match text_of(value).and_then(AclMessage::from_upstream_str) {
+            "message" => match text_of(&value).and_then(AclMessage::from_upstream_str) {
                 Some(parsed) => message = Some(parsed),
                 None => return invalid(index, "message"),
             },
-            "key_expr" => match text_of(value).filter(|t| validate_keyexpr(t).is_ok()) {
-                Some(text) => key_expr = Some(String::from(text)),
-                None => return invalid(index, "key_expr"),
+            "key_expr" => match value {
+                Json5Value::String(text) if validate_keyexpr(&text).is_ok() => {
+                    key_expr = Some(text);
+                }
+                _ => return invalid(index, "key_expr"),
             },
-            "zid" => subject.zid = Attribute::Known(zid_of(index, value)?),
-            "link_protocol" => match text_of(value).and_then(InterceptorLink::from_upstream_str) {
+            "zid" => subject.zid = Attribute::Known(zid_of(index, &value)?),
+            "link_protocol" => match text_of(&value).and_then(InterceptorLink::from_upstream_str) {
                 Some(link) => subject.link_protocol = Attribute::Known(link),
                 None => return invalid(index, "link_protocol"),
             },
@@ -253,10 +253,10 @@ fn read_question(index: usize, item: &Json5Value) -> Result<Question, QuestionRe
                 let name = name_of(index, value, "cert_common_name")?;
                 subject.cert_common_name = Attribute::Known(name);
             }
-            other => {
+            _ => {
                 return Err(QuestionRefusal::QuestionMemberUnknown {
                     index,
-                    member: String::from(other),
+                    member: name,
                 })
             }
         }
@@ -291,15 +291,15 @@ fn zid_of(index: usize, value: &Json5Value) -> Result<Option<Zid>, QuestionRefus
 }
 
 /// A question's `interfaces`: a list of names, which may be empty.
-fn interfaces_of(index: usize, value: &Json5Value) -> Result<Vec<String>, QuestionRefusal> {
+fn interfaces_of(index: usize, value: Json5Value) -> Result<Vec<String>, QuestionRefusal> {
     let Json5Value::Array(items) = value else {
         return invalid(index, "interfaces");
     };
-    let mut names = Vec::with_capacity(items.len());
+    let mut names = heap_rows(items.len()).map_err(|CapacityFull(())| QuestionRefusal::NoRoom)?;
     for item in items {
-        match text_of(item) {
-            Some(name) => names.push(String::from(name)),
-            None => return invalid(index, "interfaces"),
+        match item {
+            Json5Value::String(name) => names.push(name),
+            _ => return invalid(index, "interfaces"),
         }
     }
     Ok(names)
@@ -309,11 +309,11 @@ fn interfaces_of(index: usize, value: &Json5Value) -> Result<Vec<String>, Questi
 /// `null`.
 fn name_of(
     index: usize,
-    value: &Json5Value,
+    value: Json5Value,
     member: &'static str,
 ) -> Result<Option<String>, QuestionRefusal> {
     match value {
-        Json5Value::String(text) => Ok(Some(text.clone())),
+        Json5Value::String(text) => Ok(Some(text)),
         Json5Value::Null => Ok(None),
         _ => invalid(index, member),
     }
@@ -339,49 +339,18 @@ const ANSWERS_DOCUMENT: &str = "acl_verdicts";
 const ANSWERS_REVISION: u32 = 1;
 
 /// The answers document for `questions` under the compiled policy, or under
-/// none when the access control is disabled.
+/// none when the access control is disabled; or the refusal of a heap with no
+/// room for it. Each answer is written as it is judged, so the document is all
+/// that is held of them.
 fn answers_document(
-    compiled: Option<&CompiledAcl>,
+    compiled: Option<CompiledAcl>,
     default_permission: &str,
     questions: &[Question],
-) -> String {
-    let mut answers: Vec<AclJudgement<Decider>> = Vec::with_capacity(questions.len());
-    match compiled {
-        None => {
-            let disabled = AclJudgement {
-                permission: Some(Permission::Allow),
-                decided_by: vec![Decider::Disabled],
-                needs: Vec::new(),
-                exhaustive: true,
-            };
-            answers.resize(questions.len(), disabled);
-        }
-        Some(compiled) => {
-            // Rules one document entry fans out into (a zid each, a flow each)
-            // are one answer to a caller that names entries.
-            let origins = &compiled.origins;
-            let mut canonical: Vec<usize> = Vec::with_capacity(origins.len());
-            for origin in origins {
-                let first = origins.iter().position(|o| o == origin);
-                canonical.push(first.unwrap_or_default());
-            }
-            let policy = AclPolicy::new(compiled.config.clone());
-            let key = |decision: AclDecision| match decision.decided_by {
-                DecidedBy::Default => Decider::Default,
-                DecidedBy::Rule(i) => Decider::Origin(canonical.get(i).copied().unwrap_or(i)),
-            };
-            for q in questions {
-                let answer = policy.judge(&q.subject, q.flow, q.message, &q.key_expr, key);
-                answers.push(answer);
-            }
-        }
-    }
-
-    let origins: &[AclRuleOrigin] = match compiled {
-        Some(compiled) => &compiled.origins,
-        None => &[],
-    };
-    let mut out = format!(
+) -> Result<String, CapacityFull<()>> {
+    let mut out = HeapText::new();
+    // The text keeps a refusal of the heap itself, and its `finish` answers it.
+    let _ = write!(
+        out,
         "{{\"document\":{{\"name\":\"{ANSWERS_DOCUMENT}\",\"revision\":{ANSWERS_REVISION}}},\
          \"zenoh_layout\":"
     );
@@ -391,35 +360,75 @@ fn answers_document(
     out.push_str(",\"default_permission\":");
     escape_into(default_permission, &mut out);
     out.push_str(",\"answers\":[");
-    for (n, judgement) in answers.iter().enumerate() {
-        if n > 0 {
-            out.push(',');
-        }
-        out.push_str("{\"permission\":");
-        match judgement.permission {
-            Some(permission) => escape_into(permission.as_str(), &mut out),
-            None => out.push_str("null"),
-        }
-        out.push_str(",\"decided_by\":[");
-        for (m, decider) in judgement.decided_by.iter().enumerate() {
-            if m > 0 {
-                out.push(',');
+    match compiled {
+        None => {
+            let mut decided_by = heap_rows(1)?;
+            decided_by.push(Decider::Disabled);
+            let disabled = AclJudgement {
+                permission: Some(Permission::Allow),
+                decided_by,
+                needs: Vec::new(),
+                exhaustive: true,
+            };
+            for n in 0..questions.len() {
+                write_answer(n, &disabled, &[], &mut out);
             }
-            write_decider(*decider, origins, &mut out);
         }
-        out.push_str("],\"needs\":[");
-        for (m, attribute) in judgement.needs.iter().enumerate() {
-            if m > 0 {
-                out.push(',');
+        Some(CompiledAcl { config, origins }) => {
+            // Rules one document entry fans out into (a zid each, a flow each)
+            // are one answer to a caller that names entries.
+            let mut canonical: Vec<usize> = heap_rows(origins.len())?;
+            for origin in &origins {
+                let first = origins.iter().position(|o| o == origin);
+                canonical.push(first.unwrap_or_default());
             }
-            escape_into(attribute.as_str(), &mut out);
+            let policy = AclPolicy::new(config);
+            let key = |decision: AclDecision| match decision.decided_by {
+                DecidedBy::Default => Decider::Default,
+                DecidedBy::Rule(i) => Decider::Origin(canonical.get(i).copied().unwrap_or(i)),
+            };
+            for (n, q) in questions.iter().enumerate() {
+                let answer = policy.judge(&q.subject, q.flow, q.message, &q.key_expr, key);
+                write_answer(n, &answer, &origins, &mut out);
+            }
         }
-        out.push_str("],\"exhaustive\":");
-        out.push_str(bool_word(judgement.exhaustive));
-        out.push('}');
     }
     out.push_str("]}");
-    out
+    out.finish()
+}
+
+/// The `n`th entry of the answers.
+fn write_answer(
+    n: usize,
+    judgement: &AclJudgement<Decider>,
+    origins: &[AclRuleOrigin],
+    out: &mut HeapText,
+) {
+    if n > 0 {
+        out.push(',');
+    }
+    out.push_str("{\"permission\":");
+    match judgement.permission {
+        Some(permission) => escape_into(permission.as_str(), out),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"decided_by\":[");
+    for (m, decider) in judgement.decided_by.iter().enumerate() {
+        if m > 0 {
+            out.push(',');
+        }
+        write_decider(*decider, origins, out);
+    }
+    out.push_str("],\"needs\":[");
+    for (m, attribute) in judgement.needs.iter().enumerate() {
+        if m > 0 {
+            out.push(',');
+        }
+        escape_into(attribute.as_str(), out);
+    }
+    out.push_str("],\"exhaustive\":");
+    out.push_str(bool_word(judgement.exhaustive));
+    out.push('}');
 }
 
 /// `true` or `false`, as JSON spells them.
@@ -432,7 +441,7 @@ fn bool_word(value: bool) -> &'static str {
 }
 
 /// One `decided_by` entry.
-fn write_decider(decider: Decider, origins: &[AclRuleOrigin], out: &mut String) {
+fn write_decider(decider: Decider, origins: &[AclRuleOrigin], out: &mut HeapText) {
     match decider {
         Decider::Disabled => out.push_str("{\"kind\":\"disabled\"}"),
         Decider::Default => out.push_str("{\"kind\":\"default\"}"),
@@ -451,7 +460,7 @@ fn write_decider(decider: Decider, origins: &[AclRuleOrigin], out: &mut String) 
                 None => out.push_str("null"),
             }
             out.push_str(",\"policy_index\":");
-            out.push_str(&origin.policy_index.to_string());
+            let _ = write!(out, "{}", origin.policy_index);
             out.push('}');
         }
     }
@@ -467,7 +476,9 @@ fn write_decider(decider: Decider, origins: &[AclRuleOrigin], out: &mut String) 
 /// `out_answers` and `out_refusals` are both written on every path that can
 /// write them, a gravestone first. `Z_OK` with the answers document and an
 /// empty verdict; otherwise the first refusal's code, an empty string and one
-/// row per refusal.
+/// row per refusal. A heap with no room for an answer is `Z_EINVAL` with the
+/// empty string, and one with no room for the rows leaves their gravestone and
+/// the refusal's code.
 ///
 /// # Safety
 /// `config` null or a valid loaned config; `questions_json` null or a
@@ -493,24 +504,17 @@ pub unsafe extern "C" fn wz_capi_c_config_acl_verdicts(
             return Z_ENULL;
         }
 
-        let mut findings: Vec<Finding> = Vec::new();
-        let mut code = Z_OK;
-        let mut refuse = |finding: Finding, refusal_code: ZResult| {
-            if code == Z_OK {
-                code = refusal_code;
-            }
-            findings.push(finding);
-        };
+        let mut refused = Refused::new();
 
         // SAFETY: the caller's contract.
         let compiled = match unsafe { node_config(config) } {
             Err(refusal) => {
-                refuse(refusal.finding(None), refusal.code());
+                refused.add(refusal.code(), refusal.finding(None));
                 None
             }
             Ok(node) => match acl_config_with_origins(&node.access_control) {
                 Err(why) => {
-                    refuse(why.finding(None), Z_EPARSE);
+                    refused.add(Z_EPARSE, why.finding(None));
                     None
                 }
                 Ok(compiled) => Some((compiled, node.access_control.default_permission)),
@@ -518,38 +522,34 @@ pub unsafe extern "C" fn wz_capi_c_config_acl_verdicts(
         };
 
         let questions = if questions_json.is_null() {
-            let refusal = QuestionRefusal::NoQuestions;
-            refuse(refusal.finding(), refusal.code());
-            None
+            Err(QuestionRefusal::NoQuestions)
         } else {
             // SAFETY: a NUL-terminated string, by the caller's contract.
             match unsafe { CStr::from_ptr(questions_json) }.to_str() {
-                Err(_) => {
-                    let refusal = QuestionRefusal::QuestionsNotUtf8;
-                    refuse(refusal.finding(), refusal.code());
-                    None
-                }
-                Ok(text) => match read_questions(text) {
-                    Ok(questions) => Some(questions),
-                    Err(refusals) => {
-                        for refusal in &refusals {
-                            refuse(refusal.finding(), refusal.code());
-                        }
-                        None
-                    }
-                },
+                Err(_) => Err(QuestionRefusal::QuestionsNotUtf8),
+                Ok(text) => read_questions(text, &mut refused),
             }
         };
+        if let Err(refusal) = &questions {
+            refusal.told_in(&mut refused);
+        }
 
-        let (Some((compiled, default_permission)), Some(questions)) = (compiled, questions) else {
+        let (Some((compiled, default_permission)), Ok(questions), false) =
+            (compiled, questions, refused.any())
+        else {
             // SAFETY: checked non-null above.
-            return unsafe { publish(out_refusals, findings, code) };
+            return unsafe { refused.answer(out_refusals, Ok(Vec::new())) };
         };
-        let document = answers_document(compiled.as_ref(), &default_permission, &questions);
+        // The empty verdict first: a call that has no room for it has answered
+        // nothing, where the answers beside a code of refusal would be one.
         // SAFETY: checked non-null above.
-        let code = unsafe { copy_into(out_answers, document.as_bytes(), Z_EINVAL) };
+        let code = unsafe { publish(out_refusals, Ok(Vec::new()), Z_OK) };
+        if code != Z_OK {
+            return code;
+        }
+        let document = answers_document(compiled, &default_permission, &questions);
         // SAFETY: checked non-null above.
-        unsafe { publish(out_refusals, Vec::new(), code) }
+        unsafe { write_string(out_answers, document) }
     })
 }
 
@@ -560,6 +560,7 @@ mod tests {
     use std::ffi::CString;
 
     use wz_capture::doc_revision::{audit, key_set, DocumentShape};
+    use wz_host_test_support::heap_count::refused_at;
 
     use crate::abi::z_view_string_t;
     use crate::config::z_config_loan;
@@ -571,6 +572,42 @@ mod tests {
         wz_capi_c_config_verdict_row_variant, wz_capi_c_internal_config_verdict_check,
         wz_capi_c_moved_config_verdict_t,
     };
+    use crate::heap_refusal_tests::each_refused;
+
+    /// The answers document, with each allocation it asks for refused alone,
+    /// is refused, and is the same document once nothing is.
+    #[test]
+    fn a_full_heap_is_answered_by_the_answers_document() {
+        let mut refused = Refused::new();
+        let asked_of = r#"[ { flow: "ingress", message: "put", key_expr: "a/b" },
+                            { flow: "egress", message: "put", key_expr: "a/c" } ]"#;
+        let questions = read_questions(asked_of, &mut refused).expect("a list of questions");
+        assert!(!refused.any(), "both questions are read");
+        let whole = answers_document(None, "deny", &questions).expect("the heap has room");
+        assert_eq!(whole.matches("\"kind\":\"disabled\"").count(), 2);
+        let asked = each_refused(|given| {
+            let (made, reached) = refused_at(given, || answers_document(None, "deny", &questions));
+            assert_eq!(
+                made.ok().as_ref(),
+                (!reached).then_some(&whole),
+                "allocation {given}"
+            );
+            reached
+        });
+        assert!(asked > 1, "the document grows: {asked}");
+    }
+
+    /// A question whose list of interfaces finds no room is refused as the
+    /// heap's refusal and not as a fault of the question.
+    #[test]
+    fn a_question_with_no_room_is_not_a_fault_of_the_question() {
+        let names = Json5Value::Array(vec![Json5Value::String(String::from("eth0"))]);
+        let (read, reached) = refused_at(0, || interfaces_of(0, names));
+        assert!(reached);
+        let refusal = read.expect_err("the list has no room");
+        assert!(matches!(refusal, QuestionRefusal::NoRoom), "{refusal:?}");
+        assert_eq!(refusal.code(), Z_EINVAL);
+    }
 
     /// One refusal row as a C caller reads it.
     #[derive(Debug, PartialEq)]

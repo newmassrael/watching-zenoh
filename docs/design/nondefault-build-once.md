@@ -230,7 +230,9 @@ it to the gate (`WZ_LEGS_SECONDS`, `leg_run.py --seconds`), as the census of Lay
 never reads the record from the tree: it would be in the lane's digest, and each filing would run every
 unit of the lane again. A build or a leg with no time takes the median of its package's, else of all;
 with no file every piece weighs one. The run says how many it guessed. The weights decide balance and no
-verdict: a shard dealt so much that it overruns its time fails by that.
+verdict. How many shards there are is derived from the same seconds: each shard says how many jobs the
+whole deal takes, and the landing queue writes the count (`scripts/lib/test_sets.py`, "The jobs of a
+sharded lane"), so a table that grows gets another job and not a shard that overruns its time.
 
 A run given `--names` (the gate's `WZ_LEGS_NAMES_DIR`, one file a shard) writes there the tests each
 leg listed, read as it runs them: a block `leg <key>`, `test <name>` lines, `end <key> <count>`. The

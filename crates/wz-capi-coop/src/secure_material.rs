@@ -14,6 +14,7 @@ use std::net::SocketAddr;
 
 use wz_open_plan::open_plan::{EndpointMaterial, TlsFileUnread, TlsSwitchUnread, TlsUnread};
 use wz_platform::tls_material::{CapiTlsConfig, EndpointTls, TlsRole};
+use wz_session_core::bounded::heap_text_copy;
 
 /// The scheme of a listener the secure links carry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,9 +54,9 @@ pub fn secure_listener<'e>(endpoint: &'e str, carried: &[Secure]) -> Option<(Sec
 
 /// What a session's secure links are made of ([`material_of`]).
 #[derive(Debug)]
-pub struct Material<'a> {
+pub struct Material {
     /// The certificate material.
-    pub tls: Cow<'a, CapiTlsConfig>,
+    pub tls: CapiTlsConfig,
     /// Whether a dial may be made of it: `false` where a file of the dial's half could not be read
     /// (`tls-material-at-link`), so each secure dial is refused, never made of the public roots
     /// in place of the roots that could not be read; and where its roots file holds nothing and
@@ -97,6 +98,8 @@ pub enum MaterialRefused {
         /// Why, in upstream's words.
         why: String,
     },
+    /// The heap had no room for the material the links take. It says nothing of the material.
+    NoMemory,
 }
 
 impl fmt::Display for MaterialRefused {
@@ -118,6 +121,7 @@ impl fmt::Display for MaterialRefused {
                 addr,
                 why,
             } => write!(f, "Cannot create a new QUIC listener on {addr}: {why}"),
+            Self::NoMemory => f.write_str("no memory for the certificate material of a link"),
         }
     }
 }
@@ -134,14 +138,15 @@ impl std::error::Error for MaterialRefused {}
 /// unread leaves the dial unmade ([`Material::dials`]); a certificate or roots file that holds
 /// nothing is the PEM of no certificate, as upstream reads an empty file, which a dial takes for
 /// the public authorities alone unless the session refuses such roots
-/// (`CapiTlsConfig::refuse_empty_roots`, the `tls-empty-roots-refused` policy).
-pub fn material_of<'a>(
-    stated: &'a CapiTlsConfig,
+/// (`CapiTlsConfig::refuse_empty_roots`, the `tls-empty-roots-refused` policy). A copy the heap has
+/// no room for is refused as such ([`MaterialRefused::NoMemory`]).
+pub fn material_of(
+    stated: &CapiTlsConfig,
     unread: &TlsUnread,
     listen: &[String],
     own: &[EndpointMaterial],
     carried: &[Secure],
-) -> Result<Material<'a>, MaterialRefused> {
+) -> Result<Material, MaterialRefused> {
     let dials = dials_of(stated, unread);
     let Some((secure, address)) = listen
         .iter()
@@ -153,11 +158,11 @@ pub fn material_of<'a>(
         .find_map(|(_, at)| secure_listener(at, carried))
     else {
         return Ok(Material {
-            tls: Cow::Owned(CapiTlsConfig {
+            tls: CapiTlsConfig {
                 listen_cert_pem: None,
                 listen_key_pem: None,
-                ..with_empty_files(stated, unread)
-            }),
+                ..with_empty_files(stated, unread)?
+            },
             dials,
             listener: None,
         });
@@ -166,14 +171,8 @@ pub fn material_of<'a>(
     if let Some(why) = listen_half_refused(stated, unread) {
         return Err(MaterialRefused::Listener { secure, addr, why });
     }
-    let empty = Some(TlsFileUnread::Empty);
-    let tls = if unread.listen_certificate == empty || unread.root_ca_certificate == empty {
-        Cow::Owned(with_empty_files(stated, unread))
-    } else {
-        Cow::Borrowed(stated)
-    };
     Ok(Material {
-        tls,
+        tls: with_empty_files(stated, unread)?,
         dials,
         listener: Some((secure, addr)),
     })
@@ -193,22 +192,21 @@ fn dials_of(stated: &CapiTlsConfig, unread: &TlsUnread) -> bool {
             && (unread.connect_certificate.is_some() || unread.connect_private_key.is_some()))
 }
 
-/// `stated`, whose roots and listener's chain are the PEM of no certificate where their file the
-/// open left `unread` holds nothing, as upstream reads an empty file.
-fn with_empty_files(stated: &CapiTlsConfig, unread: &TlsUnread) -> CapiTlsConfig {
+/// A copy of `stated`, whose roots and listener's chain are the PEM of no certificate where their
+/// file the open left `unread` holds nothing, as upstream reads an empty file.
+fn with_empty_files(
+    stated: &CapiTlsConfig,
+    unread: &TlsUnread,
+) -> Result<CapiTlsConfig, MaterialRefused> {
+    let mut tls = stated.try_clone().ok_or(MaterialRefused::NoMemory)?;
     let empty = Some(TlsFileUnread::Empty);
-    let read_empty = |pem: &Option<Vec<u8>>, kept: &Option<TlsFileUnread>| {
-        if *kept == empty {
-            Some(Vec::new())
-        } else {
-            pem.clone()
-        }
-    };
-    CapiTlsConfig {
-        listen_cert_pem: read_empty(&stated.listen_cert_pem, &unread.listen_certificate),
-        root_ca_pem: read_empty(&stated.root_ca_pem, &unread.root_ca_certificate),
-        ..stated.clone()
+    if unread.listen_certificate == empty {
+        tls.listen_cert_pem = Some(Vec::new());
     }
+    if unread.root_ca_certificate == empty {
+        tls.root_ca_pem = Some(Vec::new());
+    }
+    Ok(tls)
 }
 
 /// The material of each endpoint of the plan's `connect` and `listen` that stated its own
@@ -225,7 +223,9 @@ pub fn endpoint_tls(
     at_link: bool,
     carried: &[Secure],
 ) -> Result<Vec<EndpointTls>, MaterialRefused> {
-    let mut made = Vec::with_capacity(own.len());
+    let mut made = Vec::new();
+    made.try_reserve_exact(own.len())
+        .map_err(|_| MaterialRefused::NoMemory)?;
     for material in own {
         let stated = match material.role {
             TlsRole::Dial => connect.get(material.row),
@@ -247,11 +247,15 @@ pub fn endpoint_tls(
                 }
             }
         }
+        let endpoint = match crate::endpoint_tails::engine_text(stated) {
+            Cow::Borrowed(text) => heap_text_copy(text).ok_or(MaterialRefused::NoMemory)?,
+            Cow::Owned(text) => text,
+        };
         made.push(EndpointTls {
-            endpoint: crate::endpoint_tails::engine_text(stated).into_owned(),
+            endpoint,
             row: material.row,
             role: material.role,
-            tls: with_empty_files(&material.tls, &material.unread),
+            tls: with_empty_files(&material.tls, &material.unread)?,
             dials: material.switch_unread.is_none() && dials_of(&material.tls, &material.unread),
             handshake_timeout_ms: material.handshake_timeout_ms,
         });
@@ -504,7 +508,7 @@ mod tests {
         };
         let made = |tls: &CapiTlsConfig, unread: &TlsUnread| {
             let made = material_of(tls, unread, &[], &[], BOTH).expect("no listener to refuse");
-            (made.dials, made.tls.root_ca_pem.clone())
+            (made.dials, made.tls.root_ca_pem)
         };
         assert!(
             made(&rooted, &TlsUnread::default()).0,
@@ -567,6 +571,60 @@ mod tests {
             "Cannot create a new QUIC listener on 127.0.0.1:7447: Missing TLS private key."
         );
     }
+    /// Each allocation of the material the links take refused alone, for the session's and an
+    /// endpoint's own: it is whole, or refused for want of memory. The CONTROL is the making whose
+    /// every allocation is given, the last of each. Turned red by a block asked for by a door that
+    /// ends the program, or by a refusal said of the listener.
+    #[cfg(any(
+        feature = "link-dispatch",
+        feature = "tls-mbedtls",
+        feature = "tls-rustls"
+    ))]
+    #[test]
+    fn the_material_is_whole_or_refused_at_each_allocation_refused_alone() {
+        use crate::tests::redial_heap::refused_at;
+
+        let whole = || CapiTlsConfig {
+            root_ca_pem: Some(b"PEM".to_vec()),
+            listen_cert_pem: Some(b"PEM".to_vec()),
+            listen_key_pem: Some(b"KEY".to_vec().into()),
+            ..CapiTlsConfig::default()
+        };
+        let session = whole();
+        let own = [EndpointMaterial {
+            role: TlsRole::Dial,
+            row: 0,
+            tls: whole(),
+            unread: TlsUnread::default(),
+            handshake_timeout_ms: None,
+            switch_unread: None,
+        }];
+        let connect = ["tls/127.0.0.1:7447".to_owned()];
+        let of_session = || {
+            material_of(&session, &TlsUnread::default(), &[], &[], BOTH)
+                .map(|made| assert_eq!(made.tls.root_ca_pem, session.root_ca_pem))
+        };
+        let of_endpoint = || {
+            endpoint_tls(&connect, &[], &own, true, BOTH)
+                .map(|made| assert_eq!(made[0].tls.listen_key_pem, session.listen_key_pem))
+        };
+        // The three parts, and for an endpoint its row and its text beside them.
+        let forms: [(&dyn Fn() -> Result<(), MaterialRefused>, usize); 2] =
+            [(&of_session, 3), (&of_endpoint, 5)];
+        for (make, blocks) in forms {
+            for given in 0..=blocks {
+                let mut made = None;
+                let (_, reached) = refused_at(given, || made = Some(make()));
+                assert_eq!(reached, given < blocks, "allocation {given} of {blocks}");
+                match made.expect("the making answered") {
+                    Ok(()) => assert!(!reached, "whole without allocation {given}"),
+                    Err(MaterialRefused::NoMemory) => assert!(reached, "CONTROL"),
+                    Err(refused) => panic!("not for want of memory: {refused}"),
+                }
+            }
+        }
+    }
+
     /// An endpoint's own material is handed by the text and the row the engine is handed it with;
     /// read at the link, a dial whose roots file could not be read is left unmade, and a secure
     /// listener of its own whose half cannot be made refuses the open in upstream's words, while

@@ -522,12 +522,14 @@ async fn serial_link_ends_report_their_own_endpoint_for_both_address_forms() {
         baudrate: 115_200,
         options: SerialOptions::default(),
         qos: None,
+        retry: None,
     };
     let pins_end = SerialEndpoint {
         target: SerialTarget::Pins { tx: 12, rx: 13 },
         baudrate: 9_600,
         options: SerialOptions::default(),
         qos: None,
+        retry: None,
     };
 
     let (a, b) = tokio::io::duplex(1024);

@@ -1663,6 +1663,13 @@ config WZ_CAP_CLOSE_TELLS_PEERS
 	  The Close a session's close tells the peer of a link with, kept where the link's send ring is full of frames its stream has yet to take, and written behind them (wz-own in the pico preset). Off, a link in that state ends with no Close; every other link is told the close either way, unless the session's policy of the same name is off.
 	  Exported by: pico.
 
+config WZ_CAP_DATAGRAM_CLOSE_TAG
+	bool "datagram-close-tag"
+	default n
+	help
+	  A session whose datagram-close-tag policy is on gives each datagram link it dials a tag of its own, which the messages of the link's handshake and its Close carry between two ends that know it, so neither end is ended by a late Close of another session of the same addresses (wz-own). Off, or with the policy off, no message carries a tag and a Close ends the link of the address it came from, as in zenoh and zenoh-pico.
+	  Exported by: pico.
+
 config WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK
 	bool "initial-final-every-peer-link"
 	default n

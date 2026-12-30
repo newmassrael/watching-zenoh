@@ -10,15 +10,13 @@
 //! publisher shape; joining the group too would need SO_REUSEADDR on a
 //! shared host port). A's periodic JOIN beacon admits it into B's peer
 //! table; a queued owned publication then travels A -> group -> B's
-//! SN gate -> `parse_frame_payload` -> subscriber callback. This is the
-//! real-socket leg of the in-loop unit e2e
-//! (`drive_loop_delivers_frame_push_to_subscriber_once`).
+//! SN gate -> `parse_frame_payload` -> subscriber callback.
 //!
 //! Opt-in only (`#[ignore]`, Layer M): multicast routing is
 //! environment-dependent (a container without a multicast route drops the
 //! IGMP join), so this must not be a default gate (no-flaky rule). The
 //! deterministic decode/admission/fan logic is covered without a socket by
-//! the C1q `multicast_glue` unit tests.
+//! the group tests of `wz-session-core` and `wz-capi-coop`.
 //!
 //! Gated on the data-plane feature union and the UDP link the group is
 //! joined over: the whole file is empty under the default set (no

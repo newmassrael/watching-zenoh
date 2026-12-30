@@ -53,13 +53,16 @@ config WZ_LIMIT_KEY_ARENA_BYTES
 	  It is a budget of key text, not a block for each row: a declaration of the
 	  session whose key finds no room is refused with an out-of-memory error, as one
 	  that finds its table full is; one a peer sends is not held, which a log line
-	  tells and no callback does. The peers' declarations share the arena with the
+	  tells and, of a subscriber or a queryable, a listener of the peers' declarations
+	  (ZEXT_DECLARATION_LOST). The peers' declarations share the arena with the
 	  session's own, so it bounds them beside MAX_REMOTE_DECLS and
-	  SESSION_MAX_REMOTE_DECLS, whichever is reached first: 4,194,304 bytes hold
-	  32,781 liveliness tokens whose keys, no two alike, are of 100 bytes, and 18,726
-	  of 200, and where the tokens filled it the session's next subscriber on a key
-	  of its own is refused. The default holds 65,535 keys of up to 216 bytes. A key
-	  given back is taken again. The replies
+	  SESSION_MAX_REMOTE_DECLS, whichever is reached first, and never more of it than
+	  leaves the session a thirty-second part for keys of its own, and the keys below
+	  that a message names theirs: 4,194,304 bytes hold 30,736 liveliness tokens whose
+	  keys, no two alike, are of 100 bytes, and 17,557 of 200, and the session's next
+	  subscriber on a key of its own finds room beside them. The default holds 65,535
+	  keys a peer declares of up to 216 bytes. A key given back is taken again. The
+	  replies
 	  the session's gets hold back past what its tables hold lie in it too
 	  (MAX_PENDING_REPLIES), and leave a quarter of it to the keys. So does a key a
 	  message names by an id with more after it, where that is longer than
@@ -613,12 +616,17 @@ config WZ_LIMIT_MAX_REMOTE_DECLS
 	help
 	  The declarations of one kind (subscribers, queryables, liveliness tokens)
 	  one peer may hold open to this session at a time. One more is refused and
-	  counted, and the application is not told of it. Until that peer's link is
-	  lost, writes and queries to it are then sent past its filter rather than lost.
-	  The default is SESSION_MAX_REMOTE_DECLS, so one peer may take what the
-	  session has: a router tells a client of the tokens of every node behind it.
-	  The cooperative engine keeps 16 rows of each kind for every peer, and the
-	  rows past them are shared by its peers: address space a host reserves at
+	  counted. A listener of the peers' declarations is told of a subscriber or a
+	  queryable so refused as a loss (ZEXT_DECLARATION_LOST), and one declared later
+	  that its picture misses some. A token so refused reaches no liveliness
+	  subscriber, and a listener of tokens is told of each, held or not. Until that
+	  peer's link is lost, writes and queries to it are then sent past its filter
+	  rather than lost.
+	  The default is SESSION_MAX_REMOTE_DECLS, so the peer of a session of one
+	  link may take what the session has: a router tells a client of the tokens of
+	  every node behind it. The cooperative engine keeps 16 rows of each kind for
+	  every peer, and the rows past them are shared by its peers, none of which
+	  takes them all (SESSION_MAX_REMOTE_DECLS): address space a host reserves at
 	  the open and touches only as a peer declares. A build whose sessions lie in
 	  a static block or a heap's, or whose faces keep their rows in themselves,
 	  lays rows out for 256 where this is more than 1024: there each is memory
@@ -985,7 +993,9 @@ config WZ_LIMIT_MAX_MEMBER_KEYEXPRS
 	  (MAX_PEER_KEYEXPR_ALIASES), or, in a session that keeps the members' keys
 	  apart, as zenoh's does and zenoh-pico's with the multicast-declarations
 	  policy on, no fewer than this many, and 16 where this is more than 1024,
-	  for each of its MAX_GROUP_MEMBERS members.
+	  for each of its MAX_GROUP_MEMBERS members. Past the 16 kept for the face a
+	  member takes one while it holds fewer than eight times what is left, so
+	  whatever one declares some are left for the next.
 
 config WZ_LIMIT_MAX_GOSSIP_NODES
 	int "MAX_GOSSIP_NODES"
@@ -1193,10 +1203,11 @@ config WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES
 	  a time, each peer also held to MAX_PEER_KEYEXPR_ALIASES. One more is
 	  refused and counted as one past a peer's own bound is. The cooperative
 	  engine keeps them in one pool its faces share: 16 rows for every face, and
-	  more that any face takes for what its peer declares past them. The pool
-	  holds the fewer of this and as many as its faces could hold. The default
-	  is the most rows one pool names, and a microcontroller's image has 16 for
-	  each face of the default MAX_FACES and the dial's.
+	  more for what a peer declares past them, of which a face takes one while it
+	  holds fewer than eight times what is left, and a member of a group while it
+	  does itself. The pool holds the fewer of this and as many as its faces could
+	  hold. The default is the most rows one pool names, and a microcontroller's
+	  image has 16 for each face of the default MAX_FACES and the dial's.
 
 config WZ_LIMIT_SESSION_MAX_REMOTE_DECLS
 	int "SESSION_MAX_REMOTE_DECLS"
@@ -1206,14 +1217,19 @@ config WZ_LIMIT_SESSION_MAX_REMOTE_DECLS
 	  The declarations of one kind (subscribers, queryables, liveliness tokens)
 	  all the peers of a session may hold open to it at a time, each peer also
 	  held to MAX_REMOTE_DECLS. One more is refused and counted as one past a
-	  peer's own bound is, and the application is not told of it. The
+	  peer's own bound is, and told the application as that one is. The
 	  cooperative engine keeps the three kinds in one pool its faces share: 16
 	  rows of each kind for every face, which no other face takes, and four
-	  times MAX_REMOTE_DECLS rows past them for whichever face's peer declares
-	  more, first come first served, or this many less the kept rows where that
-	  is fewer. The default is the most rows the pool names, so a session of one
-	  face takes 65503 of a kind and one of the default MAX_FACES shares 17487
-	  past the kept rows.
+	  times MAX_REMOTE_DECLS rows past them for the faces whose peers declare
+	  more, or this many less the kept rows where that is fewer. A face takes one
+	  of those while it holds fewer than eight times what is left of them, so
+	  whatever one peer declares some are left for the next; the face of a session
+	  of one link takes them all. The members of a group declare to one face, and
+	  each takes them by what it holds itself, so one alone in it leaves some for
+	  those that join later. The default is the most rows the pool names, so a
+	  session of one link takes 65503 of a kind, and one of the default MAX_FACES
+	  shares 17487 past the kept rows, of which one peer takes 15544 of a kind at
+	  most.
 
 config WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS
 	int "SESSION_MAX_INBOUND_SUB_INTERESTS"
@@ -1224,9 +1240,10 @@ config WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS
 	  it remember at a time, each peer also held to MAX_INBOUND_SUB_INTERESTS.
 	  One more is one past a peer's own bound. The cooperative engine keeps them
 	  in one pool its faces share: 16 rows for every face, which no other face
-	  takes, and four times MAX_INBOUND_SUB_INTERESTS rows past them for whichever
-	  face's peer asks more, first come first served, or this many less the kept
-	  rows where that is fewer. The default is the most rows the pool names, so
+	  takes, and four times MAX_INBOUND_SUB_INTERESTS rows past them for the faces
+	  whose peers ask more, or this many less the kept rows where that is fewer. A
+	  face takes one of those while it holds fewer than eight times what is left
+	  of them, and the face of a session of one link takes them all. The default is the most rows the pool names, so
 	  it refuses nothing the pool of the default MAX_FACES holds.
 
 config WZ_LIMIT_QUERIER_MAX_PENDING_QUERIES

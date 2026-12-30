@@ -1498,7 +1498,7 @@ fn a_member_that_came_after_the_question_is_not_taken_as_heard() {
         publisher.puts(HELD);
         turns.for_ms_without(STOPS, ANSWERS_MS);
         assert_eq!(publisher.times_asked(), 0, "CONTROL: it came later");
-        assert_eq!(*heard.lock().unwrap(), [], "CONTROL: held");
+        assert_eq!(*heard.lock().unwrap(), [] as [u32; 0], "CONTROL: held");
         turns.for_ms_without(STOPS, u64::from(second.silence_ms()));
         assert_eq!(publisher.times_asked(), 1);
         let in_order: Vec<u32> = (0..=HELD).collect();

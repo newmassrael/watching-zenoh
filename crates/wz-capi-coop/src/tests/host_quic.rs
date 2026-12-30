@@ -77,7 +77,7 @@ fn open_with(
 
 /// [`open_on`], the session driven.
 fn opened(config: crate::tests::Stated, material: &CapiTlsConfig) -> Stepped {
-    let material = material.clone();
+    let material = material.try_clone().expect("the heap has room");
     Driven::open(move || open_on(config, &material))
 }
 
@@ -489,7 +489,7 @@ fn each_client_of_one_port_is_heard(endpoint: &str, owned: bool) {
         .select_concurrent_reads(ConcurrentReads::On)
         .expect("a build carrying concurrent-reads admits it on");
     let listener = {
-        let material = material.clone();
+        let material = material.try_clone().expect("the heap has room");
         Stepped::open(move || {
             let listener = open_with(config, &material, policy);
             listener.use_pool(pool);

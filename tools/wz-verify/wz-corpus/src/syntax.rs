@@ -68,11 +68,24 @@ pub struct ModDecl {
     pub path: Option<String>,
     /// The inline modules it is declared inside, outermost first, each named by its directory.
     pub inline: Vec<String>,
+    /// The same, each by its name.
+    pub chain: Vec<String>,
     /// Whether the declaration exists only in a test build: it, or a node it is inside, is
     /// under a `cfg` that requires one.
     pub test_only: bool,
     /// The `cfg` predicates of the declaration and of the inline modules it is inside: the
     /// module is in a build where every one holds.
+    pub cfg: Vec<Cfg>,
+}
+
+/// An inline module, `mod <name> { .. }`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InlineMod {
+    /// The names of the inline modules that hold it and its own, outermost first.
+    pub chain: Vec<String>,
+    /// From its first attribute to its closing `}`.
+    pub span: Range<usize>,
+    /// The `cfg` predicates on it, those of the modules that hold it left out.
     pub cfg: Vec<Cfg>,
 }
 
@@ -83,6 +96,7 @@ pub struct Syntax {
     structs: Vec<StructDef>,
     test_spans: Vec<Range<usize>>,
     mods: Vec<ModDecl>,
+    inline_mods: Vec<InlineMod>,
 }
 
 impl Syntax {
@@ -139,6 +153,11 @@ impl Syntax {
     pub fn mod_decls(&self) -> &[ModDecl] {
         &self.mods
     }
+
+    /// Every inline module, in the order of the text: one before those it holds.
+    pub fn inline_mods(&self) -> &[InlineMod] {
+        &self.inline_mods
+    }
 }
 
 /// `text` with a byte order mark and a shebang line turned into spaces, so the grammar reads it
@@ -166,8 +185,10 @@ pub(crate) fn as_written(text: &str) -> bool {
 #[derive(Default)]
 struct Collector {
     syntax: Syntax,
-    /// The inline modules the visit is inside.
+    /// The inline modules the visit is inside, each named by its directory.
     inline: Vec<String>,
+    /// The same, each by its name.
+    chain: Vec<String>,
     /// The `cfg` predicates of the inline modules the visit is inside.
     cfgs: Vec<Cfg>,
     /// How many test-only nodes the visit is inside.
@@ -467,19 +488,28 @@ impl<'ast> Visit<'ast> for Collector {
                 name: item.ident.unraw().to_string(),
                 path,
                 inline: self.inline.clone(),
+                chain: self.chain.clone(),
                 test_only: self.in_test > 0,
                 cfg,
             });
             visit::visit_item_mod(self, item);
             return;
         }
-        self.inline
-            .push(path.unwrap_or_else(|| item.ident.unraw().to_string()));
+        let name = item.ident.unraw().to_string();
+        let own = cfg::predicates(&item.attrs);
+        self.chain.push(name.clone());
+        self.syntax.inline_mods.push(InlineMod {
+            chain: self.chain.clone(),
+            span: item.span().byte_range(),
+            cfg: own.clone(),
+        });
+        self.inline.push(path.unwrap_or(name));
         let outer = self.cfgs.len();
-        self.cfgs.extend(cfg::predicates(&item.attrs));
+        self.cfgs.extend(own);
         visit::visit_item_mod(self, item);
         self.cfgs.truncate(outer);
         self.inline.pop();
+        self.chain.pop();
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
@@ -586,7 +616,7 @@ fn expr_attrs(expr: &Expr) -> &[Attribute] {
 
 #[cfg(test)]
 mod tests {
-    use super::Syntax;
+    use super::{Cfg, InlineMod, Syntax};
 
     fn parse(text: &str) -> Syntax {
         Syntax::parse(text).expect("the fixture parses")
@@ -730,6 +760,40 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn an_inline_module_is_named_by_what_holds_it_and_spans_its_attributes() {
+        let text = "#[path = \"dir\"]\nmod outer {\n    #[cfg(all(test, not(miri)))]\n    \
+                    #[allow(dead_code)]\n    pub(crate) mod tests { fn t() {} }\n    mod away;\n}\n";
+        let syntax = parse(text);
+        let of = |module: &InlineMod| {
+            (
+                module.chain.join("::"),
+                text[module.span.clone()].lines().next().map(str::to_string),
+                module.cfg.clone(),
+            )
+        };
+        let named = |name: &str| Cfg::Named(name.to_string());
+        let gate = Cfg::All(vec![Cfg::Test, Cfg::Not(Box::new(named("miri")))]);
+        assert_eq!(
+            syntax.inline_mods().iter().map(of).collect::<Vec<_>>(),
+            [
+                (
+                    "outer".to_string(),
+                    Some("#[path = \"dir\"]".to_string()),
+                    Vec::new()
+                ),
+                (
+                    "outer::tests".to_string(),
+                    Some("#[cfg(all(test, not(miri)))]".to_string()),
+                    vec![gate]
+                ),
+            ]
+        );
+        assert!(text[syntax.inline_mods()[1].span.clone()].ends_with("{ fn t() {} }"));
+        assert_eq!(syntax.mod_decls()[0].inline, ["dir"]);
+        assert_eq!(syntax.mod_decls()[0].chain, ["outer"]);
     }
 
     #[test]

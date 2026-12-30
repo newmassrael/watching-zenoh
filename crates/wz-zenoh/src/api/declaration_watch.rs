@@ -92,12 +92,17 @@ pub enum DeclarationEvent {
         /// As [`DeclarationEvent::Declared`]'s.
         peer: Option<ZenohId>,
     },
-    /// The engine had no room for events the watch was owed and dropped `count` of them: told
-    /// ahead of the watch's next event, so a program that keeps a picture of what the peers hold
-    /// knows that the picture is no longer whole.
+    /// The watch does not know all the peers hold: the engine had no room for events the watch was
+    /// owed, or none in its tables for a declaration of a peer's. Told ahead of the watch's next
+    /// event, so a program that keeps a picture of what the peers hold knows that the picture is not
+    /// whole.
     Lost {
-        /// How many events were dropped since the watch was last told.
+        /// How many events were dropped since the watch was last told; with `initial`, at least how
+        /// many declarations the peers hold that the engine does not.
         count: u64,
+        /// Whether the watch was told all the engine holds of the peers' as it was declared, and the
+        /// engine holds less than they do: a watch declared again is told the same.
+        initial: bool,
     },
 }
 

@@ -4170,8 +4170,9 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// group's side for [`Self::answer_owed_members`] to hand, nothing kept of its FUTURE half: what a
     /// group owes a member that takes nothing of it yet. One that asks what one kept of its id asks,
     /// whichever member asked it, is kept as that one, as the group is answered by the id alone; one
-    /// that asks otherwise is kept beside it. An Interest with no CURRENT half, or whose key names
-    /// nothing declared, is owed nothing. Whether what it is owed is kept.
+    /// that asks otherwise is kept beside it. An Interest that asks for nothing that stands
+    /// (`crate::interest_build::asks_what_stands`), or whose key names nothing declared, is owed
+    /// nothing. Whether what it is owed is kept.
     #[cfg(wz_owes_interest)]
     pub fn owe_member_interest<L: LocalSubscribers + ?Sized>(
         &mut self,
@@ -4185,7 +4186,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
             naming, interests, ..
         } = table;
         let body = crate::interest_build::interest_body(&interest.header_c_or_f);
-        let Some(body) = body.filter(|_| interest.c()) else {
+        let asks = crate::interest_build::asks_what_stands(interest);
+        let Some(body) = body.filter(|_| asks) else {
             return true;
         };
         let key = match body.keyexpr.as_option() {
@@ -5172,7 +5174,10 @@ impl<P: Storage> SubscriberPeer<P> {
         keys: &P::Keys,
         ids: core::ops::RangeInclusive<u64>,
     ) -> Option<u64> {
-        crate::id_map::least_bound(self.naming.aliases_ref(keys), ids)
+        self.naming
+            .aliases_ref(keys)
+            .least(ids, &mut |_| true)
+            .map(|(id, _)| id)
     }
 
     /// Every alias the peer declared, by its key in the alias table
@@ -5487,7 +5492,7 @@ impl<P: Storage> InterestSide<P> {
         // where the row keeps its key.
         let text = pattern.unwrap_or("**");
         let keyexpr = if self.key_quota.admits_in::<P>(text.len()) {
-            keys.key(text).ok()
+            keys.peer_key(text).ok()
         } else {
             None
         };

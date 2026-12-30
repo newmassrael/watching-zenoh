@@ -254,7 +254,13 @@ impl<'a> HeldHello<'a> {
         if let Some(list) = hello.locators.as_option() {
             let list = list.inner();
             locators = list.len();
-            for entry in list.iter().skip(from) {
+            // Counted here: the iterator's own skip links a second walk of the list.
+            let mut before = from;
+            for entry in list.iter() {
+                if before > 0 {
+                    before = before.saturating_sub(1);
+                    continue;
+                }
                 if !lend(entry.locator.into_inner().as_str()) {
                     break;
                 }

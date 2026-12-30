@@ -300,8 +300,7 @@ def counted_outputs() -> dict[str, Counted]:
     """The plan job's outputs a matrix may be counted by, each with how it is counted."""
     import test_sets
 
-    return {test_sets.CENSUS_OUTPUT: Counted(test_sets.CENSUS_LIST_CALL, test_sets.SHARDS_FILE,
-                                             test_sets.census_rows)}
+    return {lane.output: Counted(lane.list_call, lane.path, test_sets.shard_rows) for lane in test_sets.COUNTED}
 
 
 def counted_output(job: dict) -> str | None:
@@ -2176,6 +2175,55 @@ def check_runs(docs: dict[str, dict], parts: Callable[[dict, str], list[str] | N
     return list(dict.fromkeys(bad))
 
 
+#: The contexts a step's `if` reads that no reading of its workflow gives a value: the runner's, an instance's.
+_OF_THE_INSTANCE = re.compile(r"\b(?:env|matrix|runner)\.")
+
+
+def check_makers(docs: dict[str, dict]) -> list[str]:
+    """Findings of a planned workflow whose job takes an artifact no job of the same run is sure to have made: a
+    step of `actions/download-artifact` names an artifact (of its own run) that a job it needs uploads, and on
+    each run the workflow's triggers can start the maker's own condition runs it where the taker's runs the taker
+    (`run_contexts`; the plan runs what a running job needs, unless the event leaves that out). A step whose `if`
+    turns on the runner or the instance says itself when it takes one, and is not held."""
+    bad: list[str] = []
+    for wf, doc in docs.items():
+        jobs = {str(k): v or {} for k, v in (doc.get("jobs") or {}).items()}
+        if wf not in WORKFLOWS or PLAN_JOB not in jobs:
+            continue
+        listed = {"result": "success", "outputs": {"jobs": json.dumps(sorted(set(jobs) - {PLAN_JOB})), "reuse": "[]"}}
+
+        def named(job: dict, action: str) -> list[tuple[str, dict]]:
+            return [(str((s.get("with") or {}).get("name") or ""), s) for s in job.get("steps") or []
+                    if str(s.get("uses") or "").startswith(f"actions/{action}-artifact@")]
+
+        makers: dict[str, list[str]] = {}
+        for j, job in jobs.items():
+            for name, _ in named(job, "upload"):
+                makers.setdefault(name, []).append(j)
+        for j, job in jobs.items():
+            for name, step in named(job, "download"):
+                if (step.get("with") or {}).get("run-id") or name not in makers or j in makers[name]:
+                    continue
+                made = [m for m in makers[name] if m in _needs(job)]
+                if not made:
+                    bad.append(f"{wf} [{j}]: it takes the artifact {name}, and needs no job that makes it "
+                               f"({', '.join(makers[name])})")
+                    continue
+                if _OF_THE_INSTANCE.search(str(step.get("if") or "")):
+                    continue
+                for label, contexts in run_contexts(doc):
+                    try:
+                        lost = job_runs(doc, j, contexts, listed) and not any(
+                            m == PLAN_JOB or job_runs(doc, m, contexts, listed) for m in made)
+                    except ExprError:
+                        continue  # `check_runs` names an `if` that cannot be read
+                    if lost:
+                        bad.append(f"{wf} [{j}] ({label}): it takes the artifact {name} of {', '.join(made)}, which "
+                                   "that run leaves out, so it can judge nothing there")
+                        break
+    return bad
+
+
 def unjudged(doc: dict, plan: dict | None, event: str, jobs: list[dict], workflow: str = "",
              after: dict[str, dict[str, str]] | None = None) -> list[str]:
     """The jobs of a run its plan meant to run that judged nothing: each skipped or missing from
@@ -2623,6 +2671,7 @@ def cmd_check() -> int:
     try:
         bad += check_calls(callers, parts)
         bad += check_runs(docs, parts)
+        bad += check_makers(docs)
     except ValueError as err:
         bad.append(f"the parts of a dynamic matrix cannot be listed: {err}")
     bad += check_selecting(docs)
@@ -2810,9 +2859,10 @@ def selftest() -> int:
     # leaves the unit a key.
     import test_sets
 
+    census = test_sets.counted_lane(test_sets.CENSUS_LANE)
     counted_job = {"runs-on": PLAN_RUNNER, "needs": "plan",
-                   "strategy": {"matrix": {"shard": test_sets.CENSUS_MATRIX}},
-                   "env": {"WZ_N_SHARDS": test_sets.CENSUS_COUNT, "WZ_N_SHARD": "${{ matrix.shard }}"},
+                   "strategy": {"matrix": {"shard": census.matrix}},
+                   "env": {"WZ_N_SHARDS": test_sets.JOB_TOTAL, "WZ_N_SHARD": "${{ matrix.shard }}"},
                    "steps": [{"name": "Layer N", "run": "bash scripts/run-ci.sh --layer N"}]}
 
     def counted_rows(n: int) -> Callable[[dict, str], list[str] | None]:
@@ -2830,15 +2880,15 @@ def selftest() -> int:
           instance_names({"jobs": {"n": named}}, "n", counted_rows(3)))
     check("a counted matrix whose count the commit does not give leaves its unit no key",
           [bool(u.unkeyed) for u in units("x.yml", {"jobs": {"n": counted_job}}, lambda job, key: None)] == [True])
-    counter = ('shards="$(python3 -I ' + test_sets.CENSUS_LIST_CALL + ' --rev "$WZ_JUDGED_SHA")"\n'
+    counter = ('shards="$(python3 -I ' + census.list_call + ' --rev "$WZ_JUDGED_SHA")"\n'
                'echo "shards=$shards" >> "$GITHUB_OUTPUT"\n')
     planner = {"id": "plan", "run": "python3 scripts/lib/lane_verdicts.py --plan --workflow x.yml"}
 
     def counted_plan(steps: list[dict], output: str = "${{ steps.census.outputs.shards }}") -> dict[str, dict]:
-        return {"plan": {"outputs": {test_sets.CENSUS_OUTPUT: output}, "steps": steps}, "n": counted_job}
+        return {"plan": {"outputs": {census.output: output}, "steps": steps}, "n": counted_job}
     good = check_counted("x.yml", counted_plan([{"id": "census", "run": counter}, planner]))
     bad_counts = [check_counted("x.yml", jobs) for jobs in (
-        counted_plan([{"id": "census", "run": counter}, planner], "${{ steps.plan.outputs.census_shards }}"),
+        counted_plan([{"id": "census", "run": counter}, planner], "${{ steps.plan.outputs.shards }}"),
         counted_plan([planner, {"id": "census", "run": counter}]),
         counted_plan([{"id": "census", "run": counter.replace(' --rev "$WZ_JUDGED_SHA"', "")}, planner]),
         {"plan": {"outputs": {}, "steps": [planner]},
@@ -3392,7 +3442,7 @@ def selftest() -> int:
             {"env": {runci_plan.PARTED_LANES["E19"][0]: "${{ matrix.part }}"}}, "part")
     check("the parts of a lane are listed from the checkout by its lister", named_here == ["E19-E19", "z"], named_here)
     shards_text = test_sets.render_shards(2)
-    shown = parts_reader(checkout(show=lambda path: shards_text if path == test_sets.SHARDS_FILE else None))
+    shown = parts_reader(checkout(show=lambda path: shards_text if path == census.path else None))
     absent_shards = parts_reader(checkout(show=lambda path: None))
     # Red if the rows are not the commit's file's, or a commit with no file reads as some count.
     check("a counted matrix's rows are read from the commit's file, and none when it has none",
@@ -3546,6 +3596,28 @@ def selftest() -> int:
           all(any(f"[{j}]" in b and "a plan job that did not pass skips it" in b for b in bad) for j in "abnd")
           and any("[b]" in b and "a red of a" in b for b in bad)
           and any("[d]" in b and "not every row ['p', 'q']" in b for b in bad), bad)
+    # An artifact and its maker: a taker of the night alone and a maker the night leaves out on a change.
+    makes, takes = ({"steps": [{"uses": f"actions/{act}-artifact@v4", "with": {"name": "tool"}}]} for act in ("upload", "download"))
+    handed = json.loads(json.dumps(rdoc))
+    handed["on"]["workflow_dispatch"]["inputs"]["change"] = {"type": "boolean", "default": False}
+    handed["jobs"]["a"] = {"name": "Maker", "needs": "plan", "if": guarded("a", NIGHT_RUN), **makes}
+    handed["jobs"]["b"] = {"name": "Taker", "needs": ["plan", "a"], "if": guarded("b", NIGHT_RUN), **takes}
+
+    def with_jobs(**moved: dict) -> dict:
+        out = json.loads(json.dumps(handed))
+        for j, keys in moved.items():
+            out["jobs"][j].update(keys)
+        return {"ci.yml": out}
+
+    # Red if a job is let take what the run it is in leaves out, as a change run left out the job that made a router
+    # for two others, or what a job it does not wait for makes; or if a step that chooses for its own runner is held.
+    gone = check_makers(with_jobs(a={"if": guarded("a", f"{NIGHT_RUN} && {CHANGE_OFF}")}))
+    loose = check_makers(with_jobs(b={"needs": "plan"}))
+    chosen = {"steps": [{**takes["steps"][0], "if": "runner.os == 'Windows'"}]}
+    check("a job that takes an artifact on a run that leaves its maker out, and one that waits for no maker, are named",
+          check_makers(with_jobs()) == [] and len(gone) == 1 and "[b]" in gone[0] and "change=true" in gone[0]
+          and "of a, which that run leaves out" in gone[0] and len(loose) == 1 and "needs no job that makes it (a)" in loose[0]
+          and check_makers(with_jobs(a={"if": guarded("a", f"{NIGHT_RUN} && {CHANGE_OFF}")}, b=chosen)) == [], (gone, loose))
     read = name_reader({"jobs": {"p": {"name": "pkg ${{ matrix.arch }} ${{ matrix.form }} (win)"},
                                  "s": {"name": "pkg ${{ matrix.arch }} single single-thread (win)"}}})
     check("a run's job name reads as the job whose name takes it most particularly",

@@ -849,6 +849,20 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
         self
     }
 
+    /// The id `id` the sender these spaces read declares an entity under, where it names one, and a `0`,
+    /// which names none, with the tag of the member of a group that said it
+    /// ([`crate::wire_id::sender_entity_id`]): what the entity is held by is that member's.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[inline(always)]
+    pub(crate) fn sourced(&self, id: u64) -> u64 {
+        #[cfg(feature = "session-multicast")]
+        if id == 0 {
+            core::hint::cold_path();
+            return crate::wire_id::sender_entity_id(self.0.half.peer.sender, 0);
+        }
+        id
+    }
+
     /// This pair without its own space: the peer's half alone, for a reader whose wire
     /// form names its key in the sender's space only (the `ext_keyexpr` of an
     /// undeclaration) and must not be handed an `M=0` half it would silently read.
