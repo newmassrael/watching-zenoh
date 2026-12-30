@@ -281,6 +281,7 @@ impl StepCalls {
         self.0.set(now | says);
     }
 }
+pub(super) mod last_writes;
 #[cfg(feature = "listen")]
 mod peer_turns;
 mod row_site;
@@ -8537,15 +8538,6 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     #[cfg(wz_face_joins)]
     unsafe fn release_kernel(&self);
 
-    #[cfg(any(
-        wz_face_joins,
-        feature = "link-admission",
-        wz_holds_chains,
-        all(feature = "gossip", not(wz_told_at_once)),
-        all(feature = "link-settings", wz_send_waits, not(wz_one_link)),
-        wz_counts_refused,
-        all(feature = "push", feature = "call-cause", wz_waits_find_lost)
-    ))]
     unsafe fn placed_actions(&self) -> &LinkActions<C, SinkOf<L>>;
 
     #[cfg(feature = "group")]
@@ -8934,15 +8926,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     ///
     /// # Safety
     /// The row holds a placed link (`PlacedActions`), which stays placed while the borrow lives.
-    #[cfg(any(
-        wz_face_joins,
-        feature = "link-admission",
-        wz_holds_chains,
-        all(feature = "gossip", not(wz_told_at_once)),
-        all(feature = "link-settings", wz_send_waits, not(wz_one_link)),
-        wz_counts_refused,
-        all(feature = "push", feature = "call-cause", wz_waits_find_lost)
-    ))]
     unsafe fn placed_actions(&self) -> &LinkActions<C, SinkOf<L>> {
         // SAFETY: the caller's contract: the room holds the actions its placing wrote.
         unsafe { RowSession::<L, C, Abi>::actions(self.session.place()) }
@@ -17457,7 +17440,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = core.engine.transport.links.close_turn(
             &core.faces,
             now_us,
-            Some(&mut wz_runtime_coop::faces::OwingWaits::new_static()),
+            &mut wz_runtime_coop::faces::OwingWaits::new_static(),
+            |_, _| false,
             &super::LeftStanding,
         );
     }
@@ -18474,33 +18458,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         }
         let_group_go(slot);
-    }
-
-    /// Send each group what its next step would have sent for the calls made before the session's close,
-    /// ahead of the group's Close: what other threads left that step, the declarations the group had no
-    /// room for, and the Finals left in their queries' rows. The caller of each was answered, and a
-    /// member ends no get at the Close of the one that answers it: it waits for the Final, with the
-    /// replies it holds till then. A close from inside a read, whose reader sits in the seat, leaves
-    /// the declarations, which end with the session.
-    #[cfg(feature = "group")]
-    #[cold]
-    #[inline(never)]
-    pub(super) fn write_group_rows(&self) {
-        let seat = self.seat.sit(self);
-        for (_, face) in self.direct.group_rows() {
-            #[cfg(feature = "app-transport")]
-            if self.program_drives() {
-                self.write_left(face);
-            }
-            if seat.is_none() {
-                continue;
-            }
-            if let Some(pump) = face.hold_slot().0.rx().group() {
-                self.answer_owed(&pump.notes());
-            }
-        }
-        #[cfg(wz_owes_answers)]
-        self.send_answers_owed();
     }
 
     /// Leave each group whose session a row holds at the session's close, before it takes the
@@ -21859,11 +21816,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// What `read` reads of the actions of the link of the face at place `at`, which a send waits
     /// on: `None` for a group's row, whose link is no peer's, and for a face whose link went.
-    #[cfg(any(
-        all(feature = "link-settings", wz_send_waits, not(wz_one_link)),
-        wz_counts_refused,
-        feature = "call-cause"
-    ))]
     pub(super) fn of_waited_link<U>(
         &self,
         core: &EngineState<L, C, Abi>,

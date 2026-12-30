@@ -31,15 +31,25 @@ const BOTH: [CongestionControl; 2] = [CongestionControl::Block, CongestionContro
 /// The session reported on at `at`, `peers` peers beside it, and what each of the sessions hears,
 /// that one first.
 fn world(at: &'static str, peers: usize) -> (World, Vec<Arc<Mutex<Vec<u8>>>>) {
+    world_of(at, peers, client_config().limits)
+}
+
+/// [`world`] of sessions of `limits`.
+fn world_of(
+    at: &'static str,
+    peers: usize,
+    limits: wz_session_core::limits::SessionLimits,
+) -> (World, Vec<Arc<Mutex<Vec<u8>>>>) {
     let mut world = World::listening(
         at,
         peers,
-        client_config().limits,
+        limits,
         SessionPolicy::defaults(),
         true,
         None,
         READ_MS,
     );
+    world.peer_limits = limits;
     for _ in 0..peers {
         world.joins(None);
     }
@@ -330,5 +340,159 @@ fn a_close_sends_what_another_thread_put_first() {
             }
             assert_eq!(*heard[1].lock().unwrap(), [0, 1, 2], "{case}");
         }
+    }
+}
+
+/// How many tokens another thread declares before a close: more than the batches of a link hold.
+#[cfg(all(feature = "liveliness", feature = "query", feature = "queryable"))]
+const MANY: usize = 100;
+
+/// [`world`] over a transport that takes all a test sends before a peer reads: the queue of a build
+/// that states none holds a batch.
+#[cfg(all(feature = "liveliness", feature = "query", feature = "queryable"))]
+fn world_that_takes(at: &'static str, peers: usize) -> World {
+    let mut limits = client_config().limits;
+    limits
+        .select_app_link_queue_bytes(wz_session_core::limit_binding::Quota::at_most(64 * 1024))
+        .expect("a queue of the test's own");
+    world_of(at, peers, limits).0
+}
+
+/// The key of the message numbered `nth`, under [`EVERY`].
+#[cfg(all(feature = "liveliness", feature = "query", feature = "queryable"))]
+fn key_of(nth: usize) -> String {
+    format!("{KEY}/{}/{nth:04}", "k".repeat(60))
+}
+
+/// What the peers ask and watch of the session.
+#[cfg(all(feature = "liveliness", feature = "query", feature = "queryable"))]
+const EVERY: &str = "demo/held/**";
+
+/// End the calls of another thread by the session's close where `closes`, or by its steps, and have
+/// the peers read what was sent.
+#[cfg(all(feature = "liveliness", feature = "query", feature = "queryable"))]
+fn ends(world: &World, closes: bool) {
+    if closes {
+        wz_capi_port::SessionDrive::close(&*world.subject.engine);
+        for _ in 0..MANY {
+            for peer in &world.peers {
+                let _ = peer.engine.step_reported(0);
+            }
+        }
+    } else {
+        world.settles("what the links were owed", |_| true);
+    }
+}
+
+/// Each token another thread declared before the close, more than a batch of its links holds, is heard
+/// by every peer, with no step between: the declaration was answered, and a session refuses none. A
+/// stack that takes one write more has the close wait for nothing. CONTROL: a session stepped in place
+/// of its close tells the same ones, and none is heard before. Turned red by a close that leaves a link
+/// what it was owed of the declarations (`Session::write_rows_left`).
+#[cfg(all(feature = "liveliness", feature = "query", feature = "queryable"))]
+#[test]
+fn a_close_tells_each_link_every_token_another_thread_declared() {
+    use wz_capi_port::{ListenerAsk, LivelinessSink};
+    use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+
+    for (at, closes) in EACH.iter().flat_map(|at| [false, true].map(|of| (at, of))) {
+        for full in [false, true] {
+            let case = format!("{at}, closes: {closes}, full: {full}");
+            let world = world_that_takes(at, 2);
+            let came: Vec<Arc<AtomicUsize>> = (0..2).map(|_| Arc::default()).collect();
+            for (peer, came) in world.peers.iter().zip(&came) {
+                let came = Arc::clone(came);
+                let hears = move |sample: LivelinessSample<'_>| {
+                    let put = sample.kind == LivelinessSampleKind::Put;
+                    came.fetch_add(usize::from(put), Ordering::SeqCst);
+                };
+                let ask = ListenerAsk::liveliness_subscriber(false, LivelinessSink::shared(hears));
+                peer.engine
+                    .declare_entity_on_wire(EVERY, WireKey::literal(), None, ask)
+                    .expect("the engine has liveliness");
+            }
+            world.settles("the peers' Interests to cross", |_| true);
+            elsewhere(|| {
+                for nth in 0..MANY {
+                    let (key, ask) = (key_of(nth), ListenerAsk::token(()));
+                    let engine = &world.subject.engine;
+                    engine
+                        .declare_entity_on_wire(&key, WireKey::literal(), None, ask)
+                        .expect("a session refuses no token");
+                }
+            });
+            let count = || [0, 1].map(|at: usize| came[at].load(Ordering::SeqCst));
+            assert_eq!(count(), [0; 2], "CONTROL: {case}");
+            if full {
+                world.net.take_only(SUBJECT, 1);
+                wz_capi_port::SessionDrive::close(&*world.subject.engine);
+                let takes = &world.subject.engine.takes;
+                assert_eq!(takes.drain_waits.load(Ordering::Relaxed), 0, "{case}");
+                continue;
+            }
+            ends(&world, closes);
+            assert_eq!(count(), [MANY; 2], "{case}");
+        }
+    }
+}
+
+/// Each reply another thread's call was told taken before the close, and the end of the answer, reach
+/// the peer with no step between, whatever of them the link's batch holds: the peer hands its get the
+/// replies as the answer ends. CONTROL: a session stepped in place of its close sends the same ones,
+/// some are refused, and none is heard before. Turned red by a close that leaves its links the answers
+/// they are owed (`Session::write_rows_left`).
+#[cfg(all(feature = "liveliness", feature = "query", feature = "queryable"))]
+#[test]
+fn a_close_sends_each_link_every_reply_it_took_and_the_end_of_its_answer() {
+    use wz_capi_port::QueryRow;
+    use wz_session_core::query_sink::{AnswerParts, ReplyFrom};
+    use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+
+    /// More than a link holds and the session keeps for it.
+    const REPLIES: usize = 400;
+
+    for (at, closes) in EACH.iter().flat_map(|at| [false, true].map(|of| (at, of))) {
+        let case = format!("{at}, closes: {closes}");
+        let world = world_that_takes(at, 1);
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = Arc::clone(&kept);
+        super::super::queryable::declare(&world.subject.engine, EVERY, move |engine, _, row| {
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        });
+        world.settles("the queryable to cross", |_| true);
+        let replies = Arc::new(AtomicUsize::new(0));
+        let handed = Arc::clone(&replies);
+        let options = super::super::get::remote_get();
+        let issued = world.peers[0].engine.issue_get(
+            &GetOrder::plain(EVERY, &WireKey::literal(), GetOf::Query(options.ask())),
+            None,
+            // The refused one ends the answer with an error of its own.
+            ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                handed.fetch_add(usize::from(reply.kind == ReplyKind::Put), Ordering::SeqCst);
+            }),
+        );
+        assert_eq!(issued, Ok(1), "{case}");
+        world.settles("the query to be kept", |_| kept.lock().unwrap().is_some());
+        let row = kept.lock().unwrap().take().expect("the kept query");
+        let took = elsewhere(|| {
+            let engine = &world.subject.engine;
+            let answers = |nth: &usize| {
+                let key = key_of(*nth);
+                let answer = AnswerParts::keyed(&key, b"reply");
+                let from = ReplyFrom::default();
+                engine
+                    .reply_query(row, &key, &(&answer).into(), from)
+                    .is_ok()
+            };
+            let took = (0..REPLIES).take_while(answers).count();
+            engine.release_query(row);
+            took
+        });
+        assert!((1..REPLIES).contains(&took), "CONTROL: {case}: {took}");
+        let _ = world.peers[0].step();
+        assert_eq!(replies.load(Ordering::SeqCst), 0, "CONTROL: {case}");
+        ends(&world, closes);
+        assert_eq!(replies.load(Ordering::SeqCst), took, "{case}: were taken");
+        assert_eq!(Arc::strong_count(&replies), 1, "{case}: its get ended");
     }
 }
