@@ -63,7 +63,7 @@ fn opened_under(
 
 /// A get the peer answers is answered and ends, with the log told nothing of it and nothing counted.
 fn answers_on(sim: &Sim, engine: &EngineHold<SimEngine>) {
-    let before = received_dropped(&**engine);
+    let before = received_dropped(engine);
     let (issued, leg) = ask(engine, "demo/dropped/a", &remote_get(), None);
     assert_eq!(issued, Ok(1), "one leg: the link's peer");
     sim.reads_until(engine, "CONTROL: the get to end", || {
@@ -71,7 +71,7 @@ fn answers_on(sim: &Sim, engine: &EngineHold<SimEngine>) {
     });
     assert_eq!(leg.lock().unwrap().replies.len(), 1, "CONTROL: its reply");
     assert_eq!(
-        received_dropped(&**engine),
+        received_dropped(engine),
         before,
         "CONTROL: nothing let go of"
     );
@@ -626,7 +626,7 @@ fn told_overlong(engine: &EngineHold<SimEngine>, dropped: u64) {
 
 /// The session counts `dropped` messages received and let go of, in a build that counts them.
 fn counted(engine: &EngineHold<SimEngine>, dropped: u64) {
-    if let Some(so_far) = received_dropped(&**engine) {
+    if let Some(so_far) = received_dropped(engine) {
         assert_eq!(so_far, dropped, "messages received and let go of");
     }
 }
@@ -636,13 +636,14 @@ fn counted(engine: &EngineHold<SimEngine>, dropped: u64) {
 fn received_dropped(engine: &SimEngine) -> Option<u64> {
     #[cfg(feature = "transport-stats")]
     let reported = Some(engine.transport_stats().rx.n_dropped as u64);
-    #[cfg(not(feature = "transport-stats"))]
+    #[cfg(not(any(feature = "session-counts", feature = "transport-stats")))]
     let reported = None;
     #[cfg(feature = "session-counts")]
     let reported = {
         let counts = engine.session_counts().expect("the session is open");
         let dropped = counts.messages_dropped + counts.dispatch_dropped + counts.unread_key_dropped;
-        assert_eq!(reported.unwrap_or(dropped), dropped);
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(reported, Some(dropped));
         Some(dropped)
     };
     #[cfg(not(any(feature = "session-counts", feature = "transport-stats")))]
