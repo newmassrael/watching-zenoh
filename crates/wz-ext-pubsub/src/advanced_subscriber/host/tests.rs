@@ -7575,32 +7575,49 @@ fn a_history_is_whole_where_no_place_is_left_that_every_answer_lost() {
     }
 }
 
-/// The history of a publisher that came after the subscriber, asked of its cache alone, counts one where
-/// that cache says nothing to the end of the get's time: whether its samples are numbered or not, and
-/// whether they waited all that time or filled the hold-back and went on before. Each live one is handed
-/// on, and none is told missed. Turned red by a get of a history taken for one of a hole once its source
-/// goes on (`State::out_of_time`, `State::next_owed`).
+/// The history of a publisher, asked of its cache alone as it came after the subscriber or with every
+/// other's, counts one where that cache says nothing to the end of the get's time, went before it did, or gave an answer that lost
+/// all it had: whether its samples are numbered or not, and whether they waited all that time or filled the
+/// hold-back and went on before. Each live one is handed on, and none is told missed. The CONTROL is a
+/// publisher whose first live sample is its first of all, by its number: nothing is counted. Turned red by a get of a history taken for one of a hole once its source
+/// goes on (`SourceState::asks_hole`), or by a live sample's number taken for one an answer brought
+/// (`SourceState::TELLS`).
 #[test]
-fn a_late_publishers_silent_history_is_counted_once_though_its_samples_went_on() {
+fn a_history_nobody_gave_is_counted_once_though_live_samples_went_on() {
     let options = AdvancedSubscriberOptions::new()
         .with_history(HistoryConfig::new().detect_late_publishers());
-    for (numbered, put) in [(true, 240), (true, 3), (false, 240), (false, 3)] {
-        let run = format!("numbered {numbered}, {put} put");
+    let ends = [GetOutcome::TimedOut, GetOutcome::Cut, GetOutcome::Holed];
+    let mut wrong = Vec::new();
+    let mut cells = Vec::new();
+    for end in ends {
+        for (numbered, put) in [(true, 240), (true, 3), (false, 240), (false, 3)] {
+            for late in [true, false] {
+                cells.push((end, numbered, put, late, 1));
+                if numbered {
+                    cells.push((end, numbered, put, late, 0));
+                }
+            }
+        }
+    }
+    for (end, numbered, put, late, from) in cells {
+        let run = format!("{end:?}, numbered {numbered}, {put} put from {from}, late {late}");
         counting_in(64 * 1024, &options, |script, delivered, losses| {
-            script.answer_leg(0, 0);
-            let token = if numbered {
-                format!("demo/data/@adv/pub/{}/7/_", publisher_hex())
-            } else {
-                timestamped_token()
-            };
-            script.token_callback(0)(LivelinessSample {
-                kind: LivelinessSampleKind::Put,
-                keyexpr: &token,
-                token_id: 1,
-            });
-            assert_eq!(script.get_count(), 2, "CONTROL: a get of its own, {run}");
+            if late {
+                script.answer_leg(0, 0);
+                let token = if numbered {
+                    format!("demo/data/@adv/pub/{}/7/_", publisher_hex())
+                } else {
+                    timestamped_token()
+                };
+                script.token_callback(0)(LivelinessSample {
+                    kind: LivelinessSampleKind::Put,
+                    keyexpr: &token,
+                    token_id: 1,
+                });
+                assert_eq!(script.get_count(), 2, "CONTROL: a get of its own, {run}");
+            }
             let live_of = |v: u8| {
-                let mut live = sample(u32::from(v), v);
+                let mut live = sample(u32::from(v - 1 + from), v);
                 live.payload = RxBytes::from(vec![v; 2000]);
                 live.timestamp = Some(TimestampHint::new(u64::from(v) << 32, &[0x02]).unwrap());
                 if !numbered {
@@ -7614,15 +7631,26 @@ fn a_late_publishers_silent_history_is_counted_once_though_its_samples_went_on()
             let went = !delivered.lock().unwrap().is_empty();
             assert_eq!(went, put == 240, "CONTROL: {run}");
             for now in (1_000..=60_000).step_by(500) {
+                for get in script.gets_out().collect::<Vec<_>>() {
+                    if end != GetOutcome::TimedOut {
+                        script.calling(get, 0).note_end(end);
+                        script.end_leg(get, 0);
+                    }
+                }
                 silence_comes(script, now);
             }
             assert!(script.gets_over(), "{run}");
+            assert!(script.get_count() < 12, "{run}: asked without end");
             script.callback(0)(&live_of(put + 1).record());
             let heard = delivered.lock().unwrap().clone();
             assert_eq!(heard, (1..=put + 1).collect::<Vec<u8>>(), "{run}");
-            assert_eq!(losses.load(Ordering::SeqCst), 1, "{run}");
+            let short = losses.load(Ordering::SeqCst);
+            // Its numbers from its first of all on tell that nothing was before.
+            let left = u64::from(from != 0);
+            wrong.extend((short != left).then(|| format!("{run}: {short}")));
         });
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Where a subscriber is behind its publisher, the samples put behind the first of an answer fill the

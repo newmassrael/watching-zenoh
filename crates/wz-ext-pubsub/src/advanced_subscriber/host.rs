@@ -3106,9 +3106,10 @@ unsafe fn get_ended<E: SubscriberHost>(
     }
     // One whose node went before it answered is asked of the next, below where one came.
     let owed = match (finish, end) {
-        (Finish::Source(tag), GetOutcome::Cut) if tells_nodes(shared) => {
+        (Finish::Source(tag), GetOutcome::Cut) => {
+            let tells = tells_nodes(shared);
             // SAFETY: the caller's.
-            unsafe { decide(shared, |state| state.owe_to_node(tag, now)) }
+            unsafe { decide(shared, |state| state.own_cut(tag, tells, now)) }
         }
         _ => false,
     };

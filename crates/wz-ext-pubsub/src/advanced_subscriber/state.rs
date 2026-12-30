@@ -1091,6 +1091,16 @@ impl SourceState {
     /// The sample of the source this step is of came after a loss.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const AFTER_LOSS: Marks = Marks(1 << 4);
+    /// The source's own get was asked last for its history, and for no hole its numbers tell
+    /// ([`Self::asks_hole`]).
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const HISTORY: Marks = Marks(1 << 6);
+    /// The numbers of this sequenced source tell all it put since the history last asked for: it goes on
+    /// from before that, begins with the number a publisher's first sample has, or with one an answer
+    /// brought with nothing lost before it. Where a live one is its first, nothing tells of what was
+    /// before.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const TELLS: Marks = Marks(1 << 7);
     /// This sequenced source's periodic job was asked to start, where the machine runs one per
     /// source (`State::SOURCE_JOBS`): asked once, as zenoh-pico spawns it once, a refused start not
     /// asked again.
@@ -1580,7 +1590,11 @@ impl SourceState {
     /// The source's token was declared, or its node reached by a new link.
     #[cfg(feature = "advanced-history")]
     fn came_anew(&mut self) {
+        #[cfg(feature = "engine-host")]
+        self.links.set(Self::HISTORY, true);
         if self.delivers() {
+            #[cfg(feature = "engine-host")]
+            self.links.set(Self::TELLS, true);
             self.marks.set(Self::RENEWED, true);
             #[cfg(feature = "engine-host")]
             self.went.set(Self::SILENT, false);
@@ -1731,6 +1745,17 @@ impl SourceState {
         }
     }
 
+    /// Whether a get of this source, which `source` names, asks for a hole its numbers tell and not for its
+    /// history, though what is live went on before that came.
+    #[cfg(feature = "engine-host")]
+    fn asks_hole(&self, source: &SourceKey) -> bool {
+        #[cfg(feature = "advanced-history")]
+        let history = self.links.has(Self::HISTORY);
+        #[cfg(not(feature = "advanced-history"))]
+        let history = false;
+        matches!(source, SourceKey::Sequenced(_)) && self.delivers() && !history
+    }
+
     /// Note a recovery get of this source, `open` or up to a number, as asked: the first number it
     /// asks for, `None` before anything of the source was delivered.
     #[cfg(feature = "advanced-recovery")]
@@ -1739,6 +1764,11 @@ impl SourceState {
         let waits = self.held.len() != 0 || self.went.has(Self::FILLS);
         let whole = open && waits && from.is_some();
         self.marks.set(Self::ASKED_WHOLE, whole);
+        // One that is asked again is so for what the first was.
+        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+        if from.is_none() || self.attempt.step() == 0 {
+            self.links.set(Self::HISTORY, from.is_none());
+        }
         self.asked_from = from.unwrap_or(0);
         from
     }
@@ -3898,12 +3928,17 @@ impl State {
         if !live {
             let (after, stays) = after_loss;
             state.links.set(SourceState::AFTER_LOSS, after);
-            if own {
-                state.links.set(SourceState::OWN_SPEAKS, true);
+            let speaks = if own {
+                SourceState::OWN_SPEAKS
             } else {
-                state.links.set(SourceState::SPEAKS, true);
                 state.links.set(SourceState::LOST, stays);
+                SourceState::SPEAKS
+            };
+            // The first of an answer is the oldest its cache has.
+            if !after && !state.links.has(speaks) {
+                state.links.set(SourceState::TELLS, true);
             }
+            state.links.set(speaks, true);
         }
         #[cfg(feature = "engine-host")]
         if !live && patient && state.pending_queries != 0 {
@@ -3947,7 +3982,17 @@ impl State {
                     run.lent = Handed::Again;
                     return run;
                 }
-                Life::Over => state.begin_again(key),
+                Life::Over => {
+                    state.begin_again(key);
+                    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+                    if live {
+                        state.links.set(SourceState::TELLS, false);
+                    }
+                }
+            }
+            #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+            if sn_of(key) == 0 {
+                state.links.set(SourceState::TELLS, true);
             }
             // A number past the last once the source's history is in: it came anew by a link.
             #[cfg(feature = "advanced-history")]
@@ -4457,9 +4502,7 @@ impl State {
     pub(super) fn out_of_time(&mut self, recovery: Option<SourceTag>, key: &str) -> bool {
         let hole = recovery.is_some_and(|tag| {
             let row = self.sources.tagged_mut(tag);
-            row.is_none_or(|(source, state)| {
-                matches!(source, SourceKey::Sequenced(_)) && state.delivers()
-            })
+            row.is_none_or(|(source, state)| state.asks_hole(source))
         });
         if !hole {
             if let Some(gets) = self.late_histories.count() {
@@ -5506,11 +5549,8 @@ impl State {
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
             let came = state.delivers() || state.held.len() != 0;
             match source {
-                // Its numbers begin with a live one, which tells nothing of what was before it: no get
-                // brought any of it.
-                SourceKey::Sequenced(_)
-                    if came && state.is_silent() && !state.marks.has(SourceState::AGAIN) =>
-                {
+                #[cfg(feature = "advanced-history")]
+                SourceKey::Sequenced(_) if came && !state.links.has(SourceState::TELLS) => {
                     timed = true;
                 }
                 SourceKey::Sequenced(_) if came => {
@@ -5593,6 +5633,10 @@ impl State {
         slot = 0;
         while let Some((_, _, state)) = self.sources.next_held(&mut slot) {
             state.went.set(SourceState::UNHEARD, false);
+            #[cfg(feature = "advanced-history")]
+            if state.delivers() {
+                state.links.set(SourceState::TELLS, true);
+            }
         }
         self.unheard.0 &= Self::TOLD_SINCE.0;
     }
@@ -6022,6 +6066,19 @@ impl State {
             self.losses.set(Self::BARREN_ANY, false);
             return Holed::Over;
         }
+        // What it asks for is too old by now to go on.
+        #[cfg(feature = "advanced-history")]
+        if of
+            .and_then(|tag| self.sources.tagged_mut(tag))
+            .is_some_and(|(source, state)| {
+                matches!(source, SourceKey::Sequenced(_))
+                    && state.delivers()
+                    && !state.asks_hole(source)
+            })
+        {
+            self.count_unheard();
+            return Holed::Over;
+        }
         let (recovers, watched) = (self.retransmission, self.silence_ms != 0);
         let attempt = match of.map(|tag| self.sources.tagged_mut(tag)) {
             None => &mut self.every_attempt,
@@ -6179,6 +6236,22 @@ impl State {
         owes
     }
 
+    /// The node a get of the source `tag` names was asked of went before it answered: whether the get is
+    /// owed to the next that comes ([`Self::owe_to_node`]), which an engine that `tells` of one has it
+    /// asked of. The history of a source with numbers that nobody is asked for again is counted.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn own_cut(&mut self, tag: SourceTag, tells: bool, now_ms: u64) -> bool {
+        let owed = tells && self.owe_to_node(tag, now_ms);
+        let short = !owed
+            && (self.sources.tagged_mut(tag)).is_some_and(|(source, state)| {
+                matches!(source, SourceKey::Sequenced(_)) && !state.asks_hole(source)
+            });
+        if short {
+            self.count_unheard();
+        }
+        owed
+    }
+
     /// The get owed for the source `tag` names, to be asked now: `None` where none is.
     #[cfg(feature = "engine-host")]
     pub(super) fn take_owed(&mut self, tag: SourceTag) -> Option<RecoveryRequest> {
@@ -6273,7 +6346,7 @@ impl State {
                 state.attempt.over();
                 state.pending_queries = 1;
                 state.marks.set(SourceState::GOES_ON, true);
-                if !state.delivers() || !matches!(key, SourceKey::Sequenced(_)) {
+                if !state.asks_hole(key) {
                     self.count_unheard();
                 }
                 return Some(Owed::Unanswered(tag));
