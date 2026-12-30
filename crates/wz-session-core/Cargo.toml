@@ -1195,6 +1195,9 @@ group-link-once = ["codec-push"]
 # holds in its JOIN, what a member's row keeps of the one that member said, and the reading of a
 # number no declaration names by it. A build without it says and keeps none.
 group-key-form = ["shared-key-ids", "session-multicast", "codec-declare"]
+# The word `auto` of a group's `#iface=` read as an interface its joiner chooses
+# (`UdpGroup::iface_is_auto`). A build without it reads the word as a name, as zenoh and zenoh-pico do.
+group-interface-auto = []
 
 # R311y307 — the Push QoS extension (network ext id 0x01, ENC_ZINT) is ONE
 # compile unit. `pubsub-qos` gates its encode (`build_push_outer_extensions`)
@@ -2563,6 +2566,7 @@ reply-loss-marks = "use: A subscriber whose answers each lost another part of a 
 told-group-faces = "use: A session whose groups lie beside its links tells each group its declarations and their ends as it tells each link, and knows which of them holds one."
 told-rows = "use: A peer whose link has no room as a declaration is made or ends is told it once there is room, and only what it was told is taken back from it."
 group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
+group-interface-auto = "use: A node installed on hosts whose interfaces have other names is given one endpoint for all of them."
 carries-group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
 group-key-form = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."
 carries-group-key-form = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."

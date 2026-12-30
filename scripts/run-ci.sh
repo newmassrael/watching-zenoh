@@ -22979,7 +22979,7 @@ PY
     # session on one port (`group-shared-port`), each group's datagrams reach its own group's
     # subscriber alone, beside a control of one group on that port. Serial, for the group space.
     _runci_leg cooperative-groups-on-the-host-s-sockets -- _runci_guarded_test "M cooperative groups on the host's sockets" \
-        cargo test -p wz-capi-coop --features group-host,group-shared-port --lib host_group:: \
+        cargo test -p wz-capi-coop --features group-host,group-interface-auto,group-shared-port --lib host_group:: \
         -- --ignored --test-threads=1
     # The same groups where a link's records are its pipeline's, as the zenoh-c preset builds the
     # engine: a group's frames are then of the heap, of the length the session states.
@@ -23024,16 +23024,18 @@ PY
     # there still, and one whose endpoint leaves the device to the host: IPv4 and IPv6, on devices
     # the test makes in a network of its own. With `connectivity`, whose links say which address
     # each member is known by, and `config-policy` and `listen-in-background`, by which a session
-    # opens before its group has a device. Serial, for the devices' names.
+    # opens before its group has a device, and `group-interface-auto`, by which one is left to the
+    # host. Serial, for the devices' names.
     wz_test_args wz-capi-pico group_device_returns
     _runci_leg a-pico-c-abi-session-follows-its-group-s-device -- _runci_guarded_test "M a pico C ABI session follows its group's device" \
-        cargo test -p wz-capi-pico --features connectivity,config-policy,listen-in-background "${WZ_TEST_ARGS[@]}" \
+        cargo test -p wz-capi-pico --features connectivity,config-policy,group-interface-auto,listen-in-background "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
     # A scout by a device the host has not, has down, or gives no descriptor to ask by: a link that
-    # did not open, its cause in the thread's record (`call-cause`), and not a wrong locator.
+    # did not open, its cause in the thread's record (`call-cause`), and not a wrong locator; and one
+    # whose locator leaves the device to the host (`group-interface-auto`).
     wz_test_args wz-capi-pico scout_device_down
     _runci_leg a-pico-c-abi-scout-by-a-device-it-cannot-ask-by -- _runci_guarded_test "M a pico C ABI scout by a device it cannot ask by" \
-        cargo test -p wz-capi-pico --features call-cause "${WZ_TEST_ARGS[@]}" \
+        cargo test -p wz-capi-pico --features call-cause,group-interface-auto "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
     _runci_legs_close
 }

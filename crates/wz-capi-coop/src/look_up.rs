@@ -41,7 +41,7 @@ use wz_session_core::scouting_host::held_hello::{admits_locator, FirstHello};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::transport_refusal::Refusal;
 
-use crate::scout_port::{AskSockets, PortPlace, Scouting, Windows};
+use crate::scout_port::{AskSockets, OfLocator, PortPlace, Scouting, Windows};
 pub use crate::scout_port::{LookupPort, LookupSockets};
 
 /// What a session whose node is looked up asks of its walk (`DialFrom::LookedUp`).
@@ -94,7 +94,7 @@ pub struct LookSockets {
     /// interface's name, comma-separated; `None` for upstream's `auto`.
     pub interface: Option<String>,
     /// See [`AskSockets::of_locator`].
-    pub of_locator: bool,
+    pub of_locator: OfLocator,
     /// `scouting/multicast/ttl`: the Scout's hop limit, `None` for the system's.
     pub ttl: Option<u32>,
     /// Whether the Scout is looped back to this host's own sockets: the session's

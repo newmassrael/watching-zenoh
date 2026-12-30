@@ -20,7 +20,7 @@ use super::sim::{turn_beside, SetClock, Sim, SimEngine, SimUdpSocket, STAND_IN_A
 use super::{CatchAll, Command, ROUTER_ZID};
 use crate::look_up::{LookAsk, LookSockets, LookupPort, LookupSockets};
 use crate::scout_datagram::LookSocket;
-use crate::scout_port::{AskSockets, Taker};
+use crate::scout_port::{AskSockets, OfLocator, Taker};
 use crate::{CoopConfig, DialFrom, EndpointAt, EndpointRefusal, OpenError, Refusal};
 
 /// The simulation's seed: the session draws nothing the test reads.
@@ -57,7 +57,7 @@ fn looking_as(sim: &Sim, after_loss: bool, names_session: bool) -> crate::tests:
                 ),
                 sockets: LookSockets {
                     interface: None,
-                    of_locator: false,
+                    of_locator: OfLocator::NO,
                     ttl: None,
                     loopback: MulticastLoopback::OsDefault,
                 },

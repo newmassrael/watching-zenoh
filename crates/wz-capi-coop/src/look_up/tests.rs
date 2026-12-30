@@ -174,7 +174,7 @@ fn ask(budget_ms: u64, asks_again: bool) -> LookAsk {
         ),
         sockets: LookSockets {
             interface: None,
-            of_locator: false,
+            of_locator: crate::scout_port::OfLocator::NO,
             ttl: None,
             loopback: MulticastLoopback::OsDefault,
         },

@@ -28,6 +28,7 @@ use wz_runtime_posix::group::{CallFailure, MulticastSocket};
 use wz_runtime_posix::interfaces::{IfaceResolveError, MulticastInterface};
 use wz_runtime_posix::multicast::{MulticastError, PlanError};
 use wz_runtime_posix::scouting::{ReadableAmong, ScoutMembers};
+#[cfg(feature = "group-interface-auto")]
 use wz_session_core::group_locator::IFACE_AUTO;
 use wz_session_core::link::{LinkCause, LinkCauseKind};
 use wz_session_core::policy::MulticastLoopback;
@@ -45,7 +46,7 @@ use wz_session_core::scouting_host::window::ScoutWindow;
 use wz_session_core::scouting_host::{SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_MS};
 use wz_session_core::transport_refusal::LinkOpenError;
 
-pub use crate::scout_port::AskSockets;
+pub use crate::scout_port::{AskSockets, OfLocator};
 pub use wz_session_core::scouting_host::{
     ScoutParams, ScoutedHello, MULTICAST_LOCATOR_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS,
     SCOUTING_WHAT_DEFAULT,
@@ -306,7 +307,9 @@ pub const STOP_LOOK_MS: u32 = 100;
 #[cfg(any(feature = "scout-answer", all(test, feature = "scout-survey", unix)))]
 pub(crate) fn named(text: &str, v6: bool) -> Vec<MulticastInterface> {
     let mut named = Vec::new();
-    each_named_interface(text, false, v6, &mut |interface| named.extend(interface));
+    each_named_interface(text, OfLocator::NO, v6, &mut |interface| {
+        named.extend(interface)
+    });
     named
 }
 
@@ -320,22 +323,26 @@ pub(crate) fn named(text: &str, v6: bool) -> Vec<MulticastInterface> {
 /// ASCII text.
 ///
 /// Where the text is a locator's (`of_locator`), the word `auto` is the interface a group of the
-/// locator is joined on ([`groups_interface`]), and with none it is a name no interface has.
+/// locator is joined on ([`groups_interface`]), and with none, as in a build without
+/// `group-interface-auto`, it is a name no interface has.
 fn each_named_interface(
     text: &str,
-    of_locator: bool,
+    of_locator: OfLocator,
     v6: bool,
     each: &mut dyn FnMut(Result<MulticastInterface, PlanError>),
 ) {
+    #[cfg(not(feature = "group-interface-auto"))]
+    let _ = of_locator;
     for name in wz_session_core::locator_grammar::split_byte(text, b',') {
         let name = name.trim_ascii();
+        #[cfg(feature = "group-interface-auto")]
         let mut copied = [0u8; LONGEST_INTERFACE_NAME];
-        let chosen = if of_locator && name == IFACE_AUTO {
-            groups_interface(v6, &mut copied)
+        #[cfg(feature = "group-interface-auto")]
+        let name = if of_locator.leaves(name) {
+            groups_interface(v6, &mut copied).unwrap_or(name)
         } else {
-            None
+            name
         };
-        let name = chosen.unwrap_or(name);
         let named = wz_runtime_posix::multicast::named_interface(name, v6);
         if named.is_err() {
             wz_session_core::diag_warn!("scout: no interface {name} to ask by");
@@ -348,6 +355,7 @@ fn each_named_interface(
 /// `#iface=auto`, by the one rule that chooses it (`interfaces::name_group_interface`): `None`
 /// where the host has none, or one is called `auto`. Copied out of the walk that chose it, which
 /// holds the host's list on the stack, so that the walk that reads the interface is not run inside it.
+#[cfg(feature = "group-interface-auto")]
 #[inline(never)]
 fn groups_interface(v6: bool, copied: &mut [u8; LONGEST_INTERFACE_NAME]) -> Option<&str> {
     let mut len = 0;
@@ -363,6 +371,7 @@ fn groups_interface(v6: bool, copied: &mut [u8; LONGEST_INTERFACE_NAME]) -> Opti
 
 /// The bytes the longest name an interface is chosen by takes: a Windows adapter's, a GUID in its
 /// braces, past the 15 of a POSIX host's.
+#[cfg(feature = "group-interface-auto")]
 const LONGEST_INTERFACE_NAME: usize = 38;
 
 /// Whether `socket` took the hop limit and the loopback `sockets` states.
@@ -601,7 +610,7 @@ pub fn sockets_of<'a>(
 ) -> AskSockets<'a> {
     AskSockets {
         interface: scouting.interface.as_deref(),
-        of_locator: false,
+        of_locator: OfLocator::NO,
         ttl: scouting.ttl,
         loopback: policy.multicast_loopback(),
     }

@@ -137,7 +137,9 @@ fn a_scout_by_a_device_that_cannot_be_asked_by_is_no_wrong_locator() {
 /// `#iface=auto` leaves a scout's device to the host, the one a group of that text is joined on: the
 /// Scout of a `z_scout`, and of an open that looks its node up, is heard on the device the network
 /// has. With the device down there is none to leave it to, and it is refused as by one that is
-/// down. Turned red by a word read as a device's name alone, which asks nobody.
+/// down. A library without `group-interface-auto` has the word name a device, which the network has
+/// not, and refuses it so with the device up. Turned red by a word read as a device's name alone,
+/// which asks nobody, or by one left to the host in the library without the switch.
 #[test]
 #[ignore = "builds a network of its own (Layer M runs it)"]
 fn a_scout_leaves_its_device_to_the_host_where_its_locator_says_auto() {
@@ -151,6 +153,11 @@ fn a_scout_leaves_its_device_to_the_host_where_its_locator_says_auto() {
         return;
     }
     const AUTO: &CStr = c"udp/224.0.0.224:7446#iface=auto";
+    if !cfg!(feature = "group-interface-auto") {
+        assert_eq!(scout(NAMED), Z_OK, "CONTROL: the device is up");
+        refused(AUTO, (UNREACHABLE, 0));
+        return;
+    }
     let node = UdpSocket::bind("224.0.0.224:7446").expect("bind the group's address");
     node.join_multicast_v4(
         &Ipv4Addr::new(224, 0, 0, 224),

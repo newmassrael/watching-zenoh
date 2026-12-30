@@ -1600,7 +1600,16 @@ mod tests {
                 KEPT,
                 GroupsApart::Never,
             ),
-            ("udp/239.1.1.1:7447#iface=auto", KEPT, GroupsApart::Never),
+            (
+                "udp/239.1.1.1:7447#iface=auto",
+                KEPT,
+                // Another name in a build that leaves no interface to the joiner.
+                if cfg!(feature = "group-interface-auto") {
+                    GroupsApart::Never
+                } else {
+                    GroupsApart::ByInterface
+                },
+            ),
             (
                 "udp/239.1.1.2:7447#iface=auto",
                 KEPT,

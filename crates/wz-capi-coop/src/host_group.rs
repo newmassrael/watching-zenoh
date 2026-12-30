@@ -29,13 +29,16 @@ use wz_runtime_coop::group_transport::{
 };
 use wz_runtime_coop::udp_link::UDP_RX_CAPACITY;
 use wz_runtime_posix::group::MulticastSocket;
+#[cfg(feature = "group-interface-auto")]
 use wz_runtime_posix::interfaces;
 #[cfg(feature = "multicast-beside-unicast")]
 use wz_runtime_posix::multicast::links_read_their_own;
 use wz_runtime_posix::multicast::{
     bind_link, HostGroupTransport, Loopback, MulticastError, SocketConfig,
 };
-use wz_session_core::group_locator::{GroupLocator, UdpGroup, IFACE_AUTO};
+#[cfg(feature = "group-interface-auto")]
+use wz_session_core::group_locator::IFACE_AUTO;
+use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 use wz_session_core::link::HeapRefused;
 #[cfg(feature = "multicast-loopback")]
 use wz_session_core::policy::MulticastLoopback;
@@ -145,6 +148,7 @@ impl<S: MulticastSocket + 'static, L: RxBytes> GroupJoiner<L> for HostGroups<S> 
     /// The first interface of the host, as it lists them, that carries multicast, is no loopback and
     /// takes a join of the group by its name (`interfaces::name_group_interface`): the interface an
     /// `#iface=` that writes that name joins it on.
+    #[cfg(feature = "group-interface-auto")]
     fn choose_interface(&self, group: &mut UdpGroup) -> bool {
         let mut named = false;
         let v6 = group.group().is_ipv6();
@@ -311,6 +315,7 @@ mod tests {
     /// A group that leaves its interface to the host is named the host's one fit interface, ahead of
     /// which its loopback lies, and one whose endpoint has no room for the name is left as it was.
     /// Turned red by a joiner that names none, or that reads the family of another group's.
+    #[cfg(feature = "group-interface-auto")]
     #[test]
     #[ignore = "builds a network of its own (Layer M runs it)"]
     fn a_group_left_to_the_host_is_named_its_fit_interface() {

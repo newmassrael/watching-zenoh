@@ -44,15 +44,39 @@ pub struct AskSockets<'a> {
     /// comma-separated: zenoh's `scouting/multicast/interface`, or the one zenoh-pico's `#iface=`
     /// names; `None` for upstream's `auto`, every interface that is up and can carry multicast.
     pub interface: Option<&'a str>,
-    /// Whether `interface` is a locator's `#iface=`, where the word `auto` is the one interface a
-    /// group of that locator is joined on (`wz_session_core::group_locator::IFACE_AUTO`), and not
-    /// the config key's.
-    pub of_locator: bool,
+    /// Whether `interface` is a locator's `#iface=`, and not the config key's.
+    pub of_locator: OfLocator,
     /// `scouting/multicast/ttl`: the Scout's hop limit, `None` for the system's.
     pub ttl: Option<u32>,
     /// Whether the Scout is looped back to this host's own sockets: the session's
     /// `multicast-loopback` policy.
     pub loopback: MulticastLoopback,
+}
+
+/// Whether the text of an interface is a locator's `#iface=`, where the word `auto` is the one
+/// interface a group of that locator is joined on (`wz_session_core::group_locator::IFACE_AUTO`). A
+/// build without `group-interface-auto` reads the word as a name in any text, and this holds nothing
+/// there.
+#[derive(Clone, Copy, Debug)]
+pub struct OfLocator(#[cfg(feature = "group-interface-auto")] bool);
+
+impl OfLocator {
+    /// A locator's.
+    pub const YES: Self = Self(
+        #[cfg(feature = "group-interface-auto")]
+        true,
+    );
+    /// The config key's.
+    pub const NO: Self = Self(
+        #[cfg(feature = "group-interface-auto")]
+        false,
+    );
+
+    /// Whether `name`, of that text, leaves the interface to the library.
+    #[cfg(all(feature = "group-interface-auto", feature = "scout"))]
+    pub(crate) fn leaves(self, name: &str) -> bool {
+        self.0 && name == wz_session_core::group_locator::IFACE_AUTO
+    }
 }
 
 /// The sockets a scout asks by, of the ABI's platform: opened when it begins, read while it runs,

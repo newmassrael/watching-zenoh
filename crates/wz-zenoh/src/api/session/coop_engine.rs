@@ -1630,7 +1630,7 @@ pub(super) fn start_scout(
             caller.in_scope(|| {
                 let sockets = wz_capi_coop::scout::AskSockets {
                     interface: plan.interface.as_deref(),
-                    of_locator: false,
+                    of_locator: wz_capi_coop::scout::OfLocator::NO,
                     ttl: plan.ttl,
                     loopback,
                 };
