@@ -3579,10 +3579,13 @@ impl<
 
     /// Whether the next ask of what the members declared is for the tokens that stand too
     /// (`MulticastDispatcher::owes_tokens`): not where the session's egress rules refuse that, nor
-    /// while a member that may leave the group for it (`MulticastDispatcher::next_shy`) `holds` no
-    /// token, asked by its tag. Under the session's lock.
+    /// while a member may leave the group for it ([`may_leave`]). Under the session's lock.
     #[cfg(feature = "liveliness")]
-    pub(super) fn asks_tokens(&self, push: &GroupTx<K, C>, holds: impl Fn(u64) -> bool) -> bool {
+    pub(super) fn asks_tokens(
+        &self,
+        push: &GroupTx<K, C>,
+        holds: impl Fn(u64, bool) -> bool,
+    ) -> bool {
         #[cfg(feature = "access-acl-multicast")]
         if told_refused(
             push,
@@ -3596,12 +3599,8 @@ impl<
             return false;
         }
         let _ = push;
-        let Some(table) = self.table().filter(|table| table.owes_tokens()) else {
-            return false;
-        };
-        let shy = |after: Option<usize>| table.next_shy(after.map_or(0, |row| row + 1));
-        let mut shy = core::iter::successors(shy(None), |row| shy(Some(*row)));
-        shy.all(|row| member_tag(row).is_some_and(&holds))
+        let table = self.table().filter(|table| table.owes_tokens());
+        table.is_some_and(|table| !may_leave(table, holds))
     }
 
     /// The ask `interest_id` ([`Self::ask_returned`]) left, for the members' `tokens` too or not, and
@@ -6324,6 +6323,21 @@ pub(super) fn member_tag(row: usize) -> Option<u64> {
     u64::try_from(row).ok()?.checked_add(1)
 }
 
+/// Whether a member of `table` may leave the group for an ask of the tokens that stand
+/// (`MulticastDispatcher::next_shy`): one that is not known to hold a token. `holds` answers of a
+/// member, by its tag, whether it is held to hold one, or with `true` one it said since the group was
+/// asked last: what a member of which something was lost said before may be taken back by now.
+#[cfg(feature = "liveliness")]
+#[cold]
+fn may_leave(table: &MemberTable, holds: impl Fn(u64, bool) -> bool) -> bool {
+    let shy = |after: Option<usize>| table.next_shy(after.map_or(0, |row| row + 1));
+    let mut shy = core::iter::successors(shy(None), |row| shy(Some(*row)));
+    shy.any(|row| {
+        let holds = |member| holds(member, table.gapped_at(row));
+        table.may_have_said_at(row) || !member_tag(row).is_some_and(holds)
+    })
+}
+
 /// What a group's read notes each event of the group's session against before it is handed out,
 /// as only a group's events ask: the asks of its members, and its members.
 pub(super) struct GroupNotes<
@@ -6728,6 +6742,22 @@ impl<
         // A tag is its row counted from one, so the row past it is the tag itself.
         let past = usize::try_from(after).ok()?;
         member_tag(self.member_table()?.next_overdue(past)?)
+    }
+
+    /// The tag of the first member past the one tagged `after` whose tokens its loss told gone and no
+    /// ask brings back (`MulticastDispatcher::next_held_back`), as a member may leave the group for the
+    /// one that would ([`may_leave`]). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    #[cold]
+    pub(super) fn next_held_back(
+        &self,
+        after: u64,
+        holds: impl Fn(u64, bool) -> bool,
+    ) -> Option<u64> {
+        let table = self.member_table()?;
+        // A tag is its row counted from one, so the row past it is the tag itself.
+        let row = table.next_held_back(usize::try_from(after).ok()?)?;
+        member_tag(row).filter(|_| may_leave(table, holds))
     }
 
     /// Whether the node of the member tagged `sender` was heard no more at its address that ended once

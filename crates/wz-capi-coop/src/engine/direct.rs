@@ -2902,7 +2902,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// Let the member met at `addr` name keys by the ids its node declared at another address it
     /// stands at: one that opened its transport anew there goes on by them. The tokens the member let
     /// go of in its row was told gone with are told again of one that goes on in that life having sent
-    /// nothing since, stay untold of one that sent what this node did not hear, and go with any other.
+    /// nothing since, wait of one that sent what this node did not hear (`Self::tell_held_back`), and go
+    /// with any other.
     // Out of line: an arrival is never a record's path.
     #[cfg(feature = "group")]
     #[cold]
@@ -2926,8 +2927,44 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 place.row.peer.tokens_mut().forget_let_go(member);
             } else if !group.notes.is_gapped(member) {
                 drop(held);
-                self.engine.hand_let_go_tokens(at, member);
+                let _ = self.engine.hand_let_go_tokens(at, member);
             }
+        }
+    }
+
+    /// Tell again the tokens a loss told gone of each member that goes on in the life it said them in
+    /// past what this node did not hear, where no ask brings them back (`GroupNotes::next_held_back`):
+    /// a token stands until its life takes it back or ends. One taken back unheard so stands on until
+    /// that life ends, or until the member answers the ask that no node leaves the group for, which is
+    /// made next: said in the log, as the count of what was lost says it (`SessionCounts::frames_missed`).
+    /// Ahead of that ask, whose whole answer lets go of what was said before it and not again.
+    #[cfg(all(feature = "group", feature = "liveliness"))]
+    #[cold]
+    #[inline(never)]
+    fn tell_held_back(&mut self) {
+        #[cfg(feature = "threads")]
+        self.let_go();
+        let at = self.records.face.at();
+        let mut after = 0;
+        loop {
+            let held = self.engine.live();
+            let next = self.group.as_ref().zip(held.as_ref());
+            let next = next.and_then(|(group, held)| {
+                let faces = &held.0.faces;
+                let holds = |member, said| super::registry::holds_token(faces, at, member, said);
+                group.notes.next_held_back(after, holds)
+            });
+            drop(held);
+            let Some(member) = next else {
+                return;
+            };
+            if self.engine.hand_let_go_tokens(at, member) {
+                wz_session_core::diag_warn!(
+                    "group: a member is back in the life it was in, and frames it sent meanwhile are \
+                     lost: its tokens are told alive again, one it took back then among them"
+                );
+            }
+            after = member;
         }
     }
 
@@ -4904,6 +4941,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "liveliness"))]
             let asks = true;
             if asks {
+                #[cfg(feature = "liveliness")]
+                self.tell_held_back();
                 self.ask_returned();
             }
         }

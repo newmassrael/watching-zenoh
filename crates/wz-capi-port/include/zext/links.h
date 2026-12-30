@@ -1264,7 +1264,8 @@ typedef struct zext_session_counts_t {
   uint64_t frames_missed; /* the frames of the session's peers and of its
                              groups' members that did not arrive before a later
                              one did, read off the gap in their numbers: by the
-                             next frame, by a group member's JOIN, or, on a
+                             next frame, by a group member's JOIN, one met again
+                             past its lease in the same life too, or, on a
                              datagram link, by the keep-alive of a peer that
                              says its last number again in it. One that comes
                              behind that is not read, and is counted here alone. A frame carries one message or more; a

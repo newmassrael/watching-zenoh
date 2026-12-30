@@ -4546,13 +4546,18 @@ fn next_beside(
 }
 
 /// Whether the member tagged `member` of the group whose face is at place `at` is held to hold a
-/// token, one told gone with it among them.
+/// token, and with `said` one it said since the group was asked last (`RemoteTokens::holds_any_of`).
 #[cfg(all(feature = "group", feature = "liveliness"))]
 #[cold]
-pub(super) fn holds_token<Rec: RowParts>(faces: &FaceTable<Rec>, at: usize, member: u64) -> bool {
+pub(super) fn holds_token<Rec: RowParts>(
+    faces: &FaceTable<Rec>,
+    at: usize,
+    member: u64,
+    said: bool,
+) -> bool {
     faces
         .get(at)
-        .is_some_and(|place| place.row.peer.tokens().holds_any_of(member))
+        .is_some_and(|place| place.row.peer.tokens().holds_any_of(member, said))
 }
 
 /// Whether the member tagged `member` of the group whose face is at place `at` is held to declare

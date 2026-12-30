@@ -668,6 +668,8 @@ struct NodeDebt {
     /// session's clock cut to the word: what that life said ends then at the latest, wherever the asks
     /// stand. 0 of none, or once it was answered for. In a row that holds no debt, as its node stood at
     /// another address already, the last of when those lapsed as it was met here ([`Self::beside`]).
+    /// In the row of a member let go of, which has neither, how many frames of its reliable channel were
+    /// turned away since ([`Self::turns_away`]).
     former: AtomicU32,
 }
 
@@ -966,6 +968,18 @@ impl NodeDebt {
             && !self.has_word(Self::KNOWS | Self::IN_VAIN)
     }
 
+    /// Whether its loss told gone tokens that only a word of it gives back, and nothing it did says that
+    /// it is to give one: it goes on in the life it was let go of in, having sent what this node did not
+    /// hear, and ended no answer to an ask for them.
+    fn is_held_back(&self) -> bool {
+        const BACK: u8 = NodeDebt::WHY_RETURNED | NodeDebt::WHY_LOST;
+        #[cfg(feature = "liveliness-subscriber")]
+        let knows = self.has_word(Self::KNOWS);
+        #[cfg(not(feature = "liveliness-subscriber"))]
+        let knows = false;
+        self.why() & BACK == BACK && self.owed() && !knows
+    }
+
     /// Whether that ask or its answer was lost: it ended none, and reads such an ask.
     fn lost_tokens(&self) -> bool {
         #[cfg(feature = "liveliness-subscriber")]
@@ -1021,6 +1035,13 @@ impl NodeDebt {
         let held = self.former.load(Ordering::Relaxed);
         let away = held.wrapping_sub(now_ms as u32) as i32;
         (held != 0).then(|| now_ms.saturating_add_signed(away.into()))
+    }
+
+    /// A frame of the reliable channel of the member the row remembers was turned away, and counted so.
+    #[cfg(wz_group_counts_loss)]
+    fn turns_away(&self) {
+        let held = self.former.load(Ordering::Relaxed);
+        self.former.store(held.saturating_add(1), Ordering::Relaxed);
     }
 
     /// The life the node was in before is over: the host lets go of what it said.
@@ -3341,17 +3362,29 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// Whether `judged` is of the head of a frame lost to this node because its table turned the
     /// sender away ([`Self::turns_away`]) or let go of the member that sent it from `src` with no
     /// Close said ([`Self::depart`]), and not one of a member or of a session that does not run. Any
-    /// address may be that of a member no row remembers any more ([`Self::forgotten`]).
+    /// address may be that of a member no row remembers any more ([`Self::forgotten`]). One of the
+    /// `reliable` channel is noted in the row of the member let go of, which counts it no second time as
+    /// it is met again ([`Self::frames_missed_by`]).
     #[cfg(wz_group_counts_loss)]
     #[cold]
-    pub(crate) fn turned_away_head(&self, judged: HeadIngest, src: SocketAddr) -> bool {
-        let let_go = |row: &PeerSlot<W>| {
+    pub(crate) fn turned_away_head(
+        &self,
+        judged: HeadIngest,
+        src: SocketAddr,
+        reliable: bool,
+    ) -> bool {
+        if judged != HeadIngest::UnknownPeer {
+            return false;
+        }
+        let let_go = self.peers.iter().find(|row| {
             !row.stands()
                 && row.rx.zid().is_some()
                 && row.rx.remembered_at() == u64::from(source_hash(src))
-        };
-        judged == HeadIngest::UnknownPeer
-            && (self.turns_away() || self.forgotten != 0 || self.peers.iter().any(let_go))
+        });
+        if let Some(row) = let_go.filter(|_| reliable) {
+            row.debt.turns_away();
+        }
+        let_go.is_some() || self.turns_away() || self.forgotten != 0
     }
 
     /// §5.21 routing-namespace — install this session's per-participant keyexpr
@@ -3537,6 +3570,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// JOIN seeds nothing, so the next frame shows them; none of a member that began again, whose
     /// numbers say nothing of those before; none of another node at the address. One whose reliable
     /// channel rests states the number it stated before, which is back of none heard: it went on.
+    /// Of a member let go of that goes on in the life it had, those of its reliable channel since that
+    /// did not come.
     /// Asked before the JOIN is met.
     #[cfg(wz_group_counts_loss)]
     pub(crate) fn frames_missed_by(&self, heard: &HeardJoin) -> u32 {
@@ -3558,6 +3593,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let anew = |member: &PeerSlot<W>| {
             member.rx.gates().numbers_anew(next) && member.began_again(baseline.sn_res, next)
         };
+        if member.is_none() {
+            let mut rows = self.peers.iter().filter(|row| !row.stands());
+            let back = rows.find(|row| {
+                row.rx.zid() == Some(&heard.zid) && row.resumes(heard.src, baseline.sn_res, next)
+            });
+            return back.map_or(0, |row| {
+                // What came meanwhile was counted as it was turned away.
+                let away = row.debt.former.load(Ordering::Relaxed).saturating_add(1);
+                row.ahead(baseline.sn_res, next).saturating_sub(away)
+            });
+        }
         let Some(member) = member.filter(|member| !heard.judges_rejoin && !anew(member)) else {
             return 0;
         };
@@ -4557,6 +4603,21 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let mut rows = self.peers.iter().enumerate().skip(from);
         rows.find(|(_, peer)| peer.stands() && !peer.debt.is_free() && peer.debt.is_shy())
             .map(|(row, _)| row)
+    }
+
+    /// The first row from `from` on of a member whose loss told gone tokens that only a word of it
+    /// gives back, which it is not known to give: it goes on in that life past what this node did not
+    /// hear, and answered no ask to say them again.
+    pub fn next_held_back(&self, from: usize) -> Option<usize> {
+        let mut rows = self.peers.iter().enumerate().skip(from);
+        rows.find(|(_, peer)| peer.stands() && !peer.debt.is_free() && peer.debt.is_held_back())
+            .map(|(row, _)| row)
+    }
+
+    /// Whether the member at row `row` may have taken back what it is held to declare where this node
+    /// did not hear, and is owed the answer that says so.
+    pub fn may_have_said_at(&self, row: usize) -> bool {
+        self.debt_at(row).is_some_and(NodeDebt::may_have_said)
     }
 
     /// Whether an ask of what the members declared has one ahead of it for them to say their tokens
@@ -5718,7 +5779,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
             #[cfg(wz_group_counts_loss)]
             if dispatcher
                 .get(on_event.hold())
-                .turned_away_head(judged, src)
+                .turned_away_head(judged, src, reliable)
             {
                 on_event.event(crate::driver_loop::IterationEvent::FrameTurnedAway);
             }
@@ -9431,6 +9492,50 @@ mod tests {
         let _ = d.ingest_join(ZID_A, SRC_A, at(3), 101_000);
         assert!(d.began_anew(), "CONTROL: another life");
         assert_eq!(shy(&d), [first], "met at 3");
+    }
+
+    /// A member met again in the life it was let go of in is held back from what its loss told gone where
+    /// it sent what was not heard, till it answers an ask to say its tokens again, which it is known to
+    /// give once it gave one. The CONTROLs are one that sent nothing, and one of another life. Turned red
+    /// by a member held back whatever its JOIN states, or by one that answers (`NodeDebt::is_held_back`).
+    #[cfg(feature = "liveliness-subscriber")]
+    #[test]
+    fn a_member_met_again_is_held_back_by_what_was_not_heard_of_it() {
+        let at = |next| JoinBaseline {
+            next_sn_reliable: next,
+            ..sn0()
+        };
+        for (states, knows, held) in [
+            (3, false, false),
+            (5, false, true),
+            (5, true, false),
+            (0, false, false),
+        ] {
+            let case = alloc::format!("at {states}, knows {knows}");
+            let mut d = running_dispatcher::<2>(5_000);
+            let _ = d.ingest_join(ZID_A, SRC_A, at(0), 0);
+            let _ = d.ingest_join(ZID_A, SRC_A, at(3), 1_000);
+            assert_eq!(d.next_held_back(0), None, "CONTROL: it stands, {case}");
+            assert!(d.may_have_said_at(0), "CONTROL: a loss, {case}");
+            if knows {
+                d.note_asked(false);
+                d.note_tokens_asked();
+                d.note_tokens_told(0);
+                assert!(d.note_answered(0), "CONTROL: {case}");
+                assert!(!d.may_have_said_at(0), "answered, {case}");
+            }
+            assert_eq!(d.sweep(100_000), 1, "CONTROL: its lease ran out, {case}");
+            assert_eq!(d.next_held_back(0), None, "none stands, {case}");
+            let _ = d.ingest_join(ZID_A, SRC_A, at(states), 100_000);
+            assert_eq!(d.next_held_back(0), held.then_some(0), "{case}");
+            assert_eq!(d.next_held_back(1), None, "past it, {case}");
+            if held {
+                d.note_asked(false);
+                d.note_tokens_asked();
+                d.note_tokens_told(0);
+                assert_eq!(d.next_held_back(0), None, "it answers, {case}");
+            }
+        }
     }
 
     /// The group is asked for the tokens that stand where a number of a member that stands was lost and it

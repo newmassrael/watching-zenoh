@@ -15473,7 +15473,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let (tokens, again) = {
             let hears = hears_tokens(tables(app), group.nth());
             let faces = &self.faces;
-            let holds = |member| registry::holds_token(faces, at, member);
+            let holds = |member, said| registry::holds_token(faces, at, member, said);
             let tokens = hears && group.asks_tokens(push, holds);
             (tokens, hears && !tokens && group.asks_tokens_again())
         };

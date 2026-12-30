@@ -373,27 +373,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand the liveliness subscribers the tokens of the group's member tagged `member`, of the face at
     /// `at`, that its loss told gone, as ones that are there again: it goes on in the life it said them
-    /// in, and sent nothing since that this node did not hear, or says its tokens again to no ask.
+    /// in, and sent nothing since that this node did not hear, or is asked for none. Whether any was.
     #[cfg(all(feature = "liveliness", feature = "group"))]
     #[cold]
     #[inline(never)]
-    pub(super) fn hand_let_go_tokens(&self, at: usize, member: u64) {
+    pub(super) fn hand_let_go_tokens(&self, at: usize, member: u64) -> bool {
         let mut news = TokenNews::default();
+        let mut any = false;
         while let Some(mut held) = self.live() {
             let_go_news(&held, &mut news);
             let core = &mut held.0;
             news.read_after(tables(&core.app).last_entity_id());
             let Some(place) = core.faces.get_mut(at) else {
-                return;
+                break;
             };
             let Some(told) = place.row.peer.tokens_mut().take_let_go(member, &mut news) else {
-                return;
+                break;
             };
+            any = true;
             core.matching.wrote();
             if told {
                 self.hand_unsaid_token(held, &news, at);
             }
         }
+        any
     }
 
     /// Hand `news` of a token that went, or is there again, under `held` with no word of its node

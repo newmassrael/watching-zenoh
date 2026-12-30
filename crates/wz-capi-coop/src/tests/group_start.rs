@@ -1700,10 +1700,12 @@ fn token_at(number: u64, id: u64) -> Vec<u8> {
 /// listens there: it goes on where it comes from the address it had, a number no further past the last
 /// heard than a silence bears. One of another life may count from any number, from that address or
 /// another, and says its tokens itself; where a datagram of it is lost in that life, it is asked for
-/// them then, holding one. The CONTROLs are the asks for the rest at each return and at each JOIN
+/// them then where it counts from 0, and else for none, as the one it is held to hold it may have
+/// taken back in that datagram. The CONTROLs are the asks for the rest at each return and at each JOIN
 /// after, and its own word of its token, told. Turned red by a life told by its number's half of the
-/// ring (`PeerSlot::FRAMES_UNHEARD`), by one of any address (`PeerSlot::resumes`), or by a loss that
-/// asks for nothing in the life it lies in (`NodeDebt::unheard`). Run under each seed of `SEEDS`.
+/// ring (`PeerSlot::FRAMES_UNHEARD`), by one of any address (`PeerSlot::resumes`), by a loss that
+/// asks for nothing in the life it lies in (`NodeDebt::is_unread`), or by a token held to stand past
+/// one (`MulticastDispatcher::may_have_said_at`). Run under each seed of `SEEDS`.
 #[test]
 fn a_member_met_again_is_asked_for_its_tokens_only_where_it_goes_on_in_its_life() {
     use super::group_wire::hand_in_from;
@@ -1761,7 +1763,8 @@ fn a_member_met_again_is_asked_for_its_tokens_only_where_it_goes_on_in_its_life(
                 beats(next + 3);
                 beats(next + 3);
                 assert!(asks_of(&network, 1) > asked, "CONTROL: a loss, {case}");
-                assert_ne!(standing_tokens_asks(&network), 0, "of a loss, {case}");
+                let stand = standing_tokens_asks(&network);
+                assert_eq!(stand != 0, next == 0, "of a loss, {case}");
             }
             SessionDrive::close(&*session);
         }
@@ -1771,12 +1774,16 @@ fn a_member_met_again_is_asked_for_its_tokens_only_where_it_goes_on_in_its_life(
 /// Beside a node that counts from any number and holds no token, which an ask of the group for the
 /// tokens that stand may end, a session whose subscriber asked for no history makes none, whatever
 /// becomes of a member: another that starts again past its lease or whose link is cut for longer, and
-/// that node itself, started again, cut off, or stopped and going on with nothing sent. The CONTROLs
-/// are the ask for the rest at each return, and the same with a token that node holds, which it does
-/// not leave for: then a member that goes on in its life past what was not heard is asked. Turned red
-/// by an ask that looks at none of the members (`GroupFace::asks_tokens`), by a node held to leave no
-/// more once it was let go of (`NodeDebt::shows_as`), or by one started again asked for what stands
-/// (`NodeDebt::is_unread`). Run under each seed of `SEEDS`.
+/// that node itself, started again, cut off, or stopped and going on with nothing sent. One that goes on
+/// in its life has its token told again with its first JOIN, as it stands until that life takes it back.
+/// The CONTROLs are the ask for the rest at each return, and the same with a token that node holds and
+/// was heard to say since, which it does not leave for: then the other is asked where it was cut off, and
+/// told nothing of till it answers. Turned red by an ask that looks at none of the members
+/// (`GroupFace::asks_tokens`), by a node held to leave no more once it was let go of
+/// (`NodeDebt::shows_as`), by one held to stay by a token it may have taken back
+/// (`MulticastDispatcher::may_have_said_at`), by one started again asked for what stands
+/// (`NodeDebt::is_unread`), or by a token that waits for an ask not made
+/// (`DirectSink::tell_held_back`). Run under each seed of `SEEDS`.
 #[test]
 fn no_return_beside_a_node_that_may_leave_asks_for_the_tokens_that_stand() {
     use super::group_wire::hand_in_from;
@@ -1810,7 +1817,7 @@ fn no_return_beside_a_node_that_may_leave_asks_for_the_tokens_that_stand() {
                 let session = turns
                     .open(&network, 1, member_config(1, GROUP))
                     .expect("the member joins");
-                let _told = watch_alive_with(&session, "demo/alive/**", false);
+                let told = watch_ends(&session);
                 turns.for_ms(50);
                 // Each node with where it says its next JOIN from, and the number it states.
                 let mut nodes = [(HOLDER, 0), (LISTENS, FROM)];
@@ -1840,6 +1847,15 @@ fn no_return_beside_a_node_that_may_leave_asks_for_the_tokens_that_stand() {
                 beats(&stays, AWAY);
                 let asked = asks_of(&network, 1);
                 assert_eq!(standing_tokens_asks(&network), 0, "CONTROL: {case}");
+                let of_holder = left == HOLDER;
+                let its = if of_holder {
+                    Some(4)
+                } else {
+                    holds.then_some(5)
+                };
+                let gone = its.map(|id| (LivelinessSampleKind::Delete, format!("demo/alive/{id}")));
+                let taken = || core::mem::take(&mut *told.lock().unwrap());
+                assert_eq!(taken().get(1 + usize::from(holds)), gone.as_ref(), "{case}");
 
                 let back = nodes.iter_mut().find(|(at, _)| *at == left);
                 let back = back.expect("it is one of the two");
@@ -1849,10 +1865,16 @@ fn no_return_beside_a_node_that_may_leave_asks_for_the_tokens_that_stand() {
                     Way::CutOff => back.1 += 5,
                     Way::Stops => {}
                 }
-                beats(&nodes, 16);
+                let asks_it = of_holder && holds && way == Way::CutOff;
+                beats(&nodes, 1);
+                let again = its.filter(|_| way != Way::Restarts && !asks_it);
+                let again = again.map(|id| (LivelinessSampleKind::Put, format!("demo/alive/{id}")));
+                let again: Vec<_> = again.into_iter().collect();
+                assert_eq!(taken(), again, "with its JOIN, {case}");
+                beats(&nodes, 15);
                 assert!(asks_of(&network, 1) > asked, "CONTROL: {case}");
-                let wanted = holds && way == Way::CutOff;
-                assert_eq!(standing_tokens_asks(&network) != 0, wanted, "{case}");
+                assert_eq!(standing_tokens_asks(&network) != 0, asks_it, "{case}");
+                assert_eq!(taken(), [], "and no more, {case}");
                 SessionDrive::close(&*session);
             }
         }

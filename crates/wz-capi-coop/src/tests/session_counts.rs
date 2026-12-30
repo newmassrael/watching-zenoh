@@ -640,4 +640,45 @@ mod of_a_group {
             SessionDrive::close(&*member);
         });
     }
+
+    /// Of a node let go of as its lease ran out and met again in the same life, the frames of its
+    /// reliable channel that did not come meanwhile are counted, each once and none that came and was
+    /// turned away. The CONTROLs are one that sent nothing, and one of another life. Turned red by a
+    /// count of members that stand alone (`MulticastDispatcher::frames_missed_by`), or by one that
+    /// passes over what was turned away (`NodeDebt::turns_away`).
+    #[test]
+    fn what_a_node_met_again_sent_and_the_group_lost_is_counted_once() {
+        each_seed(|seed| {
+            let cases: [(&[u64], u64, u64); 5] = [
+                (&[], 1, 0),
+                (&[], 4, 3),
+                (&[2], 4, 2),
+                (&[1, 2, 3], 4, 0),
+                (&[], 0, 0),
+            ];
+            for (came, next, missed) in cases {
+                let case = format!("{came:?} came, next {next} (seed {seed:#x})");
+                let sim = Sim::new(seed);
+                let member = member(&sim, GroupJoinRule::Pico, 2);
+                let mut node = Node::new(7);
+                let join = node.join(0, 0);
+                node.sends(&sim, &member, &join);
+                node.sends(&sim, &member, &frame(0, true));
+                sim.advance_ms(params(7).lease_ms + 1_000);
+                sim.rest(&member);
+                assert_eq!(member.group_member_zids().len(), 0, "CONTROL: {case}");
+                for number in came {
+                    node.sends(&sim, &member, &frame(*number, true));
+                }
+                let refused = came.len() as u64;
+                assert_eq!(unread(&member), (0, refused), "CONTROL: {case}");
+                let join = node.join(next, 0);
+                node.sends(&sim, &member, &join);
+                assert_eq!(unread(&member), (missed, refused), "{case}");
+                node.sends(&sim, &member, &frame(next, true));
+                assert_eq!(unread(&member), (missed, refused), "read behind it, {case}");
+                SessionDrive::close(&*member);
+            }
+        });
+    }
 }
