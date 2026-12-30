@@ -1859,4 +1859,34 @@ mod tests {
                     + unmet
         );
     }
+
+    /// The handle of the buffer borrowed for what waits for a JOIN costs a group less than its
+    /// members' chains give back by lengths of half a word: a group of three rows is smaller than one
+    /// that borrows none and whose chains hold their lengths in whole words, and one of two no
+    /// larger. Turned red by a chain whose lengths take a word each (`ChainLen`), or by a room of the
+    /// group's own (`MemberRejoin::unmet`).
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_group_is_smaller_than_one_of_whole_lengths_that_borrows_none() {
+        use crate::byte_cells::ByteBuf;
+        use crate::chain_staging::LentChain;
+        use core::mem::size_of;
+
+        type Staging = LentStaging<4, CAP>;
+        /// A chain's buffer, its length and what it reserved, in a word each.
+        type Whole = (ByteBuf, usize, usize);
+
+        const fn whole<const ROWS: usize>() -> usize {
+            size_of::<[PeerRejoin<Whole>; ROWS]>() + size_of::<Staging>() + size_of::<usize>()
+        }
+        const fn now<const ROWS: usize>() -> usize {
+            size_of::<[PeerRejoin<LentChain>; ROWS]>() + size_of::<MemberRejoin<4, CAP, Staging>>()
+        }
+        assert_eq!(
+            size_of::<LentChain>() + size_of::<usize>(),
+            size_of::<Whole>()
+        );
+        assert!(now::<3>() < whole::<3>());
+        assert!(now::<2>() <= whole::<2>());
+    }
 }
