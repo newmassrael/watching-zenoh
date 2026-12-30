@@ -3409,10 +3409,9 @@ fn goes_beside<C: ClockSource + 'static, D: ?Sized + DynSink>(
         #[cfg(not(feature = "group"))]
         Delta::Interest(interest) => rest(interest.suffix),
         #[cfg(feature = "group")]
-        Delta::Filter { links, .. } => match links {
-            Some(links) => rest(links.suffix),
-            None => return false,
-        },
+        Delta::Filter {
+            links: Some(links), ..
+        } => rest(links.suffix),
         Delta::EntityGone { kind, names, .. } => actions.retraction_text(*kind, *names),
         Delta::InterestEnds { .. } => 0,
         _ => return false,
