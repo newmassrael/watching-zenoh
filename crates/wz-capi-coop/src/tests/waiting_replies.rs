@@ -1927,12 +1927,14 @@ fn a_reply_a_driving_program_makes_again_is_not_lost() {
     }
 }
 
-/// The close of a session over the host's stream writes each reply that was told taken, and the end
-/// of the answer, whoever drives the session: a stream full as it begins takes them once its peer
-/// reads again, within the close's wait for room. One whose peer reads no more holds the close for that wait
-/// once and is waited for no more, and each reply it never took is counted lost. Turned red by a
-/// close that offers such a link what it holds once (`Session::room_comes`, `Session::drain_links`),
-/// that leaves what it is owed past that, or that counts none of it (`Session::leave_unwritten`).
+/// Scene C of a close behind a full link: the close of a session over the host's stream writes each reply
+/// that was told taken, and the end of the answer, whoever drives the session: a stream full as it
+/// begins takes them once its peer reads again, long past a send's wait for room. One whose peer reads
+/// no more holds the close for a link's linger at most, once, and is waited for no more, and each reply
+/// it never took is counted lost. Turned red by a close that offers such a link what it holds once
+/// (`Session::room_comes`, `Session::drain_links`) or for as long as a send waits
+/// (`Session::close_wait_us`), that leaves what it is owed past that, or that counts none of it
+/// (`Session::leave_unwritten`).
 #[cfg(all(
     feature = "app-transport",
     feature = "link-facts",
@@ -1943,6 +1945,8 @@ fn a_close_waits_for_a_hosts_full_link_and_writes_every_reply_it_took() {
     use super::queryable::reply_kept;
     /// The bytes of a reply a batch holds several of, so a full link takes some.
     const SHORT: usize = 300;
+    const READS_US: u64 = 40 * WAIT_US;
+    const LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
     for (driven, reads_again) in [(false, true), (true, true), (false, false), (true, false)] {
         each_seed(|seed| {
             let case = format!("driven {driven}, reads again {reads_again}, seed {seed:#x}");
@@ -1973,7 +1977,10 @@ fn a_close_waits_for_a_hosts_full_link_and_writes_every_reply_it_took() {
             sim.spend_idle_waits();
             let from_us = sim.clock().now_us();
             if reads_again {
-                sim.room_again_at(STAND_IN_AT, from_us + WAIT_US / 2);
+                sim.room_again_at(STAND_IN_AT, from_us + READS_US);
+            } else {
+                // It hangs, and so does not end the link once the session's own lease is over.
+                router.freeze();
             }
             let counted = Arc::new(std::sync::OnceLock::new());
             let into = Arc::clone(&counted);
@@ -1993,7 +2000,9 @@ fn a_close_waits_for_a_hosts_full_link_and_writes_every_reply_it_took() {
             let (came, _, ended) = heard_of(&router, RID);
             let of = (took, refused, spent_us, counted.get());
             assert_eq!((came, ended), (heard, ends), "{case}: {of:?}");
-            assert!(spent_us < 2 * WAIT_US, "{case}: {spent_us}");
+            let least_us = if reads_again { READS_US } else { WAIT_US };
+            let waited = least_us..=LINGER_US + WAIT_US;
+            assert!(waited.contains(&spent_us), "{case}: {spent_us}");
             // One refused with no wait of the call's own is lost with its row, which goes past this
             // look unless its answer's end left.
             let waited = cfg!(feature = "threads") && !driven;
