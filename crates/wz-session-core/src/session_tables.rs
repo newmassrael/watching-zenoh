@@ -9476,16 +9476,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cold]
     #[inline(never)]
     pub fn miss_replies(&self, at: usize, member: Option<&[u8]>, sender: u64) {
-        use crate::get_legs::LegColumn;
-        #[cfg(not(feature = "session-multicast"))]
-        let _ = sender;
         let mut cursor = 0;
         while let Some((_, row)) = self.next_kept_pending_get(&mut cursor) {
-            #[cfg(feature = "session-multicast")]
-            let over = row.members_over.has(sender) && row.owed.is_first_group(at);
-            #[cfg(not(feature = "session-multicast"))]
-            let over = false;
-            if !over && row.owed.owes(at) && row.answered_by(member) {
+            if row.owes_from(at, sender) && row.answered_by(member) {
                 Self::cut_get(row, GetFate::Holed);
             }
         }
@@ -10045,7 +10038,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// What the queries of `owner` have of the answer of the face at place `at`
+    /// What the queries of `owner` have of the answer of the face at place `at`, or of the member of a
+    /// group there whose records are handed under the tag `sender` (0 for a link's peer)
     /// ([`FaceHeard`]). Where a call holds it up, that call's end answers
     /// [`Finish::Again`](crate::row_callback::Finish::Again), so its maker walks what waited
     /// ([`Self::take_waiting`]) and the owner may ask again after. A get that ended but was not taken
@@ -10053,15 +10047,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "storage-profile")]
     #[cold]
     #[inline(never)]
-    pub fn heard_of_face(&mut self, owner: GetsOwner, at: usize) -> FaceHeard {
-        use crate::get_legs::LegColumn;
+    pub fn heard_of_face(&mut self, owner: GetsOwner, at: usize, sender: u64) -> FaceHeard {
         let lend = self.held_lend();
         let (mut cursor, mut heard) = (0, FaceHeard::Whole);
         while let Some((_, row)) = self.next_kept_pending_get(&mut cursor) {
             if row.owner != Some(owner) || !row.is_query() {
                 continue;
             }
-            if row.fate() != GetFate::Standing || row.owed.owes(at) || row.lacks_some() {
+            if row.fate() != GetFate::Standing || row.owes_from(at, sender) || row.lacks_some() {
                 return FaceHeard::InPart;
             }
             if <F::Latch as RowLatch>::OTHER_THREADS {

@@ -1254,6 +1254,261 @@ fn a_members_lost_answer_is_asked_for_again_once_it_falls_silent() {
     });
 }
 
+/// A member of a group that publishes on `demo/data` and keeps what it puts, numbered from 0, in the
+/// cache its queryable answers a history from.
+#[cfg(all(
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+struct CachingMember {
+    session: EngineHold<super::group_stack::WorldMember>,
+    store: wz_ext_pubsub::advanced_cache::CacheStore,
+    /// How many times its cache was asked.
+    asked: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(all(
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+impl CachingMember {
+    const ZID: [u8; 4] = [1; 4];
+
+    /// `session`, the member 1 of its group, its cache holding the `held` first values.
+    fn new(session: &EngineHold<super::group_stack::WorldMember>, held: u32) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheStore};
+        let mut node = String::new();
+        wz_ext_pubsub::advanced_contract::AdvancedContract::default()
+            .write_zid(&Self::ZID, &mut node);
+        let cache = wz_ext_pubsub::advanced_ke::publisher_adv_ke("demo/data", &node, "7", None);
+        let member = Self {
+            session: session.clone(),
+            store: CacheStore::new(CacheConfig {
+                max_samples: 100,
+                ..CacheConfig::default()
+            }),
+            asked: Arc::new(AtomicUsize::new(0)),
+        };
+        for number in 0..held {
+            member.retains(number);
+        }
+        let (count, answers) = (member.asked.clone(), member.store.query_handler(|| 0));
+        let answers = crate::tests::answering(session, move |query, out| {
+            count.fetch_add(1, SeqCst);
+            answers(query, out)
+        });
+        session
+            .declare_entity_on_wire(
+                &cache,
+                wz_capi_port::WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    wz_session_core::locality::Locality::Remote,
+                    false,
+                    false,
+                    answers,
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        member
+    }
+
+    fn retains(&self, number: u32) -> wz_session_core::sample::SourceInfo {
+        use wz_session_core::sample::{SampleKind, SourceInfo, TimestampHint};
+        let source = SourceInfo::new(&Self::ZID, 7, number);
+        self.store.retain(
+            wz_ext_pubsub::advanced_cache::SampleBody::of(
+                "demo/data",
+                &number.to_le_bytes(),
+                SampleKind::Put,
+            ),
+            Some(source.view()),
+            &TimestampHint::new(100 + u64::from(number), &Self::ZID).unwrap(),
+        );
+        source
+    }
+
+    /// Put the value `number`, and keep it.
+    fn puts(&self, number: u32) {
+        let options = wz_session_core::publish_options::PublishOptions::put()
+            .with_locality(wz_session_core::locality::Locality::Remote)
+            .with_source_info(self.retains(number));
+        let payload = number.to_le_bytes();
+        self.session
+            .publish_on_wire_all(
+                "demo/data",
+                &wz_capi_port::WireKey::literal(),
+                &payload,
+                &options,
+            )
+            .expect("a put the group carries");
+    }
+
+    fn times_asked(&self) -> usize {
+        self.asked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// A subscriber of `session` on `demo/data` with a history, and the numbers it hears.
+#[cfg(all(
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[allow(clippy::type_complexity)]
+fn hears_numbers(
+    session: &EngineHold<super::group_stack::WorldMember>,
+) -> (
+    EngineSubscriber<EngineHold<super::group_stack::WorldMember>>,
+    Arc<Mutex<Vec<u32>>>,
+) {
+    let heard: Arc<Mutex<Vec<u32>>> = Arc::default();
+    let into = heard.clone();
+    let subscriber = EngineSubscriber::declare(
+        session,
+        "demo/data",
+        AdvancedSubscriberOptions::default().with_history(HistoryConfig::new()),
+        move |sample| {
+            let number =
+                sample.with_view(|view| u32::from_le_bytes(view.payload[..4].try_into().unwrap()));
+            into.lock().unwrap().push(number);
+        },
+    )
+    .expect("the subscriber declares on the cooperative engine");
+    (subscriber, heard)
+}
+
+/// In a group with a member that stopped, what another member's cache answered for its history is handed
+/// on as that member's Final comes, and each value it puts from then on as it is put, the history
+/// asked for once more meanwhile or not: the get is out still, as the member that stopped owes its
+/// Final, and holds back nothing but what that one would say. The CONTROLs are the get, out as each
+/// value is handed on, and the member that stopped, which the group lists still. Turned red by a
+/// member's Final that tells the subscriber nothing (`ControlParts::end_get_leg`), or by an engine that
+/// says of no member that it answered (`Session::node_answered`).
+#[cfg(all(
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_member_that_stopped_holds_back_nothing_of_another() {
+    use super::group_stack::{member_config, Network, Turns, GROUP};
+    use wz_capi_port::{PeerLists, SessionDrive};
+    /// The values the cache holds as it is asked.
+    const HELD: u32 = 3;
+    /// A question and its answer in the world, well under the time an answer falls silent at.
+    const ANSWERS_MS: u64 = 60;
+    /// The member that stops, by the order the members open in.
+    const STOPS: usize = 2;
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let members = [1u8, 2, 3].map(|id| {
+            turns
+                .open(&network, id, member_config(id, GROUP))
+                .expect("the member joins")
+        });
+        turns.until("each member to list the others", || {
+            members.iter().all(|m| m.group_member_zids().len() == 2)
+        });
+        let publisher = CachingMember::new(&members[0], HELD);
+        turns.for_ms(200);
+        let (_subscriber, heard) = hears_numbers(&members[1]);
+        let heard_to = |number: u32, asked: usize| {
+            assert_eq!(publisher.times_asked(), asked, "CONTROL: {number}");
+            let listed = members[1].group_member_zids().len();
+            assert_eq!(listed, 2, "CONTROL: it is a member still, {number}");
+            let settled = members[1].is_settled();
+            assert!(!settled, "CONTROL: the get is out, {number}");
+            assert_eq!(*heard.lock().unwrap(), (0..=number).collect::<Vec<_>>());
+        };
+        turns.for_ms_without(STOPS, ANSWERS_MS);
+        heard_to(HELD - 1, 1);
+        publisher.puts(HELD);
+        turns.for_ms_without(STOPS, ANSWERS_MS);
+        heard_to(HELD, 1);
+        let silence_ms = u64::from(members[1].silence_ms());
+        turns.for_ms_without(STOPS, silence_ms);
+        heard_to(HELD, 2);
+        publisher.puts(HELD + 1);
+        turns.for_ms_without(STOPS, ANSWERS_MS);
+        heard_to(HELD + 1, 2);
+        turns.for_ms_without(STOPS, 20_000);
+        let each_once: Vec<u32> = (0..HELD + 2).collect();
+        assert_eq!(*heard.lock().unwrap(), each_once);
+        for member in &members {
+            SessionDrive::close(&**member);
+        }
+    });
+}
+
+/// A member that came to the group after its history was asked for is not taken to have answered what it
+/// was not asked: the value it puts waits for the history asked for once more, whose values are handed on
+/// before it. The CONTROL is the value, held until then. Turned red by a member that owes a get nothing,
+/// as it came after it, taken as one that gave all of its answer (`Session::node_answered`).
+#[cfg(all(
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_member_that_came_after_the_question_is_not_taken_as_heard() {
+    use super::group_stack::{member_config, Network, Turns, GROUP};
+    use wz_capi_port::{PeerLists, SessionDrive};
+    const HELD: u32 = 3;
+    const ANSWERS_MS: u64 = 60;
+    /// The member that stops, by the order the members open in.
+    const STOPS: usize = 1;
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let joins = |id: u8| {
+            turns
+                .open(&network, id, member_config(id, GROUP))
+                .expect("the member joins")
+        };
+        let (second, stopped) = (joins(2), joins(3));
+        turns.until("each member to list the other", || {
+            second.group_member_zids().len() == 1 && stopped.group_member_zids().len() == 1
+        });
+        let (_subscriber, heard) = hears_numbers(&second);
+        turns.for_ms_without(STOPS, ANSWERS_MS);
+        let first = joins(1);
+        let publisher = CachingMember::new(&first, HELD);
+        turns.for_ms_without(STOPS, 300);
+        assert_eq!(second.group_member_zids().len(), 2, "CONTROL: it came");
+        publisher.puts(HELD);
+        turns.for_ms_without(STOPS, ANSWERS_MS);
+        assert_eq!(publisher.times_asked(), 0, "CONTROL: it came later");
+        assert_eq!(*heard.lock().unwrap(), [], "CONTROL: held");
+        turns.for_ms_without(STOPS, u64::from(second.silence_ms()));
+        assert_eq!(publisher.times_asked(), 1);
+        let in_order: Vec<u32> = (0..=HELD).collect();
+        assert_eq!(*heard.lock().unwrap(), in_order);
+        for member in [&first, &second, &stopped] {
+            SessionDrive::close(&**member);
+        }
+    });
+}
+
 /// The subscriber of a group whose network loses a datagram in a hundred, and hands another on behind
 /// the next, hears every value once and in order, and each soon after it was put: what the answer to
 /// its history lost, or a live value did, is asked for again a second after the last word of it, not

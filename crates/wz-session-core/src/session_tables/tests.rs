@@ -6578,6 +6578,8 @@ fn a_face_is_heard_apart_from_every_other() {
     const HEARD: usize = 3;
     const SILENT: usize = 5;
     const LOST: usize = 7;
+    /// The tag of a link's peer.
+    const LINK: u64 = 0;
     let mut tables = keys_open(latched_tables());
     let place = 7u32;
     let column = GetsOwner::of_column(&place, 100);
@@ -6611,18 +6613,21 @@ fn a_face_is_heard_apart_from_every_other() {
     );
     let program = ask(&mut tables, None);
     assert!(tables.is_columns_query(first) && !tables.is_columns_query(program));
-    assert_eq!(tables.heard_of_face(column, HEARD), FaceHeard::InPart);
+    assert_eq!(tables.heard_of_face(column, HEARD, LINK), FaceHeard::InPart);
     assert_eq!(tables.answer_leg(first, HEARD), Some(LegEnded::Owed));
     assert_eq!(
-        tables.heard_of_face(column, HEARD),
+        tables.heard_of_face(column, HEARD, LINK),
         FaceHeard::InPart,
         "it owes the other"
     );
     assert_eq!(tables.answer_leg(second, HEARD), Some(LegEnded::Owed));
-    assert_eq!(tables.heard_of_face(column, HEARD), FaceHeard::Whole);
+    assert_eq!(tables.heard_of_face(column, HEARD, LINK), FaceHeard::Whole);
     tables.lose_face_legs(LOST);
-    assert_eq!(tables.heard_of_face(column, HEARD), FaceHeard::Whole);
-    assert_eq!(tables.heard_of_face(column, SILENT), FaceHeard::InPart);
+    assert_eq!(tables.heard_of_face(column, HEARD, LINK), FaceHeard::Whole);
+    assert_eq!(
+        tables.heard_of_face(column, SILENT, LINK),
+        FaceHeard::InPart
+    );
 
     let admit = |tables: &mut LatchedTables| {
         let reply = ReplyRef::new(0, "k", ReplyKind::Put, b"1");
@@ -6631,7 +6636,10 @@ fn a_face_is_heard_apart_from_every_other() {
     let ReplyAdmitted::Passed(Some(call)) = admit(&mut tables) else {
         panic!("CONTROL: no call runs, so the reply is handed at once");
     };
-    assert_eq!(tables.heard_of_face(column, HEARD), FaceHeard::BehindACall);
+    assert_eq!(
+        tables.heard_of_face(column, HEARD, LINK),
+        FaceHeard::BehindACall
+    );
     assert!(matches!(admit(&mut tables), ReplyAdmitted::Held));
     // SAFETY: as in [`ended`].
     assert_eq!(
@@ -6639,16 +6647,22 @@ fn a_face_is_heard_apart_from_every_other() {
         crate::row_callback::Finish::Again,
         "one waits"
     );
-    assert_eq!(tables.heard_of_face(column, HEARD), FaceHeard::BehindACall);
+    assert_eq!(
+        tables.heard_of_face(column, HEARD, LINK),
+        FaceHeard::BehindACall
+    );
     let waited = tables.take_waiting().expect("the one that waited");
-    assert_eq!(tables.heard_of_face(column, HEARD), FaceHeard::BehindACall);
+    assert_eq!(
+        tables.heard_of_face(column, HEARD, LINK),
+        FaceHeard::BehindACall
+    );
     // SAFETY: as above, and the row lent is read no more.
     unsafe {
         let end = waited.call.finish();
         assert_eq!(end, crate::row_callback::Finish::Again, "asked beside it");
         waited.held.give_back();
     }
-    assert_eq!(tables.heard_of_face(column, HEARD), FaceHeard::Whole);
+    assert_eq!(tables.heard_of_face(column, HEARD, LINK), FaceHeard::Whole);
 }
 
 /// Nothing a face answered is whole to a column whose query lacks a part of an answer, a face not asked
@@ -6658,6 +6672,8 @@ fn a_face_is_heard_apart_from_every_other() {
 #[test]
 fn a_part_of_an_answer_lost_is_not_hidden_by_a_link_lost_before() {
     use crate::get_legs::LegOwes;
+    /// The tag of a link's peer.
+    const LINK: u64 = 0;
     let place = 7u32;
     let column = GetsOwner::of_column(&place, 100);
     for lost in [false, true] {
@@ -6693,7 +6709,7 @@ fn a_part_of_an_answer_lost_is_not_hidden_by_a_link_lost_before() {
         } else {
             FaceHeard::Whole
         };
-        assert_eq!(tables.heard_of_face(column, 3), heard);
+        assert_eq!(tables.heard_of_face(column, 3, LINK), heard);
         assert_eq!(tables.answer_leg(get, 5), Some(LegEnded::Over));
         assert_eq!(
             tables.kept_pending_get(get).map(|row| row.fate()),
@@ -7004,6 +7020,64 @@ fn a_members_loss_cuts_the_gets_it_owes_alone() {
         told,
         [[false, may], [false, may], [may, may], [may, may]],
         "of the get asked first and of the one after"
+    );
+}
+
+/// What a member of a group answered a column is told apart from what the others owe it: whole at its own
+/// Final, while its group owes for one that says nothing. A member past those a row tells apart, and one
+/// of a second group, is heard as its whole group is. Turned red by a group read as one answerer
+/// (`GetRow::owes_from`).
+#[cfg(all(feature = "storage-profile", feature = "session-multicast"))]
+#[test]
+fn a_groups_member_is_heard_apart_from_the_others() {
+    use crate::get_legs::LegOwes;
+    /// The rows of the group's members are counted from one.
+    const HEARD: u64 = 1;
+    const SILENT: u64 = 2;
+    const FAR: u64 = 8 * crate::session_tables::get_row::MEMBERS_OVER_BYTES as u64 + 1;
+    const SECOND_GROUP: usize = ASKED_AT + 1;
+    let place = 7u32;
+    let column = GetsOwner::of_column(&place, 100);
+    let mut tables = keys_open(latched_tables());
+    let get = tables
+        .reserve_get(&PendingGetAsk {
+            kind: GetKind::Query,
+            accept: ReplyAcceptance::Any,
+            mode: ConsolidationMode::None,
+            deadline: u64::MAX,
+        })
+        .unwrap()
+        .fill(
+            latched(1),
+            false,
+            Some(column),
+            &[],
+            #[cfg(feature = "pubsub-ts-stack")]
+            None,
+        )
+        .0
+        .handle;
+    for at in [ASKED_AT, SECOND_GROUP] {
+        assert!(tables.owe_leg(get, at, LegOwes::Members(3)));
+    }
+    let heard = |tables: &mut LatchedTables, at| {
+        [HEARD, SILENT, FAR].map(|member| tables.heard_of_face(column, at, member))
+    };
+    assert_eq!(heard(&mut tables, ASKED_AT), [FaceHeard::InPart; 3]);
+    for (at, member) in [(ASKED_AT, HEARD), (ASKED_AT, FAR), (SECOND_GROUP, HEARD)] {
+        tables.end_member(get, at, member);
+        assert_eq!(tables.answer_leg(get, at), Some(LegEnded::Owed));
+    }
+    assert_eq!(
+        heard(&mut tables, ASKED_AT),
+        [FaceHeard::Whole, FaceHeard::InPart, FaceHeard::InPart]
+    );
+    assert_eq!(heard(&mut tables, SECOND_GROUP), [FaceHeard::InPart; 3]);
+    assert_eq!(tables.answer_leg(get, ASKED_AT), Some(LegEnded::Owed));
+    assert_eq!(
+        heard(&mut tables, ASKED_AT),
+        [FaceHeard::Whole; 3],
+        "all said"
     );
 }
 
