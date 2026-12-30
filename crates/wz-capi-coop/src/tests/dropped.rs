@@ -604,7 +604,7 @@ fn told_of_a_long_reply(
 }
 
 /// A reply on a key named by an id the session holds no key of is told to its get as a reply lost,
-/// before its end and after the reply beside it, which is handed. Turned red by a reply let go of as
+/// before its end and after the reply beside it, which is handed, and the log says the number. Turned red by a reply let go of as
 /// it is read with its get told nothing (`Session::hand_reply`), which takes what is left for the
 /// whole answer.
 #[test]
@@ -628,6 +628,9 @@ fn a_reply_on_a_key_the_session_cannot_read_is_told_to_its_get() {
         sim.unname_next(keys[0]);
         let lost = (ReplyKind::Err, String::new(), b"Reply lost".to_vec());
         assert_eq!(answers(), [put(keys[1]), lost]);
+        let told = warnings::take();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("on key number"), "{told:?}");
         answers_on(&sim, &engine);
     });
 }
