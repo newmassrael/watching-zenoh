@@ -688,10 +688,16 @@ impl NodeDebt {
     const WHY_RETURNED: u8 = 1 << 3;
     /// The bit of a member that stood before this session joined.
     const WHY_JOINED: u8 = 1 << 4;
-    /// Beside [`Self::WHY_RETURNED`]: it sent something reliably where this node did not hear since
-    /// its loss, or it is of another life, so it may have taken back what its loss told gone.
+    /// The bit of a member that may have said something where this node did not hear: taken a token
+    /// back, or declared one.
     const WHY_GAPPED: u8 = 1 << 5;
-    const WHY: u8 = Self::WHY_RETURNED | Self::WHY_JOINED | Self::WHY_GAPPED;
+    /// The bit of a member that goes on in the life it was heard in ahead of that: it stood all the
+    /// while, or was let go of and [`PeerSlot::resumes`]. One in any other life says its tokens itself
+    /// as it opens.
+    const WHY_GOES_ON: u8 = 1 << 6;
+    /// Those of a member that stands, a number of which was lost.
+    const WHY_LOST: u8 = Self::WHY_GAPPED | Self::WHY_GOES_ON;
+    const WHY: u8 = Self::WHY_RETURNED | Self::WHY_JOINED | Self::WHY_GAPPED | Self::WHY_GOES_ON;
     /// The bit of a debt a node that stands has: one with none is of no node.
     const TAKEN: u8 = 1 << 7;
     /// The bits of how many beats are left: 0 of a node that had all of them, or that is asked for
@@ -711,8 +717,9 @@ impl NodeDebt {
     /// more, which no number of answers ends, so the group is asked once more in their stead.
     #[cfg(feature = "liveliness-subscriber")]
     const HISTORIES: u8 = 7;
-    /// Beside their number: some of them had no answer, so the group's asks are for the node's tokens
-    /// too until it ended its answer to one.
+    /// Beside their number: some of them had no answer, or the ask for what it said of its tokens since
+    /// its loss had none ([`Self::is_unread`]), so the group's asks are for the node's tokens too until
+    /// it ended its answer to one.
     #[cfg(feature = "liveliness-subscriber")]
     const IN_VAIN: u8 = 1 << 7;
     /// Beside them: it has yet to end its answer to the ask for the members' tokens made ahead of the
@@ -727,6 +734,14 @@ impl NodeDebt {
     /// It ended an answer to one such ask at least, so it reads them: one it ends no answer to is lost.
     #[cfg(feature = "liveliness-subscriber")]
     const KNOWS: u8 = 1 << 5;
+    /// The first JOIN heard of it stated a number past 0, as that of a node that counts from any number
+    /// does and of one met late: while it holds no token it may leave the group for an ask of the tokens
+    /// that stand ([`MulticastDispatcher::next_shy`]).
+    #[cfg(feature = "liveliness-subscriber")]
+    const LATE: u8 = 1 << 6;
+    /// What the node showed of what it reads, in the life it is in: kept past a loss it goes on after.
+    #[cfg(feature = "liveliness-subscriber")]
+    const KIND: u8 = Self::KNOWS | Self::LATE;
     /// The bit of a node whose address that ended last was quiet since the node was met at another
     /// ([`MulticastDispatcher::moved_to`]).
     const MOVED: u8 = 1 << 6;
@@ -761,12 +776,15 @@ impl NodeDebt {
     const fn new(why: Owes) -> Self {
         let (state, beats) = match why {
             Owes::Nothing => (Self::NONE, 0),
-            Owes::Returned { gapped: false } => (Self::OWED | Self::WHY_RETURNED, Self::NOW),
-            Owes::Returned { gapped: true } => (
-                Self::OWED | Self::WHY_RETURNED | Self::WHY_GAPPED,
-                Self::NOW,
-            ),
-            Owes::Missed => (Self::OWED, Self::NOW),
+            Owes::Returned { goes_on, gapped } => {
+                let goes_on = if goes_on { Self::WHY_GOES_ON } else { 0 };
+                let gapped = if gapped { Self::WHY_GAPPED } else { 0 };
+                (
+                    Self::OWED | Self::WHY_RETURNED | goes_on | gapped,
+                    Self::NOW,
+                )
+            }
+            Owes::Missed => (Self::OWED | Self::WHY_GAPPED, Self::NOW),
             // Asked for as this session joined, so this JOIN is the one ahead of the answer.
             Owes::Stood { missed: false, .. } | Owes::Stood { opening: true, .. } => {
                 (Self::OWED | Self::WHY_JOINED, 0)
@@ -786,11 +804,13 @@ impl NodeDebt {
     /// The node was met at one address more, by a JOIN that says it had sent something reliably
     /// before it (`missed`) or nothing: it is asked for what it declares.
     fn moved(&self, missed: bool) {
+        // The life met there may be another.
+        let why = self.why() & !Self::WHY_GOES_ON;
         let why = match self.at() {
-            _ if missed => self.why() & !Self::WHY_JOINED,
-            Self::NONE | Self::HEARD => 0,
-            Self::OWED if self.why() == Self::WHY_JOINED => 0,
-            _ => self.why(),
+            _ if missed => why & !Self::WHY_JOINED | Self::WHY_GAPPED,
+            Self::NONE | Self::HEARD => Self::WHY_GAPPED,
+            Self::OWED if why == Self::WHY_JOINED => Self::WHY_GAPPED,
+            _ => why,
         };
         self.set(Self::HOLED, why);
         self.has(Self::NOW, true);
@@ -884,8 +904,8 @@ impl NodeDebt {
         self.owed() || self.owes_histories()
     }
 
-    /// Whether it owes the tokens that stand to a subscriber whose ask for them it ended no answer to
-    /// ([`Self::asked_in_vain`]).
+    /// Whether it owes the tokens that stand: it ended no answer to a subscriber's ask for them, or to the
+    /// one for what it said of them since its loss ([`Self::asked_in_vain`]).
     fn owes_tokens(&self) -> bool {
         #[cfg(feature = "liveliness-subscriber")]
         let in_vain = self.has_word(Self::IN_VAIN);
@@ -899,7 +919,7 @@ impl NodeDebt {
     /// asked for by the subscribers, and one that returned and sent nothing meanwhile had its own told
     /// again.
     fn may_have_said(&self) -> bool {
-        (self.owed() || self.at() == Self::LOST) && (self.why() == 0 || self.is_gapped())
+        (self.owed() || self.at() == Self::LOST) && self.is_gapped()
     }
 
     /// The group is asked for the members' tokens, ahead of the ask noted last.
@@ -923,6 +943,27 @@ impl NodeDebt {
         #[cfg(not(feature = "liveliness-subscriber"))]
         let told = false;
         told
+    }
+
+    /// Whether an ask of the tokens that stand may have it leave the group while it holds none: it began
+    /// past 0, and ended no answer to an ask no such node reads.
+    fn is_shy(&self) -> bool {
+        #[cfg(feature = "liveliness-subscriber")]
+        let shy = self.has_word(Self::LATE) && !self.has_word(Self::KNOWS);
+        #[cfg(not(feature = "liveliness-subscriber"))]
+        let shy = false;
+        shy
+    }
+
+    /// Whether it goes on in the life it may have said something of its tokens in where this node did not
+    /// hear, and has yet to show that it reads the ask for them it had: the tokens that stand are to be
+    /// asked for by one that every node reads.
+    #[cfg(feature = "liveliness-subscriber")]
+    fn is_unread(&self) -> bool {
+        self.why() & Self::WHY_LOST == Self::WHY_LOST
+            && self.owed()
+            && self.has_word(Self::ASKED)
+            && !self.has_word(Self::KNOWS | Self::IN_VAIN)
     }
 
     /// Whether that ask or its answer was lost: it ended none, and reads such an ask.
@@ -1016,15 +1057,19 @@ impl NodeDebt {
     /// Something the member declared is not held whole. Of one that returned and has yet to answer it may
     /// be the end of a token its return told again.
     fn unheard(&self) {
-        if self.owed() && self.returned() {
-            self.set(self.at(), self.why() | Self::WHY_GAPPED);
-        }
-        match self.at() {
-            Self::OWED => self.step(Self::OWED, Self::HOLED),
+        let (step, why) = match self.at() {
+            Self::OWED | Self::HOLED => (Self::HOLED, self.why()),
             // Lost of a member that stands, whatever it was owed for before.
-            Self::NONE | Self::HEARD => self.set(Self::LOST, 0),
-            _ => {}
-        }
+            Self::NONE | Self::HEARD => (Self::LOST, 0),
+            at => (at, self.why()),
+        };
+        self.set(step, why | Self::WHY_LOST);
+    }
+
+    /// What was lost of the member may have been the end of the life it was heard in: what it says now
+    /// is asked for as of any it is met in.
+    fn leapt(&self) {
+        self.set(self.at(), self.why() & !Self::WHY_GOES_ON);
     }
 
     /// What the node said at an address that ended is held as said at one it stands at still, or by an
@@ -1033,7 +1078,7 @@ impl NodeDebt {
     fn handed_on(&self) {
         let why = match self.at() {
             Self::OWED | Self::HOLED => self.why(),
-            _ => 0,
+            _ => Self::WHY_GAPPED,
         };
         self.set(Self::HOLED, why);
     }
@@ -1042,6 +1087,9 @@ impl NodeDebt {
     /// asked for with the group's next, until it ended an answer to that.
     #[cfg(feature = "liveliness-subscriber")]
     fn asked_in_vain(&self) {
+        if self.is_unread() {
+            self.set_word(0, Self::IN_VAIN);
+        }
         if !self.owes_histories() {
             return;
         }
@@ -1053,12 +1101,40 @@ impl NodeDebt {
         }
     }
 
-    /// The member began again at its address, and declares what it says from here on alone. `doubted`
-    /// is whether it may have gone on instead.
-    fn began_again(&self, doubted: bool) {
+    /// The member began again at its address, and declares what it says from here on alone, its tokens
+    /// as it opens. `doubted` is whether it may have gone on instead, and `missed` whether it sent
+    /// something ahead of the JOIN that says so.
+    fn began_again(&self, doubted: bool, missed: bool) {
         self.has(Self::DOUBTED, doubted);
         self.lost();
+        self.leapt();
         self.step(Self::LOST, Self::HOLED);
+        // The asks its life before owed an answer to ended with that one.
+        #[cfg(feature = "liveliness-subscriber")]
+        self.set_word(Self::HISTORIES | Self::IN_VAIN, 0);
+        if !doubted {
+            self.shows(missed);
+        }
+    }
+
+    /// The node was met in a life of which no other word was heard, by a JOIN that says it had sent
+    /// something ahead of it (`missed`) or nothing.
+    fn shows(&self, missed: bool) {
+        #[cfg(feature = "liveliness-subscriber")]
+        self.set_word(Self::KIND, if missed { Self::LATE } else { 0 });
+        #[cfg(not(feature = "liveliness-subscriber"))]
+        let _ = missed;
+    }
+
+    /// The node is the one of `before`, in the life that showed what stands there of it.
+    fn shows_as(&self, before: &Self) {
+        #[cfg(feature = "liveliness-subscriber")]
+        {
+            let shown = before.histories.load(Ordering::Relaxed) & Self::KIND;
+            self.set_word(Self::KIND, shown);
+        }
+        #[cfg(not(feature = "liveliness-subscriber"))]
+        let _ = before;
     }
 
     /// The group was asked, for the members' `tokens` that stand too or not. Whether it is the first ask
@@ -1090,7 +1166,12 @@ impl NodeDebt {
         if self.is(Self::NOW) {
             return false;
         }
-        let whole = self.at() == Self::OWED && !left();
+        // One that ends the answer behind none to the ask for its tokens reads no such ask.
+        #[cfg(feature = "liveliness-subscriber")]
+        let unread = !tokens && self.at() == Self::OWED && self.is_unread();
+        #[cfg(not(feature = "liveliness-subscriber"))]
+        let unread = false;
+        let whole = self.at() == Self::OWED && !unread && !left();
         let to = if whole { Self::HEARD } else { Self::HOLED };
         if whole {
             // The beats of a subscriber's ask go on.
@@ -1111,7 +1192,7 @@ impl NodeDebt {
         }
         // It answers in the turn of the asks: what it says from here on is of none.
         #[cfg(feature = "liveliness-subscriber")]
-        self.set_word(Self::ASKED, 0);
+        self.set_word(Self::ASKED, if unread { Self::IN_VAIN } else { 0 });
         self.step(Self::OWED, to);
         whole
     }
@@ -1775,9 +1856,10 @@ enum Owes {
     Nothing,
     /// It joined after this session, and had sent something by the JOIN it is met by.
     Missed,
-    /// It had been let go of while it stood: `gapped` where it is not known to have sent nothing
-    /// reliably since what was heard of it last.
-    Returned { gapped: bool },
+    /// It had been let go of while it stood: whether it goes on in that life ([`PeerSlot::resumes`]),
+    /// and whether it sent something reliably where this node did not hear, since it was heard last or,
+    /// in another life, by the JOIN it is met by.
+    Returned { goes_on: bool, gapped: bool },
     /// It stood before this session joined, which asked its group as it did. `missed` where it had
     /// sent something by the JOIN it is met by, which one that joined with this session had not, and
     /// `opening` where no ask was made since that one, whose answer has the tokens it holds.
@@ -2030,13 +2112,33 @@ impl<W: MemberRow> PeerSlot<W> {
         self.back(sn_res, sent) <= ring >> 1
     }
 
+    /// The most frames a member goes on past the number heard of it last in one life: one each
+    /// millisecond of a silence of six leases of ten seconds. A node that begins again may count from
+    /// any number (`io/zenoh-transport/src/multicast/establishment.rs` @
+    /// `reliable: prng.gen_range(0..=max),`), of which one in 4096 lies as near on the ring of 28 bits
+    /// and one in two in its half.
+    const FRAMES_UNHEARD: u32 = 1 << 16;
+
     /// Whether a JOIN from `src` that states `sent` next on the ring of `sn_res` is of the life the
     /// row's member was let go of in: from the address it stood at, and past the number heard of it
-    /// last ([`MulticastDispatcher::depart`]).
+    /// last ([`MulticastDispatcher::depart`]) by no more than [`Self::FRAMES_UNHEARD`].
     fn resumes(&self, src: SocketAddr, sn_res: u8, sent: sn::Sn) -> bool {
         let ring = sn::to_wire(sn::mask_from_res(sn_res)) as u32;
-        let ahead = self.ahead(sn_res, sent);
-        self.rx.remembered_at() == u64::from(source_hash(src)) && (1..=ring >> 1).contains(&ahead)
+        let near = (ring >> 1).min(Self::FRAMES_UNHEARD);
+        self.rx.remembered_at() == u64::from(source_hash(src))
+            && (1..=near).contains(&self.ahead(sn_res, sent))
+    }
+
+    /// Whether a JOIN of the member that stands, which states `sent` next past what was heard of it, is
+    /// further on than [`Self::FRAMES_UNHEARD`]: that of a member that began again from any number, as
+    /// well as of one that went on.
+    fn leaps(&self, sn_res: u8, sent: sn::Sn) -> bool {
+        let ring = sn::to_wire(sn::mask_from_res(sn_res)) as u32;
+        let heard = self.rx.gates().last_reliable();
+        heard.is_some_and(|heard| {
+            let past = (sn::to_wire(sent) as u32).wrapping_sub(sn::to_wire(heard) as u32);
+            past & ring > Self::FRAMES_UNHEARD
+        })
     }
 
     /// How far past the number heard last of the member let go of in the row `sent` is: 1 of one that
@@ -3960,6 +4062,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     #[cfg(feature = "group-key-form")]
                     peer.list.missed();
                     debt.lost();
+                    if peer.leaps(baseline.sn_res, sent) {
+                        debt.leapt();
+                    }
                 }
                 // One that numbers again from before what it sent opened its transport anew, and
                 // takes nothing of this session before its JOIN. Under zenoh's rule no JOIN restates the
@@ -3979,7 +4084,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 // What its old life said ends with that life's lease at the latest.
                 let life_ends_ms = peer.rx.lapse_due_ms().filter(|_| began_again);
                 if began_again {
-                    debt.began_again(peer.back(baseline.sn_res, sent) == 0);
+                    let doubted = peer.back(baseline.sn_res, sent) == 0;
+                    debt.began_again(doubted, sn::to_wire(sent) != 0);
                     #[cfg(feature = "group-key-form")]
                     {
                         peer.list.begins(sent == 0, qos_next_sns.is_some());
@@ -4068,7 +4174,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 let returned = back.is_some();
                 let own = back.flatten();
                 let kept = own.and_then(|own| self.peers.get(own));
-                let gapped = kept.is_none_or(|row| row.ahead(baseline.sn_res, sent) != 1);
+                let ahead = kept.map(|row| row.ahead(baseline.sn_res, sent));
                 let stood = self.stood_before(now_ms);
                 let asks = self.owes_join.asked.load(Ordering::Relaxed) != 0;
                 let opening = self.ask_step() == ASK_OPENING;
@@ -4083,7 +4189,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 let next = by_priority.unwrap_or(0).max(baseline.next_sn_reliable);
                 let missed = next != 0;
                 let owes = match (returned, asks) {
-                    (true, _) => Owes::Returned { gapped },
+                    (true, _) => Owes::Returned {
+                        goes_on: own.is_some(),
+                        gapped: ahead.map_or(missed, |ahead| ahead != 1),
+                    },
                     (false, true) if stood => Owes::Stood { missed, opening },
                     (false, true) if missed => Owes::Missed,
                     _ => Owes::Nothing,
@@ -4115,7 +4224,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     peer.list.begins(!missed, bands);
                     peer.debt = match stands_until_ms {
                         Some(ends_ms) => NodeDebt::beside(now_ms, ends_ms),
-                        None => NodeDebt::new(owes),
+                        None => {
+                            let debt = NodeDebt::new(owes);
+                            match own {
+                                Some(_) => debt.shows_as(&peer.debt),
+                                None => debt.shows(missed),
+                            }
+                            debt
+                        }
                     };
                     // They asked it as this session did, before it was met.
                     #[cfg(feature = "liveliness-subscriber")]
@@ -4431,9 +4547,19 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// Whether an ask of what the members declared is for the tokens that stand too: a member ended no
     /// answer to a subscriber's ask for those ([`Self::note_history_asked`]), which this one is made in
-    /// the stead of.
+    /// the stead of, or goes on in the life it was let go of in and answered no ask to say again what it
+    /// may have said of its tokens meanwhile. One of another life says its own as it opens.
     pub fn owes_tokens(&self) -> bool {
         self.peers.iter().any(|peer| peer.debt.owes_tokens())
+    }
+
+    /// The first row from `from` on of a member that may leave the group for an ask of the tokens that
+    /// stand while it holds none: a zenoh node does, by which nothing on the wire tells it from any other
+    /// that began past 0. One that began at 0 is a zenoh-pico or of this crate.
+    pub fn next_shy(&self, from: usize) -> Option<usize> {
+        let mut rows = self.peers.iter().enumerate().skip(from);
+        rows.find(|(_, peer)| peer.stands() && !peer.debt.is_free() && peer.debt.is_shy())
+            .map(|(row, _)| row)
     }
 
     /// Whether an ask of what the members declared has one ahead of it for them to say their tokens
@@ -5224,6 +5350,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             // terms changed, or another node took the address it left.
             let said = matches!(reason, MulticastPeerLostReason::Closed);
             if let Some(peer) = self.peers.get_mut(idx).filter(|_| !said) {
+                peer.debt.shows_as(&debt);
                 peer.rx.remember(zid, src);
                 peer.stated = heard.map_or(peer.stated.wrapping_sub(1), |heard| {
                     sn::to_wire(heard) as u32
@@ -9105,13 +9232,16 @@ mod tests {
     }
 
     /// Tokens are asked for again of a member that may have said one of them unheard: one met again whose
-    /// JOIN states a number past the next after the last heard of it, or that comes back in another
-    /// life, one met past the lease the session joined in by a JOIN that says it had sent something,
-    /// and one a number was lost of before it answered. None of them owes those that stand to a
-    /// subscriber's ask. The CONTROLs are one that sent nothing since its loss, one that stood as the
-    /// session joined, and one met late that had sent nothing. Turned red by a return read with no look
-    /// at its number (`PeerSlot::ahead`), or by tokens asked for again of each member an answer is owed
-    /// of (`NodeDebt::may_have_said`).
+    /// JOIN states a number past the next after the last heard of it, one of another life that had sent
+    /// something by then, one met past the lease the session joined in by a JOIN that says as much,
+    /// and one a number was lost of before it answered. Those that stand are asked for of the first
+    /// alone, once its answer showed that it reads no such ask, till it ended the next: it goes on in
+    /// its life, by a number no further on than a silence bears. The CONTROLs are one that sent nothing
+    /// since its loss, one that stood as the session joined, and one met late or begun again that had
+    /// sent nothing. Turned red by a return read with no look at its number (`PeerSlot::ahead`), by a
+    /// number near anywhere in its half of the ring (`PeerSlot::FRAMES_UNHEARD`), by another life
+    /// asked for what stands (`NodeDebt::is_unread`), or by tokens asked for again of each member an
+    /// answer is owed of (`NodeDebt::may_have_said`).
     #[test]
     fn tokens_are_asked_for_again_where_a_member_may_have_said_one_unheard() {
         let at = |next| JoinBaseline {
@@ -9129,14 +9259,18 @@ mod tests {
             assert_eq!(d.asks_tokens_again(), sent != 0, "met late, sent {sent}");
             assert!(!d.owes_tokens(), "sent {sent}");
         }
-        for (first, heard, back, owes) in [
-            (0, 3, 3, false),
-            (0, 3, 4, true),
-            (0, 0, 0, false),
-            (0, 0, 1, true),
-            (7, 2, 9, false),
-            (7, 2, 0, true),
-            (7, 2, 8, true),
+        for (first, heard, back, owes, goes_on) in [
+            (0, 3, 3, false, true),
+            (0, 3, 4, true, true),
+            (0, 0, 0, false, true),
+            (0, 0, 1, true, true),
+            (7, 2, 9, false, true),
+            (7, 2, 0, false, false),
+            (7, 2, 10, true, true),
+            (7, 2, 8 + (1 << 16), true, true),
+            (7, 2, 9 + (1 << 16), true, false),
+            (7, 2, 100_000_000, true, false),
+            (7, 2, 200_000_000, true, false),
         ] {
             let case = alloc::format!("{first} and {heard} heard, then {back}");
             let mut d = running_dispatcher::<2>(5_000);
@@ -9154,6 +9288,7 @@ mod tests {
                 d.ingest_join(ZID_A, SRC_A, at(back), 100_000),
                 JoinOutcome::Admitted
             );
+            assert_eq!(d.goes_on(), goes_on, "{case}");
             let row = d.row_of(SRC_A).expect("the member stands");
             assert!(d.asks_returned() && d.returned_at(row), "{case}");
             let again = (d.asks_tokens_again(), d.gapped_at(row));
@@ -9169,8 +9304,14 @@ mod tests {
                 owes,
                 "asked again till answered, {case}"
             );
-            assert!(d.note_answered(row));
-            assert!(!d.asks_tokens_again(), "answered, {case}");
+            if owes && goes_on && cfg!(feature = "liveliness-subscriber") {
+                assert!(!d.note_answered(row), "it reads no such ask, {case}");
+                assert!(d.owes_tokens(), "{case}");
+                d.note_asked(true);
+            }
+            assert!(d.note_answered(row), "{case}");
+            let owed = (d.asks_tokens_again(), d.owes_tokens());
+            assert_eq!(owed, (false, false), "answered, {case}");
         }
         let mut d = running_dispatcher::<2>(5_000);
         let _ = d.ingest_join(ZID_A, SRC_A, sn0(), 0);
