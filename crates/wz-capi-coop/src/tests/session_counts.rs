@@ -261,6 +261,13 @@ mod of_a_group {
         encode_frame_with_push(sn, push, reliable)
     }
 
+    /// A frame of one put of `value`, numbered `sn`.
+    #[cfg(feature = "queryable")]
+    fn frame_of(sn: u64, value: &[u8]) -> Vec<u8> {
+        let push = build_push_literal("demo/counted", value).expect("a put");
+        encode_frame_with_push(sn, push, true)
+    }
+
     /// A member of the group under `rule`, which holds `members` others at most.
     fn member(sim: &Sim, rule: GroupJoinRule, members: usize) -> EngineHold<MemberEngine> {
         open_member_under(
@@ -392,6 +399,95 @@ mod of_a_group {
                 3,
                 "one that left, and not met since",
             );
+            SessionDrive::close(&*member);
+        });
+    }
+
+    /// Each message of a member that the session let go of for its length is counted once: a put and a
+    /// query on a key one byte past the longest the session composes, named by a number and the rest of
+    /// the key, and a message in fragments past the longest it rejoins, whatever fragments of it follow
+    /// the one that took it past. The CONTROLs are a put on the longest key and a message in fragments
+    /// within the bound. Turned red by a drop that is told in the log alone (`dropped::tell` with no
+    /// `dropped::count`), or by one counted at each fragment.
+    #[cfg(feature = "queryable")]
+    #[test]
+    fn each_message_of_a_member_past_the_sessions_lengths_is_counted_once() {
+        use wz_session_core::caps::PEER_KEYEXPR_BYTES;
+        use wz_session_core::driver_loop::OwedToProjection;
+        use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_request};
+        use wz_session_core::push_build::build_push_aliased;
+        use wz_session_core::request_build::build_request_query;
+        use wz_session_core::wire_key::WireKey;
+        use wz_session_core_test_support as fx;
+        /// The longest message the session rejoins.
+        const LONGEST: usize = 3_000;
+        // A build that projects a message the lent form does not represent hands it.
+        if OwedToProjection::BUILT {
+            return;
+        }
+        let past = "k".repeat(PEER_KEYEXPR_BYTES - "demo/".len() - "/x".len());
+        let base = format!("demo/{past}");
+        let key = |rest| WireKey::from_parts(7, Some(rest)).expect("a key by its number");
+        // The records of a frame, behind its header and its number of one byte.
+        let message = |value: &[u8]| frame_of(0, value)[2..].to_vec();
+        let (within, over) = (message(&[1; LONGEST - 100]), message(&[2; 2 * LONGEST]));
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let member = open_member_under(
+                &sim,
+                SESSION_HOST,
+                0xa1,
+                |config| config.link_rx.max_message_size = LONGEST,
+                |_| {},
+            );
+            let mut node = Node::new(7);
+            let dropped = |what: &str, messages: u64| {
+                let counts = SessionApi::session_counts(&*member).expect("an open session");
+                let others = (counts.unread_key_dropped, counts.frames_missed);
+                assert_eq!(
+                    (counts.messages_dropped, others),
+                    (messages, (0, 0)),
+                    "{what} (seed {seed:#x})"
+                );
+            };
+            let join = node.join(0, 0);
+            node.sends(&sim, &member, &join);
+            let declares = fx::declare_envelope_decl_kexpr(fx::decl_kexpr(7, &base));
+            let declares = encode_frame_with_declare(0, fx::stamped(declares), true);
+            node.sends(&sim, &member, &declares);
+            let put = |sn, rest| {
+                let push = build_push_aliased(7, Some(rest), b"v").expect("a put");
+                encode_frame_with_push(sn, push, true)
+            };
+            let query = |sn, rest| {
+                let query = build_request_query(5, key(rest)).expect("a query");
+                encode_frame_with_request(sn, query, true)
+            };
+            for (what, datagram, messages) in [
+                ("a put on the longest key", put(1, "/x"), 0),
+                ("a put one byte past it", put(2, "/xx"), 1),
+                ("a query one byte past it", query(3, "/xx"), 2),
+            ] {
+                node.sends(&sim, &member, &datagram);
+                dropped(what, messages);
+            }
+            let mut sn = 4;
+            for (what, message, messages) in [
+                ("fragments within the bound", &within, 2),
+                ("fragments past the bound", &over, 3),
+                ("fragments past it again", &over, 4),
+            ] {
+                let parts: Vec<&[u8]> = message.chunks(1_000).collect();
+                for (at, part) in parts.iter().enumerate() {
+                    let more = at + 1 < parts.len();
+                    let fragment = build_fragment_wire(sn, part, true, more, at == 0, false, None);
+                    node.sends(&sim, &member, &fragment);
+                    sn += 1;
+                }
+                dropped(what, messages);
+            }
+            node.sends(&sim, &member, &frame(sn, true));
+            dropped("CONTROL: a put after them", 4);
             SessionDrive::close(&*member);
         });
     }
