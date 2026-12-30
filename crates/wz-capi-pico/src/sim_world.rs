@@ -1815,6 +1815,12 @@ impl World {
         unsafe { z_close(z_session_loan_mut(node.session_mut()), core::ptr::null()) }
     }
 
+    /// Stop the program of `node`: its session is stepped no more and its links stand, so its peers hear
+    /// nothing of it until their leases end.
+    pub(crate) fn stops(&self, node: &Node) {
+        let _ = self.steps_no_more(node);
+    }
+
     /// Take `node`'s session out of what the turns step: the thread that stepped it.
     fn steps_no_more(&self, node: &Node) -> Option<Hand> {
         let key = node.key();
