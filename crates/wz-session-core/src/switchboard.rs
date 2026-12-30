@@ -288,9 +288,8 @@ mod alloc_impl {
                 Ok(canon) => String::from(canon.as_str()),
                 Err(err) => {
                     crate::diag_warn!(
-                        "SwitchboardRegistry::register: keyexpr `{raw}` is not canonical \
-                         ({err}); storing raw form. The matcher still operates but the \
-                         stored chunks may drift from the canonical form a peer emits."
+                        "a switchboard's key `{raw}` is not canonical ({err}): it is kept as it \
+                         is written, which may differ from the form a peer sends"
                     );
                     raw
                 }

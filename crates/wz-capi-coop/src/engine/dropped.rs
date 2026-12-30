@@ -106,6 +106,15 @@ fn say(error: bool, via: core::fmt::Arguments<'_>, what: Dropped, so_far: u32) {
     wz_session_core::diag_error_or_warn!(error, "{via}: {what}; {so_far} so far");
 }
 
+/// Say in the log what became of the link to the node `peer`.
+#[cold]
+#[inline(never)]
+pub(super) fn tell_of_link_to(peer: &[u8], what: core::fmt::Arguments<'_>) {
+    let mut nibbles = [b'0'; 32];
+    let node = hexadecimal(zid(peer), &mut nibbles);
+    wz_session_core::diag_warn!("link to node {node}: {what}");
+}
+
 /// Say in the log which nodes left owing an answer the gets of an owner's own that run out of their
 /// time by `now_us` and wait on for no answer that came since, asked for replies on any key: an advanced subscriber's, of what the publishers
 /// hold. A line for each face that owes one its Final, read before the get ends, as the subscriber is

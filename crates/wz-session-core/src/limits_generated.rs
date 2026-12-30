@@ -487,9 +487,9 @@ const _: LimitDomain = MaxDeclWatches::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxDeclWatchesHeld = Limited<MaxDeclWatches, { MaxDeclWatches::HELD }>;
 
-/// `PLAN_SLOTS`: The operations of a session of the C ABI that write to its faces at once:
+/// `PLAN_SLOTS`: The operations of a session of the C ABI that write to its links at once:
 /// each decides what it sends under the session's lock into one of these slots, reserved
-/// when the session opens, and writes it to each face after the lock.
+/// when the session opens, and writes it to each link after the lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlanSlots;
 
@@ -949,8 +949,8 @@ const _: LimitDomain = LinkInterfaceNameBytes::DOMAIN;
 pub type LinkInterfaceNameBytesHeld =
     Limited<LinkInterfaceNameBytes, { LinkInterfaceNameBytes::HELD }>;
 
-/// `MAX_FACES`: The faces a session that listens holds besides the one it dials: the links
-/// it accepts, those still in their handshake among them, and those it attaches.
+/// `MAX_FACES`: The links a session that listens holds besides the one it dials: those it
+/// accepts, the ones still in their handshake among them, and those it attaches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaxFaces;
 
@@ -991,7 +991,7 @@ const _: LimitDomain = MaxAcceptPending::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxAcceptPendingHeld = Limited<MaxAcceptPending, { MaxAcceptPending::HELD }>;
 
-/// `ROUTER_MAX_SUBSCRIBERS`: The subscribers a node that routes holds for all its faces at
+/// `ROUTER_MAX_SUBSCRIBERS`: The subscribers a node that routes holds for all its links at
 /// once, those its clients declared and those its mesh neighbours sourced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RouterMaxSubscribers;
@@ -1012,7 +1012,7 @@ const _: LimitDomain = RouterMaxSubscribers::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type RouterMaxSubscribersHeld = Limited<RouterMaxSubscribers, { RouterMaxSubscribers::HELD }>;
 
-/// `ROUTER_MAX_QUERYABLES`: The queryables a node that routes holds for all its faces at
+/// `ROUTER_MAX_QUERYABLES`: The queryables a node that routes holds for all its links at
 /// once, those its clients declared and those its mesh neighbours sourced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RouterMaxQueryables;
@@ -1033,7 +1033,7 @@ const _: LimitDomain = RouterMaxQueryables::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type RouterMaxQueryablesHeld = Limited<RouterMaxQueryables, { RouterMaxQueryables::HELD }>;
 
-/// `ROUTER_MAX_TOKENS`: The liveliness tokens a node that routes holds for all its faces at
+/// `ROUTER_MAX_TOKENS`: The liveliness tokens a node that routes holds for all its links at
 /// once, those its clients declared and those its mesh neighbours sourced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RouterMaxTokens;
@@ -1054,7 +1054,7 @@ const _: LimitDomain = RouterMaxTokens::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type RouterMaxTokensHeld = Limited<RouterMaxTokens, { RouterMaxTokens::HELD }>;
 
-/// `ROUTER_MAX_INTERESTS`: The future interests a node that routes holds for all its faces
+/// `ROUTER_MAX_INTERESTS`: The future interests a node that routes holds for all its links
 /// at once, one row for each kind of declaration an interest asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RouterMaxInterests;
@@ -1097,9 +1097,9 @@ const _: LimitDomain = RxPoolBuffers::DOMAIN;
 /// How `RX_POOL_BUFFERS` is held: in no byte when its domain is one value.
 pub type RxPoolBuffersHeld = Limited<RxPoolBuffers, { RxPoolBuffers::HELD }>;
 
-/// `REASSEMBLY_CHAINS`: How many buffers, each as long as PICO_FRAG_MAX_BYTES, the faces of
+/// `REASSEMBLY_CHAINS`: How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of
 /// a session whose policy reassembly-router is on share to rejoin fragmented messages in:
-/// one pool for the session, whatever its faces.
+/// one pool for the session, whatever its links.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReassemblyChains;
 
@@ -1928,8 +1928,8 @@ pub type DeclarationSyncTxNoProgressMsHeld =
     Limited<DeclarationSyncTxNoProgressMs, { DeclarationSyncTxNoProgressMs::HELD }>;
 
 /// `HANDED_LEG_BYTES`: How many bytes a session holds of the droppable publishes it owes
-/// its other faces when a publish finds the session held by a send that waits on one face:
-/// the publish is dropped on that face and kept, in room the session took at open, until
+/// its other links when a publish finds the session held by a send that waits on one link:
+/// the publish is dropped on that link and kept, in room the session took at open, until
 /// whoever holds the session next sends it to the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HandedLegBytes;

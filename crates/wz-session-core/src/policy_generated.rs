@@ -1593,11 +1593,11 @@ impl Default for KeyDeclarationDemand {
 }
 
 /// `held-publish-drop`: What a droppable publish is dropped on when it finds the session
-/// held by a send that waits on one of its faces, in a session that holds every face under
-/// one lock. `held-faces` drops it on the faces the send waits on and keeps it, in
+/// held by a send that waits on one of its links, in a session that holds every link under
+/// one lock. `held-faces` drops it on the links the send waits on and keeps it, in
 /// HANDED_LEG_BYTES of room the session reserves when it opens, until whoever holds the
-/// session next sends it to the other faces, as each of zenoh's transports drops only on
-/// its own queue. `every-face` drops it on every face at once and reserves no room, as
+/// session next sends it to the other links, as each of zenoh's transports drops only on
+/// its own queue. `every-face` drops it on every link at once and reserves no room, as
 /// zenoh-pico, whose peers share one transmit lock, does.
 /// Upstream: zenoh gives each transport a transmission queue of its own, so a droppable
 /// message that one transport's full queue drops is still queued on the session's other
@@ -2858,7 +2858,7 @@ impl Default for InitialPushRemote {
 }
 
 /// `link-refusal`: What a listening session tells a peer whose connection it has no room
-/// for: it holds as many links as max_faces admits, or no place or memory for another.
+/// for: it holds as many links as it takes, or has no place or memory for another.
 /// `close-with-reason` is zenoh's: the session reads what the peer sent, writes a Close of
 /// the link with the reason MAX_LINKS, which the peer's handshake reads in place of its
 /// answer, and closes the connection. `fin`, as zenoh-pico's accept task does, closes the

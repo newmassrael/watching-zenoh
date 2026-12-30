@@ -216,7 +216,7 @@ impl fmt::Display for SendWireError {
                  while building owned mirror: {e:?}"
             ),
             Self::FeatureDisabled => f.write_str(
-                "send_wire: matching codec-* Cargo feature is OFF in this \
+                "send_wire: matching codec-* feature is OFF in this \
                  build; wire emit elided (signature-stability contract — \
                  caller observes build-time choice as runtime reject)",
             ),
