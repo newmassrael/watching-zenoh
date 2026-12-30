@@ -280,6 +280,7 @@ mod enforcement {
             (id, key.as_str())
         });
         crate::shared_key_ids::KeyIdsAtOpen {
+            holders: Default::default(),
             ids: Some(crate::shared_key_ids::KeyIds::new(entries).expect("a valid dictionary")),
             links: std::vec::Vec::new(),
         }

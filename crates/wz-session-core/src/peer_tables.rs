@@ -314,6 +314,13 @@ impl<P: Storage> PeerTables<P> {
         self.subscribers.follow_link(event);
     }
 
+    /// Whether a number the peer declared no key by is yet to show whether the peer holds the session's
+    /// dictionary (`crate::driver_loop::DictionaryRead::Said`).
+    #[cfg(feature = "shared-key-ids")]
+    pub fn awaits_number(&self) -> bool {
+        self.subscribers.awaits_number()
+    }
+
     /// `read` of the id and the key `declare`, a key's Declare the tables took, declared: the key it
     /// spells out whole, kept by the tables or not, or the one they hold under the id where it names
     /// it by another. `None`, `read` not called, for a retraction, and for a key named by an id

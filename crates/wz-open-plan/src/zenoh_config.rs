@@ -15787,6 +15787,7 @@ mod wz_member_tests {
         ))
         .expect("the member reads");
         let expected = KeyIdsAtOpen {
+            holders: Default::default(),
             ids: Some(KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid")),
             links: vec![("tcp/192.0.2.7:7447".to_owned(), form)],
         };

@@ -3162,6 +3162,10 @@ pub enum KeyWireFormRefused {
     NoDictionary,
     /// The policy `group-key-form` is `shared`, and the open was given no dictionary.
     NoDictionaryForGroups,
+    /// The nodes stated to hold the dictionary are more than a group has members, or one is of zid 0
+    /// or stated twice.
+    #[cfg(feature = "group-key-form")]
+    Holders,
     /// The form of one endpoint is stated twice.
     LinkStatedTwice,
 }
@@ -3230,7 +3234,7 @@ impl OpenKeyIds {
     pub fn shared(ids: KeyIds) -> Self {
         Self::new(KeyIdsAtOpen {
             ids: Some(ids),
-            links: Vec::new(),
+            ..KeyIdsAtOpen::default()
         })
     }
 
@@ -3257,6 +3261,10 @@ impl OpenKeyIds {
                 KeyIdsRefused::DuplicateLink { .. } => KeyWireFormRefused::LinkStatedTwice,
                 KeyIdsRefused::OnUseNotCarried => KeyWireFormRefused::NotInBuild,
                 KeyIdsRefused::GroupsWithoutDictionary => KeyWireFormRefused::NoDictionaryForGroups,
+                #[cfg(feature = "group-key-form")]
+                KeyIdsRefused::TooManyHolders { .. }
+                | KeyIdsRefused::HolderOfZeroZid { .. }
+                | KeyIdsRefused::HolderStatedTwice { .. } => KeyWireFormRefused::Holders,
                 _ => KeyWireFormRefused::NoDictionary,
             })
         })?;
@@ -17352,6 +17360,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         if place.link.placed().is_none() {
             return;
+        }
+        // The handshake has named the link's node, and nothing is declared to it or read of it yet. A
+        // session opened with no statement of its nodes asks nothing.
+        #[cfg(feature = "group-key-form")]
+        {
+            let holders = self.engine.transport.key_forms.holders();
+            if !holders.is_empty() {
+                let node = actions.peer_session_zid();
+                let stated = node.is_some_and(|node| holders.has(&node));
+                let reading = actions.state_holder(stated).until_shown();
+                place.row.follow_link(IterationEvent::KeyTable(reading));
+            }
         }
         let apart = SaidApart {
             #[cfg(feature = "connectivity")]

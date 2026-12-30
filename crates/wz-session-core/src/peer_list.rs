@@ -1,27 +1,38 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What each member of a group has shown of the list of keys this node names keys by, and from it
-//! whether the group is named them by their numbers (`group-key-form`).
+//! What each peer has shown of the list of keys this node names keys by: the peer of a link
+//! (`shared-key-ids`), and each member of a group (`group-key-form`). What is sent to a peer and how
+//! what it sends is read both ask this one word of it ([`PeerList`]), and from the words of a group's
+//! members it follows whether the group is named keys by their numbers ([`GroupNaming`]).
 //!
 //! A number of the list is read by a node that holds the list and by no other: a zenoh-pico that
 //! hears one it was not told leaves its group. So the group is named a key by its number only while
 //! every member that stands has shown that it holds the list, and in full, which every node reads,
-//! at any other time.
+//! at any other time. The peer of a link that has shown nothing is declared an entry ahead of its
+//! first use, and is named every key in full where the link may lose that declaration.
 //!
 //! # What shows it
 //!
-//! - The JOIN of a member that says a list says which: this node's, or another.
-//! - A member that says none and names a key by a number it was not heard to declare holds the list,
-//!   where all it had said before was heard: a member that holds none declares each number ahead of
-//!   its first use, on the same channel.
+//! - The JOIN of a member that says a list, and the Init of a link's peer, says which: this node's,
+//!   or another.
+//! - A peer that says none and names a key by a number it was not heard to declare holds the list,
+//!   where all it had said before was heard: a peer that holds none declares each number ahead of
+//!   its first use, on the same channel. A link that loses nothing hears all of it.
 //! - A member that says none and declares a number of its own, or an entity on a key of the list in
-//!   full, does not hold it, as long as it lives.
+//!   full, does not hold it, as long as it lives. The peer of a link does not where the number it
+//!   declares is of another key in the list, or the link may have lost a declaration ahead of an
+//!   entity it declares in full: a peer of a link that loses nothing is told each entry, and may well
+//!   say the same of a key it numbers as the list does.
 //!
-//! What a member has not said shows nothing: one that only listens stays unknown, and its group is
-//! named every key in full.
+//! What a peer has not said shows nothing: one that only listens stays unknown. For such a one the
+//! deployment may state, by its zid, that it holds the list
+//! ([`crate::shared_key_ids::ListHolders`]): it is held to from its first JOIN or the end of its
+//! handshake on, until what it says shows otherwise.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+#[cfg(feature = "group-key-form")]
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 /// What a peer has shown of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +45,8 @@ pub enum Shown {
     Lacks,
 }
 
-/// Which list the last JOIN of a member said it names keys by, beside the session's own.
+/// Which list the last JOIN of a member, or Init of a link's peer, said it names keys by, beside the
+/// session's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Said {
     /// The row holds no member that was asked yet.
@@ -49,6 +61,7 @@ pub enum Said {
 
 impl Said {
     /// What a JOIN that says the digest `told` says beside `list`.
+    #[cfg(feature = "group-key-form")]
     pub fn of(told: Option<u64>, list: Option<&crate::shared_key_ids::GroupList>) -> Self {
         match told {
             None => Self::Silent,
@@ -70,7 +83,7 @@ pub enum Evidence {
 impl Evidence {
     /// What the message `facts` were read off shows of the list `ids`, `None` for one that shows
     /// nothing.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "group-key-form", feature = "alloc"))]
     pub fn of(
         facts: &crate::judged::JudgedFacts<'_>,
         ids: &crate::shared_key_ids::KeyIds,
@@ -105,10 +118,18 @@ impl Evidence {
     }
 }
 
-/// What one member has shown, in its row. Written under the lock the member table is read under,
-/// by the read of the group alone; the words are shared for writes as the row's debt is.
+/// What one peer has shown: a member's, in its row, or a link's peer's, in what its link knows of the
+/// key ids ([`crate::shared_key_ids::LinkKeys`]). A member's is written under the lock the member
+/// table is read under, by the read of the group alone; the words are shared for writes as the row's
+/// debt is.
 #[derive(Debug)]
 pub struct PeerList(AtomicU8);
+
+impl Clone for PeerList {
+    fn clone(&self) -> Self {
+        Self(AtomicU8::new(self.bits()))
+    }
+}
 
 impl PeerList {
     /// The bits of what the last JOIN said ([`Said`]).
@@ -125,10 +146,28 @@ impl PeerList {
     /// It sends on a channel for each priority, so a declaration lost on one is not seen lost by
     /// what comes on another: no number of it shows anything.
     const BANDS: u8 = 1 << 6;
+    /// The deployment states that the node holds the list.
+    const STATED: u8 = 1 << 7;
 
     /// The word of a row that holds no member.
     pub const fn free() -> Self {
         Self(AtomicU8::new(0))
+    }
+
+    /// The word of a link's peer that said nothing of a list yet, nothing of what it says missed.
+    pub const fn of_link() -> Self {
+        Self(AtomicU8::new(Self::WHOLE | Said::Silent as u8))
+    }
+
+    /// The peer of a link said `said` in an Init, whose word stands from here on. What a number
+    /// showed ended with the link before; a peer that declared as one that holds no list does and says
+    /// none again still holds none.
+    pub fn opens(&self, said: Said) {
+        let kept = match said {
+            Said::Silent => self.bits() & (Self::LACKS | Self::STATED),
+            _ => self.bits() & Self::STATED,
+        };
+        self.put(Self::WHOLE | kept | said as u8);
     }
 
     fn bits(&self) -> u8 {
@@ -140,14 +179,30 @@ impl PeerList {
     }
 
     /// The member's life begins, `whole` where its first message is the next it sends, over `bands`
-    /// channels. What its JOIN says of a list is told after it ([`Self::says`]).
+    /// channels. What the deployment states of it ([`Self::states`]) and what its JOIN says of a list
+    /// ([`Self::says`]) are told after it.
     pub fn begins(&self, whole: bool, bands: bool) {
         let whole = if whole { Self::WHOLE } else { 0 };
         let bands = if bands { Self::BANDS } else { 0 };
         self.put(whole | bands);
     }
 
-    /// What its last JOIN said.
+    /// The deployment states that the peer holds the list.
+    pub fn states(&self) {
+        self.put(self.bits() | Self::STATED);
+    }
+
+    /// The deployment states nothing of the peer: another node than the one it stated something of.
+    pub fn states_nothing(&self) {
+        self.put(self.bits() & !Self::STATED);
+    }
+
+    /// Whether the deployment states that the peer holds the list.
+    pub fn is_stated(&self) -> bool {
+        self.bits() & Self::STATED != 0
+    }
+
+    /// What its last JOIN or Init said.
     pub fn said(&self) -> Said {
         match self.bits() & Self::SAID {
             0 => Said::Unheard,
@@ -166,7 +221,7 @@ impl PeerList {
         }
         let kept = match before {
             Said::Unheard => self.bits() & !Self::SAID,
-            _ => self.bits() & Self::BANDS,
+            _ => self.bits() & (Self::BANDS | Self::STATED),
         };
         self.put(kept | said as u8);
         true
@@ -211,29 +266,44 @@ impl PeerList {
             Said::Other => Shown::Lacks,
             Said::Unheard => Shown::Unknown,
             Said::Silent if bits & Self::LACKS != 0 => Shown::Lacks,
-            Said::Silent if bits & Self::HELD != 0 => Shown::Holds,
+            Said::Silent if bits & (Self::HELD | Self::STATED) != 0 => Shown::Holds,
             Said::Silent => Shown::Unknown,
         }
     }
 
-    /// Whether what it says is still to show whether it holds the list: its JOIN says none.
+    /// Whether it has shown that it holds the list ([`Self::shown`]): what each message to the peer of a
+    /// link asks.
+    #[inline]
+    pub fn holds(&self) -> bool {
+        let bits = self.bits();
+        let said = bits & Self::SAID;
+        said == Said::Same as u8
+            || (said == Said::Silent as u8
+                && bits & Self::LACKS == 0
+                && bits & (Self::HELD | Self::STATED) != 0)
+    }
+
+    /// Whether what it says is still to show whether it holds the list: its JOIN says none, and no
+    /// more than the deployment's word is known of it.
     pub fn awaits(&self) -> bool {
-        self.said() == Said::Silent && self.shown() == Shown::Unknown
+        self.said() == Said::Silent && self.bits() & (Self::HELD | Self::LACKS) == 0
     }
 
     /// Whether a number of it that it declared no key by is read in the session's list: one of a
     /// member that says the same list, and of one that says none where the session holds such a
-    /// member to share it (`silent`).
+    /// member to share it (`silent`), or the deployment states that it does and nothing it said is
+    /// against it.
     pub fn is_read(&self, silent: bool) -> bool {
         match self.said() {
             Said::Same => true,
-            Said::Silent => silent,
+            Said::Silent => silent || (self.is_stated() && self.shown() == Shown::Holds),
             Said::Unheard | Said::Other => false,
         }
     }
 }
 
 /// When a group is named keys by the numbers of the list.
+#[cfg(feature = "group-key-form")]
 #[derive(Debug)]
 pub struct GroupNaming {
     /// Whether what a member has shown, or which members stand, moved since the last look.
@@ -248,10 +318,12 @@ pub struct GroupNaming {
     told: Option<bool>,
     #[cfg(feature = "log")]
     changes: u32,
-    /// How many times a member said another list than the session's.
-    others: crate::diag::Doublings,
+    /// How many times a member said another list than the session's, or lacks the one the deployment
+    /// states it holds.
+    others: crate::diag::SharedDoublings,
 }
 
+#[cfg(feature = "group-key-form")]
 impl GroupNaming {
     /// How many intervals of its own JOIN a session that just joined the group names keys in full.
     const OPENING_JOINS: u64 = 2;
@@ -282,7 +354,7 @@ impl GroupNaming {
             told: None,
             #[cfg(feature = "log")]
             changes: 0,
-            others: crate::diag::Doublings::new(),
+            others: crate::diag::SharedDoublings::new(),
         }
     }
 
@@ -304,9 +376,10 @@ impl GroupNaming {
         self.all && now_ms >= self.from_ms
     }
 
-    /// A member said another list than the session's: how many times one did, itself among them, where
-    /// the log is to be told.
-    pub fn other_said(&mut self) -> Option<u32> {
+    /// A member said another list than the session's, or what shows that it lacks the one the
+    /// deployment states it holds: how many times one did, itself among them, where the log is to be
+    /// told.
+    pub fn other_said(&self) -> Option<u32> {
         self.others.count()
     }
 
@@ -333,6 +406,7 @@ impl GroupNaming {
     }
 }
 
+#[cfg(feature = "group-key-form")]
 impl Default for GroupNaming {
     fn default() -> Self {
         Self::new()
@@ -417,6 +491,52 @@ mod tests {
         );
         banded.hears(Declared);
         assert_eq!(banded.shown(), Shown::Lacks);
+    }
+
+    /// A member the deployment states holds the list does so from its first JOIN on, over any channels and
+    /// whatever was missed of it, and is read as one that does; a list of its own that it says, or a
+    /// declaration of its own, stands against the statement for its life, and it is listened to until
+    /// what it says shows one or the other. The CONTROL is each of them unstated. Turned red by a
+    /// statement that outweighs what the member said (`PeerList::shown`), that is forgotten at another
+    /// list (`PeerList::says`), or that leaves a member unheard (`PeerList::awaits`).
+    #[test]
+    fn a_member_stated_to_hold_the_list_does_until_it_shows_otherwise() {
+        for (whole, bands) in [(true, false), (false, false), (true, true)] {
+            let list = PeerList::free();
+            list.begins(whole, bands);
+            list.states();
+            assert_eq!(list.shown(), Shown::Unknown, "no JOIN of it was heard");
+            assert!(list.says(Said::Silent));
+            assert_eq!(list.shown(), Shown::Holds, "{whole} {bands}");
+            assert!(list.awaits() && list.is_read(false));
+            let unstated = silent(whole, bands);
+            assert_eq!(unstated.shown(), Shown::Unknown, "CONTROL");
+            assert!(!unstated.is_read(false), "CONTROL");
+            list.missed();
+            assert_eq!(list.shown(), Shown::Holds, "a loss shows nothing");
+
+            list.hears(Evidence::Declared);
+            assert_eq!(list.shown(), Shown::Lacks);
+            assert!(!list.awaits() && !list.is_read(false) && list.is_stated());
+            list.hears(Evidence::Numbered);
+            assert_eq!(list.shown(), Shown::Lacks, "for its life");
+        }
+        let list = PeerList::free();
+        list.begins(true, false);
+        list.states();
+        assert!(list.says(Said::Other));
+        assert_eq!(list.shown(), Shown::Lacks);
+        assert!(!list.is_read(true));
+        assert!(list.says(Said::Silent));
+        assert_eq!(list.shown(), Shown::Holds, "another life");
+        list.hears(Evidence::Numbered);
+        assert!(list.awaits(), "what came before is not known");
+        let spoke = PeerList::free();
+        spoke.begins(true, false);
+        spoke.states();
+        spoke.says(Said::Silent);
+        spoke.hears(Evidence::Numbered);
+        assert!(!spoke.awaits(), "it showed it by itself");
     }
 
     /// A JOIN that says another thing of a list than the last begins a life, of which nothing is shown.
@@ -568,6 +688,10 @@ mod walk {
         Says,
         /// It holds the list and says none: it names keys by its numbers and declares none.
         Pinned,
+        /// As [`Self::Pinned`], but it only listens; the deployment states that it holds the list.
+        Listens,
+        /// As [`Self::Plain`], and the deployment states, wrongly, that it holds the list.
+        Misstated,
         /// It holds no list: it declares each number of its own ahead of its first use, and gives one
         /// the list gives too.
         Plain,
@@ -576,18 +700,33 @@ mod walk {
     }
 
     impl Kind {
-        const ALL: [Self; 4] = [Self::Says, Self::Pinned, Self::Plain, Self::Other];
+        const ALL: [Self; 6] = [
+            Self::Says,
+            Self::Pinned,
+            Self::Listens,
+            Self::Misstated,
+            Self::Plain,
+            Self::Other,
+        ];
 
         fn says(self) -> Said {
             match self {
                 Self::Says => Said::Same,
-                Self::Pinned | Self::Plain => Said::Silent,
+                Self::Pinned | Self::Listens | Self::Misstated | Self::Plain => Said::Silent,
                 Self::Other => Said::Other,
             }
         }
 
         fn holds(self) -> bool {
-            matches!(self, Self::Says | Self::Pinned)
+            matches!(self, Self::Says | Self::Pinned | Self::Listens)
+        }
+
+        fn numbers_its_own(self) -> bool {
+            matches!(self, Self::Plain | Self::Misstated)
+        }
+
+        fn is_stated(self) -> bool {
+            matches!(self, Self::Listens | Self::Misstated)
         }
     }
 
@@ -606,6 +745,8 @@ mod walk {
         Opening,
         /// What moved is looked at again.
         Moves,
+        /// What the deployment states of a member counts.
+        Stated,
     }
 
     /// One node, and what the session keeps of it.
@@ -618,6 +759,8 @@ mod walk {
         /// Whether it sent anything, and whether it declared its number, in this life.
         spoke: bool,
         told: bool,
+        /// Whether its declaration was heard, in this life.
+        heard: bool,
         /// Whether a message of it was lost that nothing after it was heard to follow.
         lost: bool,
         /// Whether its JOIN of this interval was heard.
@@ -664,6 +807,7 @@ mod walk {
             known: false,
             spoke: false,
             told: false,
+            heard: false,
             lost: false,
             joined: false,
             met: false,
@@ -682,7 +826,7 @@ mod walk {
                     continue;
                 }
                 node.spoke |= node.known;
-                node.told |= node.kind != Kind::Plain;
+                node.told |= !node.kind.numbers_its_own();
                 node.lost &= node.kind.says() == Said::Silent;
                 node.joined |= opened;
             }
@@ -694,12 +838,13 @@ mod walk {
         fn packed(&self) -> u64 {
             let bit = |bits: u64, set: bool| bits << 1 | u64::from(set);
             let nodes = self.nodes.iter().fold(0, |bits, node| {
-                let bits = bits << 10 | (node.kind as u64) << 8 | u64::from(node.word);
+                let bits = bits << 11 | (node.kind as u64) << 8 | u64::from(node.word);
                 [
                     node.up,
                     node.known,
                     node.spoke,
                     node.told,
+                    node.heard,
                     node.lost,
                     node.joined,
                     node.met,
@@ -763,6 +908,9 @@ mod walk {
                     let begins = !node.met || !node.known;
                     if begins {
                         row.begins(!node.spoke || !keeps(Rule::MetWhole), false);
+                        if node.kind.is_stated() && keeps(Rule::Stated) {
+                            row.states();
+                        }
                     } else if node.lost && keeps(Rule::Missed) {
                         row.missed();
                     }
@@ -784,6 +932,7 @@ mod walk {
                         known: false,
                         spoke: false,
                         told: false,
+                        heard: false,
                         lost: false,
                         joined: node.joined,
                         ..*node
@@ -794,10 +943,10 @@ mod walk {
                 }
                 Event::Speaks(at, heard) => {
                     let node = &mut self.nodes[at];
-                    if !node.up {
+                    if !node.up || node.kind == Kind::Listens {
                         return None;
                     }
-                    let declares = node.kind == Kind::Plain && !node.told;
+                    let declares = node.kind.numbers_its_own() && !node.told;
                     node.spoke = true;
                     node.told = true;
                     if !node.known {
@@ -807,6 +956,7 @@ mod walk {
                         node.lost = true;
                         return Some(self);
                     }
+                    node.heard |= declares;
                     let said: &[Evidence] = match declares {
                         true => &[Evidence::Declared],
                         false => &[Evidence::Numbered],
@@ -815,13 +965,16 @@ mod walk {
                 }
                 Event::Answers(at) => {
                     let node = &mut self.nodes[at];
-                    if !(node.up && node.known) {
+                    if !(node.up && node.known) || node.kind == Kind::Listens {
                         return None;
                     }
                     node.spoke = true;
+                    node.heard |= node.kind.numbers_its_own() && node.told;
                     let said: &[Evidence] = match (node.kind, node.told) {
-                        (Kind::Plain, true) => &[Evidence::Declared, Evidence::Numbered],
-                        (Kind::Plain, false) => &[],
+                        (Kind::Plain | Kind::Misstated, true) => {
+                            &[Evidence::Declared, Evidence::Numbered]
+                        }
+                        (Kind::Plain | Kind::Misstated, false) => &[],
                         _ => &[Evidence::Numbered],
                     };
                     self.hears(at, said, true, without);
@@ -892,13 +1045,14 @@ mod walk {
             }
         }
 
-        /// No node the session knows to be up is named what it does not read.
+        /// No node the session knows to be up is named what it does not read, but for one the deployment
+        /// states wrongly to hold the list and that said nothing against it yet.
         fn reads_all(&self) -> bool {
             !self.by_number
-                || self
-                    .nodes
-                    .iter()
-                    .all(|node| !node.known || node.kind.holds())
+                || self.nodes.iter().all(|node| {
+                    let misled = node.kind == Kind::Misstated && !node.heard;
+                    !node.known || node.kind.holds() || misled
+                })
         }
 
         /// Whether the group, told no more than what its nodes say again of themselves, comes to be
@@ -964,9 +1118,9 @@ mod walk {
     }
 
     /// In whatever order nodes of every kind start, speak, are lost, answer, start again and go: no
-    /// member known to the session is named a number it does not read, and a group whose nodes all hold
-    /// the list and say something comes to be named by number. The CONTROL is each rule left out in its
-    /// turn, which the walk finds.
+    /// member known to the session is named a number it does not read, one stated wrongly to hold the list
+    /// once it declared; and a group whose nodes all hold the list and say something, or are stated to,
+    /// comes to be named by number. The CONTROL is each rule left out in its turn, which the walk finds.
     #[test]
     fn no_order_names_a_number_to_a_member_that_lacks_the_list() {
         let (wrong, states) = walked(None);
@@ -978,6 +1132,7 @@ mod walk {
             Rule::Declared,
             Rule::JoinTells,
             Rule::Moves,
+            Rule::Stated,
         ] {
             assert!(walked(Some(rule)).0.is_some(), "{rule:?} is not needed");
         }

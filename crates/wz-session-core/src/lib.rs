@@ -1102,9 +1102,9 @@ pub mod face_table;
 // link ([`link_life`]) is; the common part is not: it allocates nothing and reads only ungated
 // modules.
 pub mod peer_row;
-// What each member of a group has shown of the list of keys its node names keys by
-// (`group-key-form`), and whether the group is named them by number from it. no_std and no_alloc.
-#[cfg(feature = "group-key-form")]
+// What each peer has shown of the list of keys its node names keys by (`shared-key-ids`), and
+// whether a group is named them by number from it (`group-key-form`). no_std and no_alloc.
+#[cfg(feature = "shared-key-ids")]
 pub mod peer_list;
 
 // What a subscriber's machine, walked as a column of its row, hands on after the session's lock.

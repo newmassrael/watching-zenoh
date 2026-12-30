@@ -11612,6 +11612,7 @@ fn an_id_a_member_takes_back_names_the_dictionarys_key_again() {
                     1,
                     member_config(1, GROUP),
                     crate::OpenKeyIds::new(KeyIdsAtOpen {
+                        holders: Default::default(),
                         ids: Some(ids),
                         links: vec![(GROUP.to_owned(), KeyWireForm::Shared)],
                     }),
@@ -11690,6 +11691,7 @@ fn an_undeclared_id_names_the_dictionarys_key_only_in_a_group_of_the_shared_form
                     1,
                     member_config(1, GROUP),
                     crate::OpenKeyIds::new(KeyIdsAtOpen {
+                        holders: Default::default(),
                         ids: Some(ids),
                         links: vec![(GROUP.to_owned(), form)],
                     }),
