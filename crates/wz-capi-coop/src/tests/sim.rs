@@ -4830,7 +4830,7 @@ fn owner_made(pool: PoolKey, owner: Box<dyn DrivenOwner>) {
 /// The owners the pool `pool` made that no turn took yet, taken out of the world's list: a
 /// team takes its own pool's alone, so a close of its session waits for none another team holds.
 #[cfg(all(wz_owners, feature = "driven-reader"))]
-fn owners_made_by(pool: PoolKey) -> Vec<Box<dyn DrivenOwner>> {
+pub(super) fn owners_made_by(pool: PoolKey) -> Vec<Box<dyn DrivenOwner>> {
     WORLD.with(|world| {
         let mut made = world.owners_made.borrow_mut();
         let (ours, others): (Vec<_>, Vec<_>) = core::mem::take(&mut *made)
@@ -6217,7 +6217,11 @@ impl Sim {
             )
         )
     ))]
-    fn team_pool(&self, engine: &EngineHold<IpEngine>, width: usize) -> PoolKey {
+    pub(super) fn team_pool<L: CoopLinks + 'static>(
+        &self,
+        engine: &EngineHold<Session<L, SetClock>>,
+        width: usize,
+    ) -> PoolKey {
         self.net.state().makes_sets = true;
         let pool: &'static crate::engine::owners::OwnerPool =
             Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
