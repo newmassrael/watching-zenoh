@@ -821,10 +821,14 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * last is the one put last.
  *
  * With the policy group-key-form shared (config.h), the session names the keys
- * of its list (zext_config_set_key_ids) to its groups by their numbers. Every
- * member of such a group holds the same list: a zenoh-pico without it leaves the
- * group and joins it again at each number it is sent, and hears little of what
- * is named whole either.
+ * of its list (zext_config_set_key_ids) to a group by their numbers while every
+ * member of it has shown that it holds the same list, and in full otherwise, so a
+ * node without the list hears each key. A key outside the list always goes in
+ * full. A member shows the list in its JOIN, or by naming a key by a number of the
+ * list it did not declare; a group just joined is named keys in full for two JOIN
+ * intervals and 5.5 seconds at the least. A node whose JOIN says no list is held
+ * to have the same one from the first such number on: that its list is another, or
+ * a shorter one, cannot be told.
  *
  * What a row states of its group. The struct is sized by the program,
  * struct_size first, and zero is every member's default: the session's

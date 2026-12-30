@@ -1963,22 +1963,29 @@ impl Default for LossClose {
 
 /// `group-key-form`: How a session names its keys to the groups it holds. `whole` names
 /// each whole, or by the declaration the group was told where multicast declarations are
-/// on, as zenoh-pico does. `shared` names it by the list of keys every node of the
-/// deployment holds (the shared-key-ids capability): a put, a get, a reply, an Interest and
-/// a declaration name a key of the list by its number, or by the number of the entry it
-/// goes on from and the rest, whichever is shorter than the whole key, and no declaration
-/// of a key of the list goes ahead of them, so a member that joins late reads them too. A
-/// key outside the list is named as under `whole`, and what a routing node hands on to a
-/// group names its keys whole. The session's JOIN says which list it holds. A member that
-/// says another in its own is still sent the numbers, reads none of them, and none of its
-/// numbers is read in this session's list; one that says none is held to share the list,
-/// and its numbers are read by it. The log names each such member once. Every member of the
-/// group holds the list: a zenoh-pico without it leaves the group and joins it again at
-/// each number it is sent, and hears little of what is named whole either, and a zenoh
-/// drops what is named by a number. A JOIN does not tell either from a node that holds the
-/// list and does not say so. A session opened with `shared` and no list is refused, and so
-/// is one in a build without the group-key-form capability, which has only `whole`. A link
-/// is named keys as key-wire-form says, whatever this one.
+/// on, as zenoh-pico does. `shared` names it by the list of keys the nodes of the
+/// deployment hold (the shared-key-ids capability) while every member of the group has
+/// shown that it holds the same list, and whole otherwise, which every node reads. By the
+/// list, a put, a get, a reply, an Interest and a declaration name a key of it by its
+/// number, or by the number of the entry it goes on from and the rest, whichever is shorter
+/// than the whole key. A key outside the list always goes whole, no declaration of a key
+/// goes to the group, and what a routing node hands on to a group names its keys whole. The
+/// session's JOIN says which list it holds. A member shows that it holds the list by saying
+/// it in its own, or, where its JOIN says none, by naming a key by a number of the list
+/// that it did not declare. It shows that it does not by saying another list, by declaring
+/// a key of its own, or by declaring something on a key of the list with the key whole, and
+/// that wins over what it showed before, until it starts again. While a member has shown
+/// neither, as a zenoh-pico or a zenoh without the list, or a node that says nothing, the
+/// group is named keys whole. So is a group just joined or joined again, for two of the
+/// session's JOIN intervals and 5.5 seconds at the least, in which the nodes that stood
+/// there are met. A node whose JOIN says no list is held to have the same one from the
+/// first such number on: that its list is another, or a shorter one, cannot be told. No
+/// number of a member that says another list is read. The log says when the group goes over
+/// to numbers or back, with how many members hold it back and the first of them, and warns
+/// of a member that says another list, each at the first, the second, the fourth and each
+/// doubling of the times. A session opened with `shared` and no list is refused, and so is
+/// one in a build without the group-key-form capability, which has only `whole`. A link is
+/// named keys as key-wire-form says, whatever this one.
 /// Upstream: Names a key on a group whole, or by the id of a declaration its members heard
 /// where the build's multicast declarations are on
 /// (`vendor/zenoh-pico/src/session/keyexpr.c` @
