@@ -1305,6 +1305,21 @@ impl<R: SessionRuntime> LinkTx<R> {
         );
     }
 
+    /// Of the messages counted lost since the count stood at `before`
+    /// ([`Self::messages_lost_this_life`]), `messages` a send of this half was refused are its
+    /// session's to tell still, so they are no loss: each is counted once, where the session lets go
+    /// of it ([`Self::sends_nowhere`]). Under the lock the send was made under.
+    #[cfg(feature = "link-loss-count")]
+    #[cold]
+    pub fn owes_still(&self, before: u64, messages: u64) {
+        let counted = self.messages_lost_this_life().saturating_sub(before);
+        crate::runtime_cell::WordCell::fetch_sub(
+            &self.lost_messages,
+            messages.min(counted),
+            core::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
     /// Count lost what the link answered sent and dropped unwritten since this was last asked
     /// ([`BoxedLinkDriver::take_unwritten`](crate::link::BoxedLinkDriver::take_unwritten)): a link
     /// that ended with frames its wire had not taken, the messages of a put answered as sent among

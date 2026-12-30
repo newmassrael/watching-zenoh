@@ -743,7 +743,8 @@ fn a_close_says_that_a_living_peer_did_not_read_to_the_end() {
 /// A close says in one line what never left, the puts its link took and the tokens the session held
 /// alike, each one message, as many as its books count lost with it, whatever ended its wait, and in the
 /// same line that a peer that lived did not read to the end. Turned red by a link that ends within a close and says so apart (`Ending::end`), by a declaration owed that is
-/// counted nowhere (`Session::count_what_stays`), or by the line said before the last link went.
+/// counted nowhere (`Session::count_what_stays`) or twice, as a stream that ended refused it as well
+/// (`Reach::send`), or by the line said before the last link went.
 #[cfg(all(feature = "link-facts", feature = "liveliness"))]
 #[test]
 fn a_close_says_once_what_never_left_however_its_wait_ends() {
@@ -807,14 +808,14 @@ fn a_session_closed_three_times_pays_for_its_links_once() {
     }
 }
 
-/// A token its session found the stream ended under is its session's to tell still: the close counts
-/// it lost once and says so once. The CONTROL is the put before it, lost and counted as it is
-/// refused. Turned red by a refused declaration counted as it is refused and again as the close lets
-/// go of it (`send_told` in `replay`).
+/// A token the ended stream refused its program is the program's again: it is counted lost once, as it
+/// is refused, and the close that holds nothing of it says nothing. The CONTROL is the refusal.
+/// Turned red by a refused declaration left uncounted for a session that owes it no longer
+/// (`Offer::owed` in `replay`).
 #[cfg(all(feature = "link-facts", feature = "liveliness"))]
 #[test]
-fn a_token_an_ended_stream_refused_is_counted_lost_once() {
-    for (driven, puts) in [(false, 0), (true, 0), (false, 1), (true, 1)] {
+fn a_token_an_ended_stream_refused_its_program_is_counted_lost_once() {
+    for driven in [false, true] {
         warnings::keep();
         let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
         let (router, engine) = dialled(&sim, 4_000);
@@ -823,23 +824,19 @@ fn a_token_an_ended_stream_refused_is_counted_lost_once() {
         }
         let before = engine.messages_lost_on_the_books();
         leave_stream_beside(STAND_IN_AT, Leaves::Reset);
-        for n in 0..puts {
-            let _ = put(&engine, n, 700, &blocking());
-        }
-        engine
-            .declare_entity_on_wire(
-                "demo/close/token",
-                WireKey::literal(),
-                None,
-                ListenerAsk::token(()),
-            )
-            .expect("a session refuses no token");
+        let declared = engine.declare_entity_on_wire(
+            "demo/close/token",
+            WireKey::literal(),
+            None,
+            ListenerAsk::token(()),
+        );
         let (told, _) = closed_and_told(&sim, &engine);
         let counted = engine.messages_lost_on_the_books() - before;
-        let of = format!("driven {driven}, {puts} puts: counted {counted}, told {told:?}");
+        let of = format!("driven {driven}: counted {counted}, told {told:?}");
+        assert!(declared.is_err(), "CONTROL: {of}");
         assert_eq!(tokens_told(&router), 0, "CONTROL: {of}");
-        assert_eq!(counted, puts as u64 + 1, "{of}");
-        assert_eq!(said_left(&told).0, 1, "{of}");
+        assert_eq!(counted, 1, "{of}");
+        assert_eq!(told, Vec::<String>::new(), "{of}");
     }
 }
 
