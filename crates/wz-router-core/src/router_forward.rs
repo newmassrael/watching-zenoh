@@ -27099,7 +27099,7 @@ mod tests {
                 Some(Rejoined {
                     rejoin: Rejoin::Dropped,
                     dropped: Some(ReassemblyDropReason::CapacityOverflow),
-                    overlong: None,
+                    answers: None,
                 }),
                 None
             ),
@@ -27111,7 +27111,7 @@ mod tests {
             Some(Rejoined {
                 rejoin: Rejoin::Handed,
                 dropped: None,
-                overlong: None,
+                answers: None,
             })
         );
         let handed = handed.expect("a receiver whose bound holds the message is handed it");
