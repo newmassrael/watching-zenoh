@@ -759,7 +759,7 @@ impl Group {
                 };
                 let whose = whose.map(|node| nodes[node]);
                 let debt = (row.taken, row.step, row.why, row.beats);
-                let debt = (debt, row.doubted, row.tokens);
+                let debt = (debt, row.doubted, row.tokens, row.last);
                 (at.map(|at| ats[at]), whose, debt, ahead)
             })
             .collect();
