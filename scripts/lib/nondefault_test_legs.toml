@@ -6719,6 +6719,21 @@
 "wz-capi-pico:--test=log_sink:cbb2622e" = "wz-capi-pico|hook|--test=log_sink|"
 "wz-capi-pico:--test=log_sink:cbb2622e link-dtls" = ""
 "wz-capi-pico:--test=log_sink:cbb2622e log-sink" = ""
+
+# The same file with what a refused open says in the log beside its code: a document's fault by its
+# line, material that cannot be read by its key, a link stated and never opened, a key form with no
+# list, and the close of a session whose dial was refused after its open returned.
+"wz-capi-pico:--test=log_sink:def9481e" = "wz-capi-pico|hook|--test=log_sink|"
+"wz-capi-pico:--test=log_sink:def9481e app-transport" = ""
+"wz-capi-pico:--test=log_sink:def9481e call-cause" = ""
+"wz-capi-pico:--test=log_sink:def9481e config-document" = ""
+"wz-capi-pico:--test=log_sink:def9481e config-drive" = ""
+"wz-capi-pico:--test=log_sink:def9481e key-wire-forms" = ""
+"wz-capi-pico:--test=log_sink:def9481e link-settings" = ""
+"wz-capi-pico:--test=log_sink:def9481e log-sink" = ""
+"wz-capi-pico:--test=log_sink:def9481e session-step" = ""
+"wz-capi-pico:--test=log_sink:def9481e time-base" = ""
+"wz-capi-pico:--test=log_sink:def9481e tls-mbedtls" = ""
 "wz-capi-pico:--test=memory_provider_doors:7d06827f" = "wz-capi-pico|hook|--test=memory_provider_doors|"
 "wz-capi-pico:--test=memory_provider_doors:7d06827f memory-provider" = ""
 "wz-capi-pico:--test=memory_provider_doors:7d06827f object-pool" = ""

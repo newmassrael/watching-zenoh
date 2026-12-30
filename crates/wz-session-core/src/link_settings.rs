@@ -251,6 +251,47 @@ const ENDPOINT_WORDS: usize = LinkSettings::ENDPOINT_KEYS.count();
 const ENDPOINT_BITS: u64 = LinkSettings::ENDPOINT_KEYS.bits();
 
 impl LinkMember {
+    /// The member as a program's log names it.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Batch => "batch size",
+            Self::Lease => "lease",
+            Self::KeepAlive => "count of keepalives",
+            Self::JoinInterval => "interval between Joins",
+            Self::Members => "count of members",
+            Self::Handshake => "time for a handshake",
+            #[cfg(feature = "link-times")]
+            Self::Send => "time for a send",
+            #[cfg(feature = "link-times")]
+            Self::Retry => "first wait between tries",
+            #[cfg(feature = "link-times")]
+            Self::RetryMost => "longest wait between tries",
+            #[cfg(feature = "link-times")]
+            Self::InitPhase => "time for the Init of a handshake",
+            #[cfg(feature = "link-times")]
+            Self::OpenPhase => "time for the Open of a handshake",
+            #[cfg(feature = "link-times")]
+            Self::GroupKeepAlive => "count of a group's keepalives",
+            #[cfg(feature = "link-capacity")]
+            Self::MaxLinks => "count of links taken",
+            Self::Width => "width of sequence numbers",
+            Self::Origin => "first sequence number",
+            Self::Carrier => "carrier",
+            Self::Crossing => "answer to crossing links",
+            Self::Unbatched => "choice to send with no batch",
+            #[cfg(feature = "link-times")]
+            Self::FirstOpen => "time for the first link",
+            #[cfg(feature = "link-times")]
+            Self::Attempt => "time for a try",
+            #[cfg(feature = "link-times")]
+            Self::NoProgress => "time with no progress",
+            #[cfg(feature = "link-times")]
+            Self::RetryFactor => "factor of the wait between tries",
+            #[cfg(feature = "link-write-filter")]
+            Self::WriteFilter => "write filter",
+        }
+    }
+
     /// Every member, in the order of the table.
     const ALL: &'static [Self] = &[
         Self::Batch,
@@ -389,6 +430,8 @@ pub struct OuterLayer {
 }
 
 /// Why a statement of a link was refused.
+///
+/// `Display` is the refusal as a log tells it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkSettingsRefused {
     /// A width the build's `sn-resolution` domain leaves out.
@@ -438,6 +481,51 @@ pub enum LinkSettingsRefused {
         /// The count stated.
         per_lease: u32,
     },
+}
+
+/// The refusal as a program's log tells it, after what the statement is of.
+impl core::fmt::Display for LinkSettingsRefused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {
+            Self::WidthOutsideDomain { width } => {
+                write!(f, "the build carries no sequence numbers of {}", width.id())
+            }
+            Self::OriginPastRing { origin, ring } => write!(
+                f,
+                "its first sequence number, {origin}, is past the largest of its width, {ring}"
+            ),
+            Self::CrossingOutsideDomain { crossing } => {
+                write!(f, "the build has no {} for crossing links", crossing.id())
+            }
+            Self::NoRoom => f.write_str("the heap has no room for it"),
+            Self::NoNode => f.write_str("its zid names no node"),
+            Self::Zero(member) => write!(f, "its {} is 0", member.name()),
+            Self::NotOfItsKind(member) => {
+                write!(
+                    f,
+                    "it states the {}, which is not for it to state",
+                    member.name()
+                )
+            }
+            Self::PastOuter {
+                member,
+                stated,
+                outer,
+            } => write!(
+                f,
+                "its {}, {stated}, is past the session's, {outer}",
+                member.name()
+            ),
+            #[cfg(feature = "link-write-filter")]
+            Self::RoutedWriteFilter => {
+                f.write_str("a session that routes for other nodes reads no link's write filter")
+            }
+            Self::LeaseSpentSilent { per_lease } => write!(
+                f,
+                "{per_lease} keepalives in a lease leave the link silent for all of it"
+            ),
+        }
+    }
 }
 
 /// The largest sequence number of the ring `width` names, in the wire's word.
@@ -1613,6 +1701,34 @@ mod tests {
     }
 
     const BATCH: u16 = 2048;
+
+    /// A refused statement reads as what is wrong with which member, with the two numbers where the
+    /// outer layer's is the bound. Turned red by a member left out or two of one name.
+    #[test]
+    fn a_refused_statement_reads_as_its_member_and_its_numbers() {
+        use std::string::ToString;
+        let past = LinkSettingsRefused::PastOuter {
+            member: LinkMember::Batch,
+            stated: 9000,
+            outer: u64::from(BATCH),
+        };
+        assert_eq!(
+            past.to_string(),
+            "its batch size, 9000, is past the session's, 2048"
+        );
+        assert_eq!(
+            LinkSettingsRefused::NotOfItsKind(LinkMember::JoinInterval).to_string(),
+            "it states the interval between Joins, which is not for it to state"
+        );
+        for (at, member) in LinkMember::ALL.iter().enumerate() {
+            assert!(
+                LinkMember::ALL[..at]
+                    .iter()
+                    .all(|before| before.name() != member.name()),
+                "{member:?}"
+            );
+        }
+    }
 
     /// A link of a session of width `width` and batch [`BATCH`].
     fn link_under(width: SnResolution) -> OuterLayer {

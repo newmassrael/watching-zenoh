@@ -2466,6 +2466,38 @@ pub enum PathTaskRefused {
     TooMany,
 }
 
+/// The refusal as the log tells it.
+#[cfg(feature = "link-settings")]
+impl core::fmt::Display for PathTaskRefused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Unsupported => "the build runs no such task",
+            Self::OneReader => "the session has one reader, and a receive task would be another",
+            Self::TooMany => "they are more than a session runs",
+        })
+    }
+}
+
+/// Say in the log that the open refuses the config's statement of a link, or of a node, for
+/// `refused`: the code answers for the whole config.
+#[cfg(feature = "link-settings")]
+#[cold]
+#[inline(never)]
+fn tell_statement_refused(
+    stated: wz_session_core::link_settings::StatedFor,
+    refused: &wz_session_core::link_settings::LinkSettingsRefused,
+) {
+    use wz_session_core::link_settings::StatedFor;
+    match stated {
+        StatedFor::Endpoint(at) => wz_session_core::diag_warn!(
+            "what the config states for the link of {at} is refused: {refused}"
+        ),
+        StatedFor::Node(_) => wz_session_core::diag_warn!(
+            "what the config states for the links to a node is refused: {refused}"
+        ),
+    }
+}
+
 /// Whether a session whose policy is `policy` runs every task the paths of `statements` ask.
 #[cfg(feature = "link-settings")]
 fn admit_path_tasks(
@@ -2844,7 +2876,10 @@ pub(crate) fn admit_config(
     #[cfg(feature = "link-settings")]
     link_settings
         .admit_under(|at| outer_layer_of(config, policy, groups, at))
-        .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
+        .map_err(|(stated, refused)| {
+            tell_statement_refused(stated, &refused);
+            OpenError::LinkSettings(refused)
+        })?;
     // A session that routes sends its own writes by its routing tables, which read no link's rule.
     #[cfg(all(feature = "link-write-filter", feature = "router"))]
     if config.whatami == WhatAmI::Router && link_settings.write_filters().next().is_some() {
@@ -2853,7 +2888,12 @@ pub(crate) fn admit_config(
         ));
     }
     #[cfg(feature = "link-settings")]
-    admit_path_tasks(link_settings, policy).map_err(OpenError::PathTasks)?;
+    admit_path_tasks(link_settings, policy).map_err(|refused| {
+        wz_session_core::diag_warn!(
+            "the tasks the config asks for its links are refused: {refused}"
+        );
+        OpenError::PathTasks(refused)
+    })?;
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
     if config.namespace.is_some() && key_ids.holds_dictionary() {
         return Err(OpenError::NamespaceKeyIds);
@@ -13771,6 +13811,34 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: En
 #[inline(never)]
 fn walk_ended(refusal: Option<TransportRefusal>) -> OpenError {
     refusal.map_or(OpenError::NoEndpoint, OpenError::from)
+}
+
+/// Say in the log that the session ends by itself, for `why`: a program that was answered its open
+/// before the links came is told of it by nothing else than the refusals of its later calls. Once a
+/// session, as it ends once.
+#[cold]
+#[inline(never)]
+fn tell_ended(why: &OpenError) {
+    if !wz_session_core::diag::Doublings::TELLS {
+        return;
+    }
+    match why {
+        OpenError::Unreachable(at) | OpenError::Listen(at) | OpenError::Group(at)
+            if !matches!(at.why, Refusal::LinkLost) =>
+        {
+            wz_session_core::diag_warn!(
+                "the session closes, as no link came of its endpoints; the last was {}: {}",
+                at.endpoint,
+                at.told()
+            );
+        }
+        OpenError::PartialConnectivity(_) => wz_session_core::diag_warn!(
+            "the session closes, as no link came of an endpoint it is told to reach"
+        ),
+        _ => {
+            wz_session_core::diag_warn!("the session closes: its link ended, and it opens no other")
+        }
+    }
 }
 
 /// The refusal of an open whose dial role's walk ended the session, `why`: partial connectivity
@@ -32503,17 +32571,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         counts
     }
 
-    /// The session's [`SessionApi::endpoint_facts`], in one hold of the session.
+    /// The session's [`SessionApi::endpoint_facts`], in one hold of the session. One that ended by
+    /// itself answers too until its program closes it, no endpoint up: why none came to a link is
+    /// what the program would know, and nothing else keeps it.
     #[cfg(feature = "call-cause")]
     pub(crate) fn endpoint_facts(
         &self,
         slot: LinkSlot,
     ) -> Result<Option<wz_capi_port::EndpointFacts>, Declined> {
-        self.read_live(|core| {
+        if let Some(facts) = self.read_live(|core| {
             core.engine
                 .endpoint_facts(slot, |kind| holds_endpoint(core, kind))
-        })
-        .ok_or(Declined::Closed)
+        }) {
+            return Ok(facts);
+        }
+        if !Session::is_closed(self) || self.closing.load(Ordering::Acquire) {
+            return Err(Declined::Closed);
+        }
+        let core = self.lock_called();
+        if core.0.engine.ended_by.is_none() {
+            return Err(Declined::Closed);
+        }
+        Ok(core
+            .0
+            .engine
+            .endpoint_facts(slot, |_| false)
+            .map(|facts| wz_capi_port::EndpointFacts { up: false, ..facts }))
     }
 
     /// The session's [`SessionApi::session_counts`]: what it counted since its open, `None` once

@@ -187,7 +187,8 @@ pub(crate) fn admit_at_open(
     };
     at_open.check_under(policy).map_err(form_refused)?;
     #[cfg(feature = "shared-key-ids")]
-    if let Err(KeyIdsRefused::TooMany { .. }) = at_open.check_limits(limits) {
+    if let Err(refused @ KeyIdsRefused::TooMany { .. }) = at_open.check_limits(limits) {
+        wz_session_core::diag_warn!("z_open: the open refuses this config: {refused}");
         return Err(Z_ERR_OVERFLOW);
     }
     #[cfg(not(feature = "shared-key-ids"))]
@@ -205,14 +206,15 @@ pub(crate) fn admit_none(policy: &SessionPolicy) -> Result<(), ZResult> {
 
 /// The code of a key-wire form the open refuses.
 #[cfg(feature = "key-wire-forms")]
+#[cold]
 fn form_refused(refused: KeyIdsRefused) -> ZResult {
+    // Each says which rule the config breaks: of its codes, one is several rules'. An endpoint is
+    // named by none of those an open judges (`KeyIdsAtOpen::check_under`).
+    wz_session_core::diag_warn!("z_open: the open refuses this config: {refused}");
     match refused {
         KeyIdsRefused::OnUseNotCarried => ZEXT_ERR_UNSUPPORTED,
         #[cfg(feature = "group-key-form")]
-        KeyIdsRefused::GroupsWithoutDictionary => {
-            wz_session_core::diag_warn!("z_open: the open refuses this config: {refused}");
-            ZEXT_ERR_UNSUPPORTED
-        }
+        KeyIdsRefused::GroupsWithoutDictionary => ZEXT_ERR_UNSUPPORTED,
         _ => Z_EINVAL,
     }
 }
