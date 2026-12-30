@@ -259,6 +259,20 @@ number varies, a fill reaches the bytes it was given and none past them, a block
 it held, a mutex locked twice by a non-recursive lock is a refusal on both), so two such records are
 held equal like any others. A sleep of the greatest durations ends in no run and is an exemption.
 
+The code a refusal of the system is answered with is no property of the machine's: wz answers one on
+every host (`crates/wz-capi-pico/src/os/answers.rs`), where zenoh-pico's backends each have their
+own, a defect that is not followed. No cell of the inventory is such a refusal but the mutex locked
+twice, whose code the two libraries share on a POSIX host, so none has a `pico-defect` row today. The
+cells run on Windows (step 9) will meet these, and take that row there:
+
+| Refusal | wz, every host | zenoh-pico, POSIX | zenoh-pico, Windows |
+|---|---|---|---|
+| `z_mutex_try_lock` of a mutex already held | -80 | -80 | -128 |
+| `z_condvar_wait_until` failed for no deadline | -80 | -80 | -128 |
+| `z_condvar_wait` failed | -80 | -80 | 0, the failure untold |
+| `z_task_join`, `z_task_detach` | -80 | -80 | 0, the failure untold |
+| `z_task_init` given no thread | -79 | -80 | -79 |
+
 ### 4.5 When zenoh-pico is the defective side
 
 A row of verdict `pico-defect` holds the cell, zenoh-pico's place as a path and a text of it (the
