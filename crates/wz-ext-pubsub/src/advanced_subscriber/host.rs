@@ -3011,17 +3011,7 @@ unsafe fn ask_unasked<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, now
 unsafe fn ask_holed<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, now: u64) -> bool {
     if let Finish::Again(tag) = finish {
         // SAFETY: the caller's.
-        #[cfg(feature = "advanced-history")]
-        unsafe {
-            decide(shared, |state| state.node_answered_holed(tag));
-        }
-        #[cfg(not(feature = "advanced-history"))]
-        let _ = tag;
-        // SAFETY: the caller's.
-        #[cfg(not(feature = "advanced-history"))]
-        unsafe {
-            decide(shared, State::count_unheard);
-        }
+        unsafe { decide(shared, |state| state.node_answered_holed(tag)) };
         return false;
     }
     #[cfg(feature = "link-history-gate")]
@@ -3234,16 +3224,11 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
             walk_late_publisher(shared, token, now, true, true);
         },
         Entry::Reply { tag, reply } => {
-            #[cfg(not(feature = "advanced-history"))]
-            let _ = tag;
-            #[cfg(feature = "advanced-history")]
-            {
-                // Of an error its answerer has more to give than it did.
-                let error = reply.kind == wz_session_core::reply_sink::ReplyKind::Err;
-                let (own, lost) = (tag == OWN_ANSWER, reply.after_loss);
-                // SAFETY: as above.
-                unsafe { decide(shared, |state| state.note_answer(own, lost, error)) };
-            }
+            // Of an error its answerer has more to give than it did.
+            let error = reply.kind == wz_session_core::reply_sink::ReplyKind::Err;
+            let (own, lost) = (tag == OWN_ANSWER, reply.after_loss);
+            // SAFETY: as above.
+            unsafe { decide(shared, |state| state.note_answer(own, lost, error)) };
             // `_anyke` opts out of the responder's reply-keyexpr guard, and this is the local half
             // upstream pairs it with.
             if wz_session_core::keyexpr_match::keyexpr_intersects(shared.base(), reply.keyexpr) {

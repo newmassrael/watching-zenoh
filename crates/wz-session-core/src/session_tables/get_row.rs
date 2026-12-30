@@ -150,8 +150,6 @@ const CUT: u8 = 0x10;
 /// reply of one was lost or may have been, whatever cut it first ([`GetRow::lacks_some`]).
 #[cfg(feature = "storage-profile")]
 const LACKS: u8 = 0x20;
-#[cfg(not(feature = "storage-profile"))]
-const LACKS: u8 = 0;
 
 /// Beside the fate of a get: a message of a node that owes it a Final was lost, a reply it may have been,
 /// and no reply was let through since.

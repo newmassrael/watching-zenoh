@@ -36,9 +36,9 @@ use wz_session_core::caps;
 use wz_session_core::sample::{EntityGlobalId, Sample, TimestampZid};
 use wz_session_core::sink::SampleRef;
 
-#[cfg(feature = "advanced-recovery")]
 #[cfg(feature = "advanced-history")]
 use super::held::{name_of_notes, Seen};
+#[cfg(feature = "advanced-recovery")]
 use super::held::{Held, Kept, Order, Tree};
 #[cfg(feature = "engine-host")]
 use super::plans::AdvPublisherSource;
@@ -1749,11 +1749,9 @@ impl SourceState {
     /// history, though what is live went on before that came.
     #[cfg(feature = "engine-host")]
     fn asks_hole(&self, source: &SourceKey) -> bool {
-        #[cfg(feature = "advanced-history")]
-        let history = self.links.has(Self::HISTORY);
-        #[cfg(not(feature = "advanced-history"))]
-        let history = false;
-        matches!(source, SourceKey::Sequenced(_)) && self.delivers() && !history
+        matches!(source, SourceKey::Sequenced(_))
+            && self.delivers()
+            && !self.links.has(Self::HISTORY)
     }
 
     /// Note a recovery get of this source, `open` or up to a number, as asked: the first number it
@@ -5554,7 +5552,6 @@ impl State {
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
             let came = state.delivers() || state.held.len() != 0;
             match source {
-                #[cfg(feature = "advanced-history")]
                 SourceKey::Sequenced(_) if came && !state.links.has(SourceState::TELLS) => {
                     timed = true;
                 }
@@ -5638,7 +5635,6 @@ impl State {
         slot = 0;
         while let Some((_, _, state)) = self.sources.next_held(&mut slot) {
             state.went.set(SourceState::UNHEARD, false);
-            #[cfg(feature = "advanced-history")]
             if state.delivers() {
                 state.links.set(SourceState::TELLS, true);
             }
@@ -6068,15 +6064,12 @@ impl State {
     pub(super) fn asks_holed(&mut self, of: Option<SourceTag>, now_ms: u64) -> Holed {
         let debt = usize::from(self.marks.has(Self::HISTORY_OWED));
         let mut brought = self.unheard.has(Self::BRINGS);
-        #[cfg(feature = "advanced-history")]
         let (told, mended) = self.history_told(of);
-        #[cfg(feature = "advanced-history")]
         if told == Some(true) {
             self.losses.set(Self::BARREN_ANY, false);
             return Holed::Over;
         }
         // What it asks for is too old by now to go on.
-        #[cfg(feature = "advanced-history")]
         if of
             .and_then(|tag| self.sources.tagged_mut(tag))
             .is_some_and(|(source, state)| {
@@ -6122,16 +6115,11 @@ impl State {
             _ => return Holed::Over,
         };
         let asked = attempt.step() != 0;
-        #[cfg(feature = "advanced-history")]
         let brought = brought || mended;
-        #[cfg(feature = "advanced-history")]
         if brought {
             self.losses.set(Self::BARREN_ANY, false);
         }
-        #[cfg(feature = "advanced-history")]
         let barren = asked && !brought && !(told.is_some() && Self::asks_barren(&mut self.losses));
-        #[cfg(not(feature = "advanced-history"))]
-        let barren = asked && !brought;
         if barren {
             self.count_unheard();
             return Holed::Over;
@@ -6149,7 +6137,6 @@ impl State {
             self.global_pending_queries += 1;
         }
         attempt.again();
-        #[cfg(feature = "advanced-history")]
         self.losses.set(Self::REFUSED, false);
         self.unheard.set(Self::BRINGS, false);
         Holed::Ask
