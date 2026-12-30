@@ -6033,7 +6033,7 @@ fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_th
     #[cfg(feature = "link-facts")]
     {
         let (_, _, facts) = listener.face_link_facts_at(0).expect("the client's link");
-        assert_eq!(facts.dispatch_dropped, Some(u64::from(PUTS)));
+        assert_eq!(facts.dispatch_dropped, u64::from(PUTS));
         assert!(listener.face_link_facts_at(1).is_none(), "CONTROL: one row");
     }
     // What a lane let go of is in the session's counts apart from every other cause.

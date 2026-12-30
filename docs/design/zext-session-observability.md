@@ -104,7 +104,7 @@ typedef struct zext_link_facts_t {
   uint8_t role;                /* ZEXT_LINK_ROLE_* */
   uint8_t declarations_synced; /* 1 once both ends told each other what they held */
   uint8_t reserved[6];         /* zero */
-  uint64_t frames_lost_this_life; /* handed to the link and not written; past the base */
+  uint64_t frames_lost_this_life; /* handed to the link and not written */
 } zext_link_facts_t;
 
 z_result_t zext_link_get_facts(const z_loaned_session_t *session, const z_loaned_link_t *link,

@@ -730,8 +730,8 @@ typedef uint8_t zext_dispatch_overload_t;
  * has no room for, the path's links not read until it went in, as above;
  * ZEXT_DISPATCH_OVERLOAD_REJECT refuses it and
  * ZEXT_DISPATCH_OVERLOAD_KEEP_LATEST takes the newest samples queued behind
- * the lane's head out for it, each lost sample counted (dispatch_lost of
- * zext_link_facts_t and zext_session_links_t), and the path's links are
+ * the lane's head out for it, each lost sample counted (dispatch_dropped of
+ * zext_link_facts_t and zext_session_counts_t), and the path's links are
  * read on whatever the lane holds. A program compiled before these members
  * sized the struct to end at dispatch_bytes. */
 typedef struct zext_path_tasks_t {
@@ -1028,8 +1028,7 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * whose link ends while the call runs may be named again, by a group that holds
  * it or by a link it opened since. */
 
-/* Sized by the program: the base ends at reserved, and the function writes no
- * further than its struct_size.
+/* Sized by the program, struct_size first; the base is the whole struct.
  * messages_lost_this_life counts the network messages sent for the link that
  * the session did not put on the wire in the link's current life, for any
  * cause on its own side and whatever the calls that sent them answered: every
@@ -1065,8 +1064,8 @@ typedef struct zext_link_facts_t {
                                 dispatch lane let go of since the open: refused,
                                 taken out for a newer one or left waiting at the
                                 close, every link of the path reporting its
-                                path's lane; ZEXT_COUNT_UNREAD for a link whose
-                                path runs no dispatch task */
+                                path's lane; 0 for a link whose path runs no
+                                dispatch task, which lets go of none */
   uint64_t messages_lost_every_life; /* messages_lost_this_life of this link and
                                         of each link before it that the same dial
                                         of the session brought up, summed,
@@ -1291,7 +1290,7 @@ typedef struct zext_session_counts_t {
  * struct_size. Z_OK; ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for a
  * struct_size short of the struct; ZEXT_ERR_SESSION_CLOSED for a closed
  * session. out is written only with Z_OK.
- * Since revision @abi-revision(session-counts).
+ * Since revision @abi-revision(session-counts-in-one-place).
  * Requires: session-counts. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_get_counts(const z_loaned_session_t *session,

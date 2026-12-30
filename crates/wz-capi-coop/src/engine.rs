@@ -32636,7 +32636,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // engine's lock as every task of the path is.
         #[cfg(feature = "link-dispatch")]
         let facts = wz_capi_port::LinkFacts {
-            dispatch_dropped: path.and_then(|path| self.dispatch_dropped_of(path)),
+            dispatch_dropped: path.map_or(0, |path| self.dispatch_dropped_of(path)),
             ..facts
         };
         #[cfg(not(feature = "link-dispatch"))]

@@ -317,7 +317,7 @@ fn face_facts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Eng
         messages_lost_every_life: loss
             .map(|loss| face.lost.saturating_add(loss.messages_this_life)),
         // The session's paths are read past the engine's lock (`Session`).
-        dispatch_dropped: None,
+        dispatch_dropped: 0,
         #[cfg(feature = "link-loss-detail")]
         framed_data_lost_this_life: loss.map(|loss| loss.framed_data_this_life),
     };

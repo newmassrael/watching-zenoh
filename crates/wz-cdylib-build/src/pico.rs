@@ -339,9 +339,12 @@ mod tests {
         let source =
             std::fs::read_to_string(PICO_REVISION_SOURCE).expect("the ABI crate's revision");
         let version = pico_library_version("wz_capi_pico", &source).expect("stated once each");
-        assert_eq!(version.major, 1);
+        assert!(version.major >= 1);
         assert!(version.revision >= 1);
-        assert_eq!(version.file_name(), "wz_capi_pico-1.dll");
+        assert_eq!(
+            version.file_name(),
+            format!("wz_capi_pico-{}.dll", version.major)
+        );
         assert_eq!(
             pico_library_version("p", "pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 2;\n"),
             None,

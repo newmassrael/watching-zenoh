@@ -185,13 +185,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The samples the dispatch lane of the path `path` lost since the open
-    /// (`DispatchHeld::lost`): `None` where it asks no dispatch task. Read by the link facts door
+    /// (`DispatchHeld::lost`): none where it asks no dispatch task. Read by the link facts door
     /// alone.
     #[cfg(feature = "link-facts")]
-    pub(crate) fn dispatch_dropped_of(&self, path: u8) -> Option<u64> {
-        let task = self.paths.dispatch_of(path)?;
-        let held = lock(&task.held);
-        held.dispatch.as_ref().map(|lane| lane.lost())
+    pub(crate) fn dispatch_dropped_of(&self, path: u8) -> u64 {
+        self.paths
+            .dispatch_of(path)
+            .and_then(|task| lock(&task.held).dispatch.as_ref().map(|lane| lane.lost()))
+            .unwrap_or(0)
     }
 
     /// The samples the dispatch lanes of every path of the session lost since the open, summed,
