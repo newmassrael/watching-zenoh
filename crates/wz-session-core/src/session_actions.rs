@@ -2860,12 +2860,12 @@ impl DispatchStage {
 
     /// A message of the group this link sends to, its sender asking for room as `ask` says. It holds
     /// the group's send place and no other lock, so one that waits has its link wait for the room in
-    /// place whatever the links of its runtime do (`SessionRuntime::LINKS_WAIT_FOR_ROOM`), as
-    /// zenoh-pico's multicast put blocks on its socket. One that tries is a probe where its sender is
+    /// place whatever the links of its runtime do (`SessionRuntime::LINKS_WAIT_FOR_ROOM`), within
+    /// the message's own wait, where zenoh-pico's multicast put blocks on its socket for as long as
+    /// that takes nothing. One that tries is a probe where its sender is
     /// `named` and so comes back for a chain cut (`SessionLinkActions::set_chain_sender`), else sent
     /// as one whose wait was spent, since a probe that names none begins no chain. Where every send
-    /// ends in its call, each waits for its room there, as zenoh-pico's group send waits in its
-    /// socket's write. A message that finds no room is told its sender and closes nothing, blocking
+    /// ends in its call, each waits for its room there. A message that finds no room is told its sender and closes nothing, blocking
     /// or not, as a multicast transport deletes nothing for one
     /// (`io/zenoh-transport/src/multicast/tx.rs` @ `fn schedule_on_link(&self, msg: NetworkMessageRef) -> ZResult<bool> {`).
     #[cfg(all(feature = "session-multicast", feature = "alloc"))]
@@ -11230,7 +11230,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let said = crate::link_tag::said(unit);
         if got == Message::InitSyn {
             if step == LinkStep::Awaits(got) {
-                self.link.tag.answers(said);
+                self.link
+                    .tag
+                    .answers(said.filter(|_| self.opens_by_its_own_cookie()));
             }
             return true;
         }
@@ -11243,6 +11245,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.link.tag.heard();
         }
         takes
+    }
+
+    /// Whether an OpenSyn opens the link only by the cookie this end made for that link
+    /// (`handshake-cookie` = `drawn`, or `stateless` where the build mints one). A cookie that is
+    /// configured, or not read, is any try's from the address: one that knew no tag could open the
+    /// link of one that does, and neither end then hears the other's Close.
+    #[cfg(feature = "datagram-close-tag")]
+    fn opens_by_its_own_cookie(&self) -> bool {
+        !self.fixed_cookie()
+            || matches!(
+                self.params.policy.handshake_cookie(),
+                crate::policy::HandshakeCookie::Drawn
+            )
     }
 
     /// The bytes of a Close this end sends on the link, with the tag it says.

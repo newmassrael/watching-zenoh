@@ -409,6 +409,71 @@ const _: () = {
     }
 };
 
+/// The numbers the members are written by outside the library, in a table that states a config
+/// (`wz-capi-pico`'s `open_table`). A member's number is its own for good: one that goes takes its
+/// number with it, and a new one takes the next that no member ever had.
+impl LinkMember {
+    /// The member's number.
+    pub const fn number(self) -> u8 {
+        match self {
+            Self::Batch => 1,
+            Self::Lease => 2,
+            Self::KeepAlive => 3,
+            Self::JoinInterval => 4,
+            Self::Members => 5,
+            Self::Handshake => 6,
+            #[cfg(feature = "link-times")]
+            Self::Send => 7,
+            #[cfg(feature = "link-times")]
+            Self::Retry => 8,
+            #[cfg(feature = "link-times")]
+            Self::RetryMost => 9,
+            #[cfg(feature = "link-times")]
+            Self::InitPhase => 10,
+            #[cfg(feature = "link-times")]
+            Self::OpenPhase => 11,
+            #[cfg(feature = "link-times")]
+            Self::GroupKeepAlive => 12,
+            #[cfg(feature = "link-capacity")]
+            Self::MaxLinks => 13,
+            Self::Width => 14,
+            Self::Origin => 15,
+            Self::Carrier => 16,
+            Self::Crossing => 17,
+            Self::Unbatched => 18,
+            #[cfg(feature = "link-times")]
+            Self::FirstOpen => 19,
+            #[cfg(feature = "link-times")]
+            Self::Attempt => 20,
+            #[cfg(feature = "link-times")]
+            Self::NoProgress => 21,
+            #[cfg(feature = "link-times")]
+            Self::RetryFactor => 22,
+            #[cfg(feature = "link-write-filter")]
+            Self::WriteFilter => 23,
+        }
+    }
+
+    /// The largest value the member is written as.
+    const fn most(self) -> u64 {
+        match self {
+            Self::Batch => u16::MAX as u64,
+            #[cfg(feature = "link-capacity")]
+            Self::MaxLinks => u16::MAX as u64,
+            Self::KeepAlive => u32::MAX as u64,
+            #[cfg(feature = "link-times")]
+            Self::GroupKeepAlive => u32::MAX as u64,
+            Self::Members => usize::MAX as u64,
+            Self::Width => 3,
+            Self::Carrier | Self::Crossing => 2,
+            #[cfg(feature = "link-write-filter")]
+            Self::WriteFilter => 2,
+            Self::Unbatched => 1,
+            _ => u64::MAX,
+        }
+    }
+}
+
 /// What an endpoint's statement is judged against at the open: the layer outside it, a session's
 /// link or one of its groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -640,6 +705,77 @@ impl LinkSettings {
         /// bits; `None` for the session's rule.
         #[cfg(feature = "link-times")]
         retry_factor_bits, with_retry_factor_bits: u64 = RetryFactor;
+    }
+
+    /// Each member stated, by its number ([`LinkMember::number`]) and as the value it is written as:
+    /// a width as its code on the wire, a carrier 1 for the system's sockets and 2 for the program's
+    /// transport, a crossing 1 for `tie-by-zid` and 2 for `keep-each`, a write filter 1 for on and 2
+    /// for off, and every other member its own number.
+    pub fn numbered(&self) -> impl Iterator<Item = (u8, u64)> + '_ {
+        LinkMember::of_bits(self.stated).map(|member| {
+            let value = match member {
+                LinkMember::Carrier => match self.carrier() {
+                    LinkCarrier::Program => 2,
+                    LinkCarrier::System | LinkCarrier::Config => 1,
+                },
+                LinkMember::Crossing => match self.crossing() {
+                    Some(CrossingLinks::KeepEach) => 2,
+                    Some(CrossingLinks::TieByZid) | None => 1,
+                },
+                #[cfg(feature = "link-write-filter")]
+                LinkMember::WriteFilter => match self.write_filter() {
+                    Some(LinkWriteFilter::Off) => 2,
+                    Some(LinkWriteFilter::On) | None => 1,
+                },
+                _ => self.value(member),
+            };
+            (member.number(), value)
+        })
+    }
+
+    /// The member numbered `number` stated as `value` names it ([`Self::numbered`]): `false`, and
+    /// nothing stated, for a number this build has no member of, a member stated already and a value
+    /// that names none of the member's.
+    pub fn state_numbered(&mut self, number: u8, value: u64) -> bool {
+        let Some(member) = LinkMember::ALL
+            .iter()
+            .copied()
+            .find(|member| member.number() == number)
+        else {
+            return false;
+        };
+        let names = matches!(
+            member,
+            LinkMember::Carrier | LinkMember::Crossing | LinkMember::Unbatched
+        );
+        #[cfg(feature = "link-write-filter")]
+        let names = names || member == LinkMember::WriteFilter;
+        if self.get(member).is_some() || value > member.most() || (names && value == 0) {
+            return false;
+        }
+        match member {
+            LinkMember::Carrier => {
+                *self = self.with_carrier(match value {
+                    2 => LinkCarrier::Program,
+                    _ => LinkCarrier::System,
+                });
+            }
+            LinkMember::Crossing => {
+                *self = self.with_crossing(Some(match value {
+                    2 => CrossingLinks::KeepEach,
+                    _ => CrossingLinks::TieByZid,
+                }));
+            }
+            #[cfg(feature = "link-write-filter")]
+            LinkMember::WriteFilter => {
+                *self = self.with_write_filter(Some(match value {
+                    2 => LinkWriteFilter::Off,
+                    _ => LinkWriteFilter::On,
+                }));
+            }
+            _ => self.put(member, Some(value)),
+        }
+        true
     }
 
     /// The width of the sequence numbers the link offers; `None` for the session's.
@@ -1577,6 +1713,18 @@ impl LinkStatements {
         stated_for_node(&self.nodes, node)
     }
 
+    /// Each endpoint stated, by its locator with its statement, in the order they were first stated.
+    pub fn links(&self) -> impl Iterator<Item = (&str, &LinkSettings)> {
+        self.links
+            .iter()
+            .map(|(locator, settings)| (locator.as_str(), settings))
+    }
+
+    /// Each node stated, by its zid with its statement, in the order they were first stated.
+    pub fn nodes(&self) -> impl Iterator<Item = (&[u8; CREDENTIAL_ZID_BYTES], &LinkSettings)> {
+        self.nodes.iter().map(|(zid, settings)| (zid, settings))
+    }
+
     /// The path that bundles `locator`, when one does.
     fn path_of(&self, locator: &str) -> Option<&LinkPath> {
         self.paths.iter().find(|path| path.holds(locator))
@@ -1754,6 +1902,74 @@ mod tests {
                 "{member:?}"
             );
         }
+    }
+
+    /// Every member keeps the number it was given, whatever the members around it a build leaves
+    /// out, and is stated again by it as it was. Turned red by a member's number moved or given to
+    /// another, and by a value written under a member's place among a build's.
+    #[test]
+    fn a_member_is_written_by_a_number_of_its_own_and_stated_again_by_it() {
+        let numbers: std::vec::Vec<u8> = LinkMember::ALL
+            .iter()
+            .map(|member| member.number())
+            .collect();
+        let mut given = std::vec![1u8, 2, 3, 4, 5, 6];
+        if cfg!(feature = "link-times") {
+            given.extend(7..=12);
+        }
+        if cfg!(feature = "link-capacity") {
+            given.push(13);
+        }
+        given.extend(14..=18);
+        if cfg!(feature = "link-times") {
+            given.extend(19..=22);
+        }
+        if cfg!(feature = "link-write-filter") {
+            given.push(23);
+        }
+        assert_eq!(numbers, given);
+        for member in LinkMember::ALL {
+            for value in [1, member.most()] {
+                let mut stated = LinkSettings::default();
+                assert!(stated.state_numbered(member.number(), value), "{member:?}");
+                assert_eq!(
+                    stated.numbered().collect::<std::vec::Vec<_>>(),
+                    [(member.number(), value)],
+                    "{member:?}"
+                );
+                let once = stated;
+                assert!(!stated.state_numbered(member.number(), value), "twice");
+                assert_eq!(stated, once);
+            }
+        }
+        let mut read = LinkSettings::default();
+        assert!(read.state_numbered(LinkMember::Crossing.number(), 2));
+        assert!(read.state_numbered(LinkMember::Carrier.number(), 2));
+        assert!(read.state_numbered(LinkMember::Width.number(), 1));
+        assert_eq!(read.crossing(), Some(CrossingLinks::KeepEach));
+        assert_eq!(read.carrier(), LinkCarrier::Program);
+        assert_eq!(read.sn_resolution(), Some(SnResolution::Bits16));
+    }
+
+    /// A number no member of the build has, and a value past what the member holds or that names
+    /// none of its values, state nothing. Turned red by a value cut to its member's width.
+    #[test]
+    fn a_number_or_a_value_no_member_has_is_refused() {
+        let mut stated = LinkSettings::default();
+        for (number, value) in [
+            (0, 1),
+            (u8::MAX, 1),
+            (LinkMember::Batch.number(), 1 << 16),
+            (LinkMember::KeepAlive.number(), 1 << 32),
+            (LinkMember::Width.number(), 4),
+            (LinkMember::Carrier.number(), 0),
+            (LinkMember::Carrier.number(), 3),
+            (LinkMember::Crossing.number(), 0),
+            (LinkMember::Unbatched.number(), 2),
+        ] {
+            assert!(!stated.state_numbered(number, value), "{number}: {value}");
+        }
+        assert_eq!(stated, LinkSettings::default());
     }
 
     /// A link of a session of width `width` and batch [`BATCH`].

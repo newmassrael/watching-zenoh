@@ -1029,6 +1029,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."lane_times.py"]
+mem_mb = 128
+where = "local"
+
+[tool."lane_times.py --selftest"]
+mem_mb = 128
+where = "local"
+
 # Digests trees through lane_digest, which holds what an analysis of a tree holds.
 [tool."lane_verdicts.py"]
 mem_mb = 12288

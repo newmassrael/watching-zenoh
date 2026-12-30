@@ -394,6 +394,45 @@ impl<'a> ReplyParts<'a> {
     #[cfg(feature = "query-reply-err")]
     pub const CUT_PAYLOAD: &'static [u8] = crate::reply_sink::ANSWER_CUT;
 
+    /// Call `read` with these parts, whose payload is `buffer`, where there is one, read where it lies in
+    /// place of the one they name: how a reply whose maker gave its buffer
+    /// ([`ReplyOut::send_buffer`](crate::query_sink::ReplyOut::send_buffer)) is lent to all that reads
+    /// it before it returns.
+    #[cfg(feature = "transport-shm")]
+    #[inline(always)]
+    pub fn over<R>(
+        &self,
+        buffer: Option<&crate::extshm::ShmSendHandle>,
+        read: impl FnOnce(&ReplyParts<'_>) -> R,
+    ) -> R {
+        let (answer_over, over);
+        #[cfg(feature = "query-reply-err")]
+        let error_over;
+        let parts = match (buffer, self.kind) {
+            (None, _) => self,
+            (Some(buffer), PartsKind::Reply { answer, stamp }) => {
+                answer_over = answer.over(buffer);
+                let answer = &answer_over;
+                over = ReplyParts {
+                    kind: PartsKind::Reply { answer, stamp },
+                    ..*self
+                };
+                &over
+            }
+            #[cfg(feature = "query-reply-err")]
+            (Some(buffer), PartsKind::Err { error }) => {
+                error_over = error.over(buffer);
+                let error = &error_over;
+                over = ReplyParts {
+                    kind: PartsKind::Err { error },
+                    ..*self
+                };
+                &over
+            }
+        };
+        read(parts)
+    }
+
     /// The Err that answers the query `rid`, of `qos`, which a session refused for want of a row
     /// to hold it by: it names no key, as the Err zenoh's router answers a query it ends itself
     /// with names none (`zenoh/src/net/routing/dispatcher/queries.rs` @

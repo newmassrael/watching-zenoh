@@ -119,7 +119,7 @@ unsafe fn borrowed<T>(at: *const T, count: usize) -> Result<&'static [T], ZResul
 ///
 /// # Safety
 /// As [`zext_config_set_key_set`] states of the arrays `set` points to.
-unsafe fn judged(set: &zext_key_set_t) -> Result<KeyCatalogue<'static>, ZResult> {
+pub(crate) unsafe fn judged(set: &zext_key_set_t) -> Result<KeyCatalogue<'static>, ZResult> {
     // SAFETY (each array): the caller's.
     let text = unsafe { borrowed(set.text.cast::<u8>(), set.text_len) }?;
     let ends = unsafe { borrowed(set.ends, set.key_count) }?;

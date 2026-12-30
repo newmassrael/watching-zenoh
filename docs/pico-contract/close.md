@@ -8,7 +8,8 @@ Subjects: `z_close`, `z_session_drop`, `z_session_is_closed`
 
 ## close.ends-the-session
 
-A close ends the session it is given and answers 0, and `z_session_is_closed` says so from then on.
+A close ends the session it is given and answers 0, and `z_session_is_closed` says so from the call
+of the close on, while the close still waits.
 
 - protocol: `zenoh/src/api/session.rs` @ `zread!(self.0.state).primitives.is_none()`
 - documents: `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `* Closes a Zenoh session.`,
@@ -17,7 +18,7 @@ A close ends the session it is given and answers 0, and `z_session_is_closed` sa
 - source: `vendor/zenoh-pico/src/session/utils.c` @
   `_z_atomic_bool_store(&zn->_is_closed, true, _z_memory_order_release);`
 - cells: `z_close 1 typical`, `z_close 1 boundary`, `z_session_is_closed 1 typical`,
-  `z_session_is_closed 1 boundary`
+  `z_session_is_closed 1 boundary`, `z_session_is_closed 0 scene-asked-while-the-close-waits`
 
 ## close.tells-its-peers
 
@@ -53,7 +54,7 @@ closure it held has been dropped.
   `assert(z_close(z_session_loan_mut(&session1), NULL) == Z_OK);`
 - source: `vendor/zenoh-pico/src/session/utils.c` @ `// no more callbacks will be running`,
   `vendor/zenoh-pico/src/session/utils.c` @ `_z_sync_group_wait(&zn->_callback_drop_sync_group);`
-- cells: not judged: a scene that closes with a callback running, on both libraries, is not written
+- cells: `z_close 0 scene-callback-running`
 
 ## close.closes-once
 

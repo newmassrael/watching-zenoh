@@ -16,6 +16,7 @@
 
 #include "api.h"
 #include "errors.h"
+#include "session.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -229,8 +230,8 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * endpoint that pins its port (#bind=) is open to it. The datagram-close-tag
  * policy, off unless stated and only in a build with that capability, has both
  * ends tell their own by a number the dialling one draws; a peer that does not
- * know it, or whose policy is off, passes the number over and is heard as
- * before. A late data message or KeepAlive is not told apart by it.
+ * know it, whose policy is off, or that listens with handshake-cookie at fixed
+ * or unchecked, passes the number over and is heard as before. A late data message or KeepAlive is not told apart by it.
  * A name zenoh's config does not have, a value of a form it
  * does not take (null for an object such as connect or scouting among them),
  * a member stated twice, mode "router", more than one locator of
@@ -393,6 +394,29 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_runtime_limits_apply_document(const char *json5);
 #endif
 
+/* ================================================ a table made of a config
+ *
+ * For a program of the build, not a device's: the constant bytes
+ * zext_open_from opens a session from (session.h).
+ *
+ * Write what config states as a table into the slice, which owns the bytes;
+ * config is lent and stays as it was. flags is 0 or ZEXT_OPEN_TABLE_BOUND: what
+ * the table asks is the config's to say.
+ *
+ * Z_OK; ZEXT_ERR_NULL for a NULL argument; Z_EINVAL for a flag it does not take;
+ * ZEXT_ERR_CONFIG_INVALID_VALUE for a config that states a secret, the log naming
+ * its key and never its value; the code z_open refuses the config with. What only
+ * the device brings is judged at the open alone: the whole of a config that names
+ * a value of a device's, a transport the config waits for and was not handed, an
+ * own address it does not have, and its TLS files. The slice is null on every
+ * refusal. Since revision @abi-revision(open-table).
+ * Requires: open-table-tool. Stable. */
+#if defined(ZEXT_FEATURE_OPEN_TABLE_TOOL) && ZEXT_FEATURE_OPEN_TABLE_TOOL == 1
+ZEXT_API z_result_t ZEXT_CALL zext_open_table_from_config(
+    z_owned_slice_t *table, const z_loaned_config_t *config,
+    zext_open_table_flags_t flags);
+#endif
+
 /* ================================================ function types
  *
  * The type of each function above, for a program that looks the function up in
@@ -411,6 +435,10 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_config_apply_file_t)(
     z_loaned_config_t *config, const char *path);
 typedef z_result_t (ZEXT_CALL *zext_pfn_runtime_limits_apply_document_t)(
     const char *json5);
+/* Since revision @abi-revision(open-table). */
+typedef z_result_t (ZEXT_CALL *zext_pfn_open_table_from_config_t)(
+    z_owned_slice_t *table, const z_loaned_config_t *config,
+    zext_open_table_flags_t flags);
 
 #ifdef __cplusplus
 }

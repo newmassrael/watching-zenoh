@@ -1,0 +1,11 @@
+summary = '''
+`frames_missed` of a session's counts (`zext_session_counts_t`) counts the frames of a group's member that
+were lost while the session had let go of it, its lease run out: the member's next JOIN states the numbers
+it went on to, and those of its channels that neither were read nor arrived meanwhile (`frames_refused`)
+are counted once, as that JOIN comes. They were counted nowhere before. A member that began again lost
+none, and those of one whose place in the table another node took since, or whose numbers are more than
+65,536 further on, are not counted.
+'''
+change = "meaning"
+reason = '''a count that says which frames did not arrive left out the ones lost while a member was let go of, so a program that reads it was told of no loss; that the count names them, and by the JOIN that shows them, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"

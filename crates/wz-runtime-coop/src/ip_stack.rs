@@ -1263,15 +1263,12 @@ where
         holds: bool,
         place: &mut dyn BodyPlace<Self::Body>,
     ) -> Result<(), LinkOpenError> {
-        sender.open_link(
+        sender.open_link(GroupLinkIn {
+            shape: &self.shape,
+            groups: &self.group_rx,
             holds,
-            GroupLinkIn {
-                shape: &self.shape,
-                groups: &self.group_rx,
-                holds,
-                place,
-            },
-        )
+            place,
+        })
     }
 
     fn choose_group_interface(
@@ -3793,11 +3790,7 @@ mod tests {
             }
         }
         impl<U, L: RxBytes> GroupSocket<U> for Held<L> {
-            fn open_link<O: OverGroup<U>>(
-                self,
-                _holds: bool,
-                _over: O,
-            ) -> Result<(), LinkOpenError> {
+            fn open_link<O: OverGroup<U>>(self, _over: O) -> Result<(), LinkOpenError> {
                 Err(LinkOpenError::Unsupported)
             }
         }
@@ -3955,11 +3948,7 @@ mod tests {
             }
         }
         impl<U> GroupSocket<U> for Quiet {
-            fn open_link<O: OverGroup<U>>(
-                self,
-                _holds: bool,
-                _over: O,
-            ) -> Result<(), LinkOpenError> {
+            fn open_link<O: OverGroup<U>>(self, _over: O) -> Result<(), LinkOpenError> {
                 Err(LinkOpenError::Unsupported)
             }
         }

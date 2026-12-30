@@ -54,6 +54,9 @@ fn slot_limit() -> usize {
 pub(crate) struct E2eStatement {
     catalog: Catalog,
     node: usize,
+    /// The node's name and the catalog's text, which an open table is written of.
+    #[cfg(feature = "open-table-tool")]
+    stated: (alloc::string::String, alloc::string::String),
 }
 
 impl E2eStatement {
@@ -62,6 +65,11 @@ impl E2eStatement {
     /// logged, and of a heap with no room for the catalog.
     pub(crate) fn read(node: &str, catalog: &str) -> Result<Self, Refused> {
         let rows = wz_session_core::process_limits::snapshot::take();
+        #[cfg(feature = "open-table-tool")]
+        let stated = {
+            let kept = |text| wz_session_core::bounded::heap_text_copy(text).ok_or(Refused::NoRoom);
+            (kept(node)?, kept(catalog)?)
+        };
         let catalog = match Catalog::parse(catalog, limits_lent(LentRows::of(&rows))) {
             Ok(catalog) => catalog,
             Err(why) => {
@@ -80,7 +88,16 @@ impl E2eStatement {
         Ok(Self {
             catalog,
             node: node_index,
+            #[cfg(feature = "open-table-tool")]
+            stated,
         })
+    }
+
+    /// The node's name and the catalog's text it was read from.
+    #[cfg(feature = "open-table-tool")]
+    pub(crate) fn stated(&self) -> (&str, &str) {
+        let (node, catalog) = &self.stated;
+        (node, catalog)
     }
 
     /// Whether a session can be opened under the statement: its table made once and dropped, so

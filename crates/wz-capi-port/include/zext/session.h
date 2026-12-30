@@ -872,6 +872,121 @@ ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
                                          const zext_close_options_t *ext);
 #endif
 
+/* ================================================ a session opened from a table
+ *
+ * What a config states, written once as constant bytes, so that the program
+ * that opens a session reads no config text: zext_open_table_from_config makes
+ * them from a config, and a small C program of the build prints them as a const
+ * array. They hold no pointer and are the same on every target, little-endian,
+ * so one array in flash serves every device that runs the program.
+ *
+ * A table holds what the config states and nothing it leaves unsaid, each under
+ * a name or a number that is never given to anything else. So it is opened by
+ * every library that knows what it states, whichever library made it: one newer
+ * than the maker reads every older table, and what a table leaves unsaid takes
+ * the defaults of the library that opens it. The whole of it is judged at the
+ * open, by the body z_open judges a config by.
+ *
+ * zext_open_table_t is its head and all of it a program may read; the bytes
+ * after it are told by no header. Since revision @abi-revision(open-table). */
+typedef uint32_t zext_open_table_flags_t;
+/* Opened by the build it was made for alone: a library of another conformance
+ * digest refuses it. Without it, such a library opens it and says so in its log. */
+#define ZEXT_OPEN_TABLE_BOUND ((zext_open_table_flags_t)1)
+/* It waits for the program's transport (the document's zext/transport). */
+#define ZEXT_OPEN_TABLE_ASKS_TRANSPORT ((zext_open_table_flags_t)2)
+/* It names values the device brings (zext_open_value_t). */
+#define ZEXT_OPEN_TABLE_ASKS_VALUES ((zext_open_table_flags_t)4)
+
+typedef struct zext_open_table_t {
+  uint32_t struct_size;          /*  0 sizeof this struct */
+  uint32_t revision;             /*  4 how the bytes after it are laid out */
+  uint8_t digest[32];            /*  8 the conformance digest of its maker */
+  uint32_t table_size;           /* 40 every byte, this struct included */
+  zext_open_table_flags_t flags; /* 44 ZEXT_OPEN_TABLE_* */
+} zext_open_table_t;             /* 48 bytes, 4-aligned, on every target */
+
+/* One value the config leaves to the device: the text that stands in place of
+ * ${device:NAME} wherever a value of the config's keys (Z_CONFIG_*) says it, a
+ * locator and what follows its '#' among them. NAME is 1 to 64 letters, digits,
+ * '-', '_' and '.'. A private key, a pre-shared key and a password are always
+ * brought so: a config that states one makes no table. len bytes at data, no
+ * NUL counted. */
+typedef struct zext_open_value_t {
+  const char *name;
+  const char *data;
+  size_t len;
+} zext_open_value_t;
+
+struct zext_loaned_transport_t;
+struct zext_loaned_time_base_t;
+struct zext_loaned_entropy_t;
+
+/* What one device brings to the open. Sized by the program as the structs above
+ * are. ZEXT_OPEN_DEVICE_INIT brings nothing: the id is made, and the system's
+ * sockets, clock and random bytes and the build's memory serve. */
+typedef struct zext_open_device_t {
+  size_t struct_size;
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  const z_id_t *zid; /* the session's id, in place of the table's; or NULL */
+  /* The open takes a reference of its own of each of the three. */
+  const struct zext_loaned_transport_t *transport;
+  const struct zext_loaned_time_base_t *time_base;
+  const struct zext_loaned_entropy_t *entropy;
+  void *region; /* the memory the session lies in, as
+                   zext_config_set_session_region takes it, or NULL */
+  size_t region_len;
+  const zext_open_value_t *values; /* value_count of them, in any order */
+  size_t value_count;
+  uint8_t owned_address[16]; /* the node's own address, in place of the table's */
+  uint8_t owned_address_len; /* 0: none, 4: IPv4, 16: IPv6 */
+  uint8_t reserved[7];       /* zero */
+} zext_open_device_t;
+
+/* A device that brings nothing, its size stated. */
+#if SIZE_MAX == 0xFFFFFFFFu
+#define ZEXT_OPEN_DEVICE_INIT                                             \
+  {sizeof(zext_open_device_t), 0, NULL, NULL, NULL, NULL, NULL, 0, NULL, \
+   0, {0}, 0, {0}}
+#else
+#define ZEXT_OPEN_DEVICE_INIT                                          \
+  {sizeof(zext_open_device_t), NULL, NULL, NULL, NULL, NULL, 0, NULL, \
+   0, {0}, 0, {0}}
+#endif
+
+/* zext_open, on what table states in place of a config. device may be NULL,
+ * which is ZEXT_OPEN_DEVICE_INIT; options and ext are zext_open's, and what
+ * zext_open says of them holds here.
+ *
+ * WHAT LIVES HOW LONG. The table stays readable and unchanged until the session
+ * is dropped. device, its values and what they point to are read during the call
+ * alone: the open copies what it keeps, and the program may wipe them once it
+ * returned.
+ *
+ * ZEXT_ERR_NULL for a NULL session or table, or a value with no name or data.
+ * ZEXT_ERR_UNSUPPORTED for a table of a later revision than this library's, for
+ * one bound to another build, for one that states what this library does not
+ * have, the log naming it, for a member of device this library has no use for,
+ * and for a 16-byte owned_address in a library that derives no id from one.
+ * Z_EINVAL for a table that is not at a multiple of 4 (bytes read from a file
+ * are copied to one that is), for bytes that are no table, a device whose
+ * struct_size is short of the struct, a reserved byte set, or a length of
+ * owned_address other than 0, 4 and 16. ZEXT_ERR_CONFIG_INVALID_VALUE for a
+ * value the table names and device does not bring, one it does not name and one
+ * brought twice, the log naming it, and for a table that asks a transport and is
+ * handed none. Every other answer is zext_open's for the config the table was
+ * made of. Nothing is taken by a refused open but what zext_open takes of one.
+ * Since revision @abi-revision(open-table).
+ * Requires: open-table. Stable. */
+#if defined(ZEXT_FEATURE_OPEN_TABLE) && ZEXT_FEATURE_OPEN_TABLE == 1
+ZEXT_API z_result_t ZEXT_CALL zext_open_from(
+    z_owned_session_t *session, const zext_open_table_t *table,
+    const zext_open_device_t *device, const z_open_options_t *options,
+    const zext_open_options_t *ext);
+#endif
+
 /* ================================================ an open that returns before its links
  *
  * Under link-activation at-open, the default, z_open returns once the session's
@@ -919,8 +1034,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
  *
  * Upstream reads only whether a session is closed (z_session_is_closed).
  * These read the phase before the open of a session zext_open left prepared,
- * the closing one of a close zext_close stopped, and whether the session
- * still owes its program a get's end or a query's Final. */
+ * the closing one of a close that waits or that zext_close stopped, and whether
+ * the session still owes its program a get's end or a query's Final. */
 typedef uint8_t zext_session_phase_t;
 #define ZEXT_SESSION_PREPARED ((zext_session_phase_t)1) /* made by zext_open
                                                            under
@@ -959,8 +1074,13 @@ typedef struct zext_session_state_t {
 #if defined(ZEXT_FEATURE_SESSION_STATE) && ZEXT_FEATURE_SESSION_STATE == 1
 /* Where session is in its life, written to out no further than its
  * struct_size, with no callback. Z_OK, a closed session read as
- * ZEXT_SESSION_CLOSED; ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for
- * a struct_size short of the struct. out is written only with Z_OK.
+ * ZEXT_SESSION_CLOSED, and one whose close still waits for what the session's
+ * threads run as ZEXT_SESSION_CLOSING, though z_session_is_closed answers true
+ * from the call of the close. ZEXT_SESSION_CLOSED does not say that no callback
+ * runs: the context of a closure is the program's to free once the closure's
+ * drop has been called, or once a close made outside every callback has
+ * returned. ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for a struct_size
+ * short of the struct. out is written only with Z_OK.
  * Since revision @abi-revision(session-state).
  * Requires: session-state. Experimental. */
 ZEXT_API z_result_t ZEXT_CALL
@@ -994,6 +1114,11 @@ typedef void (ZEXT_CALL *zext_pfn_close_options_default_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_open_t)(
     z_owned_session_t *session, z_moved_config_t *config,
     const z_open_options_t *options, const zext_open_options_t *ext);
+/* Since revision @abi-revision(open-table). */
+typedef z_result_t (ZEXT_CALL *zext_pfn_open_from_t)(
+    z_owned_session_t *session, const zext_open_table_t *table,
+    const zext_open_device_t *device, const z_open_options_t *options,
+    const zext_open_options_t *ext);
 typedef z_result_t (ZEXT_CALL *zext_pfn_close_t)(
     z_loaned_session_t *session, const z_close_options_t *options,
     const zext_close_options_t *ext);

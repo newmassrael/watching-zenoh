@@ -16,7 +16,8 @@
 //! * the ones under `BUILD_INTEGRATION` run beside a zenohd and are handed its locator as
 //!   `argv[1]`, which is what `api.sh` does;
 //! * `advanced_pubsub` and `callback_drop_on_undeclare` are linked with `tests/utils/tcp_proxy.c`
-//!   and built with `Z_ADVANCED_PUBSUB_TEST_USE_TCP_PROXY`, as the CMake `if(UNIX)` arm does.
+//!   and built with `Z_ADVANCED_PUBSUB_TEST_USE_TCP_PROXY`, as the CMake `if(UNIX)` arm does; the
+//!   proxy is compiled through `proxy_peer_gone.c`, whose thread outlives a session that closed.
 //!
 //! Three programs are not run against wz, and each is held by a test of its own that says why.
 //! They reach into zenoh-pico's PRIVATE layer: `_z_*` functions the library happens to export,
@@ -84,8 +85,8 @@ const RUN_BOUND: Duration = Duration::from_secs(400);
 /// replaces.
 #[derive(Default)]
 struct Build {
-    /// Compiled in beside the test (paths under `vendor/zenoh-pico/tests`).
-    extra_sources: &'static [&'static str],
+    /// Whether upstream's TCP proxy is compiled in beside the test.
+    tcp_proxy: bool,
     /// `-D` words upstream gives the target.
     defines: &'static [&'static str],
     /// `(found, replacement)` pairs, applied in order: each `found` must occur exactly once in
@@ -95,7 +96,7 @@ struct Build {
 
 /// The `tests/utils/tcp_proxy.c` arm of upstream's `if(UNIX)`.
 const WITH_TCP_PROXY: Build = Build {
-    extra_sources: &["utils/tcp_proxy.c"],
+    tcp_proxy: true,
     defines: &["Z_ADVANCED_PUBSUB_TEST_USE_TCP_PROXY"],
     corrections: &[],
 };
@@ -115,7 +116,7 @@ const WITH_TCP_PROXY: Build = Build {
 /// waits of a second the silence is at most the two seconds to the puts amid the drop and the two
 /// KeepAlive periods after them, 8.7 s.
 const ADVANCED_PUBSUB_WITHIN_THE_LEASE: Build = Build {
-    extra_sources: WITH_TCP_PROXY.extra_sources,
+    tcp_proxy: WITH_TCP_PROXY.tcp_proxy,
     defines: WITH_TCP_PROXY.defines,
     corrections: &[
         (
@@ -135,7 +136,7 @@ static void test_advanced_local_pubsub(void) {"#,
 
 /// `z_api_timestamp_test` is the one target upstream builds with its test hooks on.
 const WITH_TEST_HOOKS: Build = Build {
-    extra_sources: &[],
+    tcp_proxy: false,
     defines: &["Z_TEST_HOOKS=1"],
     corrections: &[],
 };
@@ -164,7 +165,7 @@ const WITH_TEST_HOOKS: Build = Build {
 /// program on the all-doors library, so each pair stays two raw strings (`lane_corrections` there
 /// refuses any other form).
 const CLIENT_TEST_PUBLIC_API: Build = Build {
-    extra_sources: &[],
+    tcp_proxy: false,
     defines: &[],
     corrections: &[
         (
@@ -354,7 +355,7 @@ size_t qles2_len = 0;"#,
 /// `scripts/lib/pico_upstream_programs.py` reads this list from this file for its run of the same
 /// program on the all-doors library, so each pair stays two raw strings.
 const OPEN_TEST_PUBLIC_API: Build = Build {
-    extra_sources: &[],
+    tcp_proxy: false,
     defines: &[],
     corrections: &[
         (
@@ -444,9 +445,9 @@ fn compile_upstream_test(name: &str, build: &Build, against_wz: bool) -> Result<
         corrected
     };
     let extra: Vec<PathBuf> = build
-        .extra_sources
-        .iter()
-        .map(|rel| tests_dir.join(rel))
+        .tcp_proxy
+        .then(|| wz_codegen_build::data("crates/wz-capi-pico/tests/c/upstream/proxy_peer_gone.c"))
+        .into_iter()
         .collect();
     let arm = PicoHeaderArm::Integration;
     let (libdir, link) = if against_wz {

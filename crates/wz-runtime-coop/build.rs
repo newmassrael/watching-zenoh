@@ -77,6 +77,12 @@ fn main() {
     }
     let heap_waits = set("CARGO_FEATURE_ALLOC") && !set("CARGO_FEATURE_SESSION_SLOT");
     println!("cargo:heap_waits={}", u8::from(heap_waits));
+    // A group's datagrams leave by a link of the stack's, of the heap form alone
+    // (`group_transport::GroupSocket::open_link`).
+    println!("cargo:rustc-check-cfg=cfg(wz_group_links)");
+    if heap_waits && set("CARGO_FEATURE_GROUP") {
+        println!("cargo:rustc-cfg=wz_group_links");
+    }
     // `MessageCount::stats`, which an engine that places links writes where this says so
     // (`link_stats`).
     println!("cargo:rustc-check-cfg=cfg(wz_link_stats)");

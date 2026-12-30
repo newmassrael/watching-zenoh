@@ -17,6 +17,8 @@ if [[ -n "$budget" && ! "$budget" =~ ^[1-9][0-9]*$ ]]; then
     echo "verify.sh: WZ_VERIFY_BUDGET_S is $budget, not a whole number of seconds" >&2
     exit 2
 fi
+# The lane and the tier each passed unit's time is said under (`scripts/lib/lane_times.py`), none when empty.
+timed="${WZ_VERIFY_TIMED:-}"
 # shellcheck disable=SC2034  # read by the scripts that source this one
 build_home="$(realpath -m "$WZ_ARTIFACTS/target/verify")"
 : "${plan_py:?the program that resolves the units}"
@@ -182,7 +184,7 @@ run_unit() {
 
 # Every unit of unit_lines under COMMAND..., past a failure: test_lane LANE COMMAND...
 test_lane() {
-    local lane="$1" fail=0 ran=0 line id crate cargo_args test_args unit_env harness least
+    local lane="$1" fail=0 ran=0 started line id crate cargo_args test_args unit_env harness least
     local -a ue=() unrun=()
     shift
     mkdir -p "$out_home/$lane"
@@ -217,6 +219,7 @@ test_lane() {
         if [[ "$unit_flags" != "${MIRIFLAGS:-}" ]]; then
             interpreter=("MIRIFLAGS=$unit_flags")
         fi
+        started=$SECONDS
         if ! run_unit "$out_home/$lane/$id-$crate.log" "$lane $id $crate" "$crate" "$cargo_args" "$test_args" "$least" \
             env "${ue[@]}" "${interpreter[@]}" "$@"; then
             fail=1
@@ -227,6 +230,9 @@ test_lane() {
             fail=1
         else
             ran=$((ran + 1))
+            if [[ -n "$timed" ]]; then
+                echo "test-sets timed: $timed $id.$crate $(date -u +%Y-%m-%dT%H:%M:%SZ) $((SECONDS - started))"
+            fi
         fi
     done
     echo "verify.sh: $lane -- $ran of ${#unit_lines[@]} unit(s) passed"

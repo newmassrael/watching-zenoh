@@ -45,6 +45,7 @@ pub(crate) fn predicates(attrs: &[Attribute]) -> Vec<Cfg> {
 fn predicate_of(predicate: &[TokenTree]) -> Cfg {
     match predicate {
         [TokenTree::Ident(ident)] if ident == "test" => Cfg::Test,
+        [TokenTree::Ident(ident)] => Cfg::Named(ident.to_string()),
         [TokenTree::Ident(ident), TokenTree::Punct(eq), TokenTree::Literal(value)]
             if ident == "feature" && eq.as_char() == '=' =>
         {
