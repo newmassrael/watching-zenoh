@@ -336,34 +336,6 @@ struct GroupLegs<'a> {
     sender: u64,
 }
 
-/// What a put's legs on its groups leave to the legs beside them (`Session::put_on_group_rows`).
-#[cfg(all(wz_face_places, feature = "group"))]
-pub(super) struct GroupsLeft {
-    /// The groups that had no room for the put: those that refused one that may not be dropped, no
-    /// group having taken it, or, with a [`Self::sender`], those it is still to wait for.
-    pub(super) refused: DroppedOn,
-    /// Whether the put waits for its groups and its links together.
-    #[cfg(all(wz_send_waits, feature = "multicast-beside-unicast"))]
-    pub(super) beside: bool,
-    /// The name of the put's sends on the groups it is still to wait for, zero where it waits for none.
-    #[cfg(all(wz_send_waits, feature = "multicast-beside-unicast"))]
-    pub(super) sender: u64,
-}
-
-#[cfg(all(wz_face_places, feature = "group"))]
-impl GroupsLeft {
-    /// Of a put whose groups wait by themselves.
-    pub(super) fn alone() -> Self {
-        Self {
-            refused: DroppedOn::none(0),
-            #[cfg(all(wz_send_waits, feature = "multicast-beside-unicast"))]
-            beside: false,
-            #[cfg(all(wz_send_waits, feature = "multicast-beside-unicast"))]
-            sender: 0,
-        }
-    }
-}
-
 /// The groups a put waits for in the one wait of its links (`Session::pass_groups_behind`).
 #[cfg(all(
     wz_face_places,
@@ -374,11 +346,9 @@ impl GroupsLeft {
 pub(super) struct GroupsBehind<'a> {
     legs: GroupLegs<'a>,
     /// Those that had no room for the first pass.
-    pub(super) found: DroppedOn,
+    pub(super) found: &'a DroppedOn,
     /// What the groups came to.
     pub(super) sent: GroupsSent,
-    /// Those that refused the put once its wait there was spent.
-    pub(super) refused: DroppedOn,
 }
 
 #[cfg(all(
@@ -388,13 +358,13 @@ pub(super) struct GroupsBehind<'a> {
     feature = "multicast-beside-unicast"
 ))]
 impl<'a> GroupsBehind<'a> {
-    /// The groups `left` names, on which the first pass of `put` came to `sent`, waited for in `wait`.
+    /// The groups `found` names, on which the first pass of `put`, its sends named by `sender`, came to
+    /// `sent`, waited for in `wait`.
     pub(super) fn of(
         put: &'a GroupPut<'a>,
         reached: Option<super::filter_scope::GroupPlaces>,
-        wait: &'a super::room_wait::SendWait,
-        left: &GroupsLeft,
-        sent: GroupsSent,
+        (wait, sender): (&'a super::room_wait::SendWait, u64),
+        (found, sent): (&'a DroppedOn, GroupsSent),
     ) -> Self {
         Self {
             legs: GroupLegs {
@@ -402,11 +372,10 @@ impl<'a> GroupsBehind<'a> {
                 reached,
                 drops: None,
                 wait,
-                sender: left.sender,
+                sender,
             },
-            found: left.refused,
+            found,
             sent,
-            refused: DroppedOn::none(0),
         }
     }
 }
@@ -28234,12 +28203,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and is refused where it had no room (`Self::groups_refuse`). Where every send ends in its call it
     /// waits there.
     ///
-    /// `left` names no group as it is lent, and none again but where the put was refused, one that may
-    /// not be dropped, and no group took it: it names those that refused it then, counted by none, for
-    /// the links beside the groups to say whether one took it (`Self::count_groups_refused`). A put that
-    /// waits for its groups `beside` its links comes back from the first pass, those that had no room
-    /// named with its sender: waited for one after the other, a peer at rest on each would hold it for
-    /// a wait each.
+    /// `refused` is empty as it is lent, and empty again but where the put was refused, one that may not
+    /// be dropped, and no group took it: it names those that refused it then, counted by none, for the
+    /// links beside the groups to say whether one took it (`Self::count_groups_refused`). A put that waits
+    /// for its groups `beside` its links comes back from the first pass, those that had no room in
+    /// `refused` and the name of its sends in `beside`, zero where it waits for none: waited for one
+    /// after the other, a peer at rest on each would hold it for a wait each.
     #[cfg(all(wz_face_places, feature = "group"))]
     #[inline(never)]
     pub(super) fn put_on_group_rows(
@@ -28247,9 +28216,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &GroupPut<'_>,
         droppable: bool,
         reached: Option<super::filter_scope::GroupPlaces>,
-        left: &mut GroupsLeft,
+        refused: &mut DroppedOn,
+        #[cfg(all(wz_send_waits, feature = "multicast-beside-unicast"))] beside: Option<&mut u64>,
     ) -> GroupsSent {
-        let refused = &mut left.refused;
         #[cfg(wz_send_waits)]
         let (wait, sender) = (
             super::room_wait::SendWait::of(droppable).carrying(put.payload.len()),
@@ -28288,8 +28257,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return self.groups_refuse(&legs, sent, refused);
             }
             #[cfg(feature = "multicast-beside-unicast")]
-            if left.beside && !self.waits_for_no_room() {
-                left.sender = sender;
+            if let Some(beside) = beside.filter(|_| !self.waits_for_no_room()) {
+                *beside = sender;
                 return sent;
             }
             let found = core::mem::replace(refused, DroppedOn::none(0));
@@ -28437,7 +28406,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// A pass after the first over the groups of `groups`, made beside the pass over the put's links
-    /// that is handed `again` too, its wait `spent` or not: those with no room still put in `no_room`.
+    /// that is handed `again` too, its wait `spent` or not: those with no room still put in `no_room`, and
+    /// in `refused` those that refused the put once its wait there was spent.
     #[cfg(all(
         wz_face_places,
         wz_send_waits,
@@ -28447,6 +28417,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn pass_groups_behind(
         &self,
         groups: &mut GroupsBehind<'_>,
+        refused: &mut DroppedOn,
         spent: bool,
         again: &super::Again,
         no_room: &mut DroppedOn,
@@ -28457,7 +28428,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             RoomAsk::Tries
         };
         let (legs, sent) = (&groups.legs, groups.sent);
-        groups.sent = self.groups_again(legs, ask, Some(again), sent, no_room, &mut groups.refused);
+        groups.sent = self.groups_again(legs, ask, Some(again), sent, no_room, refused);
     }
 
     /// A pass of `legs` after the first, as `Self::group_pass` makes it.
