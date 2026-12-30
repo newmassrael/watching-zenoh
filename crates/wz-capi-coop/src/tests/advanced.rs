@@ -1254,6 +1254,133 @@ fn a_members_lost_answer_is_asked_for_again_once_it_falls_silent() {
     });
 }
 
+/// In a group with a member that stopped, what another member's cache answered for its history is handed
+/// on as that member's Final comes, and each value it puts from then on as it is put: the get is out
+/// still, as the member that stopped owes its Final, and holds back nothing but what that one would
+/// say. The CONTROLs are the get, out as each value is handed on, and the member that stopped, which
+/// the group lists still. Turned red by a member's Final that tells the subscriber nothing
+/// (`Registry::end_get_leg`), or by an engine that says of no member that it answered
+/// (`Session::node_answered`).
+#[cfg(all(
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_member_that_stopped_holds_back_nothing_of_another() {
+    use super::group_stack::{member_config, Network, Turns, GROUP};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, WireKey};
+    use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheStore, SampleBody};
+    use wz_ext_pubsub::advanced_contract::AdvancedContract;
+    use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sample::{SampleKind, SourceInfo, TimestampHint};
+    /// The values the cache holds as it is asked, and those put after.
+    const HELD: u32 = 3;
+    const PUT: u32 = 3;
+    /// A question and its answer in the world, well under the time an answer falls silent at.
+    const ANSWERS_MS: u64 = 60;
+    /// The member that stops, by the order the members open in.
+    const STOPS: usize = 2;
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let members = [1u8, 2, 3].map(|id| {
+            turns
+                .open(&network, id, member_config(id, GROUP))
+                .expect("the member joins")
+        });
+        let (first, second) = (&members[0], &members[1]);
+        turns.until("each member to list the others", || {
+            members.iter().all(|m| m.group_member_zids().len() == 2)
+        });
+        let mut node = String::new();
+        AdvancedContract::default().write_zid(&[1; 4], &mut node);
+        let cache = publisher_adv_ke("demo/data", &node, "7", None);
+        let store = CacheStore::new(CacheConfig {
+            max_samples: 100,
+            ..CacheConfig::default()
+        });
+        let retains = |number: u32| {
+            let source = SourceInfo::new(&[1; 4], 7, number);
+            store.retain(
+                SampleBody::of("demo/data", &number.to_le_bytes(), SampleKind::Put),
+                Some(source.view()),
+                &TimestampHint::new(100 + u64::from(number), &[1; 4]).unwrap(),
+            );
+            source
+        };
+        for number in 0..HELD {
+            retains(number);
+        }
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (count, answers) = (asked.clone(), store.query_handler(|| 0));
+        let answers = crate::tests::answering(first, move |query, out| {
+            count.fetch_add(1, SeqCst);
+            answers(query, out)
+        });
+        let ask = ListenerAsk::queryable(Locality::Remote, false, false, answers);
+        first
+            .declare_entity_on_wire(&cache, WireKey::literal(), None, ask)
+            .expect("the engine has queryables in this build");
+        turns.for_ms(200);
+
+        let heard: Arc<Mutex<Vec<u32>>> = Arc::default();
+        let into = heard.clone();
+        let _subscriber = EngineSubscriber::declare(
+            second,
+            "demo/data",
+            AdvancedSubscriberOptions::default().with_history(HistoryConfig::new()),
+            move |sample| {
+                let number = sample
+                    .with_view(|view| u32::from_le_bytes(view.payload[..4].try_into().unwrap()));
+                into.lock().unwrap().push(number);
+            },
+        )
+        .expect("the subscriber declares on the cooperative engine");
+        assert!(ANSWERS_MS * u64::from(1 + PUT) < u64::from(second.silence_ms()));
+        let is_out = |number: u32| {
+            assert_eq!(asked.load(SeqCst), 1, "CONTROL: no other get, {number}");
+            assert_eq!(
+                second.group_member_zids().len(),
+                2,
+                "CONTROL: the one that stopped is a member, {number}"
+            );
+            assert!(!second.is_settled(), "CONTROL: the get is out, {number}");
+        };
+        turns.for_ms_without(STOPS, ANSWERS_MS);
+        is_out(HELD);
+        assert_eq!(*heard.lock().unwrap(), (0..HELD).collect::<Vec<_>>());
+        for number in HELD..HELD + PUT {
+            let options = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_source_info(retains(number));
+            let payload = number.to_le_bytes();
+            first
+                .publish_on_wire_all("demo/data", &WireKey::literal(), &payload, &options)
+                .expect("a put the group carries");
+            turns.for_ms_without(STOPS, ANSWERS_MS);
+            is_out(number);
+            let expected: Vec<u32> = (0..=number).collect();
+            assert_eq!(*heard.lock().unwrap(), expected);
+        }
+        turns.for_ms_without(STOPS, 2 * 10_000);
+        assert_eq!(
+            *heard.lock().unwrap(),
+            (0..HELD + PUT).collect::<Vec<_>>(),
+            "each once"
+        );
+        for member in &members {
+            SessionDrive::close(&**member);
+        }
+    });
+}
+
 /// The subscriber of a group whose network loses a datagram in a hundred, and hands another on behind
 /// the next, hears every value once and in order, and each soon after it was put: what the answer to
 /// its history lost, or a live value did, is asked for again a second after the last word of it, not
