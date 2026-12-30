@@ -684,6 +684,14 @@ mod tests {
             .unwrap_or_else(|| panic!("no record of {id}: {records:?}"))
     }
 
+    /// What `record` reports, as the space states it: nothing said, of one that carries no report.
+    fn told(record: &AdminPlugin) -> Value {
+        record.report.as_deref().map_or_else(
+            || json!({ "level": "Info" }),
+            |report| serde_json::from_str(report).expect("a report is JSON"),
+        )
+    }
+
     fn the_example(so: &Path) -> Value {
         json!({ "wz_example": { "__path__": so.display().to_string() } })
     }
@@ -750,7 +758,8 @@ mod tests {
     }
 
     /// Turned red by a failed load that leaves no record, a record that claims a version or a
-    /// path no library yielded, or a failure that does not name the path or the requirement.
+    /// path no library yielded or does not say why nothing loaded, or a failure that does not name
+    /// the path or the requirement.
     #[test]
     #[cfg_attr(
         miri,
@@ -776,6 +785,10 @@ mod tests {
         assert_eq!(declared.state, AdminPluginState::Declared);
         assert_eq!(declared.path, NOT_LOADED_PLUGIN_PATH);
         assert_eq!(declared.version, None);
+        assert_eq!(
+            told(declared),
+            json!({ "level": "Error", "messages": [failures[0].message] })
+        );
         assert_eq!(libraries.running().count(), 0);
     }
 
@@ -790,10 +803,10 @@ mod tests {
             &none(),
         );
         assert!(failures.is_empty(), "{failures:?}");
-        assert_eq!(
-            record(&libraries.records(), "wzwit").state,
-            AdminPluginState::Declared
-        );
+        let records = libraries.records();
+        let declared = record(&records, "wzwit");
+        assert_eq!(declared.state, AdminPluginState::Declared);
+        assert_eq!(told(declared), json!({ "level": "Info" }));
     }
 
     /// Turned red by a lookup under any other file name than wz's prefix gives, or by one that
@@ -964,6 +977,63 @@ mod tests {
             AdminPluginState::Loaded
         );
         assert_eq!(libraries.running().count(), 0);
+    }
+
+    /// What kept a plugin from running stays in its record, each reason after the last, until it
+    /// is stopped; one that runs says nothing of it, since the ABI carries no report of its own.
+    /// Turned red by a library that loads and forgets why the paths before it did not, a refused
+    /// start that leaves no reason, a running plugin that reports an old one, or a stop that keeps it.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
+    fn what_kept_a_plugin_from_running_is_reported_until_it_is_stopped() {
+        let so = example_plugin();
+        let mut libraries = Libraries::default();
+        let missing = libraries.apply(
+            &json!({ "wz_example": { "__path__": "/nonexistent/wz-no-plugin.so" } }),
+            &LibLoader::empty(),
+            &none(),
+        );
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        let refused = libraries.apply(
+            &json!({ "wz_example": { "__path__": so.display().to_string(), "refuse": true } }),
+            &LibLoader::empty(),
+            &none(),
+        );
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        let records = libraries.records();
+        let loaded = record(&records, "wz_example");
+        assert_eq!(loaded.state, AdminPluginState::Loaded);
+        assert_eq!(loaded.path, canonical(&so));
+        let report = told(loaded);
+        assert_eq!(report["level"], "Error");
+        let messages = report["messages"].as_array().expect("the reasons");
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert_eq!(messages[0], missing[0].message.as_str());
+        assert!(
+            messages[1]
+                .as_str()
+                .is_some_and(|why| why.contains("refused to start")),
+            "{messages:?}"
+        );
+
+        let started = libraries.apply(&the_example(&so), &LibLoader::empty(), &none());
+        assert!(started.is_empty(), "{started:?}");
+        let records = libraries.records();
+        assert_eq!(
+            told(record(&records, "wz_example")),
+            json!({ "level": "Info" })
+        );
+
+        let stopped = libraries.apply(&json!({}), &LibLoader::empty(), &none());
+        assert!(stopped.is_empty(), "{stopped:?}");
+        let records = libraries.records();
+        let loaded = record(&records, "wz_example");
+        assert_eq!(loaded.state, AdminPluginState::Loaded);
+        assert_eq!(told(loaded), json!({ "level": "Info" }));
     }
 
     /// Turned red by a lookup by name that does not search the listed directory under wz's

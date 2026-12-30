@@ -900,6 +900,7 @@ mod tests {
         assert_eq!(vol.id(), "wzvol_example");
         assert!(!vol.version().is_empty());
         assert_eq!(vol.path(), so.as_path());
+        assert_eq!(vol.admin_path(), Some(so.display().to_string()));
     }
 
     #[test]
