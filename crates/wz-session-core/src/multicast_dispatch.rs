@@ -1913,6 +1913,10 @@ pub struct MulticastDispatcher<
     /// dispatcher was built. A peer that is turned away announces itself again each join interval,
     /// so this counts beacons and not peers: it says the table is full, which nothing else does.
     join_refusals: u32,
+    /// Whether a node was turned away for want of room ([`Self::count_refusal`]) and the table has had
+    /// none since a member was admitted ([`Self::turns_away`]).
+    #[cfg(feature = "received-loss-count")]
+    turned_away: bool,
     /// How many JOINs the node's rule refused for what they advertise
     /// ([`crate::multicast_join::judge_join`]) since this dispatcher was built: a member whose
     /// terms are not the node's is heard from no further, and this is what says so. Beacons, as
@@ -2557,6 +2561,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 anew: _,
                 forgotten: _,
                 join_refusals: _,
+                #[cfg(feature = "received-loss-count")]
+                    turned_away: _,
                 incompatible_joins: _,
                 seated: _,
                 #[cfg(feature = "routing-namespace")]
@@ -2605,6 +2611,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             addr_of_mut!((*at).anew).write(false);
             addr_of_mut!((*at).forgotten).write(0);
             addr_of_mut!((*at).join_refusals).write(0);
+            #[cfg(feature = "received-loss-count")]
+            addr_of_mut!((*at).turned_away).write(false);
             addr_of_mut!((*at).incompatible_joins).write(0);
             addr_of_mut!((*at).seated).write(0);
             #[cfg(feature = "routing-namespace")]
@@ -2754,6 +2762,32 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// Count a JOIN turned away for want of room.
     fn count_refusal(&mut self) {
         self.join_refusals = self.join_refusals.saturating_add(1);
+        #[cfg(feature = "received-loss-count")]
+        {
+            self.turned_away = true;
+        }
+    }
+
+    /// Whether the table turns nodes away: one's JOIN found no room, and no member was admitted since
+    /// that left room for another. Such a node goes on sending and is told nothing, so a frame from
+    /// an address no member holds is one of its frames.
+    #[cfg(feature = "received-loss-count")]
+    pub(crate) const fn turns_away(&self) -> bool {
+        self.turned_away
+    }
+
+    /// Whether `judged` is of the head of a frame lost to this node because its table turned the
+    /// sender away ([`Self::turns_away`]), and not one of a member or of a session that does not run.
+    #[cfg(all(
+        feature = "received-loss-count",
+        feature = "storage-profile",
+        feature = "codec-join",
+        feature = "codec-frame",
+        feature = "codec-close"
+    ))]
+    #[cold]
+    pub(crate) fn turned_away_head(&self, judged: HeadIngest) -> bool {
+        judged == HeadIngest::UnknownPeer && self.turns_away()
     }
 
     /// §5.21 routing-namespace — install this session's per-participant keyexpr
@@ -2932,6 +2966,49 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let member = self.find_by_src(src).and_then(|row| self.peers.get(row));
         let next = next_reliable(baseline, qos_next_sns.as_ref());
         member.is_some_and(|member| member.rx.gates().lost_before(next))
+    }
+
+    /// How many numbers of the member's channels `heard` says were sent and this node did not hear:
+    /// those its seed passes over, which no frame after it shows. None under zenoh's rule, whose
+    /// JOIN seeds nothing, so the next frame shows them; none of a member that began again, whose
+    /// numbers say nothing of those before; none of another node at the address. Asked before the
+    /// JOIN is met.
+    #[cfg(all(
+        feature = "received-loss-count",
+        feature = "storage-profile",
+        feature = "codec-join",
+        feature = "codec-frame",
+        feature = "codec-close"
+    ))]
+    pub(crate) fn frames_missed_by(&self, heard: &HeardJoin) -> u32 {
+        let (JoinTerms::Agreed {
+            baseline,
+            qos_next_sns,
+        }
+        | JoinTerms::OfMember {
+            baseline,
+            qos_next_sns,
+        }) = &heard.terms
+        else {
+            return 0;
+        };
+        let member = (self.find_by_src(heard.src))
+            .and_then(|row| self.peers.get(row))
+            .filter(|member| member.member_zid() == Some(&heard.zid));
+        let next = next_reliable(baseline, qos_next_sns.as_ref());
+        let Some(member) = member
+            .filter(|member| !heard.judges_rejoin && !member.began_again(baseline.sn_res, next))
+        else {
+            return 0;
+        };
+        member.rx.gates().passed_over(
+            sn::mask_from_res(baseline.sn_res),
+            crate::sn::MulticastRxPair {
+                reliable: sn::from_wire(baseline.next_sn_reliable),
+                best_effort: sn::from_wire(baseline.next_sn_best_effort),
+            },
+            qos_next_sns.as_ref(),
+        )
     }
 
     /// What each row of the table holds of its member, standing or gone, and what of its node's debt:
@@ -3528,6 +3605,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 self.by_src.admitted(src, idx);
                 self.peers.relink(|peer| peer.src.map(source_hash));
                 self.members = self.members.saturating_add(1);
+                #[cfg(feature = "received-loss-count")]
+                {
+                    self.turned_away &= !self.has_room();
+                }
                 if !self.owes_join.answered_by(next, now_ms) {
                     // One that comes back past its lease is no such: a lease lies between two.
                     self.owes_join.owe(now_ms, beside || left.is_some());
@@ -3613,6 +3694,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             anew,
             forgotten: _,
             join_refusals,
+            #[cfg(feature = "received-loss-count")]
+            turned_away,
             incompatible_joins,
             seated: _,
             #[cfg(feature = "routing-namespace")]
@@ -3652,6 +3735,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         *asks = false;
         *anew = false;
         *join_refusals = 0;
+        #[cfg(feature = "received-loss-count")]
+        {
+            *turned_away = false;
+        }
         *incompatible_joins = 0;
         #[cfg(feature = "routing-namespace")]
         {
@@ -4640,8 +4727,20 @@ pub(crate) fn ingest_multicast_fragment_in_place<
                 _ => 0,
             },
         ),
-        HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => return,
+        HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => {
+            #[cfg(feature = "received-loss-count")]
+            if dispatcher.get(on_event.hold()).turned_away_head(judged) {
+                on_event.event(crate::driver_loop::IterationEvent::FrameTurnedAway);
+            }
+            return;
+        }
     };
+    // A fragment that carries nothing one number on is how its sender says it dropped the rest of a
+    // message for want of room and left the number out, as on a link (`drive::refuse_frame`).
+    #[cfg(feature = "received-loss-count")]
+    if missing > u32::from(fragment.payload.is_empty()) {
+        on_event.miss_frames(missing);
+    }
     if crate::session_tables::MAY_TELL_CUT && reliable && missing != 0 {
         let table = dispatcher.get(on_event.hold());
         let (member, sender) = (table.peer_zid(peer_idx).copied(), table.sender_at(peer_idx));

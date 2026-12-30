@@ -86,6 +86,20 @@ impl<'s, F: EventSink + ?Sized> Held<'s, F> {
         self.event(IterationEvent::AnswersMissed(sender));
     }
 
+    /// Tell the sink that `missing` numbers of a member's channel were jumped over
+    /// ([`IterationEvent::FramesMissed`]).
+    #[cfg(all(
+        feature = "received-loss-count",
+        feature = "codec-join",
+        feature = "codec-frame",
+        feature = "codec-close"
+    ))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn miss_frames(&mut self, missing: u32) {
+        self.event(IterationEvent::FramesMissed(missing));
+    }
+
     /// Whether the host has room for what it keeps beside a member's row grown past the most the
     /// table grew to ([`EventSink::room_for_member`]), asked with the lock held.
     #[inline(always)]
