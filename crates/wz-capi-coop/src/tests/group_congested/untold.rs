@@ -278,6 +278,70 @@ mod held {
             SessionDrive::close(&*member);
         });
     }
+
+    /// The tokens a session declared while its group had no room for them leave as it closes, each once
+    /// and in their order, where the group has room again within the close's own wait for it: the close
+    /// waits for that room as for a link's. Where none comes, it waits its whole wait and no longer, and
+    /// they are lost. The CONTROL is that none was sent before. Turned red by a close that writes what
+    /// a group has room for and waits for no more (`Session::write_rows_left`), or that waits with no end.
+    #[test]
+    fn a_close_waits_for_the_room_of_a_full_group_owed_declarations() {
+        use super::super::FULL_FOR;
+        use crate::tests::sim::SimUdpSocket;
+        use std::net::SocketAddr;
+        use wz_runtime_coop::udp_link::DatagramSocket;
+
+        const TOLD: [&str; 4] = [
+            "demo/untold/a",
+            "demo/untold/b",
+            "demo/untold/c",
+            "demo/untold/d",
+        ];
+        /// The close's one bound (`Session::close_wait_us`).
+        const LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
+        for (full_us, left) in [(FULL_FOR, TOLD.len()), (2 * LINGER_US, 0)] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let member = hold_member_of(&sim);
+                let host = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200));
+                let mut reader = SimUdpSocket::bind(SocketAddr::new(host, GROUP_AT.port()))
+                    .expect("a host of its own");
+                reader.receive_group(GROUP_AT);
+                // Each look of the close takes its millisecond of the clock, as a host's does.
+                sim.waits_block();
+                sim.spend_idle_waits();
+                sim.fill_group_for(GROUP_AT, full_us);
+                let sent = sim.sent_to_group(GROUP_AT);
+                TOLD.iter().for_each(|key| token(&member, key));
+                assert_eq!(sim.sent_to_group(GROUP_AT), sent, "CONTROL");
+
+                let began_us = sim.clock().now_us();
+                SessionDrive::close(&*member);
+                let took_us = sim.clock().now_us() - began_us;
+                let mut buf = vec![0; usize::from(u16::MAX)];
+                let mut named = Vec::new();
+                while let Ok(Some(got)) = reader.try_recv(&mut buf) {
+                    let texts = buf[..got.len].windows(TOLD[0].len());
+                    named.extend(
+                        texts.filter_map(|text| TOLD.iter().position(|key| key.as_bytes() == text)),
+                    );
+                }
+                assert_eq!(
+                    named,
+                    (0..left).collect::<Vec<_>>(),
+                    "full for {full_us} us, closed in {took_us} us"
+                );
+                if left == 0 {
+                    assert!(
+                        (LINGER_US..full_us).contains(&took_us),
+                        "closed in {took_us} us"
+                    );
+                } else {
+                    assert!(took_us < LINGER_US, "closed in {took_us} us");
+                }
+            });
+        }
+    }
 }
 
 /// A group owed a declaration, whose program's socket refuses the telling too and keeps none of it, is
@@ -402,6 +466,73 @@ fn a_close_says_what_its_group_was_never_told() {
             assert_eq!(messages, Some(KEYS.len() as u64), "seed {seed:#x}: {line}");
             let least = KEYS.iter().map(|key| key.len() as u64).sum();
             assert!(bytes > Some(least), "seed {seed:#x}: {line}");
+        });
+    }
+}
+
+/// A token a session that no step of the program's drives declared while the program's stack was full
+/// leaves once, as the session closes, where the program makes room while the close waits; where it
+/// makes none the close ends all the same. The CONTROLs are the token told with room, and nothing taken
+/// while the stack is full. Turned red by a close that waits for the room of its links and not of
+/// its groups (`Session::write_rows_left`).
+#[cfg(feature = "app-transport")]
+#[test]
+fn a_close_waits_for_the_room_the_programs_stack_makes_for_its_group() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::sync::Arc;
+    use wz_capi_port::{ListenerAsk, SessionDrive, WireKey};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::app_link_table::ProgramEvent;
+
+    use super::{each_seed, Sim};
+
+    const KEYS: [&str; 2] = ["demo/untold/standing", "demo/untold/refused"];
+    for makes_room in [true, false] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (socket, transport, member) = super::open_on_program_socket(&sim, false);
+            let step = || {
+                for _ in 0..8 {
+                    SessionDrive::step_once(&*member, 0).expect("the session steps");
+                }
+            };
+            let told = || {
+                let took = socket.took.lock().unwrap();
+                KEYS.map(|key| {
+                    let names = |datagram: &&Vec<u8>| {
+                        let mut texts = datagram.windows(key.len());
+                        texts.any(|bytes| bytes == key.as_bytes())
+                    };
+                    took.iter().filter(names).count()
+                })
+            };
+            let declare = |key: &str| {
+                member
+                    .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
+                    .expect("the token is declared");
+            };
+            declare(KEYS[0]);
+            step();
+            assert_eq!(told(), [1, 0], "CONTROL: told as it was declared");
+            socket.full.store(true, SeqCst);
+            declare(KEYS[1]);
+            assert_eq!(told(), [1, 0], "CONTROL: the full stack takes nothing");
+            sim.spend_idle_waits();
+            if makes_room {
+                let socket = Arc::clone(&socket);
+                sim.beside_idle_wait(
+                    || true,
+                    move || {
+                        socket.full.store(false, SeqCst);
+                        let link = socket.link.lock().unwrap().expect("the group was joined");
+                        let _ = transport.event(link, ProgramEvent::Writable);
+                    },
+                );
+            }
+            let began_us = sim.clock().now_us();
+            SessionDrive::close(&*member);
+            assert_eq!(told(), [1, usize::from(makes_room)], "room: {makes_room}");
+            assert!(sim.clock().now_us() > began_us, "CONTROL: the close waited");
         });
     }
 }
