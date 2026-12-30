@@ -92,9 +92,9 @@ impl EndpointRefusal {
         }
     }
 
-    /// The refusal as the library's log tells it, its endpoint left out: the word of why, then in
-    /// parentheses what its link was told of the handshake's end where that says more, such as a
-    /// peer that closed it for want of room and not of right.
+    /// The refusal as the library's log tells it, its endpoint left out: the word of why, then
+    /// what its link was told of the handshake's end where that says more, such as a peer that
+    /// closed it for want of room and not of right.
     pub const fn told(&self) -> EndpointRefusalTold<'_> {
         EndpointRefusalTold(self)
     }
@@ -454,7 +454,7 @@ impl core::fmt::Display for EndpointRefusalTold<'_> {
         f.write_str(self.0.why.cause())?;
         #[cfg(feature = "call-cause")]
         if self.0.cause != self.0.why.link_cause() {
-            write!(f, " ({})", self.0.cause)?;
+            write!(f, ": {}", self.0.cause)?;
         }
         Ok(())
     }
@@ -813,11 +813,11 @@ mod tests {
         };
         assert_eq!(
             told(CloseReason::MaxSessions),
-            "handshake_closed_by_peer (the peer is full (native 3))"
+            "handshake_closed_by_peer: the peer is full (native 3)"
         );
         assert_eq!(
             told(CloseReason::Invalid),
-            "handshake_closed_by_peer (refused by the peer (native 2))"
+            "handshake_closed_by_peer: refused by the peer (native 2)"
         );
         let alone = EndpointRefusal::new(EndpointAt::Dial(0), closed);
         assert_eq!(alone.told().to_string(), "handshake_closed_by_peer");
