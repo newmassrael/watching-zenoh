@@ -431,8 +431,7 @@ typedef struct zext_transport_t {
  * and it stays this size: a transport takes less, so one may grow in it. Since
  * revision @abi-revision(transport-storage-256), before which it was 200
  * bytes: zext_transport_new is not told the size, so it refuses no storage for
- * it; the ABI major tells a program compiled with 200 that it is to be compiled
- * again. */
+ * it, and a program compiled with 200 is to be compiled again. */
 #define ZEXT_TRANSPORT_STORAGE_SIZE 256
 typedef struct zext_transport_storage_t {
   uint64_t _opaque[ZEXT_TRANSPORT_STORAGE_SIZE / 8];
