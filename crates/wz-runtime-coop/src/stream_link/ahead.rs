@@ -374,11 +374,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.rx.aside.set(more);
         self.rx.spent.set(0);
         self.rx.held.set(held);
-        // Once all is back the stream may hold what came behind it; a datagram's socket says so itself.
+        // Once all is back the socket may hold what came behind it.
         let (first, _) = self.look_for_leaving(bytes, held);
-        self.rx
-            .behind
-            .set(Behind::after(Some(first), !(datagram || more)));
+        self.rx.behind.set(Behind::after(Some(first), !more));
         if pooled && held == 0 {
             buf.idle();
         }

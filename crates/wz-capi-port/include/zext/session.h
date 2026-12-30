@@ -142,6 +142,22 @@ typedef struct zext_session_step_report_t {
  *                           over those it sleeps no longer than it can leave
  *                           input unread.
  *
+ * A program that sends a value at set times gives the step the milliseconds
+ * until the next one, 0 where one is due already (ZEXT_DRIVE_LIBRARY):
+ *
+ *   zext_session_step(z_loan(session), ms_until_next(), NULL);
+ *   while (ms_until_next() == 0) {
+ *       send_the_value();
+ *   }
+ * @arm(single-threaded)
+ * zp_spin_once is told no such time: with nothing to read it waits as long as
+ * the config has a read wait, 100 ms unless stated, and a value that falls due
+ * meanwhile is late by as much. Where several nodes of a group are stepped so,
+ * the first value of one wakes the others, and all send at once what each
+ * owes: more than a node's receive buffer may hold, and its system drops the
+ * rest.
+ * @arm-end
+ *
  * A reply its callbacks make waits for nothing under either drive: since
  * revision @abi-revision(callback-reply-waits)
  * one its link has no room for, past those the library keeps for that link, is

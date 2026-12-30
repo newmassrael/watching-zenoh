@@ -5881,7 +5881,10 @@ impl<
     /// happens. `rest` holds it past the take, until the walk's next one or its end
     /// (`Self::over`) lets go of it, so the link is told of a unit and asked for the next at once
     /// ([`SessionDatagramLink::unit_after`]); one found behind another is taken only where the sink
-    /// reads on to it ([`EventSink::reads_on`]). A record the sink is left to hand
+    /// reads on to it ([`EventSink::reads_on`]), and while the clock stands at `now_ms`: the walk's
+    /// reader has the time of its other links and of its session to keep, and the callbacks of one unit
+    /// may run for long, so what is left is the next walk's, which begins with no wait. A record the
+    /// sink is left to hand
     /// ([`EventSink::ask_place`]) ends the take in its unit ([`TakeEnd::Record`]), and the next take reads
     /// on from there. `on` where the walk handed a unit before, whichever let go of it: what is read
     /// behind one is read at an instant of its own, and the sink told so
@@ -5902,20 +5905,20 @@ impl<
     ) -> TakeEnd {
         let actions = &self.actions().clone();
         let mut turn = transport.input_at(now_ms);
-        // The unit to read, and whether it lies behind something handed.
+        // The unit to read, and the clock where it lies behind something handed.
         let (unit, behind) = match rest.unit.take() {
             // Given behind the last one as a record in that was handed (`Self::ends_with`), and the
             // sink asked whether it reads on, by the walk.
             Some(unit) if rest.unread && turn.ready() => {
                 rest.unread = false;
-                (unit, true)
+                (unit, Some(actions.clock.now_monotonic_ms()))
             }
             Some(unit) => {
                 // Handed since and the sink asked whether it reads on, by the walk.
                 let left = core::mem::take(&mut rest.record);
                 let (short, ready) = (Self::is_short(&mut turn, unit), turn.ready());
                 if short && left && ready {
-                    (unit, true)
+                    (unit, Some(actions.clock.now_monotonic_ms()))
                 } else if short || !ready {
                     // Let go of at the walk's end, as short as it is.
                     core::hint::cold_path();
@@ -5925,11 +5928,14 @@ impl<
                     match self.link.unit_after(unit) {
                         // Asked of a unit the link found and not after the one before it: most walks
                         // find one unit, and those ask nothing.
-                        Ok(next) if left || on_event.reads_on() => (next, true),
                         Ok(next) => {
-                            core::hint::cold_path();
-                            (rest.unit, rest.unread) = (Some(next), true);
-                            return TakeEnd::Nothing;
+                            let read_ms = actions.clock.now_monotonic_ms();
+                            if read_ms > now_ms || !(left || on_event.reads_on()) {
+                                core::hint::cold_path();
+                                (rest.unit, rest.unread) = (Some(next), true);
+                                return TakeEnd::Nothing;
+                            }
+                            (next, Some(read_ms))
                         }
                         Err(more) => {
                             rest.more = Some(more);
@@ -5951,14 +5957,13 @@ impl<
                     return TakeEnd::Nothing;
                 };
                 // A walk that served the session's time let go of the unit it took before.
-                (unit, on)
+                (unit, on.then(|| actions.clock.now_monotonic_ms()))
             }
         };
         // What is read behind a record or a unit handed already is read at an instant of its own,
         // as the callbacks of what was handed may have run for long: a receipt stamped at the walk's
         // would be older than the peer's silence, and the next walk would end its link by it.
-        if behind {
-            let now_ms = actions.clock.now_monotonic_ms();
+        if let Some(now_ms) = behind {
             turn.read_at(now_ms);
             on_event.goes_on(Some(now_ms));
         }

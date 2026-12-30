@@ -75,6 +75,13 @@ fn repeats(engine: &IpEngine) -> usize {
     engine.takes.repeats.load(Ordering::SeqCst)
 }
 
+/// Have `engine` read what its peer named before the peer Pushes: a Declare read in one take of the
+/// link with the Pushes behind it keeps the session held for them, and none is handed as a repeat with
+/// the session held (`DirectSink::reads_repeats`).
+fn rests_behind_its_names(sim: &Sim, engine: &IpEngine) {
+    sim.rest(engine);
+}
+
 /// Everything heard of one course of Pushes and changes between them, and how many of its Pushes
 /// were handed as repeats, with a read that keeps Pushes or one that keeps none.
 fn heard_of_a_course(seed: u64, keeps: bool) -> (Vec<(u8, String, Vec<u8>)>, usize) {
@@ -321,6 +328,7 @@ fn the_pushes_of_a_link_on_many_keys_are_each_a_repeat_on_its_key() {
         hear(&engine, &heard, b'y', "demo/y");
         router.send(Command::DeclareKeyexpr(7, "id/seven"));
         router.send(Command::DeclareKeyexpr(300, "id/other"));
+        rests_behind_its_names(&sim, &engine);
         let frame = [
             ((0, Some("demo/x")), b'x', "demo/x"),
             ((7, None), b'i', "id/seven"),
@@ -465,6 +473,7 @@ fn a_push_on_another_key_takes_the_sessions_lock_for_an_id_alone() {
         let count = || heard.lock().unwrap().len();
         router.send(Command::DeclareKeyexpr(7, "demo/seven"));
         router.send(Command::DeclareKeyexpr(8, "demo/eight"));
+        rests_behind_its_names(&sim, &engine);
         // The first is kept, and the second read with the session held for the first of its keys.
         router.send(Command::PushBatch("demo/z", 2));
         sim.reads_until(&engine, "the first two", || count() == 2);
@@ -610,6 +619,7 @@ fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
             for (id, text) in ids {
                 router.send(Command::DeclareKeyexpr(*id, text));
             }
+            rests_behind_its_names(&sim, &engine);
             router.send(Command::PushBatch("demo/z", 2));
             sim.reads_until(&engine, "the first two", || count() == 2);
             for (keys, takes, named, why) in frames {
@@ -776,6 +786,7 @@ fn a_record_that_is_no_push_leaves_the_kept_push_its_key_unread() {
             "CONTROL: the first kept"
         );
         router.send(Command::DeclareKeyexpr(7, "demo/seven"));
+        rests_behind_its_names(&sim, &engine);
         router.send(Command::PushBatch("demo/x", 2));
         sim.reads_until(&engine, "the two behind", || {
             heard.lock().unwrap().len() == 4
@@ -1676,6 +1687,7 @@ pub(super) fn listed_ids_take_turns(
     assert_eq!(turn(&mut told, &alone), moved, "and moved again");
     assert_eq!(turn(&mut told, &alone), 0, "each is known");
     router.send(Command::DeclareKeyexpr(second, "demo/d"));
+    rests_behind_its_names(sim, engine);
     let other = |id: ExprId, key: &str| {
         if id == second {
             vec![(b'd', "demo/d".to_owned())]
