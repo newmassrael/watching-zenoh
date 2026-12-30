@@ -233,24 +233,34 @@ fn page_entries(start: usize, end: usize) -> Vec<u64> {
         .collect()
 }
 
-/// The bytes of each page of `[start, end)` the process holds as its own that are not zero, by page
-/// index, the pages it does not hold left out: what was written where, a byte written zero aside.
-/// Read byte by byte as volatile, as a thread of the session may write a page while it is read.
+/// The bytes of each page of `[start, end)` the process holds as its own, by page index, the pages
+/// it does not hold left out. The system copies them (`/proc/self/mem`): a thread of the session may
+/// write a page meanwhile, and a load of this thread's would be a data race with it, also where the
+/// threads were seen to wait ([`at_rest`]), which orders nothing between them and this one.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
-fn written_bytes(start: usize, end: usize) -> Vec<(usize, usize)> {
+fn held_bytes(start: usize, end: usize) -> impl Iterator<Item = (usize, Vec<u8>)> {
+    use std::os::unix::fs::FileExt;
+    let memory = std::fs::File::open("/proc/self/mem").expect("the process's memory");
     present_pages(start, end)
         .into_iter()
         .enumerate()
         .filter(|(_, held)| *held)
-        .map(|(page, _)| {
+        .map(move |(page, _)| {
             let first = start + page * PAGE;
-            let written = (first..(first + PAGE).min(end))
-                // SAFETY: the page is mapped readable and present (`present_pages`), and a byte is
-                // read whole.
-                .filter(|&at| unsafe { std::ptr::read_volatile(at as *const u8) } != 0)
-                .count();
-            (page, written)
+            let mut bytes = vec![0_u8; PAGE.min(end - first)];
+            memory
+                .read_exact_at(&mut bytes, first as u64)
+                .expect("a page held is read");
+            (page, bytes)
         })
+}
+
+/// The bytes of each page of `[start, end)` the process holds as its own that are not zero, by page
+/// index, the pages it does not hold left out: what was written where, a byte written zero aside.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+fn written_bytes(start: usize, end: usize) -> Vec<(usize, usize)> {
+    held_bytes(start, end)
+        .map(|(page, bytes)| (page, bytes.iter().filter(|byte| **byte != 0).count()))
         .collect()
 }
 
@@ -273,17 +283,9 @@ fn nonzero_spans(bytes: &[u8], gap: usize) -> Vec<(usize, usize)> {
 /// too large to read whole its writes lie, to be read against its layout.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn written_spans(start: usize, end: usize, gap: usize) -> Vec<(usize, usize)> {
-    present_pages(start, end)
-        .into_iter()
-        .enumerate()
-        .filter(|(_, held)| *held)
-        .flat_map(|(page, _)| {
+    held_bytes(start, end)
+        .flat_map(|(page, bytes)| {
             let first = page * PAGE;
-            let bytes: Vec<u8> = (start + first..(start + first + PAGE).min(end))
-                // SAFETY: the page is mapped readable and present (`present_pages`), and a byte is
-                // read whole.
-                .map(|at| unsafe { std::ptr::read_volatile(at as *const u8) })
-                .collect();
             nonzero_spans(&bytes, gap)
                 .into_iter()
                 .map(move |(low, high)| (first + low, first + high))
@@ -581,8 +583,7 @@ struct Opened {
 }
 
 /// Open a session of the config `made` makes and start its read task, reading the process's
-/// mappings around each step. No byte of the session's memory is read: its tasks write there from
-/// here on.
+/// mappings around each step. No byte of the session's memory is read.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 unsafe fn open_read(made: impl FnOnce() -> z_owned_config_t) -> Opened {
     let bare = mappings();
@@ -616,8 +617,7 @@ unsafe fn open_read(made: impl FnOnce() -> z_owned_config_t) -> Opened {
     }
 }
 
-/// [`open_read`], and print what the open wrote once the session is at rest: of a measurement alone,
-/// as the bytes are read while the session's tasks may write them.
+/// [`open_read`], and print what the open wrote once the session is at rest.
 ///
 /// # Safety
 /// As [`open_read`].
