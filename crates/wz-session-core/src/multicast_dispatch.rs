@@ -665,7 +665,8 @@ struct NodeDebt {
     histories: AtomicU8,
     /// When the lease of the life the node was in before it began again at its address ends, on the
     /// session's clock cut to the word: what that life said ends then at the latest, wherever the asks
-    /// stand. 0 of none, or once it was answered for.
+    /// stand. 0 of none, or once it was answered for. In a row that holds no debt, as its node stood at
+    /// another address already, the last of when those lapsed as it was met here ([`Self::beside`]).
     former: AtomicU32,
 }
 
@@ -713,6 +714,9 @@ impl NodeDebt {
     /// too until it ended its answer to one.
     #[cfg(feature = "liveliness-subscriber")]
     const IN_VAIN: u8 = 1 << 7;
+    /// The bit of a node whose address that ended last was quiet since the node was met at another
+    /// ([`MulticastDispatcher::moved_to`]).
+    const MOVED: u8 = 1 << 6;
     /// A beat of the asks ([`AskAgain`]) as a part of the group's lease, half of zenoh-pico's interval
     /// of JOINs at its lease. In the first half of the one after an ask no JOIN is counted: a member
     /// says a JOIN ahead of its answer to any member's ask, so with each JOIN counted the asks of the
@@ -730,6 +734,14 @@ impl NodeDebt {
             histories: AtomicU8::new(0),
             former: AtomicU32::new(0),
         }
+    }
+
+    /// That of a row whose node stood at another address as it was met, which lapses at `ends_ms` where
+    /// it is heard there no more: the node's debt is held in the row of that one.
+    fn beside(now_ms: u64, ends_ms: u64) -> Self {
+        let debt = Self::free();
+        debt.former_ends(now_ms, ends_ms);
+        debt
     }
 
     /// The debt of a node met at its first address.
@@ -3435,6 +3447,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         rows.filter_map(move |(at, peer)| stands(peer).then_some(at))
     }
 
+    /// Whether the node that stands at row `row` was heard no more at its address that ended last once it
+    /// was met at another: it moved, or began again there, and does not stand at both. Read as the end
+    /// of the address is told.
+    #[cold]
+    pub fn moved_to(&self, row: usize) -> bool {
+        self.debt_at(row)
+            .is_some_and(|debt| debt.is(NodeDebt::MOVED))
+    }
+
     /// The row of the address the node `zid` goes on at with what it declared at one that ended: the
     /// one it was heard at last. `None` where it stands nowhere.
     #[cold]
@@ -3951,7 +3972,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             None => {
                 let has_room = self.has_room();
-                let beside = self.addresses_of(&zid).next().is_some();
+                let rows = self.addresses_of(&zid).filter_map(|at| self.peers.get(at));
+                let stands_until_ms = rows.filter_map(|peer| peer.rx.lapse_due_ms()).max();
+                let beside = stands_until_ms.is_some();
                 let sent = next_reliable(&baseline, qos_next_sns.as_ref());
                 let back = if has_room && !beside {
                     self.takes_back(&zid, |peer| peer.resumes(src, baseline.sn_res, sent))
@@ -4006,18 +4029,19 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     peer.admit(src, zid, baseline, qos_next_sns, now_ms);
                     #[cfg(feature = "group-key-form")]
                     peer.list.begins(!missed, bands);
-                    if !beside {
-                        peer.debt = NodeDebt::new(owes);
-                        // They asked it as this session did, before it was met.
-                        #[cfg(feature = "liveliness-subscriber")]
-                        if let Owes::Stood {
-                            missed: true,
-                            opening: true,
-                        } = owes
-                        {
-                            let asked = self.owes_join.asked.load(Ordering::Relaxed);
-                            peer.debt.histories_asked(asked >> ASK_HISTORIES);
-                        }
+                    peer.debt = match stands_until_ms {
+                        Some(ends_ms) => NodeDebt::beside(now_ms, ends_ms),
+                        None => NodeDebt::new(owes),
+                    };
+                    // They asked it as this session did, before it was met.
+                    #[cfg(feature = "liveliness-subscriber")]
+                    if let Owes::Stood {
+                        missed: true,
+                        opening: true,
+                    } = owes
+                    {
+                        let asked = self.owes_join.asked.load(Ordering::Relaxed);
+                        peer.debt.histories_asked(asked >> ASK_HISTORIES);
                     }
                 }
                 self.owes_join.next.has(NextAsk::RESUMED, own.is_some());
@@ -5020,15 +5044,26 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let heard = peer.rx.gates().last_reliable();
         let src = peer.src.map_or(0, source_hash);
         let debt = core::mem::replace(&mut peer.debt, NodeDebt::free());
+        let due_ms = peer.rx.lapse_due_ms().unwrap_or(u64::MAX);
         let lost = peer.evict(reason, sender);
         self.members = self.members.saturating_sub(1);
         #[cfg(feature = "group-key-form")]
         self.naming.moved();
         let beside = zid.and_then(|zid| self.addresses_of(&zid).next());
         if let Some(beside) = beside {
+            let moved = zid.is_some_and(|zid| {
+                let mut rows = self.addresses_of(&zid).filter_map(|at| self.peers.get(at));
+                rows.any(|peer| {
+                    let met = peer.debt.former_ms(due_ms).filter(|_| peer.debt.is_free());
+                    met.is_some_and(|ends_ms| due_ms <= ends_ms)
+                })
+            });
             // The node goes on at another address, and its debt with it.
             if let Some(peer) = self.peers.get_mut(beside).filter(|_| !debt.is_free()) {
                 peer.debt = debt;
+            }
+            if let Some(debt) = self.debt_at(beside) {
+                debt.has(NodeDebt::MOVED, moved);
             }
         } else if let Some(zid) = zid {
             // One that did not say it goes may still stand: a stretch of its datagrams was lost, its
@@ -5142,7 +5177,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             let former = slot
                 .debt
                 .former_ms(now_ms)
-                .filter(|_| !slot.debt.is_doubted());
+                .filter(|_| !slot.debt.is_free() && !slot.debt.is_doubted());
             if let Some(ends_ms) = former {
                 if now_ms >= ends_ms {
                     slot.debt.former_over();
@@ -9230,6 +9265,35 @@ mod tests {
             assert!(d.note_owed(1) && !d.owes_tokens());
             assert_eq!(d.sweep(4 * lease_ms), 1, "CONTROL: its last address");
             assert_eq!(d.heir_of(&zid), None, "CONTROL: it stands nowhere");
+        }
+    }
+
+    /// An address that ends was left where its node was heard there no more once it was met at another:
+    /// not where it was heard at both, nor where the one it was met at last ends first. Turned red by a
+    /// node heard at both taken for one that moved, or the other way round
+    /// (`MulticastDispatcher::moved_to`).
+    #[test]
+    fn a_node_moved_where_the_address_that_ends_was_quiet_since_the_other() {
+        let lease_ms = sn0().lease_ms;
+        let met_ms = lease_ms / 2;
+        for (again, ends, moved) in [
+            (None, SRC_A, true),
+            (Some(SRC_A), SRC_A, false),
+            (Some(SRC_A), SRC_B, false),
+        ] {
+            let mut d = running_dispatcher::<3>(lease_ms);
+            let _ = d.ingest_join(ZID_A, SRC_A, sn0(), 0);
+            let _ = d.ingest_join(ZID_A, SRC_B, sn0(), met_ms);
+            assert_eq!(d.next_overdue(0), None, "CONTROL");
+            if let Some(src) = again {
+                let _ = d.ingest_join(ZID_A, src, sn0(), met_ms + 100);
+            }
+            let stays = if ends == SRC_A { SRC_B } else { SRC_A };
+            let _ = d.ingest_join(ZID_A, stays, sn0(), lease_ms - 1);
+            assert_eq!(d.sweep(met_ms + lease_ms + 101), 1, "{again:?} {ends}");
+            let row = d.row_of(stays).expect("it stands there");
+            assert_eq!(d.row_of(ends), None, "CONTROL: {again:?} {ends}");
+            assert_eq!(d.moved_to(row), moved, "{again:?} {ends}");
         }
     }
 

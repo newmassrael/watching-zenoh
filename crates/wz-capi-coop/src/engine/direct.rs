@@ -2682,10 +2682,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Hand out the retraction of every declaration the member `lost` names, which left the group,
-    /// still held, but of the subscribers and queryables its node goes on with at another address
+    /// still held, but of those its node goes on with at another address
     /// (`MulticastDispatcher::heir_of`): what a node declares stands while it does, wherever it does,
-    /// and it is asked which of it still does. A token goes with the address it was said at, unless its
-    /// node said it at the other too.
+    /// and it is asked which of it still does. The tokens of an address its node left
+    /// (`MulticastDispatcher::moved_to`) end with it, which no answer need say.
     // Out of line: a departure is never a record's path.
     #[cfg(feature = "group")]
     #[inline(never)]
@@ -2698,7 +2698,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             let place = held.0.faces.get_mut(at);
             if let Some((place, heir)) = place.zip(group.notes.heir_of(&lost.peer)) {
                 goes_on = true;
-                if place.row.peer.remote_mut().hand_over(lost.sender, heir) {
+                let tokens = !group.notes.moved_to(heir);
+                if place
+                    .row
+                    .peer
+                    .remote_mut()
+                    .hand_over(lost.sender, heir, tokens)
+                {
                     group.notes.note_handed_on(heir);
                 }
             }

@@ -294,7 +294,7 @@ const DOWN_MS: [u64; 4] = [3, 300, 700, 2_000];
 /// step, and in which order: the clock its steps read is the test's, so each order is one run. The
 /// old one is told gone by the end of its lease, and ahead of the new one of its id: but the one of a
 /// life no JOIN tells from the next. Turned red by a token of the address that ended held at the new one
-/// (`RemoteDeclPeer::hand_over`), by a life
+/// (`MulticastDispatcher::moved_to`), by a life
 /// begun again where the old one was asked of at a JOIN alone (`DirectSink::hear_anew`), or by the
 /// old one's id said on another key read as the old one said again (`registry::name_token`).
 #[test]
@@ -374,7 +374,7 @@ fn the_end_of_a_life_no_answer_names_comes_from_its_lease() {
 /// for its end: what its old life said is told gone as that life's lease ends at the latest, whatever of
 /// the asks and answers is out by then, whenever in the lease it starts again. Turned red by a time to
 /// answer counted in beats of the asks (`NodeDebt::former_ends`), or by a token of an address that ended
-/// held at the other until an answer comes whole (`RemoteDeclPeer::hand_over`).
+/// held at the other until an answer comes whole (`MulticastDispatcher::moved_to`).
 #[test]
 fn a_life_whose_answer_lost_its_end_is_over_by_its_lease() {
     let mut wrong = Vec::new();
@@ -812,7 +812,7 @@ fn what_a_member_holds_is_there_soon_where_the_link_is_cut_twice() {
 /// What the last life of a node said is told gone as its lease ends, where the node starts again at
 /// another address with it yet to run, whichever id the new life's own token has: no ask is made for its
 /// tokens, as in the session's first release, so nothing tells it before. Turned red by what that life
-/// said held on at the new address (`RemoteDeclPeer::hand_over`).
+/// said held on at the new address (`MulticastDispatcher::moved_to`).
 #[test]
 fn the_last_life_of_a_node_met_at_another_address_is_gone_by_the_second_ask() {
     let mut wrong = Vec::new();

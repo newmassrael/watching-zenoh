@@ -6460,6 +6460,15 @@ impl<
         member_tag(self.member_table()?.next_overdue(past)?)
     }
 
+    /// Whether the node of the member tagged `sender` was heard no more at its address that ended once
+    /// it was met at another (`MulticastDispatcher::moved_to`). Under the session's lock.
+    #[cold]
+    pub(super) fn moved_to(&self, sender: u64) -> bool {
+        member_row(sender)
+            .zip(self.member_table())
+            .is_some_and(|(row, table)| table.moved_to(row))
+    }
+
     /// Whether the member the JOIN heard last admitted goes on in the life it was let go of in
     /// (`MulticastDispatcher::goes_on`). Under the session's lock.
     #[cfg(feature = "liveliness")]
