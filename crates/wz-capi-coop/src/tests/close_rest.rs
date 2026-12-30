@@ -664,7 +664,8 @@ fn a_close_says_once_what_never_left_however_its_wait_ends() {
         for ends in [WaitEnds::Lease, WaitEnds::Stream, WaitEnds::Linger] {
             warnings::keep();
             let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
-            let (router, engine, took) = tokens_behind_a_full_link(&sim, LEASE_MS, driven);
+            let (router, engine, took) =
+                tokens_behind_a_full_link(&sim, LEASE_MS, PUT_WAIT_MS, driven);
             let _runs = read_again(&sim, vec![], 0);
             let clock = sim.clock();
             let ends_us = clock.now_us() + 500_000;
