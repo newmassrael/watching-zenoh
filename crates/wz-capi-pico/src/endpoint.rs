@@ -218,8 +218,8 @@ fn address_judged(
 /// `z_result_t ret = _z_udp_unicast_address_valid(&endpoint->_locator._address);`), so it is judged
 /// as a `udp/` dial's. A `reth/` group has no host.
 ///
-/// Over the program's transport (`programs`) a port of 0 is one the program's stack gives the group,
-/// where pico's link has none to ask for.
+/// Over the program's transport (`programs`) a port of 0 is one the program's stack gives the group;
+/// over the host's there is none to ask for one.
 #[cfg(feature = "multicast-transport")]
 pub(crate) fn group_judged(endpoint: &str, programs: bool) -> Result<(), crate::result::ZResult> {
     let view = &read_endpoint(endpoint);
@@ -975,7 +975,7 @@ mod tests {
     /// A host that is neither an address nor a name is answered as pico answers its resolver's
     /// refusal of it, by the scheme and the side: the generic code where the link is made over the
     /// address, a failed open for a `tls/` link, which looks its host up as it opens, and the
-    /// scheme's code where pico's listen or its socket path has no arm for the scheme. The CONTROL
+    /// scheme's code for a scheme pico's listen or its socket path has no arm for. The CONTROL
     /// of each is the same host with a port of 0, which names no link anywhere. Turned red by one
     /// code for every address refused, or by a scheme answered as another's.
     #[test]

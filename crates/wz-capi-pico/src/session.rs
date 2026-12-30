@@ -10681,9 +10681,8 @@ pub(crate) unsafe fn start_prepared(zs: *const z_loaned_session_t) -> ZResult {
     Z_OK
 }
 
-/// The code a start of the read task answers with, as zenoh-pico's start answers it, but for a
-/// thread the system did not give, whose code differs by host there and is one here
-/// (`crate::os::answers`).
+/// The code a start of the read task answers with: zenoh-pico's start's, and for a thread the system
+/// did not give the one code every host answers (`crate::os::answers`).
 #[cfg(feature = "multi-thread")]
 fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
     match started {
