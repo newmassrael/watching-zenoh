@@ -12,7 +12,7 @@
 use crate::config::ConfigState;
 
 /// The tables the doors write.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct Beside {
     /// The key ids every node of the deployment shares (`zext_config_set_key_ids`) and the
     /// endpoints whose key-wire form is stated apart (`zext_config_set_key_wire_form`), which
@@ -36,8 +36,27 @@ pub(crate) struct Beside {
 
 /// The tables of a config, or none for one no door stated a table of. Its inside is this module's, so
 /// [`ConfigState::beside_mut`] alone makes them.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct BesideStated(Option<Beside>);
+
+impl BesideStated {
+    /// These tables again, or `None` where the heap has no room for them.
+    pub(crate) fn try_copy(&self) -> Option<Self> {
+        let Some(held) = &self.0 else {
+            return Some(Self(None));
+        };
+        Some(Self(Some(Beside {
+            #[cfg(feature = "key-wire-forms")]
+            key_ids: held.key_ids.try_copy().ok()?,
+            #[cfg(feature = "link-settings")]
+            link_settings: held.link_settings.try_copy()?,
+            #[cfg(feature = "session-groups")]
+            groups: held.groups.try_copy()?,
+            #[cfg(all(feature = "config-document", feature = "session-groups"))]
+            listed_groups: held.listed_groups.try_copy()?,
+        })))
+    }
+}
 
 impl ConfigState {
     /// The tables the doors wrote, or none where the config states nothing beside its keys and
@@ -81,15 +100,16 @@ mod tests {
     /// its own.
     #[test]
     fn a_config_has_no_tables_until_a_door_writes_one() {
+        let copied = |cfg: &ConfigState| cfg.beside.try_copy().expect("the heap has room");
         let mut cfg = ConfigState::default();
         assert_eq!(cfg.insert(crate::config::Z_CONFIG_MODE_KEY, "client"), 0);
         assert!(cfg.beside().is_none(), "a key is no table");
         assert!(!cfg.states_tables());
-        assert!(cfg.clone().beside().is_none());
+        assert!(copied(&cfg).0.is_none());
         let _ = cfg.beside_mut();
         assert!(cfg.beside().is_some());
         assert!(cfg.states_tables());
-        assert!(cfg.clone().beside().is_some());
+        assert!(copied(&cfg).0.is_some());
         assert_eq!(
             core::mem::size_of::<BesideStated>(),
             core::mem::size_of::<Beside>()

@@ -1445,10 +1445,7 @@ impl<'t> DocumentKeys<'t> {
             let Value::Locator(locator) = value else {
                 continue;
             };
-            let mut text = alloc::string::String::new();
-            locator
-                .decode_into(&mut text)
-                .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+            let text = decoded(locator)?;
             if crate::session::is_group_endpoint(&text) {
                 first_group = first_group.or(Some((at, locator)));
             } else if unicast.replace((at, locator)).is_some() {
@@ -1528,13 +1525,15 @@ impl<'t> DocumentKeys<'t> {
     }
 }
 
-/// `locator` decoded, or `Z_ERR_CONFIG_INVALID_VALUE` for one that does not decode.
-#[cfg(feature = "listen-set")]
-fn decoded(locator: Json5Str<'_>) -> Result<alloc::string::String, ZResult> {
-    let mut text = alloc::string::String::new();
-    locator
-        .decode_into(&mut text)
-        .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+/// `locator` decoded: `Z_ERR_CONFIG_INVALID_VALUE` for one that does not decode, and
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` where the heap has no room for its text.
+pub(crate) fn decoded(locator: Json5Str<'_>) -> Result<alloc::string::String, ZResult> {
+    let mut text = wz_session_core::text_out::HeapText::new();
+    let read = locator.decode_into(&mut text);
+    let text = text
+        .finish()
+        .map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+    read.map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
     Ok(text)
 }
 
@@ -2015,12 +2014,12 @@ fn judge_group_address(group: Value<'_>) -> Result<(), Refused> {
 /// taken, as the open reads it as none written; one that writes a value the open would read as none
 /// or as another's ([`loses_no_value`]) is refused.
 fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
-    let mut decoded = alloc::string::String::new();
+    let written;
     let text = match locator.plain() {
         Some(text) => text,
         None => {
-            locator.decode_into(&mut decoded).map_err(|_| Refused)?;
-            &decoded
+            written = decoded(locator).map_err(|_| Refused)?;
+            &written
         }
     };
     if !loses_no_value(text) {

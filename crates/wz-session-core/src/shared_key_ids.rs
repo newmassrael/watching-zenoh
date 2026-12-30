@@ -1569,6 +1569,24 @@ impl KeyIdsAtOpen {
         }
     }
 
+    /// These key ids again, or the refusal of a heap with no room for the forms: the dictionary and
+    /// its holders are shared.
+    pub fn try_copy(&self) -> Result<Self, HeapRefused> {
+        let mut links = Vec::new();
+        links
+            .try_reserve_exact(self.links.len())
+            .map_err(|_| HeapRefused)?;
+        for (locator, form) in &self.links {
+            links.push((heap_text_copy(locator).ok_or(HeapRefused)?, *form));
+        }
+        Ok(Self {
+            #[cfg(feature = "shared-key-ids")]
+            ids: self.ids.clone(),
+            links,
+            holders: self.holders.clone(),
+        })
+    }
+
     /// State `form` for the link to `locator`, in place of a form stated for it before: refused,
     /// with every form as it was, where the heap has no room for it.
     pub fn set_link(&mut self, locator: &str, form: KeyWireForm) -> Result<(), HeapRefused> {
