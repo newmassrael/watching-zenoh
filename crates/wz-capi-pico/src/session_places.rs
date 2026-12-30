@@ -576,6 +576,42 @@ mod tests {
         assert_eq!(objects.len(), 2 * usize::from(cfg!(feature = "advanced")));
     }
 
+    /// What a first advanced publisher with a cache writes lies together: its place ends where the
+    /// links of its table's places start, and the memory of the session's caches lies right past
+    /// those. Each publisher after it has the place below the last one's, one given back is the next
+    /// one's, and an address of no place is not taken back. Turned red by a first place that lies at
+    /// the table's far end from the caches, a place lent twice, or a give-back read from that end.
+    #[cfg(feature = "advanced")]
+    #[test]
+    fn a_first_publishers_place_lies_beside_the_caches_memory() {
+        use wz_session_core::bounded::ARENA_ALIGN;
+        const KIND: EntityKind = EntityKind::AdvancedPublisher;
+        const COUNT: usize = 3;
+        let rows = KindRows::NONE
+            .with(KIND, COUNT)
+            .with(EntityKind::AdvancedSubscriber, 2)
+            .holding_cache(4096);
+        let (_, mut places) = lent(&rows);
+        let size = crate::object_slot::object_place(KIND).size();
+        let cache = places.cache_place.cast::<u8>().addr().get();
+        let claimed = [(); COUNT].map(|()| places.claim_object(KIND).expect("a free place"));
+        let apart = cache.checked_sub(claimed[0].addr().get() + size);
+        let links = LentByteCells::links_bytes(COUNT);
+        assert!(
+            apart.is_some_and(|apart| (links..links + ARENA_ALIGN).contains(&apart)),
+            "{apart:?} bytes between the first place and the caches, {links} of links"
+        );
+        for pair in claimed.windows(2) {
+            assert_eq!(pair[1].addr().get() + size, pair[0].addr().get());
+        }
+        assert_eq!(places.claim_object(KIND), None, "every place is lent");
+        // SAFETY: a byte inside the first publisher's place.
+        let inside = unsafe { claimed[0].add(8) };
+        assert!(!places.give_back_object((KIND, inside)));
+        assert!(places.give_back_object((KIND, claimed[1])));
+        assert_eq!(places.claim_object(KIND), Some(claimed[1]));
+    }
+
     /// Where a block is committed in parts, a system that has no page for an advanced subscriber's
     /// place refuses the subscriber alone: its place is free again and is the next one's once the
     /// system has the page, whether the session's caches borrow its subscribers' places or it keeps
