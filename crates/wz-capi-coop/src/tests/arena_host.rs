@@ -622,9 +622,11 @@ mod resident {
         use wz_session_core::sink::SampleRef;
 
         use super::super::super::LOOPBACK;
-        use super::super::super::{client_config, config_zid, host_links, open_with, Engine};
+        use super::super::super::{
+            client_config, config_zid, host_links, open_with, Engine, EngineHold,
+        };
         use super::{host_plan, listening_under, pico_preset_limits, print_resident, Recorded};
-        use crate::arena::AnyMemory;
+        use crate::arena::{AnyMemory, ArenaPlan};
         use crate::{CoopConfig, OpenKeyIds};
 
         /// Fresh pages said zero, kept apart from the other records' so this one reads the
@@ -643,15 +645,11 @@ mod resident {
         /// The key the listener's subscriber hears and the peer puts on.
         const KEY: &str = "demo/arena/first-use";
 
-        /// The first subscriber a dialling session declares, told to its peer, touches no page of
-        /// the session's state the open did not write: what a face was told of a row lies in the
-        /// row's slot, and the state keeps the rows' places alone, among its words. The CONTROL is
-        /// the state's words, of which the declaration leaves more than the open did. Turned red by
-        /// a told set of a row kept among the state's fields (`ToldRows`) and not in the row's slot.
-        #[test]
-        fn a_first_subscriber_told_touches_no_page_of_the_state_of_its_own() {
-            use super::{words_of, written_pages};
-            static DIALS: Recorded = Recorded::new(true);
+        /// A listener, and a session that dials it whose block `dials` recorded, with the arena
+        /// that block's open laid out. The listener alone has a read task.
+        fn dialled(
+            dials: &'static Recorded,
+        ) -> (EngineHold<Engine>, EngineHold<Engine>, ArenaPlan) {
             let listens = super::listening();
             let batch_size = listens.batch_size;
             let listener = open_with(listens);
@@ -668,6 +666,7 @@ mod resident {
                     ..config
                 })
                 .dial(std::vec![endpoint]);
+            let plan = host_plan(&config).expect("the dialler's limits lay an arena out");
             let policy = crate::engine::resolve_policy(&config);
             let dialler = Engine::open_made_in(
                 host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
@@ -677,11 +676,39 @@ mod resident {
                 policy,
                 OpenKeyIds::none(),
                 crate::arena::OpenStorage {
-                    memory: AnyMemory::of(&DIALS),
+                    memory: AnyMemory::of(dials),
                     plan: crate::arena::PlanFrom::config(),
                 },
             )
             .expect("the session opens");
+            (listener, dialler, plan)
+        }
+
+        /// Declare on `dialler`, and tell its peer of, a subscriber of the plain kind on [`KEY`].
+        fn subscribes(dialler: &Engine) {
+            dialler
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
+                    ),
+                )
+                .expect("the dialler declares the subscriber");
+        }
+
+        /// The first subscriber a dialling session declares, told to its peer, touches no page of
+        /// the session's state the open did not write: what a face was told of a row lies in the
+        /// row's slot, and the state keeps the rows' places alone, among its words. The CONTROL is
+        /// the state's words, of which the declaration leaves more than the open did. Turned red by
+        /// a told set of a row kept among the state's fields (`ToldRows`) and not in the row's slot.
+        #[test]
+        fn a_first_subscriber_told_touches_no_page_of_the_state_of_its_own() {
+            use super::{words_of, written_pages};
+            static DIALS: Recorded = Recorded::new(true);
+            let (listener, dialler, _) = dialled(&DIALS);
             let state = crate::engine::image_layout::parts_of_the_image()
                 .into_iter()
                 .find(|part| part.level == "image" && part.name == "state")
@@ -702,19 +729,45 @@ mod resident {
                     .count()
             };
             let (opened, held) = (pages(), words());
-            dialler
-                .declare_entity_on_wire(
-                    KEY,
-                    WireKey::literal(),
-                    None,
-                    ListenerAsk::subscriber(
-                        Locality::Any,
-                        SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
-                    ),
-                )
-                .expect("the dialler declares the subscriber");
+            subscribes(&dialler);
             assert!(words() > held, "CONTROL: the state keeps the declaration");
             assert_eq!(pages(), opened, "a page of the state written for it");
+            SessionDrive::close(&*dialler);
+            SessionDrive::close(&*listener);
+        }
+
+        /// The first subscriber a session declares writes no word of the rows of the engine's own
+        /// tables, which no open writes: what a read that holds nothing of the session finds the
+        /// subscriber by lies among the words an open writes, and its row in the session's tables.
+        /// The CONTROL is the rest of the arena, which the declaration writes. Turned red by a list
+        /// of the subscribers kept in those rows, whose page a session of one subscriber then holds
+        /// for it.
+        #[cfg(all(wz_rows_apart, wz_pushes_apart))]
+        #[test]
+        fn a_first_subscriber_writes_none_of_the_rows_of_the_engines_own_tables() {
+            use super::words_of;
+            static DIALS: Recorded = Recorded::new(true);
+            let (listener, dialler, plan) = dialled(&DIALS);
+            let mut at = Engine::arena_at();
+            let mut rows = None;
+            for row in plan.rows() {
+                let span = row.span().expect("within the address space");
+                if row.part() == "session rows" {
+                    rows = Some(at / 8..(at + span) / 8);
+                }
+                at += span;
+            }
+            let rows = rows.expect("the plan lays the engine's own tables' rows out");
+            let arena = Engine::arena_at() / 8..at / 8;
+            let words = |part: &core::ops::Range<usize>| words_of(&DIALS)[part.clone()].to_vec();
+            let (rows_before, arena_before) = (words(&rows), words(&arena));
+            subscribes(&dialler);
+            assert_ne!(
+                words(&arena),
+                arena_before,
+                "CONTROL: a row of the tables is written"
+            );
+            assert_eq!(words(&rows), rows_before, "the engine's own rows written");
             SessionDrive::close(&*dialler);
             SessionDrive::close(&*listener);
         }
