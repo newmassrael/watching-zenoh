@@ -3394,42 +3394,18 @@ impl<
     /// (`vendor/zenoh-pico/src/session/interest.c` @
     /// `z_result_t _z_interest_pull_resource_from_peers(_z_session_t *zn) {`).
     pub(super) fn ask_keyexprs(&self, push: &GroupTx<K, C>, interest_id: u64) {
-        self.ask_held(push, interest_id, InterestKinds::KEYEXPRS, false);
+        self.ask_held(push, interest_id, InterestKinds::KEYEXPRS);
     }
 
-    /// End the last ask of what the members declared (`Self::ask_returned`), where it is not ended:
-    /// whether nothing is to be asked after it, no member owing an answer
-    /// (`MulticastDispatcher::ends_ask`). One the group has no room for is not ended, so the next look
-    /// ends it. Under the row's send place and the session's lock.
-    pub(super) fn end_ask(&self, push: &GroupTx<K, C>) -> bool {
+    /// Note the last ask of what the members declared (`Self::ask_returned`) over: whether nothing is
+    /// to be asked after it, no member owing an answer (`MulticastDispatcher::ends_ask`). The group is
+    /// told nothing of it, as no member holds an ask of what stands alone. Under the session's lock.
+    pub(super) fn end_ask(&self) -> bool {
         let Some(table) = self.table().filter(|table| table.asking()) else {
             return false;
         };
         let over = table.ends_ask();
-        let id = self.cells().asked_returned.at(self.held()).get();
-        if !push.asked_by(id) {
-            table.note_ask_ended();
-            return over;
-        }
-        #[cfg(feature = "access-acl-multicast")]
-        if told_refused(
-            push,
-            JudgedKind::Interest {
-                current: false,
-                future: false,
-                tokens: false,
-            },
-            None,
-        ) {
-            table.note_ask_ended();
-            return over;
-        }
-        let sent = multicast_tx_interest(&interest_final(u64::from(id)), |message| {
-            push.push(message, RoomAsk::Tries)
-        });
-        if found_room(sent) {
-            table.note_ask_ended();
-        }
+        table.note_ask_ended();
         over
     }
 
@@ -3478,12 +3454,15 @@ impl<
     /// declared is owed (`MulticastDispatcher::asks_returned`) and as this session joins: every
     /// kind a loss takes back, the keyexprs where the members declare them, which they answer ahead
     /// of what is named by them, and no token: the asks for those are `tokens`, made ahead of it
-    /// (`Self::ask_tokens_again`). One Interest, so one datagram. The declarations to come are asked
-    /// for with those held: a node of zenoh's rules takes no ask of the subscribers and queryables
-    /// held alone (`zenoh/src/net/routing/dispatcher/interests.rs` @
-    /// `Current interests may only refer to tokens (illegal)`), and a member says them anyway;
-    /// `Self::end_ask` ends it. Whether it was asked: not where the session's egress rules refuse
-    /// it, nor where the group had no room for it. Under the row's send place and the session's lock.
+    /// (`Self::ask_tokens_again`). One Interest, so one datagram. Not the declarations to come, which a
+    /// member says unasked: one that held the ask for them would say its own once more to a session
+    /// that may be gone, and that no end of it reaches where another member never ends its answer. A
+    /// node of zenoh's rules refuses an ask of these kinds held alone
+    /// (`zenoh/src/net/routing/dispatcher/interests.rs` @
+    /// `Current interests may only refer to tokens (illegal)`), and answers a member of a group none
+    /// either way (`zenoh/src/net/routing/gateway.rs` @ `Arc::new(DummyPrimitives),`). Whether it was
+    /// asked: not where the session's egress rules refuse it, nor where the group had no room for it.
+    /// Under the row's send place and the session's lock.
     pub(super) fn ask_returned(
         &self,
         push: &GroupTx<K, C>,
@@ -3494,7 +3473,7 @@ impl<
             push,
             JudgedKind::Interest {
                 current: true,
-                future: true,
+                future: false,
                 tokens: false,
             },
             None,
@@ -3507,7 +3486,7 @@ impl<
         } else {
             entities
         };
-        self.ask_held(push, u64::from(interest_id), kinds, true)
+        self.ask_held(push, u64::from(interest_id), kinds)
     }
 
     /// The ask `interest_id` ([`Self::ask_returned`]) left with the asks `tokens` made ahead of it.
@@ -3566,8 +3545,7 @@ impl<
     /// Take the ask `id` another member made its group for this session's own: `tokens` answers
     /// whether the asks for tokens it made right before it ask for what this session's would, and how
     /// many they are, where what the members owe may be tokens. Whether it was taken
-    /// (`MulticastDispatcher::takes_anothers`): not while the end of this session's last ask is yet to
-    /// be told. Under the row's send place and the session's lock.
+    /// (`MulticastDispatcher::takes_anothers`). Under the row's send place and the session's lock.
     #[cfg(feature = "interest-answer")]
     pub(super) fn takes_anothers(
         &self,
@@ -3578,36 +3556,29 @@ impl<
         let table = self.table()?;
         let made = if table.awaits_tokens() { tokens()? } else { 0 };
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&push.actions.clock);
-        let asked = &self.cells().asked_returned;
-        let own = table.asking() && push.asked_by(asked.at(self.held()).get());
         if !table.takes_anothers(now_ms) {
             return None;
         }
-        if own {
-            let _ = self.end_ask(push);
-        }
-        asked.at(self.held()).set(id);
+        self.cells().asked_returned.at(self.held()).set(id);
         table.note_asked(made, made);
         Some(TokenAsks { taken: made, made })
     }
 
     /// Ask the group by `interest_id` for its members' declarations of `kinds` on any key, the
-    /// ones held now, and with `future` the ones to come. Whether the group had room for it.
-    fn ask_held(
-        &self,
-        push: &GroupTx<K, C>,
-        interest_id: u64,
-        kinds: InterestKinds,
-        future: bool,
-    ) -> bool {
-        interest_exact(interest_id, kinds, /*current=*/ true, future, None).map_or(
-            true,
-            |interest| {
-                found_room(multicast_tx_interest(&interest, |message| {
-                    push.push(message, RoomAsk::Tries)
-                }))
-            },
+    /// ones held now. Whether the group had room for it.
+    fn ask_held(&self, push: &GroupTx<K, C>, interest_id: u64, kinds: InterestKinds) -> bool {
+        interest_exact(
+            interest_id,
+            kinds,
+            /*current=*/ true,
+            /*future=*/ false,
+            None,
         )
+        .map_or(true, |interest| {
+            found_room(multicast_tx_interest(&interest, |message| {
+                push.push(message, RoomAsk::Tries)
+            }))
+        })
     }
 }
 
@@ -3893,13 +3864,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             Left::None
         };
         (said, left)
-    }
-
-    /// Whether the group was asked by `id` by this session, and not by a member whose ask it took as
-    /// its own (`GroupFace::takes_anothers`).
-    fn asked_by(&self, id: wz_session_core::wire_id::InterestId) -> bool {
-        use wz_session_core::multicast_dispatch::{group_ask_id, group_asker};
-        group_asker(id.into()).is_none() || id == group_ask_id(&self.row.params().zid, id)
     }
 
     /// The members were answered `since_ms` ago.
