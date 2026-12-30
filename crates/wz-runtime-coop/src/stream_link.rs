@@ -2595,9 +2595,9 @@ mod stream_state {
     use super::ReadingThrough;
     #[cfg(feature = "close-tells-peers")]
     use super::CLOSE_BYTES;
-    #[cfg(feature = "link-loss-count")]
-    use super::CLOSE_ENDED;
     use super::{Lost, StreamFraming, TxHold, CLOSE_BEGINS_AT, CLOSE_UNTIMED};
+    #[cfg(feature = "link-loss-count")]
+    use super::{CLOSE_ENDED, CLOSE_ENDED_UNREAD};
     #[cfg(feature = "close-tells-peers")]
     use crate::atomic::AtomicU16;
     use crate::atomic::{AtomicU32, Ordering};
@@ -2649,8 +2649,7 @@ mod stream_state {
         /// half of [`Self::quiet`]). Before it, when the session's look first found the stream taking
         /// nothing of what it is owed ([`Self::nothing_taken_ms`]): a session looks at no link told
         /// its end, and the close hears its peer anew at its first count whatever the word held
-        /// ([`Self::quiet_from_us`]), so neither reads what the other wrote. Once the close ended,
-        /// whether it left its peer unread (`Self::take_unread`), which nothing asks before.
+        /// ([`Self::quiet_from_us`]), so neither reads what the other wrote.
         counted: AtomicU32,
         /// The Close the link keeps for its ring of one record until the frame in it is written
         /// ([`Self::keep_close`]), its header first: none at zero, which no Close's header is.
@@ -2811,23 +2810,15 @@ mod stream_state {
             moved
         }
 
-        /// Keep, as the close ends under `_tx`, whether its peer was left `unread`
-        /// ([`Self::take_unread`]).
-        #[cfg(feature = "link-loss-count")]
-        pub(in crate::stream_link) fn leave_unread(&self, _tx: &TxHold<'_, C>, unread: bool) {
-            self.counted.store(u32::from(unread), Ordering::Relaxed);
-        }
-
-        /// Whether the link's close, once it ended, left a peer that lived and had not ended its
-        /// stream, told once ([`Self::leave_unread`]).
+        /// Whether the link's close ended with a peer that lived and had not ended its stream
+        /// (`CLOSE_ENDED_UNREAD`), told once. Asked with no hold: a close that ended moves the word
+        /// no more.
         #[cfg(feature = "link-loss-count")]
         pub(in crate::stream_link) fn take_unread(&self) -> bool {
-            self.close_due_us.load(Ordering::Relaxed) == CLOSE_ENDED
-                && self.counted.load(Ordering::Relaxed) != 0
-                && {
-                    self.counted.store(0, Ordering::Relaxed);
-                    true
-                }
+            self.close_due_us.load(Ordering::Relaxed) == CLOSE_ENDED_UNREAD && {
+                self.close_due_us.store(CLOSE_ENDED, Ordering::Relaxed);
+                true
+            }
         }
 
         /// The link waits for its stream no more.
@@ -3258,7 +3249,7 @@ impl Behind {
     }
 }
 
-use tx_half::{TxHalf, TxHold, CLOSE_ENDED, CLOSE_UNTIMED};
+use tx_half::{close_ended, TxHalf, TxHold, CLOSE_ENDED, CLOSE_ENDED_UNREAD, CLOSE_UNTIMED};
 
 /// The half of a [`StreamFlow`] a send reaches, apart in a module of its own so that what it
 /// keeps is reached only through a hold of it ([`TxHold`]).
@@ -3429,6 +3420,16 @@ mod tx_half {
 
     /// A close that has ended its stream's sending half (`StreamState::close_due_us`).
     pub(super) const CLOSE_ENDED: u64 = u64::MAX;
+
+    /// One that has, at its limit, with a peer that lived and had not ended its own
+    /// (`StreamState::close_due_us`).
+    pub(super) const CLOSE_ENDED_UNREAD: u64 = CLOSE_ENDED - 1;
+
+    /// Whether a close at `due_us` (`StreamState::close_due_us`) has ended: every due it waits for
+    /// lies below (`CLOSE_OVER_US`).
+    pub(super) const fn close_ended(due_us: u64) -> bool {
+        due_us >= CLOSE_ENDED_UNREAD
+    }
 
     impl<C: CellFlag> TxHalf<C> {
         /// The half of a link whose frames are built in `tx`, nothing lent and nothing published.
@@ -6023,7 +6024,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if DRAINS_BESIDE {
             let tx = self.tx.hold();
             let due_us = state.close_due_us(&tx);
-            if due_us != CLOSE_ENDED {
+            if !close_ended(due_us) {
                 left = due_us != CLOSE_UNTIMED;
                 if left && !waits_room_alone && state.is_shut(&tx) {
                     return;
@@ -6150,10 +6151,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         };
         let tx = self.tx.hold();
         let due_us = state.close_due_us(&tx);
-        if due_us == CLOSE_ENDED || (right.is_some() && due_us == CLOSE_UNTIMED) {
+        let ended = close_ended(due_us);
+        if ended || (right.is_some() && due_us == CLOSE_UNTIMED) {
             // A close that waited for nothing of its peer left what had arrived: it is read once, as
             // a stream let go of with input unread is reset at once.
-            if let (CLOSE_ENDED, Some(right)) = (due_us, right) {
+            if let (true, Some(right)) = (ended, right) {
                 if self.stream_socket().close_with_unread_resets() {
                     self.read_peer(right);
                 }
@@ -6223,13 +6225,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             tell_peer_unread(unwritten);
         }
         #[cfg(feature = "link-loss-count")]
-        {
-            let _ = unwritten;
-            // A wait for room alone, which is shorter than the limit, ends past it.
-            let limit = now_us <= CLOSE_OVER_US;
-            state.leave_unread(&tx, shaped && lives && limit && !self.error.held());
-        }
-        state.set_close_due_us(&tx, CLOSE_ENDED);
+        let _ = unwritten;
+        // A wait for room alone, which is shorter than the limit, ends past it.
+        let limit = now_us <= CLOSE_OVER_US;
+        let unread = shaped && lives && limit && !self.error.held();
+        state.set_close_due_us(
+            &tx,
+            if unread {
+                CLOSE_ENDED_UNREAD
+            } else {
+                CLOSE_ENDED
+            },
+        );
         CloseTurn::Ended
     }
 
