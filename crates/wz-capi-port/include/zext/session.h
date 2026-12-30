@@ -843,7 +843,10 @@ zext_session_start(const z_loaned_session_t *session);
  * a put's own, transport/link/tx/queue/congestion_control/block/
  * wait_before_close, which has no part in a close. What was not written then
  * is said in the library's log, in one line of level WARN for the whole close:
- * how many messages, and their bytes; none is said where nothing was left. No
+ * how many messages, and their bytes. The line says as well, by itself where
+ * all was written, "the peer did not read to the end within <N> ms: what it had
+ * not read may be lost" of a peer that lived when that limit came and had not
+ * ended its stream. No line is said where every peer read to the end. No
  * function reads that number once the session is closed. That a message
  * arrived is known by an answer of the peer's alone.
  * ZEXT_ERR_NULL for a NULL session or a NULL array of a count; Z_EINVAL for an
