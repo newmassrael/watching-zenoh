@@ -1369,15 +1369,19 @@ const ASK_APART_OF_MEMBER_MS: u64 = 10;
 /// When what a node declared is asked for again, each datagram of the ask and of the answer being one
 /// the group may lose: at beats of the group's lease ([`NodeDebt::PAUSE_OF_LEASE`] of them), none of
 /// which a JOIN of the node is waited for, for a lease, whichever node it is of, and from there on
-/// [`ASK_APART_MS`] apart. What a node that did not answer in the time it had said in a life or at an
-/// address that is over ends then, and what its loss told gone in a life that goes on is told there
-/// again ([`MulticastDispatcher::next_overdue`]).
+/// a lease or [`ASK_APART_MS`] apart, then twice that and four times it, with no last one: a node
+/// that ends no answer has each other member say what it declares again at every ask. What a node
+/// that did not answer in the time it had said in a life or at an address that is over ends then,
+/// and what its loss told gone in a life that goes on is told there again
+/// ([`MulticastDispatcher::next_overdue`]).
 struct AskAgain(AtomicU8);
 
 impl AskAgain {
     /// The bits of how many beats are left, 0 where nothing is asked for.
     const LEFT: u8 = 0xf;
-    /// In their stead where the last is over: the asks go on [`ASK_APART_MS`] apart.
+    /// In their stead where the last is over: the asks go on a lease apart, or [`ASK_APART_MS`], and
+    /// at each word more, up to [`Self::APART`], twice as far.
+    const APART_FIRST: u8 = Self::APART - 2;
     const APART: u8 = 0xf;
     /// Beside them: the JOIN ahead of the first ask has yet to leave.
     const FIRST: u8 = 1 << 4;
@@ -1402,7 +1406,7 @@ impl AskAgain {
 
     /// Whether a beat of the lease is under way.
     fn beats(&self) -> bool {
-        !matches!(self.left(), 0 | Self::APART)
+        !matches!(self.left(), 0 | Self::APART_FIRST..=Self::APART)
     }
 
     /// Ask for up to `beats` of them, or as many as are left of another node's; the first ask goes
@@ -1461,8 +1465,10 @@ impl AskAgain {
         let beat_ms = lease_ms / NodeDebt::PAUSE_OF_LEASE;
         match self.left() {
             0 => u64::MAX,
-            Self::APART => {
-                paused_ms.saturating_add(lease_ms.max(ASK_APART_MS).saturating_sub(beat_ms))
+            word @ Self::APART_FIRST..=Self::APART => {
+                let times = 1_u64.wrapping_shl(word.saturating_sub(Self::APART_FIRST).into());
+                let apart_ms = lease_ms.max(ASK_APART_MS).saturating_mul(times);
+                paused_ms.saturating_add(apart_ms.saturating_sub(beat_ms))
             }
             left => {
                 let past = u64::from(Self::apart(left).saturating_sub(1));
@@ -1482,14 +1488,16 @@ impl AskAgain {
         if now_ms < due_ms {
             return None;
         }
+        let beside = held & !Self::LEFT;
         if !self.beats() {
+            let further = self.left().saturating_add(1).min(Self::APART);
+            *self.0.get_mut() = beside | further;
             return Some((0, true));
         }
         let (left, over) = (held & Self::LEFT, Self::apart(held & Self::LEFT));
         let left = left.saturating_sub(over);
-        let beside = held & !Self::LEFT;
         *self.0.get_mut() = if left == 0 {
-            beside | Self::APART
+            beside | Self::APART_FIRST
         } else {
             beside | left
         };
@@ -4831,7 +4839,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 self.begins(debt, NodeDebt::BEATS.saturating_add(under_way), false);
             }
         }
-        if !beats && self.owes_join.again.beats() {
+        if !beats && self.waits() {
+            // Those that owed more already may be asked leases apart by now, too late for this.
+            self.owes_join.again.asks(NodeDebt::BEATS, false);
             self.asks_from_ms = self.asks_from_ms.max(paused);
         }
     }
