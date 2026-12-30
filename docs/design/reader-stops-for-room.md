@@ -224,7 +224,7 @@ not close loses none of it, as a held reply and a Final go on waiting past their
 | Link | What says that the peer reads |
 |---|---|
 | TCP and TLS on Linux and Android | `tcpi_bytes_acked` of `TCP_INFO` |
-| TCP and TLS on Windows | `BytesOut` less `BytesInFlight` of `SIO_TCP_INFO` |
+| TCP and TLS on Windows | `BytesOut` less `BytesInFlight` of `SIO_TCP_INFO`, the probes of a shut window left out |
 | any other (macOS, lwIP, Zephyr, a Unix-domain socket, vsock, WebSocket, QUIC, a program's transport) | the bytes the link takes alone: a peer that leaves it no room for `wait_before_close` is one that reads nothing |
 
 The lease of a link whose read stopped is judged by the peer's bytes. What the peer sends meanwhile, its
@@ -240,7 +240,7 @@ have that end or the spent wait above, whichever comes first.
 | Link | What says that the peer lives |
 |---|---|
 | TCP and TLS on Linux and Android | `tcpi_bytes_received` and `tcpi_bytes_acked` of `TCP_INFO` |
-| TCP and TLS on Windows | `BytesIn`, and `BytesOut` less `BytesInFlight`, of `SIO_TCP_INFO` |
+| TCP and TLS on Windows | `BytesIn`, and `BytesOut` less `BytesInFlight`, of `SIO_TCP_INFO`, those probes left out |
 | any other | what the session reads alone: a read that stands still for a lease ends the link |
 
 A link has no such expiry while the maker of an answer waits for its room to go on with it
