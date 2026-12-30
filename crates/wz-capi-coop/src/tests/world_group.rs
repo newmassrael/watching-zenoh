@@ -431,6 +431,7 @@ fn open_member_by(
 
 /// [`open_member_under`], its answer handed back.
 #[cfg(all(
+    feature = "c-library-form",
     feature = "link-dispatch",
     feature = "group",
     feature = "listen",
