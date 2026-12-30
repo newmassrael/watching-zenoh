@@ -14996,10 +14996,9 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         C: Clone;
 
     /// Ask the members of the group at place `at`, through `push`, for all they declared, as what
-    /// one of them declared is owed (`GroupFace::ask_returned`); or end the last ask, where no
-    /// member owes it an answer any more. An ask not ended is ended first. What the members declared is
-    /// marked unheard as it is asked, so what a member's answer leaves marked is what it undeclared
-    /// where this node did not hear.
+    /// one of them declared is owed (`GroupFace::ask_returned`); or note the last ask over, where no
+    /// member owes it an answer any more. What the members declared is marked unheard as it is asked,
+    /// so what a member's answer leaves marked is what it undeclared where this node did not hear.
     ///
     /// The tokens are asked for where a member owes them (`GroupFace::owes_tokens`), by the key of
     /// each liveliness subscriber that hears the group ([`ask_tokens_of`]), and never as the session
@@ -15371,7 +15370,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         else {
             return false;
         };
-        if group.end_ask(push) {
+        if group.end_ask() {
             return false;
         }
         let app = &mut self.app;
