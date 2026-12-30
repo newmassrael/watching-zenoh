@@ -18000,6 +18000,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let_group_go(slot);
     }
 
+    /// Send each group what its next step would have sent for the calls made before the session's close,
+    /// ahead of the group's Close: what other threads left that step, the declarations the group had no
+    /// room for, and the Finals left in their queries' rows. The caller of each was answered, and a
+    /// member ends no get at the Close of the one that answers it: it waits for the Final, with the
+    /// replies it holds till then. A close from inside a read, whose reader sits in the seat, leaves
+    /// the declarations, which end with the session.
+    #[cfg(feature = "group")]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn write_group_rows(&self) {
+        let seat = self.seat.sit(self);
+        for (_, face) in self.direct.group_rows() {
+            #[cfg(feature = "app-transport")]
+            if self.program_drives() {
+                self.write_left(face);
+            }
+            if seat.is_none() {
+                continue;
+            }
+            if let Some(pump) = face.hold_slot().0.rx().group() {
+                self.answer_owed(&pump.notes());
+            }
+        }
+        #[cfg(wz_owes_answers)]
+        self.send_answers_owed();
+    }
+
     /// Leave each group whose session a row holds at the session's close, before it takes the
     /// session's lock: each row's slot taken in the reader's seat, and the row left as its read
     /// would leave it (`Self::leave_group_row`). Where a reader sits in the seat, that read leaves
