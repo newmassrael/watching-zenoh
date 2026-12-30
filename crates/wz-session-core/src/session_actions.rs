@@ -6224,6 +6224,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.tx.conduits.with_conduit(priority, |batch| {
                 let len = batch.place.batch_len();
                 if !batch.place.lend_mut().move_off(link, len, &self.tx) {
+                    // Given up unhanded, so its frame is counted here and by no hand-over.
+                    #[cfg(feature = "link-loss-count")]
+                    {
+                        let lost = batch.place.lose_batch_with_link();
+                        if lost.all != 0 {
+                            link.count_lost_frame();
+                        }
+                        link.count_lost_batch(lost);
+                    }
+                    #[cfg(not(feature = "link-loss-count"))]
                     batch.place.lose_batch();
                 }
             });
