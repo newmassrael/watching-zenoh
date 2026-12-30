@@ -739,7 +739,15 @@ pub(super) fn reply_callback(
         consolidator: Consolidator::new(consolidation),
     };
     ReplyCallback::shared(move |view: &ReplyRef<'_>| match reply_of(view) {
-        Ok(reply) => delivery.deliver(reply),
+        Ok(reply) => {
+            #[cfg(all(feature = "shared-memory", wz_engine))]
+            if let (true, Some(payload)) = (view.last_call, view.payload_shared) {
+                // SAFETY: the engine says this call is the last that reads the payload, and `view`
+                // is read no more here.
+                unsafe { crate::api::shm::transport::let_go(payload) };
+            }
+            delivery.deliver(reply);
+        }
         Err(error) => tracing::error!("a reply could not be delivered: {error}"),
     })
 }

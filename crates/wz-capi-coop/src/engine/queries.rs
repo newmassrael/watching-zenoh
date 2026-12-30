@@ -305,7 +305,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             whole,
             false,
             query,
-            |entity, query| {
+            |entity, query, _| {
                 self.run_peer_queryable(entity, query, from);
                 #[cfg(test)]
                 self.takes

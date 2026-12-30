@@ -173,6 +173,15 @@ impl StartWindow {
         }
     }
 
+    /// The same open, which connects the endpoints in `rows` behind it.
+    #[cfg(all(test, feature = "gossip", feature = "liveliness"))]
+    pub(crate) fn connecting(self, rows: &[usize]) -> Self {
+        Self {
+            behind: rows.to_vec(),
+            ..self
+        }
+    }
+
     /// How long a peer's open waits for its start conditions, and whether the declarations of the
     /// peers it reaches are among them.
     #[cfg(all(test, feature = "gossip"))]

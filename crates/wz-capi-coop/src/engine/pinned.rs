@@ -753,7 +753,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             whole,
             past_close,
             walk,
-            |entity, walk| {
+            |entity, walk, last| {
+                #[cfg(not(all(feature = "transport-shm", wz_hands_samples)))]
+                let _ = last;
                 #[cfg(wz_hands_news)]
                 let open = past_close || self.shut().is_none();
                 // Each arm reads its kind's record off the row once.
@@ -775,6 +777,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     &judged
                                 }
                                 None => sample,
+                            };
+                            // A row walked through a column shares the sample with the column's sides.
+                            #[cfg(feature = "transport-shm")]
+                            let told;
+                            #[cfg(feature = "transport-shm")]
+                            let sample = if last && row.is_handed_alone() {
+                                told = SampleRef {
+                                    last_call: sample.last_call.made(),
+                                    ..*sample
+                                };
+                                &told
+                            } else {
+                                sample
                             };
                             self.hand_subscriber(entity, row, sample);
                             reached = reached.saturating_add(1);
@@ -829,6 +844,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// A call stays in the room while it is made, so a panic that unwinds out of one leaves every
     /// call begun and not ended where `CallsLeft` ends it.
+    ///
+    /// `tell` is told whether its call is the walk's last (`LastOfWalk`): the pin reached the table's
+    /// end and no other call it began is left. A row owed another call (`Ended::Again`) has the walk
+    /// pinned again after it, which no walk of a sample is: only a matching listener's row is owed one.
     // Written into each of its callers, whose frame is then the one frame under every callback.
     #[inline(always)]
     pub(super) fn make_calls<W>(
@@ -840,6 +859,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut tell: impl FnMut(
             &wz_session_core::session_tables::SubscriberCallback<CoopRows<Abi>>,
             &mut W,
+            LastOfWalk,
         ),
         pin: impl Fn(
             &mut LiveCore<'_, L, C, Abi>,
@@ -858,9 +878,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             loop {
                 // Pinned in the table's order, and made in it.
                 while let Some(call) = left.calls.first() {
+                    #[cfg(feature = "transport-shm")]
+                    let last: LastOfWalk = whole && left.calls.len() == 1;
+                    #[cfg(not(feature = "transport-shm"))]
+                    let last = LastOfWalk::default();
                     // SAFETY: the call was begun on its row by the pin, which lies where it began
                     // until this call ended; nothing writes a row's record after it is declared.
-                    tell(unsafe { call.row() }, walk);
+                    tell(unsafe { call.row() }, walk, last);
                     // Owed another call while this one ran: the walk that passed the row over
                     // left it to this one.
                     if left.end_first() == Some(Ended::Again) {
@@ -972,7 +996,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if let Some(call) = &left.call {
                     // SAFETY: the tables stand and keep their rows apart from themselves
                     // (`ROWS_STAY_APART`), and the rows of the chain are lent to this walk alone.
-                    unsafe { waited.held.each(|reply| call.hand(&reply.record(rid))) };
+                    unsafe {
+                        waited
+                            .held
+                            .each(|reply| call.hand(&reply.record(rid).in_its_last_call()))
+                    };
                 }
             });
             // SAFETY: as above, and no row of the chain is read after.
@@ -1041,6 +1069,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(LiveCore::of(self.lock()))
     }
 }
+
+/// Whether a call of a walk is its last (`Session::make_calls`), which only a payload of shared memory
+/// is handed by.
+#[cfg(feature = "transport-shm")]
+pub(super) type LastOfWalk = bool;
+
+/// What a build with no shared memory is told of a walk's last call: nothing, in no byte.
+#[cfg(not(feature = "transport-shm"))]
+pub(super) type LastOfWalk = core::marker::PhantomData<bool>;
 
 /// The calls of a hand-out's room begun and not ended yet, the one being made first among them
 /// (`Session::make_calls`). Dropped only where a panic unwinds out of a call, and then it ends them

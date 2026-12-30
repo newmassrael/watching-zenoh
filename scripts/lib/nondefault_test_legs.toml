@@ -1744,6 +1744,16 @@
 "wz-capi-coop:open_plan::tests::a_listening_peer_in_a_group_opens_as_a_node:6bdc6abc open-plan" = ""
 "wz-capi-coop:open_plan::tests::a_listening_peer_in_a_group_opens_as_a_node:6bdc6abc router" = ""
 
+# A listening peer whose clients do not hear each other says why (`router`), read from its document
+# (`open-plan`): a policy its router does not do (`link-sets`), a router weighed twice, or a second
+# group (`group`, `multicast-beside-unicast`).
+"wz-capi-coop:open_plan::tests::a_listening_peer_that_keeps_its_clients_apart_says_why:ed206ed5" = "wz-capi-coop|hook|open_plan::tests::a_listening_peer_that_keeps_its_clients_apart_says_why|"
+"wz-capi-coop:open_plan::tests::a_listening_peer_that_keeps_its_clients_apart_says_why:ed206ed5 group" = ""
+"wz-capi-coop:open_plan::tests::a_listening_peer_that_keeps_its_clients_apart_says_why:ed206ed5 link-sets" = ""
+"wz-capi-coop:open_plan::tests::a_listening_peer_that_keeps_its_clients_apart_says_why:ed206ed5 multicast-beside-unicast" = ""
+"wz-capi-coop:open_plan::tests::a_listening_peer_that_keeps_its_clients_apart_says_why:ed206ed5 open-plan" = ""
+"wz-capi-coop:open_plan::tests::a_listening_peer_that_keeps_its_clients_apart_says_why:ed206ed5 router" = ""
+
 # A listening peer under rules (`interceptors`) or a namespace (`routing-namespace`) opens as a node
 # (`router`), as one that answers its peers' Interests (`interest-answer`) alone can be one.
 "wz-capi-coop:open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one:532d0aa4" = "wz-capi-coop|hook|open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one|"
@@ -1783,9 +1793,9 @@
 "wz-capi-coop:open_plan::tests::a_peers_open_waits_for_its_start_conditions_in_one_window:32dbcbdb std" = ""
 
 # A peer's plan hands the session the node it becomes with its first client
-# (`CoopConfig::node_at_south`), but one under a namespace (`routing-namespace`) or that states a
-# value its router does not do: entities that name their links (`link-sets`), or no answer to its
-# peers' Interests (`interest-answer`).
+# (`CoopConfig::node_at_south`), one that answers no Interest of its peers' among them
+# (`interest-answer`), but one under a namespace (`routing-namespace`) or that states a value its
+# router does not do: entities that name their links (`link-sets`).
 "wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:76880285" = "wz-capi-coop|hook|open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes|"
 "wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:76880285 interest-answer" = ""
 "wz-capi-coop:open_plan::tests::a_peers_plan_hands_it_the_node_it_becomes:76880285 link-sets" = ""
@@ -4269,6 +4279,13 @@
 "wz-capi-coop:tests::listen::a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says:c770dcb9 query" = ""
 "wz-capi-coop:tests::listen::a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says:c770dcb9 queryable" = ""
 "wz-capi-coop:tests::listen::a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says:c770dcb9 udp-listen" = ""
+
+# The handshake bound a listening port states for the links taken on it (`link-times`).
+"wz-capi-coop:tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states:8d06015c" = "wz-capi-coop|hook|tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states|"
+"wz-capi-coop:tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states:8d06015c link-times" = ""
+"wz-capi-coop:tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states:8d06015c listen" = ""
+"wz-capi-coop:tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states:8d06015c query" = ""
+"wz-capi-coop:tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states:8d06015c queryable" = ""
 
 # The listener on a `udp/` port read as a team under the concurrent-reads policy (`read-team`,
 # its owners a driver turns, `driven-reader`, on faces the session takes and joins,

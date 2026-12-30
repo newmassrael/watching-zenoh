@@ -121,6 +121,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(held);
         // A read a callback makes reads nothing, so no record is handed out inside the call.
         if let Some(call) = call {
+            // A reply reaches one get, and is not read here after its call.
+            #[cfg(feature = "transport-shm")]
+            {
+                reply.last_call = true;
+            }
             self.call_from_link(reply, call);
             #[cfg(test)]
             self.takes.pinned_replies.fetch_add(1, Ordering::Relaxed);
