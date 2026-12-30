@@ -14996,6 +14996,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _row = Self::FACE_ROW_BYTES;
         #[cfg(all(feature = "host-pages", wz_face_spans))]
         let () = Self::OPEN_ROWS_HELD;
+        #[cfg(all(feature = "host-pages", wz_face_spans))]
+        let () = Self::OPEN_PAGES_HELD;
     };
 
     /// What a step or a send reads of a face's words ends in two lines.

@@ -3339,7 +3339,7 @@ fn a_group_is_not_counted_among_max_faces() {
 /// What a member's group received is in the session's message reading, and stays there when the
 /// group's join is replaced by a join again and when the session closes. Turned red by a reading
 /// of the links alone, or by a join whose end was read, or one let go of at the close, with its
-/// count not retired (`EngineHalf::retired_groups`), or retired from the cells of the join that
+/// count not retired (`LinkSupervisor::retire_reading`), or retired from the cells of the join that
 /// replaced it. Run under each seed of `SEEDS`, every member stepped by the test's turns.
 #[cfg(feature = "resource-snapshot")]
 #[test]
@@ -3393,7 +3393,7 @@ fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_th
 /// What a member's group counted is in the session's counts, and stays there when the group's
 /// join is replaced by a join again: the new join counts on from what the ended one had counted.
 /// Turned red by counts of the joins up alone, or by a join whose end was read with its counts
-/// not retired (`EngineHalf::retired_group_totals`), or read again from the join that ended
+/// not retired (`LinkSupervisor::retire_totals`), or read again from the join that ended
 /// (the join's totals read for a join whose end was read). Run under each seed of `SEEDS`, both
 /// members stepped by the test's turns.
 #[cfg(feature = "session-counts")]
