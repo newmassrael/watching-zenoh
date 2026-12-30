@@ -81,6 +81,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
             }
+            if let Some(parts) = record.response_key() {
+                self.key_unread(&mut held.0, face, record.sender(), &parts);
+            }
             return reply_unread(
                 held,
                 face,

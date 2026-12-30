@@ -431,6 +431,111 @@ fn a_get_waits_for_its_links_room_to_its_own_deadline_and_is_told_once() {
     });
 }
 
+/// A peer that takes nothing is waited for once by all that wait for it, those among them that leave by
+/// their own deadline: each get waits what the ones before it left of the peer's wait, and once that
+/// is over the next get and the next put are refused at once, whichever get asks and whether the
+/// link's stack counts what its peer took or not. A peer that takes more is waited for anew. Turned
+/// red by a rest of the peer that each wait counts from its own begin (`PeerProgress::rests_anew`).
+#[cfg(all(
+    wz_request_waits,
+    wz_peer_progress,
+    feature = "push",
+    feature = "listen"
+))]
+#[test]
+fn gets_that_leave_by_their_deadlines_count_on_in_their_peers_wait() {
+    let short_us = u64::from(SHORT_MS) * 1_000;
+    each_seed(|seed| {
+        for (&asks, stalled) in EACH
+            .iter()
+            .flat_map(|asks| [(asks, &[0, 1][..]), (asks, &[0])])
+        {
+            for counts in [true, false] {
+                let case = format!("seed {seed:#x}, {asks:?}, full {stalled:?}, counts {counts}");
+                let world = World::new(seed, true);
+                if !counts {
+                    world.sim.count_nothing_of_peers();
+                }
+                world.fill_unwaited(stalled);
+                let clock = world.sim.clock();
+                let left = match stalled.len() {
+                    1 => Ok(1),
+                    _ => Err(Refusal::Unavailable),
+                };
+                let mut rest_us = WAIT_US;
+                for get in 0..4 {
+                    let from_us = clock.now_us();
+                    let (issued, _) = asks.ask_by(&world.engine, remote_get(), SHORT_MS);
+                    let took_us = clock.now_us() - from_us;
+                    assert_eq!(issued, left, "{case}: get {get}");
+                    let due_us = short_us.min(rest_us);
+                    // The rest is counted in whole milliseconds.
+                    assert!(
+                        took_us.abs_diff(due_us) <= 1_000,
+                        "{case}: get {get} held for {took_us} us of {due_us}"
+                    );
+                    rest_us = rest_us.saturating_sub(took_us);
+                    if get == 3 {
+                        assert_eq!(took_us, 0, "{case}: the peer's wait is over");
+                    }
+                }
+                let from_us = clock.now_us();
+                assert!(world.fill().is_err(), "{case}: the put is given up");
+                assert_eq!(clock.now_us(), from_us, "{case}: at once too");
+                assert_eq!(world.engine.faces_up(), 2, "{case}: the links stand");
+            }
+        }
+    });
+}
+
+/// The same of gets that may be dropped, whose peer is waited for `wait_before_drop`: past it the next
+/// get and the next droppable put are dropped at once. Turned red by a peer that falls behind only where
+/// one message waited the whole of it (`Session::drop_rest_left_us`).
+#[cfg(all(wz_request_waits, wz_drop_marks))]
+#[test]
+fn gets_that_may_be_dropped_count_on_in_their_peers_wait_too() {
+    each_seed(|seed| {
+        for asks in [Asks::Get, Asks::Querier] {
+            let case = format!("seed {seed:#x}, {asks:?}");
+            let world = World::new(seed, true);
+            world.fill_unwaited(&[0, 1]);
+            let clock = world.sim.clock();
+            let mut waited_us = 0;
+            for get in 0..5 {
+                let from_us = clock.now_us();
+                let options = remote_get().with_congestion_control(CongestionControl::Drop);
+                let (issued, _) = asks.ask_by(&world.engine, options, SHORT_MS);
+                assert_eq!(issued, Err(Refusal::Unavailable), "{case}: get {get}");
+                let took_us = clock.now_us() - from_us;
+                assert!(
+                    took_us <= u64::from(SHORT_MS) * 1_000 + 1_000,
+                    "{case}: get {get} held for {took_us} us"
+                );
+                waited_us += took_us;
+                if get == 4 {
+                    assert_eq!(took_us, 0, "{case}: the peer's wait is over");
+                }
+            }
+            // One get past the wait at most: the one that found it over.
+            assert!(
+                (WAIT_US..=WAIT_US + u64::from(SHORT_MS) * 1_000 + 2_000).contains(&waited_us),
+                "{case}: held for {waited_us} us"
+            );
+            let from_us = clock.now_us();
+            let _ = world.engine.publish_on_wire_all(
+                "demo/fill",
+                &WireKey::literal(),
+                b"dropped",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Drop),
+            );
+            assert_eq!(clock.now_us(), from_us, "{case}: a put at once too");
+            assert_eq!(world.engine.faces_up(), 2, "{case}: the links stand");
+        }
+    });
+}
+
 /// A long request its link took the first fragments of is given up with its get: the message after it
 /// waits behind nothing of it. Turned red by a chain the link keeps for a sender that comes back no
 /// more (`RequestLeg::send_on`).

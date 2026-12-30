@@ -812,6 +812,9 @@ pub struct Stands {
     /// `None` where the system said nothing of it.
     #[cfg(any(windows, test))]
     given: Option<interfaces::GivenAddress>,
+    /// Whether the group was joined by that address's interface, and not by the system's choice.
+    #[cfg(any(windows, test))]
+    pinned: bool,
 }
 
 /// By what a link's interface was chosen ([`Stands`]).
@@ -872,9 +875,10 @@ impl Stands {
                 (index, laid)
             }
         };
+        #[cfg(any(windows, test))]
+        let on = plan.iface.filter(|on| !on.address.is_unspecified());
         #[cfg(windows)]
         let given = {
-            let on = plan.iface.filter(|on| !on.address.is_unspecified());
             let (index, address) = on.map_or((index, own), |on| (on.index, on.address));
             let index = Some(index).filter(|&index| index != 0);
             (index.or_else(|| holder_of(address)))
@@ -888,6 +892,8 @@ impl Stands {
             given,
             #[cfg(all(test, not(windows)))]
             given: None,
+            #[cfg(any(windows, test))]
+            pinned: on.is_some(),
         })
     }
 
@@ -936,10 +942,47 @@ impl Stands {
         match &mut self.given {
             Some(given) => {
                 let now = now(given);
-                given.stands(now, || listed(on))
+                let stands = given.stands(now, || listed(on));
+                if let (Standing::Returned, interfaces::AddressNow::Held { index, .. }) =
+                    (stands, now)
+                {
+                    self.is_numbered(index);
+                }
+                stands
             }
             None => listed(on),
         }
+    }
+
+    /// Hold the interface by `index`, the one it has since it returned.
+    #[cfg(any(windows, test))]
+    fn is_numbered(&mut self, index: u32) {
+        let was = core::mem::replace(&mut self.index, index);
+        if let Laid::NameAndAddress(from) = &mut self.laid {
+            if *from == was {
+                *from = index;
+            }
+        }
+    }
+
+    /// The interface the group was joined on and the one the link, which sends from `own`, leaves
+    /// by, each as the link's own calls name it (`Plan::join_groups`, `sent_from`).
+    #[cfg(any(windows, test))]
+    fn interfaces(&self, own: IpAddr) -> (GroupInterface, GroupInterface) {
+        let from = match self.laid {
+            Laid::NameAndAddress(from) => from,
+            _ => self.index,
+        };
+        let address = (self.given.filter(|_| self.pinned)).map(|given| given.address());
+        let on = MulticastInterface {
+            index: if self.pinned { self.index } else { 0 },
+            address: address.unwrap_or_else(|| unspecified_like(own)),
+        };
+        let by = MulticastInterface {
+            index: from,
+            address: own,
+        };
+        (called(on), called(by))
     }
 
     /// [`Self::now`] by the interface's index and address, as the host lists them.
@@ -1642,10 +1685,11 @@ struct Shared {
 }
 
 wz_runtime_coop::with_heap_link_seams! {
-/// The number of a group's send socket, which one opened in its place is put under
-/// ([`MulticastSocket::take_number`]); below 0 on a host that puts none, as no descriptor is.
+/// The number of a group's send socket, by which the receive half puts another in its place
+/// ([`MulticastSocket::take_number`]) or has it leave by its interface again
+/// (`MulticastSocket::leave_by`); `None` for a socket of no host.
 #[cfg(feature = "host-multicast")]
-type SenderNumber = c_int;
+type SenderNumber = Option<crate::group::SocketNumber>;
 }
 
 wz_runtime_coop::without_heap_link_seams! {
@@ -1659,16 +1703,16 @@ impl Carrier {
     // Made where the two halves are, in the heap profile alone.
     wz_runtime_coop::with_heap_link_seams! {
         /// The carrier of a group just joined, sent to by the socket of the number `sender`.
-        fn up(sender: Option<c_int>) -> Self {
+        fn up(sender: SenderNumber) -> Self {
             Self(Arc::new(Shared {
                 up: AtomicBool::new(true),
-                sender: sender.unwrap_or(-1),
+                sender,
             }))
         }
 
         /// The number of the group's send socket ([`SenderNumber`]).
-        fn sender(&self) -> Option<c_int> {
-            Some(self.0.sender).filter(|&number| number >= 0)
+        fn sender(&self) -> SenderNumber {
+            self.0.sender
         }
     }
 
@@ -2397,10 +2441,14 @@ wz_runtime_coop::with_heap_link_seams! {
         /// laid under: both of its sockets opened as the join opens them (`bind_link`) and put in the
         /// places of the old, which are closed, so the link's sender and whoever waits on the half
         /// go on by the numbers they hold. The address the link sends from now; `None` where the host
-        /// refused a socket, which leaves the half to be let go of.
+        /// refused a socket, or puts none in the place of another, which leaves the half to be let
+        /// go of.
         #[cold]
         #[inline(never)]
         fn lay_again(&mut self, group: &UdpGroup, loopback: Loopback) -> Option<SocketAddr> {
+            if !S::TAKES_NUMBERS {
+                return None;
+            }
             let sender = self.carrier.sender()?;
             let read = self.read.as_ref()?;
             let number = read.number()?;
@@ -2420,6 +2468,61 @@ wz_runtime_coop::with_heap_link_seams! {
             self.armed_ms = None;
             self.stands = link.stands;
             Some(own)
+        }
+
+        /// Ask for the memberships of `group` and the interface the link leaves by again, on the
+        /// sockets the link has, by the calls that made them: an interface taken off and put back
+        /// took both with it, and one that stood while its address was away kept them, which the
+        /// system says of a membership and which leaves the other as it was.
+        #[cfg(any(windows, test))]
+        #[cold]
+        #[inline(never)]
+        fn join_in_place(&self, group: &UdpGroup) -> Result<(), S::Error> {
+            let (Some(stands), Some(read), Some(sender)) =
+                (&self.stands, &*self.read, self.carrier.sender())
+            else {
+                return Err(S::interface_family());
+            };
+            let (on, by) = stands.interfaces(self.own.ip());
+            for joined in core::iter::once(group.group().ip()).chain(group.joins().iter().copied())
+            {
+                match read.join_group(joined, on) {
+                    Err(e) if !S::is_member_already(&e) => return Err(e),
+                    Ok(()) | Err(_) => {}
+                }
+            }
+            // SAFETY: the send socket is the link's, which its session keeps for as long as it asks
+            // this half.
+            unsafe { S::leave_by(sender, by) }
+        }
+
+        /// What the half comes to where its interface `stands` as told, asked by `look`: as it is
+        /// there, laid again on another or ended with it, and a member in its group again on the
+        /// sockets it has on one that returned.
+        fn come_to(&mut self, stands: Standing, look: InterfaceLook<'_>) -> LookedAt {
+            match stands {
+                Standing::Here => return LookedAt::Stands,
+                Standing::Away => return LookedAt::Away,
+                Standing::Moved => {
+                    let loopback = self.stands.map(|stands| stands.loopback);
+                    let laid = (look.group.filter(|_| look.lays_again).zip(loopback))
+                        .and_then(|(group, loopback)| self.lay_again(group, loopback));
+                    if let Some(from) = laid {
+                        return LookedAt::LaidAgain(from);
+                    }
+                }
+                #[cfg(any(windows, test))]
+                Standing::Returned => match look.group.map(|group| self.join_in_place(group)) {
+                    Some(Ok(())) => return LookedAt::Returned,
+                    Some(Err(e)) => wz_session_core::diag_warn!(
+                        "the group is not joined again on the interface that returned: {}",
+                        CallText(e)
+                    ),
+                    None => {}
+                },
+            }
+            self.carrier.fail();
+            LookedAt::Stands
         }
     }
 
@@ -2527,19 +2630,8 @@ wz_runtime_coop::with_heap_link_seams! {
             let Some(stands) = &mut self.stands else {
                 return LookedAt::Stands;
             };
-            match stands.asked(look.refused, |on| on.now(iface, own)) {
-                Standing::Here => LookedAt::Stands,
-                Standing::Away => LookedAt::Away,
-                Standing::Moved => {
-                    let loopback = stands.loopback;
-                    let group = look.group.filter(|_| look.lays_again);
-                    let laid = group.and_then(|group| self.lay_again(group, loopback));
-                    if laid.is_none() {
-                        self.carrier.fail();
-                    }
-                    laid.map_or(LookedAt::Stands, LookedAt::LaidAgain)
-                }
-            }
+            let stands = stands.asked(look.refused, |on| on.now(iface, own));
+            self.come_to(stands, look)
         }
 
         fn awaits_input(&self) -> bool {
@@ -2778,15 +2870,18 @@ mod tests {
 
     wz_runtime_coop::with_heap_link_seams! {
         /// A link joined by an address the system told is asked of at each beacon, with no send
-        /// refused, and is to be joined again where that address is another: at another place by the
-        /// table, given again with the interface's index and the address it had, of either family, or
-        /// back after it was gone though the time it was given is the same. CONTROL: an address held
-        /// as it was given leaves the link, and a link of none is asked of where a send was refused
-        /// alone, by the host's list. Turned red by a link asked of at a refused send alone
-        /// (`Stands::asked_at_a_beacon`) or judged by its index and address (`Stands::listed`).
+        /// refused, and is to be laid again where that address is another at another place by the
+        /// table, and joined again on its sockets where it returned: given again with the address it
+        /// had, of either family, or back after it was gone though the time it was given is the same.
+        /// The index its interface has since is the one the group and the link that sends from it are
+        /// called by (`Stands::interfaces`), and one that sends from another interface keeps that
+        /// one's. CONTROL: an address held as it was given leaves the link, and a link of none is
+        /// asked of where a send was refused alone, by the host's list. Turned red by a link asked of
+        /// at a refused send alone (`Stands::asked_at_a_beacon`), judged by its index and address
+        /// (`Stands::listed`), or called by the index it had (`Stands::is_numbered`).
         #[test]
         fn a_link_is_joined_again_wherever_its_address_was_given_again() {
-            use crate::interfaces::AddressNow::{self, Gone, Held};
+            use crate::interfaces::AddressNow::{self, Gone};
             use crate::interfaces::GivenAddress;
 
             const INDEX: u32 = 6;
@@ -2797,7 +2892,9 @@ mod tests {
                 laid: Laid::Name,
                 loopback: Loopback::OsDefault,
                 given,
+                pinned: true,
             };
+            let held = |at| AddressNow::Held { at, index: INDEX };
             // What the link is told at a beacon with nothing refused, one after another; the host's
             // list says `listed` for the same index and address.
             let told = |own, says: &[AddressNow], listed| {
@@ -2806,17 +2903,25 @@ mod tests {
                     .map(|&now| stands.asked(false, |on| on.by_its_address(|_| now, |_| listed)))
                     .collect::<Vec<_>>()
             };
-            use Standing::{Away, Here, Moved};
+            use Standing::{Away, Here, Moved, Returned};
             assert_eq!(told(v4, &[Gone], Moved), [Moved], "another address");
             for own in [v4, v6] {
-                assert_eq!(told(own, &[Held(41)], Here), [Moved], "{own}: given again");
+                assert_eq!(told(own, &[held(41)], Here), [Returned], "{own}: given again");
                 assert_eq!(told(own, &[Gone], Here), [Moved], "{own}: on another adapter");
                 assert_eq!(
-                    told(own, &[Gone, Held(40)], Away),
-                    [Away, Moved],
+                    told(own, &[Gone, held(40), held(40)], Away),
+                    [Away, Returned, Here],
                     "{own}: back with the time it had"
                 );
-                assert_eq!(told(own, &[Held(40); 2], Moved), [Here; 2], "CONTROL: held");
+                assert_eq!(told(own, &[held(40); 2], Moved), [Here; 2], "CONTROL: held");
+            }
+            let (own, renumbered) = (v6, AddressNow::Held { at: 41, index: 7 });
+            for (laid, by) in [(Laid::Name, 7), (Laid::NameAndAddress(INDEX), 7), (Laid::NameAndAddress(9), 9)] {
+                let mut stands = on(Some(GivenAddress::stated(own, 9, 40)));
+                stands.laid = laid;
+                assert_eq!(stands.by_its_address(|_| renumbered, |_| Here), Returned);
+                let called = [7, by].map(GroupInterface::Index);
+                assert_eq!(stands.interfaces(own), called.into(), "{laid:?}");
             }
             let mut untold = on(None);
             let mut ask = |refused| {
@@ -4233,10 +4338,23 @@ mod tests {
         /// told to leave by, and refuses a membership on [`Self::GONE`].
         struct NoHost {
             joins: core::cell::RefCell<Vec<(IpAddr, GroupInterface)>>,
+            /// The code a membership is refused with, 0 for none.
+            refuses: core::cell::Cell<c_int>,
             egress: core::cell::Cell<Option<GroupInterface>>,
         }
 
+        std::thread_local! {
+            /// The number and the interface of each socket told by its number to leave by one.
+            static LEFT_BY: core::cell::RefCell<Vec<(crate::group::SocketNumber, GroupInterface)>> =
+                const { core::cell::RefCell::new(Vec::new()) };
+        }
+
         impl NoHost {
+            /// The code this stack refuses a member's second join with.
+            const MEMBER: c_int = libc::EADDRINUSE;
+            /// A number of no open socket, which no egress is stated of.
+            const CLOSED: crate::group::SocketNumber = 78;
+
             /// The address of an interface gone since it was listed.
             const GONE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 66);
         }
@@ -4302,6 +4420,7 @@ mod tests {
             fn bind_shared(_at: SocketAddr) -> Result<Self, PosixNetError> {
                 Ok(Self {
                     joins: core::cell::RefCell::default(),
+                    refuses: core::cell::Cell::new(0),
                     egress: core::cell::Cell::new(None),
                 })
             }
@@ -4311,7 +4430,10 @@ mod tests {
                 if on == GroupInterface::V4(Self::GONE) {
                     return Err(PosixNetError::Membership(libc::ENODEV));
                 }
-                Ok(())
+                match self.refuses.get() {
+                    0 => Ok(()),
+                    code => Err(PosixNetError::Membership(code)),
+                }
             }
 
             fn set_multicast_interface(&self, on: GroupInterface) -> Result<(), PosixNetError> {
@@ -4329,6 +4451,21 @@ mod tests {
 
             fn interface_family() -> PosixNetError {
                 PosixNetError::InterfaceFamily
+            }
+
+            fn is_member_already(error: &PosixNetError) -> bool {
+                *error == PosixNetError::Membership(Self::MEMBER)
+            }
+
+            unsafe fn leave_by(
+                number: crate::group::SocketNumber,
+                on: GroupInterface,
+            ) -> Result<(), PosixNetError> {
+                if number == Self::CLOSED {
+                    return Err(PosixNetError::MulticastOption(libc::EBADF));
+                }
+                LEFT_BY.with_borrow_mut(|left| left.push((number, on)));
+                Ok(())
             }
 
             fn make_nonblocking(&self) -> Result<(), PosixNetError> {
@@ -4357,6 +4494,76 @@ mod tests {
 
             fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
                 None
+            }
+        }
+
+        /// A link whose interface returned is in each group of its locator again by the sockets it
+        /// has: every one is asked for on the interface it was joined on, the link leaves by it
+        /// again, and it stays up, whether the system lost the memberships or kept them. One the
+        /// system refuses the group, or the interface to leave by, is ended, to be joined anew.
+        /// Turned red by a member's refusal read as the group's loss (`MulticastSocket::is_member_already`),
+        /// a refused join passed over, a `#join=` group left out or a sender left as it was
+        /// (`HostGroupReceive::join_in_place`), and by a link ended at each return.
+        #[test]
+        fn a_link_whose_interface_returned_joins_again_on_the_sockets_it_has() {
+            use wz_session_core::group_locator::parse_group_locator;
+            use wz_session_core::locator_grammar::PairRule;
+
+            const SENDER: crate::group::SocketNumber = 77;
+            let own = Ipv4Addr::new(10, 0, 0, 5);
+            let beside = Ipv4Addr::new(239, 255, 77, 10);
+            let joins = cfg!(feature = "multicast-locator-keys");
+            let key = if joins { ";join=239.255.77.10" } else { "" };
+            let text = alloc::format!("udp/{GROUP}:7446#iface=lan2{key}");
+            let named = parse_group_locator(&text, PairRule::OF_THE_BUILD).expect("a group");
+            let group = named.udp().expect("a udp group");
+            let on = GroupInterface::V4(own);
+            let every: Vec<_> = (core::iter::once(GROUP).chain(joins.then_some(beside)))
+                .map(|group| (IpAddr::V4(group), on))
+                .collect();
+            for (refuses, sender, returns) in [
+                (0, SENDER, true),
+                (NoHost::MEMBER, SENDER, true),
+                (libc::ENODEV, SENDER, false),
+                (0, NoHost::CLOSED, false),
+            ] {
+                let case = alloc::format!("{refuses} {sender}");
+                LEFT_BY.take();
+                let read = <NoHost as MulticastSocket>::bind_shared(SocketAddr::from((GROUP, 7446)))
+                    .expect("a socket");
+                read.refuses.set(refuses);
+                let mut half = HostGroupReceive::of(
+                    read,
+                    SocketAddr::from((own, 7_700)),
+                    (GroupRx::<Vec<u8>>::lent_or_own(None, || alloc::vec![0; 1]), 1),
+                    Destinations::unjudged(),
+                    Carrier::up(Some(sender)),
+                    false,
+                );
+                half.stand_on(Some(Stands {
+                    index: 6,
+                    laid: Laid::Name,
+                    loopback: Loopback::OsDefault,
+                    given: Some(crate::interfaces::GivenAddress::stated(IpAddr::V4(own), 9, 40)),
+                    pinned: true,
+                }));
+                let look = InterfaceLook {
+                    group: Some(group),
+                    refused: true,
+                    lays_again: false,
+                };
+                let looked = half.come_to(Standing::Returned, look);
+                let (told, left) = if returns {
+                    (LookedAt::Returned, Vec::from([(SENDER, on)]))
+                } else {
+                    (LookedAt::Stands, Vec::new())
+                };
+                assert_eq!(looked, told, "{case}");
+                assert_eq!(half.failed(), !returns, "{case}");
+                assert_eq!(LEFT_BY.take(), left, "{case}");
+                let asked = half.read.as_ref().expect("the socket it had").joins.take();
+                let reached = if refuses == libc::ENODEV { 1 } else { every.len() };
+                assert_eq!(asked, every[..reached], "{case}");
             }
         }
 

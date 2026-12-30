@@ -449,7 +449,8 @@ pub trait GroupReceive {
     /// another (the name on another device, or the address the group is sent from no longer that
     /// device's), the link is laid there again beneath the session, both of its sockets opened anew
     /// under the names the old ones were waited on and sent by; one that cannot be is ended, as a
-    /// failed receive ends it ([`Self::failed`]).
+    /// failed receive ends it ([`Self::failed`]). Where it is the same one, gone and there again, the
+    /// half joins again on the sockets it has, or is ended.
     ///
     /// Asked at each beacon of a group whose endpoint names an interface, where it takes no memory
     /// and waits for nothing while the interface stands, and of any group once the host refused it a
@@ -621,6 +622,9 @@ pub enum LookedAt {
     Away,
     /// The link was laid again on the interface that is there now, and sends from this address.
     LaidAgain(SocketAddr),
+    /// It was gone and is there again, and the half is a member in its group on it by the sockets
+    /// it had.
+    Returned,
 }
 
 /// Where a stack's join of a group stands ([`GroupReceive::opening`]).

@@ -131,8 +131,8 @@ pub struct zext_advanced_subscriber_options_t {
     /// The bytes the subscriber holds samples back in; none: the library's span.
     pub storage: zext_history_storage_t,
     /// 1: each link that comes up after the declaration has the history of the node at its far
-    /// end asked of that node alone, and its live samples are dropped until that get ends
-    /// (`link-history-gate`); 0: no link is gated. A build without the gate ends the struct
+    /// end asked of that node alone, and its live samples are held until that history is in
+    /// (`link-history-gate`); 0: no link has it asked. A build without the gate ends the struct
     /// before it, so a program's 1 there is a byte past its struct, refused as any other.
     #[cfg(feature = "link-history-gate")]
     pub link_history: u8,
