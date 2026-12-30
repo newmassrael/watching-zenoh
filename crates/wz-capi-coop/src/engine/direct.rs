@@ -17894,8 +17894,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Tell each link how long its peer was silent as the drain of the closes begins, so a peer that
     /// stopped before is let go of a lease after it stopped and not after the close began: since a
     /// send that found no room last saw it take a byte (`PeerProgress`), or since it last spoke, the
-    /// later. One no send waited for, or that took more since, is told nothing and counts from the
-    /// close's first turn, and so do all where another reader sits in the seat, since what a peer said
+    /// later. One no send waited for, that took more since, or whose link holds something it said that no
+    /// step read yet, is told nothing and counts from the close's first turn, and so do all where another reader sits in the seat, since what a peer said
     /// unread is that reader's to read.
     #[cfg(all(
         wz_peer_progress,
@@ -17920,6 +17920,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.close_rows(&mut HoldersWait::none(), |face, read| {
             let silence = || {
                 let link = pump_of(read)?.link();
+                // What a send that waited read ahead of the steps the peer said since the stamp.
+                #[cfg(wz_reads_on)]
+                if face.words.owes.word().keeps_input() {
+                    return None;
+                }
+                if SessionDatagramLink::holds_input(link) {
+                    return None;
+                }
                 let acked = SessionDatagramLink::peer_counts(link)?.acked;
                 let rested_us = face.words.progress.rests_for_us(acked, now_us)?;
                 // A stamp tells the millisecond the peer spoke in, which counts from its end.
