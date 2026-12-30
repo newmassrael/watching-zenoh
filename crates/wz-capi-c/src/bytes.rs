@@ -537,6 +537,12 @@ thread_local! {
         const { core::cell::Cell::new(None) };
 }
 
+/// Free the box this thread keeps, so the next payload asks the heap for its own.
+#[cfg(test)]
+pub(crate) fn forget_spare_state() {
+    drop(SPARE_STATE.with(core::cell::Cell::take));
+}
+
 impl BytesState {
     /// This state behind a handle: in the box this thread emptied last if there is one, in a
     /// new one if there is not.
