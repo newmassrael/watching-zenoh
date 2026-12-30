@@ -780,11 +780,11 @@ fn a_close_says_once_what_never_left_however_its_wait_ends() {
 }
 
 /// A session is closed by its program, by the drop of its handle and by the engine's last holder: only
-/// the first writes what its links hold, one that owes them nothing looks at them no further, and what
+/// the first does anything, one that owes its links nothing looks at them no further, and what
 /// stays of a link is counted once. The CONTROL is the put and the Close the peer reads.
-/// Turned red by a close that writes for a session released before it, by one that looks at links
-/// owed nothing (`Session::write_rows_left`), or by a row's close that counts beside the loss it makes
-/// (`Session::close_row`).
+/// Turned red by a close that does not return at its door from a session that is over
+/// (`Standing::OVER`), by one that looks at links owed nothing (`Session::write_rows_left`), or by a
+/// row's close that counts beside the loss it makes (`Session::close_row`).
 #[cfg(feature = "link-facts")]
 #[test]
 fn a_session_closed_three_times_pays_for_its_links_once() {
@@ -802,9 +802,14 @@ fn a_session_closed_three_times_pays_for_its_links_once() {
         assert_eq!(heard(&router), [0], "CONTROL: driven {driven}");
         assert!(router.read_a_close(), "CONTROL: driven {driven}");
         let takes = &engine.takes;
-        let paid = [&takes.last_offers, &takes.last_looks, &takes.stays_counted]
-            .map(|count| count.load(Ordering::Relaxed));
-        assert_eq!(paid, [usize::from(driven), 0, 1], "driven {driven}");
+        let paid = [
+            &takes.closes_run,
+            &takes.last_offers,
+            &takes.last_looks,
+            &takes.stays_counted,
+        ]
+        .map(|count| count.load(Ordering::Relaxed));
+        assert_eq!(paid, [1, usize::from(driven), 0, 1], "driven {driven}");
     }
 }
 
