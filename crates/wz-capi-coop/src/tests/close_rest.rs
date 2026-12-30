@@ -707,7 +707,7 @@ fn a_close_says_that_a_living_peer_did_not_read_to_the_end() {
     {
         warnings::keep();
         let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
-        sim.close_as_tcp();
+        sim.reset_takes_unread();
         let (router, engine) = dialled(&sim, LEASE_MS);
         if driven {
             engine.driven_by_program();
@@ -779,7 +779,7 @@ fn a_close_read_out_by_another_session_says_that_its_peer_did_not_read_to_the_en
     const LOOK_MS: u64 = 100;
     warnings::keep();
     let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
-    sim.close_as_tcp();
+    sim.reset_takes_unread();
     let (_peers, other) = listening(&sim, queued);
     let (router, engine) = dialled(&sim, 4_000);
     router.freeze();
