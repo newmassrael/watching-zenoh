@@ -378,7 +378,14 @@ pub(crate) use group::GROUP_CHAINS;
     feature = "app-transport",
     any(
         feature = "liveliness",
-        all(feature = "multicast-send-hold", feature = "threads", not(wz_one_lock))
+        all(
+            feature = "multicast-send-hold",
+            any(
+                feature = "listen",
+                feature = "multicast-beside-unicast",
+                feature = "threads"
+            )
+        )
     )
 ))]
 pub(crate) use group::GROUP_TICK_MS;
@@ -22471,7 +22478,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "push",
             not(wz_in_place),
             wz_runtime_link_steps,
-            feature = "app-transport"
+            feature = "app-transport",
+            all(
+                feature = "group",
+                any(feature = "fragment-pacing", feature = "multicast-send-hold")
+            )
         )
     ))]
     fn try_send_held(&self) -> Option<SendHeld<'_>> {

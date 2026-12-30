@@ -12775,7 +12775,11 @@ mod member_interest {
             let _asked = subscribe(&session, "demo/answer/a");
             let _other = subscribe(&session, "demo/other/b");
             let since = network.datagrams.lock().unwrap().len();
-            ask(&network, subscribers_on(INTEREST, "demo/answer/**"));
+            ask(
+                &network,
+                beacon(ASKING),
+                subscribers_on(INTEREST, "demo/answer/**"),
+            );
             read_until(&session, "the answer's Final", || {
                 said(&network, since, Some(INTEREST)).contains(&Said::Final)
             });
@@ -13059,7 +13063,11 @@ mod member_interest {
             let session = open_told(&network, told);
             let heard = subscribe(&session, "demo/answer/a");
             let since = network.datagrams.lock().unwrap().len();
-            ask(&network, subscribers_on(INTEREST, "demo/answer/**"));
+            ask(
+                &network,
+                beacon(ASKING),
+                subscribers_on(INTEREST, "demo/answer/**"),
+            );
             let put = encode_frame_with_push(
                 1,
                 build_push_literal("demo/answer/a", b"after").expect("a put"),
@@ -13102,7 +13110,7 @@ mod member_interest {
             Some("demo/agg/**"),
         )
         .expect("an Interest");
-        ask(&network, interest);
+        ask(&network, beacon(ASKING), interest);
         read_until(&session, "the answer's Final", || {
             said(&network, since, Some(INTEREST)).contains(&Said::Final)
         });
@@ -13160,7 +13168,7 @@ mod member_interest {
                 Some((0, Some("demo/keys/**"))),
             )
             .expect("an Interest");
-            ask(&network, interest);
+            ask(&network, beacon(ASKING), interest);
             read_until(&session, "the answer's Final", || {
                 said(&network, since, Some(INTEREST)).contains(&Said::Final)
             });
@@ -13198,7 +13206,7 @@ mod member_interest {
         )
         .expect("an Interest");
         let since = network.datagrams.lock().unwrap().len();
-        ask(&network, interest);
+        ask(&network, beacon(ASKING), interest);
         read_until(&session, "CONTROL: the answer's Final", || {
             said(&network, since, Some(INTEREST)).contains(&Said::Final)
         });

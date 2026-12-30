@@ -833,7 +833,10 @@ impl SendWait {
 
     /// Whether the message's own time ended its wait ([`Self::ends_by`]): the pass at hand is its last,
     /// and nothing of it is kept for another.
-    #[cfg(all(wz_send_waits, any(wz_request_waits, wz_send_lock)))]
+    #[cfg(all(
+        wz_send_waits,
+        any(wz_request_waits, all(wz_send_lock, feature = "link-report"))
+    ))]
     pub(super) fn is_over(&self) -> bool {
         #[cfg(wz_request_waits)]
         {
