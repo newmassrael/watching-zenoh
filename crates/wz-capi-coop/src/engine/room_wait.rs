@@ -229,9 +229,9 @@ pub(super) struct SendWait {
     /// The legs offered to the pass at hand that no link was asked to send yet ([`Self::met`]).
     #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
     unmet: core::cell::Cell<usize>,
-    /// Whether the passes say nothing of their legs ([`Self::says_no_leg`]).
+    /// What the passes say of their legs.
     #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
-    says_none: bool,
+    says: LegsSaid,
     /// Whether the message goes to every face of its set or to none ([`Self::every_face_or_none`]).
     #[cfg(all(
         any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"),
@@ -422,6 +422,28 @@ pub(super) fn note_leg<C: ClockSource + 'static, D: ?Sized + DynSink>(
     }
 }
 
+/// What the passes of a message's wait say of its legs.
+#[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LegsSaid {
+    /// What became of each, of a put.
+    OfAPut,
+    /// What became of each, of what the session asks ([`SendWait::of_an_ask`]).
+    #[cfg(any(
+        wz_request_places,
+        wz_request_passes,
+        all(wz_send_lock, feature = "query")
+    ))]
+    OfAnAsk,
+    /// Nothing ([`SendWait::says_no_leg`]).
+    #[cfg(any(
+        wz_plans,
+        wz_replies_wait,
+        all(any(wz_one_lock, wz_send_lock), wz_behind_waiters)
+    ))]
+    Nothing,
+}
+
 #[cfg(all(any(wz_send_waits, wz_send_legs), not(wz_one_link)))]
 impl SendWait {
     /// The wait of a message that may be dropped when `droppable`.
@@ -468,7 +490,7 @@ impl SendWait {
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
             unmet: core::cell::Cell::new(0),
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
-            says_none: false,
+            says: LegsSaid::OfAPut,
             #[cfg(all(
                 any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"),
                 feature = "publish-targets",
@@ -503,6 +525,56 @@ impl SendWait {
         }
     }
 
+    /// The wait of what the session asks, which a link with no room for it loses though no other took
+    /// it: only a put is its caller's still (`Session::keeps_refused`).
+    #[cfg(any(
+        wz_request_places,
+        wz_request_passes,
+        all(wz_send_lock, feature = "query")
+    ))]
+    pub(super) fn of_an_ask(self) -> Self {
+        Self {
+            #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+            says: LegsSaid::OfAnAsk,
+            ..self
+        }
+    }
+
+    /// Whether the passes say nothing of their legs ([`Self::says_no_leg`]).
+    #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+    fn says_nothing(&self) -> bool {
+        #[cfg(any(
+            wz_plans,
+            wz_replies_wait,
+            all(any(wz_one_lock, wz_send_lock), wz_behind_waiters)
+        ))]
+        {
+            self.says == LegsSaid::Nothing
+        }
+        #[cfg(not(any(
+            wz_plans,
+            wz_replies_wait,
+            all(any(wz_one_lock, wz_send_lock), wz_behind_waiters)
+        )))]
+        false
+    }
+
+    /// Whether the message, given up where some links had no room for it, is lost on each of them
+    /// whatever its caller is told: it may be dropped, or another link took it, and one made again is
+    /// another message.
+    #[cfg(wz_counts_refused)]
+    pub(super) fn settles_refused(&self) -> bool {
+        #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
+        let settled = self.droppable.get();
+        #[cfg(all(feature = "push", wz_in_place, wz_send_lock))]
+        let settled = !self.owes;
+        #[cfg(not(feature = "push"))]
+        let settled = false;
+        #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
+        let settled = settled || self.took.get();
+        settled
+    }
+
     /// The wait, its passes saying nothing of what became of their legs, so none of them is counted
     /// lost (`Session::count_lost_waiting`): a plan's and an answer's, whose links' own sends say it,
     /// and one that stands behind other sends, which sends nothing.
@@ -514,7 +586,7 @@ impl SendWait {
     pub(super) fn says_no_leg(self) -> Self {
         Self {
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
-            says_none: true,
+            says: LegsSaid::Nothing,
             ..self
         }
     }
@@ -810,6 +882,11 @@ impl SendWait {
                 #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
                 self.met();
             }
+            #[cfg(feature = "push")]
+            LegFate::Refused => {
+                #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+                self.met();
+            }
         }
     }
 
@@ -856,7 +933,7 @@ impl SendWait {
             self.noted.set(0);
         }
         #[cfg(feature = "link-facts")]
-        self.unmet.set(if self.says_none { 0 } else { legs });
+        self.unmet.set(if self.says_nothing() { 0 } else { legs });
     }
 
     /// Whether the message goes to a set of faces: a face of it lost may be none of those the message
@@ -1098,6 +1175,13 @@ impl GroupsSent {
         };
         wait.answered(fate, None, || None);
         wait.failed_on(self.outcome.err());
+    }
+
+    /// Whether a group refused the put, which may not be dropped, once its wait was spent, and left it
+    /// uncounted (`GroupTx::publish`).
+    #[cfg(all(wz_face_places, wz_send_waits))]
+    pub(super) fn is_refused(&self) -> bool {
+        self.outcome == Err(FanoutError::Expired)
     }
 
     /// What one group's row's send of the put reads as in the put's report of its sends.
@@ -1607,19 +1691,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn count_refused(&self, wait: &SendWait, refused: &DroppedOn) {
         #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
-        let said = wait.says_none;
+        let (said, put) = (wait.says_nothing(), wait.says == LegsSaid::OfAPut);
         #[cfg(not(all(wz_waits_find_lost, not(wz_dial_alone))))]
-        let said = {
-            let _ = wait;
-            false
-        };
-        #[cfg(feature = "push")]
-        let settled = wait.droppable();
-        #[cfg(not(feature = "push"))]
-        let settled = false;
-        #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
-        let settled = settled || wait.took.get();
-        if !said && !self.keeps_refused(settled) {
+        let (said, put) = (false, cfg!(feature = "push"));
+        if !said && !self.keeps_refused(put, wait.settles_refused()) {
             self.count_given_up(refused);
         }
     }
@@ -1644,13 +1719,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether a message the calling thread is refused for want of room is lost on no link: it
-    /// comes back with it (`Self::comes_back`), or its program drives the session and sends it
-    /// again. One `settled` by its refusal, as one that may be dropped is, and one another link took,
-    /// is lost where it is refused, in a session its program drives as in any other: made again it
-    /// is another message.
+    /// comes back with it (`Self::comes_back`), or it is a `put` no link took, or anything of a
+    /// session its program drives, and its caller's still. One `settled` by its refusal
+    /// (`SendWait::settles_refused`) is lost where it is refused, whoever drives the session.
     #[cfg(all(feature = "link-facts", wz_room_asks))]
-    pub(super) fn keeps_refused(&self, settled: bool) -> bool {
-        self.comes_back() || (self.program_drives() && !settled)
+    pub(super) fn keeps_refused(&self, put: bool, settled: bool) -> bool {
+        self.comes_back() || ((put || self.program_drives()) && !settled)
     }
 
     /// [`Self::count_refused`] of a message for every face of its set or for none, given up with

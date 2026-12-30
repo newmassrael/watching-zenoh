@@ -6746,16 +6746,16 @@ impl<
     /// wait by the next of them, which its next turn runs. The turn that finds no link owing ends
     /// every link ([`Self::finish_end`]), but for one `leaves` names, which it does not wait for: the
     /// link is left owing, and its session's caller gives it its further turns. One `once` names, of
-    /// its place and whether it is the program's ([`FaceWire::by_the_program`]), is offered what it
-    /// holds once: where it owes still, and `leaves` does not name it, it is ended by this turn as by one
-    /// past its due, what it owes counted lost.
+    /// whether it is the program's ([`FaceWire::by_the_program`]), is offered what it holds once: where
+    /// it owes still, and `leaves` does not name it, it is ended by this turn as by one past its due,
+    /// what it owes counted lost.
     #[inline(never)]
     pub fn close_turn<P: FacePlaces<K, N>>(
         &self,
         faces: &P,
         now: u64,
         on: &mut OwingWaits,
-        once: impl Fn(usize, bool) -> bool,
+        once: impl Fn(bool) -> bool,
         leaves: &impl LeavesOwing,
     ) -> DrainTurn {
         // Its one link's own end drains the close.
@@ -6768,12 +6768,11 @@ impl<
         let mut read_by = 0;
         #[cfg(wz_link_steps)]
         let mut step_us = None::<u64>;
-        let placed = faces.placed();
-        for (at, wire) in placed.filter_map(|(at, place)| Some((at, place.link.wire()?))) {
+        for wire in faces.placed().filter_map(|(_, place)| place.link.wire()) {
             match wire.close_turn(now) {
                 CloseTurn::Owes { due_us } if leaves.leaves(&wire) => read_by = read_by.max(due_us),
                 CloseTurn::Owes { due_us } => {
-                    if once(at, wire.by_the_program()) {
+                    if once(wire.by_the_program()) {
                         let _ = wire.close_turn(u64::MAX);
                         continue;
                     }
@@ -7612,7 +7611,7 @@ mod tests {
                     &self.table,
                     clock.at(now_us()),
                     on,
-                    |_, _| false,
+                    |_| false,
                     &WaitsForEach,
                 )
             });

@@ -21,6 +21,7 @@ use wz_session_core::link::records::TxLane;
 use wz_session_core::qos::Priority;
 
 use super::{DatagramPeer, StreamFlow};
+use crate::atomic::{AtomicU8, Ordering};
 use crate::erased_socket::PlacedSockets;
 #[cfg(feature = "multicast-send-hold")]
 use crate::udp_link::SERVICE_WAIT_MS;
@@ -29,6 +30,9 @@ use crate::udp_link::SERVICE_WAIT_MS;
 /// holds records, each kept frame lying in the record it was lent, so the ring is the writer's
 /// queue and a sender waits for room only while the ring is full (`fragment-pacing`).
 pub const PACED_FRAMES: usize = wz_session_core::tx_ring::RING_RECORDS;
+
+// `Paced::count` counts them in a byte.
+const _: () = assert!(PACED_FRAMES <= u8::MAX as usize);
 
 /// Where in the ring the record `ahead` places past `from` lies, for `from` in the ring and
 /// `ahead` at most its length: the count wraps at the ring's end. Written without a remainder,
@@ -60,18 +64,22 @@ pub(super) struct Paced {
     /// The time the session told last, in its microseconds, moved on by each hold.
     told_us: Cell<u64>,
     kept: [Cell<Option<KeptFrame>>; PACED_FRAMES],
-    /// Where the first kept frame lies in `kept`, and how many there are.
+    /// Where the first kept frame lies in `kept`.
     first: Cell<usize>,
-    count: Cell<usize>,
+    /// How many frames are kept: written as the rest is, by a sender or a step that holds the
+    /// link's sends, and a word because the link's reader asks it with nothing of them held
+    /// ([`Self::keeps_any`]).
+    count: AtomicU8,
     /// Whether a kept frame's write ended the link's writer: every later send is answered so.
     gone: Cell<bool>,
     /// Whether the link keeps a frame its socket had no room for (`multicast-send-hold`), where
     /// it would be lost.
     #[cfg(feature = "multicast-send-hold")]
     holds: Cell<bool>,
-    /// Whether the socket had no room for the first kept frame when it was last offered it.
+    /// Whether the socket had no room for the first kept frame when it was last offered it: a
+    /// word, as what the link's reader waits for is read off it (`StreamFlow::room_wait`).
     #[cfg(feature = "multicast-send-hold")]
-    refused: Cell<bool>,
+    refused: crate::atomic::AtomicBool,
     /// Whether a frame the socket had no room for is offered again once it has (`app-link`), which
     /// the read of the link waits for, and not at the tick. No session paces such a link
     /// (`SessionLinks::GROUPS_HOLD`), so nothing it keeps has a time of its own.
@@ -86,12 +94,12 @@ impl Paced {
             told_us: Cell::new(0),
             kept: [const { Cell::new(None) }; PACED_FRAMES],
             first: Cell::new(0),
-            count: Cell::new(0),
+            count: AtomicU8::new(0),
             gone: Cell::new(false),
             #[cfg(feature = "multicast-send-hold")]
             holds: Cell::new(false),
             #[cfg(feature = "multicast-send-hold")]
-            refused: Cell::new(false),
+            refused: crate::atomic::AtomicBool::new(false),
             #[cfg(feature = "app-link")]
             by_room: Cell::new(false),
         }
@@ -117,7 +125,12 @@ impl Paced {
     /// Whether the link keeps a frame its socket had no room for.
     #[cfg(feature = "multicast-send-hold")]
     pub(super) fn refused(&self) -> bool {
-        self.refused.get()
+        self.refused.load(Ordering::Acquire)
+    }
+
+    /// Whether the link keeps a frame now, read with nothing held.
+    fn keeps_any(&self) -> bool {
+        self.count.load(Ordering::Acquire) != 0
     }
 
     /// Whether the link keeps frames at all: it paces, or it holds what its socket refused.
@@ -141,12 +154,12 @@ impl Paced {
     fn keeps_refused(&self, outcome: Option<LinkSendOutcome>) -> bool {
         let kept = self.holds() && outcome == Some(LinkSendOutcome::Dropped(LinkDropCause::NoRoom));
         #[cfg(feature = "multicast-send-hold")]
-        self.refused.set(kept);
+        self.refused.store(kept, Ordering::Release);
         kept
     }
 
     fn front(&self) -> Option<KeptFrame> {
-        if self.count.get() == 0 {
+        if !self.keeps_any() {
             return None;
         }
         self.kept.get(self.first.get()).and_then(Cell::get)
@@ -157,19 +170,21 @@ impl Paced {
             cell.set(None);
         }
         self.first.set(ring_index(self.first.get(), 1));
-        self.count.set(self.count.get().saturating_sub(1));
+        let count = self.count.load(Ordering::Relaxed);
+        self.count.store(count.saturating_sub(1), Ordering::Release);
     }
 
     /// Keep `frame` behind the others; `false` where the queue is full.
     fn push(&self, frame: KeptFrame) -> bool {
-        let count = self.count.get();
-        if count >= PACED_FRAMES {
+        let count = self.count.load(Ordering::Relaxed);
+        let ahead = usize::from(count);
+        if ahead >= PACED_FRAMES {
             return false;
         }
-        if let Some(cell) = self.kept.get(ring_index(self.first.get(), count)) {
+        if let Some(cell) = self.kept.get(ring_index(self.first.get(), ahead)) {
             cell.set(Some(frame));
         }
-        self.count.set(count.saturating_add(1));
+        self.count.store(count.saturating_add(1), Ordering::Release);
         true
     }
 }
@@ -232,6 +247,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             pacer.wait_before(&self.kept_head(first), told_us)
         });
         Some(told_us.saturating_add(wait_us))
+    }
+
+    /// Whether the link keeps a frame (`BoxedLinkDriver::keeps_paced`).
+    pub(crate) fn keeps_paced(&self) -> bool {
+        self.datagram().is_some_and(|peer| peer.paced.keeps_any())
     }
 
     /// The first byte of the kept frame `frame`, the header that names it a fragment or not:

@@ -315,6 +315,8 @@ pub struct TokenNews {
     heard: bool,
     /// Whether the row of a token retracted stays ([`Self::keeps`]).
     keeps: bool,
+    /// Whether the token names an Interest ([`Self::answers`]).
+    answers: bool,
     /// How many other tokens' rows held its key ([`Self::others`]), [`UNCOUNTED`] where none counts.
     others: u8,
 }
@@ -354,6 +356,7 @@ impl Default for TokenNews {
             given: 0,
             heard: true,
             keeps: false,
+            answers: false,
             others: UNCOUNTED,
         }
     }
@@ -390,6 +393,18 @@ impl TokenNews {
     /// (`super::remote::RowSaid::LET_GO`). Said as [`Self::heard`] is; unsaid, the row goes.
     pub fn keeps(&mut self, keeps: bool) {
         self.keeps = keeps;
+    }
+
+    /// Whether the token names an Interest it is told for, one this session asked or the initial one of
+    /// a link, whatever rows are to hear it: what a new link tells is news to all of them
+    /// ([`Self::historical`]). Said as [`Self::heard`] is; unsaid, it names none.
+    pub fn answering(&mut self, answers: bool) {
+        self.answers = answers;
+    }
+
+    /// What [`Self::answering`] said: the token stood before this session heard of it.
+    pub fn answers(&self) -> bool {
+        self.answers
     }
 
     /// Whether the token answers a CURRENT interest, which only the rows that asked for history

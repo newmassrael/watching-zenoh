@@ -695,3 +695,169 @@ fn a_dtls_port_sends_a_lost_flight_again_to_a_read_that_waits() {
         });
     }
 }
+
+/// A step takes all its link holds, however far past what one pass of the rows takes, and returns,
+/// whatever the link carries its batches in and whichever end dialled it: a program that steps its
+/// session once in a while would lose to a full socket of datagrams what a step left there. A step of
+/// no wait takes a socket's worth, and more for as long as a millisecond, and its report says at once that the next one is due
+/// where the link may hold more, and not where it was read to its end. Where the peer is always ahead,
+/// a value put for each one heard, a step returns all the same, one with a time within that time and
+/// the callback it ends in, one of no time a millisecond past what it takes at least, and both ends keep their link past three leases, though the callbacks of a
+/// step of no time outlast a KeepAlive's interval. Turned red by a link of datagrams that says after
+/// each that it holds no more (`Behind::PartMore`), by a step of one pass
+/// (`Session::read_what_is_there`), by one that goes on for as long as its peer sends, by a run of
+/// units that reads on whatever the clock (`LinkSession::take_input_now`), or by a report that waits
+/// for the input a link holds. Run under each seed of `SEEDS`.
+#[test]
+fn a_step_takes_all_its_link_holds_within_its_time() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+
+    /// More than one pass takes of a link, within what a step of no time takes.
+    const HELD: u16 = 100;
+    /// More than a step of no time takes where its callbacks take that millisecond for less.
+    const FLOODED: u16 = 700;
+    /// What a step of no time takes at most: a socket's worth, and the rest of the pass.
+    const MOST: usize = 256 + 32;
+    const LEASE_MS: u64 = 10_000;
+    /// How long a callback runs of which a socket's worth takes more than a millisecond, and one of
+    /// which more than that takes less.
+    const LONG_US: u64 = 10;
+    const SHORT_US: u64 = 1;
+    /// How long a callback of the peer that is always ahead runs, and a step that has a time.
+    const CALL_US: u64 = 20_000;
+    const STEP_MS: u32 = 50;
+    const {
+        assert!(HELD as usize > 2 * 32 && (HELD as usize) < 256 && FLOODED as usize > 2 * MOST);
+        assert!(256 * CALL_US > LEASE_MS * 1_000 / 4);
+        assert!(256 * LONG_US > 1_000 && FLOODED as u64 * SHORT_US < 1_000);
+        assert!(256 * SHORT_US < 1_000);
+    }
+    const KEY: &str = "demo/held";
+
+    each_seed(|seed| {
+        for scheme in ["udp", "dtls", "tcp", "tls"] {
+            for dialled in [true, false] {
+                let case = format!("seed {seed:#x}, {scheme}, the end that dialled: {dialled}");
+                let sim = Sim::new(seed);
+                let (listener, endpoint) = listening(&sim, scheme);
+                let turned = sim.beside(&listener);
+                let config = dials(0xc1, &endpoint).with(|config| CoopConfig {
+                    lease_ms: LEASE_MS,
+                    ..config
+                });
+                let dialler = open(&sim, SESSION_HOST, config, (self::KEY, NAME))
+                    .unwrap_or_else(|refused| panic!("{case}: {refused:?}"));
+                sim.turns_until("the listener to hold the link", || listener.faces_up() == 1);
+                let (own, peer) = match dialled {
+                    true => (&dialler, &listener),
+                    false => (&listener, &dialler),
+                };
+                let dialler_turned = sim.beside(&dialler);
+                let heard: Arc<Mutex<Vec<u16>>> = Arc::default();
+                // How long each callback runs, and the peer's next value put in it, where one is.
+                let call_us: Arc<AtomicU64> = Arc::default();
+                let is_ahead: Arc<AtomicBool> = Arc::default();
+                let (into, runs, clock) = (heard.clone(), call_us.clone(), sim.clock());
+                let puts = is_ahead.clone();
+                let ahead = EngineHold::downgrade(peer);
+                own.declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock()
+                                .unwrap()
+                                .push(u16::from_be_bytes(sample.payload.try_into().unwrap()));
+                            clock.advance_us(runs.load(Relaxed));
+                            if puts.load(Relaxed) {
+                                let peer = ahead.upgrade().expect("the peer stands");
+                                let _ = SessionDrive::step_once(&*peer, 0);
+                                put(&peer, KEY, &numbered(0));
+                            }
+                        }),
+                    ),
+                )
+                .expect("the session declares");
+                sim.turns_to_rest();
+                // The test's thread alone steps both from here on.
+                drop((turned, dialler_turned));
+                let step = |most_ms: u32| {
+                    let report = own.step_reported(most_ms);
+                    report.unwrap_or_else(|refused| panic!("{case}: {refused:?}"))
+                };
+                let count = || heard.lock().unwrap().len();
+
+                for value in 0..HELD {
+                    put(peer, KEY, &numbered(value));
+                }
+                let report = step(0);
+                let first = core::mem::take(&mut *heard.lock().unwrap());
+                assert_eq!(first, (0..HELD).collect::<Vec<_>>(), "{case}: one step");
+                assert_ne!(report.next_due_ms, 0, "{case}: the link holds no more");
+
+                call_us.store(SHORT_US, Relaxed);
+                for value in 0..FLOODED {
+                    put(peer, KEY, &numbered(value));
+                }
+                assert_ne!(step(0).next_due_ms, 0, "{case}: the link holds no more");
+                let all = core::mem::take(&mut *heard.lock().unwrap());
+                assert_eq!(all, (0..FLOODED).collect::<Vec<_>>(), "{case}: one step");
+
+                call_us.store(LONG_US, Relaxed);
+                for value in 0..FLOODED {
+                    put(peer, KEY, &numbered(value));
+                }
+                let mut before = 0;
+                while step(0).next_due_ms == 0 {
+                    let took = count() - before;
+                    assert!((256..=MOST).contains(&took), "{case}: {took} in a step");
+                    before += took;
+                }
+                let all = core::mem::take(&mut *heard.lock().unwrap());
+                assert_eq!(
+                    all,
+                    (0..FLOODED).collect::<Vec<_>>(),
+                    "{case}: told of the rest"
+                );
+
+                call_us.store(SHORT_US, Relaxed);
+                is_ahead.store(true, Relaxed);
+                put(peer, KEY, &numbered(0));
+                let began_us = sim.clock().now_us();
+                let report = step(0);
+                let took_us = sim.clock().now_us() - began_us;
+                // The millisecond is counted from the first pass's end, and a pass begun in it is ended:
+                // each a run of the link, and one more of what a port sorted to it meanwhile.
+                assert!(took_us <= 1_000 + 4 * 32 * SHORT_US, "{case}: {took_us} us");
+                if scheme != "tcp" {
+                    assert!(took_us >= 1_000, "{case}: {took_us} us");
+                    assert_eq!(report.next_due_ms, 0, "{case}: the peer is ahead");
+                }
+
+                call_us.store(CALL_US, Relaxed);
+                let began_us = sim.clock().now_us();
+                let report = step(STEP_MS);
+                let took_us = sim.clock().now_us() - began_us;
+                let bound_us = u64::from(STEP_MS) * 1_000 + CALL_US;
+                assert!(took_us <= bound_us, "{case}: {took_us} us");
+                // A stream read short held nothing behind it when it was read, so what came since is the
+                // next step's to find; of datagrams and records nothing says so but a read that finds none.
+                if scheme != "tcp" {
+                    assert_eq!(report.next_due_ms, 0, "{case}: the peer is ahead");
+                }
+                while sim.clock().now_us() - began_us < 3 * LEASE_MS * 1_000 {
+                    let before = count();
+                    step(0);
+                    assert!((1..=MOST).contains(&(count() - before)), "{case}");
+                    assert_eq!((own.faces_up(), peer.faces_up()), (1, 1), "{case}: heard");
+                }
+                is_ahead.store(false, Relaxed);
+                call_us.store(0, Relaxed);
+                SessionDrive::close(&**own);
+                SessionDrive::close(&**peer);
+            }
+        }
+    });
+}

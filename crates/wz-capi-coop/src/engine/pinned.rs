@@ -463,10 +463,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let walk = if missed {
             Walk::TokenMissed(sample, &mut fan)
         } else {
-            Walk::Token(sample, Some(&mut fan))
+            Walk::Token(sample, Some(&mut fan), news.answers())
         };
         #[cfg(not(feature = "advanced"))]
-        let walk = Walk::Token(sample, Some(&mut fan));
+        let walk = Walk::Token(sample, Some(&mut fan), news.answers());
         self.pin_and_call(held, walk, past_close);
     }
 
@@ -503,7 +503,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return;
         };
-        self.pin_and_call(held, Walk::Token(sample, Some(&mut fan)), false);
+        self.pin_and_call(held, Walk::Token(sample, Some(&mut fan), false), false);
     }
 
     /// Hand the tokens the session already knows to the liveliness subscriber `handle` names, the
@@ -643,9 +643,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_hands_samples)]
             Walk::Sample(_, fan) => PinReach::Fan(fan),
             #[cfg(feature = "liveliness")]
-            Walk::Token(_, Some(fan)) => PinReach::Fan(fan),
+            Walk::Token(_, Some(fan), _) => PinReach::Fan(fan),
             #[cfg(feature = "liveliness")]
-            Walk::Token(_, None) => return true,
+            Walk::Token(_, None, _) => return true,
             #[cfg(all(feature = "liveliness", feature = "advanced"))]
             Walk::TokenMissed(_, fan) => PinReach::Fan(fan),
             #[cfg(feature = "liveliness")]
@@ -776,15 +776,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     #[cfg(feature = "liveliness")]
                     Listener::Tokens(row) => match (open, &*walk) {
-                        (true, &Walk::Token(sample, _)) => {
-                            self.tell_token(row, entity.retired(), sample);
+                        (true, &Walk::Token(sample, _, stood)) => {
+                            self.tell_token(row, entity.retired(), sample, stood);
                         }
                         #[cfg(feature = "advanced")]
                         (true, &Walk::TokenMissed(sample, _)) => {
                             self.tell_missed_token(row, entity.retired(), sample);
                         }
                         (true, Walk::History(history)) => {
-                            self.tell_token(row, entity.retired(), history.sample());
+                            self.tell_token(row, entity.retired(), history.sample(), true);
                         }
                         _ => {}
                     },
@@ -948,10 +948,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn hand_what_waited(&self) {
         #[cfg(all(wz_leaves_answers, wz_owners))]
         let (mut blocked, began_us) = (None, self.owners_now_us());
-        while let Some(waited) = self
-            .unreleased()
-            .and_then(|mut core| tables_mut(&mut core.0.app).take_waiting())
-        {
+        while let Some(waited) = self.unreleased().and_then(|mut core| {
+            let waited = tables_mut(&mut core.0.app).take_waiting();
+            #[cfg(all(feature = "advanced", wz_leaves_answers))]
+            if waited.is_none() {
+                core.0.engine.calls_over();
+            }
+            waited
+        }) {
             #[cfg(all(wz_leaves_answers, wz_owners))]
             if blocked.is_none() {
                 blocked = self.pool().hand_on_here();
@@ -1140,11 +1144,13 @@ pub(super) enum Walk<#[cfg(wz_walks_records)] 'w, #[cfg(wz_walks_records)] 'r> {
         &'w mut wz_session_core::session_tables::PinnedFanOut<'r>,
     ),
     /// A token's news, for the liveliness subscribers a fan reaches, or, with none, for the rows
-    /// its pinner named alone (a routed token's).
+    /// its pinner named alone (a routed token's); and whether it answers an Interest for the tokens
+    /// that stand.
     #[cfg(feature = "liveliness")]
     Token(
         wz_session_core::declare::liveliness_sample::LivelinessSample<'w>,
         Option<&'w mut PinnedFanOut<'r>>,
+        bool,
     ),
     /// A token the session has no row for, for the columns alone of the liveliness subscribers a
     /// fan reaches.

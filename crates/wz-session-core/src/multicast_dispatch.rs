@@ -1092,6 +1092,20 @@ fn tell_other_list(src: SocketAddr, nth: u32) {
     );
 }
 
+/// Say in the log that the member of `zid` at `src`, the `nth` told of, is stated by the deployment to
+/// hold this node's list and shows that it does not.
+#[cfg(feature = "group-key-form")]
+#[cold]
+#[inline(never)]
+fn tell_unlike_stated(zid: Option<&SessionZid>, src: SocketAddr, nth: u32) {
+    crate::diag_warn!(
+        "group member {src}: node {} is stated to hold this node's list of keys \
+         (zext/key-ids/holders), and what it says shows that it does not: it is named no key by a \
+         number while it lives ({nth} so far, told at each doubling)",
+        crate::diag::PeerId(zid.map(SessionZid::as_slice))
+    );
+}
+
 /// The first instant after an ask made at `now_ms` a JOIN counts towards the next.
 fn pause_after(now_ms: u64, config: &MulticastConfig) -> u64 {
     crate::dues::deadline_after(now_ms, config.lease_ms / NodeDebt::PAUSE_OF_LEASE)
@@ -1114,8 +1128,8 @@ const JOIN_SOON_MOST: u8 = 128;
 
 /// The least, in milliseconds, between two asks for what a node did not answer in a lease, whose own
 /// length is the least where that is more: zenoh-pico's interval between two JOINs. One that answers
-/// no Interest is asked for as long as it stands, by the JOIN, the ask and the end of the ask before
-/// it, and each other member answers it.
+/// no Interest is asked for as long as it stands, by the ask and the end of the ask before it, and
+/// each other member answers it.
 const ASK_APART_MS: u64 = 2_500;
 
 /// When what a node declared is asked for again, each datagram of the ask and of the answer being one
@@ -1133,7 +1147,7 @@ impl AskAgain {
     const APART: u8 = 0xf;
     /// Beside them: the JOIN ahead of the first ask has yet to leave.
     const FIRST: u8 = 1 << 4;
-    /// The JOIN of a beat left, and the host has yet to ask behind it.
+    /// The ask of a beat is due, and the host has yet to make it.
     const ASKS: u8 = 1 << 5;
     /// The last beat is over, and the host has yet to let go of what was asked for.
     const OVER: u8 = 1 << 6;
@@ -1202,7 +1216,7 @@ impl AskAgain {
         }
     }
 
-    /// When the JOIN of the next leaves, `paused_ms` being one beat of the lease `lease_ms` after the
+    /// When the next is due, `paused_ms` being one beat of the lease `lease_ms` after the
     /// last ask: `u64::MAX` for none.
     fn due_ms(&self, paused_ms: u64, lease_ms: u64) -> u64 {
         let beat_ms = lease_ms / NodeDebt::PAUSE_OF_LEASE;
@@ -1218,8 +1232,8 @@ impl AskAgain {
         }
     }
 
-    /// A JOIN left at `now_ms`, `due_ms` being [`Self::due_ms`]: how many beats are over by it, and
-    /// whether an ask goes behind it, which the host is told of ([`Self::tells`]) but for the first.
+    /// It is `now_ms`, or a JOIN left by it, `due_ms` being [`Self::due_ms`]: how many beats are over,
+    /// and whether an ask is due, which the host is told of ([`Self::tells`]) but for the first.
     /// `None` where nothing is due.
     fn joined(&mut self, now_ms: u64, due_ms: u64) -> Option<(u8, bool)> {
         let held = *self.0.get_mut();
@@ -2711,11 +2725,22 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             return false;
         };
         let named = (self.key_list.as_ref()).is_some_and(|list| list.forms().names);
+        // Looked up once for each member the row holds, by its first JOIN.
+        if slot.list.said() == Said::Unheard
+            && (self.key_list.as_ref().zip(slot.rx.zid()))
+                .is_some_and(|(list, zid)| list.is_held_by(zid))
+        {
+            slot.list.states();
+        }
         if slot.list.says(said) {
             self.naming.moved();
             if said == Said::Other {
                 if let Some(nth) = self.naming.other_said() {
-                    tell_other_list(src, nth);
+                    if slot.list.is_stated() {
+                        tell_unlike_stated(slot.rx.zid(), src, nth);
+                    } else {
+                        tell_other_list(src, nth);
+                    }
                 }
             }
         }
@@ -2733,12 +2758,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
     ) -> bool {
         use crate::peer_list::Evidence;
-        let ids = self.key_list.as_ref().and_then(|list| list.naming());
-        let (Some(ids), Some(slot)) = (ids, self.peers.get(row)) else {
+        let Some((list, slot)) = (self.key_list.as_ref().zip(self.peers.get(row)))
+            .filter(|(list, slot)| list.forms().names || slot.list.is_stated())
+        else {
             return false;
         };
         let facts = crate::judged::JudgedFacts::of_record(record);
-        let shown = Evidence::of(&facts, ids).filter(|_| facts.reliable());
+        let shown = Evidence::of(&facts, list.entries()).filter(|_| facts.reliable());
         let before = slot.list.shown();
         if let Some(evidence) = shown.filter(|_| slot.list.said() == Said::Silent) {
             slot.list.hears(evidence);
@@ -2748,7 +2774,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             return false;
         }
         self.naming.moved();
-        now == Shown::Lacks
+        if now != Shown::Lacks {
+            return false;
+        }
+        if let Some(src) = slot.src.filter(|_| slot.list.is_stated()) {
+            if let Some(nth) = self.naming.other_said() {
+                tell_unlike_stated(slot.rx.zid(), src, nth);
+            }
+        }
+        true
     }
 
     /// What the member in row `row` has shown of the session's list.
@@ -2758,15 +2792,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Whether the records of the member in row `row` are still to show whether it holds the list the
-    /// session names the group's keys by ([`Self::hear_shown`]).
+    /// session names the group's keys by, or reads the member by ([`Self::hear_shown`]).
     #[cfg(wz_hears_lists)]
     #[inline]
     pub(crate) fn awaits_shown(&self, row: usize) -> bool {
-        let names = self
-            .key_list
-            .as_ref()
-            .is_some_and(|list| list.forms().names);
-        names && self.peers.get(row).is_some_and(|slot| slot.list.awaits())
+        (self.key_list.as_ref().zip(self.peers.get(row))).is_some_and(|(list, slot)| {
+            (list.forms().names || slot.list.is_stated()) && slot.list.awaits()
+        })
     }
 
     /// Whether the group is named keys by the numbers of the session's list from the step at `now_ms`
@@ -4051,13 +4083,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         })
     }
 
-    /// When the JOIN the session owes the group leaves, on its step's clock: 0 at once, `u64::MAX`
-    /// where it owes none, and is to ask no node again.
+    /// When the JOIN the session owes the group leaves, on its step's clock, or, where it owes none
+    /// ([`Self::owes_join`]), the next ask by the lease, which takes none ahead
+    /// ([`Self::note_ask_due`]): 0 at once, `u64::MAX` for neither.
     pub fn join_due_ms(&self) -> u64 {
         join_due_ms(&self.owes_join, self.asks_from_ms, self.config.lease_ms)
     }
 
-    /// Whether the session owes the group a JOIN, and not one ahead of an ask alone.
+    /// Whether the session owes the group a JOIN.
     pub fn owes_join(&self) -> bool {
         !self.owes_join.is(JoinDebt::NONE)
     }
@@ -4109,9 +4142,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The session's JOIN left by `now_ms`, and whether to every member met by now (`to_all`), or
     /// one was met since that may not have heard it.
     pub fn note_joined(&mut self, now_ms: u64, to_all: bool) {
+        self.owes_join.left(now_ms, to_all);
+        self.note_ask_due(now_ms);
+    }
+
+    /// Have the host told to ask again where the lease has it do so by `now_ms`
+    /// ([`Self::takes_ask`]), with no JOIN ahead of it but the one a first ask waits for.
+    pub fn note_ask_due(&mut self, now_ms: u64) {
         let lease_ms = self.config.lease_ms;
         let due_ms = self.owes_join.again.due_ms(self.asks_from_ms, lease_ms);
-        self.owes_join.left(now_ms, to_all);
         if self.owes_join.again.left() == 0 {
             return;
         }
@@ -4172,7 +4211,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.peers.iter().any(|peer| peer.debt.owed())
     }
 
-    /// Whether the group is to be asked again now, behind a JOIN that left, or what was asked for let
+    /// Whether the group is to be asked again now, or what was asked for let
     /// go of ([`Self::takes_overdue`]): told once.
     pub fn takes_ask(&self) -> bool {
         self.owes_join.again.tells()
@@ -5615,6 +5654,46 @@ mod tests {
             );
             assert_eq!(d.peer_index_by_src(SRC_B), Some(row), "CONTROL: A's row");
             assert!(marked(&d), "B has not said a list");
+        }
+    }
+
+    /// A member the deployment states to hold the session's list is held to and read by it from its first
+    /// JOIN on, whether or not the session names the group's keys by it, and again in a row it takes
+    /// later; one of a list of its own is neither. The CONTROL is the member beside it, of which
+    /// nothing is stated. Turned red by a statement taken from another member's zid, or kept for the
+    /// next member of a row.
+    #[cfg(feature = "group-key-form")]
+    #[test]
+    fn a_member_stated_to_hold_the_list_is_met_as_one_that_does() {
+        use crate::shared_key_ids::{GroupForms, GroupList, KeyIds, ListHolders};
+        let ids = KeyIds::new([(1, "lab/listed")]).expect("a valid list");
+        let holders = ListHolders::new(alloc::vec![u128::from_le_bytes(ZID_A.to_padded())]);
+        for names in [false, true] {
+            let mut d = running_with::<2>(MulticastConfig::new(5_000).scoping_members());
+            let forms = GroupForms {
+                names,
+                reads_silent: false,
+                asks_keys: false,
+            };
+            d.set_key_list(Some(
+                GroupList::new(ids.clone(), forms).held_by(holders.clone()),
+            ));
+            for (zid, src, stated) in [(ZID_A, SRC_A, true), (ZID_B, SRC_B, false)] {
+                assert_eq!(d.ingest_join(zid, src, sn0(), 0), JoinOutcome::Admitted);
+                let row = d.peer_index_by_src(src).expect("its row");
+                assert_eq!(
+                    d.hear_list(src, None),
+                    names && !stated,
+                    "in full from here on"
+                );
+                assert_eq!(d.shares_list(row), stated);
+                assert!(d.hear_list(src, Some(7)) == names && d.holds_another_list(row));
+                assert!(!d.shares_list(row), "it says another");
+            }
+            assert!(d.close_by_src(SRC_A));
+            let next = SessionZid::from_array([0xCC; 16]);
+            assert_eq!(d.ingest_join(next, SRC_A, sn0(), 9), JoinOutcome::Admitted);
+            assert_eq!(d.hear_list(SRC_A, None), names, "the row is another's now");
         }
     }
 

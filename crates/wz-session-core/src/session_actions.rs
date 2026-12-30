@@ -2761,6 +2761,10 @@ impl DispatchStage {
     /// The mark of such a message and its priority, the three bits past it.
     #[cfg(wz_first_waits)]
     const FIRST_PLACE: u16 = Self::FIRST | 0b111 << 12;
+    /// A blocking message refused past its wait is its sender's to count lost
+    /// ([`PushAsk::SpentUncounted`]).
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    const SENDER_COUNTS: u16 = 1 << 15;
 
     /// The caller's own send: observed, and scheduled if it is block-first.
     const FRESH: Self = Self(Self::OWN | Self::COUNTS | Self::SCHEDULES);
@@ -2787,6 +2791,9 @@ impl DispatchStage {
     /// expiry), as an ordinary send's is.
     #[cfg(feature = "alloc")]
     const SPENT: Self = Self(Self::COUNTS | Self::WAITED);
+    /// [`Self::SPENT`] of a sender that counts itself a blocking message refused.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    const SPENT_UNCOUNTED: Self = Self(Self::SPENT.0 | Self::SENDER_COUNTS);
     /// A send made under room its sender already holds ([`crate::link::RoomPermit`]): the
     /// reservation IS the room, so the ask for room is skipped and the frame is never counted as
     /// a congestion drop for want of it.
@@ -2854,6 +2861,18 @@ impl DispatchStage {
     #[cfg(wz_group_promises)]
     const fn to_group(self) -> Self {
         Self(self.0 | Self::GROUP)
+    }
+
+    /// Whether the sender counts a blocking message this link refuses past its wait
+    /// ([`Self::SENDER_COUNTS`]).
+    #[cfg(feature = "link-loss-count")]
+    const fn sender_counts(self) -> bool {
+        #[cfg(all(feature = "codec-push", feature = "alloc"))]
+        {
+            self.has(Self::SENDER_COUNTS)
+        }
+        #[cfg(not(all(feature = "codec-push", feature = "alloc")))]
+        false
     }
 
     /// Whether every bit of `marks` holds of the send.
@@ -3040,7 +3059,7 @@ pub enum UnsentShared {
 /// (`$of_group`), told its sender where the queue profile tells a drop (`HeldDrop::tells`), and
 /// settled as the expiry of its wait where it is a blocking one. One whose sender is always told of
 /// its loss (`$told`) is refused as that expiry. It is `$messages` lost on its link, a group's
-/// left to its sender to count. The body of the send's own arm, written once for it and for a send
+/// left to its sender to count, and so is one refused a sender that counts it (`$sender_counts`). The body of the send's own arm, written once for it and for a send
 /// held back, and not a function: one inlined there grows the send of every build that holds none
 /// back.
 #[cfg(wz_data_send)]
@@ -3048,7 +3067,8 @@ macro_rules! answer_no_room {
     (
         $actions:ident, $route:expr, $reliability:expr, $priority:expr, $count:expr,
         asked: $asked:expr, lane_held: $lane_held:expr, of_group: $of_group:expr,
-        droppable: $droppable:expr, told: $told:expr, messages: $messages:expr $(,)?
+        droppable: $droppable:expr, told: $told:expr, messages: $messages:expr,
+        sender_counts: $sender_counts:expr $(,)?
     ) => {{
         #[cfg(feature = "transport-stats")]
         Self::count_congestion_drop($actions, &$route, $reliability, $priority, $count.class());
@@ -3062,7 +3082,11 @@ macro_rules! answer_no_room {
         {
             #[cfg(not(all(feature = "session-multicast", feature = "alloc")))]
             let of_group = false;
-            if !of_group {
+            let refused = $sender_counts
+                && !$droppable
+                && !$lane_held
+                && TxExpiry::of(&$actions.params.tx_queue) == TxExpiry::Kept;
+            if !of_group && !refused {
                 Self::count_lost($actions, $messages, &$route, $reliability, $priority);
             }
         }
@@ -3162,6 +3186,10 @@ pub enum PushAsk {
     /// The caller's own send after it spent the message's wait for room with nothing of the
     /// session held: no wait again, and the gate asked its QoS alone.
     Spent,
+    /// [`Self::Spent`] by a sender that sends the message on other links too, and so counts itself
+    /// one that may not be dropped and this link refuses it ([`SendWireError::Expired`]): it is lost
+    /// here only where another link took it, as a message no link took is its caller's still.
+    SpentUncounted,
 }
 
 /// How [`SessionLinkActions::send_put`]'s body is asked for a Push: as its caller asks
@@ -3182,6 +3210,7 @@ impl PutAsk {
             Self::Asked(PushAsk::Send(_)) => DispatchStage::FRESH,
             Self::Asked(PushAsk::Offer(_) | PushAsk::Pass | PushAsk::Try) => DispatchStage::PROBE,
             Self::Asked(PushAsk::Spent) => DispatchStage::SPENT,
+            Self::Asked(PushAsk::SpentUncounted) => DispatchStage::SPENT_UNCOUNTED,
             Self::Promised(stage) => stage,
         }
     }
@@ -13607,6 +13636,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     droppable: droppable,
                     told: told,
                     messages: u64::from(conduit.rides.messages()),
+                    sender_counts: stage.sender_counts(),
                 )
             }
             // A probe met a chain of fragments and sent nothing (see `Pushed::ChainPutDown`):
@@ -14439,7 +14469,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// When the first frame the link keeps for its pacing is due, in the session's milliseconds
     /// rounded up, so a turn at that millisecond finds it due: `None` where it keeps none, or the
-    /// link does not pace.
+    /// link does not pace. Asked under the hold the link's sends are made under
+    /// ([`crate::link::BoxedLinkDriver::paced_due_us`]); [`Self::link_keeps_paced`] says with none
+    /// whether there is one to ask of.
     #[cfg(feature = "fragment-pacing")]
     pub fn link_pace_due_ms(&self) -> Option<u64> {
         if !self.link.tx.is_paced() {
@@ -14447,6 +14479,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         let due_us = self.link.tx.hold()?.paced_due_us()?;
         Some(due_us.div_ceil(1_000))
+    }
+
+    /// Whether the link keeps a frame for its pacing, or for its socket's room, asked with nothing
+    /// held ([`crate::link::BoxedLinkDriver::keeps_paced`]).
+    #[cfg(feature = "fragment-pacing")]
+    pub fn link_keeps_paced(&self) -> bool {
+        self.link.tx.is_paced() && self.link.tx.hold().is_some_and(|link| link.keeps_paced())
     }
 
     /// R311jq — typed chokepoint entries: each hands its per-type body
@@ -16834,7 +16873,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let gate = match ask {
             PutAsk::Asked(PushAsk::Send(ask) | PushAsk::Offer(ask)) => Some(ask),
             PutAsk::Asked(PushAsk::Pass | PushAsk::Try) => Some(EgressAsk::Admission),
-            PutAsk::Asked(PushAsk::Spent) => cfg!(wz_egress_qos).then_some(EgressAsk::Qos),
+            PutAsk::Asked(PushAsk::Spent | PushAsk::SpentUncounted) => {
+                cfg!(wz_egress_qos).then_some(EgressAsk::Qos)
+            }
             PutAsk::Promised(_) => None,
         };
         #[cfg(wz_egress_gate)]
@@ -18702,13 +18743,65 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if !self.with_facts(|facts| facts.link_keys.hear_key_declared(id, key)) {
             return None;
         }
+        self.tell_no_holder("a key of its own under an id of the dictionary");
+        Some(self.key_table_reading())
+    }
+
+    /// Tell the log that the peer declared `what`, by which it is known to hold no dictionary, and
+    /// whether the deployment stated that it does.
+    #[cfg(feature = "shared-key-ids")]
+    #[cold]
+    fn tell_no_holder(&self, what: &str) {
+        let stated = self.with_facts(|facts| facts.link_keys.is_stated_holder());
         crate::diag_warn!(
             target: crate::diag::LINK_TARGET,
-            "{} declared a key of its own under an id of the dictionary: the link reads no id in \
-             the dictionary",
-            crate::diag::PeerId(self.peer_session_zid().as_deref())
+            "{} declared {}{}: the link reads no id in the dictionary",
+            crate::diag::PeerId(self.peer_session_zid().as_deref()),
+            what,
+            if stated {
+                ", though it is stated to hold this node's list of keys"
+            } else {
+                ""
+            }
         );
-        Some(self.key_table_reading())
+    }
+
+    /// Take a message in which the peer named its key by the number `id` of its own space, which it was
+    /// not heard to declare a key by, on its reliable channel or not (`reliable`): the reading of the
+    /// link's records from this one on where it has shown by it that it holds the dictionary
+    /// (`crate::shared_key_ids::LinkKeys::hear_number`), `None` where it has shown nothing new.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn hear_number(
+        &self,
+        id: crate::wire_id::ExprId,
+        reliable: bool,
+    ) -> Option<crate::driver_loop::KeyTableReading> {
+        let bands = self.negotiated_qos();
+        self.with_facts(|facts| facts.link_keys.hear_number(id, reliable, bands))
+            .then(|| self.key_table_reading())
+    }
+
+    /// The link's reliable channel jumped over a number, by which the peer may have declared one of its
+    /// own (`crate::shared_key_ids::LinkKeys::miss`).
+    #[cfg(all(feature = "shared-key-ids", feature = "codec-frame"))]
+    pub(crate) fn miss_declaration(&self) {
+        self.with_facts(|facts| facts.link_keys.miss());
+    }
+
+    /// The deployment states that the link's peer, whose node its handshake named, holds the
+    /// dictionary, or nothing of it (`crate::shared_key_ids::LinkKeys::state_holder`): the reading of
+    /// the link's records from here on. The log is told of a peer that announced another one than it
+    /// is stated to hold, where its handshake did not tell it (`Self::admit_peer_dictionary`).
+    #[cfg(feature = "group-key-form")]
+    pub fn state_holder(&self, stated: bool) -> crate::driver_loop::KeyTableReading {
+        if self.with_facts(|facts| facts.link_keys.state_holder(stated)) {
+            crate::diag_warn!(
+                target: crate::diag::LINK_TARGET,
+                "{} holds another dictionary of key ids than this node's, which it is stated to hold",
+                crate::diag::PeerId(self.peer_session_zid().as_deref())
+            );
+        }
+        self.key_table_reading()
     }
 
     /// Take the peer's declaration of a subscriber on `key`, named whole, by which a peer vouched for
@@ -18719,12 +18812,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if !self.with_facts(|facts| facts.link_keys.hear_key_whole(key)) {
             return None;
         }
-        crate::diag_warn!(
-            target: crate::diag::LINK_TARGET,
-            "{} declared a subscriber on a key of the dictionary by its text: the link reads no id \
-             in the dictionary",
-            crate::diag::PeerId(self.peer_session_zid().as_deref())
-        );
+        self.tell_no_holder("a subscriber on a key of the dictionary by its text");
         Some(self.key_table_reading())
     }
 
@@ -19356,6 +19444,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             droppable: droppable,
             told: message.told,
             messages: messages,
+            sender_counts: stage.sender_counts(),
         )
     }
 

@@ -1314,6 +1314,11 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         // the reliable channel.
         Some(RxAdmit::Gap { missing }) => {
             let actions = read_for.actions;
+            // Whatever the numbers left out were, the peer may have declared a number by one.
+            #[cfg(feature = "shared-key-ids")]
+            if head.reliable {
+                actions.miss_declaration();
+            }
             // The mode is the session's, from the snapshot its creator handed it. A build whose
             // domain holds only `off` (upstream's) reads it as a constant, and the test folds away.
             let mode = actions.params.policy.reliable_gap_reconnect();
