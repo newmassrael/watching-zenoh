@@ -23184,17 +23184,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let count = wz_session_core::reask::Reopened::of(&zid, times);
                         word.store(count.word(), Ordering::Relaxed);
                     }
-                    wz_session_core::diag_warn!(
-                        "face {at}: its link lost a key its peer says once: closed for a new one, \
-                         the {times} in a row"
+                    super::dropped::tell_of_link_to(
+                        &zid,
+                        format_args!(
+                            "it lost a key its peer says once: closed for a new one, the {times} \
+                             in a row"
+                        ),
                     );
                     break;
                 }
             };
             if stopped {
-                wz_session_core::diag_warn!(
-                    "face {at}: its peer did not say again what it declares: it is asked no more, and \
-                     read as one that may have declared any key while its link stands"
+                super::dropped::tell_of_link_to(
+                    &zid,
+                    format_args!(
+                        "its peer did not say again what it declares: it is asked no more, and read \
+                         as one that may have declared any key while the link stands"
+                    ),
                 );
             }
         }
@@ -29832,7 +29838,7 @@ fn tell_unplaced<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>(
         |why: core::fmt::Arguments<'_>| tell_of_link(opened.sink().link_ends(), NOT_TAKEN, why);
     match max_faces {
         Some(most) => tell(format_args!(
-            "none of its max_faces {most} is free; {so_far} so far"
+            "none of the {most} links it takes is free; {so_far} so far"
         )),
         None => tell(format_args!(
             "as many handshakes as its accept_pending admits are under way; {so_far} so far"

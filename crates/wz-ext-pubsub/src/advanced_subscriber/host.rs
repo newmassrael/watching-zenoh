@@ -153,14 +153,14 @@ impl HostError {
 impl core::fmt::Display for HostError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Refused(what) => write!(f, "the engine refused an advanced subscriber: {what}"),
+            Self::Refused(what) => write!(f, "the session refused an advanced subscriber: {what}"),
             Self::IdsExhausted => {
                 f.write_str("the session has handed out every 32-bit declaration id")
             }
             Self::HistoryBoundZero { knob } => write!(f, "history {knob} must not be zero"),
             Self::NoRoom => f.write_str("the heap has no room for an advanced subscriber"),
             Self::Declined(refused) => {
-                write!(f, "the engine refused an advanced subscriber: {refused}")
+                write!(f, "the session refused an advanced subscriber: {refused}")
             }
             #[cfg(feature = "link-history-gate")]
             Self::LinkGateWithoutHistory => f.write_str(
@@ -1167,8 +1167,8 @@ impl EntityRole {
     /// refusal names it.
     pub fn plane(self) -> &'static str {
         match self {
-            Self::Subscriber | Self::Heartbeat => "the engine has no subscribers",
-            Self::LatePublishers | Self::Token => "the engine has no liveliness plane",
+            Self::Subscriber | Self::Heartbeat => "this build has no subscribers",
+            Self::LatePublishers | Self::Token => "this build has no liveliness",
         }
     }
 }
@@ -1481,14 +1481,14 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
         // the engine's lock, and what it hands on is handed by the column with none held.
         shared.row.store(subscriber.bits(), Ordering::Release);
         attach_machine(engine, shared, subscriber)
-            .map_err(HostError::of("the engine holds no subscriber's machine"))?;
+            .map_err(HostError::of("this build holds no advanced subscriber"))?;
         *attached = true;
         // Each link that comes up from here closes its gate; one met between the links read above
         // and the watch is met by its first sample.
         #[cfg(feature = "link-history-gate")]
         if options.link_history {
             rows.face_watch = Some(links::watch(engine, subscriber).map_err(HostError::of(
-                "the engine tells no face that comes up or goes, which a link's gate is closed by",
+                "this build tells of no link that comes up or goes, which a link's gate is closed by",
             ))?);
         }
         // A subscription its session's close retracted at once names the null id, as
@@ -3389,7 +3389,7 @@ fn start_job<E: SubscriberHost>(
     let tick = unsafe { Tick::of_owner(run, shared.place()) };
     engine
         .start_ticker(period_ms, tick)
-        .map_err(HostError::of("the engine runs no periodic jobs"))
+        .map_err(HostError::of("this build runs no periodic jobs"))
 }
 
 /// The retention sweep's run, walked through the machine: the sources nobody heard from for the

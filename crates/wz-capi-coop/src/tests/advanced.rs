@@ -916,7 +916,7 @@ fn a_build_without_the_advanced_plane_refuses_the_subscriber_by_name() {
             matches!(
                 declared,
                 Err(HostError::Refused(
-                    "the engine holds no subscriber's machine"
+                    "this build holds no advanced subscriber"
                 ))
             ),
             "the declaration is refused by name: {:?}",

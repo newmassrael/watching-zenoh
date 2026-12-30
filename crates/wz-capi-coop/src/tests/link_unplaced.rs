@@ -71,7 +71,7 @@ fn a_link_past_max_faces_is_told_at_each_doubling_with_its_peer() {
                 );
                 assert!(
                     line.ends_with(&format!(
-                        ": the session does not take it: none of its max_faces 1 is free; \
+                        ": the session does not take it: none of the 1 links it takes is free; \
                          {refusals} so far"
                     )),
                     "{value:?}: {line}"
@@ -450,7 +450,7 @@ fn an_attached_endpoint_whose_handshake_ends_is_told_as_named() {
         });
         assert!(
             told.iter()
-                .any(|line| line.starts_with("link from tcp/") && line.contains("max_faces 1")),
+                .any(|line| line.starts_with("link from tcp/") && line.contains("links it takes")),
             "CONTROL: {told:?}"
         );
         assert!(

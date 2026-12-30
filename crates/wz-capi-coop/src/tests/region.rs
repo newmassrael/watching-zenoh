@@ -985,7 +985,7 @@ fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
         "the keys are the block's last: {rows:?}"
     );
     assert!(
-        place(c"engine rows") < place(c"declared key expressions"),
+        place(c"session rows") < place(c"declared key expressions"),
         "and the application's rows lie past the arena: {rows:?}"
     );
     assert_eq!(
