@@ -163,6 +163,7 @@ fn kind_of_refused(refused: FanoutError) -> wz_session_core::link::LinkCauseKind
             LinkCauseKind::Unstated
         }
         FanoutError::EntityGone => LinkCauseKind::StaleHandle,
+        FanoutError::ExceedsCapacity => LinkCauseKind::TooLong,
         _ => LinkCauseKind::Other,
     }
 }
