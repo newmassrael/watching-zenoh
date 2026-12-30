@@ -706,7 +706,7 @@ impl ArenaPart {
             Self::ReassemblyBuffers => (c"reassembly buffers", REASSEMBLY_BASIS),
             Self::HandedLegPlaces => (c"handed leg places", c"HANDED_LEG_BYTES"),
             Self::HandedLegs => (c"handed legs", c"HANDED_LEG_BYTES"),
-            Self::FaceRows => (c"face rows", c"MAX_FACES + 1"),
+            Self::FaceRows => (c"link rows", c"MAX_FACES + 1"),
             Self::PeerAliasPool => (c"peer alias pool", ALIAS_LIMITS.session.c_name()),
             Self::PeerDeclarationPools => (c"peer declaration pools", DECL_LIMITS.session.c_name()),
             Self::PeerInterestPool => (c"peer interest pool", INTEREST_LIMITS.session.c_name()),
@@ -717,7 +717,7 @@ impl ArenaPart {
             #[cfg(wz_links_lent)]
             Self::LinkBufferRoom => (c"places beside link buffers", c""),
             Self::GossipNodes => (c"gossip nodes", c"MAX_GOSSIP_NODES + 1"),
-            Self::GossipFaces => (c"gossip faces", c"MAX_FACES + 1"),
+            Self::GossipFaces => (c"gossip links", c"MAX_FACES + 1"),
             Self::GossipHeard => (c"gossip heard", c"HEARD"),
             Self::GossipOwed => (c"gossip owed", c"MAX_GOSSIP_NODES + 1, MAX_GOSSIP_LOCATORS"),
             Self::LinkCells => (c"link cells", LINK_BASIS),
@@ -728,9 +728,9 @@ impl ArenaPart {
             Self::RuntimeState => (c"runtime state", c"MAX_TASKS + MAX_TIMERS"),
             Self::LinkAdmissionState => (c"link admission", c""),
             Self::LinkAdmissionRows => (c"link admission rows", LINK_BASIS),
-            Self::FaceClaims => (c"face claims", c"MAX_FACES + 1"),
+            Self::FaceClaims => (c"link claims", c"MAX_FACES + 1"),
             #[cfg(wz_rows_apart)]
-            Self::EngineRows => (c"engine rows", c""),
+            Self::EngineRows => (c"session rows", c""),
             Self::EntropyCell => (c"entropy cell", c""),
             #[cfg(feature = "app-transport")]
             Self::ProgramLinkRows => (
@@ -997,6 +997,11 @@ const LINKS_WAKE_ROWS: usize = cfg!(feature = "app-transport") as usize;
 /// on one a table. Only where the block's untouched pages are the system's to keep: a table shorter
 /// than the longest beside it leaves its places past its own bound unused.
 pub(crate) const ROWS_BESIDE: bool = cfg!(feature = "host-pages");
+
+/// Whether the application's tables lie so too ([`ROWS_BESIDE`]). Not on Windows, which charges a
+/// page to the system's commit limit as it is committed and not as it is written: an open commits
+/// every place of theirs there, those past a shorter table's bound among them.
+pub(crate) const TABLES_BESIDE: bool = ROWS_BESIDE && !cfg!(windows);
 
 /// The page the links' buffers and the first link's queue of a session are placed in: the host's
 /// where its block is the system's pages, and one span, which is no choice, in every other build.

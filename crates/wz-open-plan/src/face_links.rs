@@ -28,7 +28,7 @@ impl fmt::Display for LinksPastFace {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{MAX_LINKS_KEY} states {} links to one peer, and a face of this build holds {}: \
+            "{MAX_LINKS_KEY} states {} links to one peer, and this build holds {}: \
              raise CONFIG_WZ_LIMIT_MAX_FACE_LINKS",
             self.stated, self.held
         )

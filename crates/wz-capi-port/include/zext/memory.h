@@ -183,13 +183,11 @@ typedef struct zext_object_pool_counts_t {
 /* The report of one size class of the pools, written by
  * zext_object_pool_get_class: the bytes of its largest slot, its slots, those
  * in use, the most in use at once, the objects it refused, the bytes its
- * slots take and how many of those are committed. A library for Windows, and
- * one with the commit-rows capability, commits the slots of a pool past the
- * ones its build
- * guarantees (HELD_COMMITTED_SLOTS) as they are first taken, and
- * refuses the object whose slot the system has no memory for; in every other
- * library, and for counts a program reserved itself, committed_bytes is
- * bytes. */
+ * slots take and how many of those are committed: all of them, or, on Windows
+ * and in a build with the commit-rows capability, those the build guarantees
+ * (HELD_COMMITTED_SLOTS) and each past them once it is first taken, the object
+ * whose slot the system has no memory for refused. For counts a program
+ * reserved itself committed_bytes is bytes. */
 typedef struct zext_object_pool_class_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t slot_bytes;
@@ -717,16 +715,15 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  *
  * COMMITTED. total_bytes is what the session has reserved and committed_bytes
  * what of it is committed now, which rises as the session uses more and never
- * falls while the session is open. A library for Windows, and one with the
- * commit-rows capability, commits these as they are first used and the rest at
- * the open: the keys past the first (KEY_ARENA_BYTES), the rows the session's
+ * falls while the session is open. The whole is committed at the open, except
+ * on Windows and in a build with the commit-rows capability, where these are
+ * committed as they are first used and the rest at the open: the keys past the first (KEY_ARENA_BYTES), the rows the session's
  * peers share, the receive buffers of its links past two, the replies its links
  * have not sent, the places of its advanced publishers and subscribers
  * (MAX_ADVANCED_PUBLISHERS, MAX_ADVANCED_SUBSCRIBERS) and the memory of their
  * caches (ADVANCED_CACHE_BYTES). With that capability the rows of each table
- * past the ones the open guarantees (OPEN_COMMITTED_ROWS) wait as well. Every
- * other library commits the whole at the open, and committed_bytes is
- * total_bytes. Where the system has no memory for the place of an advanced
+ * past the ones the open guarantees (OPEN_COMMITTED_ROWS) wait as well. Where
+ * the system has no memory for the place of an advanced
  * publisher or subscriber, its declaration answers
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY and changes nothing.
  *
@@ -1170,8 +1167,8 @@ typedef struct zext_session_region_state_t {
  * config or base; Z_EINVAL for a base not aligned to
  * ZEXT_SESSION_REGION_ALIGN, a len not past the head, or a head that is
  * neither zero nor a record of the library's (left as it is);
- * ZEXT_ERR_UNSUPPORTED from a library whose sessions lie in no region the
- * program places. z_open over a region another
+ * ZEXT_ERR_UNSUPPORTED where the sessions lie in no region the program places.
+ * z_open over a region another
  * open or a session holds, or too short for the arena, answers
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. Requires: the object-pool-region
  * capability. */

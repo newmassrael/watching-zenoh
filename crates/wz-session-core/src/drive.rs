@@ -2267,7 +2267,7 @@ where
     if rejoined.rejoin == Rejoin::NoBuffer {
         crate::diag_debug!(
             target: crate::diag::LINK_TARGET,
-            "a first fragment found no chain buffer: the session closes"
+            "the first fragment of a message found no room to join it in: the session closes"
         );
         step_session(
             engine,
@@ -3119,8 +3119,8 @@ where
         }
         crate::diag_debug!(
             target: crate::diag::LINK_TARGET,
-            "a reliable first fragment found no chain buffer on a link that keeps no input: the \
-             session closes"
+            "the first fragment of a reliable message found no room to join it in, on a link that \
+             keeps no input: the session closes"
         );
         step_session(
             engine,
@@ -3741,9 +3741,8 @@ impl<R: SessionRuntime, T: TimeSource + 'static> crate::switchboard::EventInject
         type P<R2, T2> = SessionFsmUnicastPolicy<SessionActionsBinding<R2, T2>>;
         if <P<R, T> as StatePolicy>::get_event_from_name(event_name) == Some(E::SessionClose) {
             crate::diag_warn!(
-                "SessionLifecycleInjector: a session-close event arrived on the SIGNAL \
-                 path, which carries no keyexpr and so cannot be authorised; the row is \
-                 ignored. Register it with `SwitchboardRegistry::register_command`."
+                "session lifecycle: a request to close the session came with no key, so it cannot \
+                 be authorised, and is ignored: bind it as a command"
             );
         }
     }
@@ -3773,7 +3772,7 @@ impl<R: SessionRuntime, T: TimeSource + 'static> crate::switchboard::EventInject
         // parse would be answering about a target it never read.
         let Some(key) = LifecycleKey::parse(keyexpr) else {
             crate::diag_warn!(
-                "SessionLifecycleInjector: a lifecycle row matched a key that is \
+                "session lifecycle: a command came on a key that is \
                  not `@/<zid>/<whatami>/session/<verb>/<peer-zid>`; refusing, because \
                  an authority cannot name a target it cannot read."
             );
@@ -3808,10 +3807,10 @@ impl<R: SessionRuntime, T: TimeSource + 'static> crate::switchboard::EventInject
             // outside a refusal looks like nothing happening.
             Decision::Deny(Refusal::Unproven) => {
                 crate::diag_warn!(
-                    "SessionLifecycleInjector: a lifecycle command arrived from a peer \
+                    "session lifecycle: a command arrived from a peer \
                      whose zid no secure channel proved; refusing. Lifecycle verbs \
                      need a TLS or QUIC link whose peer certificate's key hashes to \
-                     the peer's zid (docs/session-lifecycle-intent.md, D1 and D9)."
+                     the peer's zid."
                 );
                 return false;
             }
@@ -3820,7 +3819,7 @@ impl<R: SessionRuntime, T: TimeSource + 'static> crate::switchboard::EventInject
             // policy: the distinction an operator needs.
             Decision::Deny(Refusal::NotBound) => {
                 crate::diag_warn!(
-                    "SessionLifecycleInjector: an open command arrived and this host bound \
+                    "session lifecycle: an open command arrived and this host bound \
                      no opener, so nothing can create a session here; refusing. A profile \
                      that drives one session with its role fixed at construction has no \
                      session manager to bind."
@@ -4482,9 +4481,10 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
 
 /// Why a session's link ends when its machine is handed `event`, for the events that end it with
 /// a cause of their own: the peer's Close, a message this side refused,
-/// which it closes the link for, and a deadline of the dialled handshake that passed; and how a handshake it
-/// ends ended, which tells the peer's Close apart from a link its peer let go of
-/// (`SessionLinkActions::handshake_loss`). A loss of the
+/// which it closes the link for, and a deadline of the handshake that passed at the end that dialled
+/// or at the one that took the link; and how a handshake it
+/// ends ended, which tells the peer's Close, and a peer that did not answer, apart from a link its
+/// peer let go of (`SessionLinkActions::handshake_loss`). A loss of the
 /// link itself, and the lease's end, are told with their cause where they are read
 /// ([`dispatch_link_lost`], [`judge_lease`]).
 fn end_cause_of(
@@ -4505,6 +4505,8 @@ fn end_cause_of(
         E::InitAckTimeout | E::OpenAckTimeout => {
             (LinkCauseKind::Timeout, HandshakeLoss::Unanswered)
         }
+        #[cfg(feature = "session-unicast-accept")]
+        E::AcceptingInactivityTimeout => (LinkCauseKind::Timeout, HandshakeLoss::Unanswered),
         _ => return None,
     };
     Some((LinkCause::new(kind, 0), how))
@@ -5324,8 +5326,8 @@ mod end_cause_tests {
     use crate::transport_refusal::HandshakeLoss;
 
     /// The peer's Close ends the link as the peer's close, marked as its Close, a message this
-    /// side refused as that (another failure without `call-cause`), and a deadline of the dialled
-    /// handshake as a time run out that no one answered in; an event that ends nothing of its own tells no cause, a
+    /// side refused as that (another failure without `call-cause`), and a deadline of the
+    /// handshake, at either end, as a time run out that no one answered in; an event that ends nothing of its own tells no cause, a
     /// loss and a lease's end being told where they are read. Turned red by an end told as
     /// another kind, or a mark on any end but the peer's Close.
     #[test]
@@ -5349,7 +5351,12 @@ mod end_cause_tests {
                 "{refused:?}"
             );
         }
-        for deadline in [E::InitAckTimeout, E::OpenAckTimeout] {
+        for deadline in [
+            E::InitAckTimeout,
+            E::OpenAckTimeout,
+            #[cfg(feature = "session-unicast-accept")]
+            E::AcceptingInactivityTimeout,
+        ] {
             assert_eq!(
                 end_cause_of(deadline),
                 Some((

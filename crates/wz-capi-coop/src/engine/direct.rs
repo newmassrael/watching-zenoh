@@ -1153,7 +1153,7 @@ fn answer_awaited<
                 });
         }
         if awaited & super::group::AWAITS_TELLING != 0 {
-            tx.owe_declarations(0);
+            notes.owe_newcomers();
         }
     }
 }
@@ -2573,6 +2573,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             place.row.peer.remote_mut().mark_member_unheard(member);
             // Behind the JOIN it is owed, as one that starts takes nothing of a node it met none of.
             group.notes.await_join(super::group::AWAITS_OWN_ASK);
+            #[cfg(feature = "interest-answer")]
+            group.notes.owe_newcomer(addr);
         }
     }
 
@@ -3166,6 +3168,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let mut joins = false;
         let mut awaits = false;
         if let Some(group) = self.group.as_ref().filter(|_| asks) {
+            #[cfg(feature = "interest-answer")]
+            if let Some((kinds, true)) = record
+                .interest()
+                .and_then(wz_session_core::interest_build::asked_that_stand)
+            {
+                group.notes.note_asked(record.sender(), kinds);
+            }
             joins = group.notes.take_owed_join();
             awaits = !joins && group.notes.awaits_join();
         }
@@ -3193,13 +3202,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                         if !waits {
                             return;
                         }
-                        let kept = held.0.hand().owe_member_ask(face, record);
-                        notes.await_join(if kept {
-                            super::group::AWAITS_ASKS
+                        if held.0.hand().owe_member_ask(face, record) {
+                            notes.await_join(super::group::AWAITS_ASKS);
                         } else {
                             tx.count_reply_drop();
-                            super::group::AWAITS_TELLING
-                        });
+                            let asked = record
+                                .interest()
+                                .and_then(wz_session_core::interest_build::asked_that_stand);
+                            if let Some((kinds, _)) = asked {
+                                notes.owe_unkept(record.sender(), kinds);
+                            }
+                        }
                     }
                 }),
             );
@@ -4200,6 +4213,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if matches!(event, IterationEvent::MulticastSource(_)) {
                 self.calls.frame_begins();
             }
+        }
+        // Ahead of the JOIN it is answered with, which it waits behind.
+        #[cfg(all(feature = "group", feature = "interest-answer"))]
+        if let (IterationEvent::MulticastPeerArrived(arrived), Some(group)) = (&event, &self.group)
+        {
+            group.notes.owe_newcomer(arrived.addr);
         }
         #[cfg(feature = "group")]
         if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
@@ -9751,10 +9770,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             if begins {
                 self.words.owes.begin_wait();
-                #[cfg(wz_replies_wait)]
-                if self.words.owed_wait.load(Ordering::Relaxed) == OWED_ANEW {
-                    progress.rests_anew();
-                }
                 self.words.owed_wait.store(OWED_WAITS, Ordering::Relaxed);
             }
             progress.stands_at(took, now_us);
@@ -10159,9 +10174,6 @@ const OWED_WAITS: u8 = 0;
 /// It is spent: each send of what the link owes is made past its wait.
 #[cfg(wz_owes_answers)]
 const OWED_SPENT: u8 = 1;
-/// None is, and the next counts the rest of the peer anew (`Session::owed_waits_anew`).
-#[cfg(wz_replies_wait)]
-const OWED_ANEW: u8 = 2;
 
 /// The mark in `PeerProgress::since_ms` of a rest no blocking send has waited in: such a send, which may
 /// end its link, counts it from its own begin. None in a build whose droppable messages keep no mark.
@@ -10632,7 +10644,7 @@ pub(super) struct DirectWords<
     #[cfg(any(wz_kept_reports, feature = "call-cause"))]
     link_slot: super::link_sets::SlotWord,
     /// How the wait for room of what the face's link owes stands (`DirectFace::mark_owed`):
-    /// [`OWED_WAITS`], [`OWED_SPENT`] or [`OWED_ANEW`]. When it ends is read of `Self::progress`.
+    /// [`OWED_WAITS`] or [`OWED_SPENT`]. When it ends is read of `Self::progress`.
     #[cfg(wz_owes_answers)]
     owed_wait: AtomicU8,
     /// What the row's link was last found to have had of its peer, as the peer's lease ended with
@@ -23821,10 +23833,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 Turn::Named(number) => {
                     if reask.named(false, now_us, &pace) {
-                        wz_session_core::diag_warn!(
-                            "face {at}: its peer did not say the key it numbers {number}, whose \
-                             declaration its link lost: what it sends on that key, and on any other \
-                             it lost the declaration of, is dropped while its link stands"
+                        super::dropped::tell_of_link_to(
+                            &zid,
+                            format_args!(
+                                "its peer did not say the key it numbers {number}, whose \
+                                 declaration the link lost: what it sends on that key, and on any \
+                                 other the link lost the declaration of, is dropped while the link \
+                                 stands"
+                            ),
                         );
                     }
                     false
@@ -23868,17 +23884,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let count = wz_session_core::reask::Reopened::of(&zid, times);
                         word.store(count.word(), Ordering::Relaxed);
                     }
-                    wz_session_core::diag_warn!(
-                        "face {at}: its link lost a key its peer says once: closed for a new one, \
-                         the {times} in a row"
+                    super::dropped::tell_of_link_to(
+                        &zid,
+                        format_args!(
+                            "it lost a key its peer says once: closed for a new one, the {times} \
+                             in a row"
+                        ),
                     );
                     break;
                 }
             };
             if stopped {
-                wz_session_core::diag_warn!(
-                    "face {at}: its peer did not say again what it declares: it is asked no more, and \
-                     read as one that may have declared any key while its link stands"
+                super::dropped::tell_of_link_to(
+                    &zid,
+                    format_args!(
+                        "its peer did not say again what it declares: it is asked no more, and read \
+                         as one that may have declared any key while the link stands"
+                    ),
                 );
             }
         }
@@ -26314,18 +26336,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(progress.left_us(limit_us, now_us))
     }
 
-    /// The reader of the link at place `at` waited in a callback and read nothing of it, a read its peer
-    /// may have waited for as long: the rest of the peer counts anew once the read goes on, for what the
-    /// link is owed then (`DirectFace::mark_owed`). Not before: a reply the callback makes meanwhile finds
-    /// the peer at rest still.
-    #[cfg(wz_replies_wait)]
-    pub(super) fn owed_waits_anew(&self, at: usize) {
-        if let Some(face) = self.direct.get(at) {
-            face.end_owed_wait();
-            face.words.owed_wait.store(OWED_ANEW, Ordering::Relaxed);
-        }
-    }
-
     /// A send that waits for the link at place `at` found its peer at rest by `now_us`, in a session no
     /// other thread reads: what the reader owes the link had its wait too, where the peer rested for
     /// `wait_us`, that wait, and is settled as the read would settle it (`Self::send_owed_at`).
@@ -27205,9 +27215,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// The put is `droppable` or not as one on a link is, and waits as one does: each group is
     /// asked for room once (`RoomAsk::Tries`), and those that had none are asked again with nothing
-    /// held (`Self::groups_until_room`). One made on the session's reader, or in a session its
-    /// program steps, waits for none and is asked for as the last pass of a wait asks. Where every
-    /// send ends in its call it waits there.
+    /// held (`Self::groups_until_room`). One made on the session's reader waits for none and is asked
+    /// for as the last pass of a wait asks; one in a session its program steps waits for none either,
+    /// and is refused where it had no room (`Self::groups_refuse`). Where every send ends in its call it
+    /// waits there.
+    ///
+    /// `no_room` is empty as it is lent, and empty again but where the put was refused and is counted on
+    /// no group: it names those that refused it then, for the links beside the groups to say whether one
+    /// took it (`Self::count_groups_refused`).
     #[cfg(all(wz_face_places, feature = "group"))]
     #[inline(never)]
     pub(super) fn put_on_group_rows(
@@ -27215,6 +27230,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &GroupPut<'_>,
         droppable: bool,
         reached: Option<super::filter_scope::GroupPlaces>,
+        no_room: &mut DroppedOn,
     ) -> GroupsSent {
         #[cfg(wz_send_waits)]
         let (wait, sender) = (
@@ -27222,7 +27238,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.chain_sender(),
         );
         #[cfg(wz_send_waits)]
-        let ask = if sender == 0 || self.program_drives() {
+        let ask = if sender == 0 {
             RoomAsk::Spent
         } else {
             RoomAsk::Tries
@@ -27240,20 +27256,89 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_send_waits)]
             sender,
         };
-        let mut no_room = DroppedOn::none(0);
         let sent = self.group_pass(
             &legs,
             ask,
             #[cfg(wz_send_waits)]
             None,
             GroupsSent::NONE,
-            &mut no_room,
+            no_room,
         );
         #[cfg(wz_send_waits)]
         if !no_room.is_empty() {
-            return self.groups_until_room(&legs, sent, &no_room);
+            if self.program_drives() && !self.comes_back() {
+                return self.groups_refuse(&legs, sent, no_room);
+            }
+            let found = core::mem::replace(no_room, DroppedOn::none(0));
+            return self.groups_until_room(&legs, sent, &found);
         }
         sent
+    }
+
+    /// The put of `legs`, whose first pass came to `first`, refused on the groups `refused` names in a
+    /// session its program steps, as its links refuse it (`Self::passes_until_room`): the program may
+    /// make it again, so no pass cuts what a group's link keeps of its chain. A put that may be
+    /// dropped, and one another group took, is counted lost on each of them, and the set let go.
+    #[cfg(all(wz_face_places, wz_send_waits, feature = "group"))]
+    #[cold]
+    #[inline(never)]
+    fn groups_refuse(
+        &self,
+        legs: &GroupLegs<'_>,
+        first: GroupsSent,
+        refused: &mut DroppedOn,
+    ) -> GroupsSent {
+        let (why, settled) = match legs.drops {
+            Some(_) => (FanoutError::HeldConduit, true),
+            None => (FanoutError::NoRoom, first.took),
+        };
+        let leg = GroupsSent::row(Err(why), false);
+        let mut from = 0;
+        while let Some(at) = refused.next_from(from) {
+            from = at.saturating_add(1);
+            #[cfg(wz_write_reports)]
+            Self::note_group(legs.put, at, Some(&leg));
+            #[cfg(feature = "call-cause")]
+            self.note_unsent_at(at, why);
+        }
+        self.count_groups_refused(settled, refused);
+        let mut sent = first;
+        sent.and_row(leg);
+        sent
+    }
+
+    /// Count a put lost once on each group of `refused`, which had no room for it, and let the set go,
+    /// where the put is `settled`: another link took it, or it may be dropped.
+    #[cfg(all(wz_face_places, wz_send_waits, feature = "group"))]
+    #[inline(always)]
+    pub(super) fn count_groups_refused(&self, settled: bool, refused: &mut DroppedOn) {
+        if settled && !refused.is_empty() {
+            #[cfg(feature = "link-facts")]
+            self.count_on_groups(refused);
+            *refused = DroppedOn::none(0);
+        }
+    }
+
+    /// Count one message lost on each group of `refused`.
+    #[cfg(all(
+        wz_face_places,
+        wz_send_waits,
+        feature = "group",
+        feature = "link-facts"
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn count_on_groups(&self, refused: &DroppedOn) {
+        let Some(core) = self.live() else {
+            return;
+        };
+        let mut from = 0;
+        while let Some(at) = refused.next_from(from) {
+            from = at.saturating_add(1);
+            if let Some(group) = group_at(&core.0.faces, at) {
+                group.count_dropped();
+            }
+        }
     }
 
     /// The legs of `legs` to the groups `found` names, which had no room for them on the first pass
@@ -30575,7 +30660,7 @@ fn tell_unplaced<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>(
         |why: core::fmt::Arguments<'_>| tell_of_link(opened.sink().link_ends(), NOT_TAKEN, why);
     match max_faces {
         Some(most) => tell(format_args!(
-            "none of its max_faces {most} is free; {so_far} so far"
+            "none of the {most} links it takes is free; {so_far} so far"
         )),
         None => tell(format_args!(
             "as many handshakes as its accept_pending admits are under way; {so_far} so far"

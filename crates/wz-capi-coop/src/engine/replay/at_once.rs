@@ -127,7 +127,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     if legs.spent.has(at) {
         wz_session_core::diag_warn!(
             target: wz_session_core::diag::LINK_TARGET,
-            "a change of the declarations met face {at}'s link with its wait spent: not sent"
+            "a change of the declarations is not sent: its wait for the link's room was spent"
         );
         return Sent::Refused;
     }
@@ -143,7 +143,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
         Some(Wrote::NoRoom) => {
             wz_session_core::diag_warn!(
                 target: wz_session_core::diag::LINK_TARGET,
-                "a change of the declarations found no room on face {at}'s link: not sent"
+                "a change of the declarations is not sent: its link had no room for it"
             );
             Sent::Refused
         }

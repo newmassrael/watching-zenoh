@@ -71,6 +71,8 @@ use wz_session_core::owned_send::with_send;
 use wz_session_core::policy::DeclareQosExt;
 use wz_session_core::qos::Priority;
 use wz_session_core::query_sink::ReplyError;
+#[cfg(feature = "interest-answer")]
+use wz_session_core::replay_pacing::ReplayPacing;
 #[cfg(feature = "queryable")]
 use wz_session_core::reply_stage::ReplyParts;
 #[cfg(feature = "queryable")]
@@ -501,7 +503,10 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
             row: unsafe { InRow::at(core::ptr::NonNull::from(self.row())) },
             steps: RowSteps {
                 wake,
-                answered_ms: Cell::new(None),
+                answered: Cell::new(false),
+                answered_ms: Cell::new(0),
+                #[cfg(feature = "interest-answer")]
+                turn_ms: Cell::new(0),
                 #[cfg(any(wz_peer_progress, wz_owes_answers))]
                 taken: Cell::new(1),
                 #[cfg(wz_group_beside)]
@@ -667,10 +672,10 @@ const _: () = {
     );
     assert!(size_of::<Option<JoinFacts>>() == 56, "a join's facts");
     assert!(size_of::<RowCells>() == 56, "a group row's cells");
-    // Eight bytes of each of its 32 rows and 48 beside them say what a member's node declared and is
+    // Eight bytes of each of its 32 rows and 40 beside them say what a member's node declared and is
     // still to say again after a loss, and when it is asked: a group with no router holds no other
     // record of it, whatever kinds the build declares.
-    assert!(size_of::<MemberPlace>() == 6_552, "a group's member table");
+    assert!(size_of::<MemberPlace>() == 6_544, "a group's member table");
     assert!(size_of::<MemberRejoin>() == 32, "a group's member buffers");
     assert!(size_of::<Option<GroupPlan>>() == 332, "a group's plan");
 };
@@ -1093,9 +1098,12 @@ pub(crate) const GROUP_TICK_MS: u32 = 50;
 pub(super) const AWAITS_ASKS: u8 = 1;
 /// This session's own ask of what a member met again declared (`GroupFace::ask_returned`).
 pub(super) const AWAITS_OWN_ASK: u8 = 2;
-/// The session's declarations, told again (`GroupTx::owe_declarations`): what a member whose Interest
-/// no row could keep is told in place of its answer.
+/// What stands of the session's declarations, told the members whose rows say they are owed it
+/// (`GroupNotes::owe_newcomers`): one met in a life that heard none of them, and one whose Interest no
+/// row could keep, in place of its answer.
 pub(super) const AWAITS_TELLING: u8 = 4;
+/// All that waits behind a JOIN.
+const BEHIND_JOIN: u8 = AWAITS_ASKS | AWAITS_OWN_ASK | AWAITS_TELLING;
 /// The JOIN left, and what waited behind it is to go.
 const JOIN_LEFT: u8 = 8;
 /// A member met is yet to hear a JOIN of this session, and drops all else it sends.
@@ -1199,9 +1207,12 @@ pub(super) struct RowCells {
     /// declaration or an ask found no room within its wait (`GroupTx::owe_telling`), or a member's
     /// answer was cut (`GroupTx::owe_declarations`, marked [`DECLARATIONS_ALONE`]): `0` while the
     /// group is owed none, and [`ENDS_ALONE`] while it is owed the ends of rows that went and
-    /// nothing that stands (`GroupFace::owe_ends`). Written under the row's send place or the
-    /// session's lock, let go of under both, and read without either as the row's due is made.
-    untold: crate::atomic::AtomicUsize,
+    /// nothing that stands (`GroupFace::owe_ends`). Beside the place, the walk that members met
+    /// since are owed behind this one ([`NEWCOMERS`]), and the kinds this one leaves out
+    /// ([`LEAVES_OUT`]). Written under the row's send place or the
+    /// session's lock, let go of under both, and read without either as the row's due is made. A place
+    /// counts rows of the session's tables ([`walk_place_past`]), so 32 bits hold it on every target.
+    untold: crate::atomic::AtomicU32,
     /// The id of the last Interest in what the members declared, asked as the session joined and as
     /// what a member declared is owed (`GroupFace::ask_returned`): `0`, which no Interest has, before the first.
     asked_returned: Cell<wz_session_core::wire_id::InterestId>,
@@ -1245,7 +1256,7 @@ impl RowCells {
             #[cfg(feature = "access-acl-multicast")]
             egress: core::cell::OnceCell::new(),
             owed: core::cell::UnsafeCell::new(None),
-            untold: crate::atomic::AtomicUsize::new(0),
+            untold: crate::atomic::AtomicU32::new(0),
             asked_returned: Cell::new(0),
             put_off: Cell::new(super::replay::PutOff::default()),
             #[cfg(all(test, feature = "app-transport", feature = "threads"))]
@@ -1396,8 +1407,11 @@ impl RowCells {
     /// A JOIN left, `met` where a member met waited for it: what waited behind it goes at the
     /// session's next look.
     fn note_joined(&self, met: u8) {
-        let behind = AWAITS_ASKS | AWAITS_OWN_ASK | AWAITS_TELLING;
-        let left = if self.awaits(behind) { JOIN_LEFT } else { 0 };
+        let left = if self.awaits(BEHIND_JOIN) {
+            JOIN_LEFT
+        } else {
+            0
+        };
         if met | left != 0 {
             self.await_join(JOIN_UNTOLD | left);
         }
@@ -1663,6 +1677,29 @@ impl GroupRow {
         Self::init_in(&mut row);
         // SAFETY: written whole just above.
         unsafe { row.assume_init() }
+    }
+
+    /// The turns the session tells what stands of its declarations in, a link's peer and a group
+    /// told them again alike (`declaration-sync-pacing`); `None` where it tells them in one.
+    #[cfg(feature = "interest-answer")]
+    fn pace(&self) -> Option<ReplayPacing> {
+        if !ReplayPacing::REACHABLE {
+            return None;
+        }
+        let params = self.params();
+        ReplayPacing::of_snapshot(&params.policy, &params.limits)
+    }
+
+    /// How long after a step the row is due while the group is owed something, in microseconds: the
+    /// next turn of what is told again, once one was taken, and the group's tick otherwise.
+    #[cfg(feature = "interest-answer")]
+    fn tick_us(&self) -> u64 {
+        if self.cells().untold.load(Ordering::Relaxed) & WALK_PLACE == 0 {
+            return GROUP_TICK_US;
+        }
+        self.pace().map_or(GROUP_TICK_US, |pace| {
+            pace.interval_ms().saturating_mul(1_000).min(GROUP_TICK_US)
+        })
     }
 
     /// The parameters the group's joins run on, `write` writing them at the group's first join
@@ -3255,8 +3292,14 @@ struct RowSteps {
     /// (`GroupTx::join_now`), as a link's parts are lent their row's due word and the reader's
     /// waker as they are placed.
     wake: super::direct::RowWake,
-    /// When the last JOIN a member met waited for left (`GroupTx::join_met`).
-    answered_ms: Cell<Option<u64>>,
+    /// Whether a JOIN a member met waited for left, and when the last did (`GroupTx::join_met`): apart,
+    /// so what the first leaves of its word holds [`Self::turn_ms`].
+    answered: Cell<bool>,
+    answered_ms: Cell<u64>,
+    /// When the last turn of what the group is told again was taken ([`Self::turn_begins`]), in
+    /// milliseconds of the session's clock cut to the word: under the row's send place.
+    #[cfg(feature = "interest-answer")]
+    turn_ms: Cell<u32>,
     /// How often the group's link took something of a message, a count that wraps: what says to a
     /// send that waits for the group's room that the link goes on. The numbers of its frames do not
     /// say it, as one the link drops takes a number too.
@@ -3267,6 +3310,28 @@ struct RowSteps {
     /// the row's send place, so each is made once.
     #[cfg(wz_group_beside)]
     dues: Cell<KeptDues>,
+}
+
+// The turn's word lies in what the mark of a first JOIN leaves of its own.
+#[cfg(feature = "interest-answer")]
+const _: () = assert!(
+    core::mem::size_of::<(Cell<bool>, Cell<u64>, Cell<u32>)>()
+        == core::mem::size_of::<Cell<Option<u64>>>()
+);
+
+#[cfg(feature = "interest-answer")]
+impl RowSteps {
+    /// Whether the group is due its next turn of what stands at `now_ms`, `apart_ms` after the last,
+    /// which it is then the last of.
+    fn turn_begins(&self, now_ms: u64, apart_ms: u64) -> bool {
+        let now = now_ms as u32;
+        let since_ms = now.wrapping_sub(self.turn_ms.get());
+        let begins = u64::from(since_ms) >= apart_ms.min(u64::from(u32::MAX));
+        if begins {
+            self.turn_ms.set(now);
+        }
+        begins
+    }
 }
 
 /// When a group's own sends are due next, kept with what sends them ([`GroupTx::keep_beside`]).
@@ -3581,10 +3646,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         sent
     }
 
-    /// Whether the group is owed a declaration it had no room for (`Self::owe_telling`), so its
-    /// members may not know the id of a key.
+    /// Whether the group is owed a declaration it had no room for (`Self::owe_telling`), or a member
+    /// met is one of a key (`GroupNotes::owe_newcomers`), so its members may not know the id of a key.
     fn owes_telling(&self) -> bool {
-        self.cells().untold.load(Ordering::Relaxed) != 0
+        let owed = self.cells().untold.load(Ordering::Relaxed);
+        #[cfg(feature = "interest-answer")]
+        let owed = if owed & KEYS_KNOWN == 0 { owed } else { 0 };
+        owed != 0
     }
 
     /// Have the session's next step end the group where a send met the end of its link
@@ -3631,10 +3699,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     fn join_met(&self) {
         use wz_session_core::multicast_dispatch::JOIN_APART_MS;
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
-        let answered_ms = self.steps.answered_ms.get();
-        if self.cells().awaits(JOIN_SOON)
-            || answered_ms.is_none_or(|last_ms| now_ms >= last_ms.saturating_add(JOIN_APART_MS))
-        {
+        let apart_ms = self.steps.answered_ms.get().saturating_add(JOIN_APART_MS);
+        if self.cells().awaits(JOIN_SOON) || !self.steps.answered.get() || now_ms >= apart_ms {
             // The step's own JOIN, due later, is let go of and what waited behind this one goes.
             self.join_or_owe();
             self.arm_row();
@@ -4163,7 +4229,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         if met != 0 {
             let clock = &self.actions.clock;
             let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(clock);
-            self.steps.answered_ms.set(Some(now_ms));
+            self.steps.answered.set(true);
+            self.steps.answered_ms.set(now_ms);
         }
         true
     }
@@ -4439,12 +4506,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let owed = untold.load(Ordering::Relaxed);
         #[cfg(not(wz_told_at_once))]
         let owed = if owed == ENDS_ALONE { 0 } else { owed };
-        let past = from.saturating_add(1);
-        let owes = if owed == 0 {
-            past | DECLARATIONS_ALONE
+        let past = walk_place_past(from);
+        let owes = if owed & WALK_PLACE == 0 {
+            past | DECLARATIONS_ALONE | (owed & NEWCOMERS)
         } else {
             // A walk under way goes back no further than the answer it had not told the rest of.
-            past.min(owed & !DECLARATIONS_ALONE) | (owed & DECLARATIONS_ALONE)
+            past.min(owed & WALK_PLACE) | (owed & (DECLARATIONS_ALONE | NEWCOMERS))
         };
         untold.store(owes, Ordering::Release);
         self.arm_row();
@@ -5524,12 +5591,107 @@ impl<
 
     /// What waited for a JOIN that left, taken: 0 where none left. Under the row's send place.
     pub(super) fn take_awaited(&self) -> u8 {
-        let behind = AWAITS_ASKS | AWAITS_OWN_ASK | AWAITS_TELLING;
         if self.joined() {
-            self.cells().take_awaits(JOIN_LEFT | behind)
+            self.cells().take_awaits(JOIN_LEFT | BEHIND_JOIN)
         } else {
             0
         }
+    }
+
+    /// The member met at `addr` hears this session from the JOIN it is owed on, and so none of what
+    /// the session declared before: what stands of it is told behind that JOIN, but for what the member
+    /// asks for meanwhile (`Self::note_asked`). A member owed no JOIN heard the one this session
+    /// opened with, ahead of all it said.
+    ///
+    /// The tokens are told a member that names its group's keys by the session's list alone, as one
+    /// that holds it asks for none: any other asks for those its liveliness subscribers want, and a
+    /// subscriber without history is to hear of no token that stood before it. Nothing on a group no
+    /// Interest is answered on (`Self::answers_interests`). Under the session's lock.
+    // Out of line: an arrival is never a record's path.
+    #[cfg(feature = "interest-answer")]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn owe_newcomer(&self, addr: core::net::SocketAddr) {
+        if !self.answers_interests() || !self.awaits_join() {
+            return;
+        }
+        let Some((table, row)) = self
+            .member_table()
+            .and_then(|table| Some((table, table.row_of(addr)?)))
+        else {
+            return;
+        };
+        let told = self.slot.row().facts().answering.told;
+        let mut kinds = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
+        if told.declares_keyexprs() {
+            kinds = kinds | InterestKinds::KEYEXPRS;
+        }
+        #[cfg(feature = "group-key-form")]
+        if table.shares_list(row) {
+            kinds = kinds | InterestKinds::TOKENS;
+        }
+        table.owe_kinds(row, kinds.bits());
+        self.await_join(AWAITS_TELLING);
+        // Another thread's send may have taken that JOIN ahead meanwhile, with nothing behind it.
+        if !self.cells().awaits(JOIN_AWAITED) {
+            self.await_join(JOIN_LEFT);
+        }
+    }
+
+    /// No row could keep the Interest of the member tagged `sender` in `kinds` until the JOIN the member
+    /// is owed: what stands of them is told it behind that JOIN instead, answering no Interest, so a get
+    /// of it, which hears its own answer alone, ends at its deadline. Under the row's send place and the
+    /// session's lock.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn owe_unkept(&self, sender: u64, kinds: u8) {
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.owe_kinds(row, kinds);
+            self.await_join(AWAITS_TELLING);
+        }
+    }
+
+    /// The member whose records are handed under the tag `sender` asks for `kinds` of the session's
+    /// declarations on every key (`InterestKinds::bits`): its answer tells it those, so they are told
+    /// it no other way (`Self::owe_newcomer`). Under the session's lock.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn note_asked(&self, sender: u64, kinds: u8) {
+        let Some((row, table)) = member_row(sender).zip(self.member_table()) else {
+            return;
+        };
+        table.owe_kinds_no_more(row, kinds);
+        let owed = self.cells().untold.load(Ordering::Relaxed);
+        if owed & (NEWCOMERS | WALK_PLACE) == NEWCOMERS {
+            self.owe_newcomers();
+        }
+    }
+
+    /// Owe the members met since the last such walk what stands of the declarations each did not ask
+    /// for, by one walk behind the one under way: begun by the row's walk once they had time to ask
+    /// (`MulticastDispatcher::take_owed_kinds`), on whose tick the row is due. Until it begins, it is
+    /// marked where the members know the ids of the keys ([`KEYS_KNOWN`]). Under the session's lock.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn owe_newcomers(&self) {
+        let kinds = self.member_table().map_or(0, MemberTable::owed_kinds);
+        let known = if kinds & InterestKinds::KEYEXPRS.bits() == 0 {
+            KEYS_KNOWN
+        } else {
+            0
+        };
+        let untold = &self.cells().untold;
+        let was = untold.load(Ordering::Relaxed);
+        #[cfg(not(wz_told_at_once))]
+        let owed = if was == ENDS_ALONE { 0 } else { was };
+        #[cfg(wz_told_at_once)]
+        let owed = was;
+        let owes = if owed & WALK_PLACE == 0 {
+            NEWCOMERS | known
+        } else {
+            owed | NEWCOMERS
+        };
+        // A holder of the row's send place alone may owe a walk of all that stands meanwhile: only
+        // where this one is owed already and marked anew (`Self::note_asked`), as a member's JOIN is
+        // answered under that place.
+        let _ = untold.compare_exchange(was, owes, Ordering::Release, Ordering::Relaxed);
     }
 
     /// The JOIN of [`Self::take_owed_join`] did not leave: the group's next step sends it, due at
@@ -5851,6 +6013,10 @@ impl<
     ///
     /// The ends the group is owed go first (`GroupFace::tell_ends`), so an id is retracted before a
     /// declaration takes it; nothing of what stands is told while one is left.
+    ///
+    /// The walk the members met since are owed (`GroupNotes::owe_newcomers`) begins as the one under way
+    /// ends, of the kinds some of them did not ask for. A session that tells its declarations in turns
+    /// (`declaration-sync-pacing`) tells a burst of them here and the next on the row's next walk.
     pub(super) fn tell_untold(&self, tx: &GroupTx<K, C>, tables: &mut super::CoopTables<Abi>) {
         let untold = &self.cells().untold;
         let owed = untold.load(Ordering::Relaxed);
@@ -5868,14 +6034,49 @@ impl<
                 return;
             }
         }
-        let alone = owed & DECLARATIONS_ALONE;
-        let from = (owed & !DECLARATIONS_ALONE).saturating_sub(1);
-        let stopped =
-            super::replay::tell_group_again(tables, group, alone == 0, from, &mut |change| {
-                tell_group(told, tx, change, Telling::Again)
-            });
+        #[cfg(feature = "interest-answer")]
+        let owed = if owed & WALK_PLACE == 0 {
+            let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&tx.actions.clock);
+            let table = self.member_table();
+            match table.map_or(Some(0), |table| table.take_owed_kinds(now_ms)) {
+                None => return,
+                Some(0) => {
+                    untold.store(0, Ordering::Release);
+                    return;
+                }
+                Some(kinds) => {
+                    let left_out = (u32::from(!kinds) << LEAVES_OUT_AT) & LEAVES_OUT;
+                    1 | DECLARATIONS_ALONE | left_out
+                }
+            }
+        } else {
+            owed
+        };
+        let marks = owed & (DECLARATIONS_ALONE | LEAVES_OUT);
+        let from = (owed & WALK_PLACE).saturating_sub(1) as usize;
+        #[cfg(feature = "interest-answer")]
+        let pace = self.slot.row().pace();
+        #[cfg(feature = "interest-answer")]
+        if let Some(pace) = &pace {
+            let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&tx.actions.clock);
+            if !tx.steps.turn_begins(now_ms, pace.interval_ms()) {
+                untold.store(owed, Ordering::Release);
+                return;
+            }
+        }
+        let again = super::replay::ToldAgain {
+            asks: owed & DECLARATIONS_ALONE == 0,
+            #[cfg(feature = "interest-answer")]
+            kinds: !(((owed & LEAVES_OUT) >> LEAVES_OUT_AT) as u8),
+            #[cfg(feature = "interest-answer")]
+            most: pace.map_or(usize::MAX, |pace| pace.burst()),
+        };
+        let stopped = super::replay::tell_group_again(tables, group, again, from, &mut |change| {
+            tell_group(told, tx, change, Telling::Again)
+        });
+        let behind = owed & NEWCOMERS;
         untold.store(
-            stopped.map_or(0, |at| at.saturating_add(1) | alone),
+            stopped.map_or(0, |at| walk_place_past(at) | marks) | behind,
             Ordering::Release,
         );
     }
@@ -6430,8 +6631,8 @@ impl<
     /// the step ended the session, whose end the look after it reads; else the session's own due,
     /// held in the row's word, no later than the group's interface is to be asked for (`Looks`), nor
     /// than the first frame its link keeps is due
-    /// (`SessionLinkActions::link_pace_due_ms`), nor than the group's tick while the group owes a
-    /// member the rest of an answer (`RowCells::owed`) or its members what it had no room for
+    /// (`SessionLinkActions::link_pace_due_ms`), nor than the group's tick (`GroupRow::tick_us`)
+    /// while the group owes a member the rest of an answer (`RowCells::owed`) or its members what it had no room for
     /// (`RowCells::untold`), which the row's next walk goes on with, or while a
     /// frame a message left open is owed a step whose try of the row's place found it held
     /// (`RowCells::owes_drive`). A link that keeps its frame for its program's room asks for no
@@ -6476,7 +6677,11 @@ impl<
         if !(self.owes_members() && !for_room || drive_owed) {
             return due_us;
         }
-        due_us.min(self.clock().now_us().saturating_add(GROUP_TICK_US))
+        #[cfg(feature = "interest-answer")]
+        let tick_us = self.row.slot.row().tick_us();
+        #[cfg(not(feature = "interest-answer"))]
+        let tick_us = GROUP_TICK_US;
+        due_us.min(self.clock().now_us().saturating_add(tick_us))
     }
 
     /// The session's clock and epoch, as a step of the group's session reads them.
@@ -6888,14 +7093,45 @@ fn ask(
 }
 
 /// The mark of a group owed the ends of rows that went alone (`RowCells::untold`): past every place
-/// of the walk of what stands.
-#[cfg(not(wz_told_at_once))]
-const ENDS_ALONE: usize = usize::MAX;
+/// of the walk of what stands, and with no mark that its members know the keys ([`KEYS_KNOWN`]).
+#[cfg(all(not(wz_told_at_once), feature = "interest-answer"))]
+const ENDS_ALONE: u32 = !KEYS_KNOWN;
+#[cfg(all(not(wz_told_at_once), not(feature = "interest-answer")))]
+const ENDS_ALONE: u32 = u32::MAX;
 
 /// The mark on the place the walk of what stands goes on from (`RowCells::untold`) of a group owed
 /// the declarations alone, and nothing the session asks (`GroupTx::owe_declarations`): a bit past
 /// every place of that walk.
-const DECLARATIONS_ALONE: usize = 1 << (usize::BITS - 1);
+const DECLARATIONS_ALONE: u32 = 1 << (u32::BITS - 1);
+
+/// Beside it: the members met since the walk under way began are owed one of their own behind it
+/// (`GroupNotes::owe_newcomers`), which goes on from no place yet.
+#[cfg(feature = "interest-answer")]
+const NEWCOMERS: u32 = 1 << (u32::BITS - 2);
+#[cfg(not(feature = "interest-answer"))]
+const NEWCOMERS: u32 = 0;
+
+/// Beside those: the kinds that walk leaves out, the bits of `InterestKinds`, as each member it is
+/// for asked for them itself.
+#[cfg(feature = "interest-answer")]
+const LEAVES_OUT: u32 = 0xf << LEAVES_OUT_AT;
+#[cfg(not(feature = "interest-answer"))]
+const LEAVES_OUT: u32 = 0;
+#[cfg(feature = "interest-answer")]
+const LEAVES_OUT_AT: u32 = u32::BITS - 6;
+
+/// The bit of those that says the key expressions are none of what the walk tells, so the members
+/// know the id of each key the group is told.
+#[cfg(feature = "interest-answer")]
+const KEYS_KNOWN: u32 = (InterestKinds::KEYEXPRS.bits() as u32) << LEAVES_OUT_AT;
+
+/// The bits of the place such a walk goes on from, past one.
+const WALK_PLACE: u32 = !(DECLARATIONS_ALONE | NEWCOMERS | LEAVES_OUT);
+
+/// The place `at` past one, as the walk's word holds it beside its marks.
+fn walk_place_past(at: usize) -> u32 {
+    u32::try_from(at).map_or(WALK_PLACE, |at| at.saturating_add(1).min(WALK_PLACE))
+}
 
 /// Tell a group `change` as it is made ([`tell_group`], `GroupTx::tells`): one the group
 /// had no room for is owed it, told again by the walk of its row (`GroupTx::owe_telling`). An end is

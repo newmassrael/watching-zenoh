@@ -1189,7 +1189,7 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
 /// added is no byte of the group's row and is read here, in no line below.
 #[cfg(all(wz_group_bytes, target_os = "linux", target_pointer_width = "64"))]
 const JOIN_PARAMETERS: usize =
-    (503 + size_of::<wz_session_core::policy::SessionPolicy>()).next_multiple_of(8);
+    (511 + size_of::<wz_session_core::policy::SessionPolicy>()).next_multiple_of(8);
 
 /// The rows of a session's arena that hold its group, and their bytes, in the one form
 /// `--no-default-features --features std,group-host,connectivity` (`wz_group_bytes`): one thread
@@ -1209,7 +1209,7 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
     assert_eq!(
         rows,
         [
-            ("group rows", 1, 10_864 + JOIN_PARAMETERS),
+            ("group rows", 1, 11_200 + JOIN_PARAMETERS),
             ("link group receive buffers", 1, 2_048),
             ("link group transmit slots", 1, 1_450),
         ],
@@ -1218,7 +1218,7 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
     let bytes: usize = rows.iter().map(|(_, count, entry)| count * entry).sum();
     assert_eq!(
         bytes,
-        14_362 + JOIN_PARAMETERS,
+        14_698 + JOIN_PARAMETERS,
         "the bytes of the group's rows"
     );
 }
@@ -1227,6 +1227,12 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
 /// `the_rows_of_a_sessions_group_take_these_bytes`, the three held apart first, and their sum:
 /// the line the holders, folded into one row, are held to. Turned red by a holder that grows or
 /// shrinks, which moves this line with the commit that moves it.
+///
+/// What each takes beside its first needs: a join's facts, 32 for the address the group is sent to
+/// from, which a link laid again on another device changes under the session's lock alone; the
+/// session's place, 8 for when the JOIN owed to the members met leaves, which the step's due is made
+/// of with no look at the table; the member table, 8 a row for what a member's node declared and is
+/// to say again after a loss, and 40 beside them for when the group is asked and answered.
 #[cfg(all(wz_group_bytes, target_os = "linux", target_pointer_width = "64"))]
 #[test]
 fn the_holders_of_a_sessions_group_take_these_bytes() {
@@ -1234,22 +1240,22 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
     assert_eq!(
         held,
         [
-            ("group row", 10_864 + JOIN_PARAMETERS),
-            ("read slot", 64),
-            ("send part", 24),
+            ("group row", 11_200 + JOIN_PARAMETERS),
+            ("read slot", 88),
+            ("send part", 64),
             ("join", 8),
-            ("session place", 136),
-            ("join row", 144 + JOIN_PARAMETERS),
+            ("session place", 144),
+            ("join row", 176 + JOIN_PARAMETERS),
             ("join parameters", JOIN_PARAMETERS),
-            ("join facts", 64),
+            ("join facts", 96),
             ("row cells", 80),
-            ("member table", 10_112),
+            ("member table", 10_408),
             ("member buffers", 48),
             ("plan", 352),
         ]
     );
     let apart: usize = held[..3].iter().map(|(_, bytes)| bytes).sum();
-    assert_eq!(apart, 10_952 + JOIN_PARAMETERS, "the three held apart");
+    assert_eq!(apart, 11_352 + JOIN_PARAMETERS, "the three held apart");
 }
 
 /// The rows of the ports a session listens on lie in its arena, laid out with the open's holds
@@ -3603,7 +3609,7 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             // The table holds what the links claim at once.
             assert_eq!(ours.count, chains_of(1));
             chains_of(faces + handshakes)
-        } else if ["room places", "face rows"].contains(&theirs.part()) {
+        } else if ["room places", "link rows"].contains(&theirs.part()) {
             // Its dial role's face holds a place all the same, first, beside the faces'.
             ours.count * (1 + faces)
         } else if theirs.part() == "read waits" {
@@ -5282,7 +5288,7 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
     });
     let plan = sim_plan(&config).expect("lays an arena out");
     let sets = plan.face_sets();
-    let places = row(&plan, "face rows");
+    let places = row(&plan, "link rows");
     assert_eq!(places.count, sets, "a row for each place");
     let span = |bytes| wz_session_core::bounded::Arena::span(bytes).expect("within the space");
     assert_eq!(places.entry_bytes, span(SimEngine::FACE_ROW_BYTES));

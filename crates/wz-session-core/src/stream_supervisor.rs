@@ -147,6 +147,8 @@ const HAS_VALUE: u8 = 1 << 6;
 /// Why a supervisor could not be made over the storage it was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreateRefused {
+    /// More slots than the streams the table is lent: the rest could hold none.
+    TooManySlots,
     /// The start delay is longer than [`MAX_TIMEOUT_TICKS`].
     DelayOutOfRange,
     /// Under [`Notify::LastValue`], a value cell of 0 bytes: no payload could be kept.
@@ -163,7 +165,7 @@ pub enum CreateRefused {
 pub enum AddRefused {
     /// The period or the factor is 0, or their product is longer than [`MAX_DEADLINE_TICKS`].
     DeadlineOutOfRange,
-    /// The table holds as many streams as its storage or the streams it was lent.
+    /// The table holds as many streams as its storage has slots.
     Full,
 }
 
@@ -225,7 +227,6 @@ pub struct StreamSupervisor<'a> {
     slots: &'a mut [StreamSlot],
     values: &'a mut [u8],
     cell: usize,
-    capacity: usize,
     count: usize,
     engine: StreamActivationMachine<ActivationBinding>,
     start_delay: u32,
@@ -240,9 +241,9 @@ impl<'a> StreamSupervisor<'a> {
     /// cut into cells of `value_cell` bytes, one per stream. It judges nothing until
     /// `start_delay` ticks after the first poll that has a clock, and the condition holds until
     /// the application says otherwise. Under [`Notify::StatusOnly`] `values` and `value_cell`
-    /// are not read, and may be empty and 0. It holds at most `streams`, the rows its creator lends
-    /// it from the runtime's `E2E_SUPERVISED_STREAMS` (`crate::process_limits::ProcessRows`),
-    /// whatever the storage holds beyond them.
+    /// are not read, and may be empty and 0. It holds a stream per slot, and `slots` are at most
+    /// `streams`, the rows its creator lends it from the runtime's `E2E_SUPERVISED_STREAMS`
+    /// (`crate::process_limits::ProcessRows`).
     pub fn new(
         slots: &'a mut [StreamSlot],
         values: &'a mut [u8],
@@ -254,7 +255,9 @@ impl<'a> StreamSupervisor<'a> {
         if start_delay > MAX_TIMEOUT_TICKS {
             return Err(CreateRefused::DelayOutOfRange);
         }
-        let capacity = slots.len().min(streams);
+        if slots.len() > streams {
+            return Err(CreateRefused::TooManySlots);
+        }
         let cell = match notify {
             Notify::StatusOnly => 0,
             Notify::LastValue => {
@@ -264,7 +267,7 @@ impl<'a> StreamSupervisor<'a> {
                 if u32::try_from(value_cell).is_err() {
                     return Err(CreateRefused::ValueCellTooLarge);
                 }
-                match capacity.checked_mul(value_cell) {
+                match slots.len().checked_mul(value_cell) {
                     Some(need) if values.len() >= need => value_cell,
                     _ => return Err(CreateRefused::ValueStorageShort),
                 }
@@ -285,7 +288,6 @@ impl<'a> StreamSupervisor<'a> {
             slots,
             values,
             cell,
-            capacity,
             count: 0,
             engine,
             start_delay,
@@ -316,9 +318,9 @@ impl<'a> StreamSupervisor<'a> {
         self.count == 0
     }
 
-    /// How many streams the table can hold: its storage, at most the streams it was lent.
+    /// How many streams the table can hold: one per slot of its storage.
     pub fn capacity(&self) -> usize {
-        self.capacity
+        self.slots.len()
     }
 
     /// What a loss carries.
@@ -338,9 +340,6 @@ impl<'a> StreamSupervisor<'a> {
         awaited: bool,
     ) -> Result<usize, AddRefused> {
         let deadline = deadline(period, factor).ok_or(AddRefused::DeadlineOutOfRange)?;
-        if self.count >= self.capacity {
-            return Err(AddRefused::Full);
-        }
         let absent = self
             .slots
             .iter()
@@ -354,7 +353,6 @@ impl<'a> StreamSupervisor<'a> {
             flags |= EXCLUDED;
         }
         let index = self.count;
-        // Below the capacity, which is at most the rows the caller lent (`new`).
         let Some(slot) = self.slots.get_mut(index) else {
             return Err(AddRefused::Full);
         };
@@ -1073,9 +1071,14 @@ mod tests {
     }
 
     #[test]
-    fn the_table_holds_at_most_the_builds_limit_whatever_the_storage() {
+    fn a_table_as_long_as_the_builds_limit_is_filled_and_a_longer_one_is_refused() {
         let mut slots = [StreamSlot::EMPTY; crate::caps::E2E_SUPERVISED_STREAMS + 1];
-        let mut supervisor = status_only(&mut slots);
+        assert_eq!(
+            StreamSupervisor::new(&mut slots, &mut [], 0, 0, Notify::StatusOnly, BUILD_STREAMS)
+                .err(),
+            Some(CreateRefused::TooManySlots)
+        );
+        let mut supervisor = status_only(&mut slots[1..]);
         assert_eq!(supervisor.capacity(), crate::caps::E2E_SUPERVISED_STREAMS);
         for _ in 0..crate::caps::E2E_SUPERVISED_STREAMS {
             supervisor.add(10, 1, 1, false).unwrap();
@@ -1084,29 +1087,27 @@ mod tests {
         assert_eq!(supervisor.len(), crate::caps::E2E_SUPERVISED_STREAMS);
     }
 
-    /// A runtime that lends fewer streams than the storage holds: the table holds that many, and
-    /// the next is refused as a full table with nothing added.
+    /// A runtime that lends fewer streams than the storage has slots refuses the storage, whatever
+    /// it keeps, and takes as many slots as it lends: a full table so means a full storage alone.
+    /// Turned red by a table cut to the streams lent.
     #[test]
-    fn the_table_holds_the_streams_it_was_lent_whatever_the_storage() {
-        let mut slots = [StreamSlot::EMPTY; 4];
-        let mut supervisor =
-            StreamSupervisor::new(&mut slots, &mut [], 0, 0, Notify::StatusOnly, 2).unwrap();
-        assert_eq!(supervisor.capacity(), 2);
-        assert_eq!(supervisor.add(10, 1, 1, false), Ok(0));
-        assert_eq!(supervisor.add(10, 1, 1, false), Ok(1));
-        assert_eq!(supervisor.add(10, 1, 1, false), Err(AddRefused::Full));
-        assert_eq!(supervisor.len(), 2);
-        assert_eq!(supervisor.stream_errors(2), None);
-    }
-
-    /// Under last-value the value area is needed for the streams lent, not for all the storage.
-    #[test]
-    fn the_value_area_is_needed_for_the_streams_lent() {
-        let mut slots = [StreamSlot::EMPTY; 4];
-        let mut values = [0u8; 8];
-        let supervisor =
-            StreamSupervisor::new(&mut slots, &mut values, 4, 0, Notify::LastValue, 2).unwrap();
-        assert_eq!(supervisor.capacity(), 2);
+    fn a_table_longer_than_the_streams_it_was_lent_is_refused() {
+        let mut slots = [StreamSlot::EMPTY; 3];
+        let mut values = [0u8; 12];
+        for notify in [Notify::StatusOnly, Notify::LastValue] {
+            assert_eq!(
+                StreamSupervisor::new(&mut slots, &mut values, 4, 0, notify, 2).err(),
+                Some(CreateRefused::TooManySlots)
+            );
+            let mut supervisor =
+                StreamSupervisor::new(&mut slots[..2], &mut values, 4, 0, notify, 2).unwrap();
+            assert_eq!(supervisor.capacity(), 2);
+            assert_eq!(supervisor.add(10, 1, 1, false), Ok(0));
+            assert_eq!(supervisor.add(10, 1, 1, false), Ok(1));
+            assert_eq!(supervisor.add(10, 1, 1, false), Err(AddRefused::Full));
+            assert_eq!(supervisor.len(), 2);
+            assert_eq!(supervisor.stream_errors(2), None);
+        }
     }
 
     #[test]
