@@ -7823,6 +7823,141 @@ fn a_late_sample_is_told_from_its_publishers_life_before_once_the_new_one_went_o
     }
 }
 
+/// A sample an answer of a history lost while the room was full is asked for again before what follows it
+/// goes on, wherever in the answer it was: handed on where another answer has it, and counted once where
+/// none does. Turned red by letting a sample go on for the room that came after a loss
+/// (`Held::first_answered`), or by forgetting the loss of one admitted again as room was made
+/// (`State::comes_again`).
+#[test]
+fn a_sample_a_history_lost_is_asked_for_again_where_its_answers_fill_the_room() {
+    const PUT: u8 = 60;
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    // What each answer lost, the last of them each after it, whether none has that, and the count.
+    let cells: [(&str, &[&[u8]], bool, u64); 10] = [
+        ("nothing", &[&[]], false, 0),
+        ("an early one", &[&[3], &[]], false, 0),
+        ("one as the room fills", &[&[30], &[]], false, 0),
+        ("one past the room", &[&[57], &[]], false, 0),
+        // The third brings nothing new and what it lost was let go of, so it counts, before the
+        // samples let go of are asked for and all come: no more than one too many.
+        ("another each", &[&[3], &[30], &[57], &[]], false, 1),
+        ("two, then one of them", &[&[3, 57], &[57], &[]], false, 0),
+        ("an early one, by all", &[&[3]], true, 1),
+        ("one as the room fills, by all", &[&[30]], true, 1),
+        ("one past the room, by all", &[&[57]], true, 1),
+        (
+            "an early one, and another by all",
+            &[&[3, 57], &[57]],
+            true,
+            1,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, lost, by_all, short) in cells {
+        counting_in(64 * 1024, &options, |script, delivered, losses| {
+            let mut asked = 0;
+            while script.get_count() > asked {
+                assert!(asked < 12, "{name}: it is asked for with no end");
+                let since = {
+                    let gets = script.gets.lock().unwrap();
+                    wz_session_core::selector_params::param_value(&gets[asked].parameters, "_since")
+                        .map_or(0, |since| since.parse::<u64>().expect("a time"))
+                };
+                let lost = lost[asked.min(lost.len() - 1)];
+                let (mut after, mut end) = (false, GetOutcome::Answered);
+                for v in (1..=PUT).filter(|&v| u64::from(v) << 32 >= since) {
+                    if lost.contains(&v) {
+                        (after, end) = (true, GetOutcome::HoledEarlier);
+                        continue;
+                    }
+                    let mut reply = stamped(v);
+                    if let InboundReplyBody::Put { payload, .. } = &mut reply.body {
+                        *payload = RxBytes::from(vec![v; 2000]);
+                    }
+                    script.reply_after(asked, &reply, core::mem::take(&mut after));
+                }
+                script.calling(asked, 0).note_end(end);
+                script.end_leg(asked, 0);
+                asked += 1;
+            }
+            let none_has = lost[lost.len() - 1];
+            assert_eq!(by_all, !none_has.is_empty(), "CONTROL: {name}");
+            let all: Vec<u8> = (1..=PUT).filter(|v| !none_has.contains(v)).collect();
+            let heard = delivered.lock().unwrap();
+            let counted = losses.load(Ordering::SeqCst);
+            if *heard != all || counted != short {
+                let missing: Vec<u8> = (1..=PUT).filter(|v| !heard.contains(v)).collect();
+                wrong.push(format!(
+                    "{name}: {counted}, without {missing:?}, asked {asked}"
+                ));
+            }
+        });
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Two histories out at once, whose answers come among each other: together whole they count nothing, and
+/// what neither brought is one.
+#[test]
+fn two_histories_at_once_count_one_for_what_neither_brought() {
+    type Part = &'static [(u8, bool)];
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let cells: [(&str, Part, Part, u64); 3] = [
+        (
+            "whole in parts",
+            &[(1, false), (3, true)],
+            &[(1, false), (2, false), (3, false)],
+            0,
+        ),
+        (
+            "one lost by both",
+            &[(1, false), (3, true)],
+            &[(1, false), (3, true)],
+            1,
+        ),
+        (
+            "the first lost by both",
+            &[(2, true), (3, false)],
+            &[(2, true), (3, false)],
+            1,
+        ),
+    ];
+    for (name, first, second, short) in cells {
+        counting_in(1024 * 1024, &options, |script, delivered, losses| {
+            for now in (100..60_000).step_by(100) {
+                if script.get_count() < 2 {
+                    silence_comes(script, now);
+                }
+            }
+            assert_eq!(script.gets_out().count(), 2, "CONTROL: {name}: two are out");
+            for at in 0..first.len().max(second.len()) {
+                for (get, of) in [(0, first), (1, second)] {
+                    if let Some(&(v, after)) = of.get(at) {
+                        script.reply_after(get, &stamped(v), after);
+                    }
+                }
+            }
+            let mut asked = 0;
+            while script.get_count() > asked {
+                assert!(asked < 12, "{name}: it is asked for with no end");
+                if asked >= 2 {
+                    for &(v, after) in second {
+                        script.reply_after(asked, &stamped(v), after);
+                    }
+                }
+                script.calling(asked, 0).note_end(GetOutcome::HoledEarlier);
+                script.end_leg(asked, 0);
+                asked += 1;
+            }
+            let mut all: Vec<u8> = first.iter().chain(second).map(|&(v, _)| v).collect();
+            all.sort_unstable();
+            all.dedup();
+            assert_eq!(*delivered.lock().unwrap(), all, "{name}");
+            assert_eq!(losses.load(Ordering::SeqCst), short, "{name}");
+        });
+    }
+}
+
 /// Where a subscriber is behind its publisher, the samples put behind the first of an answer fill the
 /// hold-back and are in the cache's next. What went for the room is asked for from there on, and each sample is
 /// handed on once and in its order, no one of them brought over the link more than twice: live, and by one
