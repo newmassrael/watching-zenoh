@@ -492,7 +492,7 @@ fn the_replies_refused_of_a_query_move_and_go_with_its_row() {
 /// keeps and of one whose Final is owed alike, and those of another link's stay to be made again. The
 /// CONTROL is a link refused none. Turned red by a count of one link's queries alone that are owed a
 /// Final, or by one that leaves what it counted to be counted again.
-#[cfg(feature = "link-loss-count")]
+#[cfg(all(feature = "link-loss-count", feature = "query-reply-err"))]
 #[test]
 fn the_replies_refused_of_a_link_are_counted_once_as_it_ends() {
     let mut holds = holds(3);
