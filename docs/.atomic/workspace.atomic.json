@@ -5702,6 +5702,31 @@
         "A blocking put beside a full group and a full link waits its limit twice; the repair lands after this.",
         "A session whose open returned before its links may bring its first link up one wait of the reader late; no call that meets it is known."
       ]
+    },
+    "Round 8546": {
+      "decision_summary": "The release commit moves once more, for large values two Windows programs lose right after they meet.\n\nA group's receive buffer was the host's default unless its locator stated one. Winsock's default is 65,536 bytes, measured full at 28 datagrams of 1,441 bytes. Two members that each put 60,000 bytes as they meet overran it while the reader was held for some milliseconds: 12 of 384 values were lost, and none of 384 by the release candidate before. Where the locator states no receive buffer, the joined socket is now asked to hold two of the longest message a session rejoins, each byte counted twice for what a host charges beside a datagram. A larger default stays, a refusal or a lower bound ends no open, and a stated buffer is the one held. Nothing else enters.",
+      "changes_bullets": [
+        "crates/wz-runtime-posix/src/multicast.rs: GROUP_RECEIVE_BYTES and widen_receive, asked as a link's sockets are laid",
+        "crates/wz-runtime-posix/src/group.rs: MulticastSocket::ask_receive_buffer, which asks nothing where a host does not provide it",
+        "crates/wz-runtime-posix/src/net.rs and src/windows/net.rs, src/windows/group.rs: the ask on each host's socket, its answer passed over"
+      ],
+      "verification_bullets": [
+        "A joined socket is widened to what is asked, or to what its host allows, and never narrowed; the test turns red by a socket left on a smaller default, by one that loses a larger one, and by a refusal that changes what it holds.",
+        "The Linux tests of the delivered forms pass at the repair: the engine's 3,125 with threads and 2,342 with one, the C ABI's 1,850 and 1,609.",
+        "The packages built for 32-bit and for 64-bit Windows pass their own programs, 37 each.",
+        "Linux, measured: a default of 212,992 bytes becomes 2,400,000 as the kernel tells it, and 500 idle sockets take no more kernel memory.",
+        "Windows, two nodes that put 60,000 bytes at once as they meet, the two kept apart by turns on one idle machine: 0 of 512 lost with 1,200,000 bytes asked, 15 of 512 with the default.",
+        "Linux, the delivered form: 0 of 38,400 lost where 705 of 1,600 were before; a system whose bound is 212,992 gives 425,984 and still loses."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A blocking put beside a full group and a full link waits its limit twice; the repair lands after this.",
+        "A session whose open returned before its links may bring its first link up one wait of the reader late; no call that meets it is known.",
+        "The reader of a group waits for the send place a large put holds as it answers a member just met; the repair is being made, and a wide buffer covers the wait.",
+        "A Linux system whose net.core.rmem_max is 212,992 bytes still loses large values two members put at once: it gives no wider buffer."
+      ]
     }
   },
   "inventory_entries": {
