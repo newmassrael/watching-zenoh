@@ -1172,6 +1172,12 @@ impl<F: CellFlag> OwnBuf<F> {
         &self.bytes
     }
 
+    /// What was written in the buffer, to write it anew.
+    #[cfg(any(test, feature = "reassembly"))]
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
+        &mut self.bytes
+    }
+
     /// The room left after what was written: the table's length, which the buffer took room for
     /// when it was claimed or, in a growing table, grows to, less what was written.
     #[cfg(any(test, feature = "reassembly"))]

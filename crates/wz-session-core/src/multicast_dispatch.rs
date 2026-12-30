@@ -5696,12 +5696,16 @@ pub(crate) trait MemberChains<X> {
         face: crate::driver_loop::ChainFace<'_>,
         sink: &mut F,
     );
-    /// Where what a node declares before its JOIN is heard is kept, where these chains have a place
-    /// for it: the Router's have none.
+    /// What is kept of the nodes whose JOINs were not heard yet, `None` where nothing is; with
+    /// `borrow`, in a chain buffer borrowed for it where there is none, `None` where none can be. The
+    /// Router lends none.
     #[cfg(wz_keeps_unmet)]
-    fn unmet(&mut self) -> Option<&mut crate::unmet::Unmet> {
+    fn unmet(&mut self, _borrow: bool) -> Option<crate::unmet::Unmet<'_>> {
         None
     }
+    /// Give the place [`Self::unmet`] borrowed back where nothing is left in it.
+    #[cfg(wz_keeps_unmet)]
+    fn settle_unmet(&mut self) {}
 }
 
 #[cfg(all(
@@ -5852,16 +5856,23 @@ impl<X, R: MemberChains<X>, O: MemberChains<X>> MemberChains<X>
     }
 
     #[cfg(wz_keeps_unmet)]
-    fn unmet(&mut self) -> Option<&mut crate::unmet::Unmet> {
+    fn unmet(&mut self, borrow: bool) -> Option<crate::unmet::Unmet<'_>> {
         match self {
             Self::Router(_) => None,
-            Self::Own(own) => own.unmet(),
+            Self::Own(own) => own.unmet(borrow),
+        }
+    }
+
+    #[cfg(wz_keeps_unmet)]
+    fn settle_unmet(&mut self) {
+        if let Self::Own(own) = self {
+            own.settle_unmet();
         }
     }
 }
 
-// No deadline: a member's partial message waits for its next fragment, or for its gate to clear
-// it, as zenoh-pico's does.
+// No deadline of a chain: a member's partial message waits for its next fragment, or for its gate to
+// clear it, as zenoh-pico's does. What waits for a JOIN has one.
 #[cfg(all(
     feature = "reassembly",
     feature = "storage-profile",
@@ -5890,6 +5901,8 @@ where
         _now_ms: u64,
         _on_event: &mut F,
     ) {
+        #[cfg(wz_keeps_unmet)]
+        self.outlive_unmet(_now_ms);
     }
 
     fn stage<'f>(
@@ -5987,8 +6000,17 @@ where
     }
 
     #[cfg(wz_keeps_unmet)]
-    fn unmet(&mut self) -> Option<&mut crate::unmet::Unmet> {
-        Some(&mut self.unmet)
+    fn unmet(&mut self, borrow: bool) -> Option<crate::unmet::Unmet<'_>> {
+        if borrow {
+            self.borrow_unmet()
+        } else {
+            crate::face_rejoin::MemberRejoin::unmet(self)
+        }
+    }
+
+    #[cfg(wz_keeps_unmet)]
+    fn settle_unmet(&mut self) {
+        crate::face_rejoin::MemberRejoin::settle_unmet(self);
     }
 }
 
