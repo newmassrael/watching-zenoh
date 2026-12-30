@@ -5525,7 +5525,7 @@ mod tests {
                 .lend_span(Some(limits.key_arena_bytes()))?;
             let keys = crate::region::StateRegion::place(block.0, &limits, app_rows, blocks);
             let registry = crate::region::StateRegion::registry_at(block.0);
-            lend_peer_pools(arena.arena_mut(), keys, peers.pools)?;
+            lend_peer_pools(arena.arena_mut(), keys, peers.pools, faces == 1)?;
             let sets = Sets::reserved(
                 arena.arena_mut(),
                 keys,

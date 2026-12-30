@@ -1007,8 +1007,6 @@ struct ChainHead {
     shared: u16,
     /// How many times what is left of those slots one chain may hold of them ([`Self::lends`]).
     weight: u16,
-    /// Whether the slots are one owner's alone ([`ChainSlots::alone`]).
-    alone: bool,
 }
 
 impl ChainHead {
@@ -1182,27 +1180,20 @@ impl ChainSlots {
                 touched: 0,
                 shared: rows.min(MAX_SLOTS) as u16,
                 weight: u16::MAX,
-                alone: true,
             });
         }
         Self { base: head }
     }
 
     /// Let the chains take at most `shared` slots past what the table keeps for each of them, one
-    /// chain fewer than `weight` times what is left of them ([`Self::take`]), `alone` where the slots
-    /// are one owner's; every slot of the table until this is said.
+    /// chain fewer than `weight` times what is left of them ([`Self::take`]); every slot of the table
+    /// until this is said.
     #[cfg(feature = "peer-row-pools")]
-    pub(crate) fn share(self, shared: usize, weight: u16, alone: bool) {
+    pub(crate) fn share(self, shared: usize, weight: u16) {
         self.with(|head| {
             head.shared = shared.min(MAX_SLOTS) as u16;
             head.weight = weight;
-            head.alone = alone;
         });
-    }
-
-    /// Whether the slots are one owner's, which leaves them to no other.
-    pub(crate) fn alone(self) -> bool {
-        self.with(|head| head.alone)
     }
 
     /// Leave the slots to be committed as one is first made, as `late` says.

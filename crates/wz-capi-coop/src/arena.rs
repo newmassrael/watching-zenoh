@@ -3047,6 +3047,14 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         self.session.face_sets.get()
     }
 
+    /// Whether the session holds one face, a link's, so no other peer comes beside its peer: not where
+    /// it joins a group, whose members come and go and whose face lies past a first place of its own
+    /// ([`places_of`]).
+    #[cfg(wz_face_spans)]
+    pub(crate) fn lone_peer(&self) -> bool {
+        self.face_sets() == 1
+    }
+
     /// The stores of unsent replies the arena lends, one for each set of face tables but its groups'
     /// (`engine::owed::LinkStores`): a group drops the reply its socket refuses, and holds none.
     #[cfg(wz_replies_by_link)]

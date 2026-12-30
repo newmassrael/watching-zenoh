@@ -1030,18 +1030,21 @@ impl PeerPoolRows {
 /// directory of where they lie, which `keys`, the session's key arena, names from then on and every
 /// table of every face reaches its rows through; then the pools' heads side by side, all that is
 /// written of the pools here; then their rows (the aliases', the declarations' and the
-/// interests'). Refused, what was lent so far going back with the arena, when the arena has not the
-/// room or a count is past what a pool names. Nothing to lend without `peer-row-pools`, whose
-/// tables keep what the peers write inline.
+/// interests'). `lone`: one peer's tables are all that share them, and no other peer comes beside it
+/// while the session stands, so it is lent every row; one of several, and each member of a group,
+/// leaves some of them to the others ([`crate::row_pool`]). Refused, what was lent so far going back
+/// with the arena, when the arena has not the room or a count is past what a pool names. Nothing to
+/// lend without `peer-row-pools`, whose tables keep what the peers write inline.
 #[cfg(feature = "peer-row-pools")]
 pub fn lend_peer_pools(
     arena: &mut Arena,
     keys: KeySpace,
     rows: PeerPoolRows,
+    lone: bool,
 ) -> Result<(), LendRefused> {
     let at = arena.lend_span(Some(DIRECTORY_SPAN))?;
     // SAFETY: the span was just lent, to this alone, of the arena's memory.
-    unsafe { lend_rows_named_at(at, arena, keys, rows, None) }
+    unsafe { lend_rows_named_at(at, arena, keys, rows, lone, None) }
 }
 
 /// [`lend_peer_pools`] with its directory and the pools' heads written at `at` and the rows alone
@@ -1058,6 +1061,7 @@ unsafe fn lend_rows_named_at(
     arena: &mut Arena,
     keys: KeySpace,
     rows: PeerPoolRows,
+    lone: bool,
     beside: Option<core::ptr::NonNull<u8>>,
 ) -> Result<(), LendRefused> {
     // The directory holds each pool at its slot's place, the places in the slots' order.
@@ -1111,12 +1115,12 @@ unsafe fn lend_rows_named_at(
                 };
                 head = head.add(HEAD);
                 // The rows past those each pool keeps for each table.
-                let (shared, kept) = match place {
-                    0 => (rows.shared_aliases, rows.aliases),
-                    1 | 2 => (rows.shared_decls, rows.remote_decls),
-                    _ => (rows.shared_interests, rows.interests),
+                let shared = match place {
+                    0 => rows.shared_aliases,
+                    1 | 2 => rows.shared_decls,
+                    _ => rows.shared_interests,
                 };
-                space.share(shared, kept);
+                space.share(shared, lone);
                 space
             },
         };
@@ -1142,12 +1146,13 @@ pub fn lend_peer_pools(
     arena: &mut Arena,
     keys: KeySpace,
     rows: PeerPoolRows,
+    lone: bool,
 ) -> Result<(), LendRefused> {
-    let _ = (arena, keys, rows);
+    let _ = (arena, keys, rows, lone);
     Ok(())
 }
 
-/// [`lend_peer_pools`] in `laid`, where the plan the arena was reserved by laid the pools `rows`
+/// [`lend_peer_pools`] of `lone` in `laid`, where the plan the arena was reserved by laid the pools `rows`
 /// states out: the directory and the pools' heads at `directory`, of the bytes
 /// [`PeerPoolRows::directory_bytes`] counts, and the rows in the `bytes` at `at`, which
 /// [`PeerPoolRows::laid_bytes`] of `beside` does, so what an open writes lies apart from the rows it
@@ -1166,6 +1171,7 @@ pub fn lay_peer_pools(
     keys: KeySpace,
     rows: PeerPoolRows,
     beside: bool,
+    lone: bool,
 ) {
     debug_assert!(
         rows.laid_bytes(beside).is_some_and(|whole| whole <= bytes),
@@ -1181,7 +1187,7 @@ pub fn lay_peer_pools(
     let lent = unsafe {
         let end = beside.then(|| laid.span(at, bytes).add(bytes));
         let mut apart = laid.arena_at(at, bytes.saturating_sub(under));
-        lend_rows_named_at(named, &mut apart, keys, rows, end)
+        lend_rows_named_at(named, &mut apart, keys, rows, lone, end)
     };
     debug_assert!(lent.is_ok(), "the span its plan laid out holds the pools");
 }
@@ -1236,8 +1242,9 @@ pub fn lay_peer_pools(
     keys: KeySpace,
     rows: PeerPoolRows,
     beside: bool,
+    lone: bool,
 ) {
-    let _ = (laid, directory, at, bytes, keys, rows, beside);
+    let _ = (laid, directory, at, bytes, keys, rows, beside, lone);
 }
 
 /// What each pool `keys`, a session's key arena, names holds now; `None` where the session lent
@@ -2258,6 +2265,7 @@ mod lent_tests {
             &mut arena(rows.arena_bytes().expect("small pools")),
             keys,
             rows,
+            true,
         )
         .expect("the arena is the pools' span");
     }
@@ -2285,7 +2293,7 @@ mod lent_tests {
         // SAFETY: `bytes` bytes of blocks aligned to `ARENA_ALIGN`, leaked and used by nothing
         // else.
         let mut arena = unsafe { Arena::over(base, bytes) };
-        lend_peer_pools(&mut arena, keys(1024), rows).expect("the arena is the pools' span");
+        lend_peer_pools(&mut arena, keys(1024), rows, false).expect("the arena is the pools' span");
         assert_eq!(arena.high_water(), bytes, "every byte is lent");
         let written = rows.directory_bytes().expect("a small directory");
         // SAFETY: the bytes lie in the memory above and nothing writes them meanwhile.
@@ -2331,7 +2339,15 @@ mod lent_tests {
             // SAFETY: the pools' two spans lie inside the arena, apart, and are laid once.
             let laid = unsafe { Laid::over(&arena, blocks * ARENA_ALIGN) };
             let space = keys(1024);
-            lay_peer_pools(&laid, directory, (At::START, bytes), space, rows, beside);
+            lay_peer_pools(
+                &laid,
+                directory,
+                (At::START, bytes),
+                space,
+                rows,
+                beside,
+                false,
+            );
             let from = laid.span(At::START, bytes + ARENA_ALIGN);
             // SAFETY: the bytes lie in the arena, zero as it was taken, and nothing writes them here.
             let unwritten =
@@ -2430,6 +2446,7 @@ mod lent_tests {
             &mut arena(rows.arena_bytes().expect("small pools")),
             keys,
             rows,
+            false,
         )
         .expect("the arena is the pools' span");
         let mut faces = faces_sharing(2, keys);
@@ -2528,6 +2545,7 @@ mod lent_tests {
                 &mut arena(rows.arena_bytes().expect("small pools")),
                 keys,
                 rows,
+                peers == 1,
             )
             .expect("the arena is the pools' span");
             let mut faces = faces_sharing(peers, keys);
@@ -2550,9 +2568,9 @@ mod lent_tests {
         assert!(held[1] > OWN_ROWS, "{held:?}");
     }
 
-    /// A member of a group that declares all it can of a kind leaves some of the rows the peers share,
-    /// so another that declares after it is kept what it says, in the group's one table and beside a
-    /// link. Turned red by a table whose members are lent rows as one peer (`RawRows::past_of_one`): the
+    /// A member of a group that declares all it can of a kind, alone there, leaves some of the rows
+    /// the peers share, so another that declares after it is kept what it says, in the group's one table.
+    /// Turned red by a table whose members are lent rows as one peer (`RawRows::past_of_one`): the
     /// second is refused its first.
     #[cfg(all(
         feature = "alloc",
@@ -2574,7 +2592,7 @@ mod lent_tests {
         let rows = PeerPoolRows {
             aliases: 1,
             shared_aliases: 0,
-            remote_decls: 2 * OWN_ROWS,
+            remote_decls: OWN_ROWS,
             shared_decls: SHARED,
             interests: 1,
             shared_interests: 0,
@@ -2583,9 +2601,10 @@ mod lent_tests {
             &mut arena(rows.arena_bytes().expect("small pools")),
             keys,
             rows,
+            false,
         )
         .expect("the arena is the pools' span");
-        let mut faces = faces_sharing(2, keys);
+        let mut faces = faces_sharing(1, keys);
         let group = &mut faces[0];
         let mut table = RemoteSubscribers::default();
         let mut declare_all = |member: u64| {
@@ -2623,7 +2642,8 @@ mod lent_tests {
         };
         let bytes = rows.arena_bytes().expect("small pools");
         let space = keys(1024);
-        lend_peer_pools(&mut arena(bytes), space, rows).expect("the arena is the pools' span");
+        lend_peer_pools(&mut arena(bytes), space, rows, false)
+            .expect("the arena is the pools' span");
         let counts = peer_pool_counts(space).expect("the pools were lent");
         let repeats = if cfg!(feature = "alloc") { 12 } else { 0 };
         let interests = if cfg!(all(
@@ -2649,7 +2669,7 @@ mod lent_tests {
             "every pool has a head"
         );
         assert!(
-            lend_peer_pools(&mut arena(bytes - ARENA_ALIGN), keys(1024), rows).is_err(),
+            lend_peer_pools(&mut arena(bytes - ARENA_ALIGN), keys(1024), rows, false).is_err(),
             "an arena a span short of the plan is refused"
         );
     }
@@ -3745,6 +3765,7 @@ mod lent_tests {
             &mut arena(shared.arena_bytes().expect("a pool's most rows")),
             keys,
             shared,
+            true,
         )
         .expect("the arena is the pools' span");
         let mut tables = PeerTables::<Lent>::lent(
