@@ -4476,6 +4476,17 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         self.actions.step_writes();
     }
 
+    /// When the first frame the group's link keeps is due, on the session's clock in microseconds,
+    /// through the row's send place its caller holds.
+    #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
+    pub(super) fn kept_due(&self) -> KeptDue {
+        self.actions
+            .link_pace_due_ms()
+            .map_or(KeptDue::Nothing, |kept_ms| {
+                KeptDue::At(kept_ms.saturating_mul(1000))
+            })
+    }
+
     /// Send what the link keeps that came due, and a frame a message left open: ahead of the group's
     /// own sends, through the row's send place its caller holds. None is owed after it.
     fn drive_held(&self) {
@@ -6586,6 +6597,22 @@ impl<C: ClockSource + 'static> GroupClock<'_, C> {
     }
 }
 
+/// When the first frame a group's link keeps for its pacing, or for its socket's room, is due, as
+/// the tail of a walk finds it (`Session::group_step`). What the link keeps is moved by every send
+/// on the group, so it is read through the row's send place alone.
+#[derive(Clone, Copy)]
+#[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
+pub(super) enum KeptDue {
+    /// The link keeps none.
+    Nothing,
+    /// On the session's clock in microseconds, `NO_DUE` for one that waits for the program's room.
+    At(u64),
+    /// Another holder has the place: a send that leaves a frame kept has the row due itself
+    /// (`GroupTx::arm_row`), and one that leaves it as it was, the lease's thread among them, does
+    /// not, so the row is due again within its tick.
+    Held,
+}
+
 /// The read slot of a group (`docs/c-abi-architecture.md` 8.8): the group's session, in the
 /// place its read steps it, and what that read notes each event against before it is handed out.
 /// It lies apart from the group's face, which the session's state holds, so that the read steps
@@ -7026,24 +7053,35 @@ impl<
         self.notes().owes_members()
     }
 
+    /// Whether the group's link keeps a frame, whose due is then read through the row's send place
+    /// (`Session::group_kept_due`) for [`Self::due_us`]: asked with nothing of the place held.
+    #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
+    pub(super) fn keeps_frame(&self) -> bool {
+        (self.place().transport.as_ref())
+            .is_some_and(|transport| transport.actions.link_keeps_paced())
+    }
+
     /// When the row is next due after a step of the session the slot holds, on the session's clock
     /// in microseconds, as a link's walk leaves its pump due (`Session::group_step`): at once where
     /// the step ended the session, whose end the look after it reads; else the session's own due,
     /// held in the row's word, no later than the group's interface is to be asked for (`Looks`), nor
-    /// than the first frame its link keeps is due
-    /// (`SessionLinkActions::link_pace_due_ms`), nor than the group's tick (`GroupRow::tick_us`)
+    /// than the first frame its link keeps is due (`kept`), nor than the group's tick (`GroupRow::tick_us`)
     /// while the group owes a member the rest of an answer (`RowCells::owed`) or its members what it had no room for
     /// (`RowCells::untold`), which the row's next walk goes on with, or while a
     /// frame a message left open is owed a step whose try of the row's place found it held
-    /// (`RowCells::owes_drive`). A link that keeps its frame for its program's room asks for no
+    /// (`RowCells::owes_drive`), or while another holder of that place keeps the due of what the link keeps
+    /// from being read ([`KeptDue::Held`]). A link that keeps its frame for its program's room asks for no
     /// time, nor does what waits behind that frame: the wait for the group's input ends at the room
     /// (`RowCells::for_room`).
-    pub(super) fn due_us(&self) -> u64 {
+    pub(super) fn due_us(
+        &self,
+        #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))] kept: KeptDue,
+    ) -> u64 {
         if self.came == Came::Ended {
             return 0;
         }
-        // SAFETY: the word lies in the group's row, which outlives the slot (`Self::due_lend`),
-        // and is read under the session's lock, which the session writes it under.
+        // SAFETY: the word lies in the group's row, which outlives the slot (`Self::due_lend`);
+        // it is atomic, so a send that lowers it meanwhile is no matter.
         let due_ms = wz_session_core::due_word::wait_due_ms(unsafe { self.row.row_due.as_ref() });
         let due_us = self
             .row
@@ -7052,19 +7090,15 @@ impl<
             .saturating_add(due_ms.saturating_mul(1000))
             .min(self.looks.due_us(self.has_refused_send()));
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
-        let kept_us = self
-            .place()
-            .transport
-            .as_ref()
-            .and_then(|transport| transport.actions.link_pace_due_ms())
-            .map(|kept_ms| kept_ms.saturating_mul(1000));
-        #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
-        let due_us = kept_us.map_or(due_us, |kept_us| due_us.min(kept_us));
+        let due_us = match kept {
+            KeptDue::At(kept_us) => due_us.min(kept_us),
+            KeptDue::Nothing | KeptDue::Held => due_us,
+        };
         // What the group had no room for goes behind what its link keeps, so the program's room is
         // what both wait for.
         #[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
         let for_room = {
-            let for_room = kept_us == Some(wz_session_core::due_word::NO_DUE);
+            let for_room = matches!(kept, KeptDue::At(wz_session_core::due_word::NO_DUE));
             (self.row.slot.row().cells().for_room).store(for_room, Ordering::Release);
             for_room
         };
@@ -7074,6 +7108,8 @@ impl<
         let drive_owed = self.row.slot.row().cells().owes_drive();
         #[cfg(not(wz_tx_coalesce))]
         let drive_owed = false;
+        #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
+        let drive_owed = drive_owed || matches!(kept, KeptDue::Held);
         if !(self.owes_members() && !for_room || drive_owed) {
             return due_us;
         }

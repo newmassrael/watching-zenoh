@@ -14439,7 +14439,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// When the first frame the link keeps for its pacing is due, in the session's milliseconds
     /// rounded up, so a turn at that millisecond finds it due: `None` where it keeps none, or the
-    /// link does not pace.
+    /// link does not pace. Asked under the hold the link's sends are made under
+    /// ([`crate::link::BoxedLinkDriver::paced_due_us`]); [`Self::link_keeps_paced`] says with none
+    /// whether there is one to ask of.
     #[cfg(feature = "fragment-pacing")]
     pub fn link_pace_due_ms(&self) -> Option<u64> {
         if !self.link.tx.is_paced() {
@@ -14447,6 +14449,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         let due_us = self.link.tx.hold()?.paced_due_us()?;
         Some(due_us.div_ceil(1_000))
+    }
+
+    /// Whether the link keeps a frame for its pacing, or for its socket's room, asked with nothing
+    /// held ([`crate::link::BoxedLinkDriver::keeps_paced`]).
+    #[cfg(feature = "fragment-pacing")]
+    pub fn link_keeps_paced(&self) -> bool {
+        self.link.tx.is_paced() && self.link.tx.hold().is_some_and(|link| link.keeps_paced())
     }
 
     /// R311jq — typed chokepoint entries: each hands its per-type body
