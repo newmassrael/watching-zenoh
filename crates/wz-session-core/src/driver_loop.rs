@@ -5593,7 +5593,7 @@ mod repeats_tests {
             #[cfg(feature = "transport-stats")]
             &mut uncounted,
         )
-        .unlent();
+        .unlent(false);
         let answer = walk_lent_repeats(&mut walk, &mut host).expect("the payload walks");
         assert_eq!(answer, (payload.len(), false));
         assert_eq!(
@@ -6097,7 +6097,7 @@ mod lending_walk_tests {
     #[test]
     fn a_payload_that_came_late_tells_its_keys_alone() {
         use wz_session_core_test_support as fx;
-        let wire = |declare: wz_codecs::declare::DeclareOwned| {
+        let wire = |declare: wz_codecs::declare::DeclareOwned<wz_codecs::Heap>| {
             declare.try_as_borrowed().expect("a view").encode_to_vec()
         };
         let declared = wire(fx::declare_envelope_decl_kexpr(fx::decl_kexpr(
