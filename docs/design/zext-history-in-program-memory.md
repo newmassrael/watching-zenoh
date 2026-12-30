@@ -144,8 +144,7 @@ other member of the bundle must then be zero.
   what went is asked for again; one publisher taken for another after a cut has the history counted as one
   that came short where the first get showed that they are two. One get alone delivers on where the notes
   have no room for more publishers; one asked after it then drops what it cannot tell, and that is counted
-  too. Once no sample came for a second, an answer's or a live one, nor was a get asked, a full
-  hold-back waits for nothing: what its fullest source holds is delivered in order, and what is live after it as it comes. The live ones wait for the last answer. One that finds no room, or an answer once the notes have
+  too. The live ones wait for the last answer. One that finds no room, or an answer once the notes have
   none, is let go of, the newest but the last first, and the history is then asked for again,
   under the subscriber's own bounds, and what was delivered is dropped as it comes, until an answer
   brings back none of what went; that is counted lost. The get names no range of time, as a cache reads

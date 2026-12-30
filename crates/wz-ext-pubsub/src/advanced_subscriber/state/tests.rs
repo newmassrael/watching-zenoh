@@ -2850,7 +2850,7 @@ fn histories_go_on_as_they_come_once_the_hold_back_is_full() {
                 ("one get", |state, answer, all| answer(state, 0, all)),
                 ("two gets at once", |state, answer, all| {
                     state.global_pending_queries += 1;
-                    state.note_get(NOW);
+                    state.note_get();
                     for at in 0..all {
                         answer(state, at, at + 1);
                         if at >= all / 4 {
@@ -2863,7 +2863,7 @@ fn histories_go_on_as_they_come_once_the_hold_back_is_full() {
                 ("cut short and asked again", |state, answer, all| {
                     answer(state, 0, all * 2 / 3);
                     state.global_pending_queries += 1;
-                    state.note_get(NOW);
+                    state.note_get();
                     let _ = state.ended_beside_others();
                     answer(state, 0, all);
                 }),
@@ -2877,7 +2877,7 @@ fn histories_go_on_as_they_come_once_the_hold_back_is_full() {
                     let unsure = !names && publishers != 1 && named.contains("cut short");
                     full_of(64, &long(0), |state, _, _| {
                         state.global_pending_queries = 1;
-                        state.note_get(NOW);
+                        state.note_get();
                         state.overflow = overflow;
                         let heard = heard_of(state);
                         for nth in PUT - live..PUT {
@@ -2946,13 +2946,13 @@ fn a_history_of_more_keys_than_can_be_noted_is_asked_for_by_the_room_it_takes() 
     for (gets, most) in [("one", 0), ("two at once", 6), ("cut", 6)] {
         full_of(records, &of(0), |state, _, _| {
             state.global_pending_queries = 1;
-            state.note_get(NOW);
+            state.note_get();
             let heard = heard_of(state);
             match gets {
                 "one" => answers(state, 0),
                 "two at once" => {
                     state.global_pending_queries += 1;
-                    state.note_get(NOW);
+                    state.note_get();
                     for publisher in 0..PUBLISHERS {
                         answer(state, publisher);
                         answer(state, publisher);
@@ -2962,7 +2962,7 @@ fn a_history_of_more_keys_than_can_be_noted_is_asked_for_by_the_room_it_takes() 
                 _ => {
                     (0..PUBLISHERS * 3 / 4).for_each(|one| answer(state, one));
                     state.global_pending_queries += 1;
-                    state.note_get(NOW);
+                    state.note_get();
                     let _ = state.ended_beside_others();
                     answers(state, 0);
                 }
