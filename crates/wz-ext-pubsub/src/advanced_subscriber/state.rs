@@ -778,7 +778,8 @@ struct SourceState {
     #[cfg(feature = "engine-host")]
     attempt: Attempt,
     /// The [`part_mark`] of the moment the first live sample the source holds back began to wait at, or
-    /// the last one the source went one number on at; zero where none did since it last held nothing.
+    /// the last one at which the source went one number on or an answer brought one more it holds; zero
+    /// where none did since it last held nothing.
     #[cfg(feature = "engine-host")]
     waits_from: u8,
     /// What is so of [`Self::LOST`] and the marks after it.
@@ -991,7 +992,9 @@ fn instant(by: u32, now_ms: u64) -> u64 {
 
 /// How many times a get's time a live sample waits at the most for older ones the gets of its source
 /// are still to bring. A get is over that long after its last answer (an idle timeout), which bounds an
-/// answer that stops and none that goes on for ever: this is the total one beside it.
+/// answer that stops and none that goes on for ever: this is the total one beside it. Ten is a
+/// judgment: ten of the longest pauses an answer may make let a slow history end, and are not for ever. A
+/// history of numbers is not cut by it, as each that comes begins the time anew (`State::admit`).
 #[cfg(feature = "engine-host")]
 const WAITS_GETS: u32 = 10;
 
@@ -4263,7 +4266,9 @@ impl State {
                     state.waits_from = 0;
                 }
                 begins = live && patient && state.waits_from == 0;
-                if begins {
+                // A number more of its history is one less to come, and its places come to an end.
+                let fewer = brings && matches!(source, SourceKey::Sequenced(_));
+                if begins || (fewer && state.waits_from != 0) {
                     state.waits_from = part_mark(now_ms, patience_ms);
                 }
             }
