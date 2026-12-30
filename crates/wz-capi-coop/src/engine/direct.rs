@@ -27220,17 +27220,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         write_failure::forget();
         for face in self.direct.iter() {
             let at = face.at();
-            let stands = self.live().and_then(|core| {
+            // A link that went is told as its row was told of its end, and so while the one dialled
+            // in its place is not up: that one ended for nothing.
+            if let Some(ended) = self.end_at(at) {
+                self.note_link_at(at, ended);
+                continue;
+            }
+            self.live().and_then(|core| {
                 self.of_waited_link(&core.0, at, |link| {
                     if !link.sends_open() {
                         link.note_send_failed(wz_session_core::link::LinkCauseKind::Other);
                     }
                 })
             });
-            // A link that went is told as its row was told of its end.
-            if let (None, Some(ended)) = (stands, self.end_at(at)) {
-                self.note_link_at(at, ended);
-            }
         }
         if write_failure::noted() {
             return;
