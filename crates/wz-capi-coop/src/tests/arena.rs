@@ -2132,6 +2132,7 @@ fn the_interests_pool_keeps_sixteen_a_face_and_shares_the_hosts_bound() {
 /// pools lie beside one another over (`BESIDE_ROWS`), which parts them.
 #[cfg(all(
     feature = "host-pages",
+    wz_links_lent,
     wz_face_spans,
     any(feature = "listen", feature = "group")
 ))]
