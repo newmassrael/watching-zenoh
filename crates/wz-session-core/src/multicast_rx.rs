@@ -610,6 +610,11 @@ where
                         patch: crate::multicast_join::join_patch(&view),
                         now_ms,
                     };
+                    // The row that lost it, read before the JOIN moves its numbers.
+                    let table = dispatcher.get(on_event.hold());
+                    let lost = (crate::session_tables::MAY_TELL_CUT
+                        && table.join_shows_loss(src, &heard.terms))
+                    .then(|| table.row_of(src).map_or(0, |row| table.sender_at(row)));
                     let met = dispatcher.exclusive(on_event.hold()).meet_join_seated(
                         heard,
                         &mut *on_evict,
@@ -640,6 +645,9 @@ where
                             addr: src,
                             whatami,
                         }));
+                    }
+                    if let (Some(sender), JoinOutcome::Refreshed) = (lost, met.outcome) {
+                        on_event.miss_answers(Some(zid), sender);
                     }
                     if dispatcher.get(on_event.hold()).began_anew() {
                         on_event.event(IterationEvent::MulticastPeerBeganAnew(src));
@@ -781,7 +789,7 @@ fn member_frame_in_place<
         usize,
     ),
     walk: FrameWalk,
-    on_event: Held<'_, F>,
+    mut on_event: Held<'_, F>,
     stats: &R,
 ) -> FrameRead
 where
@@ -805,6 +813,14 @@ where
             .get(on_event.hold())
             .admit_head_of(peer_idx, head, now_ms);
         match judged.verdict() {
+            Some(crate::sn::RxAdmit::Gap { .. })
+                if crate::session_tables::MAY_TELL_CUT && reliable =>
+            {
+                let table = dispatcher.get(on_event.hold());
+                let member = peer_idx.and_then(|row| table.peer_zid(row)).copied();
+                let sender = peer_idx.map_or(0, |row| table.sender_at(row));
+                on_event.miss_answers(member, sender);
+            }
             Some(verdict) if verdict != crate::sn::RxAdmit::Stale => {}
             // A frame the SN gate refused, or of no member, ends the walk with its records unread;
             // the message under way on its channel is as it was.
@@ -2046,6 +2062,81 @@ mod batch_walk_tests {
             [("source", [0x22; 4]), ("poll", [0; 4])],
             "the member is named once, right before its data"
         );
+    }
+
+    /// A reliable message of a member that was lost is told once, with the member and before what
+    /// showed it: by the frame behind it, or by the JOIN whose number is past it. A frame that is the
+    /// next, one heard before, a jump of the best-effort channel and a JOIN that states no more than was
+    /// heard tell nothing. Turned red by a gap read by the member's chains alone
+    /// (`member_frame_in_place`), or by a JOIN that moves the member's numbers unasked
+    /// (`MulticastDispatcher::join_shows_loss`).
+    #[test]
+    fn a_lost_message_of_a_member_is_told_by_what_shows_it() {
+        let mut d = running::<4>();
+        let local = params(&[0x11; 4]);
+        let frame = |reliable: bool, sn: u8| {
+            let mut unit = frame_sn0();
+            if !reliable {
+                unit[0] &= !wz_codecs::wire_const::FLAG_T_FRAME_R;
+            }
+            unit[1] = sn;
+            unit
+        };
+        let join = |next: u8| {
+            let p = params(&[0x22; 4]);
+            let mut sent = MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res));
+            for _ in 0..next {
+                let _ = sent.mint(crate::qos::Priority::DEFAULT, true);
+            }
+            encode_join(&p, &sent)
+        };
+        let mut other = join(9);
+        let zid = other.windows(4).position(|four| four == [0x22; 4]);
+        let zid = zid.expect("the JOIN names its node");
+        other[zid..zid + 4].fill(0x33);
+        let mut heard = |unit: Vec<u8>| {
+            let mut order = Vec::new();
+            dispatch_multicast_inbound(
+                &mut d,
+                &local,
+                &unit,
+                PEER,
+                1_000,
+                &mut |event| match event {
+                    IterationEvent::MulticastSource(from) => {
+                        assert_eq!(from.as_slice(), [0x22; 4]);
+                        order.push("member");
+                    }
+                    IterationEvent::AnswersMissed(_) => order.push("lost"),
+                    IterationEvent::Poll(_) => order.push("read"),
+                    _ => {}
+                },
+                &(),
+            );
+            order
+        };
+        let told = |then: &[&'static str]| {
+            let mut told = Vec::new();
+            if crate::session_tables::MAY_TELL_CUT {
+                told.extend(["member", "lost"]);
+            }
+            told.extend_from_slice(then);
+            told
+        };
+        assert_eq!(heard(join(0)), [""; 0], "admitted");
+        assert_eq!(heard(frame(true, 0)), ["member", "read"], "the first");
+        assert_eq!(heard(frame(true, 1)), ["member", "read"], "the next");
+        assert_eq!(
+            heard(frame(true, 3)),
+            told(&["member", "read"]),
+            "past a loss"
+        );
+        assert_eq!(heard(frame(true, 2)), [""; 0], "an old one");
+        assert_eq!(heard(frame(false, 5)), ["member", "read"], "best effort");
+        assert_eq!(heard(join(4)), [""; 0], "a JOIN of what was heard");
+        assert_eq!(heard(join(6)), told(&[]), "a JOIN past a loss");
+        assert_eq!(heard(frame(true, 6)), ["member", "read"], "told once");
+        assert_eq!(heard(other), [""; 0], "another node at its address");
     }
 
     /// A beacon whose chain holds its QoS SNs and its patch level behind an entry of another id

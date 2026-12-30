@@ -277,7 +277,7 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * A CUT ANSWER. A get, z_get's and a liveliness get's too, that ends before
  * every node it was to ask ended its answer calls the reply closure once
  * more, after the last reply and before ended and the drop, with an error
- * reply (z_reply_is_ok is false) whose payload is one of five fixed texts
+ * reply (z_reply_is_ok is false) whose payload is one of six fixed texts
  * under the encoding zenoh/string:
  *   "Timeout"    its deadline passed, as zenoh tells it;
  *   "Link lost"  a link it was asked on, or whose room it waited for, ended,
@@ -296,6 +296,16 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  *                reply a link brings is not lost for want of that room (A
  *                SLOW CLOSURE). A channel of zenoh-pico's says it of its own:
  *                see A CHANNEL OF REPLIES;
+ *   "the answer was cut short" the answer may be short of a reply: a datagram
+ *                link or a group lost a message of a node that still owed the
+ *                get the end of its answer, as the node's next message shows, or
+ *                a group's message in fragments found no buffer free. What it
+ *                carried is not known, so the replies may be all there are. Told
+ *                of the reliable messages, which are numbered: a reply sent best
+ *                effort is lost with no word. A message lost before the get was
+ *                asked is told of where nothing came after it to show it sooner.
+ *                A node that could not send its answer whole says it in the same
+ *                words, by a reply of its own;
  *   "Not linked yet" of a session whose open returned before its links: one
  *                whose steps open them (zext/session.h, link-activation
  *                at-first-run and dials-at-first-run), or one the application
@@ -308,7 +318,8 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  *                of a queryable or a token of the session itself. A get made
  *                after that node is linked asks it.
  * One is told: "Timeout" where the deadline ended the get, else the first of
- * "Link lost", "Link full" and "Reply lost" that came, else "Not linked yet".
+ * "Link lost", "Link full", "Reply lost" and "the answer was cut short" that
+ * came, else "Not linked yet".
  * A z_close made after the get ended changes nothing
  * of it. Not told, the closure dropped alone: a get asked of a linked node
  * once those first dials are over, though another endpoint never answers; a

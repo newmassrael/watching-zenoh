@@ -685,6 +685,7 @@ mod tests {
     mod in_the_world {
         use super::*;
         use crate::prelude::Box;
+        use crate::result::Z_ERR_GENERIC;
         use crate::sim_world::{Node, World};
         use crate::zid::Z_ID_SIZE;
         use std::sync::Arc;
@@ -813,9 +814,9 @@ mod tests {
             assert_ne!(zid, [0u8; Z_ID_SIZE]);
         }
 
-        /// A session whose config names a source that gives nothing is refused at its open, and
-        /// never falls back to the system's generator. Turned red by an open that draws its zid
-        /// elsewhere when the program's source refuses.
+        /// A session whose config names a source that gives nothing is refused at its open, told so,
+        /// and never falls back to the system's generator. Turned red by an open that draws its zid
+        /// elsewhere when the program's source refuses, or that states no cause.
         #[test]
         fn an_open_whose_source_gives_nothing_is_refused() {
             let program = Arc::new(Program {
@@ -824,7 +825,14 @@ mod tests {
             });
             let world = World::new();
             give_next(&world, &program);
-            assert!(world.try_listening().is_err(), "the open is refused");
+            let refused = world.try_listening().err();
+            assert_eq!(refused, Some(Z_ERR_GENERIC));
+            #[cfg(feature = "call-cause")]
+            {
+                use crate::call_cause::{last, Why};
+                let why = Why::of(wz_session_core::link::LinkCauseKind::NoEntropy);
+                assert_eq!((last().result, last().why), (Z_ERR_GENERIC, why));
+            }
             assert!(
                 program.fills.load(Ordering::SeqCst) > 0,
                 "the program was asked"

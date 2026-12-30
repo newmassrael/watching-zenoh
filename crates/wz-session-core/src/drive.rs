@@ -750,6 +750,21 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
                 zid,
                 ..
             }) => read_for.actions.link_admitted(zid.as_ref()),
+            // Before the InitAck, as a listener with no face left refuses: a client of zenoh-pico
+            // takes a Close in place of the OpenAck for an open link, finds it ended and dials
+            // again with no pause (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+            // `// THIS LOG STRING USED IN TEST, change with caution`). The OpenSyn is asked again:
+            // another handshake may have taken the last place meanwhile.
+            #[cfg(all(
+                feature = "link-capacity",
+                feature = "codec-init-body",
+                feature = "session-unicast-accept"
+            ))]
+            crate::inbound::ControlFacts::Init(crate::inbound::InitFacts {
+                is_ack: false,
+                zid,
+                ..
+            }) => read_for.actions.link_arrives(zid.as_ref()),
             #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
             crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
                 is_ack: false, ..
@@ -1234,7 +1249,9 @@ fn admit_repeated<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
 /// (as [`crate::link::LostCause::UnknownPriority`] does) and a supervisor that reopens the
 /// session redoes the declaration sync. The frame that showed the jump is dropped with the link.
 /// A jump that ends no link and may have taken a declaration of the peer's is told before the frame
-/// is read ([`crate::driver_loop::IterationEvent::DeclarationsMissed`]).
+/// is read ([`crate::driver_loop::IterationEvent::DeclarationsMissed`]), and so is one on a link that
+/// may lose a message, whatever the policy, for the gets the peer is still to answer
+/// ([`crate::driver_loop::IterationEvent::AnswersMissed`]).
 ///
 /// The peer's first `Frame` on a streamed link since its Open, numbered past the Open's
 /// `initial_sn`, passes before the end of its declarations
@@ -1294,9 +1311,13 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
             } else {
                 GapEnd::Passes
             };
+            // Whether what was jumped over may have been an answer the link lost.
+            let answers = crate::session_tables::MAY_TELL_CUT
+                && head.reliable
+                && !actions.link.brings_each_once();
             // A gap that does nothing to the link is told where the build writes lines, and judged
-            // no further where it writes none.
-            if end == GapEnd::Passes && !(head.reliable && cfg!(feature = "log")) {
+            // no further where it writes none and no get is told of it.
+            if end == GapEnd::Passes && !(head.reliable && cfg!(feature = "log")) && !answers {
                 return HeadAdmission::Admitted { missing };
             }
             // Whether the sender left the numbers out itself, and nothing was lost.
@@ -1317,6 +1338,9 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
                 }
                 if !left_out && end == GapEnd::MissesDeclarations {
                     on_event.event(crate::driver_loop::IterationEvent::DeclarationsMissed);
+                }
+                if !left_out && answers {
+                    on_event.event(crate::driver_loop::IterationEvent::AnswersMissed(0));
                 }
                 return HeadAdmission::Admitted { missing };
             }

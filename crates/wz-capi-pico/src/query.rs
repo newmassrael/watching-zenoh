@@ -241,6 +241,34 @@ fn reply_code(staged: Result<(), wz_session_core::query_sink::ReplyError>) -> ZR
     }
 }
 
+/// Whether `answer` states more bytes than a message's 32-bit length counts: a reply that could not be
+/// written is refused as one whose timestamp could not be, and says no more.
+#[cfg(feature = "call-cause")]
+fn past_a_message(answer: &QueryAnswer<'_>) -> bool {
+    use wz_session_core::query_sink::PartsBody;
+    let (payload, attachment) = match *answer {
+        QueryAnswer::Sample(parts) => (
+            match &parts.body {
+                PartsBody::Put(payload) => payload.len(),
+                _ => 0,
+            },
+            parts.attachment.map_or(0, |attachment| attachment.len()),
+        ),
+        QueryAnswer::Err(parts) => (parts.payload.len(), 0),
+    };
+    u32::try_from(payload.max(attachment)).is_err()
+}
+
+/// The code of a reply of more bytes than the library carries, its cause told beside it.
+#[cfg(feature = "call-cause")]
+#[cold]
+#[inline(never)]
+fn too_long() -> ZResult {
+    use crate::call_cause::{because, Why};
+    let why = Why::of(wz_session_core::link::LinkCauseKind::TooLong);
+    because(Z_ERR_TRANSPORT_TX_FAILED, why)
+}
+
 /// What a query kept past its callback copies of the query it was copied from
 /// ([`QueryMarshal::escaped_parts`]): the bytes no row of the engine lends, its key, its
 /// parameters, its payload, its attachment and its encoding's schema, one after another in one
@@ -685,8 +713,14 @@ impl QueryMarshal {
         };
         let told = route.reply(self.key_text(), answer);
         #[cfg(feature = "call-cause")]
-        if told == Err(wz_session_core::query_sink::ReplyError::NoRoom) {
-            return route.unsent();
+        {
+            use wz_session_core::query_sink::ReplyError;
+            match told {
+                Err(ReplyError::NoRoom) => return route.unsent(),
+                Err(ReplyError::PayloadTooLarge) => return too_long(),
+                Err(ReplyError::Unwritable) if past_a_message(answer) => return too_long(),
+                _ => {}
+            }
         }
         reply_code(told)
     }

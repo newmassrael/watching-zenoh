@@ -64,6 +64,28 @@ impl<'s, F: EventSink + ?Sized> Held<'s, F> {
         self.sink.event(event);
     }
 
+    /// Tell the sink that messages of `member` were lost, an answer among them it may be
+    /// ([`IterationEvent::AnswersMissed`]), whose records are handed under the tag `sender`, the member
+    /// named ahead of it.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-join",
+        feature = "codec-frame",
+        feature = "codec-close"
+    ))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn miss_answers(
+        &mut self,
+        member: Option<crate::session_zid::SessionZid>,
+        sender: u64,
+    ) {
+        if let Some(member) = member {
+            self.event(IterationEvent::MulticastSource(member));
+        }
+        self.event(IterationEvent::AnswersMissed(sender));
+    }
+
     /// Whether the host has room for what it keeps beside a member's row grown past the most the
     /// table grew to ([`EventSink::room_for_member`]), asked with the lock held.
     #[inline(always)]

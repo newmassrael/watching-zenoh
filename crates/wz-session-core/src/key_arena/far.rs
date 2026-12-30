@@ -33,7 +33,7 @@ use core::ptr::{addr_of_mut, NonNull};
 use wz_heap::tlsf::{GRANULE, SIZE_WORD_AT};
 
 use super::interned::BlockKind;
-use super::{held_len, held_word, KeyStore, BLOCK_HEADER, LAID, LINK, NIL, SIZE};
+use super::{held_len, held_word, KeyStore, BLOCK_HEADER, HOLDER, LAID, LINK, NIL, SIZE};
 use crate::cache_arena::Blocks;
 use crate::limit_binding::LimitSpec;
 use crate::limits::KeyArenaBytes;
@@ -179,7 +179,7 @@ impl KeyStore {
         // Inside the blocks, whose bytes are a `u32`.
         let at = (at.as_ptr() as usize).wrapping_sub(self.blocks.as_ptr() as usize) as u32;
         self.set_word(at, SIZE, held_word(len, kind, 0));
-        self.set_word(at, LINK, 1);
+        self.set_word(at, LINK, HOLDER);
         Some((at, bytes as u32))
     }
 

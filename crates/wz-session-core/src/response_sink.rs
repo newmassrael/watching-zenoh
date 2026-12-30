@@ -278,6 +278,17 @@ impl<L: DeclareReplySink, G: DeclareReplySink> DeclareReplySink for FaceSink<L, 
             }
         }
     }
+    #[cfg(all(
+        feature = "alloc",
+        feature = "declare-queryable",
+        feature = "declare-undeclare"
+    ))]
+    fn send_undeclare_queryable_reply(&self, queryable_id: u64) -> ReplySent {
+        match self {
+            Self::Link(sink) => sink.send_undeclare_queryable_reply(queryable_id),
+            Self::Group(sink) => sink.send_undeclare_queryable_reply(queryable_id),
+        }
+    }
     fn begin_answer(&self) -> bool {
         match self {
             Self::Link(sink) => sink.begin_answer(),

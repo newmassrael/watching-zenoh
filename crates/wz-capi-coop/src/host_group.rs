@@ -553,6 +553,24 @@ mod tests {
         assert_eq!(config.link_requires_iface, !UNPINNED_LINKS);
     }
 
+    /// The buffers a group's endpoint states are the ones its sockets are made by, and an endpoint
+    /// that states none asks for none. Turned red by a joiner that leaves them in the text.
+    #[cfg(feature = "stream-socket-buffers")]
+    #[test]
+    fn the_buffers_a_group_states_are_its_sockets() {
+        let sized = |endpoint: &str| {
+            let group = read(endpoint);
+            let group = group.udp().expect("a UDP group");
+            let buffers = config_of(group, false, Loopback::OsDefault).buffers;
+            (buffers.send, buffers.receive)
+        };
+        assert_eq!(
+            sized("udp/239.1.2.3:0#iface=lo;so_rcvbuf=4000000;so_sndbuf=8192"),
+            (Some(8_192), Some(4_000_000))
+        );
+        assert_eq!(sized("udp/239.1.2.3:0#iface=lo"), (None, None));
+    }
+
     /// The session's `multicast-loopback` reaches the sockets it joins with, each value the
     /// build lets a session select as the host's same value, and its
     /// `multicast-link-requires-iface` as it holds it. A build without `multicast-loopback`

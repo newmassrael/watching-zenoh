@@ -168,7 +168,12 @@ type Owing = wz_runtime_coop::faces::OwingWaits;
 #[cfg(all(any(wz_send_waits, wz_send_legs), not(wz_one_link)))]
 pub(super) struct SendWait {
     #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
-    droppable: bool,
+    droppable: core::cell::Cell<bool>,
+    /// When the message's own time ends, on the session's clock: a get's deadline
+    /// ([`Self::ends_by`]), `u64::MAX` for a message that has none, and zero once it ended the wait
+    /// ([`Self::is_over`]).
+    #[cfg(wz_request_waits)]
+    until_us: core::cell::Cell<u64>,
     /// The one wait of a message that may be dropped, which a wait it made before this one began.
     #[cfg(all(feature = "push", wz_send_waits))]
     began: DropWait,
@@ -241,7 +246,7 @@ pub(super) struct SendWait {
     /// The place of the link the message waits on, where the thread that waits is the one that would
     /// read the session's links meanwhile ([`Self::reads_on`]).
     #[cfg(wz_reads_on)]
-    reads: Option<usize>,
+    reads: Option<u16>,
     /// Whether the message is an answer made outside every callback ([`Self::of_a_late_answer`]).
     #[cfg(wz_replies_wait)]
     late_answer: bool,
@@ -384,7 +389,8 @@ fn folded(took: bool, outcome: Result<usize, FanoutError>) -> Result<usize, Fano
 }
 
 /// Why a link did not take a message whose send on it came to `failed`, where the link itself did
-/// not fail: no room to send within the message's wait, or another reason.
+/// not fail: no room to send within the message's wait, more bytes than a message carries, or
+/// another reason.
 #[cfg(all(feature = "push", feature = "call-cause"))]
 pub(super) fn cause_of_unsent(failed: FanoutError) -> wz_session_core::link::LinkCause {
     use wz_session_core::link::{LinkCause, LinkCauseKind};
@@ -392,6 +398,7 @@ pub(super) fn cause_of_unsent(failed: FanoutError) -> wz_session_core::link::Lin
         FanoutError::HeldConduit | FanoutError::Expired | FanoutError::NoRoom => {
             LinkCauseKind::SendRoom
         }
+        FanoutError::ExceedsCapacity => LinkCauseKind::TooLong,
         _ => LinkCauseKind::Other,
     };
     LinkCause::new(kind, 0)
@@ -424,7 +431,9 @@ impl SendWait {
         let _ = droppable;
         Self {
             #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
-            droppable,
+            droppable: core::cell::Cell::new(droppable),
+            #[cfg(wz_request_waits)]
+            until_us: core::cell::Cell::new(u64::MAX),
             #[cfg(all(feature = "push", wz_send_waits))]
             began: DropWait::new(),
             #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
@@ -541,7 +550,7 @@ impl SendWait {
         Self {
             past_store: true,
             #[cfg(wz_reads_on)]
-            reads,
+            reads: reads.and_then(|at| u16::try_from(at).ok()),
             #[cfg(all(wz_behind_waiters, wz_replies_wait))]
             answer: true,
             ..Self::of(droppable).says_no_leg()
@@ -552,7 +561,7 @@ impl SendWait {
     /// the session's links: it reads them on meanwhile (`Session::read_on`), for their next turns.
     #[cfg(wz_reads_on)]
     fn reads_on(&self) -> Option<usize> {
-        self.reads
+        self.reads.map(usize::from)
     }
 
     /// Whether the calling thread waits with the message, the session's reader among them, and has the
@@ -602,7 +611,7 @@ impl SendWait {
         if self.first.get() {
             return true;
         }
-        self.droppable
+        self.droppable.get()
     }
 
     /// Whether the end of its wait drops the message: not one that goes on to the end of a chain
@@ -730,8 +739,36 @@ impl SendWait {
 
     /// Whether the message may be dropped.
     #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
-    pub(super) const fn droppable(&self) -> bool {
-        self.droppable
+    pub(super) fn droppable(&self) -> bool {
+        self.droppable.get()
+    }
+
+    /// The message may be dropped, as its sender finds only once it waits: a get's request, whose
+    /// first pass goes out without asking.
+    #[cfg(all(feature = "push", wz_request_waits))]
+    pub(super) fn may_be_dropped(&self) {
+        self.droppable.set(true);
+    }
+
+    /// Wait no longer than to `until_us`, on the session's clock, whatever is left of the wait for
+    /// the links' room: the message is of no use after it, as a get's request is after the get's
+    /// deadline. The links did not fail it, so none of them is made to pay for it: the last pass
+    /// asks each for room once more, and leaves the message unsent where there is none.
+    #[cfg(wz_request_waits)]
+    pub(super) fn ends_by(&self, until_us: u64) {
+        self.until_us.set(until_us);
+    }
+
+    /// Whether the message's own time ended its wait ([`Self::ends_by`]): the pass at hand is its last,
+    /// and nothing of it is kept for another.
+    #[cfg(all(wz_send_waits, any(wz_request_waits, wz_send_lock)))]
+    pub(super) fn is_over(&self) -> bool {
+        #[cfg(wz_request_waits)]
+        {
+            self.until_us.get() == 0
+        }
+        #[cfg(not(wz_request_waits))]
+        false
     }
 
     /// A face's link had no room for the send and keeps a chain of it of which `after`
@@ -1097,11 +1134,13 @@ impl GroupsSent {
 pub(super) struct AskWait {
     /// Whether the get may be dropped for want of room.
     pub(super) droppable: bool,
-    /// The wait of its class, and the window of it with no progress where one is stated.
+    /// The wait of its class, and the window of it with no progress, `u64::MAX` where none is stated.
     pub(super) whole_us: u64,
-    pub(super) window_us: Option<u64>,
+    pub(super) window_us: u64,
     /// When it began, on the session's clock.
     pub(super) from_us: u64,
+    /// The get's own deadline there ([`SendWait::ends_by`]).
+    pub(super) until_us: u64,
 }
 
 /// How long the peer of an answer made outside every callback may rest where its link states no wait:
@@ -1433,6 +1472,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 waited |= left_us != 0;
             }
+            #[cfg(wz_request_waits)]
+            let left_us = left_us.min(self.own_left_us(wait));
             // No bound of the message's is the lease of a peer it does not wait on.
             #[cfg(wz_keeps_between)]
             let left_us = self.keep_in_wait(left_us);
@@ -1504,6 +1545,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let apart = !ended.faces.is_empty() && !no_room.is_empty() && !wait.ends_whole();
             #[cfg(not(wz_links_end_apart))]
             let apart = false;
+            // The message's own time ended first: no link's wait did, so none is asked as one whose
+            // wait is spent.
+            #[cfg(wz_request_waits)]
+            let over = !spent && !apart && self.own_left_us(wait) == 0;
+            #[cfg(not(wz_request_waits))]
+            let over = false;
+            #[cfg(wz_request_waits)]
+            if over {
+                wait.ends_by(0);
+            }
             // The links the wait ended on in vain, the last to ask them being the pass at hand.
             #[cfg(wz_drop_marks)]
             if spent && waited && wait.waits_once() {
@@ -1515,7 +1566,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.fall_behind(faces, wait.began.bytes);
             }
             // A send whose wait is spent is owed no room any more, and holds no send behind it.
-            if spent && !apart {
+            if (spent || over) && !apart {
                 waiting.leave_every_line();
             }
             let again = waiting.again();
@@ -1528,7 +1579,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.tell_lists(&no_room);
             #[cfg(wz_holds_chains)]
             self.tell_untold(&untold);
-            let found = self.pass_over(mark, wait, (spent, spent || apart), again, &mut pass);
+            let found = self.pass_over(
+                mark,
+                wait,
+                (spent, spent || apart || over),
+                again,
+                &mut pass,
+            );
             if apart {
                 continue;
             }
@@ -1536,10 +1593,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if no_room.is_empty() {
                 return PassesEnded::Done;
             }
+            if over {
+                #[cfg(feature = "link-facts")]
+                self.count_refused(wait, &no_room);
+                return PassesEnded::Done;
+            }
             if spent && !wait.turned_to_the_end() {
                 self.set_refused(wait, &no_room);
                 return PassesEnded::Done;
             }
+        }
+    }
+
+    /// How long the message of `wait` may wait by its own time ([`SendWait::ends_by`]), `u64::MAX` for one
+    /// that has none, whose clock is not read.
+    #[cfg(wz_request_waits)]
+    fn own_left_us(&self, wait: &SendWait) -> u64 {
+        match wait.until_us.get() {
+            u64::MAX => u64::MAX,
+            until_us => until_us.saturating_sub(self.due.now_us()),
         }
     }
 
@@ -2204,7 +2276,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that waits by `wait` found none of: whether the wait is spent. It is spent as a put's on the
     /// group is: a get that may not be dropped waits for as long as the group's link goes on
     /// (`Self::progress_left_us`), and one that may be waits once for a link that takes nothing
-    /// (`Self::is_behind`).
+    /// (`Self::is_behind`). No rest is made past the get's own deadline, which spends no wait.
     #[cfg(all(feature = "group", feature = "query", wz_send_waits, not(wz_one_link)))]
     #[cold]
     #[inline(never)]
@@ -2212,6 +2284,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let left_us = self.ask_left_us(at, wait);
         if left_us == 0 {
             return true;
+        }
+        let left_us = left_us.min(wait.until_us.saturating_sub(self.due.now_us()));
+        if left_us == 0 {
+            return false;
         }
         #[cfg(wz_behind_waiters)]
         self.rooms.sleep_a_look(left_us);
@@ -2231,7 +2307,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let now_us = self.due.now_us();
         #[cfg(wz_peer_progress)]
         if !wait.droppable {
-            let limit_us = self.rest_bound_us(at, (wait.whole_us, wait.window_us));
+            let window_us = (wait.window_us != u64::MAX).then_some(wait.window_us);
+            let limit_us = self.rest_bound_us(at, (wait.whole_us, window_us));
             return self
                 .progress_left_us(at, limit_us, now_us, (true, false))
                 .unwrap_or(0);

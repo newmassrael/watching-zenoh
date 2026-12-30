@@ -151,7 +151,10 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * links of the group's members start at (z_link_src) names it in place of the
  * word: on Windows by the adapter's own name, "{" to "}". Since revision
  * @abi-revision(group-interface-auto); before, the word was a name as any
- * other.
+ * other. Since revision @abi-revision(scout-interface-auto) the locator of a
+ * scout, z_scout's and the one a z_open looks its node up by, reads the word
+ * the same, and each scout chooses anew: where no interface is fit, z_scout
+ * answers as for an interface no host has, and the open finds nobody.
  * A member zenoh has and a zenoh-pico session has no counterpart of
  * (transport/unicast, connect/retry, scouting/delay,
  * timestamping/drop_future_timestamp, adminspace, routing, ...) is stepped
@@ -179,7 +182,10 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * ending it; a link that states send_ms (zext/links.h) waits that instead. The
  * host of a program that stopped reading may take a few bytes more, and the
  * wait counts again from the last of them. The
- * wait is the peer's, not each message's: once one was given up so, those after
+ * wait is the peer's, not each message's: it begins with the first message that
+ * finds no room there, however long the host took nothing before that, and runs
+ * on whether or not a message still waits, as after a get whose own timeout
+ * ended first; once one was given up so, those after
  * it are given up there at once while the peer has no room, until it took one
  * message more, and from then on one waits its whole wait again. That
  * header says how long a reply made outside its query's callback waits, and how

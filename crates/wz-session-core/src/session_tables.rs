@@ -5116,6 +5116,8 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             fate: get_row::FateCell::standing(),
             expose,
             narrow: self.narrow,
+            #[cfg(feature = "session-multicast")]
+            members_over: get_row::MembersOver::NONE,
             asked: self.asked,
             heard: 0,
             #[cfg(feature = "liveliness-get")]
@@ -5225,6 +5227,22 @@ impl KindCounts {
         }
         #[cfg(not(any(test, feature = "liveliness-token", feature = "liveliness-subscriber")))]
         let _ = (kind, by, core::marker::PhantomData::<F>);
+    }
+}
+
+/// Count the row of an entity of `kind` on `key` written (`more`) or gone, where it is a token of the
+/// session's own, among the tokens said on its key, as a peer's row is
+/// ([`KeyRef::tokens`](crate::key_arena::KeyRef::tokens)).
+#[inline(always)]
+fn count_token<F: RowCallbacks, Key: crate::bounded::KeyBacking>(
+    kind: ListenerKind,
+    key: &Key,
+    more: bool,
+) {
+    if <F::LivelinessPresence as Presence>::KEPT && kind == ListenerKind::Token {
+        if let Some(key) = key.held() {
+            key.count_token(more);
+        }
     }
 }
 
@@ -7141,6 +7159,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     callback: Latched::new(callback),
                     told: RowTold::default(),
                 });
+                count_token::<F, _>(kind, &row.key.key, true);
                 // SAFETY: the row was written here, so no loan of it was handed out; its key stays
                 // where the row keeps it, and the row holds the declaration, for as long as the row
                 // stands.
@@ -7749,6 +7768,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 self.published.written(handle.place(), row);
             }
             return None;
+        }
+        // Past every refusal, so a row that stands is counted.
+        if let Some(row) = entry.get() {
+            count_token::<F, _>(kind, &row.key.key, false);
         }
         // Read only where it is held: a build that holds none keeps no read of it.
         let held_on = if keeps || owes { entry.get_mut() } else { None };
@@ -9356,6 +9379,32 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Messages of the face at place `at`, of `member` of a group there where the engine names one,
+    /// whose records are handed under the tag `sender` (0 for a link's peer), were lost, and nothing
+    /// says what they were
+    /// ([`IterationEvent::AnswersMissed`](crate::driver_loop::IterationEvent)): every standing get
+    /// that peer still owes an answer is told at its end that its answer may be cut
+    /// ([`GetFate::Holed`]). One whose Final the peer said ([`Self::end_member`]), or that was asked
+    /// before it came ([`Self::member_came`]), is told nothing.
+    #[cfg(feature = "storage-profile")]
+    #[cold]
+    #[inline(never)]
+    pub fn miss_replies(&self, at: usize, member: Option<&[u8]>, sender: u64) {
+        use crate::get_legs::LegColumn;
+        #[cfg(not(feature = "session-multicast"))]
+        let _ = sender;
+        let mut cursor = 0;
+        while let Some((_, row)) = self.next_kept_pending_get(&mut cursor) {
+            #[cfg(feature = "session-multicast")]
+            let over = row.members_over.has(sender) && row.owed.is_first_group(at);
+            #[cfg(not(feature = "session-multicast"))]
+            let over = false;
+            if !over && row.owed.owes(at) && row.answered_by(member) {
+                row.cut(GetFate::Holed);
+            }
+        }
+    }
+
     /// Begin a call of the get `handle` names, the tables held, whether or not it still stands:
     /// what the call is made with once they are let go, `None` when no live row is named. See
     /// [`Self::begin_entity`].
@@ -9514,6 +9563,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             _ if !stands => return None,
             LegSettle::Owe { at, leg } => {
                 row.owed.owe(at, leg)?;
+                // The bits of a group counted there before are of its members.
+                #[cfg(feature = "session-multicast")]
+                if row.owed.is_first_group(at) {
+                    row.members_over = get_row::MembersOver::NONE;
+                }
                 return Some(LegEnded::Owed);
             }
             LegSettle::OweLinks { links } => {
@@ -9658,6 +9712,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         member: Option<&[u8]>,
     ) -> Option<LegEnded> {
         self.settle_leg(handle, LegSettle::Final { at, member })
+    }
+
+    /// The member of the group at place `at` whose records are handed under the tag `sender` said its
+    /// Final of the get `handle` names: what is lost of that member from now on is none of the get's
+    /// ([`Self::miss_replies`]). Said beside the end of its leg ([`Self::answer_leg`]).
+    #[cfg(feature = "session-multicast")]
+    pub fn end_member(&mut self, handle: PendingGetHandle, at: usize, sender: u64) {
+        use crate::get_legs::LegColumn;
+        let get = match self.kept_pending_get(handle) {
+            Some(_) => Some(handle),
+            None => self.narrow_get_of(handle),
+        };
+        if let Some(row) = get.and_then(|get| self.kept_pending_get_mut(get)) {
+            if row.owed.is_first_group(at) {
+                row.members_over.note(sender);
+            }
+        }
+    }
+
+    /// A member came to the group at place `at`, its records handed under the tag `sender`: no get
+    /// asked before it came was asked of it, whatever the member before it in its row owed.
+    #[cfg(feature = "session-multicast")]
+    pub fn member_came(&mut self, at: usize, sender: u64) {
+        let mut cursor = 0;
+        while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
+            self.end_member(handle, at, sender);
+        }
     }
 
     /// The face at place `at` lost its link and sends no Final now: each standing get it owes
@@ -9915,6 +9996,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 self.time_out_get(handle);
             }
         }
+    }
+
+    /// Take the deadline of the standing get `handle` names, so no sweep times it out
+    /// ([`Self::time_out_gets`]) until it is given one back ([`Self::give_deadline`]): for an issue
+    /// that waits to send its request, and ends by that deadline itself. `u64::MAX` of one that has
+    /// none, and `None` of a get that stands no more.
+    #[cold]
+    pub fn take_deadline(&mut self, handle: PendingGetHandle) -> Option<u64> {
+        let row = self.kept_pending_get_mut(handle)?;
+        if row.fate() != GetFate::Standing {
+            return None;
+        }
+        Some(core::mem::replace(&mut row.until, u64::MAX))
+    }
+
+    /// Give the standing get `handle` names the deadline taken of it ([`Self::take_deadline`]), which
+    /// may have passed: the next sweep times it out then. Whether it stood; one that ended keeps the
+    /// number of its end.
+    #[cold]
+    pub fn give_deadline(&mut self, handle: PendingGetHandle, deadline: u64) -> bool {
+        let row = self.kept_pending_get_mut(handle);
+        let Some(row) = row.filter(|row| row.fate() == GetFate::Standing) else {
+            return false;
+        };
+        row.until = deadline;
+        self.lower_get_due(deadline);
+        true
     }
 
     /// At or before the nearest deadline of a standing get: what a driver's wait is cut short to.
