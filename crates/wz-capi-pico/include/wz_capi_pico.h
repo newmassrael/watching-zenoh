@@ -204,7 +204,10 @@ void z_keyexpr_drop(z_moved_keyexpr_t *obj);
    subscribers, matching pico, whose z_liveliness.c never calls the explicit
    undeclare. A liveliness subscriber's callback is an ordinary sample closure:
    a token appearing is Z_SAMPLE_KIND_PUT with an EMPTY payload, one going away
-   is Z_SAMPLE_KIND_DELETE. */
+   is Z_SAMPLE_KIND_DELETE. A token of a multicast group's member that answers no
+   Interest (built with Z_FEATURE_INTEREST 0) and that goes on at another address
+   is told gone a lease after its old one ended, unless it declares it again there:
+   nothing it sends says that it still holds it. */
 typedef struct { uint8_t __dummy; } z_liveliness_token_options_t;
 typedef struct { bool history; } z_liveliness_subscriber_options_t;
 typedef struct { void *_handle; void *_pad[2]; } z_owned_liveliness_token_t;  /* 24 B */
