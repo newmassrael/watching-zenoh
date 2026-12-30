@@ -264,6 +264,58 @@ fn a_cause_that_comes_as_a_step_leaves_its_due_has_the_face_turned_at_once() {
     });
 }
 
+/// As [`a_cause_that_comes_as_a_step_leaves_its_due_has_the_face_turned_at_once`], of a group's row: a
+/// cause that comes past the step's read of what the row owes and its link keeps, as a send of another
+/// thread whose frame the link keeps is one (`direct::RowWake::arm`), has the row due at once after the
+/// step. The CONTROLs are the same step with no such cause, whose row is due later, and each put heard. Turned red by a group's step that writes the due it read over what came
+/// meanwhile (`Session::group_step`).
+#[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+#[test]
+fn a_cause_that_comes_as_a_groups_step_leaves_its_due_has_the_row_turned_at_once() {
+    /// The most steps the member makes until its row owes none.
+    const STEPS: usize = 64;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let member = open_member(&sim, SESSION_HOST, 0xa1, |_| {});
+        let heard = counting(&member, "demo/quiet/**");
+        let other = open_member(&sim, host(4), 0xb2, |_| {});
+        let _other = sim.beside(&other);
+        {
+            let _member = sim.beside(&member);
+            sim.turns_with_time(10, "the members to list each other", || {
+                member.group_member_zids() == [vec![0xb2; 4]]
+                    && other.group_member_zids() == [vec![0xa1; 4]]
+            });
+        }
+        let step = || {
+            wz_capi_port::SessionDrive::step_once(&*member, 0).expect("the session is open");
+            member.row_dues().into_iter().min()
+        };
+        for (puts, comes) in [false, true].into_iter().enumerate() {
+            assert!(
+                (0..STEPS).any(|_| step() != Some(0)),
+                "CONTROL: seed {seed:#x}: the row at rest"
+            );
+            if comes {
+                let beside = member.clone();
+                crate::engine::hold_debts_with(move || beside.wake_faces_up());
+            }
+            put(&other, KEY, b"q");
+            let due_us = step();
+            assert_eq!(
+                load(&heard),
+                puts + 1,
+                "CONTROL: seed {seed:#x}: the step read the put"
+            );
+            assert_eq!(
+                due_us == Some(0),
+                comes,
+                "seed {seed:#x}: due at {due_us:?} with a cause beside the step: {comes}"
+            );
+        }
+    });
+}
+
 /// A session that listens and joins a group reads its quiet client face and the group in one run
 /// of its read task: puts from its client and from another member of the group, in turn, each its
 /// own batch, are each heard by the read's next rest, and cost the face a few turns between them,

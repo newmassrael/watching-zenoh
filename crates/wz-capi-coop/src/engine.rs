@@ -4382,20 +4382,21 @@ fn walk_hold() -> Option<Box<dyn FnOnce()>> {
 
 #[cfg(all(test, wz_host_listen_tests))]
 std::thread_local! {
-    /// What the next step of a link on this thread runs once it read what its face owes
+    /// What the next step of a link or a group on this thread runs once it read what its row owes
     /// ([`hold_debts_with`]).
     static DEBTS_HOLD: core::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { core::cell::RefCell::new(None) };
 }
 
-/// Have the next step of a link on this thread run `hold` once, between its read of what the face
-/// owes and the due it leaves (`direct::Session::walk`): where a cause on another thread may come.
+/// Have the next step of a link or a group on this thread run `hold` once, between its read of what
+/// the row owes and the due it leaves (`direct::Session::walk`, `direct::Session::group_step`): where
+/// a cause on another thread may come.
 #[cfg(all(test, wz_host_listen_tests))]
 pub(crate) fn hold_debts_with(hold: impl FnOnce() + 'static) {
     DEBTS_HOLD.with(|held| *held.borrow_mut() = Some(Box::new(hold)));
 }
 
-/// Run the hold a test set for the step of a link under way ([`hold_debts_with`]).
+/// Run the hold a test set for the step under way ([`hold_debts_with`]).
 #[cfg(all(test, wz_host_listen_tests))]
 fn run_debts_hold() {
     if let Some(hold) = DEBTS_HOLD.with(|held| held.borrow_mut().take()) {

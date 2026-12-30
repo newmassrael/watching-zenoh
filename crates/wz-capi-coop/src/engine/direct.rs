@@ -19633,6 +19633,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 super::group::KeptDue::Nothing
             };
+            #[cfg(all(test, wz_host_listen_tests))]
+            super::run_debts_hold();
             let waits = self.rooms.waits();
             let due_us = pump.due_us(
                 #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
