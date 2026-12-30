@@ -285,8 +285,8 @@ fn a_put_the_programs_full_stack_never_takes_ends_with_its_own_wait() {
 
 /// A blocking put waits `wait_before_close` and no longer for a stack that takes nothing, whatever the
 /// session has to say to the group meanwhile: its JOINs, each refused, and what a member that asks
-/// again every JOIN's time is answered. CONTROL: the asks were read in the wait. Turned red by a message
-/// of the session's laid in a frame, not taken by the stack, that begins the rest of the group anew.
+/// again every JOIN's time is answered. CONTROL: the member asked in the wait. Turned red by a wait that
+/// a JOIN or an answer of the session's lengthens.
 #[cfg(all(
     feature = "threads",
     feature = "interest-answer",
