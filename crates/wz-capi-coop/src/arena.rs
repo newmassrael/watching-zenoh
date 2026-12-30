@@ -5147,9 +5147,10 @@ pub(crate) const fn decl_rows(
 
 /// The rows of a pool of `kinds` kinds of what the peers of a session of `faces` faces write: those
 /// kept of each kind, [`OWN_ROWS`] a face or the bound of one where that is less, and those any face
-/// takes past them, first come first served. A face alone may then hold its bound of a kind, and
-/// the faces of a session of any number [`SHARED_FACES`] such bounds past what each was kept, which
-/// no other takes; no kind holds more than the session's limit, nor the pool more rows than it
+/// takes past them, none so many that the others are left without
+/// ([`wz_session_core::row_pool`]). The face of a session of one may then hold its bound of a kind,
+/// and the faces of a session of any number [`SHARED_FACES`] such bounds past what each was kept,
+/// which no other takes; no kind holds more than the session's limit, nor the pool more rows than it
 /// names. Refused as [`kind_rows`] is, and past the rows the one pool of the kinds holds.
 pub(crate) const fn kept_and_shared(
     kinds: usize,

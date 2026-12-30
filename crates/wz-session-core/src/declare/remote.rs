@@ -2124,7 +2124,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let resolved = match peer.resolved(keys, kind, resolution) {
             Ok(resolved) => resolved,
             Err(came) => {
-                self.missed(kind, peer, keys, local_matching, came);
+                self.missed(kind, peer, keys, local_matching, None, came);
                 return;
             }
         };
@@ -2205,7 +2205,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             Ok(resolved) => resolved,
             Err(came) => {
                 peer.heard(keys, kind, id);
-                return self.missed(kind, peer, keys, reads.local, came);
+                return self.missed(kind, peer, keys, reads.local, None, came);
             }
         };
         self.apply_declared(
@@ -2222,7 +2222,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     /// did not resolve: the rows miss it ([`RemoteDeclPeer::miss`]) and are read as reaching every
     /// entity, so it flips the matching watches and moves what the session watches whatever its
     /// key, beside `came`, whether the rows refused it. Every miss answers so, the first and a
-    /// repeat alike, as no first is kept apart.
+    /// repeat alike, as no first is kept apart. One the rows refused is told to the observers of what
+    /// the peer declares, with its key where it was read (`resolved`), as they are told no
+    /// declaration of it ([`DeclSink::on_refused`]).
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
     fn missed<Q: Storage>(
@@ -2231,9 +2233,13 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         peer: &mut RemoteDeclPeer<Q>,
         keys: &Q::Keys,
         local_matching: LocalMatch<'_>,
+        resolved: Option<&str>,
         came: DeclareCame,
     ) -> DeclareCame {
         peer.miss(kind);
+        if came.refused() {
+            self.observers.fire_refused(resolved);
+        }
         #[cfg(feature = "session-matching")]
         self.reread_reach(kind, peer, keys, local_matching);
         #[cfg(not(feature = "session-matching"))]
@@ -2257,7 +2263,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             // Missed anew: the answer of an ask under way does not make up for it.
             *peer.missing.of_mut(kind) = Missing::Some;
         } else {
-            self.missed(kind, peer, keys, local_matching, DeclareCame::NOTHING);
+            self.missed(kind, peer, keys, local_matching, None, DeclareCame::NOTHING);
         }
     }
 
@@ -2353,7 +2359,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 Err(Some(next)) => next,
                 Err(None) => {
                     peer.count_refused(keys, kind);
-                    return self.missed(kind, peer, keys, local_matching, DeclareCame::REFUSED);
+                    let refused = DeclareCame::REFUSED;
+                    return self.missed(kind, peer, keys, local_matching, Some(resolved), refused);
                 }
             }
         } else {
@@ -2367,11 +2374,13 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         #[cfg(feature = "declaration-repeats-once")]
         if told_as.is_some_and(|told| told != id) && !peer.alias_rows_taken(keys, kind) {
             peer.count_refused(keys, kind);
-            return self.missed(kind, peer, keys, local_matching, DeclareCame::REFUSED);
+            let refused = DeclareCame::REFUSED;
+            return self.missed(kind, peer, keys, local_matching, Some(resolved), refused);
         }
         // A declaration of an id already held replaces it (`RemoteDeclPeer::bind`). Past the room
-        // or the quota it is refused and counted by the table, and announced to no observer, so
-        // what they are told is what the table holds; the rows then miss it.
+        // or the quota it is refused and counted by the table, and announced to the observers as
+        // refused and not as declared, so what they are told is what the table holds; the rows then
+        // miss it.
         let met = watches.meets(resolved);
         let said = RowSaid::entity(complete, watches.kept(met));
         let Some(bound) = peer.bind(keys, kind, id, resolved, said) else {
@@ -2379,7 +2388,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 watches.unread();
             }
             peer.heard(keys, kind, id);
-            return self.missed(kind, peer, keys, local_matching, DeclareCame::REFUSED);
+            let refused = DeclareCame::REFUSED;
+            return self.missed(kind, peer, keys, local_matching, Some(resolved), refused);
         };
         // An id held already let go of the key it named before, whose filters counted it.
         if bound.held & met.met() {
@@ -3047,6 +3057,75 @@ mod tests {
             LocalMatch::new(&|_| false),
         );
         assert_eq!(TOLD.take(), [], "a queryable is nothing to this table");
+    }
+
+    /// A declaration the rows refuse is told to the installed observers as refused, with its key, and
+    /// not as declared; one the rows hold is told as declared alone. One whose key was never read, as
+    /// an id and a suffix compose one longer than any the table holds, is told with none, and one of an id nobody declared is
+    /// told of not at all, as the peer is asked for it again. Turned red by a refusal no observer is
+    /// told of (`RemoteDeclTable::missed`), or one told as declared.
+    #[test]
+    fn an_observer_is_told_the_key_of_a_refused_declaration() {
+        use crate::limit_binding::Quota;
+        use crate::limits::SessionLimits;
+        type Told = Arc<Mutex<Vec<(bool, Option<String>)>>>;
+
+        struct Installed(Told);
+        impl DeclSink for Installed {
+            type Own = ();
+
+            fn on_declared(&mut self, decl: &dyn DeclView) {
+                let key = decl.keyexpr().to_string();
+                self.0.lock().unwrap().push((true, Some(key)));
+            }
+
+            fn on_refused(&mut self, keyexpr: Option<&str>) {
+                let key = keyexpr.map(str::to_string);
+                self.0.lock().unwrap().push((false, key));
+            }
+        }
+
+        let mut limits = SessionLimits::defaults();
+        if limits.select_max_remote_decls(Quota::at_most(1)).is_err() {
+            // A build whose domain is one value states no lower quota.
+            return;
+        }
+        let told = Told::default();
+        let mut table = RemoteDeclTable::<Installed, BoxedUndeclSink>::default();
+        if table.on_declared_sink(Installed(told.clone())).is_err() {
+            return;
+        }
+        let mut peer = RemoteDeclPeer::<Profile>::default();
+        peer.limit_to(DeclKind::Subscriber, limits.max_remote_decls_held());
+        let keys = &<Profile as Storage>::Keys::default();
+        let long = "k".repeat(crate::caps::MAX_KEYEXPR_BYTES);
+        let mut ids: HashMap<crate::wire_id::ExprId, String> = HashMap::new();
+        ids.insert(1, "home/".to_string());
+        for (id, by_id, key) in [
+            (1, 0, "home/a"),
+            (2, 0, "home/b"),
+            (3, 7, ""),
+            (4, 1, long.as_str()),
+        ] {
+            let key = (!key.is_empty()).then_some(key);
+            table.dispatch_declare_with_local(
+                DeclKind::Subscriber,
+                &mut peer,
+                keys,
+                &DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(id, by_id, key)),
+                &ids,
+                LocalMatch::new(&|_| false),
+            );
+        }
+        let told = told.lock().unwrap();
+        assert_eq!(
+            *told,
+            [
+                (true, Some("home/a".to_string())),
+                (false, Some("home/b".to_string())),
+                (false, None),
+            ]
+        );
     }
 
     /// One table body serves both kinds, and the kind passed is what decides which declarations

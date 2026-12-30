@@ -651,22 +651,22 @@ pub const KEEPS_INTEREST_ROWS: bool = cfg!(all(
 pub struct PeerPoolRows<N = usize> {
     /// The rows kept for the peers' keyexpr aliases (`SESSION_MAX_PEER_KEYEXPR_ALIASES`).
     pub aliases: N,
-    /// The rows of their pool beside the kept ones, for whichever peer declares more than was kept
-    /// for it ([`crate::row_pool::OWN_ROWS`]).
+    /// The rows of their pool beside the kept ones, which the peers that declare more than was kept
+    /// for each share ([`crate::row_pool::OWN_ROWS`]).
     pub shared_aliases: N,
     /// The rows kept for the peers' declarations of each kind (`SESSION_MAX_REMOTE_DECLS`): the
     /// subscribers, the queryables and the tokens each this many, in one pool the three share, and
     /// with `alloc` the repeats of the subscribers and of the queryables each this many, in one
     /// pool the two share, as a repeat is an id its kind's table holds.
     pub remote_decls: N,
-    /// The rows of each of those two pools beside the kept ones, for whichever peer declares more
-    /// of a kind than was kept for it ([`crate::row_pool::OWN_ROWS`]).
+    /// The rows of each of those two pools beside the kept ones, which the peers that declare more
+    /// of a kind than was kept for each share ([`crate::row_pool::OWN_ROWS`]).
     pub shared_decls: N,
     /// The rows kept for the peers' subscriber interests (`SESSION_MAX_INBOUND_SUB_INTERESTS`);
     /// none in a build without `interest-future`.
     pub interests: N,
-    /// The rows of their pool beside the kept ones, for whichever peer asks more than was kept for
-    /// it ([`crate::row_pool::OWN_ROWS`]).
+    /// The rows of their pool beside the kept ones, which the peers that ask more than was kept for
+    /// each share ([`crate::row_pool::OWN_ROWS`]).
     pub shared_interests: N,
 }
 
@@ -1111,11 +1111,12 @@ unsafe fn lend_rows_named_at(
                 };
                 head = head.add(HEAD);
                 // The rows past those each pool keeps for each table.
-                space.share(match place {
-                    0 => rows.shared_aliases,
-                    1 | 2 => rows.shared_decls,
-                    _ => rows.shared_interests,
-                });
+                let (shared, kept) = match place {
+                    0 => (rows.shared_aliases, rows.aliases),
+                    1 | 2 => (rows.shared_decls, rows.remote_decls),
+                    _ => (rows.shared_interests, rows.interests),
+                };
+                space.share(shared, kept);
                 space
             },
         };
@@ -2394,7 +2395,7 @@ mod lent_tests {
     }
 
     /// Two peers and the kinds of each keep what they declare in one pool, sixteen rows of it kept
-    /// for each table and the rest for whichever asks first: a peer that takes all of the rest is
+    /// for each table and the rest shared, so few here that one peer may take them all: it is
     /// refused its next, and the other still declares what it was kept. A row withdrawn from past the
     /// kept ones is one of the rest again, and one from among them is not. Turned red by a table that
     /// takes another's rows, by a row of the rest counted once and not given back, or by a kind lent
@@ -2489,6 +2490,64 @@ mod lent_tests {
             (OWN_ROWS + REST, 2),
             "a peer that went gives back all it held of the rest"
         );
+    }
+
+    /// A peer that declares all it can of a kind leaves some of the rows the peers share, so another
+    /// that comes after it declares past what it was kept. The CONTROL is a session of one peer, which
+    /// leaves them to no one and is lent every one. Turned red by a pool that hands its shared rows to
+    /// whichever peer asks first (`SlotSpace::share`), or by one peer's pool held back.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "peer-row-pools"
+    ))]
+    #[test]
+    fn a_peer_that_declares_all_it_can_leaves_shared_rows_to_the_next() {
+        use crate::row_pool::OWN_ROWS;
+
+        const SHARED: usize = 90;
+        // Eight ninths of the shared rows, eight times the ten left.
+        const MOST: usize = 80;
+        if caps::MAX_REMOTE_DECLS <= OWN_ROWS + SHARED {
+            // A table's own bound refuses before the pool does.
+            return;
+        }
+        // What each of `peers` peers holds once each, one after the other, declared until refused.
+        let hold = |peers: usize| -> std::vec::Vec<usize> {
+            let keys = keys(65_536);
+            let rows = PeerPoolRows {
+                aliases: 1,
+                shared_aliases: 0,
+                remote_decls: peers * OWN_ROWS,
+                shared_decls: SHARED,
+                interests: 1,
+                shared_interests: 0,
+            };
+            lend_peer_pools(
+                &mut arena(rows.arena_bytes().expect("small pools")),
+                keys,
+                rows,
+            )
+            .expect("the arena is the pools' span");
+            let mut faces = faces_sharing(peers, keys);
+            let mut table = RemoteSubscribers::default();
+            for (peer, face) in faces.iter_mut().enumerate() {
+                for id in 1.. {
+                    declare_subscriber(&mut table, face, id, &std::format!("demo/{peer}/{id}"));
+                    if face.remote_subscribers().refusals() != 0 {
+                        break;
+                    }
+                }
+            }
+            (faces.iter())
+                .map(|face| face.remote_subscribers().declared_count())
+                .collect()
+        };
+        assert_eq!(hold(1), [OWN_ROWS + SHARED], "CONTROL: one peer alone");
+        let held = hold(2);
+        assert_eq!(held[0], OWN_ROWS + MOST);
+        assert!(held[1] > OWN_ROWS, "{held:?}");
     }
 
     /// Each place of the directory is lent the rows of its own count, a place the build keeps no

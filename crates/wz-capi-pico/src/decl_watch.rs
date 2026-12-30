@@ -675,7 +675,13 @@ mod tests {
                 ZEXT_ENTITY_LIVELINESS_TOKEN,
                 &DeclWatchEvent::Synced { peer: None },
             ),
-            record_of(ZEXT_ENTITY_QUERYABLE, &DeclWatchEvent::Lost { count: 5 }),
+            record_of(
+                ZEXT_ENTITY_QUERYABLE,
+                &DeclWatchEvent::Lost {
+                    count: 5,
+                    initial: false,
+                },
+            ),
         ];
         let last_end = offset_of!(zext_declaration_event_t, reserved_tail) + 7;
         for record in records {
@@ -816,7 +822,13 @@ mod tests {
 
     #[test]
     fn a_loss_is_told_with_its_count_and_no_key_or_peer() {
-        let lost = record_of(ZEXT_ENTITY_QUERYABLE, &DeclWatchEvent::Lost { count: 5 });
+        let of = |initial| {
+            record_of(
+                ZEXT_ENTITY_QUERYABLE,
+                &DeclWatchEvent::Lost { count: 5, initial },
+            )
+        };
+        let lost = of(false);
         assert_eq!(lost.kind, ZEXT_DECLARATION_LOST);
         assert_eq!(lost.entity, ZEXT_ENTITY_QUERYABLE);
         assert_eq!(lost.id, 5, "the count of events lost");
@@ -827,6 +839,12 @@ mod tests {
         assert_eq!(
             lost.phase, ZEXT_DECLARATION_PHASE_UNSTATED,
             "a loss may span both"
+        );
+        let missed = of(true);
+        assert_eq!((missed.kind, missed.id), (ZEXT_DECLARATION_LOST, 5));
+        assert_eq!(
+            missed.phase, ZEXT_DECLARATION_PHASE_INITIAL,
+            "what the tables missed as the catch-up ended"
         );
     }
 

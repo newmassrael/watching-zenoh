@@ -2173,8 +2173,8 @@ fn a_listener_that_keeps_fewer_interests_than_asked_says_so_once() {
 
 /// A client that asks more Interests than the session has rows for leaves every other client the
 /// rows kept for it: each publisher of the second is told as one subscriber on all their keys comes,
-/// though the first took every row the peers share, some of whose publishers are left without one,
-/// their filters open before it. Turned red by a pool whose rows past those kept for each peer are any peer's to the last.
+/// though the first took all it may of the rows the peers share, some of whose publishers are left
+/// without one, their filters open before it. Turned red by a pool whose rows past those kept for each peer are any peer's to the last.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_client_that_asks_many_leaves_the_others_the_rows_they_are_kept() {
