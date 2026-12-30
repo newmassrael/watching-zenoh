@@ -5477,7 +5477,7 @@ fn a_sessions_first_link_writes_one_page_for_each_run_of_its_rows() {
             plan.opened_pages(arena_at, 1) - ahead.div_ceil(crate::arena::BLOCK_PAGE)
         };
         let fewest = (0..crate::arena::BLOCK_PAGE)
-            .step_by(crate::arena::ARENA_ALIGN)
+            .step_by(wz_session_core::bounded::ARENA_ALIGN)
             .map(runs)
             .min();
         assert_eq!(
