@@ -533,7 +533,7 @@ pub(crate) trait RecordActions {
     /// The face's peer took a key back of its number in `record`
     /// (`SessionLinkActions::note_key_taken_back`). A group's numbers are told by no declaration.
     #[cfg(feature = "declare")]
-    fn note_key_taken_back(&self, record: &InPlaceRecord<'_, '_>);
+    fn hear_key_taken_back(&self, record: &InPlaceRecord<'_, '_>);
 
     /// Note on the face's session what `record`, a Declare of its peer's, says of the end of the
     /// peer's initial declarations (`SessionLinkActions::note_peer_final_in`), which the
@@ -631,9 +631,9 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     }
 
     #[cfg(feature = "declare")]
-    fn note_key_taken_back(&self, record: &InPlaceRecord<'_, '_>) {
+    fn hear_key_taken_back(&self, record: &InPlaceRecord<'_, '_>) {
         if record.reliable() {
-            LinkActions::note_key_taken_back(self, record.sn(), record.priority());
+            self.note_key_taken_back(record.sn(), record.priority());
         }
     }
 
@@ -757,9 +757,9 @@ where
     }
 
     #[cfg(feature = "declare")]
-    fn note_key_taken_back(&self, record: &InPlaceRecord<'_, '_>) {
+    fn hear_key_taken_back(&self, record: &InPlaceRecord<'_, '_>) {
         if let FaceSink::Link(link) = self {
-            link.note_key_taken_back(record);
+            link.hear_key_taken_back(record);
         }
     }
 
@@ -3840,7 +3840,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         // An ask for the key of a number may be settled by it.
         self.engine.arm_reask(core, self.records.face.at());
         if matches!(declare.numbered_key(), Some((_, false))) {
-            self.records.answer.note_key_taken_back(declare.record());
+            self.records.answer.hear_key_taken_back(declare.record());
         }
         self.tell_refused(core, declare, came.refused());
         #[cfg(feature = "shared-key-ids")]

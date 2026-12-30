@@ -75,7 +75,7 @@ use super::current_only;
 use super::sim::StandIn;
 #[cfg(any(feature = "interest-answer", wz_initial_final))]
 use super::sim::STAND_IN_AT;
-use super::sim::{each_seed, Sim, SimEngine};
+use super::sim::{each_seed, Sim};
 #[cfg(any(feature = "interest-answer", wz_initial_final))]
 use super::ROUTER_ZID;
 use super::{CatchAll, Command};
@@ -111,7 +111,10 @@ pub(super) fn answering(
 }
 
 /// A subscriber of `engine` on `key` that hands nothing on.
-fn quiet_subscriber(engine: &SimEngine, key: &str) {
+fn quiet_subscriber<L: crate::engine::CoopLinks + 'static>(
+    engine: &crate::engine::Session<L, super::sim::SetClock>,
+    key: &str,
+) {
     engine
         .declare_entity_on_wire(
             key,
@@ -141,7 +144,7 @@ fn open_answering_as(
     sim: &Sim,
     value: RepeatedCurrentInterest,
     tune: impl FnOnce(&mut super::Stated),
-) -> EngineHold<SimEngine> {
+) -> EngineHold<super::sim::SimEngine> {
     let (mut config, mut policy) = answering(sim);
     tune(&mut config);
     // Both values are in the domain of a build whose policies a document selects, as a test's.
@@ -213,7 +216,7 @@ pub(super) fn answers_to(peer: &StandIn, id: u64) -> (usize, usize) {
     debug_assertions,
     wz_place_waits
 ))]
-pub(super) fn fenced(sim: &Sim, engine: &SimEngine, peer: &StandIn) {
+pub(super) fn fenced(sim: &Sim, engine: &super::sim::SimEngine, peer: &StandIn) {
     const FENCE: u64 = 99;
     peer.send(current_only(FENCE, "demo/**"));
     sim.reads_until(engine, "the fence's Final", || {
@@ -328,7 +331,8 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
 /// client. It runs where the
 /// session listens, joins groups or its core answers, which another crate of the graph turns on:
 /// there the link's read passes the Interest where the core answers (`lent_interest`) and has no
-/// answer where it does not. The absence is read once the world rests with the session, the
+/// answer where it does not. Over datagrams the read hands it, as one may ask for a key whose
+/// declaration was lost, and it is answered no more than over a stream. The absence is read once the world rests with the session, the
 /// Interest sent before the declaration. Turned red by an answer reaching a link that answers none
 /// (the policy not read, `DirectSink::passes_interests`).
 /// Run under each seed of `SEEDS`.
@@ -340,32 +344,44 @@ fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
 
     const INTEREST: u64 = 41;
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let peer =
-            sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Client, CatchAll::None);
-        let engine = sim.open(sim.config());
-        peer.send(Command::AskSubscribers(INTEREST, "demo/**"));
-        let declared_before = peer.seen(|s| s.subscribers.len());
-        quiet_subscriber(&engine, "demo/a");
-        sim.reads_until(&engine, "CONTROL: the declaration", || {
-            peer.seen(|s| s.subscribers.len() > declared_before)
-        });
-        sim.rest(&engine);
-        assert_eq!(
-            (
-                engine.takes.interests_passed.load(Ordering::SeqCst),
-                engine.takes.record_hands[RecordKind::Interest as usize].load(Ordering::SeqCst),
-            ),
-            super::PASSED_AND_HANDED,
-            "CONTROL: seed {seed:#x}: the session's read passed the Interest"
-        );
-        assert!(
-            !peer.seen(|s| s.interest_finals.contains(&INTEREST)),
-            "seed {seed:#x}: no DeclareFinal answers the Interest"
-        );
-        assert!(
-            !peer.seen(|s| s.subscriber_answers.contains(&INTEREST)),
-            "seed {seed:#x}: no subscriber answers it"
-        );
+        for (stream, counts) in [(true, super::PASSED_AND_HANDED), (false, (0, 1))] {
+            let sim = Sim::new(seed);
+            let (at, role) = (STAND_IN_AT, WhatAmI::Client);
+            let (peer, config) = if stream {
+                (
+                    sim.tcp_stand_in_announcing(at, ROUTER_ZID, role, CatchAll::None),
+                    sim.stream_config(),
+                )
+            } else {
+                (
+                    sim.stand_in_announcing(at, ROUTER_ZID, role, CatchAll::None),
+                    sim.config(),
+                )
+            };
+            let engine = sim.open_ip(config);
+            peer.send(Command::AskSubscribers(INTEREST, "demo/**"));
+            let declared_before = peer.seen(|s| s.subscribers.len());
+            quiet_subscriber(&engine, "demo/a");
+            sim.reads_until(&engine, "CONTROL: the declaration", || {
+                peer.seen(|s| s.subscribers.len() > declared_before)
+            });
+            sim.rest(&engine);
+            assert_eq!(
+                (
+                    engine.takes.interests_passed.load(Ordering::SeqCst),
+                    engine.takes.record_hands[RecordKind::Interest as usize].load(Ordering::SeqCst),
+                ),
+                counts,
+                "CONTROL: seed {seed:#x}, stream {stream}: the session read the Interest"
+            );
+            assert!(
+                !peer.seen(|s| s.interest_finals.contains(&INTEREST)),
+                "seed {seed:#x}, stream {stream}: no DeclareFinal answers the Interest"
+            );
+            assert!(
+                !peer.seen(|s| s.subscriber_answers.contains(&INTEREST)),
+                "seed {seed:#x}, stream {stream}: no subscriber answers it"
+            );
+        }
     });
 }
