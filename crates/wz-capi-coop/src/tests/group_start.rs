@@ -151,6 +151,17 @@ fn watch_alive(session: &WorldMember, key: &str) -> Arc<Mutex<Vec<bool>>> {
 
 /// How many times `member` asked the group for all its members declared.
 fn asks_of(network: &Network, member: u8) -> usize {
+    asks_like(network, member, |current, future| current && future)
+}
+
+/// How many times `member` asked the group for any of what its members declared and hold.
+fn asks_that_stand_of(network: &Network, member: u8) -> usize {
+    asks_like(network, member, |current, _| current)
+}
+
+/// How many of the Interests `member` sent the group are `like` so, by whether each asks for what
+/// stands and whether for what is to come.
+fn asks_like(network: &Network, member: u8, like: impl Fn(bool, bool) -> bool) -> usize {
     let mut asks = 0;
     for (from, datagram) in &*network.datagrams.lock().unwrap() {
         if *from != member {
@@ -158,7 +169,7 @@ fn asks_of(network: &Network, member: u8) -> usize {
         }
         walk_datagram(datagram, |message| {
             if let Some(NetworkMessage::Interest(asked)) = message {
-                asks += usize::from(asked.c() && asked.f());
+                asks += usize::from(like(asked.c(), asked.f()));
             }
         });
     }
@@ -448,7 +459,7 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
     network.socket_bytes.store(SOCKET_BYTES, Ordering::SeqCst);
     if crowd.loses != 0 {
         let mut drawn = seed;
-        *network.fate.lock().unwrap() = Some(Box::new(move || {
+        *network.fate.lock().unwrap() = Some(Box::new(move |_, _| {
             drawn = drawn.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
             if (drawn >> 33).is_multiple_of(crowd.loses) {
                 Fate::Lost
@@ -562,8 +573,8 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
 /// A group carries no more, as its members come and each puts once, than twice what one carried whose
 /// members asked it once each and no more, and no socket of the size a host gives overflows: one
 /// member asks for all that want what stands and each answers all that ask meanwhile together.
-/// Every token and value is heard; where datagrams are lost, the asks for what they bore go with the
-/// number of the members. The CONTROL is the members' own values. Turned red by a member
+/// Every token and value is heard; where datagrams are lost, every token still, and the asks for what
+/// they bore go with the number of the members. The CONTROL is the members' own values. Turned red by a member
 /// that takes no other's ask as its own (`MulticastDispatcher::takes_anothers`), by an ask at each JOIN
 /// of a member that lost some (`NextAsk::pause_ms`), or by an answer to each ask
 /// (`GroupNotes::keep_asked`). Run under each seed of `SEEDS`.
@@ -640,9 +651,10 @@ fn holds(crowd: Crowd, carried: &Carried) {
         6 * members + 8
     };
     assert!(carried.asks <= asks, "{crowd:?}: {carried:?}");
-    if lossless {
-        assert_eq!(carried.unheard, (0, 0), "{crowd:?}: {carried:?}");
-    }
+    // A value lost is told by nothing.
+    let unheard = if lossless { carried.unheard.1 } else { 0 };
+    let unheard = (carried.unheard.0, unheard);
+    assert_eq!(unheard, (0, 0), "{crowd:?}: {carried:?}");
     // A JOIN for each member that opens after it is more than the socket holds of more members.
     if members <= 20 {
         assert_eq!(carried.dropped, 0, "{crowd:?}: {carried:?}");
@@ -1864,6 +1876,71 @@ fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
             turns.for_ms(8 * join_ms);
             assert_eq!(*heard.lock().unwrap(), [LOST], "once, {case}");
             for session in &members {
+                SessionDrive::close(&**session);
+            }
+        }
+    });
+}
+
+/// A subscriber that asks for the tokens that stand is told them though the group loses the one
+/// datagram of its ask, or of the answer, whether it is declared as its session joins or once that
+/// stood: soon, and once. One that asks for none is told nothing of what stood by the ask made again.
+/// The CONTROLs are the same with nothing lost, where the group is asked but once by each: as the
+/// session joins, and by the subscriber. Turned red by an ask whose end nobody waits for
+/// (`GroupTx::note_history_asked`), by one made again though it was answered
+/// (`MulticastDispatcher::note_history_answered`), or by an ask made again whose answer is news
+/// (`NodeDebt::asked_in_vain`). Run under each seed of `SEEDS`.
+#[test]
+fn a_history_whose_ask_the_group_lost_is_asked_for_again() {
+    use super::group_stack::Fate;
+    const JOIN_MS: u64 = 1_000;
+    const ASK: (u8, &str) = (2, "demo/alive/**");
+    const ANSWER: (u8, &str) = (1, "demo/alive/1");
+    each_seed(|seed| {
+        for (stands, loses) in [false, true]
+            .into_iter()
+            .flat_map(|stands| [None, Some(ASK), Some(ANSWER)].map(|loses| (stands, loses)))
+        {
+            let case = format!("stands {stands}, loses {loses:?}");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let first = open_members(&turns, &network, 1, 0, JOIN_MS);
+            turns.for_ms(3 * JOIN_MS + 300);
+            let mut config = member_config(2, GROUP);
+            config.groups[0].profile.join_interval_ms = JOIN_MS;
+            config.groups[0].profile.lease_ms = JOIN_MS * 4;
+            let late = turns.open(&network, 2, config).expect("the member joins");
+            if stands {
+                turns.for_ms(3 * JOIN_MS + 300);
+            }
+            let left = Arc::new(Mutex::new(loses));
+            let lost = Arc::clone(&left);
+            *network.fate.lock().unwrap() = Some(Box::new(move |member, datagram| {
+                let mut lost = lost.lock().unwrap();
+                let bears =
+                    |text: &str| datagram.windows(text.len()).any(|at| at == text.as_bytes());
+                if lost.is_some_and(|(of, text)| of == member && bears(text)) {
+                    *lost = None;
+                    Fate::Lost
+                } else {
+                    Fate::Carried
+                }
+            }));
+            // Its ask is the first that bears the key.
+            let (_, heard) = watch(&late);
+            let (_, unasked) = watch_with(&late, false);
+            turns.for_ms(JOIN_MS + JOIN_MS / 2);
+            assert_eq!(*left.lock().unwrap(), None, "CONTROL: {case}");
+            assert_eq!(*heard.lock().unwrap(), [key_of(1)], "{case}");
+            if loses != Some(ANSWER) {
+                assert_eq!(*unasked.lock().unwrap(), [""; 0], "{case}");
+            }
+            turns.for_ms(8 * JOIN_MS);
+            assert_eq!(*heard.lock().unwrap(), [key_of(1)], "once, {case}");
+            let asks = asks_that_stand_of(&network, 2);
+            let most = if loses.is_some() { 4 } else { 2 };
+            assert!((2..=most).contains(&asks), "{asks} asks, {case}");
+            for session in [&first[0], &late] {
                 SessionDrive::close(&**session);
             }
         }

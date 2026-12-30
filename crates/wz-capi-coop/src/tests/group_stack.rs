@@ -87,8 +87,8 @@ pub(super) struct Network {
 /// What the least datagram takes of a socket's receive buffer, as Linux counts its room.
 const SOCKET_ROOM_BYTES: usize = 768;
 
-/// Answers what becomes of a datagram ([`Network::fate`]).
-pub(super) type Fates = Box<dyn FnMut() -> Fate + Send>;
+/// Answers what becomes of a datagram a member sent ([`Network::fate`]).
+pub(super) type Fates = Box<dyn FnMut(u8, &[u8]) -> Fate + Send>;
 
 /// What a network does with a datagram, the same for each member that would hear it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,7 +371,8 @@ impl AppPort for MemberStack {
                 self.network.probed.lock().unwrap().push(answer);
             }
         }
-        let fate = (self.network.fate.lock().unwrap().as_mut()).map_or(Fate::Carried, |of| of());
+        let fate = (self.network.fate.lock().unwrap().as_mut())
+            .map_or(Fate::Carried, |of| of(self.member, bytes));
         match fate {
             Fate::Lost => return ProgramSend::Wrote(bytes.len()),
             Fate::Late => {

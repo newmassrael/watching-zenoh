@@ -1130,6 +1130,10 @@ const JOIN_UNTOLD: u8 = 32;
 const JOIN_SOON: u8 = 64;
 /// A JOIN asked of the session since its last step looked (`RowCells::ask_join`).
 const JOIN_ASKED: u8 = 128;
+/// The most asks of liveliness subscribers a row counts between two steps: past what the member table
+/// tells apart.
+#[cfg(feature = "liveliness")]
+const HISTORIES_MOST: u8 = 8;
 /// `GROUP_TICK_MS` on the session's clock, in microseconds: a product the build evaluates, so
 /// one that did not fit a `u64` would not compile.
 const GROUP_TICK_US: u64 = GROUP_TICK_MS as u64 * 1_000;
@@ -1365,6 +1369,11 @@ pub(super) struct RowCells {
     /// word another thread may write while the session steps. What is asked or owed is marked by a holder of the row's send place, as
     /// one that sends the JOIN is; a member met, under the session's lock alone.
     awaits: AtomicU8,
+    /// How many liveliness subscribers asked the group for the tokens that stand since the session's
+    /// last step, which tells its member table (`GroupHost::asked_beside`): counted by a holder of
+    /// the row's send place, up to [`HISTORIES_MOST`].
+    #[cfg(feature = "liveliness")]
+    histories: AtomicU8,
     /// Whether the group is named keys by the numbers of the session's list: every member that
     /// stands holds it, as the session's last step and each JOIN since found
     /// (`wz_session_core::peer_list`). Written under the session's lock, and read by the holder of
@@ -1445,6 +1454,8 @@ impl RowCells {
             #[cfg(wz_group_senders)]
             sender: InReadSlot::new(Cell::new(None)),
             awaits: AtomicU8::new(0),
+            #[cfg(feature = "liveliness")]
+            histories: AtomicU8::new(0),
             #[cfg(feature = "group-key-form")]
             by_number: crate::atomic::AtomicBool::new(false),
             #[cfg(wz_tx_coalesce)]
@@ -1482,6 +1493,10 @@ impl RowCells {
         }
         self.end.renew();
         *self.awaits.get_mut() = 0;
+        #[cfg(feature = "liveliness")]
+        {
+            *self.histories.get_mut() = 0;
+        }
         #[cfg(feature = "group-key-form")]
         {
             *self.by_number.get_mut() = false;
@@ -4227,6 +4242,18 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
+    /// A liveliness subscriber asked the group for the tokens that stand: the session's next step, due
+    /// at once, counts the time its members have to answer (`MulticastDispatcher::note_history_asked`).
+    #[cfg(feature = "liveliness")]
+    fn note_history_asked(&self) {
+        let histories = &self.cells().histories;
+        // One holder of the send place adds at a time.
+        if histories.load(Ordering::Relaxed) < HISTORIES_MOST {
+            histories.fetch_add(1, Ordering::Relaxed);
+        }
+        self.arm_row();
+    }
+
     /// The row due at once and the session's reader woken, once the part was placed.
     fn arm_row(&self) {
         self.steps.wake.arm();
@@ -5695,6 +5722,15 @@ where
             .then(|| !self.shared.awaits(JOIN_AWAITED))
     }
 
+    #[cfg(feature = "liveliness")]
+    fn asked_beside(&mut self) -> u8 {
+        let histories = &self.shared.histories;
+        if histories.load(Ordering::Relaxed) == 0 {
+            return 0;
+        }
+        histories.swap(0, Ordering::Relaxed)
+    }
+
     // A row's place the step could not reach is another sender's: the beacon waits for a step that
     // reaches it.
     fn offer_held<R: MulticastStatsRecorder + ?Sized>(
@@ -6434,6 +6470,16 @@ impl<
                 false
             }
             _ => false,
+        }
+    }
+
+    /// The member whose records are handed under the tag `sender` ended its answer to the ask of one of
+    /// this session's liveliness subscribers (`MulticastDispatcher::note_history_answered`). Under the
+    /// session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn note_history_answered(&self, sender: u64) {
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.note_history_answered(row);
         }
     }
 
@@ -8164,7 +8210,12 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
             }
             let key = push.names(told, key, (form.mapping, Some(form.suffix)));
             let kinds = InterestKinds::TOKENS;
-            return ask(send, u64::from(id), kinds, history, true, key).is_none_or(found_room);
+            let sent = ask(send, u64::from(id), kinds, history, true, key).map(found_room);
+            // One that found no room is told again, and is none till then.
+            if history && sent == Some(true) {
+                push.note_history_asked();
+            }
+            return sent.unwrap_or(true);
         }
         Delta::Filter {
             groups: Some(filter),
