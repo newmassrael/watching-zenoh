@@ -4077,6 +4077,72 @@ fn what_a_cut_history_brought_of_no_number_waits_for_the_next_node() {
     }
 }
 
+/// What a cut history brought waits for the next node one get's time after the last answer that brought
+/// a new sample, however many nodes come, bring the same again and go: then it goes on, the history
+/// counted as one that came short, at the end of the get that is out where that is later. Turned red
+/// by an answer that brings nothing new and has it wait anew (`State::brought_new`), or by a wait that
+/// is past as its get ends and tells nobody (`State::await_node`).
+#[test]
+fn a_cut_history_that_brings_the_same_again_is_waited_for_no_longer() {
+    const NEW: u64 = 1_000;
+    let brought = |v: u8| {
+        let mut reply = reply(0, v);
+        if let InboundReplyBody::Put {
+            source_info,
+            timestamp,
+            ..
+        } = &mut reply.body
+        {
+            *source_info = None;
+            *timestamp = Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
+        }
+        reply
+    };
+    let end = NEW + get_timeout();
+    // The last answer that says nothing new, and the instant the samples go on at.
+    for (again, over) in [(end - 500, end), (end + 400, end + 400)] {
+        let losses = AtomicU64::new(0);
+        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+        let mut words = Vec::new();
+        let given = AtomicU64::new(0);
+        let script = Script::new(1);
+        let lent = lent_core_over(
+            &mut core,
+            &mut words,
+            bytes_of_records(4, &sample(0, 0).record()),
+            crate::advanced_cache::Overflow::EvictOldest,
+            &given,
+        );
+        // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+        let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+        let (subscriber, delivered) = asking_history_in(&script, lent);
+        for (get, at) in [NEW, NEW + 500, again].into_iter().enumerate() {
+            if get != 0 {
+                script.came.fetch_add(1, Ordering::SeqCst);
+                tell_room(&script, false);
+                assert_eq!(script.get_count(), get + 1, "its next node is asked");
+            }
+            script.time_comes(at);
+            for v in [10, 20] {
+                script.reply(get, 0, &brought(v));
+            }
+            assert!(delivered.lock().unwrap().is_empty(), "held, get {get}");
+            script.cut_leg(get, 0);
+        }
+        if over > again {
+            script.time_comes(over - 1);
+            tell_room(&script, false);
+            assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
+            script.time_comes(over);
+            tell_room(&script, false);
+        }
+        assert_eq!(*delivered.lock().unwrap(), [10, 20], "at {over}");
+        assert_eq!(losses.load(Ordering::SeqCst), 1, "told once");
+        drop(subscriber);
+        drop(script);
+    }
+}
+
 /// A node that came while the get was out may be the one that went, back again: the cut get's
 /// history is asked at once, and once more of the next node, as the one that went may be that one.
 /// What is live is held until the first of the two ends. Turned red by a wait that counts the nodes
