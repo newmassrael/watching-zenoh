@@ -779,7 +779,7 @@ fn slots_bound_by_a_list_judge_the_listed_and_count_the_rest() {
 }
 
 #[test]
-fn under_a_bound_list_a_damaged_frame_is_judged_by_whether_the_list_names_its_sender() {
+fn under_a_bound_list_a_damaged_frame_says_what_it_failed_whoever_it_names() {
     let p = right();
     let expected = right_values(ADDR_A);
     let mut rx = Receiver::new(
@@ -804,18 +804,56 @@ fn under_a_bound_list_a_damaged_frame_is_judged_by_whether_the_list_names_its_se
         (v.status, v.failed, v.stream, v.unslotted),
         (Status::Integrity, FAILED_CRC, Some(0), None)
     );
-    // A damaged frame of a sender the list does not name is counted as not listed, as an
-    // intact one is: the list is read before the frame's integrity.
+    // A damaged frame of a sender the list does not name is no word on who sent it.
     let v = rx.receive(0, &damaged(ADDR_B, 1), 1).expect("judged");
     assert_eq!(
-        (v.status, v.stream, v.unslotted),
-        (Status::Unslotted, None, Some(Unslotted::NotListed))
+        (v.status, v.failed, v.stream, v.unslotted),
+        (Status::Integrity, FAILED_CRC, None, None)
+    );
+    assert_eq!((rx.counts().not_listed, rx.counts().full), (0, 0));
+    // An intact one is, and is counted.
+    let v = rx
+        .receive(0, &frame(&p, &right_values(ADDR_B), 1, b"d"), 2)
+        .expect("judged");
+    assert_eq!(
+        (v.status, v.failed, v.stream, v.unslotted),
+        (Status::Unslotted, 0, None, Some(Unslotted::NotListed))
     );
     assert_eq!((rx.counts().not_listed, rx.counts().full), (1, 0));
     // One slot per listed sender, and no other.
     assert_eq!(rx.streams(), 1);
     assert_eq!(rx.slot_sender(0), Some(right_sender_id(ADDR_A)));
     assert_eq!(rx.slot_sender(1), None);
+}
+
+/// Wherever the damage lies, in the sender's number too, a listed sender's frame is told damaged
+/// and not of a sender the list leaves out. Turned red by a list read before the integrity.
+#[test]
+fn under_a_bound_list_damage_to_the_senders_number_is_damage() {
+    let p = right();
+    let listed = right_sender_id(ADDR_A);
+    let mut rx = Receiver::new(
+        p.clone(),
+        &right_values(ADDR_A),
+        Keying::Senders {
+            slots: 1,
+            bound: Some(vec![listed]),
+        },
+        None,
+        2,
+    )
+    .expect("made");
+    let whole = frame(&p, &right_values(ADDR_A), 1, b"d");
+    let mut misnamed = 0;
+    for at in 0..whole.len() {
+        let mut bytes = whole.clone();
+        bytes[at] ^= 1;
+        let v = rx.receive(0, &bytes, 0).expect("judged");
+        assert_eq!((v.status, v.unslotted), (Status::Integrity, None), "{at}");
+        misnamed += usize::from(v.sender != Some(listed));
+    }
+    assert!(misnamed > 0, "no byte of the frame carries the sender");
+    assert_eq!(rx.counts().not_listed, 0);
 }
 
 #[test]
@@ -1749,7 +1787,7 @@ fn a_profile_is_refused_in_these_words() {
         (
             r#""width": 32"#,
             r#""width": 24"#,
-            "/crc/width: a CRC width of 24 bits is not supported (the engine implements 8, 16, 32 \
+            "/crc/width: a CRC width of 24 bits is not supported (this library has 8, 16, 32 \
              and 64)",
         ),
         (
@@ -1950,7 +1988,7 @@ fn a_profile_is_refused_in_these_words() {
             refout: false,
             xorout: 0,
         })),
-        "a CRC width of 7 bits is not supported (the engine implements 8, 16, 32 and 64)",
+        "a CRC width of 7 bits is not supported (this library has 8, 16, 32 and 64)",
     ));
     assert_texts(&texts);
 }

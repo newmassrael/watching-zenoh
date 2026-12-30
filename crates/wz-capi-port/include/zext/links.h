@@ -220,9 +220,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * zext_declare_queryable, zext_declare_querier, zext_declare_publisher and
  * zext_liveliness_declare_token says how the entity's set is read; zero, the
  * member's default and what a struct_size ending before it states, reads it
- * as before: a face is on the set where the link it came through, or the slot
- * a table of peers (zext_config_set_peer_slots) gives the node at its end, is
- * named.
+ * as before: a node is on the set where the link it is reached by, or the slot
+ * a table of peers (zext_config_set_peer_slots) gives it, is named.
  * PATH_AND_PEERS makes them two conditions that must both hold: the link of
  * the set, and a peer the table names on the set's links or one it does not
  * name at all. A set that names no link's slot limits no link, and one that
@@ -415,12 +414,12 @@ zext_config_set_link_sets(z_loaned_config_t *config,
  *
  * A table of a config that gives a node, named by its zid, a slot of its own
  * besides the slot of the link it came through (a connect row's, a port's, a
- * group's): a set that names the slot reaches that node's face alone, on
+ * group's): a set that names the slot reaches that node alone, on
  * whichever port its link came in and whichever end dialled, so a publisher, a
  * subscriber, a queryable, a querier, a liveliness token, a put and a get are
- * limited to chosen nodes by the set they already state. A face is named when
- * its link comes up, before anything is told or sent over it, and loses the
- * name when its link goes. An answer that names links by slot names the slot of
+ * limited to chosen nodes by the set they already state. A node has its slot
+ * once its link comes up, before anything is told or sent over it, and until
+ * its link goes. An answer that names links by slot names the slot of
  * the link, not the node's.
  *
  * A row: zid holds the node's zid in its first zid_len bytes (1 to 16, not all
@@ -1090,7 +1089,9 @@ typedef struct zext_link_facts_t {
                                         group's member's among them */
 } zext_link_facts_t;
 
-/* Sized as zext_link_facts_t is: the base ends at accepted_synced. */
+/* Sized as zext_link_facts_t is: the base ends at accepted_synced. A program
+ * compiled before unread_key_lost sized it to end at dispatch_lost, and one
+ * compiled before messages_lost_since_open to end at unread_key_lost. */
 typedef struct zext_session_links_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -1141,6 +1142,41 @@ typedef struct zext_session_links_t {
                              paths lost since the open, summed, saturating;
                              ZEXT_DISPATCH_LOST_UNREAD where the session runs
                              no dispatch task */
+  uint64_t unread_key_lost; /* since revision @abi-revision(unread-key-lost):
+                               the messages the session RECEIVED since it
+                               opened, over its links and its groups, and let
+                               go of because it could not read the number that
+                               names their key: one of a group's member that
+                               says another list of keys (group-key-form), or a
+                               number its sender is not known to have declared
+                               and the session's list does not hold, as after a
+                               declaration the link lost. A put, a delete, a
+                               query, a reply to a get that still waits for it
+                               and a declaration count one each; saturating,
+                               reset by no link's life. NOT counted: an
+                               Interest, and what a session that routes hands
+                               its router. A message here was not lost on its
+                               way out, so it is in none of
+                               messages_lost_this_life,
+                               messages_lost_every_life,
+                               messages_lost_since_open and dispatch_lost;
+                               ZEXT_LINK_LOST_MESSAGES_UNREAD for a count the
+                               session does not keep */
+  uint64_t messages_lost_since_open; /* since revision
+                                        @abi-revision(messages-lost-since-open):
+                                        messages_lost_this_life of every link
+                                        and every group's join the session had
+                                        since it opened, those that ended among
+                                        them, summed, each message once,
+                                        saturating: it never falls, a link that
+                                        came back is counted in both its lives,
+                                        and a link's losses are in it when the
+                                        program is told the link ended. A
+                                        member that leaves a group moves
+                                        nothing: what the group's link lost is
+                                        the group's join's, whoever was there;
+                                        ZEXT_LINK_LOST_MESSAGES_UNREAD for a
+                                        count the session does not keep */
 } zext_session_links_t;
 
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \

@@ -366,8 +366,11 @@ ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
  *
  * The records the library writes about itself, handed to a sink the program
  * sets: a link that ended and why (its kind in words and the stack's number),
- * an endpoint that came to no link. Requires: the log-sink capability. A build
- * without it formats no record.
+ * an endpoint that came to no link, a write addressed to a node no link reaches
+ * and, at ZEXT_LOG_LEVEL_INFO, a get that asked nobody. The last two answer
+ * Z_OK, and each is told at the first of its session and at each doubling of
+ * their count, naming no node and no key. Requires: the log-sink capability. A
+ * build without it formats no record.
  *
  * A record at the level or a more serious one is formatted where it is
  * written into a ring of the library's context, the head of the block its
@@ -568,7 +571,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_snapshot_read(uint8_t *out, size_t capacity,
  * @arm(single-threaded)
  * zp_read and zp_spin_once are such steps.
  * @arm-end
- * A library whose sessions wait on threads of their own ends such a wait only
+ * Where the sessions wait on threads of their own, such a wait ends only
  * when the program says its time has moved on: zext_time_base_advanced. Call
  * it each time the time moves on, whichever build the program links.
  *

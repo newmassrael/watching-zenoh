@@ -119,10 +119,6 @@ where
                 EachPass::new(&mut pass),
                 |(), _| (),
             );
-            // What the link owes was judged by no turn of its face meanwhile.
-            if alone {
-                self.owed_waits_anew(at);
-            }
         }
         if stale != Some(false) || !reply.lacked() {
             return stale;

@@ -337,12 +337,16 @@ fn a_put_the_programs_stack_takes_within_its_wait_leaves_once_and_whole() {
 }
 
 /// A session its program steps waits for nothing on its group: a put the full stack does not take
-/// is told at once and counted, whichever its class. The CONTROL is the same put on a stack with
-/// room. Turned red by a put of such a session that waits for the room only the program's own next
-/// call can make.
+/// is told at once, whichever its class, and counted where it may be dropped: one that may not is its
+/// program's to make again, and no link took it. The CONTROL is the same put on a stack with room.
+/// Turned red by a put of such a session that waits for the room only the program's own next call can
+/// make, or by one no link took that is counted though it may not be dropped.
 #[test]
 fn a_put_of_a_stepped_session_waits_for_no_room_on_its_group() {
-    for (congestion, _, told) in CLASSES {
+    for (congestion, told, counted) in [
+        (CongestionControl::Drop, FanoutError::HeldConduit, 1),
+        (CongestionControl::Block, FanoutError::NoRoom, 0),
+    ] {
         each_seed(|seed| {
             let member = Member::of(seed);
             member.engine.driven_by_program();
@@ -356,7 +360,9 @@ fn a_put_of_a_stepped_session_waits_for_no_room_on_its_group() {
                 "{congestion:?}"
             );
             #[cfg(feature = "link-facts")]
-            assert_eq!(member.lost() - lost, 1, "{congestion:?}: counted once");
+            assert_eq!(member.lost() - lost, counted, "{congestion:?}: counted");
+            #[cfg(not(feature = "link-facts"))]
+            let _ = counted;
             SessionDrive::close(&*member.engine);
         });
     }

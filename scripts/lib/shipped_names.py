@@ -83,9 +83,13 @@ checked file by file.
 * In a text of a library's contract, which capi_manual.py reads (its headers and the examples a
   package carries; `implementation_words`), and in every text the core writes for a package, which
   pico_windows_package.py reads (`implementation_word_path_findings`): a word of the core's own
-  implementation (`IMPLEMENTATION_WORDS`): the name of an engine, the core's word for what runs a
-  session, the language the library is written in, a component of the library and a file of a
-  library's sources.
+  implementation (`IMPLEMENTATION_WORDS`): the name of an engine, the core's words for what runs a
+  session and for the end of a link in it, the language the library is written in, a component of
+  the library and a file of a library's sources; and what the other builds of the library do
+  (`every other library`), since a text speaks of the library it comes with.
+* These words and those of the two rules beside this one are read over the lines a text is wrapped
+  at (`unwrapped`), the `*` or `//` a line of a comment opens with among them, so a phrase two lines
+  hold is found, at the line it starts on.
 * In the same texts, read by the same two (`verification_words`,
   `verification_word_path_findings`): a word of the core's own verification
   (`VERIFICATION_WORDS`): its continuous integration and its runs, a check it runs on itself (a
@@ -113,6 +117,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import bisect
 import functools
 import hashlib
 import json
@@ -304,6 +309,12 @@ IMPLEMENTATION_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
      "the name of an engine of the core's; state the behaviour by a capability or a policy"),
     (re.compile(r"(?<![\w-])engines?(?![\w-])", re.I),
      "the core's word for what runs a session; say the library or the session"),
+    # `faces_up`, a member a header declares, read with its underscore a space, is a name; so is a
+    # limit's id, which is in capitals.
+    (re.compile(r"(?<![\w-])(?:[Mm]ax[ _])?[Ff]aces?(?![\w-]| up\b)"),
+     "the core's word for the end of a link; say the link or the node"),
+    (re.compile(r"(?i:(?<![\w-])(?:every|any|all|most|in) other (?:librar(?:y|ies)|builds?)(?![\w-]))"),
+     "what another build of the library does; say what this one does, or the condition it does it under"),
     (re.compile(r"(?<![\w-])(?:rust|rustc|cargo|crates?)(?![\w-])", re.I),
      "the language the library is written in; say what a program sees"),
     (re.compile(r"(?<![\w-])(?:sce|statecharts?|scxml)(?![\w-])", re.I),
@@ -947,33 +958,64 @@ def core_name_path_findings(path: pathlib.Path, own: Iterable[str] = (), root: p
     return core_name_findings(path.read_bytes(), name, own, content=name not in names_only)
 
 
+#: What a text is wrapped by: the end of a line and what opens the next, the `*` or `//` of a comment
+#: among it. An empty line parts two sentences and is no wrap.
+_WRAP = re.compile(r"[ \t]*\r?\n[ \t]*(?:\*(?!/)[ \t]*|//[/!]*[ \t]*)?(?=\S)")
+
+
+def unwrapped(text: str) -> tuple[str, Callable[[int], int]]:
+    """`text` with each wrap (`_WRAP`) one space, and the line of `text`, from 1, that an offset of
+    that is of."""
+    parts: list[str] = []
+    starts, lines = [0], [1]
+    at = length = 0
+    for wrap in _WRAP.finditer(text):
+        parts += [text[at:wrap.start()], " "]
+        length += wrap.start() - at + 1
+        starts.append(length)
+        lines.append(lines[-1] + text.count("\n", at, wrap.end()))
+        at = wrap.end()
+    parts.append(text[at:])
+    joined = "".join(parts)
+
+    def line(offset: int) -> int:
+        part = bisect.bisect_right(starts, offset) - 1
+        return lines[part] + joined.count("\n", starts[part], offset)
+
+    return joined, line
+
+
+def _words_said(table: tuple[tuple[re.Pattern[str], str], ...], text: str) -> list[tuple[int, str, str]]:
+    """(line, word, why) of each word of `table` in `text` as it reads unwrapped."""
+    joined, line = unwrapped(text)
+    return sorted((line(match.start()), match.group(0), why)
+                  for pattern, why in table for match in pattern.finditer(joined))
+
+
 def design_words(text: str, ids: Iterable[str] = ()) -> list[tuple[int, str, str]]:
     """(line, word, why) of each word of `DESIGN_WORDS` in `text`, and of each rule id of `ids` it
     names bare, outside those words; its lines counted from 1. A bare id is read only against the
     ids a caller gives, so a word that merely looks like one (C11, E2E) is not taken for one."""
+    joined, line = unwrapped(text)
     found = []
     for pattern, why in DESIGN_WORDS:
-        found += [(match.start(), match.end(), match.group(0), why) for match in pattern.finditer(text)]
+        found += [(match.start(), match.end(), match.group(0), why) for match in pattern.finditer(joined)]
     ids = tuple(ids)
     if ids:
         bare = re.compile(r"(?<![\w.-])(?:" + "|".join(map(re.escape, ids)) + r")(?![\w-])")
-        found += [(match.start(), match.end(), match.group(0), BARE_RULE) for match in bare.finditer(text)
+        found += [(match.start(), match.end(), match.group(0), BARE_RULE) for match in bare.finditer(joined)
                   if not any(start <= match.start() < end for start, end, _, _ in found)]
-    return sorted((text.count("\n", 0, start) + 1, word, why) for start, _, word, why in found)
+    return sorted((line(start), word, why) for start, _, word, why in found)
 
 
 def implementation_words(text: str) -> list[tuple[int, str, str]]:
     """(line, word, why) of each word of `IMPLEMENTATION_WORDS` in `text`, its lines counted from 1."""
-    found = [(match.start(), match.group(0), why)
-             for pattern, why in IMPLEMENTATION_WORDS for match in pattern.finditer(text)]
-    return sorted((text.count("\n", 0, start) + 1, word, why) for start, word, why in found)
+    return _words_said(IMPLEMENTATION_WORDS, text)
 
 
 def verification_words(text: str) -> list[tuple[int, str, str]]:
     """(line, word, why) of each word of `VERIFICATION_WORDS` in `text`, its lines counted from 1."""
-    found = [(match.start(), match.group(0), why)
-             for pattern, why in VERIFICATION_WORDS for match in pattern.finditer(text)]
-    return sorted((text.count("\n", 0, start) + 1, word, why) for start, word, why in found)
+    return _words_said(VERIFICATION_WORDS, text)
 
 
 #: How many readings `_words_of` keeps: more than the texts one package holds, which its two arms and
@@ -1317,6 +1359,24 @@ def selftest() -> int:
            [w for _, w, _ in implementation_words("as its open does (src/net/primitives.c, _z_query)\n"
                                                   "see vendor/x.h")] == ["src/net/primitives.c", "vendor/x.h"]
            and implementation_words("zenoh-pico/utils/result.h, a gsrc/x, include/zenoh-pico.h") == [])
+    expect("a face, max_faces with its underscore read either way and what other builds do are "
+           "implementation words; a limit's id, a declared member, a capability and a word that ends in one are not",
+           [(n, w) for n, w, _ in implementation_words("a face of it, its max_faces\nMax faces 8\nin every other library, "
+                                                       "any other build")]
+           == [(1, "face"), (1, "max_faces"), (2, "Max faces"), (3, "any other build"), (3, "every other library")]
+           and implementation_words("MAX_FACES, MAX FACES, faces_up, faces up, face-send-places, an interface, "
+                                    "another library's, the other build, every other node") == [])
+    expect("a phrase is read over the lines it is wrapped at, in a comment, a line comment and a plain text, "
+           "at the line it starts on, and what follows it at its own; an empty line and a comment's end part two",
+           [(n, w) for n, w, _ in implementation_words(
+               "/* One.\r\n * It is so in every\r\n *   other\n * library, by an engine.\n */\n// any\n// other build\n"
+               "in\nother builds\n\nthe crate")]
+           == [(2, "every other library"), (4, "engine"), (6, "any other build"), (8, "in other builds"), (11, "crate")]
+           and implementation_words("in every\n\nother library; every\n *\n * other build") == []
+           and [(n, w) for n, w, _ in verification_words(" * the library's\n * own\n * tests")]
+           == [(1, "the library's own tests")]
+           and [(n, w) for n, w, _ in design_words("by rule\n * D1\n\n * an open\n * debt", ("D1",))]
+           == [(1, "rule D1"), (4, "open debt")])
     with tempfile.TemporaryDirectory() as tmp:
         tree = pathlib.Path(tmp)
         (tree / "include" / "upstream").mkdir(parents=True)

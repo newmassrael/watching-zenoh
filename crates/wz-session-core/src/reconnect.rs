@@ -327,7 +327,7 @@ impl core::fmt::Display for ReplayDeclarationsError {
             Self::Declare(e) => write!(f, "replay_declarations: declare builder reject: {e}"),
             Self::Interest(e) => write!(f, "replay_declarations: interest builder reject: {e}"),
             Self::FeatureDisabled => f.write_str(
-                "replay_declarations: session-reconnect Cargo feature is OFF \
+                "replay_declarations: session-reconnect feature is OFF \
                  in this build; no declaration cache exists (signature-stability \
                  contract — caller observes build-time choice as runtime reject)",
             ),

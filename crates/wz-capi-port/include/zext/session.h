@@ -304,10 +304,10 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                session the application drives refuses it, and the put is
  *                to be made again once the link's declarations_synced
  *                (zext/links.h) reads true; one the library drives waits for
- *                the end with it, and counts a DROP one's wait from there. In
- *                a library whose sessions take their memory in the system's
- *                pages and send to each link under its own lock; any other
- *                treats such a put as one its link has no room for.
+ *                the end with it, and counts a DROP one's wait from there. A put
+ *                is kept where the sessions take their memory in the system's
+ *                pages and send to each link under its own lock; where they
+ *                do not, such a put is one its link has no room for.
  *   before the   session holds a transport (a link up, a listener that
  *   transport    listens, or a group joined), a declaration is kept and
  *                declared once a link comes up, and nothing of a write is

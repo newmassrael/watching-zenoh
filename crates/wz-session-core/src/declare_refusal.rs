@@ -225,7 +225,7 @@ impl StatementNotHonoured {
     #[cfg(feature = "alloc")]
     pub fn of_publish(opts: &crate::publish_options::PublishOptions) -> Result<(), Self> {
         match opts.statement() {
-            None if opts.states_link_report() => Err(Self::LinkReport),
+            None if opts.report_refused(false) => Err(Self::LinkReport),
             None => Ok(()),
             Some(stated) => Err(stated),
         }
@@ -275,25 +275,25 @@ impl core::fmt::Display for StatementNotHonoured {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::Links => {
-                "this engine does not limit a call to some of its links \
+                "this library does not limit a call to some of its links \
                  (policy entity-link-restriction)"
             }
             Self::AdmissionRetry => {
-                "this engine does not retry a publish that found no room \
+                "this library does not retry a publish that found no room \
                  (policy publisher-admission-retry)"
             }
             Self::AtomicTx => {
-                "this engine does not deliver a publish to all of its links or none \
+                "this library does not deliver a publish to all of its links or none \
                  (policy multi-route-atomic-tx)"
             }
             Self::TargetPeer => {
-                "this engine does not address a query, a liveliness get, a publish or a publisher \
+                "this library does not address a query, a liveliness get, a publish or a publisher \
                  to one node \
                  (policy targeted-query or targeted-publication)"
             }
             #[cfg(feature = "publish-targets")]
             Self::TargetNodes => {
-                "this engine does not address a publish to a set of nodes \
+                "this library does not address a publish to a set of nodes \
                  (policy targeted-publication)"
             }
             #[cfg(feature = "publish-targets")]
@@ -302,10 +302,10 @@ impl core::fmt::Display for StatementNotHonoured {
                  so it was sent to none"
             }
             Self::LinkReport => {
-                "this engine does not report a query's or a publish's sends link by link"
+                "this library does not report a query's or a publish's sends link by link"
             }
             Self::HiddenTimestamp => {
-                "this engine hides no timestamp from a get \
+                "this library hides no timestamp from a get \
                  (policy entity-timestamp-opt-in)"
             }
             Self::StampedPut => {
@@ -314,7 +314,7 @@ impl core::fmt::Display for StatementNotHonoured {
             }
             #[cfg(feature = "link-history-gate")]
             Self::LinkHistory => {
-                "this engine does not gate a publisher on each link by its history"
+                "this library does not gate a publisher on each link by its history"
             }
         })
     }

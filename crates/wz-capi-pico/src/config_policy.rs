@@ -4980,18 +4980,16 @@ mod tests {
         #[cfg(feature = "e2e-supervision")]
         {
             use wz_session_core::stream_supervisor::{
-                AddRefused, Notify, StreamSlot, StreamSupervisor,
+                AddRefused, CreateRefused, Notify, StreamSlot, StreamSupervisor,
             };
-            let mut slots = [StreamSlot::EMPTY; 4];
-            let mut supervisor = StreamSupervisor::new(
-                &mut slots,
-                &mut [],
-                0,
-                0,
-                Notify::StatusOnly,
-                rows.e2e_supervised_streams,
-            )
-            .expect("the storage is the program's");
+            let lent = rows.e2e_supervised_streams;
+            let mut slots = [StreamSlot::EMPTY; 2];
+            let long =
+                StreamSupervisor::new(&mut slots, &mut [], 0, 0, Notify::StatusOnly, lent).err();
+            assert_eq!(long, Some(CreateRefused::TooManySlots));
+            let mut supervisor =
+                StreamSupervisor::new(&mut slots[..1], &mut [], 0, 0, Notify::StatusOnly, lent)
+                    .expect("one slot for the one stream lent");
             assert_eq!(supervisor.add(10, 1, 1, false), Ok(0));
             assert_eq!(supervisor.add(10, 1, 1, false), Err(AddRefused::Full));
         }

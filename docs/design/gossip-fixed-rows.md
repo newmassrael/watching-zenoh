@@ -295,7 +295,7 @@ Estimates from the row shapes, about 25 KiB a session that gossips. The landing 
 
 The reservation is made only by a session that gossips (a peer or a router of a build with
 `gossip`, whose document does not turn it off). The plan names it in four rows, `gossip nodes`,
-`gossip faces`, `gossip heard` and `gossip owed`; where the tables take their memory on use they are counted
+`gossip links`, `gossip heard` and `gossip owed`; where the tables take their memory on use they are counted
 and taken as the open fills them. A build whose regions are laid out when it is compiled (the
 pico preset's) reserves the rows in each region whose shape may gossip (`PlanShape::gossiping`),
 and such a region admits a session that does not gossip as well; a region without them refuses

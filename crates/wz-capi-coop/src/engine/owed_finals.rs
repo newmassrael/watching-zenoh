@@ -22,6 +22,7 @@ use wz_session_core::reply_stage::ReplyParts;
 use wz_session_core::sample::QosLevel;
 use wz_session_core::tx_buf::{encoded_len, Layout, WireWriter};
 
+use super::group::Together;
 use crate::atomic::portable::{AtomicU32, AtomicU8};
 use crate::atomic::{AtomicUsize, Ordering};
 
@@ -53,11 +54,6 @@ pub(super) struct OwedFinals {
     rids: [AtomicU32; OWED_FINALS],
     /// Written after the request id of its place, and cleared before the head moves past it.
     tags: [AtomicU8; OWED_FINALS],
-}
-
-impl Together {
-    /// None: the first leaves in datagrams of its own.
-    pub(super) const NONE: Self = Self { ends: 0, bytes: 0 };
 }
 
 impl OwedFinals {
@@ -177,18 +173,11 @@ impl OwedFinals {
                     err.with_err_form(form).qos.priority() == first.qos().priority()
                 })
         };
-        while let Some(end) = self.nth(fit.ends).filter(rides) {
+        while let Some(end) = self.nth(fit.messages).filter(rides) {
             let write = |out: &mut Layout<'_>| write_end(&end, form, out);
-            let bytes = fit
-                .bytes
-                .saturating_add(encoded_len(WireWriter::new(&write)));
-            if !holds(bytes) {
+            if !fit.takes(encoded_len(WireWriter::new(&write)), &holds) {
                 break;
             }
-            fit = Together {
-                ends: fit.ends.wrapping_add(1),
-                bytes,
-            };
         }
         fit
     }
@@ -207,13 +196,6 @@ impl OwedFinals {
         }
         Ok(())
     }
-}
-
-/// The ends one frame takes ([`OwedFinals::together`]), and the bytes they are written as.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Together {
-    pub(super) ends: usize,
-    pub(super) bytes: usize,
 }
 
 /// The Err `end` leaves behind: why its query was refused, or that its answer was cut. `None` for a
@@ -314,14 +296,14 @@ mod tests {
         let urgent = QosLevel::DEFAULT.with_priority(wz_session_core::qos::Priority::RealTime);
         assert!(owed.keep(&UnsentFinal::of(0, 5, 0, urgent)));
         let all = owed.together(FORM, |_| true);
-        assert_eq!(all.ends, 5, "CONTROL: those of the first's QoS");
-        let write = |out: &mut Layout<'_>| owed.write(all.ends, FORM, out);
+        assert_eq!(all.messages, 5, "CONTROL: those of the first's QoS");
+        let write = |out: &mut Layout<'_>| owed.write(all.messages, FORM, out);
         assert_eq!(encoded_len(WireWriter::new(&write)), all.bytes);
         let part = owed.together(FORM, |bytes| bytes < all.bytes);
-        assert_eq!(part.ends, 4);
+        assert_eq!(part.messages, 4);
         assert_eq!(owed.together(FORM, |_| false), Together::NONE);
         owed.let_go(5);
-        assert_eq!(owed.together(FORM, |_| true).ends, 1, "the urgent one");
+        assert_eq!(owed.together(FORM, |_| true).messages, 1, "the urgent one");
     }
 
     /// The ends kept by the read of a group beside the holder of its send place that reads them, every

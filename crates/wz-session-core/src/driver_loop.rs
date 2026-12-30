@@ -588,6 +588,10 @@ pub enum IterationEvent<'a, 'f> {
     /// so a host tells who asked that a reply is missing. A message whose staged bytes end before
     /// the id it answers is told by the drop alone. `Copy`.
     AnswerOverlong(crate::network_message::Answered),
+    /// A part of an answer sent in fragments came, and is not its last: whoever asked, by what the
+    /// answer's first bytes say, is being answered. A group names the member just before, as of the
+    /// message whole. `Copy`.
+    AnswerComes(crate::network_message::Answered),
     /// Numbers of the peer's reliable channel were jumped over where what carries them may lose a
     /// message, a datagram link or a group: what they carried is lost and nothing says what it was,
     /// an answer to whoever asked that peer it may be. Told, in a build whose gets may be told of it
@@ -4288,13 +4292,6 @@ pub(crate) struct ChainFace<'a> {
 ))]
 impl<'a> ChainFace<'a> {
     /// The member of a group the chain is from; none for a link's.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "storage-profile",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close"
-    ))]
     pub(crate) fn source(&self) -> Option<crate::session_zid::SessionZid> {
         self.source
     }
@@ -4454,7 +4451,12 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
 {
     use crate::reassembly_dispatch::ChainBytes;
     let (reliable, sn, priority) = (fragment.reliable, fragment.sn, fragment.priority);
-    let overlong = crate::network_message::answers_overlong(reasm.overrun(&plan, &fragment));
+    let source = face.source();
+    // Its first fragment has nothing staged to say what it answers yet.
+    let comes = (fragment.more != 0)
+        .then(|| crate::network_message::answers_in_parts(reasm.staged(&plan)))
+        .flatten();
+    let overlong = crate::network_message::answers_in_parts(reasm.overrun(&plan, &fragment));
     let mut dropped_by_decode = None;
     let ingested = reasm.ingest_keeping_planned(
         fragment,
@@ -4475,13 +4477,22 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
             parse_err,
         )));
     }
-    if let Some(reason) = ReassemblyDropReason::from_ingest(ingested) {
-        // A fragment out of its order ends the chain for that, whatever it would have added.
-        if let Some(answered) =
-            overlong.filter(|_| reason == ReassemblyDropReason::CapacityOverflow)
-        {
-            sink.event(IterationEvent::AnswerOverlong(answered));
+    let dropped = ReassemblyDropReason::from_ingest(ingested);
+    // A fragment out of its order ends the chain for that, whatever it would have added.
+    let told = match dropped {
+        None => comes.map(IterationEvent::AnswerComes),
+        Some(ReassemblyDropReason::CapacityOverflow) => {
+            overlong.map(IterationEvent::AnswerOverlong)
         }
+        Some(_) => None,
+    };
+    if let Some(told) = told {
+        if let Some(member) = source {
+            sink.event(IterationEvent::MulticastSource(member));
+        }
+        sink.event(told);
+    }
+    if let Some(reason) = dropped {
         sink.event(IterationEvent::ReassemblyDropped(reason));
     }
 }

@@ -30,6 +30,12 @@
 //! ([`flush`]), which the engines call at the end of their passes; without the `log` feature that
 //! call is nothing.
 
+// A core with no compare-and-swap takes portable-atomic's, as the `no_std` profile's other counts do.
+#[cfg(all(feature = "log", not(feature = "no_std")))]
+use core::sync::atomic::{AtomicU32, Ordering};
+#[cfg(all(feature = "log", feature = "no_std"))]
+use portable_atomic::{AtomicU32, Ordering};
+
 /// The `log` facade, for the expansion of the diagnostic macros in a crate that does not name it.
 #[cfg(feature = "log")]
 #[doc(hidden)]
@@ -443,12 +449,41 @@ impl Doublings {
     }
 }
 
+/// [`Doublings`] counted by threads that hold nothing in common.
+#[derive(Debug, Default)]
+pub struct SharedDoublings {
+    #[cfg(feature = "log")]
+    count: AtomicU32,
+}
+
+impl SharedDoublings {
+    /// Nothing counted.
+    pub const fn new() -> Self {
+        Self {
+            #[cfg(feature = "log")]
+            count: AtomicU32::new(0),
+        }
+    }
+
+    /// Count one more, and answer how many were, itself among them, where the log is to be told: the
+    /// count goes round once it is full.
+    pub fn count(&self) -> Option<u32> {
+        #[cfg(feature = "log")]
+        {
+            let so_far = self.count.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+            so_far.is_power_of_two().then_some(so_far)
+        }
+        #[cfg(not(feature = "log"))]
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use core::cell::Cell;
 
-    /// A count is told at the first and at each doubling, and never in a build with no log. Turned
-    /// red by a count that tells of each, or of none.
+    /// A count is told at the first and at each doubling, one thread's and one threads share alike,
+    /// and never in a build with no log. Turned red by a count that tells of each, or of none.
     #[test]
     fn a_count_is_told_at_each_doubling() {
         let mut count = super::Doublings::new();
@@ -459,6 +494,9 @@ mod tests {
             &[]
         };
         assert_eq!(told, doubled);
+        let shared = super::SharedDoublings::new();
+        let told: alloc::vec::Vec<u32> = (0..9).filter_map(|_| shared.count()).collect();
+        assert_eq!(told, doubled, "shared");
     }
 
     /// Counts the times it is formatted, so a test can tell whether a diagnostic formatted it.

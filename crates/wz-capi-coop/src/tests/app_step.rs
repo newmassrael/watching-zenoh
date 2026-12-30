@@ -316,6 +316,14 @@ impl AppPort for End {
                     ProgramOpen::Refused
                 }
             }
+            // The group's other members are the test, which reads what the session sends them.
+            AppLinkKind::Group => {
+                net.by_hand
+                    .lock()
+                    .unwrap()
+                    .insert((*session, link), Vec::new());
+                ProgramOpen::Up
+            }
             _ => ProgramOpen::Refused,
         }
     }
