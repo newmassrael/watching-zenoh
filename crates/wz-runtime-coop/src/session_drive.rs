@@ -1256,6 +1256,15 @@ pub trait LinkWaits: Send + Sync {
         Ok(None)
     }
 
+    /// A second wake of this stack's, made once for a session at its open beside [`Self::wake`]: the
+    /// one the sends that wait for their links' room at once share, which the session's reader names in
+    /// none of its waits, as a wait that names a wake takes it from the others. `None` for a stack
+    /// that has none, whose waiting sends look again after a look ([`LOOK_US`]). The provided form has
+    /// none.
+    fn bell(&self) -> Result<Option<Self::Wake>, HeapRefused> {
+        Ok(None)
+    }
+
     /// Wait for `wake`, one of this stack's own ([`Self::wake`]), for at most `within_us`
     /// microseconds of the host's time whatever the session's clock reads, so a wait whose program
     /// leaves that clock standing ends still: `false` once that time ran out, `true` where the wait

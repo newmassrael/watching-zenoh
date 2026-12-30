@@ -813,6 +813,8 @@ struct NetState {
     /// step bounded at nothing does not make, so the wait it ends finds it and the world's rest
     /// does not read it.
     wakes: BTreeMap<usize, bool>,
+    /// Those of them the sends that wait for room share (`LinkWaits::bell`), which no read names.
+    sends_wakes: std::collections::BTreeSet<usize>,
     /// What each thread asleep on a wake alone is woken by, with the wake's handle, in the order they
     /// slept.
     #[cfg(wz_close_waits_place)]
@@ -2429,7 +2431,7 @@ pub(crate) fn sleeps_in_the_world(us: u64) -> bool {
     true
 }
 
-/// A send's sleep of `us` on what no wait of the stack names (`LinkRooms::sleep_until_rung`), on this
+/// A send's sleep of `us` on what no wait of the stack names (`LinkRooms::sleep`), on this
 /// thread's world: a wait on no entry, which turns the world as any wait does, and spends its bound
 /// of the clock, as no other thread of the world is there to ring it. `false`, nothing done, on a
 /// thread of no world, whose sleep is the lock's own.
@@ -3196,6 +3198,15 @@ impl LinkWaits for SimWaits {
         }))
     }
 
+    // A handle of its own, as a wait that finds one ready makes it quiet.
+    fn bell(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
+        let bell = self.wake()?;
+        if let Some(WaitOn::Wake(id)) = bell.as_ref().map(|bell| bell.on) {
+            uncounted(|| self.net.state().sends_wakes.insert(id));
+        }
+        Ok(bell)
+    }
+
     // A set of the network's, made where the world reads a session as a team; the world's
     // allocation, as a wake's is.
     #[cfg(all(wz_owners, feature = "driven-reader"))]
@@ -3414,7 +3425,7 @@ impl SimWaits {
         if WORLD.with(|world| world.apart.get()) {
             return self.ready_apart(on, timeout_us);
         }
-        if !Self::for_room(on)
+        if !self.for_room(on)
             && WORLD.with(|world| world.live.get() && world.blocks.get() && !world.turning.get())
         {
             return self.ready_when_blocked(on, timeout_us);
@@ -3426,17 +3437,23 @@ impl SimWaits {
         let moved = turned && turn_world();
         let mut ready = self.found_ready(on);
         let mut spent = false;
-        if ready == 0 && Self::for_room(on) {
+        if ready == 0 && self.for_room(on) {
             // Nothing but the test gives room it withheld: the wait is a wait for room, which
             // spends its bound as one finding none does (`LinkWaits::wait_room`).
+            // What runs beside the wait runs in its time, so the bound ends no later for it.
+            let shown_us = || self.net.state().clock.shown_us();
+            let from_us = shown_us();
             if timeout_us > 0 {
-                run_beside_withheld_room();
+                if on.iter().any(|wait| wait.room) {
+                    run_beside_withheld_room();
+                }
                 give_way_in_a_wait();
                 ready = self.found_ready(on);
             }
             if ready == 0 && timeout_us != u64::MAX {
+                let left_us = timeout_us.saturating_sub(shown_us().saturating_sub(from_us));
                 let waited: Vec<WaitOn> = uncounted(|| on.iter().map(|wait| wait.on).collect());
-                if self.net.spend_waiting(&waited, timeout_us) {
+                if self.net.spend_waiting(&waited, left_us) {
                     ready = self.found_ready(on);
                 }
                 spent = true;
@@ -3546,13 +3563,19 @@ impl SimWaits {
     }
 
     /// Whether `on` is what a sender or a closing link's drain waits on: a link's room, beside it the
-    /// input of the links the sender reads on meanwhile (`LinkSupervisor::owing_waits`), and no
-    /// entry a face's, which a read waits on.
-    fn for_room(on: &[LinkWait]) -> bool {
-        on.iter().any(|wait| wait.room || !wait.input)
-            && on
-                .iter()
-                .all(|wait| wait.face == 0 && matches!(wait.on, WaitOn::Socket(_)))
+    /// input of the links the sender reads on meanwhile (`LinkSupervisor::owing_waits`) and the bell
+    /// the sends share (`LinkWaits::bell`), which no read names, and no entry a face's, which a read
+    /// waits on.
+    fn for_room(&self, on: &[LinkWait]) -> bool {
+        let is_bell = |wait: &LinkWait| match wait.on {
+            WaitOn::Wake(id) => self.net.state().sends_wakes.contains(&id),
+            _ => false,
+        };
+        on.iter()
+            .any(|wait| wait.room || !wait.input || is_bell(wait))
+            && on.iter().all(|wait| {
+                (wait.face == 0 && matches!(wait.on, WaitOn::Socket(_))) || is_bell(wait)
+            })
     }
 
     /// Sort the ready waits of `on` to its front: how many are ready.

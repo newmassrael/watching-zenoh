@@ -60,6 +60,9 @@ pub const WAKE_KEY: usize = usize::MAX;
 /// slot's address) and which no dequeue hands out.
 const TIMER_KEY: usize = usize::MAX - 1;
 
+/// The key of the bell's packet (`posted::Port`), which no socket's key is.
+pub const BELL_KEY: usize = usize::MAX - 2;
+
 /// How far from the instant a dequeue is to end at the timer may already be armed for and be left
 /// as it is: the half millisecond a timer of high resolution rings late by on the hosts measured,
 /// so a wait made again for the same due (a reader woken by input) arms nothing.
@@ -275,12 +278,6 @@ impl CompletionPort {
             InPlace::Skipped => skip_in_place(socket),
             InPlace::Queued => InPlace::Queued,
         })
-    }
-
-    /// Post a wake: the next dequeue, or the one waiting now, ends with a packet of [`WAKE_KEY`]
-    /// that names no receive. `false` when the system refuses the packet.
-    pub fn wake(&self) -> bool {
-        self.post(WAKE_KEY)
     }
 
     /// Post a packet of `key` that names no receive: the next dequeue, or the one waiting now,
@@ -629,7 +626,7 @@ mod tests {
     fn a_posted_wake_ends_one_dequeue_and_no_second() {
         let port = CompletionPort::new().expect("a port");
         let mut entries = [MaybeUninit::uninit(); 8];
-        assert!(port.wake());
+        assert!(port.post(WAKE_KEY));
         let woken = port.dequeue(&mut entries, HOUR_MS);
         assert_eq!(woken.len(), 1);
         assert_eq!(
@@ -662,7 +659,7 @@ mod tests {
         let before = armed();
         let far = from_now(HOUR_NS);
         for _ in 0..2 {
-            assert!(port.wake());
+            assert!(port.post(WAKE_KEY));
             assert_eq!(port.dequeue_until(&mut entries, far).len(), 1, "the wake");
         }
         let asked = armed_since(before);
@@ -682,7 +679,7 @@ mod tests {
             port.armed_for.load(Ordering::Relaxed) == UNARMED
         });
         let before = armed();
-        assert!(port.wake());
+        assert!(port.post(WAKE_KEY));
         assert_eq!(port.dequeue_until(&mut entries, far).len(), 1, "the wake");
         assert_eq!(armed_since(before).len(), 1, "armed again after its ring");
     }
@@ -696,7 +693,7 @@ mod tests {
         let port = CompletionPort::new().expect("a port");
         let mut entries = [MaybeUninit::uninit(); 8];
         let mut wakes_alone = |until_ns: Option<u64>| {
-            assert!(port.wake());
+            assert!(port.post(WAKE_KEY));
             let taken = match until_ns {
                 Some(deadline) => port.dequeue_until(&mut entries, deadline),
                 None => port.dequeue(&mut entries, 0),
@@ -725,7 +722,7 @@ mod tests {
     fn a_dequeue_takes_every_packet_ready_in_one_call() {
         let port = CompletionPort::new().expect("a port");
         for _ in 0..3 {
-            assert!(port.wake());
+            assert!(port.post(WAKE_KEY));
         }
         let mut entries = [MaybeUninit::uninit(); 8];
         let before = dequeues();
@@ -761,7 +758,7 @@ mod tests {
                     ran = core::hint::black_box(ran.wrapping_add(1));
                 }
             });
-            assert!(port.wake());
+            assert!(port.post(WAKE_KEY));
             assert_eq!(
                 taken.recv(),
                 Ok(1),

@@ -1004,18 +1004,17 @@ impl WindowsWaits {
         waits
     }
 
-    /// The key the port answers `wait` by: a socket it holds, or the wake of the port whose wake
-    /// is named `wake`; `None` for an entry the port cannot tell of.
+    /// The key the port answers `wait` by: a socket it holds, or a wake of its own; `None` for an
+    /// entry the port cannot tell of.
     fn key_of(
         port: &posted::Port,
-        wake: usize,
         wait: &wz_runtime_coop::session_drive::LinkWait,
     ) -> Option<usize> {
         use wz_runtime_coop::session_drive::WaitOn;
         match wait.on {
             WaitOn::Socket(socket) => port.held_key(socket),
-            WaitOn::Wake(id) if id == wake => Some(completion::WAKE_KEY),
-            WaitOn::Wake(_) | WaitOn::AppLink(_) | WaitOn::Event(_) => None,
+            WaitOn::Wake(id) => port.wake_key(id),
+            WaitOn::AppLink(_) | WaitOn::Event(_) => None,
         }
     }
 
@@ -1049,7 +1048,6 @@ impl WindowsWaits {
     ) -> Option<&posted::HeldPort> {
         use wz_runtime_coop::session_drive::{WaitOn, LOOK_US};
         let port = self.port.as_ref().ok()?;
-        let wake = port.wake_id();
         let mut fresh = [0usize; FRESH_SOCKETS];
         let mut fresh_count = 0usize;
         let mut look = false;
@@ -1066,7 +1064,7 @@ impl WindowsWaits {
                     }
                     None => look = true,
                 },
-                WaitOn::Wake(id) if id == wake => {}
+                WaitOn::Wake(id) if port.wake_key(id).is_some() => {}
                 WaitOn::Wake(_) | WaitOn::AppLink(_) | WaitOn::Event(_) => look = true,
             }
         }
@@ -1082,7 +1080,7 @@ impl WindowsWaits {
         // where it lies: its key stays ready until that read, and would end every wait at once.
         port.wait_for(timeout_us, |state| {
             on.iter().any(|wait| {
-                Self::key_of(port, wake, wait).is_some_and(|key| {
+                Self::key_of(port, wait).is_some_and(|key| {
                     (wait.input && port.ready(state, key)) || (wait.room && port.room(state, key))
                 })
             })
@@ -1101,10 +1099,13 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         let Some(port) = self.waited(on, timeout_us) else {
             return;
         };
-        // The wake is taken by the wait that names it, as the step after it reads what it woke for.
-        let wake = port.wake_id();
-        if on.iter().any(|wait| matches!(wait.on, WaitOn::Wake(id) if id == wake)) {
-            port.with_state(posted::Ready::take_wake);
+        // A wake is taken by the wait that names it, as the step after it reads what it woke for.
+        for wait in on {
+            if let WaitOn::Wake(id) = wait.on {
+                if let Some(key) = port.wake_key(id) {
+                    port.with_state(|state| state.take_wake(key));
+                }
+            }
         }
     }
 
@@ -1124,23 +1125,23 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         let Some(port) = self.waited(on, timeout_us) else {
             return on.len();
         };
-        let wake = port.wake_id();
         port.with_state(|state| {
-            let mut took_wake = false;
             let found = crate::front_the_ready(on, on.len(), |_, wait| {
-                let Some(key) = Self::key_of(port, wake, wait) else {
+                let Some(key) = Self::key_of(port, wait) else {
                     return true;
                 };
-                let ready = wait.input && port.ready(state, key);
-                took_wake |= ready && key == completion::WAKE_KEY;
-                ready
+                (wait.input && port.ready(state, key))
                     || (wait.room
                         && (port.room(state, key)
                             || matches!(wait.on, WaitOn::Socket(socket)
                                 if !port.tells_room(socket) && poll_writable(socket, 0))))
             });
-            if took_wake {
-                state.take_wake();
+            for wait in on.iter().take(found) {
+                if let WaitOn::Wake(id) = wait.on {
+                    if let Some(key) = port.wake_key(id) {
+                        state.take_wake(key);
+                    }
+                }
             }
             found
         })
@@ -1189,9 +1190,29 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
             .as_ref()
             .ok()
             .map(|port| wz_runtime_coop::session_drive::StackWake {
-                on: wz_runtime_coop::session_drive::WaitOn::Wake(port.wake_id()),
+                on: wz_runtime_coop::session_drive::WaitOn::Wake(
+                    port.wake_id(completion::WAKE_KEY),
+                ),
                 waker: port.waker(),
             }))
+    }
+
+    // A packet of a key of its own on the same port, which the thread that dequeues the port hands on
+    // to the waits that name it.
+    fn bell(
+        &self,
+    ) -> Result<
+        Option<wz_runtime_coop::session_drive::StackWake>,
+        wz_session_core::link::HeapRefused,
+    > {
+        let Ok(port) = &self.port else {
+            return Ok(None);
+        };
+        let waker = port.bell().ok_or(wz_session_core::link::HeapRefused)?;
+        Ok(Some(wz_runtime_coop::session_drive::StackWake {
+            on: wz_runtime_coop::session_drive::WaitOn::Wake(port.wake_id(completion::BELL_KEY)),
+            waker,
+        }))
     }
 
     // A port of its own for each owner of the process's pool, where the system moves a socket
@@ -1331,7 +1352,7 @@ mod tests {
     }
 
     wz_runtime_coop::with_heap_link_seams! {
-        use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake};
+        use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake, WaitOn};
         use wz_runtime_coop::stream_link::StreamListen;
         use wz_runtime_coop::udp_link::DatagramSocket;
 
@@ -1379,6 +1400,24 @@ mod tests {
                 matches!(rings[..], [due] if due > HOUR_US * 5),
                 "the timer rings at the wait's end: {rings:?}"
             );
+        }
+
+        /// The port's bell and its wake are two: each posted ends the wait that names it alone, the one
+        /// taken off the port by a wait for the other among them, and is taken by it once. Turned red
+        /// by a bell posted under the wake's key, which the first wait takes from whom it was for.
+        #[test]
+        fn a_ports_bell_and_its_wake_are_each_taken_by_the_wait_that_names_it() {
+            let waits = WindowsWaits::holding(8);
+            let wake = waits.wake().ok().flatten().expect("the system makes a port");
+            let bell = waits.bell().ok().flatten().expect("a bell of the same port");
+            let ready = |on: WaitOn| waits.wait_ready(&mut [LinkWait::input(on)], 0);
+            for (rung, quiet) in [(&bell, &wake), (&wake, &bell)] {
+                // SAFETY: the waker is used here and nowhere after its wake is dropped.
+                unsafe { rung.waker() }.wake();
+                assert_eq!(ready(quiet.on()), 0, "not the one rung");
+                assert_eq!(ready(rung.on()), 1, "kept for the wait that names it");
+                assert_eq!(ready(rung.on()), 0, "and taken by it");
+            }
         }
 
         /// The stack tells it makes readiness sets exactly where it makes one: with `owner-ports`
