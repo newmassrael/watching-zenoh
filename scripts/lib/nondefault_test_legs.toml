@@ -5202,6 +5202,7 @@
 # And each allocation of an open refused alone, over links dialled and listened on, a group and
 # the links' tasks (`link-dispatch`).
 "wz-capi-coop:tests::redial_heap:::5d9aa174" = "wz-capi-coop|hook|tests::redial_heap::|"
+"wz-capi-coop:tests::redial_heap:::5d9aa174 c-library-form" = ""
 "wz-capi-coop:tests::redial_heap:::5d9aa174 group" = ""
 "wz-capi-coop:tests::redial_heap:::5d9aa174 link-dispatch" = ""
 "wz-capi-coop:tests::redial_heap:::5d9aa174 link-settings" = ""
