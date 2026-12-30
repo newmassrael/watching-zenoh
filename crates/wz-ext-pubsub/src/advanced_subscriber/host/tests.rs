@@ -210,6 +210,9 @@ pub(crate) struct Script {
     #[cfg(feature = "publisher-host")]
     repliers: Mutex<Vec<Replier>>,
     gets: Mutex<Vec<GetRecord>>,
+    /// A count of losses, and what it read as each get was asked: a program's own queryable, which an
+    /// engine asks within the call, reads it there.
+    counted: Mutex<Option<(Arc<AtomicU64>, Vec<u64>)>>,
     tickers: Mutex<Vec<(TickerId, u64, Tick)>>,
     /// A pause the next reader of the clock meets twice, set by a test that acts between the two.
     pause_now: Mutex<Option<Arc<Barrier>>>,
@@ -833,6 +836,9 @@ impl wz_capi_port::SessionApi for Script {
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         self.is_asked();
+        if let Some((count, read)) = self.counted.lock().unwrap().as_mut() {
+            read.push(count.load(Ordering::SeqCst));
+        }
         // The script asks queries alone, as the subscriber does.
         let wz_capi_port::GetOf::Query(query) = &order.of else {
             return Err(Refusal::NotBuilt);
@@ -7724,6 +7730,112 @@ fn counting_in(
     runs(&script, &delivered, &losses);
     drop(subscriber);
     drop(script);
+}
+
+/// What a program reads of the count of losses from inside its calls: a sample's by its value, a
+/// miss by none.
+type ReadInCalls = Arc<Mutex<Vec<(Option<u8>, u64)>>>;
+
+/// A subscriber of `options` on `script`, of one leg a get, driven by `runs`, whose callback and miss listener read the
+/// count of losses from inside each call, as does a queryable of the session's own as a get asks it.
+fn reading_its_count_in(
+    script: Arc<Script>,
+    options: &AdvancedSubscriberOptions,
+    runs: impl FnOnce(&Arc<Script>, &Mutex<Vec<(Option<u8>, u64)>>, &AtomicU64),
+) {
+    let given = AtomicU64::new(0);
+    let losses = Arc::new(AtomicU64::new(0));
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+    let mut words = Vec::new();
+    let overflow = crate::advanced_cache::Overflow::EvictOldest;
+    let lent = lent_core_over(&mut core, &mut words, 64 * 1024, overflow, &given);
+    // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after.
+    let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&*losses)) };
+    *script.counted.lock().unwrap() = Some((Arc::clone(&losses), Vec::new()));
+    let read = ReadInCalls::default();
+    let (samples, misses) = (Arc::clone(&read), Arc::clone(&read));
+    let (at_sample, at_miss) = (Arc::clone(&losses), Arc::clone(&losses));
+    let subscriber = declared_in_lent_with(
+        &script,
+        lent,
+        options,
+        move |sample: Delivery<'_>| {
+            let count = at_sample.load(Ordering::SeqCst);
+            (samples.lock().unwrap()).push((Some(first_byte(&sample)), count));
+        },
+        move |_| {
+            let count = at_miss.load(Ordering::SeqCst);
+            misses.lock().unwrap().push((None, count));
+        },
+    );
+    runs(&script, &read, &losses);
+    drop(subscriber);
+    drop(script);
+}
+
+/// A program that reads the count of losses from inside its sample callback reads what was lost before
+/// that sample, in the same walk too: here the history that ran out of its time, counted as what it
+/// brought goes on. Turned red by a callback called before the count is written (`hand_sample`).
+#[test]
+fn a_sample_callback_reads_the_losses_before_its_sample() {
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    reading_its_count_in(Script::new(1), &options, |script, read, losses| {
+        for v in [10, 20] {
+            script.reply(0, 0, &stamped(v));
+        }
+        assert!(read.lock().unwrap().is_empty(), "CONTROL: held");
+        for asked in 1..=2 {
+            script.time_comes(asked * get_timeout());
+        }
+        assert_eq!(*read.lock().unwrap(), [(Some(10), 1), (Some(20), 1)]);
+        assert_eq!(losses.load(Ordering::SeqCst), 1);
+    });
+}
+
+/// A program that reads the count of losses from inside its miss listener reads what was lost before
+/// the hole it is told: the history asked of a node the session's opening came to later counts one as it
+/// runs out of its time, and the hole told tells what it left out, so the sample after it reads that one taken back. Turned red by a
+/// listener called before the count is written (`tell_miss`), or by one taken back in a walk that never
+/// wrote it.
+#[test]
+fn a_miss_listener_reads_the_losses_before_its_hole() {
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let opening = Script::new(1);
+    opening.opens.store(true, Ordering::SeqCst);
+    reading_its_count_in(opening, &options, |script, read, losses| {
+        script.answer_leg(0, 0);
+        script.callback(0)(&sample(0, 10).record());
+        script.opening.lock().unwrap().push((2, None));
+        script.came.fetch_add(1, Ordering::SeqCst);
+        tell_room(script, false);
+        assert_eq!(script.get_count(), 2, "CONTROL: the node is asked");
+        script.callback(0)(&sample(2, 12).record());
+        assert_eq!(*read.lock().unwrap(), [(Some(10), 0)], "CONTROL: held");
+        script.time_comes(get_timeout());
+        assert_eq!(
+            *read.lock().unwrap(),
+            [(Some(10), 0), (None, 1), (Some(12), 0)]
+        );
+        assert_eq!(losses.load(Ordering::SeqCst), 0, "the hole told tells it");
+    });
+}
+
+/// A queryable of the session's own, which the engine asks as it takes the get, reads what was lost
+/// before that get: here the history no node answered, counted in the walk that asks a detected
+/// publisher for its own. Turned red by a get asked before the count is written (`issue_get`).
+#[test]
+fn a_queryable_of_its_own_reads_the_losses_before_the_get() {
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    reading_its_count_in(Script::new(1), &options, |script, read, _| {
+        token_stood(script, &timestamped_token());
+        assert_eq!(script.get_count(), 1, "CONTROL: every publisher is asked");
+        script.time_comes(get_timeout());
+        assert_eq!(script.get_count(), 2, "CONTROL: then the one that stood");
+        let counted = script.counted.lock().unwrap();
+        assert_eq!(counted.as_ref().map(|(_, at)| &**at), Some(&[0, 1][..]));
+        assert!(read.lock().unwrap().is_empty(), "with no call between");
+    });
 }
 
 /// Samples too late to go on are counted each once, though the get of every publisher's history and that
