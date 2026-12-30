@@ -2436,10 +2436,14 @@ def hand_command(form, filters: list[str]) -> str:
                        *(["--features", ",".join(form.features)] if form.features else []), *filters])
 
 
-def run_by_hand(argv: list[str], here: Path, door: Callable[[list[str]], HandRun] = through_the_door,
-                stands: Callable[..., tuple[list[Standing], int]] = standing) -> int:
+def run_by_hand(argv: list[str], here: Path, door: Callable[[list[str]], HandRun] | None = None,
+                stands: Callable[..., tuple[list[Standing], int]] | None = None) -> int:
     """Runs a test command typed by a person through the door of the legs; 0 when it passed there and every filter
-    of it selected a test."""
+    of it selected a test.
+
+    `door` and `stands` are `through_the_door` and `standing` where none are given: named here and by no default,
+    which whoever imports this module reads, and with it the records this module names as a program (lane_digest.py)."""
+    door, stands = door or through_the_door, stands or standing
     package = package_of(argv)
     cargo = next((n for n, w in enumerate(argv) if w == "cargo"), len(argv))
     if package is None or argv[cargo + 1:cargo + 2] != ["test"]:
@@ -3125,6 +3129,15 @@ def selftest() -> int:
                and said == ("test-sets: C1cn: o scaled to t by 2.000 over 3 shared key(s)\n"
                             "test-sets: C1cn: p scaled to t by 10.000 over 1 shared key(s)\n"),
                (rows, said))
+        # Red if the time a run of legs says is not read, or the plan of its shards does not weigh by what comes back of it.
+        import nondefault_legs  # noqa: PLC0415 -- what says a leg's time and weighs by it; no other mode needs it
+
+        told = "".join(nondefault_legs.timed_line("t", piece, seconds, 0.0) for piece, seconds in (("build/k", 41), ("k", 7)))
+        write_times_pending(base / "t4" / "pending" / "times", times_from_log(told))
+        given = base / "seconds"
+        given.write_text(timed_report(base / "t4", "C1bnl", "t")[0], encoding="utf-8")
+        expect("what a run of the legs says of its times comes back to it from the record",
+               told.count(TIMED) == 2 and nondefault_legs.times_of(given, 2) == {"build/k": 41, "k": 7}, told)
         expect("--same-tier weighs the tier's own readings alone",
                timed_report(base / "t3", "C1cn", "t", True) == ("a 10\nb 20\nc 90\n", ""),
                timed_report(base / "t3", "C1cn", "t", True))

@@ -6882,6 +6882,8 @@ _runci_c0wv_holds() {
     bash scripts/provision-zig.sh >/dev/null || return 1
     _runci_fixture zenoh-c || return 1
     _runci_fixture zenoh-c-opaque-tables || return 1
+    # The crates of the product workspace, which `cargo metadata` of a gate resolves.
+    cargo fetch --locked --quiet || return 1
     _runci_guarded_test "Layer C0wv (each gate held to what it declares it reads)" \
         cargo test --locked --profile hold --manifest-path ../tools/wz-verify/wz-verify/Cargo.toml \
         --bin wz-verify reads_only_what_it_declares:: -- --ignored
@@ -19348,7 +19350,7 @@ layer_c1bp_plugin_dynamic_loading() {
     # and to this build's storage host, which reads both keys only with `plugin-dynamic-loading`
     # and takes a `--config` file only with `zenoh-config`. A row hands it either as the file each
     # daemon reads, whose `enabled: false` both turn on, or as the key stated past that override
-    # (`--cfg` to both). The zenohd is the one the `interop` job builds before this lane.
+    # (`--cfg` to both). The zenohd is the one the `router` job makes for the run.
     wz_test_args wz-integration-tests wz_storage_host_plugins_loading_matches_zenohd
     _runci_leg plugins-loading-vs-zenohd --after build-plugin-example,build-ap-demo.engine-coop.plugin-dynamic-loading.zenoh-config -- \
         _runci_guarded_test "C1bp plugins_loading vs zenohd" \
@@ -28121,6 +28123,21 @@ layer_c1cc_api_compat_c() {
 # zenoh-c and wz's library in its arm, which Layer E's job does not have, and none needs what the rest of
 # Layer C1cc does (the shared-memory zenohd, the size tables, valgrind). So the lane is one of its own,
 # short enough for the postsubmit tier to ask after a landing (`postsubmit_forms.LANES`).
+#
+# Each program is a fixture its own leg makes, past the network, before a test asks for it: the tests
+# run in the isolated network, where neither the crates of conformance/ut-zenoh nor zenoh-pico's
+# source can be fetched.
+_runci_c1ut_programs() {
+    _runci_fixture upper-tester-zenoh || return 1
+    _runci_fixture upper-tester-wz-zenoh || return 1
+    _runci_fixture upper-tester-zenoh-pico || return 1
+    _runci_fixture upper-tester-zenoh-pico-reference || return 1
+    _runci_fixture upper-tester-zenoh-pico-integration || return 1
+    _runci_fixture upper-tester-wz-pico || return 1
+    _runci_fixture upper-tester-zenoh-c || return 1
+    _runci_fixture upper-tester-wz-zenoh-c
+}
+
 layer_c1ut_upper_testers() {
     _runci_zenoh_c_fixture || return 1
     # The build of the pico C library, and the engine of the zenoh-c ABI's, that the legs link.
@@ -28140,7 +28157,8 @@ layer_c1ut_upper_testers() {
     # The one call that builds every upper tester of the suite and says where each is, which a test
     # system reads: here, where both of upstream's C libraries are at hand.
     wz_test_args wz-integration-tests upper_tester_programs
-    _runci_leg upper-tester-programs --after upper-tester-on-zenoh-c-and-on-wz -- _runci_guarded_test \
+    _runci_leg upper-testers-made --after upper-tester-on-zenoh-c-and-on-wz -- _runci_c1ut_programs
+    _runci_leg upper-tester-programs --after upper-testers-made -- _runci_guarded_test \
         "C1ut one_call_builds_every_upper_tester_and_says_where_it_is" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
@@ -28426,7 +28444,7 @@ layer_c1cq_capi_c_on_the_coop_engine() {
 #
 # R311y500. A SEPARATE lane from C1cc, and the split is about PROVISIONING, not
 # about tidiness: this leg needs a real zenohd as well as the zenoh-c oracle and
-# the pico CLIs, and ci.yml builds zenohd on the `interop` job only. Putting it in
+# the pico CLIs, and of ci.yml's jobs with all three `interop` is the one. Putting it in
 # C1cc — which runs on `ci` — would make it skip there forever, and a skip is
 # green.
 #
@@ -28472,7 +28490,7 @@ layer_c1cd_api_compat_c_attachment() {
     # Absent, the probe panics "wz-ap-demo binary not found" before a single
     # attachment byte moves. That was invisible on any developer machine, where
     # some earlier lane has always left the binary in `target/debug`, and red on
-    # every hosted run: the `interop` job builds zenohd, the pico CLIs and the
+    # every hosted run: the `interop` job holds zenohd, the pico CLIs and the
     # zenoh-c oracle, but never the demo. Provisioned HERE rather than as a
     # workflow step so the lane behaves identically hosted and locally, and so a
     # clean checkout cannot reintroduce it.
@@ -29108,8 +29126,7 @@ layer_e19_zenoh_on_the_cooperative_engine() {
 # zids in the JSON, never on the HTTP status alone.
 #
 # Runs on the `cross-mcu` job (QEMU + the ARM toolchain), with zenohd from
-# the `interop` job's run artifact (R2853; its cache entry was evicted before
-# this job restored it). WZ_QA_REQUIRE=1 there: a missing
+# the `router` job's run artifact. WZ_QA_REQUIRE=1 there: a missing
 # prerequisite on a runner that provisions it is a regression, not a SKIP.
 _qa_unavailable() {
     if [[ -n "${WZ_QA_REQUIRE:-}" ]]; then
