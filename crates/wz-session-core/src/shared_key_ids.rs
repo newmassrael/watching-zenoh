@@ -2549,7 +2549,11 @@ impl LinkKeys {
     }
 
     /// The link lost something of the peer's reliable channel, a declaration it may be.
-    #[cfg(all(feature = "shared-key-ids", feature = "codec-frame"))]
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "codec-frame",
+        any(test, all(feature = "storage-profile", feature = "session-unicast"))
+    ))]
     pub(crate) fn miss(&mut self) {
         if self.loses {
             self.peer.missed();
@@ -2660,7 +2664,10 @@ impl LinkKeys {
 
     /// [`Self::owes_entry`] of the entry a message names its key by as `wire` says, of a key the
     /// session names whole by the id `named`, 0 where it names it by none.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(all(
+        feature = "shared-key-ids",
+        any(test, all(feature = "storage-profile", feature = "session-unicast"))
+    ))]
     pub(crate) fn owed_first(
         &self,
         wire: KeyWire<'_>,
