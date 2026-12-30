@@ -118,7 +118,7 @@ const DIALLERS: &[bool] = if cfg!(all(feature = "config-policy", feature = "reco
 /// Have the next session `world` opens state the session policies `stated`, each a key and its
 /// value.
 #[cfg(feature = "config-policy")]
-fn policies_next_open(world: &World, stated: &'static [(&'static CStr, &'static CStr)]) {
+pub(crate) fn policies_next_open(world: &World, stated: &'static [(&'static CStr, &'static CStr)]) {
     world.configure_next_open(move |config| {
         for (key, value) in stated {
             // SAFETY: the config the open is about to consume, loaned, and C strings.
