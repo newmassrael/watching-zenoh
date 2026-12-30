@@ -47,6 +47,12 @@ const KEYS: [&str; 2] = ["demo/alive/a", "demo/alive/b"];
 /// The lease the nodes state: nothing lapses but by [`Does::Lapse`].
 const LEASE_MS: u64 = 1_000_000;
 
+/// The lease of the session, in which a node answers what it is asked: what one that did not said in a
+/// life that is over ends then.
+const ANSWERS_IN_MS: u64 = 10_000;
+/// How long an event but [`Does::Lapse`] takes at the least.
+const EVENT_MS: u64 = 1_400;
+
 /// The address and the node of a row of the session's table.
 fn at_and_node(row: &RowRead) -> (Option<usize>, Option<usize>) {
     let port = row.src.map(|src| format!(":{}", src.port()));
@@ -125,6 +131,9 @@ struct Group {
     /// How many times each key may still be told alive.
     puts: [usize; 2],
     alive: [bool; 2],
+    now_ms: u64,
+    /// Since when a token on each key is held of a node under no name it gave.
+    unnamed: [Option<u64>; 2],
     trace: Vec<String>,
     verbose: bool,
 }
@@ -135,6 +144,7 @@ impl Group {
         let network = Arc::new(Network::default());
         let mut config = member_config(1, GROUP);
         config.groups[0].profile.join_interval_ms = 60_000_000;
+        config.groups[0].profile.lease_ms = ANSWERS_IN_MS;
         let session = turns.open(&network, 1, config).expect("the member joins");
         let told: Arc<Mutex<Vec<(bool, String)>>> = Arc::default();
         let into = Arc::clone(&told);
@@ -165,6 +175,8 @@ impl Group {
             seen: 0,
             puts: [0; 2],
             alive: [false; 2],
+            now_ms: 0,
+            unnamed: [None; 2],
             trace: Vec::new(),
             verbose: false,
         }
@@ -296,6 +308,7 @@ impl Group {
     fn does(&mut self, does: Does) -> Result<(), String> {
         self.trace.push(format!("{does:?}"));
         self.turns.passes(1_300);
+        self.now_ms += EVENT_MS;
         let mut own = [0; 2];
         match does {
             Does::Opens { node, at, again } => {
@@ -354,12 +367,20 @@ impl Group {
             Does::Lapse(deaf) => {
                 for _ in 0..3 {
                     self.turns.passes(LEASE_MS / 5 * 2);
+                    self.now_ms += LEASE_MS / 5 * 2;
                     for node in 0..NODES {
                         if let Some(at) = self.nodes[node].at.filter(|_| deaf != Some(node)) {
                             hand_in_from(&self.network, 1, AT[at], &[0x04]);
                         }
                     }
                     self.turns.for_ms(10);
+                    // One that stands so long answers.
+                    self.hears();
+                    for node in (0..NODES).filter(|node| deaf != Some(*node)) {
+                        if self.can(Does::Answers(node)) {
+                            self.answers(node);
+                        }
+                    }
                 }
                 for at in 0..3 {
                     self.whose[at] = self.whose[at]
@@ -421,12 +442,22 @@ impl Group {
             }
         }
         let read = self.session.group_read();
+        let mut unnamed = [None; 2];
         for held in read.tokens.iter().filter(|held| held.holds) {
-            let row = &read.rows[(held.id >> 32) as usize - 1];
-            if u64::from(held.id as u32) >= NAMELESS && !row.waits {
+            if u64::from(held.id as u32) < NAMELESS {
+                continue;
+            }
+            if !read.rows[(held.id >> 32) as usize - 1].waits {
                 return Err("held of a node under no name it gave and not asked for".to_owned());
             }
+            let key = KEYS.iter().position(|key| *key == held.key).unwrap();
+            let since = self.unnamed[key].unwrap_or(self.now_ms);
+            if self.now_ms - since > 2 * ANSWERS_IN_MS {
+                return Err("held under no name past the time to answer".to_owned());
+            }
+            unnamed[key] = Some(since);
         }
+        self.unnamed = unnamed;
         Ok(())
     }
 
@@ -514,7 +545,10 @@ impl Group {
                     // A token its node takes back is told gone whoever else says its key.
                     own[key] -= 1;
                     self.alive[key] = self.rows_of(key) != 0;
-                } else if (0..NODES).any(heard) {
+                } else if self.unnamed[key]
+                    .is_none_or(|since| self.now_ms - since < ANSWERS_IN_MS - EVENT_MS)
+                    && (0..NODES).any(heard)
+                {
                     return Err("gone while a node that stands holds it".to_owned());
                 } else {
                     // Of a node whose address ended: what it says from here on is news.
@@ -640,9 +674,10 @@ impl Group {
         for (at, node) in self.whose.iter().enumerate() {
             whose[ats[at]] = node.map(|node| nodes[node]);
         }
-        let mut told = [(0, false); 2];
+        let mut told = [(0, false, None); 2];
         for key in 0..2 {
-            told[keys[key]] = (self.puts[key], self.alive[key]);
+            let unnamed = self.unnamed[key].map(|since| (self.now_ms - since) / EVENT_MS);
+            told[keys[key]] = (self.puts[key], self.alive[key], unnamed);
         }
         (whose, told).hash(&mut into);
         let asks = self.nodes.iter().flat_map(|n| n.asked.iter());

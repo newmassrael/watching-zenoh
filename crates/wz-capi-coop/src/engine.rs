@@ -4309,8 +4309,9 @@ pub(crate) struct GroupRead {
     /// The rows of the table of the group's members.
     pub(crate) rows: Vec<wz_session_core::multicast_dispatch::RowRead>,
     pub(crate) tokens: Vec<TokenRead>,
-    /// The word of the last ask, and how many members no row remembers left.
-    pub(crate) asked: (u8, u16),
+    /// The word of the last ask, that of the asks made by the lease, and how many members no row
+    /// remembers left.
+    pub(crate) asked: (u8, u8, u16),
 }
 
 /// A token of a group's member as [`GroupRead`] tells it.
