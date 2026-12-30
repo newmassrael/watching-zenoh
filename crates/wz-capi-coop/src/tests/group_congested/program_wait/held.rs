@@ -358,13 +358,12 @@ fn a_close_sends_the_group_each_reply_it_took_and_the_end_of_its_answer() {
             let every = format!("{HEAD}**");
             crate::tests::queryable::declare(&member.engine, &every, move |engine, _query, row| {
                 let row = engine.keep_query(row).expect("room to keep the query");
-                slot.lock().unwrap().push(row);
+                slot.lock().unwrap().extend(row);
             });
-            for nth in 0..CLOSED_AFTER {
+            for nth in (0u32..).take(CLOSED_AFTER) {
                 let key = wz_session_core::wire_key::WireKey::from_parts(0, Some(&every));
-                let nth = u64::try_from(nth).expect("a count of the test's");
                 let asked = build_request_query(5 + nth, key.expect("a key")).expect("a query");
-                hears(member, &encode_frame_with_request(nth, asked, true));
+                hears(member, &encode_frame_with_request(nth.into(), asked, true));
             }
             let kept = core::mem::take(&mut *kept.lock().unwrap());
             assert_eq!(kept.len(), CLOSED_AFTER, "CONTROL: each query was kept");
