@@ -7777,7 +7777,9 @@ impl Sim {
         feature = "std"
     ))]
     pub(super) fn beside_set_wakes(&self, beside: impl FnMut() + 'static) {
-        WORLD.with(|world| *world.beside_set_wakes.borrow_mut() = Some(Box::new(beside)));
+        let before = WORLD.with(|world| world.beside_set_wakes.replace(Some(Box::new(beside))));
+        // What ran before may hold an owner, whose drop wakes a set.
+        drop(before);
     }
 
     /// Run nothing more beside the world's stream writes ([`Self::beside_stream_writes`]).
