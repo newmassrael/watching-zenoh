@@ -423,7 +423,9 @@ unsafe fn wrong_beside(
         }
         // What a program that stands was sent stays with its stack, so the world owes it still.
         if stands {
-            (0..4).for_each(|_| world.turn());
+            while world.now_ms() < by_ms {
+                world.turn();
+            }
         } else {
             world.turns_to_rest();
         }
