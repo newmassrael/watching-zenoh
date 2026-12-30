@@ -24,8 +24,10 @@
 //! takes nothing of a heap for it. An event with no room is
 //! counted for each watch it would reach and told as the loss of that many ahead of the watch's
 //! next event ([`DeclWatchEvent::Lost`]): one a read could not leave where its link holds it
-//! (docs/design/reader-stops-for-room.md, section 9). A watch is told what the peers hold when it is
-//! declared, by a catch-up that walks the peers' tables as they stand. A live event of what the walk
+//! (docs/design/reader-stops-for-room.md, section 9). A declaration the peer's table refused is told
+//! as the loss of one, held as any event is. A watch is told what the peers hold when it is
+//! declared, by a catch-up that walks the peers' tables as they stand and ends by saying how many of
+//! them miss a declaration ([`CatchUp`]). A live event of what the walk
 //! is still to read is told by the walk, and one of what it went past is told as it is heard
 //! ([`Watch::hears`]). The read walks the catch-up a declaration at a time once the room is handed out, before
 //! the link is read again ([`DeclWatches::next_behind`]), so a watch declared from inside a callback is
@@ -91,14 +93,22 @@ pub(super) const fn hears(plane: DeclPlane) -> bool {
 /// Whether `watch` is told `kind` of `plane` on `keyexpr`: a declaration or a retraction of its
 /// own kind on a key its own admits, and the end of a peer's initial declarations whatever its
 /// kind. A retraction is judged by the key its declaration was made on, which the peer's table
-/// names, so a keyed watch is told the retraction of each declaration it was told.
+/// names, so a keyed watch is told the retraction of each declaration it was told. A declaration the
+/// table refused is told as a declaration of its key would be, and one whose key was too long to be
+/// read (empty) to every watch of its kind.
 fn reaches(kind: DeclEventKind, plane: DeclPlane, keyexpr: &str, watch: &Watch) -> bool {
     match kind {
         DeclEventKind::Declared | DeclEventKind::Initial | DeclEventKind::Undeclared => {
             plane == watch.plane && admits(&watch.key, keyexpr)
         }
         DeclEventKind::Synced => true,
-        DeclEventKind::Lost => false,
+        // What the tables miss is a catch-up's to say while it is not over ([`CatchUp`]).
+        DeclEventKind::Lost => {
+            plane == watch.plane
+                && watch.catch_up == CatchUp::Done
+                && (keyexpr.is_empty() || admits(&watch.key, keyexpr))
+        }
+        DeclEventKind::Missed => false,
     }
 }
 
@@ -134,7 +144,14 @@ fn port_event(event: DeclEvent<'_>) -> DeclWatchEvent<'_> {
             peer: event.peer,
         },
         DeclEventKind::Synced => DeclWatchEvent::Synced { peer: event.peer },
-        DeclEventKind::Lost => DeclWatchEvent::Lost { count: event.id },
+        DeclEventKind::Lost => DeclWatchEvent::Lost {
+            count: event.id,
+            initial: false,
+        },
+        DeclEventKind::Missed => DeclWatchEvent::Lost {
+            count: event.id,
+            initial: true,
+        },
     }
 }
 
@@ -380,18 +397,28 @@ struct Watch {
     key: Option<WatchedKey>,
     /// The events the room had no place for since the watch was last told, told ahead of its next.
     lost: u64,
-    /// Owed what the peers hold, of which it is told a live event only behind the walk
-    /// ([`Self::hears`]).
-    catching_up: bool,
+    catch_up: CatchUp,
     /// The declaration its catch-up told last, by its face and its id ([`next_held`]): what a
     /// catch-up told in parts goes on from, [`UNREAD`] before its first.
     read: (HeldFace, u64),
 }
 
+/// How far a watch is told what the peers held as it was declared.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CatchUp {
+    /// Owed what the peers hold, of which it is told a live event only behind the walk
+    /// ([`Watch::hears`]).
+    Reading,
+    /// Told all the peers' tables hold, and owed that some miss a declaration ([`missed_by`]).
+    Missing,
+    /// Owed nothing.
+    Done,
+}
+
 impl Watch {
     /// Whether it is owed a call past the room: its catch-up, or the loss of what found no place.
     fn is_behind(&self) -> bool {
-        self.catching_up || self.lost != 0
+        self.catch_up != CatchUp::Done || self.lost != 0
     }
 
     /// Whether an event of the declaration `id` of `face`'s peer is told this watch as it is heard:
@@ -401,7 +428,7 @@ impl Watch {
     /// Asked and moved on under the session's lock, which the peers' tables are written under.
     fn hears(&self, face: HeldFace, id: u64) -> bool {
         let (last, read) = self.read;
-        !self.catching_up || face.at() < last.at() || (face == last && id <= read)
+        self.catch_up != CatchUp::Reading || face.at() < last.at() || (face == last && id <= read)
     }
 }
 
@@ -840,6 +867,27 @@ fn held_of(plane: DeclPlane, tables: &FaceRow, mut each: impl FnMut(u64, &str)) 
     }
 }
 
+/// How many of the peers of `faces` declared something of `plane` their tables do not hold, or may
+/// have: at least so many declarations a watch of `plane` is not told, on keys nobody kept.
+fn missed_by<'f, I>(plane: DeclPlane, faces: &impl Fn() -> I) -> u64
+where
+    I: Iterator<Item = (HeldFace, &'f FaceRow, Option<SessionZid>)>,
+{
+    let mut missing = 0_u64;
+    for (_, tables, _) in faces() {
+        let misses = match plane {
+            DeclPlane::Subscribers => tables.peer.remote_subscribers().misses(),
+            #[cfg(any(feature = "query", feature = "queryable"))]
+            DeclPlane::Queryables => tables.peer.remote_queryables().misses(),
+            #[cfg(not(any(feature = "query", feature = "queryable")))]
+            DeclPlane::Queryables => false,
+            DeclPlane::Tokens => false,
+        };
+        missing = missing.saturating_add(u64::from(misses));
+    }
+    missing
+}
+
 /// One event as a watch is handed it, its key copied out of what the session holds, so it is
 /// handed with no lock held.
 pub(super) struct Told {
@@ -890,9 +938,10 @@ impl Told {
         fits
     }
 
-    /// The loss of `count` events, which names no declaration and no peer.
-    fn set_lost(&mut self, count: u64) {
-        self.kind = DeclEventKind::Lost;
+    /// The `count` of a loss, or of what the peers' tables miss, as `kind` says, which names no
+    /// declaration and no peer.
+    fn set_count(&mut self, kind: DeclEventKind, count: u64) {
+        self.kind = kind;
         self.id = count;
         self.peer.clear();
         self.key.clear();
@@ -968,14 +1017,22 @@ where
 
 /// Write into `told` what `watch` is told next of what the peers of `faces` hold, while it is owed its
 /// catch-up: whether there was one. A declaration whose key does not fit is counted lost and passed
-/// over; the watch is caught up once none is left.
+/// over. Once none is left the watch is told how many of the peers' tables miss one, where any does,
+/// and is caught up.
 fn catches_up<'f, I>(watch: &mut Watch, faces: &impl Fn() -> I, told: &mut Told) -> bool
 where
     I: Iterator<Item = (HeldFace, &'f FaceRow, Option<SessionZid>)>,
 {
-    while watch.catching_up {
+    while watch.catch_up == CatchUp::Reading {
         let caught = next_held(watch.plane, &watch.key, faces, watch.read, told);
-        watch.catching_up = caught.as_ref().is_some_and(|caught| caught.more);
+        if caught.as_ref().is_none_or(|caught| !caught.more) {
+            // Read as the last is told, so a watch owed nothing more leaves no caller to come back.
+            watch.catch_up = if missed_by(watch.plane, faces) == 0 {
+                CatchUp::Done
+            } else {
+                CatchUp::Missing
+            };
+        }
         let Some(caught) = caught else {
             break;
         };
@@ -986,12 +1043,23 @@ where
         // Told as a loss by the next call.
         watch.lost = watch.lost.saturating_add(1);
     }
+    if watch.catch_up == CatchUp::Missing {
+        core::hint::cold_path();
+        watch.catch_up = CatchUp::Done;
+        // Read anew: a peer may have said since what its table missed.
+        let missing = missed_by(watch.plane, faces);
+        if missing != 0 {
+            told.set_count(DeclEventKind::Missed, missing);
+            return true;
+        }
+    }
     false
 }
 
 /// Hold `kind` of `plane`, the declaration `id` on `keyexpr`, as an event of the link being
 /// dispatched for the delivery after the record to hand to the watches it reaches; a group's is
-/// held for no one. One the room has no place for is counted as lost for each watch it reaches.
+/// held for no one. One the room has no place for is counted as lost for each watch it reaches. A
+/// declaration the peer's table refused is held as the loss of `id` events, its key told to no one.
 /// A watch still owed its catch-up is reached by one of what the catch-up went past alone
 /// ([`Watch::hears`]); the end of a peer's initial declarations comes after every id of its face.
 fn heard<W>(
@@ -1015,7 +1083,11 @@ fn heard<W>(
         *reached = (watch.as_ref())
             .is_some_and(|watch| watch.hears(face, last) && reaches(kind, plane, keyexpr, watch));
     }
-    if !reached.contains(&true) || watches.hold(&mut table, reached, kind, id, keyexpr, peer) {
+    let told = match kind {
+        DeclEventKind::Lost => "",
+        _ => keyexpr,
+    };
+    if !reached.contains(&true) || watches.hold(&mut table, reached, kind, id, told, peer) {
         return;
     }
     for ((watch, _), reached) in watches.each_mut(&mut table.held).zip(reached) {
@@ -1194,7 +1266,11 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
             lost: 0,
             // The session holds no table of its peers' tokens to catch up from (`held_of`), so a
             // watch of them hears each from here on.
-            catching_up: plane != DeclPlane::Tokens,
+            catch_up: if plane == DeclPlane::Tokens {
+                CatchUp::Done
+            } else {
+                CatchUp::Reading
+            },
             read: UNREAD,
         });
         if self.marks.now() & WATCHED == 0 {
@@ -1384,7 +1460,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
         let mut next = None;
         for (row, (watch, sink)) in self.each_mut(held).enumerate() {
             if let Some(watch) = watch.as_mut().filter(|watch| watch.lost != 0) {
-                told.set_lost(watch.lost);
+                told.set_count(DeclEventKind::Lost, watch.lost);
                 watch.lost = 0;
                 next = Some((row, sink));
                 break;
@@ -1548,6 +1624,16 @@ impl<W: DeclWatchCallback> DeclSink for WatchObserver<W> {
             self.plane,
             decl.id(),
             decl.keyexpr(),
+        );
+    }
+
+    fn on_refused(&mut self, keyexpr: Option<&str>) {
+        heard(
+            &self.watches,
+            DeclEventKind::Lost,
+            self.plane,
+            1,
+            keyexpr.unwrap_or(""),
         );
     }
 }
@@ -1727,6 +1813,14 @@ mod tests {
     /// The print of `event`, as a recording sink keeps it.
     fn printed(event: DeclWatchEvent<'_>) -> String {
         format!("{event:?}")
+    }
+
+    /// The print of the loss of `count` events.
+    fn lost(count: u64) -> String {
+        printed(DeclWatchEvent::Lost {
+            count,
+            initial: false,
+        })
     }
 
     /// The longest key a session of the build's own limits holds.
@@ -2065,10 +2159,9 @@ mod tests {
         undeclared(watches, 4);
         heard_out(watches);
         assert_eq!(hand_all(watches), 3);
-        let lost = printed(DeclWatchEvent::Lost { count: 1 });
         assert_eq!(
             *lock(&log),
-            [retraction(1), retraction(2), retraction(4), lost]
+            [retraction(1), retraction(2), retraction(4), lost(1)]
         );
     }
 
@@ -2214,7 +2307,7 @@ mod tests {
             plane: DeclPlane::Subscribers,
             key: None,
             lost: 3,
-            catching_up: false,
+            catch_up: CatchUp::Done,
             read: UNREAD,
         });
         // SAFETY: the table's lock is held, and no call is out.
@@ -2255,16 +2348,16 @@ mod tests {
     /// Turned red by a face judged by its place alone, or an id by its face alone.
     #[test]
     fn a_watch_hears_what_its_catch_up_went_past() {
-        let watch = |catching_up, read| Watch {
+        let watch = |catch_up, read| Watch {
             id: 1,
             plane: DeclPlane::Subscribers,
             key: None,
             lost: 0,
-            catching_up,
+            catch_up,
             read,
         };
         let at = HeldFace::new(1, 7);
-        let walking = watch(true, (at, 5));
+        let walking = watch(CatchUp::Reading, (at, 5));
         for (face, id, told) in [
             (HeldFace::new(0, 9), u64::MAX, true),
             (at, 5, true),
@@ -2273,9 +2366,10 @@ mod tests {
             (HeldFace::new(2, 3), 1, false),
         ] {
             assert_eq!(walking.hears(face, id), told, "{face:?} {id}");
-            assert!(watch(false, (at, 5)).hears(face, id));
+            assert!(watch(CatchUp::Missing, (at, 5)).hears(face, id));
+            assert!(watch(CatchUp::Done, (at, 5)).hears(face, id));
         }
-        assert!(!watch(true, UNREAD).hears(HeldFace::new(0, 0), 0));
+        assert!(!watch(CatchUp::Reading, UNREAD).hears(HeldFace::new(0, 0), 0));
     }
 
     /// A watch of tokens, which has nothing to catch up on, hears one declared before its first call,
@@ -2599,7 +2693,7 @@ mod tests {
         heard_out(watches);
         assert_eq!(hand_all(watches), 1);
         let mut expected: Vec<String> = (1..past).map(undeclared_as).collect();
-        expected.push(printed(DeclWatchEvent::Lost { count: 1 }));
+        expected.push(lost(1));
         expected.push(undeclared_as(99));
         assert_eq!(*lock(&log), expected);
         assert!(!watches.owes());
@@ -2637,6 +2731,33 @@ mod tests {
         }
     }
 
+    /// A declaration the peer's table refused is told, in its place among the events, as the loss of
+    /// one, and on no plane but its own; one whose key was too long to be read is told to a watch of
+    /// any key. Turned red by a refusal told to a watch of another plane or of another key, or an unread
+    /// key judged as one that meets none.
+    #[test]
+    fn a_refused_declaration_is_told_as_a_loss_to_the_watches_of_its_key() {
+        let watches = watches_of(caps::MAX_DECL_WATCHES);
+        let mut app = SlotObserver::new();
+        let (sink, log) = recording();
+        let key = DeclWatchKey {
+            keyexpr: Some("demo/a"),
+        };
+        added_on(watches, &mut app, DeclPlane::Subscribers, key, sink);
+        for (plane, keyexpr, calls) in [
+            (DeclPlane::Queryables, Some("demo/a"), 0),
+            (DeclPlane::Subscribers, Some("demo/b"), 0),
+            (DeclPlane::Subscribers, Some("demo/a"), 1),
+            (DeclPlane::Subscribers, None, 1),
+        ] {
+            hear(watches, || None);
+            observer(plane, watches.handle()).on_refused(keyexpr);
+            heard_out(watches);
+            assert_eq!(hand_all(watches), calls, "{plane:?} {keyexpr:?}");
+        }
+        assert_eq!(*lock(&log), [lost(1), lost(1)]);
+    }
+
     /// A key past the bytes the room copies is counted as lost, not cut.
     #[test]
     fn a_key_past_the_rooms_bytes_is_told_as_a_loss() {
@@ -2649,7 +2770,7 @@ mod tests {
         declared(watches, DeclPlane::Subscribers, 1, &long);
         heard_out(watches);
         assert_eq!(hand_all(watches), 1);
-        assert_eq!(*lock(&log), [printed(DeclWatchEvent::Lost { count: 1 })]);
+        assert_eq!(*lock(&log), [lost(1)]);
     }
 
     /// A watch declared while the room is handed out (from inside a call) is told none of what it

@@ -4941,7 +4941,8 @@ and its length, rounded up to 16; rows that name the same key share its block.
 It is a budget of key text, not a block for each row: a declaration of the
 session whose key finds no room is refused with an out-of-memory error, as one
 that finds its table full is; one a peer sends is not held, which a log line
-tells and no callback does. The peers' declarations share the arena with the
+tells and, of a subscriber or a queryable, a listener of the peers' declarations
+(ZEXT_DECLARATION_LOST). The peers' declarations share the arena with the
 session's own, so it bounds them beside MAX_REMOTE_DECLS and
 SESSION_MAX_REMOTE_DECLS, whichever is reached first: 4,194,304 bytes hold
 32,781 liveliness tokens whose keys, no two alike, are of 100 bytes, and 18,726
@@ -6440,8 +6441,12 @@ wire = "none"
 help = '''
 The declarations of one kind (subscribers, queryables, liveliness tokens)
 one peer may hold open to this session at a time. One more is refused and
-counted, and the application is not told of it. Until that peer's link is
-lost, writes and queries to it are then sent past its filter rather than lost.
+counted. A listener of the peers' declarations is told of a subscriber or a
+queryable so refused as a loss (ZEXT_DECLARATION_LOST), and one declared later
+that its picture misses some. A token so refused reaches no liveliness
+subscriber, and a listener of tokens is told of each, held or not. Until that
+peer's link is lost, writes and queries to it are then sent past its filter
+rather than lost.
 The default is SESSION_MAX_REMOTE_DECLS, so the peer of a session of one
 link may take what the session has: a router tells a client of the tokens of
 every node behind it. The cooperative engine keeps 16 rows of each kind for
@@ -7950,7 +7955,7 @@ help = '''
 The declarations of one kind (subscribers, queryables, liveliness tokens)
 all the peers of a session may hold open to it at a time, each peer also
 held to MAX_REMOTE_DECLS. One more is refused and counted as one past a
-peer's own bound is, and the application is not told of it. The
+peer's own bound is, and told the application as that one is. The
 cooperative engine keeps the three kinds in one pool its faces share: 16
 rows of each kind for every face, which no other face takes, and four
 times MAX_REMOTE_DECLS rows past them for the faces whose peers declare
