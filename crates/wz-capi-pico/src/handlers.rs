@@ -1046,15 +1046,19 @@ unsafe fn drop_newest(channel: &Channel, elem: *mut c_void, free_f: z_element_fr
 #[cold]
 #[inline(never)]
 fn tell_dropped(policy: FullPolicy, places: usize, dropped: u32) {
-    let (kind, which) = if policy == FullPolicy::EvictOldest {
-        ("ring", "oldest")
+    // A ring's program chose to keep the newest alone, so its drops are no warning: they would take
+    // the places of the log's records of what went wrong.
+    if policy == FullPolicy::EvictOldest {
+        wz_session_core::diag_info!(
+            "a ring of {places} is full and drops its oldest element (dropped so far: {dropped}): the \
+             program receives slower than they come"
+        );
     } else {
-        ("fifo", "newest")
-    };
-    wz_session_core::diag_warn!(
-        "a {kind} of {places} is full and drops its {which} element (dropped so far: {dropped}): the \
-         program receives slower than they come"
-    );
+        wz_session_core::diag_warn!(
+            "a fifo of {places} is full and drops its newest element (dropped so far: {dropped}): the \
+             program receives slower than they come"
+        );
+    }
 }
 
 /// Tell the program's log of `gone` more elements its channels lost for want of memory: the first,

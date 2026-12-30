@@ -40,7 +40,8 @@ use std::thread::ThreadId;
 
 use wz_capi_pico::log_sink::{
     zext_log_record_t, zext_log_set_callback, zext_log_set_level, zext_log_sink_t,
-    ZEXT_LOG_LEVEL_DEBUG, ZEXT_LOG_LEVEL_ERROR, ZEXT_LOG_LEVEL_OFF, ZEXT_LOG_LEVEL_WARN,
+    ZEXT_LOG_LEVEL_DEBUG, ZEXT_LOG_LEVEL_ERROR, ZEXT_LOG_LEVEL_INFO, ZEXT_LOG_LEVEL_OFF,
+    ZEXT_LOG_LEVEL_WARN,
 };
 use wz_capi_pico::result::{ZResult, ZEXT_ERR_LOG_REENTERED, Z_OK};
 use wz_session_core::caps::LOG_MESSAGE_BYTES;
@@ -331,11 +332,11 @@ fn a_message_past_the_bound_reaches_the_sink_cut_and_marked() {
 }
 
 /// A full ring says in the log that it drops its oldest elements, at the first and each time their
-/// count doubles, naming the places it was made with, and a full fifo of a library of one thread says
-/// it of the newest. A channel with a place for each element says nothing, nor does a full ring whose
+/// count doubles, naming the places it was made with, as information, for its program chose so; a full
+/// fifo of a library of one thread warns of the newest. A channel with a place for each element says nothing, nor does a full ring whose
 /// program closed it, which takes and drops none. Turned red by a drop that says nothing, by one said
-/// for every element, or by an element refused at the close counted among them (`push` in
-/// `src/handlers.rs`).
+/// for every element, by a ring that warns, or by an element refused at the close counted among them
+/// (`push` in `src/handlers.rs`).
 #[test]
 fn a_full_channel_says_at_each_doubling_how_many_it_dropped() {
     use wz_capi_pico::handlers::{
@@ -354,13 +355,18 @@ fn a_full_channel_says_at_each_doubling_how_many_it_dropped() {
     let _alone = alone();
     let kept = Kept::leaked();
     set(kept);
-    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
-    let said = |kind: &str, places: usize, which: &str, dropped: u32| {
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_INFO), Z_OK);
+    let said = |level: u8, places: usize, dropped: u32| {
+        let (kind, which) = if level == ZEXT_LOG_LEVEL_INFO {
+            ("ring", "oldest")
+        } else {
+            ("fifo", "newest")
+        };
         let message = format!(
             "a {kind} of {places} is full and drops its {which} element (dropped so far: {dropped}): the \
              program receives slower than they come"
         );
-        (ZEXT_LOG_LEVEL_WARN, message)
+        (level, message)
     };
     let mut expected = Vec::new();
     // SAFETY: collections of this frame, cleared once, and elements each handed to one push.
@@ -374,7 +380,7 @@ fn a_full_channel_says_at_each_doubling_how_many_it_dropped() {
                     Z_OK
                 );
             }
-            expected.extend(tells.iter().map(|&n| said("ring", places, "oldest", n)));
+            expected.extend(tells.iter().map(|&n| said(ZEXT_LOG_LEVEL_INFO, places, n)));
             assert_eq!(_z_ring_mt_close(ring.as_mut_ptr()), Z_OK);
             for _ in 0..4 {
                 assert_ne!(
@@ -403,7 +409,7 @@ fn a_full_channel_says_at_each_doubling_how_many_it_dropped() {
                     );
                 }
                 _z_fifo_mt_clear(fifo.as_mut_ptr(), Some(free));
-                expected.extend(tells.iter().map(|&n| said("fifo", places, "newest", n)));
+                expected.extend(tells.iter().map(|&n| said(ZEXT_LOG_LEVEL_WARN, places, n)));
             }
         }
     }
