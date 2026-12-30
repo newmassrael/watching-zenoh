@@ -162,16 +162,18 @@ pub fn history_selector(sample_depth: Option<usize>, max_age: Option<Duration>) 
 /// The most bytes the parameters of a get take as [`GetParameters`] writes them: the flag and the
 /// separator zenoh-pico's text opens with, `_max=` and a `usize`, the separator, and
 /// `_time=[now(-`, the longer of the two ages, and `s)..]`, which is more than a `_sn` range of
-/// two `u32`s takes.
+/// two `u32`s takes, or the time a history is asked for from, twice ([`GetParameters::rest`]).
 #[cfg(feature = "advanced-recovery")]
-const GET_PARAMETERS_BYTES: usize = wz_session_core::selector_params::ANYKE_PARAM.len()
-    + 1
-    + "_max=".len()
-    + U64_DIGITS
-    + 1
-    + "_time=[now(-".len()
-    + crate::pico_time_range::AGE_SECONDS_BYTES
-    + "s)..]".len();
+const GET_PARAMETERS_BYTES: usize = {
+    let age = "_time=[now(-s)..]".len() + crate::pico_time_range::AGE_SECONDS_BYTES;
+    let since = "_since=".len() + U64_DIGITS + 1 + "_time=[..]".len() + INSTANT_BYTES;
+    wz_session_core::selector_params::ANYKE_PARAM.len()
+        + 1
+        + "_max=".len()
+        + U64_DIGITS
+        + 1
+        + if age > since { age } else { since }
+};
 
 // zenoh-pico's age, seventeen places, is the longer: zenoh's is a `Duration`'s seconds and nine.
 #[cfg(feature = "advanced-recovery")]
@@ -212,6 +214,47 @@ fn seconds_text(age: Duration) -> wz_session_core::text_out::FixedText<{ U64_DIG
     text
 }
 
+/// The bytes [`instant_text`] writes at most.
+#[cfg(feature = "advanced-recovery")]
+const INSTANT_BYTES: usize = "1970-01-01T00:00:00.123456789Z".len();
+
+/// The instant the NTP64 word `time` names as RFC3339 text, which zenoh's `_time` reads: no later than
+/// it is, so a range that begins there holds a sample of that time, read to its nanosecond or past it.
+#[cfg(feature = "advanced-history")]
+#[inline(never)]
+fn instant_text(time: u64) -> wz_session_core::text_out::FixedText<INSTANT_BYTES> {
+    use wz_session_core::text_out::TextOut as _;
+    let mut text = wz_session_core::text_out::FixedText::new();
+    let two = |text: &mut wz_session_core::text_out::FixedText<INSTANT_BYTES>, n: u32, before| {
+        text.push(before);
+        text.push_u64(u64::from(n / 10));
+        text.push_u64(u64::from(n % 10));
+    };
+    let (secs, fraction) = ((time >> 32) as u32, time & u64::from(u32::MAX));
+    // The day in the Gregorian calendar's cycle of 400 years, which begins on a 1 March, as its leap
+    // day then ends a year (Hinnant, "chrono-Compatible Low-Level Date Algorithms"). A word's seconds
+    // end in 2106, within the second cycle after the one 1970 lies in.
+    let days = secs / 86_400 + 719_468;
+    let (cycle, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let past_new_year = month >= 10;
+    text.push_u64(u64::from(cycle * 400 + year + u32::from(past_new_year)));
+    two(
+        &mut text,
+        if past_new_year { month - 9 } else { month + 3 },
+        '-',
+    );
+    two(&mut text, day - (153 * month + 2) / 5 + 1, '-');
+    two(&mut text, secs / 3_600 % 24, 'T');
+    two(&mut text, secs / 60 % 60, ':');
+    two(&mut text, secs % 60, ':');
+    text.push_fraction((fraction * 1_000_000_000) >> 32, 1_000_000_000);
+    text.push('Z');
+    text
+}
+
 /// The selector parameters of one get the subscriber asks, in the text of its contract, written
 /// where the caller keeps them and lent to the get for the call, so asking it takes no memory.
 /// Every get of the subscriber carries the reply-keyexpr-any flag, which the two upstreams place
@@ -239,17 +282,8 @@ impl GetParameters {
         sample_depth: Option<usize>,
         max_age: Option<Duration>,
     ) -> Self {
-        let mut parameters = Self::none(contract);
-        let contract = contract.linked();
-        let sample_depth = match contract {
-            AdvancedContract::Zenoh => sample_depth,
-            AdvancedContract::ZenohPico => sample_depth.filter(|&max| max > 0),
-        };
-        if let Some(max) = sample_depth {
-            let max = digits(u64::try_from(max).unwrap_or(u64::MAX));
-            parameters.push(&["_max=", max.prefix()]);
-        }
-        match (contract, max_age) {
+        let mut parameters = Self::capped(contract, sample_depth);
+        match (contract.linked(), max_age) {
             (_, None) => {}
             // Upstream's `TimeExpr` Display writes a zero offset as `now()`, not `now(-0s)`
             // (zenoh-util/src/time_range.rs:333-339); both parse to the same instant, and the
@@ -268,6 +302,32 @@ impl GetParameters {
                     parameters.push(&["_time=[now(-", seconds.prefix(), "s)..]"]);
                 }
             }
+        }
+        parameters
+    }
+
+    /// A get of the rest of a history: at most `sample_depth` samples of each source, none put before
+    /// `since`, an NTP64 word. A wz cache reads that word itself, whichever upstream's reading of a
+    /// range its session has; zenoh's reads the instant, and zenoh-pico's neither, and answers all.
+    #[cfg(feature = "advanced-history")]
+    pub fn rest(contract: AdvancedContract, sample_depth: Option<usize>, since: u64) -> Self {
+        let mut parameters = Self::capped(contract, sample_depth);
+        parameters.push(&["_since=", digits(since).prefix()]);
+        parameters.push(&["_time=[", instant_text(since).prefix(), "..]"]);
+        parameters
+    }
+
+    /// The parameters of a history's get up to its age: at most `sample_depth` samples of each source.
+    #[cfg(feature = "advanced-history")]
+    fn capped(contract: AdvancedContract, sample_depth: Option<usize>) -> Self {
+        let mut parameters = Self::none(contract);
+        let sample_depth = match contract.linked() {
+            AdvancedContract::Zenoh => sample_depth,
+            AdvancedContract::ZenohPico => sample_depth.filter(|&max| max > 0),
+        };
+        if let Some(max) = sample_depth {
+            let max = digits(u64::try_from(max).unwrap_or(u64::MAX));
+            parameters.push(&["_max=", max.prefix()]);
         }
         parameters
     }

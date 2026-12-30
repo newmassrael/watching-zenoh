@@ -1269,7 +1269,8 @@ fn a_cache_as_row_data_keeps_answers_and_retracts_in_the_table_it_is_handed() {
 
 /// A cache read with zenoh-pico's reader answers a `_time` range as zenoh-pico's cache does: a
 /// `now(...)` bound resolved at the query's moment holds the samples after it, and a bound zenoh's
-/// grammar reads and zenoh-pico's does not (an RFC3339 instant) filters nothing.
+/// grammar reads and zenoh-pico's does not (an RFC3339 instant) filters nothing. Under either reader the
+/// time a wz subscriber asks the rest of a history from is that word itself.
 ///
 /// # Control
 ///
@@ -1312,6 +1313,13 @@ fn a_cache_read_with_zenoh_picos_reader_answers_its_ranges() {
     };
     assert_eq!(answered(b"_time=[now(-15s)..]"), vec![1, 2]);
     assert_eq!(answered(b"_time=]now(-10s)..now()["), Vec::<u8>::new());
+    // A time a wz subscriber asks from is read beside the instant this reader leaves unread.
+    assert_eq!(
+        answered(b"_since=85899345920;_time=[1970-01-01T00:00:20Z..]"),
+        vec![1, 2]
+    );
+    assert_eq!(answered(b"_since=85899345921"), vec![2]);
+    assert_eq!(answered(b"_since=x"), vec![0, 1, 2], "no time, no bound");
     assert_eq!(
         answered(b"_time=[2100-01-01T00:00:00Z..]"),
         vec![0, 1, 2],

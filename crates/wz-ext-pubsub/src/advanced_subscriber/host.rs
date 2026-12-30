@@ -2069,7 +2069,13 @@ unsafe fn ask_history<E: SubscriberHost>(
     finish: Finish,
     counted: bool,
 ) -> Asked {
-    let parameters = GetParameters::history(shared.contract, shared.late.0, shared.late.1);
+    // SAFETY: the caller's.
+    let since = unsafe { decide(shared, |state| state.asks_since(finish.of())) };
+    let (most, age) = shared.late;
+    let parameters = match since {
+        Some(since) => GetParameters::rest(shared.contract, most, since),
+        None => GetParameters::history(shared.contract, most, age),
+    };
     let mut timeout_ms = shared.timeout_ms;
     let watched = match (finish, E::upgrade(&shared.engine)) {
         (_, Some(engine)) => {
