@@ -73,6 +73,16 @@ impl Two {
         roles: (WhatAmI, WhatAmI),
         hears_dials: bool,
     ) -> Self {
+        Self::open_under(sim, policy_of(gap), roles, hears_dials)
+    }
+
+    /// [`Self::open`], each under `policy`.
+    fn open_under(
+        sim: &Sim,
+        policy: SessionPolicy,
+        roles: (WhatAmI, WhatAmI),
+        hears_dials: bool,
+    ) -> Self {
         let node = |host: IpAddr, zid: u8, whatami: WhatAmI, dials: bool| {
             let config = client_config().with(|config| crate::CoopConfig {
                 whatami,
@@ -86,7 +96,7 @@ impl Two {
                 config.listen(vec![at])
             };
             let engine = sim
-                .open_ip_keyed(host, config, policy_of(gap), crate::OpenKeyIds::none())
+                .open_ip_keyed(host, config, policy, crate::OpenKeyIds::none())
                 .expect("the session opens");
             let turned = sim.beside(&engine);
             (engine, turned)
@@ -251,44 +261,98 @@ fn the_keys_lost_with_the_one_asked_for_come_with_it() {
     });
 }
 
-/// A number the peer never said a key of is asked for once, however often it names it: its answer
-/// says that it stands for none. Turned red by an answer that says nothing of it
-/// (`replay::answer_key`), after which the link is closed, or by an ask at each message.
+/// A session asked for the key of a number it told its peer none of says that it stands for none, and
+/// the end of its answer; one it did tell, that key. Turned red by an answer that says nothing of an
+/// unknown number (`replay::answer_key`), and by one that ends in silence.
 #[test]
-fn a_number_never_declared_is_asked_for_once() {
+fn an_ask_for_a_number_is_answered_with_its_key_or_with_none() {
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let roles = (WhatAmI::Peer, WhatAmI::Peer);
-        let two = Two::open(&sim, ReliableGapReconnect::Off, roles, true);
-        sim.keep_datagrams();
-        for value in 0..8 {
-            two.puts(KEY, NUMBER, value);
-            world_passes(&sim, 2 * ANSWER_MS);
-        }
-        assert_eq!(taken(&two.heard), [], "(seed {seed:#x})");
-        assert_eq!(asked_in(&sim, |_| true, NUMBER), 1, "(seed {seed:#x})");
-        assert_eq!(two.hears.faces_up(), 1, "(seed {seed:#x})");
-        two.close(Vec::new());
+        let (sim, engine, peer) =
+            dialled_by_under(ReliableGapReconnect::Off, seed, "udp", WhatAmI::Peer);
+        let held = engine
+            .acquire_keyexpr(KEY)
+            .expect("a session with ids left declares");
+        let id = super::super::super::held_mapping(&held);
+        sim.rest(&engine);
+        let answer = |number| {
+            let before = peer.seen(|seen| seen.declaration_order.len());
+            let ask = wz_session_core::interest_build::build_interest_in_key(9, number);
+            let ask = NetworkMessage::Interest(ask.expect("an ask of a few bytes"));
+            says(&sim, &engine, &peer, ask);
+            peer.seen(|seen| seen.declaration_order[before..].to_vec())
+        };
+        assert_eq!(answer(id), ["keyexpr", "final"], "(seed {seed:#x})");
+        assert_eq!(
+            answer(id + 1),
+            ["undeclare-keyexpr", "final"],
+            "(seed {seed:#x})"
+        );
+        held.release(&*engine);
+        SessionDrive::close(&*engine);
     });
 }
 
-/// A token, a queryable and a subscriber the peer declared by a number the link lost are known once
-/// it was asked, and a get that names its key by one is answered from the next on. Turned red by a
-/// declaration let go of that asks nothing (`Session::declaration_unread`).
+/// A number the peer says stands for no key is asked for no more, however often it names it, and
+/// closes no link; another is asked for. Turned red by an ask at each message
+/// (`Reask::unread`), and by a link closed for it (`Reask::named`).
+#[test]
+fn a_number_never_declared_is_asked_for_once() {
+    each_seed(|seed| {
+        let what = format!("(seed {seed:#x})");
+        let sim = Sim::new(seed);
+        let (engine, peer) = dialled_a_silent(&sim, ReliableGapReconnect::Off, WhatAmI::Peer);
+        let _heard = hears(&engine);
+        says(&sim, &engine, &peer, by_number("push"));
+        let none = fx::answering(
+            fx::stamped(fx::declare(fx::undecl_kexpr(NUMBER.into()))),
+            key_ask(NUMBER),
+        );
+        says(
+            &sim,
+            &engine,
+            &peer,
+            NetworkMessage::Declare(Box::new(none)),
+        );
+        for _ in 0..8 {
+            says(&sim, &engine, &peer, by_number("push"));
+            passes(&sim, &engine, 2 * ANSWER_MS);
+        }
+        assert_eq!(asked(&peer, NUMBER), 1, "{what}");
+        assert_eq!(engine.faces_up(), 1, "{what}");
+        peer.send(Command::PushById(NUMBER + 1, None, b"x"));
+        sim.rest(&engine);
+        assert_eq!(asked(&peer, NUMBER + 1), 1, "{what}");
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// A token the peer declared by a number the link lost is known once the peer was asked for what it
+/// declares, the link kept, or, of a peer that answers no such ask, once the link was dialled again;
+/// and a query that names its key by one is heard from the next on. Turned red by a declaration let
+/// go of that asks nothing (`Session::declaration_unread`).
 #[test]
 fn what_is_declared_or_asked_by_a_lost_number_is_known_after_the_ask() {
+    use wz_session_core::policy::InterestAnswer;
     each_seed(|seed| {
-        for gap in GAPS {
-            let what = format!("{gap:?} (seed {seed:#x})");
+        for (answers, hears_dials) in [(InterestAnswer::On, false), (InterestAnswer::Off, true)] {
+            let what = format!("{answers:?} (seed {seed:#x})");
             let sim = Sim::new(seed);
-            let two = Two::open(&sim, gap, (WhatAmI::Peer, WhatAmI::Peer), false);
+            let mut policy = policy_of(ReliableGapReconnect::Off);
+            policy
+                .select_interest_answer(answers)
+                .expect("a test build carries every value");
+            let two = Two::open_under(&sim, policy, (WhatAmI::Peer, WhatAmI::Peer), hears_dials);
             let tokens: Arc<Mutex<Vec<(LivelinessSampleKind, String)>>> = Arc::default();
             let into = Arc::clone(&tokens);
             let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
                 let told = (sample.kind, sample.keyexpr.to_owned());
                 into.lock().unwrap().push(told);
             });
-            let queryable = super::super::super::answering(&two.hears, |_, _| {});
+            let asked = Arc::new(AtomicUsize::new(0));
+            let into = Arc::clone(&asked);
+            let queryable = super::super::super::answering(&two.hears, move |_, _| {
+                into.fetch_add(1, Ordering::SeqCst);
+            });
             for ask in [
                 ListenerAsk::liveliness_subscriber(false, sink),
                 ListenerAsk::queryable(Locality::Any, false, false, queryable),
@@ -312,27 +376,21 @@ fn what_is_declared_or_asked_by_a_lost_number_is_known_after_the_ask() {
             assert_eq!(*tokens.lock().unwrap(), told, "{what}");
             assert_eq!(two.hears.faces_up(), 1, "{what}");
 
-            let (second, id) = two.loses_the_number_of(&sim, "demo/asked");
-            let replies = Arc::new(AtomicUsize::new(0));
-            for asked in 0..2 {
-                let into = Arc::clone(&replies);
+            const ASKED: &str = "demo/asked";
+            let (second, id) = two.loses_the_number_of(&sim, ASKED);
+            for heard in 0..2 {
+                let get = remote_get();
+                let of = GetOf::Query(get.ask());
                 two.says
                     .issue_get(
-                        &GetOrder::plain(
-                            "demo/asked",
-                            &WireKey::aliased(id, None),
-                            GetOf::Query(remote_get().ask()),
-                        ),
+                        &GetOrder::plain(ASKED, &WireKey::aliased(id, None), of),
                         None,
-                        ReplyCallback::shared(move |_: &ReplyRef<'_>| {
-                            into.fetch_add(1, Ordering::SeqCst);
-                        }),
+                        ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
                     )
                     .expect("a get the session issues");
                 sim.turns_to_rest();
-                let _ = asked;
+                assert_eq!(asked.load(Ordering::SeqCst), heard, "{what}");
             }
-            assert!(two.hears.faces_up() == 1, "{what}");
             two.close(vec![held, second]);
         }
     });
@@ -475,7 +533,7 @@ fn the_link_a_silent_peer_dialled_is_kept() {
             let warned = warnings::take();
             assert_eq!(warned.len(), 1, "{what}: {warned:?}");
             assert!(warned[0].contains("key number 7"), "{what}: {warned:?}");
-            for _ in 0..8 {
+            for _ in 0..24 {
                 passes(&sim, &engine, ROUTER_LEASE_MS / 2);
                 if peer.ended() || peer.seen(|seen| seen.read_a_close) {
                     break;
@@ -593,25 +651,250 @@ fn a_stream_asks_for_no_number() {
     });
 }
 
-/// A number of the dictionary the session holds stands for the dictionary's key, declared or not:
-/// nothing is asked for it. Turned red by an ask for each number no peer declared.
+/// The dictionary of a session that holds one, whose ids are the first numbers any peer gives keys
+/// of its own.
+const DICTIONARY: [(ExprId, &str); 3] = [
+    (1, "demo/dictionary/one"),
+    (2, "demo/dictionary/two"),
+    (NUMBER, "demo/dictionary/seven"),
+];
+
+/// The policy of a session that names keys by its dictionary, and that dictionary.
+fn of_dictionary() -> (SessionPolicy, wz_session_core::shared_key_ids::KeyIds) {
+    let mut policy = policy_of(ReliableGapReconnect::Off);
+    policy
+        .select_key_wire_form(wz_session_core::policy::KeyWireForm::Shared)
+        .expect("a test build carries every value");
+    let ids = wz_session_core::shared_key_ids::KeyIds::new(DICTIONARY);
+    (policy, ids.expect("a valid dictionary"))
+}
+
+/// A peer that announced the dictionary the session holds names keys by its numbers with no
+/// declaration: each is read, and none asked for. Turned red by an ask for each number no peer
+/// declared.
 #[test]
-fn a_number_of_the_dictionary_is_not_asked_for() {
+fn a_number_of_a_dictionary_both_hold_is_not_asked_for() {
     each_seed(|seed| {
-        let mut policy = policy_of(ReliableGapReconnect::Off);
-        policy
-            .select_key_wire_form(wz_session_core::policy::KeyWireForm::Shared)
-            .expect("a test build carries every value");
-        let ids = wz_session_core::shared_key_ids::KeyIds::new([(NUMBER, KEY)]);
-        let ids = crate::OpenKeyIds::shared(ids.expect("a valid dictionary"));
-        let (sim, engine, peer) = dialled_by_keyed(policy, ids, seed, "udp", WhatAmI::Peer);
+        let (policy, ids) = of_dictionary();
+        let sim = Sim::new(seed);
+        sim.stand_ins_hold(ids.clone());
+        let config = client_config()
+            .with(|config| crate::CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..config
+            })
+            .listen(vec![format!("udp/{LISTENER}")]);
+        let engine = sim
+            .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::shared(ids))
+            .expect("the session opens");
+        let peer = dials(&sim, &engine, "udp", WhatAmI::Peer);
         peer.send(Command::MuteInterests);
         let heard = hears(&engine);
         sim.rest(&engine);
+        peer.send(Command::SkipReliable);
         says(&sim, &engine, &peer, by_number("push"));
-        assert_eq!(taken(&heard), [(KEY.to_owned(), 1)], "(seed {seed:#x})");
-        passes(&sim, &engine, 2 * ANSWER_MS);
+        let read = [(DICTIONARY[2].1.to_owned(), 1)];
+        assert_eq!(taken(&heard), read, "(seed {seed:#x})");
         assert_eq!(asked(&peer, NUMBER), 0, "(seed {seed:#x})");
         SessionDrive::close(&*engine);
+    });
+}
+
+/// A node of this library with no dictionary numbers its keys from 1, as the dictionary of the one
+/// that hears it does: a number whose declaration the link lost, its first or a later one, is no key
+/// of that dictionary, and its values are heard on its own key from the answer on. Turned red by a
+/// value read in the dictionary over a link that may lose a declaration
+/// (`LinkKeys::dictionary_read`).
+#[test]
+fn a_lost_number_is_no_key_of_the_dictionary() {
+    each_seed(|seed| {
+        for (hears_dials, lost) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+            let what = format!("dials {hears_dials}, {lost} before (seed {seed:#x})");
+            let sim = Sim::new(seed);
+            let (policy, ids) = of_dictionary();
+            let node = |host, zid, dials: bool, policy, ids| {
+                let config = client_config().with(|config| crate::CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: super::super::super::config_zid(zid),
+                    ..config
+                });
+                let at = vec![format!("udp/{LISTENER}")];
+                let config = match dials {
+                    true => config.dial(at),
+                    false => config.listen(at),
+                };
+                let engine = sim
+                    .open_ip_keyed(host, config, policy, ids)
+                    .expect("the session opens");
+                let turned = sim.beside(&engine);
+                (engine, turned)
+            };
+            let holds = |host, dials| {
+                let ids = crate::OpenKeyIds::shared(ids.clone());
+                node(host, 0xb1, dials, policy.clone(), ids)
+            };
+            let numbers = |host, dials| {
+                let policy = policy_of(ReliableGapReconnect::Off);
+                node(host, 0xc7, dials, policy, crate::OpenKeyIds::none())
+            };
+            let ((hears, hears_turned), (says, says_turned)) = if hears_dials {
+                let says = numbers(SESSION_HOST, false);
+                (holds(DIALLER, true), says)
+            } else {
+                (holds(SESSION_HOST, false), numbers(DIALLER, true))
+            };
+            sim.turns_until("the link of the two", || {
+                hears.faces_up() == 1 && says.faces_up() == 1
+            });
+            let two = Two {
+                heard: self::hears(&hears),
+                hears,
+                says,
+                _turned: [hears_turned, says_turned],
+            };
+            sim.turns_to_rest();
+            let mut held = Vec::new();
+            for before in 0..lost {
+                let key = two
+                    .says
+                    .acquire_keyexpr(&format!("demo/before/{before}"))
+                    .expect("a session with ids left declares");
+                held.push(key);
+            }
+            sim.turns_to_rest();
+            let (key, id) = two.loses_the_number_of(&sim, KEY);
+            assert_eq!(id, DICTIONARY[lost].0, "CONTROL: of both, {what}");
+            held.push(key);
+            two.puts(KEY, id, 0);
+            sim.turns_to_rest();
+            assert_eq!(taken(&two.heard), [], "{what}");
+            for value in 1..=3 {
+                two.puts(KEY, id, value);
+                sim.turns_to_rest();
+            }
+            let after = [1, 2, 3].map(|value| (KEY.to_owned(), value));
+            assert_eq!(taken(&two.heard), after, "{what}");
+            two.close(held);
+        }
+    });
+}
+
+/// A session that holds a dictionary and the silent peer it dialled, or that dialled it, over
+/// datagrams.
+fn beside_a_silent(seed: u64, dialled: bool) -> (Sim, EngineHold<IpEngine>, StandIn) {
+    let (policy, ids) = of_dictionary();
+    let ids = crate::OpenKeyIds::shared(ids);
+    if !dialled {
+        let (sim, engine, peer) = dialled_by_keyed(policy, ids, seed, "udp", WhatAmI::Peer);
+        peer.send(Command::MuteInterests);
+        sim.rest(&engine);
+        return (sim, engine, peer);
+    }
+    let sim = Sim::new(seed);
+    let peer = silent_at(&sim);
+    let config = client_config()
+        .with(|config| crate::CoopConfig {
+            whatami: WhatAmI::Peer,
+            ..config
+        })
+        .dial(vec![format!("udp/{STAND_IN_AT}")]);
+    let engine = sim
+        .open_ip_keyed(SESSION_HOST, config, policy, ids)
+        .expect("the session opens");
+    sim.rest(&engine);
+    (sim, engine, peer)
+}
+
+/// The values of a peer that answers no ask and whose first or second number the link lost are heard
+/// on no key of the dictionary: over a link the session dialled they are heard on their own once it
+/// dialled again, and over one the peer dialled on none. Turned red as the test above.
+#[test]
+fn a_silent_peers_lost_number_is_no_key_of_the_dictionary() {
+    each_seed(|seed| {
+        for (dialled, second) in [(false, false), (false, true), (true, false), (true, true)] {
+            let what = format!("dialled {dialled}, second {second} (seed {seed:#x})");
+            let (sim, engine, peer) = beside_a_silent(seed, dialled);
+            let heard = hears(&engine);
+            if second {
+                peer.send(Command::DeclareKeyexpr(1, "demo/first"));
+            }
+            peer.send(Command::SkipReliable);
+            for _ in 0..3 {
+                says(&sim, &engine, &peer, by_number("push"));
+            }
+            assert_eq!(asked(&peer, NUMBER), 1, "{what}");
+            passes(&sim, &engine, 2 * ANSWER_MS);
+            assert_eq!(taken(&heard), [], "{what}");
+            if dialled {
+                assert!(peer.seen(|seen| seen.read_a_close), "{what}");
+                drop(peer);
+                let peer = silent_at(&sim);
+                passes(&sim, &engine, 4 * ANSWER_MS);
+                peer.send(Command::DeclareKeyexpr(NUMBER, KEY));
+                says(&sim, &engine, &peer, by_number("push"));
+                assert_eq!(taken(&heard), [(KEY.to_owned(), 1)], "{what}");
+            } else {
+                says(&sim, &engine, &peer, by_number("push"));
+                assert_eq!(engine.faces_up(), 1, "{what}");
+                assert_eq!(taken(&heard), [], "{what}");
+            }
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// A node of the dictionary that never announces it declares its subscriber by the dictionary's
+/// number and nothing else, and names each value whole, as this session declared its own: the
+/// subscriber is read on the dictionary's key whether or not the link lost a frame before it, and
+/// nothing is asked. A peer that declared a subscriber on a key of the dictionary by its text is no such
+/// node, so a number it declares one by is asked for. Turned red by a link that reads no number of a
+/// peer it does not know (`MappingSpaces::in_declarations`), and by one that goes on reading them after
+/// (`LinkKeys::hear_key_whole`).
+#[test]
+fn a_node_of_the_dictionary_is_heard_by_its_numbers() {
+    let filter_on = |engine: &IpEngine, key: &str| {
+        engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                key,
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id
+    };
+    each_seed(|seed| {
+        for (dialled, gap) in [(false, false), (false, true), (true, false), (true, true)] {
+            let what = format!("dialled {dialled}, a gap {gap} (seed {seed:#x})");
+            let (sim, engine, peer) = beside_a_silent(seed, dialled);
+            let heard = hears(&engine);
+            let on_key = filter_on(&engine, DICTIONARY[2].1);
+            let beside = filter_on(&engine, KEY);
+            let matches = || [on_key, beside].map(|filter| !engine.write_filter_active(filter));
+            peer.send(Command::FinishInitial);
+            sim.rest(&engine);
+            let before = peer.seen(|seen| seen.interest_ids.len());
+            if gap {
+                peer.send(Command::SkipReliable);
+            }
+            says(&sim, &engine, &peer, by_number("subscriber"));
+            assert_eq!(matches(), [true, false], "{what}");
+            peer.push(DICTIONARY[2].1, b"\x05");
+            sim.rest(&engine);
+            let whole = [(DICTIONARY[2].1.to_owned(), 5)];
+            assert_eq!(taken(&heard), whole, "{what}");
+            let asks = || peer.seen(|seen| seen.interest_ids.len());
+            assert_eq!(asks(), before, "{what}");
+
+            peer.send(Command::DeclareSubscriber(2, DICTIONARY[0].1));
+            sim.rest(&engine);
+            let told = fx::declare(fx::decl_subscriber(3, DICTIONARY[1].0, None));
+            let told = NetworkMessage::Declare(Box::new(fx::stamped(told)));
+            says(&sim, &engine, &peer, told);
+            assert!(asks() > before, "a number of its own, {what}");
+            SessionDrive::close(&*engine);
+        }
     });
 }

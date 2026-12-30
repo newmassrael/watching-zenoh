@@ -2078,10 +2078,22 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         let Some(reading) = set.peer.key_declared(declare, hear).flatten() else {
             return false;
         };
-        core::hint::cold_path();
-        set.follow_link(IterationEvent::KeyTable(reading));
-        self.matching.wrote();
+        self.read_ids_by(face, reading);
         true
+    }
+
+    /// The records of face `face` after this one are read by `reading`.
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    #[cold]
+    pub(super) fn read_ids_by(
+        &mut self,
+        face: HeldFace,
+        reading: wz_session_core::driver_loop::KeyTableReading,
+    ) {
+        if let Some(set) = self.faces.set_mut(face) {
+            set.follow_link(IterationEvent::KeyTable(reading));
+            self.matching.wrote();
+        }
     }
 
     /// What a face's legs and the gets' rows take of `record`, a reply lent where its frame lies: a
@@ -3433,6 +3445,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                     .peer
                     .subscribers()
                     .mapping_spaces_over(own)
+                    .in_declarations()
                     .from_sender(record.sender());
                 match wz_session_core::wireexpr_resolve::resolve_wireexpr_viewed(
                     &named.body,

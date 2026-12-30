@@ -916,6 +916,25 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
         this
     }
 
+    /// This pair as the key of a declaration or of an Interest is read over it, where the link reads
+    /// an id of its peer's in the dictionary in those alone
+    /// (`crate::driver_loop::DictionaryRead::Said`).
+    #[inline(always)]
+    pub fn in_declarations(self) -> Self {
+        #[cfg(feature = "shared-key-ids")]
+        let this = {
+            use crate::driver_loop::DictionaryRead;
+            let mut this = self;
+            if this.0.half.reads_shared == DictionaryRead::Said {
+                this.0.half.reads_shared = DictionaryRead::Every;
+            }
+            this
+        };
+        #[cfg(not(feature = "shared-key-ids"))]
+        let this = self;
+        this
+    }
+
     /// No list of key ids in this build: the pair as it is.
     #[cfg(not(any(feature = "static-key-ids", feature = "shared-key-ids")))]
     #[inline(always)]
