@@ -77,6 +77,9 @@ struct Program {
     port: Mutex<Option<LinkHandle>>,
     peers: Mutex<HashMap<(Side, LinkHandle), (Side, LinkHandle)>>,
     groups: Mutex<Vec<(Side, LinkHandle)>>,
+    /// Each datagram a session sent on a group, with the session.
+    #[cfg(feature = "group-key-form")]
+    said: Mutex<Vec<(Side, Vec<u8>)>>,
 }
 
 impl Program {
@@ -161,6 +164,8 @@ impl AppPort for End {
             })
         };
         if let Some(others) = others {
+            #[cfg(feature = "group-key-form")]
+            program.said.lock().unwrap().push((*side, bytes.to_vec()));
             let from = source(side.id());
             for (other, link) in others {
                 if let Some(transport) = program.transport(other) {
@@ -345,6 +350,48 @@ fn a_node_routes_between_its_group_and_a_client() {
     routes_between_its_group_and_a_client(config, policy);
 }
 
+/// A node whose group's keys go by the list its members share routes between the group and a client
+/// that holds none, as [`a_node_routes_between_its_group_and_a_client`]: the member's subscriber,
+/// declared by a number, draws the client's put, and the member's put by a number reaches the client
+/// under its key. What the node relays to the group it says whole, so the CONTROL is the one key whose
+/// text no member said. Turned red by a router told what a member says before its numbers are read by
+/// the list (`multicast_dispatch::MemberKeys`).
+#[cfg(feature = "group-key-form")]
+#[test]
+fn a_node_routes_what_its_group_says_by_the_shared_list() {
+    use wz_session_core::policy::{GroupKeyForm, SessionPolicy};
+    use wz_session_core::shared_key_ids::KeyIds;
+    let shared = |config: &crate::tests::Stated| -> SessionPolicy {
+        let mut policy = crate::engine::resolve_policy(config);
+        policy
+            .select_group_key_form(GroupKeyForm::Shared)
+            .expect("the test build's domain holds both");
+        policy
+    };
+    let config = node_config(vec![join(GROUP, 0)]);
+    let (node, member) = (
+        shared(&config),
+        shared(&member_config(Side::Member.id(), GROUP)),
+    );
+    let program = routes_between_its_group_holding(config, node, member, || {
+        let list = [(1, "demo/grp/up"), (2, "demo/grp/down")];
+        crate::OpenKeyIds::shared(KeyIds::new(list).expect("a valid list"))
+    });
+    let said = program.said.lock().unwrap();
+    let carried = |by: Side, text: &[u8]| {
+        said.iter().any(|(side, datagram)| {
+            *side == by && datagram.windows(text.len()).any(|at| at == text)
+        })
+    };
+    assert!(
+        carried(Side::Node, b"demo/grp/down"),
+        "CONTROL: what the router relays"
+    );
+    for key in [b"demo/grp/up".as_slice(), b"demo/grp/down"] {
+        assert!(!carried(Side::Member, key), "the member's go by number");
+    }
+}
+
 /// A peer whose document has it listen and join a group routes between the group and a client of
 /// it, as a router does ([`a_node_routes_between_its_group_and_a_client`]): upstream's peer routes
 /// by its role alone. Turned red by a group that keeps the peer the document opens from being a
@@ -378,15 +425,29 @@ fn routes_between_its_group_and_a_client(
     config: crate::tests::Stated,
     policy: wz_session_core::policy::SessionPolicy,
 ) {
+    let member = crate::engine::resolve_policy(&member_config(Side::Member.id(), GROUP));
+    let _ = routes_between_its_group_holding(config, policy, member, crate::OpenKeyIds::none);
+}
+
+/// [`routes_between_its_group_and_a_client`], the node and the member of its group, which runs under
+/// `of_member`, each holding `key_ids`.
+fn routes_between_its_group_holding(
+    config: crate::tests::Stated,
+    policy: wz_session_core::policy::SessionPolicy,
+    of_member: wz_session_core::policy::SessionPolicy,
+    key_ids: impl Fn() -> crate::OpenKeyIds,
+) -> Arc<Program> {
     let turns = Turns::new(SEED);
     let program = Arc::new(Program::default());
-    let node = open_under(&turns, &program, Side::Node, config, policy)
+    let node = open_holding(&turns, &program, Side::Node, config, policy, key_ids())
         .expect("a node that joins one group opens");
-    let member = open_on(
+    let member = open_holding(
         &turns,
         &program,
         Side::Member,
         member_config(Side::Member.id(), GROUP),
+        of_member,
+        key_ids(),
     )
     .expect("the member opens");
     let client = open_on(
@@ -437,6 +498,7 @@ fn routes_between_its_group_and_a_client(
         0,
         "every Push the node read was its router's to route"
     );
+    program
 }
 
 /// Declare a queryable of `engine` on `key` that answers nothing: how many queries it was handed.

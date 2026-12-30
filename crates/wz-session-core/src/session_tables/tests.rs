@@ -6860,6 +6860,22 @@ fn a_members_loss_cuts_the_gets_it_owes_alone() {
     );
 }
 
+/// A member of a list of its own, beside whose tag a mark stands, is noted by its row as any is: what
+/// is lost of it once it said its Final is none of the get's. Turned red by the mark read as part of
+/// the row (`MembersOver::at`).
+#[cfg(all(feature = "session-multicast", feature = "group-key-form"))]
+#[test]
+fn a_member_of_another_list_owes_no_more_past_its_final() {
+    use crate::session_tables::get_row::MembersOver;
+    use crate::wire_id::HOLDS_NO_LIST;
+    for said in [2, 2 | HOLDS_NO_LIST] {
+        let mut over = MembersOver::NONE;
+        over.note(said);
+        let noted = [1, 2, 3, 2 | HOLDS_NO_LIST].map(|member| over.has(member));
+        assert_eq!(noted, [false, true, false, true], "{said:#x}");
+    }
+}
+
 /// A get of a claim a call of which runs is not taken but left to that call: its row stands, what it
 /// held with it, the call's end answers that it is owed more, and a take of what was left then
 /// hands its callback back, what it held lent whole and its timeout told. The lent rows stay out of
