@@ -914,7 +914,7 @@ fn main() {
     if window_waits
         || waits_find_lost
         || (pushes && send_lock && !many_legs)
-        || (pushes && set("CARGO_FEATURE_LOCAL_SUBSCRIBER"))
+        || (pushes && (set("CARGO_FEATURE_LOCAL_SUBSCRIBER") || set("CARGO_FEATURE_GROUP")))
     {
         println!("cargo:rustc-cfg=wz_answers_unsent");
     }

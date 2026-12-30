@@ -50,11 +50,11 @@ pub fn publish_refusal(why: wz_capi_port::FanoutError, unsent: SendWithoutLink) 
         // A blocking message refused for want of room by a sender that may not wait for it (a
         // callback's): a put that failed, the session kept, as an expiry that kept it is answered.
         wz_capi_port::FanoutError::NoRoom => Z_EGENERIC,
-        // No link took the message and one was lost, a group's or a face's. The engine says so of a
-        // group whatever the policy, so the policy is read here. zenoh-c's put hands the message to
-        // its transports and is told nothing of a link that failed under one, so under `accept`, the
-        // value this ABI opens at, its caller is answered success, as a congestion drop is. A session
-        // that states `refuse` asked to be told: a put that failed, as one a link took in part is.
+        // No link took the message and one was lost, a group's or a face's. The engine tells it under
+        // `refuse`, whose session asked to be told: a put that failed, as one a link took in part is.
+        // zenoh-c's put hands the message to its transports and is told nothing of a link that failed
+        // under one, so under `accept`, the value this ABI opens at, a loss the engine still told
+        // (a put held back for a run behind an answer) is success, as a congestion drop is.
         wz_capi_port::FanoutError::LinkLost if unsent.refuses_unlinked() => Z_EGENERIC,
         wz_capi_port::FanoutError::LinkLost => Z_OK,
         // A message a link took and another it waited for did not, which had no room for one that may

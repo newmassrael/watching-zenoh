@@ -1055,6 +1055,70 @@ fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
     });
 }
 
+/// A put on a session whose one group was lost is answered as its `send-without-link` says: sent
+/// under `accept`, and handed to the session's own subscriber, and the loss under `refuse`, handed
+/// to nobody. The put that meets the loss, before any step has read it, is answered as those once the
+/// steps let go of the group are. CONTROL: under either the put before the loss is sent on the group,
+/// and none after it is. Turned red by a group that tells its loss whatever the session states, on
+/// the link that was lost (`GroupTx::publish`) or on the row that keeps none
+/// (`Session::lost_group`). Run under each seed of `SEEDS`.
+#[test]
+fn a_put_on_a_lost_group_is_answered_as_the_session_states() {
+    use wz_session_core::policy::SendWithoutLink;
+
+    /// The puts after the loss, a turn after each.
+    const AFTER: usize = 4;
+
+    for (unsent, told) in [
+        (SendWithoutLink::Accept, Ok(())),
+        (SendWithoutLink::Refuse, Err(FanoutError::LinkLost)),
+    ] {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let config = member_config(1, GROUP);
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_send_without_link(unsent)
+                .expect("the test build's domain holds every value");
+            #[cfg(feature = "local-subscriber")]
+            policy
+                .select_local_subscriber(wz_session_core::policy::LocalSubscriber::On)
+                .expect("a build carrying local-subscriber admits it on");
+            let member = turns
+                .open_under(&network, 1, config, policy)
+                .expect("the member joins");
+            #[cfg(feature = "local-subscriber")]
+            let heard = subscribe(&member, "demo/group/**");
+            turns.until("the group to be up", || network.beacons_of(1) > 0);
+            let sent = || network.datagrams.lock().unwrap().len();
+            let put = || {
+                let put = PublishOptions::put();
+                member
+                    .publish_on_wire_all("demo/group/lost", &WireKey::literal(), b"v", &put)
+                    .map(|_| ())
+            };
+            let before = sent();
+            assert_eq!(put(), Ok(()), "CONTROL: {unsent:?}");
+            assert_eq!(sent(), before + 1, "CONTROL: the group took the put");
+            network.cut_off(1);
+            let at_the_cut = sent();
+            for turn in 0..AFTER {
+                assert_eq!(put(), told, "{unsent:?}, after {turn} turns");
+                turns.turn();
+            }
+            assert_eq!(sent(), at_the_cut, "CONTROL: nothing left");
+            #[cfg(feature = "local-subscriber")]
+            assert_eq!(
+                heard.lock().unwrap().len(),
+                1 + if told.is_ok() { AFTER } else { 0 },
+                "{unsent:?}: the session's own subscriber"
+            );
+            SessionDrive::close(&*member);
+        });
+    }
+}
+
 /// A read that sleeps beside a group whose send socket has ended.
 #[cfg(all(
     feature = "push",

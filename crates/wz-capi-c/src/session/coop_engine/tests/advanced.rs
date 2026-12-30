@@ -235,17 +235,106 @@ fn publisher_stating(
 
 /// A put of `len` bytes by `publisher`.
 fn put(publisher: &crate::advanced::ze_owned_advanced_publisher_t, len: usize) {
+    assert_eq!(put_answer(publisher, len), Z_OK);
+}
+
+/// What a put of `len` bytes by `publisher` answers.
+fn put_answer(
+    publisher: &crate::advanced::ze_owned_advanced_publisher_t,
+    len: usize,
+) -> crate::result::ZResult {
     let mut payload = payload_of(len);
     // SAFETY: the publisher is live; the payload is a local moved in.
-    let put = unsafe {
+    unsafe {
         crate::advanced::ze_advanced_publisher_put(
             crate::advanced::ze_advanced_publisher_loan(publisher),
             (&mut payload as *mut crate::abi::z_owned_bytes_t)
                 .cast::<crate::abi::z_moved_bytes_t>(),
             std::ptr::null_mut(),
         )
-    };
-    assert_eq!(put, Z_OK);
+    }
+}
+
+/// What a client answers once its one link is lost, to a put and a delete of its advanced
+/// publisher, is what `send-without-link` says, as it answers its own (`tests::puts`'
+/// `a_write_after_the_one_link_was_lost_is_answered_as_the_session_states`): success under
+/// `accept`, the value this ABI opens at, and a failed write under `refuse`. Once the session is
+/// closed the put names it and the delete is refused, as zenoh-c answers the two
+/// (`zenoh-c/src/advanced_publisher.rs` @
+/// `Err(e) if e.downcast_ref::<SessionClosedError>().is_some() => result::Z_ESESSION_CLOSED,`).
+/// CONTROL: over the link each is answered as sent under either. Turned red by a refusal of the
+/// engine's that the advanced publisher answers as sent.
+#[cfg(feature = "time-base")]
+#[test]
+fn an_advanced_publishers_sample_not_sent_is_answered_as_the_session_states() {
+    use wz_session_core::policy::{Original, SendWithoutLink};
+
+    let endpoint = || format!("[\"{}\"]", World::locator(0));
+    let stated = [
+        (None, true),
+        (
+            Some(SendWithoutLink::Accept),
+            SendWithoutLink::MAY_ACCEPT_UNLINKED,
+        ),
+        (
+            Some(SendWithoutLink::Refuse),
+            SendWithoutLink::MAY_REFUSE_UNLINKED,
+        ),
+    ];
+    for (unsent, _) in stated.into_iter().filter(|(_, built)| *built) {
+        // A session that states none runs under this ABI's own value.
+        let runs = unsent.unwrap_or(SendWithoutLink::of_original(Original::ZenohC));
+        let told = match runs {
+            SendWithoutLink::Accept => Z_OK,
+            SendWithoutLink::Refuse => crate::result::Z_EGENERIC,
+        };
+        let world = World::new();
+        let hub = world.opened(
+            &[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint()),
+            ],
+            "the hub listens",
+        );
+        let mut entries = vec![
+            ("mode", "\"client\"".to_owned()),
+            ("connect/endpoints", endpoint()),
+        ];
+        entries.extend(unsent.map(|unsent| {
+            (
+                "zext/policies/send-without-link",
+                format!("\"{}\"", unsent.id()),
+            )
+        }));
+        let mut client = world.opened(&entries, "the client dials the hub");
+        world.turns_to_rest();
+        let publisher = publisher_stating(&client, |_| {});
+        world.turns_to_rest();
+        let writes = || {
+            // SAFETY: the publisher stands for the call.
+            let deleted = unsafe {
+                crate::advanced::ze_advanced_publisher_delete(
+                    crate::advanced::ze_advanced_publisher_loan(&publisher),
+                    std::ptr::null_mut(),
+                )
+            };
+            [put_answer(&publisher, 1), deleted]
+        };
+        assert_eq!(writes(), [Z_OK; 2], "CONTROL: {unsent:?}");
+        world.turns_to_rest();
+        world.let_go([hub]);
+        world.turns_to_rest();
+        assert_eq!(world.streams().1, 0, "CONTROL: the link is lost");
+        assert_eq!(writes(), [told; 2], "{unsent:?}");
+        assert_eq!(world.close(&mut client), Z_OK);
+        assert_eq!(
+            writes(),
+            [crate::result::Z_ESESSION_CLOSED, crate::result::Z_EGENERIC],
+            "{unsent:?}: a closed session"
+        );
+        undeclare_advanced(publisher);
+        world.end([client]);
+    }
 }
 
 fn undeclare_advanced(mut publisher: crate::advanced::ze_owned_advanced_publisher_t) {
