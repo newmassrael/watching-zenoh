@@ -724,11 +724,17 @@ fn a_close_says_that_a_living_peer_did_not_read_to_the_end() {
         let took_ms = (sim.clock().now_us() - from) / 1_000;
         let of = format!("driven {driven}, {ends:?}: closed in {took_ms} ms, told {told:?}");
         assert_eq!(counted, 0, "{of}");
-        let said = match ends {
-            Some(WaitEnds::Linger) => vec![unread_line()],
-            _ => vec![],
+        let (ends_ms, said) = match ends {
+            Some(WaitEnds::Linger) => (LINGER_MS, vec![unread_line()]),
+            Some(WaitEnds::Lease) => (LEASE_MS, vec![]),
+            Some(WaitEnds::Stream) => (500, vec![]),
+            None => (1_000, vec![]),
         };
         assert_eq!(told, said, "{of}");
+        assert!(
+            (ends_ms - SPARE_MS..ends_ms + SPARE_MS).contains(&took_ms),
+            "{of}"
+        );
         let hears = if ends.is_none() { PUTS } else { 0 };
         assert_eq!(heard(&router).len(), hears, "CONTROL: {of}");
     }
@@ -750,8 +756,12 @@ fn a_close_says_once_what_never_left_however_its_wait_ends() {
                 tokens_behind_a_full_link(&sim, LEASE_MS, PUT_WAIT_MS, driven);
             let _runs = read_again(&sim, vec![], 0);
             let _beside = ends_so(&sim, ends);
+            let from_us = sim.clock().now_us();
             let (told, counted) = closed_and_told(&sim, &engine);
-            let of = format!("driven {driven}, {ends:?}: counted {counted}, told {told:?}");
+            let took_ms = (sim.clock().now_us() - from_us) / 1_000;
+            let of = format!(
+                "driven {driven}, {ends:?}: in {took_ms} ms counted {counted}, told {told:?}"
+            );
             assert_eq!(tokens_told(&router), 0, "CONTROL: {of}");
             let (messages, bytes) = said_left(&told);
             let lived = matches!(ends, WaitEnds::Linger);
