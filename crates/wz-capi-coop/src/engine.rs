@@ -12414,14 +12414,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     #[cfg_attr(not(wz_request_after_take), inline(never))]
     #[cfg_attr(wz_request_after_take, inline)]
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
-        #[cfg(feature = "link-report")]
-        {
-            self.cut_now.set(None);
-            // A drop before this send was another send's.
-            if self.report.is_some() {
-                let _ = actions.take_untold_drop();
-            }
-        }
         #[cfg(all(wz_one_link, not(wz_in_place)))]
         let before = actions.set_room_ask(if self.waits {
             wz_session_core::session_actions::RoomAsk::Waits
@@ -12433,36 +12425,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         if self.waits {
             actions.give_chain(&wz_session_core::tx_deadline::names_an_answer, 0);
         }
-        let took = face_took(
-            self.passes_ended.get(),
-            || !actions.sends_open(),
-            || self.send_now(actions),
-        );
+        let took = self.sent_by(actions, || self.send_now(actions));
         #[cfg(all(wz_one_link, not(wz_in_place)))]
         actions.set_room_ask(before);
-        // Set by `Self::took` where the link carries no such request to its peer, a face never
-        // asked: passed over as one whose link ended, its link left as it stands.
-        let passed = self.ended_now.get();
-        #[cfg(feature = "declaration-refusal-excludes")]
-        self.left_now
-            .set(took != FaceTook::Sent && (passed || replay::leaves_link(actions)));
-        self.ended_now.set(passed || took == FaceTook::Ended);
-        if took != FaceTook::Sent && !passed && !actions.sends_open() {
-            self.cut_by(GetFate::Lost);
-        }
-        // One dropped untold is answered as one its link took.
-        #[cfg(feature = "link-report")]
-        if self.report.is_some() && actions.take_untold_drop() {
-            self.cut_now.set(Some(link_report::LinkOutcome::Dropped));
-        }
-        #[cfg(feature = "link-report")]
-        if self.cut_now.get().is_none() && !actions.sends_open() {
-            self.cut_now.set(Some(link_report::of_closed(
-                actions,
-                took == FaceTook::Sent,
-            )));
-        }
-        took == FaceTook::Sent
+        took
     }
 
     // A get names its key by a declaration every face was told, or whole, so it stands behind
@@ -12795,6 +12761,49 @@ fn shm_request(
 
 #[cfg(feature = "query")]
 impl GetSend<'_> {
+    /// `send`, the request sent to the link of `actions`, answering whether it took it
+    /// (`Self::took`), and what the face's `SendTo::told` reads of it: the one reading of a link's
+    /// answer to the request, whoever built the message. Whether the link took it.
+    #[inline(always)]
+    fn sent_by<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+        send: impl FnOnce() -> bool,
+    ) -> bool {
+        #[cfg(feature = "link-report")]
+        {
+            self.cut_now.set(None);
+            // A drop before this send was another send's.
+            if self.report.is_some() {
+                let _ = actions.take_untold_drop();
+            }
+        }
+        let took = face_took(self.passes_ended.get(), || !actions.sends_open(), send);
+        // Set by `Self::took` where the link carries no such request to its peer, a face never
+        // asked: passed over as one whose link ended, its link left as it stands.
+        let passed = self.ended_now.get();
+        #[cfg(feature = "declaration-refusal-excludes")]
+        self.left_now
+            .set(took != FaceTook::Sent && (passed || replay::leaves_link(actions)));
+        self.ended_now.set(passed || took == FaceTook::Ended);
+        if took != FaceTook::Sent && !passed && !actions.sends_open() {
+            self.cut_by(GetFate::Lost);
+        }
+        // One dropped untold is answered as one its link took.
+        #[cfg(feature = "link-report")]
+        if self.report.is_some() && actions.take_untold_drop() {
+            self.cut_now.set(Some(link_report::LinkOutcome::Dropped));
+        }
+        #[cfg(feature = "link-report")]
+        if self.cut_now.get().is_none() && !actions.sends_open() {
+            self.cut_now.set(Some(link_report::of_closed(
+                actions,
+                took == FaceTook::Sent,
+            )));
+        }
+        took == FaceTook::Sent
+    }
+
     /// The link of the face at `at` has not taken the request so far: its leg goes back to the
     /// get's row unless a try after this takes it (`Self::told`).
     #[cfg(wz_request_places)]
@@ -24345,6 +24354,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     registry::ISSUE_PLACE,
                     wz_session_core::get_legs::LegOwes::Final,
                 );
+                // A request that waits again, for a gateway let in since, holds its leg already.
+                #[cfg(any(feature = "gossip", feature = "router"))]
+                let held = held || send.holds.get();
                 send.holds.set(held);
             }
         }
@@ -26332,6 +26344,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let ended = &core::cell::Cell::new(None);
         // Whether the callback is told that the session's links are still to be opened.
         let told_ahead = core::cell::Cell::new(false);
+        // The faces that took no request of the router's query, which it is to go on without.
+        #[cfg(feature = "router")]
+        let mut unsent_by_router = None;
         let issued = 'legs: {
             // One leg for each face whose link is up, when the destination admits a peer, and for a
             // query one to the session's own queryables, when it admits the session, the build has
@@ -26999,17 +27014,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     break 'legs Err(Declined::Closed);
                 }
             };
+            // The faces whose link did not take what the router sent there of the get, and whether
+            // none took it: the router's leg goes back then with the issue's others.
+            #[cfg(feature = "router")]
+            let (mut left_by_router, mut unrouted) = (registry::LinkLegs::NONE, false);
             #[cfg(feature = "router")]
             if let Some((rid, get)) = routed.get() {
                 let asked = match query {
-                    Some(query) => self.route_get(
-                        rid,
-                        keyexpr,
-                        query,
-                        #[cfg(feature = "transport-shm")]
-                        shm,
-                        ended,
-                    ),
+                    Some(query) => self
+                        .route_get(rid, keyexpr, query, &send, ended)
+                        .is_some_and(|routed| {
+                            if !routed.refused.is_empty() {
+                                send.cut_by(GetFate::Unasked);
+                            }
+                            left_by_router = routed.refused;
+                            unrouted = !routed.stands;
+                            unsent_by_router = Some((rid, routed.unsent));
+                            routed.stands
+                        }),
                     #[cfg(feature = "liveliness-get")]
                     None => self.route_snapshot(get, keyexpr, ended),
                     #[cfg(not(feature = "liveliness-get"))]
@@ -27052,6 +27074,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     send.cut_by(GetFate::Unasked);
                 }
             }
+            #[cfg(feature = "router")]
+            if unrouted {
+                let _ = given_back.owe(
+                    registry::ROUTER_PLACE,
+                    wz_session_core::get_legs::LegOwes::Final,
+                );
+            }
             issued = issued.saturating_add(taken.places_owing());
             // One the session answers itself is asked of it, whether or not it holds a token, but where
             // no link took it and one refused it: the call answers that refusal, as a query's does
@@ -27089,6 +27118,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let unsettled = unsettled || send.until_us.get() != u64::MAX;
             #[cfg(feature = "group")]
             let unsettled = unsettled || asks_groups;
+            // That the get goes on without a face is its row's to keep.
+            #[cfg(feature = "router")]
+            let unsettled = unsettled || !left_by_router.is_empty();
             let mut unsettled = unsettled;
             // Each group in a round of its own, its row's send place taken first and then the session, as
             // every send on the row takes them. A get addressed to one node falls back to the groups that
@@ -27192,15 +27224,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // again once one has some.
                 #[cfg(wz_asks_again)]
                 let mut waited = registry::LinkLegs::NONE;
+                // Those the router sent it to are links of the get as its own are.
+                #[cfg(all(wz_asks_again, feature = "router"))]
+                let unasked = {
+                    let mut legs =
+                        core::mem::replace(&mut left_by_router, registry::LinkLegs::NONE);
+                    legs.owe_links(back.words());
+                    legs
+                };
+                #[cfg(all(wz_asks_again, not(feature = "router")))]
+                let unasked = &back;
                 #[cfg(wz_asks_again)]
                 if wz_session_core::session_tables::MAY_TELL_CUT
-                    && !back.is_empty()
+                    && !unasked.is_empty()
                     && query.is_some_and(|query| {
                         query.owner.is_some_and(wz_capi_port::GetsOwner::asks_again)
                     })
                     && unasked::wanted_room(send.refused.get())
                 {
-                    let left = back.less(&notes.passed());
+                    let left = unasked.less(&notes.passed());
                     if unasked::leave_unasked(core, get, &left) {
                         self.unasked.store(true, Ordering::Release);
                         issued = issued.saturating_add(1);
@@ -27520,6 +27562,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             get_outcome(issued, unsent)
         };
+        // Once the get's row says how the get goes on without them: the router ends its leg of one
+        // that waits for no other answer.
+        #[cfg(feature = "router")]
+        if let Some((rid, unsent)) = &unsent_by_router {
+            self.let_go_of_unsent(*rid, unsent);
+        }
         self.end_gets(ended.get());
         match issued {
             // One whose links are still ahead was told so by its callback.

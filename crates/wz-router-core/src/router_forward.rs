@@ -561,7 +561,7 @@ use crate::router_engine::RouterEngine;
 use crate::router_locks::{LockCell, RouterLocks};
 use crate::tables_hold::{Publish, TablesHold};
 pub use egress::{EgressBudget, EgressView};
-pub use local_publish::{MakesSends, OwedPush, OwnSends, PublishSends};
+pub use local_publish::{MakesSends, OwedMessage, OwnSends, PublishSends};
 pub use shed::{ShedBatch, ShedRegistry};
 use tables_cell::TablesCell;
 pub use taken_over::{AskedBefore, HandedFace, HeldByPeer, ToldBefore};
@@ -604,6 +604,35 @@ const LOCAL_FACE: FaceId = ReservedFace::Local.id();
 /// The payload of the Err that answers a query the node has no room to wait for the ends of
 /// ([`FaceRouter::refused_queries`]).
 const QUERY_REFUSED: &[u8] = b"too many queries waited for";
+
+/// A branch of a query: the face a request of it goes to, and the id it goes out under there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Branch {
+    /// The id the router holds the face by.
+    pub face: FaceId,
+    /// The id the face answers the request under.
+    pub rid: wz_session_core::wire_id::RequestId,
+}
+
+impl Branch {
+    /// The branch `msg` goes to `face` for; `None` of a message that is no request.
+    fn of(face: FaceId, msg: &NetworkMessage) -> Option<Self> {
+        match msg {
+            NetworkMessage::Request(request) => Some(Self {
+                face,
+                rid: request.rid,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Whether the asker of a query is told that a request of it was lost, its link having answered
+    /// `why` to it, if it was asked: not where the link's egress gate refused it, which answers a
+    /// request as a queryable that ends it does.
+    fn lost_for(why: Option<SendWireError>) -> bool {
+        why != Some(SendWireError::EgressRefused)
+    }
+}
 
 /// How a data message leaves this node: the reliability of the frame that carries
 /// it, the band that frame is sent in, whether it is sent express, and the faces it is
@@ -5555,10 +5584,11 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         sends
     }
 
-    /// Make the sends of `run` in order, what their links answered told to `sends`.
+    /// Make the sends of `run` in order, what their links answered told to `sends`. A query's asker
+    /// is told of each request its link did not take, whose branch goes.
     fn make_sends(
         &self,
-        run: Vec<OwedPush<F>>,
+        run: Vec<OwedMessage<F>>,
         own: Option<&OwnSends<'_, F>>,
         sends: &mut PublishSends,
     ) {
@@ -5569,11 +5599,34 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             return make(run, sends);
         }
         for send in run {
-            sends.note(send.send(&*self.clock));
+            let branch = send.branch();
+            let sent = send.send(&*self.clock);
+            if let (Some(branch), Err(why)) = (branch, sent) {
+                let tells = Branch::lost_for(Some(why));
+                self.on_tables().let_go_unsent(branch, tells);
+            }
+            sends.note(sent);
         }
     }
 
-    /// Route the put of `left` to its gateway where that is not left out now, the sends that went
+    /// Let go of the branches of the node's own query `rid` that went to the faces `unsent` names,
+    /// whose links did not take its request, their asker told by the caller: a query that waits for
+    /// no other answer ends.
+    pub fn let_go_of_unsent(
+        &self,
+        rid: wz_session_core::wire_id::RequestId,
+        unsent: impl Fn(FaceId) -> bool,
+    ) {
+        let on = self.on_tables();
+        let over = L::with(&on.pending, |pending| {
+            pending.take_unsent(LOCAL_FACE, rid, unsent)
+        });
+        if let Some(to) = over {
+            on.end_query(to, true);
+        }
+    }
+
+    /// Route the message of `left` to its gateway where that is not left out now, the sends that went
     /// before it made, and make the send it owes with the tables released.
     fn look_again(
         &self,
@@ -5696,36 +5749,79 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         self.release_held(&record);
     }
 
-    /// The router's `local_get`: the query of the node's own session, with the calls of its
-    /// queryables made after the tables are released.
-    pub fn local_get(&self, request: &RequestOwned) {
+    /// Route a query of the node's own session with the tables read, call the queryables it hosts
+    /// and then make the requests that found no room, both with the tables released. What the
+    /// links of its faces made of it. A query asked in the callback of a publish makes its own
+    /// sends before it returns (`local_publish::Scope::enter_alone`), and leaves the calls of the
+    /// queryables it hosts to that publish.
+    fn asking<E>(
+        &self,
+        own: Option<&OwnSends<'_, F>>,
+        ask: impl FnOnce(
+            OnTables<'_, C::Read<'_>, F, L, C>,
+            &local_publish::DeliveryScope<'_, F, L, C>,
+        ) -> Result<(), E>,
+    ) -> Result<PublishSends, E> {
+        let scope = local_publish::Scope::enter_alone(false);
         // Declared before the tables are taken, so that it ends after they are let go.
         let deliveries = local_publish::DeliveryScope::enter(self);
-        self.on_tables().local_get(request, &deliveries);
+        let asked = ask(self.on_tables(), &deliveries);
+        let (owed, mut sends) = scope.take::<F>();
+        // What a queryable publishes as it is called is a publish of its own.
+        drop(scope);
         deliveries.finish();
+        sends.join(self.send_owed(owed, own));
+        asked.map(|()| sends)
     }
 
-    /// The router's `local_get_to`: [`Self::local_get`] addressed to the one node `node` names.
-    pub fn local_get_to(&self, request: &RequestOwned, node: &[u8]) {
-        self.on_tables().local_get_to(request, node);
+    /// [`Self::get_own`], and [`Self::local_get`] with `own` `None`.
+    fn ask(&self, request: &RequestOwned, own: Option<&OwnSends<'_, F>>) -> PublishSends {
+        let node = own.and_then(|own| own.to);
+        let asked: Result<PublishSends, core::convert::Infallible> =
+            self.asking(own, |on, calls| {
+                match node {
+                    Some(node) => on.local_get_to(request, node),
+                    None => on.local_get(request, calls),
+                }
+                Ok(())
+            });
+        match asked {
+            Ok(sends) => sends,
+            Err(never) => match never {},
+        }
     }
 
-    /// The router's `local_get_to_shm`: [`Self::local_get_shm`] addressed to the one node `node`
-    /// names.
+    /// The router's `local_get`: the query of the node's own session, with the calls of its
+    /// queryables and the sends it must wait for made after the tables are released.
+    pub fn local_get(&self, request: &RequestOwned) {
+        self.ask(request, None);
+    }
+
+    /// [`Self::local_get`], sent as `own` says and told what the links of its faces made of it: a
+    /// query addressed to one node goes to that node's face alone. A request no link took leaves its
+    /// branch to the one that makes the sends ([`Self::let_go_of_unsent`]).
+    pub fn get_own(&self, request: &RequestOwned, own: &OwnSends<'_, F>) -> PublishSends {
+        self.ask(request, Some(own))
+    }
+
+    /// [`Self::get_shm_own`], and [`Self::local_get_shm`] with `own` `None`.
     #[cfg(feature = "transport-shm")]
-    pub fn local_get_to_shm(
+    fn ask_shm(
         &self,
         request: &RequestOwned,
-        node: &[u8],
         value: wz_session_core::extshm::ShmSendHandle,
         encoding: &wz_session_core::sample::EncodingHint,
-    ) -> Result<(), CodecError> {
-        self.on_tables()
-            .local_get_to_shm(request, node, value, encoding)
+        own: Option<&OwnSends<'_, F>>,
+    ) -> Result<PublishSends, CodecError> {
+        let node = own.and_then(|own| own.to);
+        self.asking(own, |on, calls| match node {
+            Some(node) => on.local_get_to_shm(request, node, value, encoding),
+            None => on.local_get_shm(request, value, encoding, calls),
+        })
     }
 
-    /// The router's `local_get_shm`, with the deliveries it makes after its tables are let go,
-    /// as [`Self::local_get`]'s.
+    /// The router's `local_get_shm`: [`Self::local_get`] of a query whose value lies in shared
+    /// memory.
     #[cfg(feature = "transport-shm")]
     pub fn local_get_shm(
         &self,
@@ -5733,12 +5829,19 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         value: wz_session_core::extshm::ShmSendHandle,
         encoding: &wz_session_core::sample::EncodingHint,
     ) -> Result<(), CodecError> {
-        let deliveries = local_publish::DeliveryScope::enter(self);
-        let result = self
-            .on_tables()
-            .local_get_shm(request, value, encoding, &deliveries);
-        deliveries.finish();
-        result
+        self.ask_shm(request, value, encoding, None).map(|_| ())
+    }
+
+    /// [`Self::get_own`] of a query whose value lies in shared memory.
+    #[cfg(feature = "transport-shm")]
+    pub fn get_shm_own(
+        &self,
+        request: &RequestOwned,
+        value: wz_session_core::extshm::ShmSendHandle,
+        encoding: &wz_session_core::sample::EncodingHint,
+        own: &OwnSends<'_, F>,
+    ) -> Result<PublishSends, CodecError> {
+        self.ask_shm(request, value, encoding, Some(own))
     }
 
     /// The router's `publish`, with the sends it must wait for made after its tables are released.
@@ -5776,7 +5879,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// handed it, a node no face reaches is sent nothing and the Put is not widened. Upstream has no
     /// write addressed to a node: a Put is routed by its key to each destination face
     /// (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `fn get_data_route(`), which this route
-    /// narrows to one, as [`Self::local_get_to`] narrows a query.
+    /// narrows to one, as [`Self::get_own`] narrows a query.
     pub fn publish_own(
         &self,
         keyexpr: &str,
@@ -7139,7 +7242,8 @@ impl<
 
     /// The one send to one face that every router egress goes through, so a message with a
     /// shared-memory descriptor in it is mapped for the peer it is sent to (see
-    /// [`crate::shm_relay`]). Whether the message was sent.
+    /// [`crate::shm_relay`]). An error where it was not sent: what the link answered, none of a
+    /// message no link was asked to send.
     fn send_to_face_actions(
         &self,
         actions: &F,
@@ -7147,7 +7251,7 @@ impl<
         reliable: bool,
         express: bool,
         priority: Priority,
-    ) -> bool {
+    ) -> Result<(), Option<SendWireError>> {
         // The one place every send of the router that may wait goes through, so the one place
         // that can say which kind of message waited and for how long: a wait here is a loop that
         // served no face meanwhile (measured at 5 s).
@@ -7160,7 +7264,7 @@ impl<
                 "router: node={} a {kind} send waited {took:?} for room on its destination's \
                  link and was {}",
                 self.own_zid,
-                if sent { "sent" } else { "refused" }
+                if sent.is_ok() { "sent" } else { "refused" }
             );
         }
         sent
@@ -7173,7 +7277,7 @@ impl<
         reliable: bool,
         express: bool,
         priority: Priority,
-    ) -> bool {
+    ) -> Result<(), Option<SendWireError>> {
         #[cfg(feature = "transport-shm")]
         let sent = {
             use crate::shm_relay::RelaySend;
@@ -7184,14 +7288,14 @@ impl<
                 RelaySend::Sent => Ok(()),
                 RelaySend::Dropped => {
                     self.shm_relay_dropped.bump();
-                    return false;
+                    return Err(None);
                 }
                 RelaySend::Failed(error) => Err(error),
             }
         };
         #[cfg(not(feature = "transport-shm"))]
         let sent = actions.send_network_message_qos(msg, reliable, express, priority);
-        sent.is_ok()
+        sent.map_err(Some)
     }
 
     /// C4 double-delivery guard witness — the number of local-client deliveries a
@@ -7916,12 +8020,10 @@ impl<
     /// The QoS overwrite of the EGRESS chain, applied to a message about to leave toward the
     /// face `ctx` describes. The message is the caller's own, so it is rewritten
     /// in place; the band and the express flag it is sent with follow the QoS it now carries.
-    /// `None` drops the message for the face `id`: its chain has no room for the QoS, and a
-    /// Request's branch held for the face is let go ([`Self::let_go_unsent_branch`]).
+    /// `None` drops the message for the face: its chain has no room for the QoS.
     #[cfg(feature = "access-qos-overwrite")]
     fn overwritten_egress(
         &self,
-        id: FaceId,
         ctx: &dyn InterceptorContext,
         mut msg: NetworkMessage,
         reliable: bool,
@@ -7936,29 +8038,37 @@ impl<
         let Some(qos) = overwritten else {
             return Some((msg, express, priority));
         };
-        // The pending table is not taken with the chain held.
-        drop(chain);
-        let stamp = stamped(
+        stamped(
             crate::interceptor::qos_overwrite::apply_qos(&mut msg, qos),
             "an egress message rewritten by a QoS rule",
-        );
-        if stamp.is_err() {
-            self.let_go_unsent_branch(id, &msg);
-            return None;
-        }
+        )
+        .ok()?;
         Some((msg, qos.is_express(), qos.priority()))
     }
 
-    /// A Request that does not leave toward face `id`, refused by the egress chain or with no room
-    /// for its QoS, is answered as if the face's queryable had ended it, as upstream's multiplexer
-    /// does (`zenoh/src/net/primitives/mux.rs` @ `face.send_response_final(&mut ResponseFinal {`):
-    /// the branch of the query held for this face closes now and not at its timeout. The branch is
-    /// let go and no final is sent here, because the router's own hold on the query is still open
-    /// while its branches are sent (upstream sends them after it dropped its hold): the final of
-    /// the query is sent by the last branch to go, or by `route_request` when none is left.
-    fn let_go_unsent_branch(&self, id: FaceId, msg: &NetworkMessage) {
-        if let NetworkMessage::Request(request) = msg {
-            let _ = L::with(&self.pending, |pending| pending.take(id, request.rid));
+    /// The Request of `branch` does not leave toward its face, so the branch closes now and not at
+    /// its timeout, and the last to go ends the query. While the query is being routed the router's
+    /// own hold on it is open, so none is the last and `route_request` ends it.
+    ///
+    /// Where a link did not take it, `tells` has the asker told by an Err ahead of the end, which
+    /// alone it would read as every answer there is, as the session tells a get of its own whose
+    /// link had no room ([`wz_session_core::reply_sink::link_full_reply`]). One the egress chain
+    /// refused is answered as if the face's queryable had ended it, as upstream's multiplexer does
+    /// (`zenoh/src/net/primitives/mux.rs` @ `face.send_response_final(&mut ResponseFinal {`), and
+    /// one kept from a gateway the older ones carry it past asks nobody less.
+    fn let_go_unsent(&self, branch: Branch, tells: bool) {
+        let gone = L::with(&self.pending, |pending| {
+            pending.take(branch.face, branch.rid)
+        });
+        let Some((to, last)) = gone else {
+            return;
+        };
+        if tells {
+            let told = wz_session_core::reply_sink::link_full_reply(to.rid).payload;
+            self.answer_with_err(to, true, &told.as_cow());
+        }
+        if last {
+            self.end_query(to, true);
         }
     }
 
@@ -8522,7 +8632,7 @@ impl<
                 true
             }
             egress::Credited::Held => true,
-            egress::Credited::Refused => false,
+            egress::Credited::Refused(_) => false,
         }
     }
 
@@ -8584,7 +8694,7 @@ impl<
                 true
             }
             egress::Credited::Held => true,
-            egress::Credited::Refused => false,
+            egress::Credited::Refused(_) => false,
         }
     }
 
@@ -8661,6 +8771,7 @@ impl<
             ),
             _ => {}
         }
+        let branch = Branch::of(id, &msg);
         let verdict = self.admit_outbound(id, context, &msg, reliable);
         if let Some(kind) = verdict.dropped_by() {
             self.interceptor_dropped.bump();
@@ -8672,15 +8783,20 @@ impl<
                 kind,
                 InterceptorFlow::Egress,
             );
-            self.let_go_unsent_branch(id, &msg);
+            if let Some(branch) = branch {
+                self.let_go_unsent(branch, false);
+            }
             return false;
         }
         // The QoS overwrite of the egress chain: the message leaves with the QoS the rules give it
         // for THIS destination, and is sent at the band and the express flag that QoS names.
         #[cfg(feature = "access-qos-overwrite")]
         let Some((msg, express, priority)) =
-            self.overwritten_egress(id, context, msg, reliable, express, priority)
+            self.overwritten_egress(context, msg, reliable, express, priority)
         else {
+            if let Some(branch) = branch {
+                self.let_go_unsent(branch, false);
+            }
             return false;
         };
         // `pubsub-ts-stack` -- this router is a node the message passes on its way: it records
@@ -8700,44 +8816,59 @@ impl<
         // A message that may not be dropped does not wait for room inside the loop that serves
         // every other face: it leaves now, or it is held for this destination and the face that
         // fed it, when it has one, is not read until the destination has room (see [`egress`]).
-        if self.held_lane(&msg, reliable).is_some() {
-            return match self.credited_send(id, face, msg, reliable, express, priority) {
-                egress::Credited::Sent => {
-                    self.note_sent(was_push);
-                    true
-                }
-                egress::Credited::Held => true,
-                egress::Credited::Refused => false,
-            };
-        }
-        // A put of the node's own session that would wait for room does not wait here, with the
-        // tables held: it is owed to the publisher, who sends it once they are released
-        // ([`local_publish`]). Anything else is sent as it always was.
-        let sent = if local_publish::defers(&msg) {
-            #[cfg(feature = "transport-shm")]
-            let mut msg = msg;
-            #[cfg(feature = "transport-shm")]
-            let Some(shm) = self.shm_relay.map_for(&face.actions, &mut msg) else {
-                self.shm_relay_dropped.bump();
-                return false;
-            };
-            local_publish::send_or_owe(
-                &face.actions,
-                msg,
-                reliable,
-                express,
-                priority,
-                #[cfg(feature = "transport-shm")]
-                shm,
-                &*self.clock,
-            )
+        let sent = if self.held_lane(&msg, reliable).is_some() {
+            match self.credited_send(id, face, msg, reliable, express, priority) {
+                egress::Credited::Sent => Ok(()),
+                egress::Credited::Held => return true,
+                egress::Credited::Refused(why) => Err(why),
+            }
+        } else if local_publish::defers(&msg) {
+            // A put or a query of the node's own session that would wait for room does not wait
+            // here, with the tables held: it is owed to the publisher, who sends it once they are
+            // released ([`local_publish`]). Anything else is sent as it always was.
+            self.send_own(id, &face.actions, msg, reliable, express, priority)
         } else {
             self.send_to_face_actions(&face.actions, msg, reliable, express, priority)
         };
-        if sent {
-            self.note_sent(was_push);
+        match (sent, branch) {
+            (Ok(()), _) => self.note_sent(was_push),
+            (Err(why), Some(branch)) => self.let_go_unsent(branch, Branch::lost_for(why)),
+            (Err(_), None) => {}
         }
-        sent
+        sent.is_ok()
+    }
+
+    /// Send `msg`, of the node's own session, to the face `id` behind `actions`, or owe it to the
+    /// span open on this thread ([`local_publish::send_or_owe`]). An error where it was not sent
+    /// and is not owed, as [`Self::send_to_face_actions`] answers it.
+    fn send_own(
+        &self,
+        id: FaceId,
+        actions: &F,
+        msg: NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+    ) -> Result<(), Option<SendWireError>> {
+        #[cfg(feature = "transport-shm")]
+        let mut msg = msg;
+        #[cfg(feature = "transport-shm")]
+        let Some(shm) = self.shm_relay.map_for(actions, &mut msg) else {
+            self.shm_relay_dropped.bump();
+            return Err(None);
+        };
+        local_publish::send_or_owe(
+            id,
+            actions,
+            msg,
+            reliable,
+            express,
+            priority,
+            #[cfg(feature = "transport-shm")]
+            shm,
+            &*self.clock,
+        )
+        .map_err(Some)
     }
 
     /// Flood self's GAINED-link event within `tier`'s net (the
@@ -11914,7 +12045,9 @@ impl<
             let Some(message) = carrier.message(|| {}) else {
                 return;
             };
-            local_publish::owe_left_out::<F>(handing_over::PassedGateway {
+            // Handed back where the sends owed are another router's: what the look would find is
+            // what the route did.
+            let _ = local_publish::owe_left_out::<F>(handing_over::PassedGateway {
                 gateway,
                 beside: beside.clone(),
                 msg: message.into_message(),
@@ -15476,13 +15609,16 @@ impl<
         // plane's local queryables (R2902). The router's own pick above is still ONE winner
         // across the meshes and the clients; that it is not the pin's per-region pick is a
         // finding about this router, in the note.
-        let forwarded = forwarded
-            + self.dispatch_router_local_queryables(
-                inbound, reliable, request, &keyexpr, &fan, calls,
-            );
+        let hosted = self
+            .dispatch_router_local_queryables(inbound, reliable, request, &keyexpr, &fan, calls);
+        // A query of the node's own session is taken by a queryable the node hosts as by a link.
+        if inbound == LOCAL_FACE && hosted > 0 {
+            local_publish::note(Ok(()));
+        }
+        let forwarded = forwarded + hosted;
         // The routing call lets go of the query now that its branches are sent. It is the last
         // holder when every branch has ended while the route was being served (a branch an
-        // egress chain refused is let go as it is sent, a hosted queryable that answered at once
+        // egress chain or its link refused is let go as it is sent, a hosted queryable that answered at once
         // is over before this line, and a link that answered within microseconds has had its
         // final absorbed because the call still held the query): the last-out gate could not
         // send the final, as this function still held the fan, and so it ends as an empty route
@@ -15564,7 +15700,6 @@ impl<
     /// (`synthesize_expired_query_returns` in `crate::linkstate_routes`).
     #[cold]
     fn refuse_query(&self, to: QueryReturn, reliable: bool, why: core::fmt::Arguments<'_>) {
-        use wz_session_core::response_build::{build_response_err_empty, relay_response};
         self.refusals.queries.bump();
         let so_far = self.refusals.queries.get();
         // As a refused declaration's: the first line and one at each doubling.
@@ -15577,7 +15712,13 @@ impl<
                 to.face
             );
         }
-        let Ok(err) = build_response_err_empty(to.rid, QUERY_REFUSED)
+        self.answer_with_err(to, reliable, QUERY_REFUSED);
+    }
+
+    /// Send the asker `to` names an Err of `text` that names no key and no node.
+    fn answer_with_err(&self, to: QueryReturn, reliable: bool, text: &[u8]) {
+        use wz_session_core::response_build::{build_response_err_empty, relay_response};
+        let Ok(err) = build_response_err_empty(to.rid, text)
             .and_then(|err| relay_response(&err, to.rid, to.qos, None))
         else {
             return;
@@ -16066,8 +16207,9 @@ impl<
     /// The Query to each of `gateways` (R2902), one pending-return entry apiece, stamped as a
     /// client's query is: a literal keyexpr and no node id. A gateway that declared a matching
     /// queryable is a tree hop too, one of `hops`, and is asked here alone. One left out beside an
-    /// older gateway is looked at again once those were asked (`handing_over`).
-    /// Returns the faces forwarded to.
+    /// older gateway is looked at again once those were asked (`handing_over`): once the sends to
+    /// them were made, where the query is the node's own session's and owes them, its branch open
+    /// until then. Returns the faces forwarded to.
     fn forward_request_to_gateways(
         &self,
         gateways: &[FaceId],
@@ -16086,8 +16228,35 @@ impl<
         let (left, now): (Vec<FaceId>, Vec<FaceId>) =
             gateways.iter().partition(|id| self.left_out(**id, goes));
         let sent: usize = now.iter().map(send).sum();
-        let let_in = left.iter().filter(|id| !self.left_out(**id, goes));
-        sent + let_in.map(send).sum::<usize>()
+        if left.is_empty() || !local_publish::owes_sends() {
+            let let_in = left.iter().filter(|id| !self.left_out(**id, goes));
+            return sent + let_in.map(send).sum::<usize>();
+        }
+        let north = self.tables.faces.of_tier(NORTH_REGION);
+        let beside: Vec<FaceId> = north
+            .filter(|(id, state)| goes(*id, state.runtime.peer_zid) && !left.contains(id))
+            .map(|(id, _)| id)
+            .collect();
+        let owed = left.into_iter().filter_map(|gateway| {
+            let msg = self.request_for_face(gateway, 0, request, keyexpr, fan)?;
+            let kept = local_publish::owe_left_out::<F>(handing_over::PassedGateway {
+                gateway,
+                beside: beside.clone(),
+                msg,
+                // As `Self::send_to_face` sends one: a request's own QoS names its band.
+                egress: Egress {
+                    reliable,
+                    priority: Priority::DEFAULT,
+                    express: false,
+                    held_back: held_back::HeldBack::from_none(),
+                },
+            });
+            if let Some(kept) = kept {
+                self.look_at_left_out(kept);
+            }
+            Some(())
+        });
+        sent + owed.count()
     }
 
     /// Forward the Query to ONE specific face — the single-target send the GLOBAL
@@ -16106,29 +16275,36 @@ impl<
         keyexpr: &str,
         fan: &OpenQuery,
     ) -> usize {
-        if !self.tables.faces.contains_key(&out_face) {
+        let Some(carrier) = self.request_for_face(out_face, source_psid, request, keyexpr, fan)
+        else {
             return 0;
+        };
+        self.send_to_face(out_face, reliable, || carrier.clone());
+        1
+    }
+
+    /// The Request [`Self::forward_request_to_face`] sends, and the branch it goes out under opened:
+    /// `None` for a face that is gone, or that is not to be sent it.
+    fn request_for_face(
+        &self,
+        out_face: FaceId,
+        source_psid: u16,
+        request: &RequestOwned,
+        keyexpr: &str,
+        fan: &OpenQuery,
+    ) -> Option<NetworkMessage> {
+        if !self.tables.faces.contains_key(&out_face) {
+            return None;
         }
         let mut carrier = request.clone();
-        if stamped(
+        stamped(
             set_request_source(&mut carrier, source_psid),
             "a Request for one face",
         )
-        .is_err()
-        {
-            return 0;
-        }
-        if set_request_keyexpr_literal(&mut carrier, keyexpr).is_err() {
-            return 0;
-        }
-        let Some(qid) = self.new_branch(out_face, fan) else {
-            return 0;
-        };
-        carrier.rid = qid;
-        self.send_to_face(out_face, reliable, || {
-            NetworkMessage::Request(Box::new(carrier.clone()))
-        });
-        1
+        .ok()?;
+        set_request_keyexpr_literal(&mut carrier, keyexpr).ok()?;
+        carrier.rid = self.new_branch(out_face, fan)?;
+        Some(NetworkMessage::Request(Box::new(carrier)))
     }
 
     /// A `Response` (a queryable's reply to a routed Query) arrived on `inbound`:
