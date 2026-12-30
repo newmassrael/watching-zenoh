@@ -16265,36 +16265,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(any(feature = "udp-listen", wz_leaders))]
             self.take_waits_moved(own);
             let named = self.rows_named(own, most_us, at);
-            let Waited {
-                pass,
-                stands_us,
-                #[cfg(feature = "group")]
-                time,
-                #[cfg(feature = "group")]
-                idle,
-            } = match named {
-                Some((_, stands_us)) => Waited {
+            let waited = match named {
+                Some((_, stands_us)) => ControlFlow::Continue(Waited {
                     pass: self.pass_at(at.now_us, false, true).with(&ready),
                     stands_us,
                     #[cfg(feature = "group")]
                     time: GroupTime::of_pass(run.is_some(), most_us.min(self.idle_wait_us())),
                     #[cfg(feature = "group")]
                     idle: false,
-                },
-                None => {
-                    match self.pump_wait(own, run.is_some(), most_us, &mut ready, NONE_LENT, at) {
-                        ControlFlow::Break(read) => break read.map(|()| Took::NONE),
-                        ControlFlow::Continue(waited) => waited,
-                    }
-                }
+                }),
+                None => self.pump_wait(own, run.is_some(), most_us, &mut ready, NONE_LENT, at),
             };
+            // Read where the wait left it: a second one would lie under every callback of the pass.
+            let waited = match &waited {
+                ControlFlow::Break(read) => break read.map(|()| Took::NONE),
+                ControlFlow::Continue(waited) => waited,
+            };
+            let pass = &waited.pass;
             let mut walk = RowWalk::new(
                 #[cfg(feature = "group")]
-                time,
+                waited.time,
             );
             // No look stands over a stack that never tells.
             let tells = tells_what_is_held(self.rooms.waits());
-            stands = if tells { stands_us } else { 0 };
+            stands = if tells { waited.stands_us } else { 0 };
             let mut read = Ok(());
             // Only the rows a mark names are owed anything by a look that stands.
             let mut walked = self.direct.walked();
@@ -16338,9 +16332,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                 if core::mem::take(&mut walk.heard) {
-                    self.step_on(&pass);
+                    self.step_on(pass);
                 }
-                read = self.row_turn(face, &mut self.seat_slot(face).0, &mut walk, &pass);
+                read = self.row_turn(face, &mut self.seat_slot(face).0, &mut walk, pass);
                 #[cfg(all(test, feature = "std", feature = "threads", feature = "udp-listen"))]
                 self.hold_walk(face);
                 if read.is_err() {
@@ -16366,7 +16360,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.end_pass(
                     own,
                     walk.looked_us,
-                    &pass,
+                    pass,
                     &mut stands,
                     #[cfg(wz_leaders)]
                     None,
@@ -16379,7 +16373,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Err(closed) => break Err(closed),
             };
             #[cfg(feature = "group")]
-            let looked = looked || idle;
+            let looked = looked || waited.idle;
             // A build of one thread has no read task, whose run alone goes on.
             #[cfg(feature = "threads")]
             let goes_on = run.is_some_and(|run| !self.run_over(Some(run)));
@@ -17025,8 +17019,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// one was made. `Break` with what the read answers where its rows are not turned
     /// (the session closed); `Continue` with what the wait leaves their turn, a value handed
     /// straight to it and kept by nothing.
+    // Out of line: what a wait is gathered and judged by is over with it, and would lie under every
+    // row's turn and its callbacks in the pump's own frame.
     #[cfg(any(feature = "listen", feature = "group"))]
-    #[inline(always)]
+    #[inline(never)]
     fn pump_wait<'r>(
         &self,
         own: &mut ReaderOwn,
