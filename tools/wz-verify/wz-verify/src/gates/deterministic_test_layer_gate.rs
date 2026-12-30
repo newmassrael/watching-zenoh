@@ -57,7 +57,7 @@
 //! bytes that are not UTF-8 are replaced. One the grammar does not read is refused, not passed over.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::jobs::par_map;
@@ -541,7 +541,9 @@ fn join_all(base: &str, parts: &[String]) -> String {
 struct Module<'c> {
     text: &'c str,
     digest: ObjectId,
-    code: OnceLock<Result<Code, String>>,
+    /// What the grammar reads of it, which the targets being judged hold: a tree is read a target at
+    /// a time, and what is said of a module is let go of with the last that asks it.
+    code: Mutex<Weak<Code>>,
 }
 
 impl<'c> Module<'c> {
@@ -549,13 +551,18 @@ impl<'c> Module<'c> {
         Module {
             text,
             digest: ObjectId::of_blob(text.as_bytes()),
-            code: OnceLock::new(),
+            code: Mutex::default(),
         }
     }
 
-    fn code(&self) -> Result<&Code, String> {
-        let read = self.code.get_or_init(|| Code::read(self.text));
-        read.as_ref().map_err(String::clone)
+    fn code(&self) -> Result<Arc<Code>, String> {
+        let mut held = self.code.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(code) = held.upgrade() {
+            return Ok(code);
+        }
+        let code = Arc::new(Code::read(self.text)?);
+        *held = Arc::downgrade(&code);
+        Ok(code)
     }
 }
 
@@ -617,7 +624,8 @@ fn reach_in(modules: &Modules) -> Result<Vec<(ModPath, Sources)>, String> {
             code.map_err(|e| format!("{}: {e}", at.join(INLINE_SEP)))?,
         ));
     }
-    let reached = test_code::reached(&read);
+    let asked: Vec<(&ModPath, &Code)> = read.iter().map(|(at, code)| (*at, &**code)).collect();
+    let reached = test_code::reached(&asked);
     Ok(modules.keys().cloned().zip(reached).collect())
 }
 
@@ -2707,7 +2715,10 @@ mod tests {
             ..Held::default()
         };
         // Whether a run read the module's code.
-        let read = |held: &Held, path: &str| held.modules[path].code.get().is_some();
+        let read = |held: &Held, path: &str| {
+            let code = held.modules[path].code.lock().expect("no reading panicked");
+            !code.ptr_eq(&Weak::new())
+        };
         for (corpus, hears) in [(&socket, &["socket"][..]), (&quiet, &[])] {
             let fresh = Reached::of(corpus, &mut Held::default()).expect("read alone");
             assert_eq!(fresh.reach[HEARS], hears);
