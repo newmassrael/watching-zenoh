@@ -4760,7 +4760,7 @@ choice WZ_POLICY_LINK_REFUSAL
 	  again, where a Close ends the redial of a client of zenoh-pico for good. A
 	  `dtls/` peer reads the end of its secure channel. A link the link admission
 	  refuses, a second link to a node the session holds, is told the same way at
-	  either end of it, but that over datagrams the Close is written under `fin` too:
+	  the end of its handshake, but that over datagrams the Close is written under `fin` too:
 	  a node started again as itself is back as soon as its old link is gone. zenoh's
 	  refusal of a link past the count it holds is the same Close, and zenoh-pico
 	  writes nothing on a link it refuses. A connection that arrives while as many handshakes are under way as

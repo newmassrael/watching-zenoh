@@ -3086,8 +3086,9 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// hold still, then its end, the aggregated subscribers told as the kept row says of them now.
     /// Once nothing is left of the answer under way, the Interests kept owed are answered in turn,
     /// each from where the session's numbering stood at its read, until one stops where the link
-    /// has no room. With no `sink`, another send holding the face's place, nothing is written: an
-    /// answer is kept from where it stands. A face the face table no longer holds owes nothing.
+    /// has no room or the turn `owed` holds is spent, which they all share
+    /// (`replay::AnswerTurn`). With no `sink`, another send holding the face's place or the turn
+    /// still to come, nothing is written: an answer is kept from where it stands. A face the face table no longer holds owes nothing.
     ///
     /// Answers whether `read` is the first of the link's Interests that found no row
     /// ([`asked_past_rows`]).
@@ -3124,10 +3125,9 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         let link = super::link_sets::face_link(set);
         // Nothing of the link is touched without its place, the burst's window among it.
         let burst = sink.map(|sink| (sink, sink.begin_burst()));
-        let head = &mut owed.head;
         match read.map(|record| (record, record.interest())) {
             None => {
-                if let Some(under_way) = head.as_mut() {
+                if let Some(under_way) = owed.head.as_mut() {
                     if let Some(sink) = sink {
                         let id = under_way.id();
                         let in_row = under_way.key_in_row();
@@ -3146,13 +3146,19 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                         let mut side = set.peer.subscribers_mut();
                         let key = if in_row { side.under_way_key(id) } else { None };
                         let asked = under_way.asked(key);
-                        let (told, stopped) =
-                            super::replay::answer_link(&app.tables, &asked, progress, link, sink);
+                        let (told, stopped) = super::replay::answer_link(
+                            &app.tables,
+                            &asked,
+                            progress,
+                            link,
+                            sink,
+                            &mut owed.turn,
+                        );
                         side.hold_link_interest_told(id, told);
                         match stopped {
                             Some(progress) => under_way.went(progress),
                             None => {
-                                *head = None;
+                                owed.head = None;
                                 if in_row {
                                     side.end_under_way(id);
                                 }
@@ -3163,7 +3169,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             }
             Some((_, None)) => {}
             Some((record, Some(interest)))
-                if head
+                if owed
+                    .head
                     .as_ref()
                     .is_some_and(|under_way| interest.interest_id != under_way.id()) =>
             {
@@ -3180,12 +3187,12 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             // The answer under way of this Interest's id, if any, is let go of: its end or its
             // asking again ends it.
             Some((record, Some(interest))) => {
-                if head.as_ref().is_some_and(OwedAnswer::key_in_row) {
+                if owed.head.as_ref().is_some_and(OwedAnswer::key_in_row) {
                     set.peer
                         .subscribers_mut()
                         .end_under_way(interest.interest_id);
                 }
-                *head = None;
+                owed.head = None;
                 set.peer.subscribers_mut().take_link_interest(
                     &mut app.tables,
                     interest,
@@ -3198,14 +3205,14 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                             AnswerProgress::start(tables),
                             link,
                             sink,
-                            head,
+                            owed,
                         )
                     }),
                     app.room.buffer(&mut Default::default()),
                 );
             }
         }
-        while head.is_none()
+        while owed.head.is_none()
             && set
                 .peer
                 .subscribers_mut()
@@ -3221,7 +3228,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                         },
                         link,
                         sink,
-                        head,
+                        owed,
                     )
                 }))
         {}
@@ -4324,29 +4331,47 @@ fn next_own_token<'a, Abi: EngineCallbacks>(
 #[cfg(all(test, wz_own_snapshot, feature = "std", feature = "listen"))]
 std::thread_local! {
     /// How many times this thread read the tokens again for one of a snapshot (`first_on_its_key`).
-    static READ_AGAIN: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static READ_AGAIN: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-/// Whether the token a walk read at `at` is a peer's and nothing else the session keeps holds its
-/// key, by the count of its key's holders: no other token, a peer's or the session's own, whose keys
-/// one arena keeps, is on it then. `false` tells nothing.
+/// Whether the token on `key` a walk of `known` read at `at`, a peer's, is the first on it of that
+/// walk, as far as the count of the tokens on the key (`RemoteTokens::others`) and those of them the
+/// other peers say under the same id tell: a node held over two links, or started again, says each of
+/// its tokens over both under one id. `None` where a token of another id, or of the session's own, is
+/// on the key too, and for one of the session's own.
 #[cfg(wz_own_snapshot)]
-fn alone_on_its_key(faces: &impl FaceSets, at: HistoryCursor) -> bool {
-    let Some(token) = at.after.filter(|_| at.place & OWN_TOKENS == 0) else {
-        return false;
-    };
-    faces
+fn first_by_its_id(
+    faces: &impl FaceSets,
+    known: KnownTokens<'_>,
+    at: HistoryCursor,
+    key: &str,
+) -> Option<bool> {
+    let token = at.after.filter(|_| at.place & OWN_TOKENS == 0)?;
+    let (_, set) = faces
         .next_standing(at.place)
-        .is_some_and(|(place, set)| place == at.place && set.peer.tokens().said_alone(token))
+        .filter(|(place, _)| *place == at.place)?;
+    let mut unfound = set.peer.tokens().others(token);
+    let mut from = 0;
+    while unfound != 0 {
+        let (place, set) = faces.next_standing(from)?;
+        from = place.saturating_add(1);
+        if place != at.place && set.peer.tokens().holds(token, key, known.given) {
+            if place < at.place && known.reads(place, set) {
+                return Some(false);
+            }
+            unfound = unfound.saturating_sub(1);
+        }
+    }
+    Some(true)
 }
 
 /// Whether the token on `key` a walk of `known` read at `at` is the first on it of that walk:
 /// what a session told its own tokens (`CoopConfig::liveliness_to_self`) hands a snapshot, each key
 /// once, as zenoh's tables answer one from the set of the keys they hold
 /// (`zenoh/src/net/routing/dispatcher/interests.rs` @ `.collect::<HashSet<_>>();`). Read again
-/// from the tables, so nothing is kept of what was handed, and for a peer's token only where
-/// another row of the session's may hold its key (`RemoteTokens::said_alone`): a snapshot of many
-/// tokens that read them all again for each would take the square of them.
+/// from the tables, so nothing is kept of what was handed, and for a peer's token only where a token
+/// of another id is on its key too (`first_by_its_id`): a snapshot of many tokens that read them all
+/// again for each would take the square of them.
 #[cfg(wz_own_snapshot)]
 pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
     app: &App<Abi>,
@@ -4355,8 +4380,8 @@ pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
     at: HistoryCursor,
     key: &str,
 ) -> bool {
-    if alone_on_its_key(faces, at) {
-        return true;
+    if let Some(first) = first_by_its_id(faces, known, at, key) {
+        return first;
     }
     #[cfg(all(test, feature = "std", feature = "listen"))]
     READ_AGAIN.set(READ_AGAIN.get() + 1);
@@ -5517,16 +5542,16 @@ mod tests {
     }
 
     /// A snapshot the session's own tokens answer too is handed each key once, the session's own
-    /// first, and reads the tokens again only for those whose key another row may hold: of the
-    /// peers' tokens, the ones another peer or the session itself says too. Turned red by a walk
-    /// that hands a key each time a token on it is read, by one that takes a peer's token for the
-    /// only one on a key the session's own is on (`alone_on_its_key`), and by one that reads every
-    /// token again for each.
+    /// first, and reads the tokens again only for its own and for those a token of another id says
+    /// too: of the peers' tokens, the one on a key of the session's own, until that one goes. Turned
+    /// red by a walk that hands a key each time a token on it is read, by one that takes a peer's
+    /// token for the only one on a key the session's own is on (`first_by_its_id`), and by one that
+    /// reads every token again for each.
     #[cfg(all(wz_own_snapshot, feature = "std", feature = "listen"))]
     #[test]
     fn a_snapshot_reads_the_tokens_again_only_for_a_key_another_row_holds() {
         use wz_session_core::link_restriction::RowLinks;
-        use wz_session_core::session_tables::{KeyForm, TableRows};
+        use wz_session_core::session_tables::{DeclaredRow, Going, KeyForm, TableRows};
 
         const PEERS: [FaceId; 2] = [5, 6];
         let limits = SessionLimits::defaults();
@@ -5544,14 +5569,15 @@ mod tests {
         };
         let mut held = try_held_as(3, pools, rows).expect("the arena has the rows");
         put_in(&mut held.state, 0, DIAL_FACE, &limits);
-        for key in ["demo/own", "demo/5/1"] {
+        let own = ["demo/own", "demo/5/1"].map(|key| {
             held.state
                 .app
                 .tables
                 .declare_token(key, KeyForm::default())
                 .map_err(|refused| refused.why)
-                .expect("a row for the token");
-        }
+                .expect("a row for the token")
+                .handle
+        });
         for id in PEERS {
             add_in(&mut held.state, id, &limits).expect("a free place");
             for token in [1, 2, 3] {
@@ -5585,8 +5611,23 @@ mod tests {
                 "demo/6/3",
             ]
         );
-        // The session's own two, its peer's on the key of one of them, and the two on one key.
-        assert_eq!(READ_AGAIN.get() - before, 5);
+        // The session's own two, and its peer's on the key of one of them.
+        assert_eq!(READ_AGAIN.get() - before, 3);
+
+        let gone =
+            held.state
+                .app
+                .tables
+                .undeclare(DeclaredRow::of(own[1]), None, Going::Told, false);
+        assert!(gone.is_some(), "the token stood");
+        let before = READ_AGAIN.get();
+        let mut walk = KnownWalk::new();
+        let mut read = 0;
+        while walk.step(&held.state.app, &held.state.faces, known) {
+            read += 1;
+        }
+        assert_eq!(read, 8, "its key is said by the peer alone");
+        assert_eq!(READ_AGAIN.get() - before, 1, "the one left of its own");
     }
 
     /// A history lets go of the session between two tokens, and meanwhile a face may go and leave its

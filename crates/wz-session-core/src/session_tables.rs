@@ -5228,6 +5228,22 @@ impl KindCounts {
     }
 }
 
+/// Count the row of an entity of `kind` on `key` written (`more`) or gone, where it is a token of the
+/// session's own, among the tokens said on its key, as a peer's row is
+/// ([`KeyRef::tokens`](crate::key_arena::KeyRef::tokens)).
+#[inline(always)]
+fn count_token<F: RowCallbacks, Key: crate::bounded::KeyBacking>(
+    kind: ListenerKind,
+    key: &Key,
+    more: bool,
+) {
+    if <F::LivelinessPresence as Presence>::KEPT && kind == ListenerKind::Token {
+        if let Some(key) = key.held() {
+            key.count_token(more);
+        }
+    }
+}
+
 /// The session's one table set. See the module.
 pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// What is kept over every row of what each face's peer was told of the declarations, and of the
@@ -7141,6 +7157,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     callback: Latched::new(callback),
                     told: RowTold::default(),
                 });
+                count_token::<F, _>(kind, &row.key.key, true);
                 // SAFETY: the row was written here, so no loan of it was handed out; its key stays
                 // where the row keeps it, and the row holds the declaration, for as long as the row
                 // stands.
@@ -7749,6 +7766,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 self.published.written(handle.place(), row);
             }
             return None;
+        }
+        // Past every refusal, so a row that stands is counted.
+        if let Some(row) = entry.get() {
+            count_token::<F, _>(kind, &row.key.key, false);
         }
         // Read only where it is held: a build that holds none keeps no read of it.
         let held_on = if keeps || owes { entry.get_mut() } else { None };
