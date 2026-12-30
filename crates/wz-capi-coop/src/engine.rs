@@ -23184,7 +23184,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn hands_off_past_the_first(&self, key: &str, payload: &[u8]) -> bool {
         self.hand_off(
             wz_session_core::handed::HandedKey::Text(key),
-            payload,
+            payload.into(),
             &wz_session_core::publish_options::PublishOptions::put(),
             self.rooms.dropped_on(0),
         )
