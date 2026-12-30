@@ -24667,7 +24667,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the read of the link at place `at` owes it answers it had no room for
     /// (`owed::OwesMark::owes`), for a send that names the face by its place alone.
     #[cfg(all(wz_owes_answers, any(wz_behind_waiters, all(test, feature = "std"))))]
-    pub(super) fn face_owes(&self, at: usize) -> bool {
+    pub(crate) fn face_owes(&self, at: usize) -> bool {
         self.direct
             .get(at)
             .is_some_and(|face| face.words.owes.owes())
@@ -32006,6 +32006,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn face_waits_for_place(&self, at: usize) -> bool {
         let face = self.direct.get(at).expect("a row of the face table");
         face.site.facts().read().waits_for_place
+    }
+
+    /// Run `f` while a send holds the place of the face at `at`, as another thread's does.
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_peer_progress,
+        wz_runtime_link_owes,
+        wz_place_waits,
+        not(wz_dial_alone),
+        feature = "tx-lend-only"
+    ))]
+    pub(crate) fn with_place_held<R>(&self, at: usize, f: impl FnOnce() -> R) -> R {
+        let face = self.direct.get(at).expect("a row of the face table");
+        let _turn = self.try_place_turn().expect("no send of the session's");
+        let Lend::Lent(_held) = hold_written(face, None) else {
+            panic!("the face's place is free and holds its link");
+        };
+        f()
     }
 
     /// Have the dial role's facts say its link waits for another link's receive buffer, as its read
