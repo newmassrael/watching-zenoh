@@ -138,6 +138,10 @@ impl World {
     }
 
     /// [`Self::new`], the session under the policies `policy` makes of its config.
+    #[cfg(any(
+        all(feature = "link-facts", feature = "admission-retry"),
+        all(feature = "link-report", not(wz_in_place))
+    ))]
     fn under(
         seed: u64,
         policy: impl FnOnce(&super::Stated) -> wz_session_core::policy::SessionPolicy,
