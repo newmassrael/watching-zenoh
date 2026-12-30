@@ -7717,11 +7717,20 @@ fn counting_in(
     options: &AdvancedSubscriberOptions,
     runs: impl FnOnce(&Arc<Script>, &Mutex<Vec<u8>>, &AtomicU64),
 ) {
+    counting_where_silent((room, SILENCE as u32), options, runs);
+}
+
+/// [`counting_in`], on an engine that takes an answer for silent after so many milliseconds, none for zero.
+fn counting_where_silent(
+    (room, silence): (usize, u32),
+    options: &AdvancedSubscriberOptions,
+    runs: impl FnOnce(&Arc<Script>, &Mutex<Vec<u8>>, &AtomicU64),
+) {
     let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
     let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let mut words = Vec::new();
     let script = Script::new(1);
-    script.silence.store(SILENCE as u32, Ordering::SeqCst);
+    script.silence.store(silence, Ordering::SeqCst);
     let overflow = crate::advanced_cache::Overflow::EvictOldest;
     let lent = lent_core_over(&mut core, &mut words, room, overflow, &given);
     // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after.
@@ -10493,4 +10502,140 @@ fn an_engine_whose_answers_never_fall_silent_is_asked_once() {
     assert!(delivered.lock().unwrap().is_empty());
     silence_comes(&script, get_timeout());
     assert_eq!(*delivered.lock().unwrap(), [15]);
+}
+
+/// The first byte of the samples an answer brings, and that of the live one that waits for it.
+const OLD: u8 = 1;
+const LIVE: u8 = 9;
+
+/// The `nth` sample an answer brings of a publisher that numbers nothing, older than any live one.
+fn old_answered(nth: u64) -> InboundReply {
+    let mut old = reply(0, OLD);
+    if let InboundReplyBody::Put {
+        source_info,
+        timestamp,
+        ..
+    } = &mut old.body
+    {
+        *source_info = None;
+        *timestamp = Some(TimestampHint::new(nth << 16, &[0x02]).unwrap());
+    }
+    old
+}
+
+/// How long `live` waits for a history whose answer brings an old sample every `every_ms` and ends after
+/// `ends_ms`, where it does: until when it is not handed on, in milliseconds, what is handed on by one
+/// answer later, and how many samples are counted lost by then. `silence` is as
+/// [`counting_where_silent`]'s.
+fn waits_for_an_answer(
+    live: &Sample,
+    every_ms: u64,
+    silence: u32,
+    ends_ms: Option<u64>,
+) -> (u64, Vec<u8>, u64) {
+    const ROOM: usize = 1 << 20;
+    const FROM: u64 = 1_000;
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let mut went = (0, Vec::new(), 0);
+    counting_where_silent((ROOM, silence), &options, |script, delivered, losses| {
+        let heard = || delivered.lock().unwrap().contains(&LIVE);
+        script.time_comes(FROM);
+        script.callback(0)(&live.record());
+        assert!(!heard(), "CONTROL: held for the history");
+        let mut nth = 0;
+        while !heard() && nth * every_ms < 20 * get_timeout() {
+            nth += 1;
+            script.time_comes(FROM + nth * every_ms);
+            script.reply(0, 0, &old_answered(nth));
+            if ends_ms.is_some_and(|ends_ms| nth * every_ms >= ends_ms) {
+                script.answer_leg(0, 0);
+                break;
+            }
+        }
+        if ends_ms.is_none() {
+            script.reply(0, 0, &old_answered(nth + 1));
+        }
+        let handed = delivered.lock().unwrap().clone();
+        went = (nth * every_ms, handed, losses.load(Ordering::SeqCst));
+    });
+    went
+}
+
+/// A live sample waits for a history that goes on being answered, and never ends, for ten gets' times
+/// and no more, whether its publisher numbers it or not and whether an answer may fall silent or not;
+/// what was to come of its history is counted, or the late sample that came. Where the answer ends
+/// before, however long after a get's time, it goes on after all of it and nothing is lost. Turned red
+/// by a get's time counted from its last answer alone (`WAITS_GETS`), by a total one no longer than a
+/// get's, or by one that hands on and counts nothing (`SourceState::waited_out`).
+#[test]
+fn a_live_sample_waits_for_an_answer_with_no_end_ten_gets_times() {
+    let timed = {
+        let mut live = sample(0, LIVE);
+        live.source_info = None;
+        live.timestamp = Some(TimestampHint::new(1 << 40, &[0x02]).unwrap());
+        live
+    };
+    let limit = 10 * get_timeout();
+    for (live, numbered) in [(sample(5, LIVE), true), (timed, false)] {
+        for (every_ms, silence) in [(get_timeout() / 4, 0), (500, SILENCE as u32)] {
+            let run = format!("numbered {numbered}, silence {silence}");
+            let (waited, handed, lost) = waits_for_an_answer(&live, every_ms, silence, None);
+            let most = limit + get_timeout() / 4 + every_ms;
+            assert!((limit..=most).contains(&waited), "{run}: {waited} ms");
+            assert_eq!(handed.last(), Some(&LIVE), "{run}: nothing old after it");
+            assert_eq!(lost, 1, "{run}");
+
+            let ends_ms = limit - get_timeout();
+            let (_, mut handed, lost) =
+                waits_for_an_answer(&live, every_ms, silence, Some(ends_ms));
+            let mut whole = vec![OLD; (ends_ms / every_ms) as usize];
+            whole.push(LIVE);
+            // Two sources go on beside each other, each in its own order.
+            if numbered {
+                handed.sort_unstable();
+            }
+            assert_eq!(handed, whole, "{run}: whole");
+            assert_eq!(lost, 0, "{run}: whole");
+        }
+    }
+}
+
+/// So does one past a hole, where the get that asks for it is answered on and on with nothing of its
+/// publisher: the hole is told and it goes on. One whose hole fills goes on after all of it, however long
+/// that takes, as each number that goes on is one less to wait for. Turned red by a wait that starts
+/// anew with any answer, or by one counted from the hole's first sample (`SourceState::waits_from`).
+#[test]
+fn a_sample_past_a_hole_waits_ten_gets_times_since_its_source_last_went_on() {
+    const LAST: u32 = 100;
+    let every_ms = get_timeout() / 4;
+    let options = || AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
+
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = recording(&script, options());
+    script.callback(0)(&sample(0, 10).record());
+    script.callback(0)(&sample(2, 12).record());
+    let heard = || delivered.lock().unwrap().contains(&12);
+    assert!(!heard(), "CONTROL: held for the hole");
+    let mut nth = 0;
+    while !heard() && nth * every_ms < 20 * get_timeout() {
+        nth += 1;
+        script.time_comes(nth * every_ms);
+        script.reply(0, 0, &old_answered(nth));
+    }
+    let limit = 10 * get_timeout();
+    let most = limit + get_timeout() / 4 + every_ms;
+    assert!((limit..=most).contains(&(nth * every_ms)), "answer {nth}");
+    assert_eq!(*misses.lock().unwrap(), [1]);
+
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = recording(&script, options());
+    script.callback(0)(&sample(0, 0).record());
+    script.callback(0)(&sample(LAST, LAST as u8).record());
+    for sn in 1..LAST {
+        script.time_comes(u64::from(sn) * every_ms);
+        script.reply(0, 0, &reply(sn, sn as u8));
+    }
+    let whole: Vec<u8> = (0..=LAST as u8).collect();
+    assert_eq!(*delivered.lock().unwrap(), whole);
+    assert!(misses.lock().unwrap().is_empty());
 }
