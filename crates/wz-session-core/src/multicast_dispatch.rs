@@ -3598,9 +3598,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.owes_join.again.ends();
         } else if self.owes_join.again.joined(now_ms, due_ms) {
             self.asks_from_ms = pause_after(now_ms, &self.config);
-            // The asks for tokens may be what was lost, so they are made again too.
-            for peer in self.peers.iter() {
-                peer.debt.asked_in_vain();
+            // The asks for tokens may be what was lost, so they are made again too. The JOIN ahead of
+            // the first may be told of once that ask went out behind it.
+            if self.owes_join.again.holds() & AskAgain::ASKS != 0 {
+                for peer in self.peers.iter() {
+                    peer.debt.asked_in_vain();
+                }
             }
         }
     }
