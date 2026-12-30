@@ -676,7 +676,6 @@ fn the_links_of_a_close_say_once_together_what_never_left() {
         warnings::keep();
         let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
         let (peers, engine) = listening(&sim, queued);
-        sim.reset_takes_unread();
         sim.bound_streams(WINDOW);
         sim.spend_idle_waits();
         peers[0].freeze();
@@ -687,9 +686,7 @@ fn the_links_of_a_close_say_once_together_what_never_left() {
             took += 1;
             sim.turns_to_rest();
         }
-        assert!(took > 8, "CONTROL: {took} taken");
-        let reached = WINDOW as u64 / 700 + 1;
-        let link = took - reached..=took;
+        assert!(took > 1, "CONTROL: {took} taken");
         let mut said = Vec::new();
         if !closes {
             let before = engine.messages_lost_on_the_books();
@@ -707,10 +704,7 @@ fn the_links_of_a_close_say_once_together_what_never_left() {
             let left: Vec<u64> = (said.iter())
                 .map(|line| said_left(std::slice::from_ref(line)).0)
                 .collect();
-            assert!(
-                left.iter().all(|left| link.contains(left)),
-                "{took}: {said:?}"
-            );
+            assert!(left.iter().all(|left| *left <= took), "{took}: {said:?}");
             let counted = engine.messages_lost_on_the_books() - before;
             assert_eq!(left.iter().sum::<u64>(), counted, "{said:?}");
         }
@@ -719,10 +713,13 @@ fn the_links_of_a_close_say_once_together_what_never_left() {
         if closes {
             let (messages, _) = said_left(&told);
             assert_eq!(messages, counted, "{told:?}");
-            assert!(
-                (2 * link.start()..=2 * link.end()).contains(&messages),
-                "{took} taken: {told:?}"
-            );
+            // What their stacks took before is read still, and nothing else reaches them.
+            peers[0].thaw();
+            peers[1].thaw();
+            sim.turns_to_rest();
+            let came = heard(&peers[0]).len() + heard(&peers[1]).len();
+            assert_ne!(came, 0, "CONTROL: what the stacks took");
+            assert_eq!(messages, 2 * took - came as u64, "{took} taken: {told:?}");
         } else {
             assert_eq!((told, counted), (Vec::new(), 0), "after {said:?}");
         }

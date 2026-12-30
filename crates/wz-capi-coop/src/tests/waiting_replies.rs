@@ -1982,15 +1982,6 @@ fn a_close_waits_for_a_hosts_full_link_and_writes_every_reply_it_took() {
                 // It hangs, and so does not end the link once the session's own lease is over.
                 router.freeze();
             }
-            let counted = Arc::new(std::sync::OnceLock::new());
-            let into = Arc::clone(&counted);
-            engine
-                .takes
-                .close_window
-                .set(Box::new(move |session: &dyn std::any::Any| {
-                    let session = session.downcast_ref::<IpEngine>().expect("the session");
-                    let _ = into.set(session.link_counts_as_closed().messages_lost_this_life);
-                }));
             super::warnings::keep();
             let _ = super::warnings::take_of_links();
             wz_capi_port::SessionDrive::close(&*engine);
@@ -2001,21 +1992,19 @@ fn a_close_waits_for_a_hosts_full_link_and_writes_every_reply_it_took() {
             }
             let (heard, ends) = if reads_again { (took, 1) } else { (0, 0) };
             let (came, _, ended) = heard_of(&router, RID);
-            let of = (took, refused, spent_us, counted.get());
+            let counted = engine.messages_lost_on_the_books();
+            let of = (took, refused, spent_us, counted);
             assert_eq!((came, ended), (heard, ends), "{case}: {of:?}");
             let least_us = if reads_again { READS_US } else { WAIT_US };
             let waited = least_us..=LINGER_US + WAIT_US;
             assert!(waited.contains(&spent_us), "{case}: {spent_us}");
-            // One refused with no wait of the call's own is lost with its row, which goes past this
-            // look unless its answer's end left.
-            let waited = cfg!(feature = "threads") && !driven;
-            let refused = if waited || reads_again { refused } else { 0 };
-            let lost = (took - heard + refused) as u64;
-            assert_eq!(counted.get(), Some(&lost), "{case}");
+            // The Final of the answer is one message more.
+            let unended = usize::from(!reads_again);
+            let lost = (took - heard + refused + unended) as u64;
+            assert_eq!(counted, lost, "{case}: {of:?}");
             if reads_again {
                 assert_eq!(told, Vec::<String>::new(), "{case}");
             } else {
-                // The Final of the answer is one message more.
                 let line = format!("{} messages of ", took + 1);
                 assert!(
                     told.len() == 1 && told[0].contains(&line),
