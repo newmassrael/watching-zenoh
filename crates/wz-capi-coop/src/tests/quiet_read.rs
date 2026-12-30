@@ -226,6 +226,44 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
     });
 }
 
+/// A cause that makes a face due on another thread as its step leaves the due, past the step's read of
+/// what the face owes, has the face due at once after the step: the step's own due, of the keep-alive,
+/// takes its place nowhere. The CONTROLs are the same step with no such cause, which leaves the face
+/// due later, and each put heard. Turned red by a step that writes the due it read over what came
+/// meanwhile (`Session::settle_pump`).
+#[test]
+fn a_cause_that_comes_as_a_step_leaves_its_due_has_the_face_turned_at_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, peers, _handed, heard) = listener_of(&sim, "tcp", 1, 1_000);
+        {
+            let _listener = sim.beside(&listener);
+            known_at_peer(&sim, &peers[0], KEY);
+        }
+        sim.spend_idle_waits();
+        read_until_quiet(&listener, 1);
+        for (puts, comes) in [false, true].into_iter().enumerate() {
+            if comes {
+                let beside = listener.clone();
+                crate::engine::hold_debts_with(move || beside.wake_faces_up());
+            }
+            put(&peers[0], KEY, b"q");
+            wz_capi_port::SessionDrive::step_once(&*listener, 0).expect("the session is open");
+            assert_eq!(
+                load(&heard),
+                puts + 1,
+                "CONTROL: seed {seed:#x}: the step read the put"
+            );
+            let due_us = listener.row_dues().into_iter().min();
+            assert_eq!(
+                due_us == Some(0),
+                comes,
+                "seed {seed:#x}: due at {due_us:?} with a cause beside the step: {comes}"
+            );
+        }
+    });
+}
+
 /// A session that listens and joins a group reads its quiet client face and the group in one run
 /// of its read task: puts from its client and from another member of the group, in turn, each its
 /// own batch, are each heard by the read's next rest, and cost the face a few turns between them,

@@ -8009,6 +8009,19 @@ impl Sim {
         WORLD.with(|world| world.spends_idle.set(true));
     }
 
+    /// Whether the stream a wait names by the number asked is open yet, for a readiness set of a
+    /// test's own, which holds no closed one, as a host's kernel does.
+    #[cfg(wz_owners)]
+    pub(super) fn open_streams(&self) -> impl Fn(WaitOn) -> bool + Send + Sync + 'static {
+        let net = self.net.clone();
+        move |on| {
+            uncounted(|| match on {
+                WaitOn::Socket(id) => net.state().streams.contains_key(&id),
+                _ => true,
+            })
+        }
+    }
+
     /// From now on a wait the test's thread makes blocks as a host's does: it turns the world
     /// until it finds input, or until the world rests, when it runs the test's hook for a wait at
     /// rest (`Self::beside_idle_wait`) or spends its bound and finds nothing
