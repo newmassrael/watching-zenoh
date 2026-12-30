@@ -2134,6 +2134,64 @@ mod sub_interest_reply_tests {
         assert!(written.take().is_empty(), "told once");
     }
 
+    /// What an ended Interest told keeps no place from an Interest that is asked: where the side holds
+    /// its quota it is told its end, and the new one is answered. The CONTROL is the same of an
+    /// Interest that stands, which keeps its place. Turned red by an ended Interest that holds a place,
+    /// or one given up without a word.
+    #[cfg(feature = "declare-undeclare")]
+    #[test]
+    fn an_ended_interest_gives_its_place_to_one_that_is_asked() {
+        for ended in [false, true] {
+            let written = Recorder::default();
+            let mut observer = ApplicationLayerObserver::new();
+            let peers = &mut observer.peers;
+            crate::table_view::TableViewMut::new(&mut peers.subscribers, &peers.keys)
+                .limit_interests_to(
+                    crate::limits::MaxInboundSubInterestsHeld::select(
+                        crate::limit_binding::Quota::at_most(1),
+                    )
+                    .expect("the build admits what a fixed table holds"),
+                );
+            for key in ["one/a", "two/a"] {
+                observer
+                    .subscribe(key, |_| {})
+                    .expect("no quota is stated on this table");
+            }
+            let mut asks = |key: Option<&str>, id| {
+                let peers = &mut observer.peers;
+                let stands = key.is_some();
+                observer
+                    .app
+                    .tables
+                    .subscribers
+                    .respond_to_subscriber_interest_borrowed(
+                        crate::table_view::TableViewMut::new(&mut peers.subscribers, &peers.keys),
+                        crate::pubsub::SubInterestAsk {
+                            interest_id: id,
+                            pattern: key,
+                            aggregate: stands,
+                            current: stands,
+                            future: stands,
+                        },
+                        &written,
+                    );
+                written.take()
+            };
+            let told = declared_id(&asks(Some("one/a"), 1)[0]);
+            if ended {
+                assert!(asks(None, 1).is_empty(), "its end says nothing yet");
+            }
+            let second = asks(Some("two/a"), 2);
+            if !ended {
+                assert!(second.is_empty(), "CONTROL: {second:?}");
+                continue;
+            }
+            assert_eq!(second[0], std::format!("undecl {told}"));
+            assert!(second[1].ends_with(" two/a 2"), "{second:?}");
+            assert_eq!(second[2..], ["final 2"]);
+        }
+    }
+
     /// R2292 — the DISCRIMINATOR, and the reason the rule is a TRANSITION
     /// rather than "an unregister happened": a second subscription still
     /// matches the interest, so the aggregate declaration is still TRUE and
