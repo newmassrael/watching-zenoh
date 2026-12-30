@@ -4220,6 +4220,22 @@ abis = ["core", "pico"]
 implies = []
 help = "The Close a session's close tells the peer of a link with, kept where the link's send ring is full of frames its stream has yet to take, and written behind them (wz-own in the pico preset). Off, a link in that state ends with no Close; every other link is told the close either way, unless the session's policy of the same name is off."
 
+# The tag by which the two ends of a datagram link know the messages of their handshake and its Close
+# from late ones of another session of the same addresses, for sessions whose policy of the same name
+# is on. zenoh and zenoh-pico have none: a Close is two bytes, and each ends the link of the address
+# it came from. The tag is an extension that is not mandatory, which every peer read of reads past
+# (`crates/wz-session-core/src/link_tag.rs`). Not a door.
+[[capability]]
+id = "datagram-close-tag"
+kconfig = "WZ_CAP_DATAGRAM_CLOSE_TAG"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+basis = "use: A node that dials from a port it chose keeps its new session where the network brings the Close of its last one late."
+help = "A session whose datagram-close-tag policy is on gives each datagram link it dials a tag of its own, which the messages of the link's handshake and its Close carry between two ends that know it, so neither end is ended by a late Close of another session of the same addresses (wz-own). Off, or with the policy off, no message carries a tag and a Close ends the link of the address it came from, as in zenoh and zenoh-pico."
+
 # Every link a session meets a peer on, its first transport too, told the DeclareFinal of the
 # initial interest once the session's declarations were told it, as zenoh's peer tells every new
 # face (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`). Off in a build
@@ -13725,6 +13741,47 @@ its lease runs out.
 zenoh-pico = "off"
 
 [[policy]]
+id = "datagram-close-tag"
+kind = "bool"
+kconfig = "WZ_POLICY_DATAGRAM_CLOSE_TAG"
+default = "off"
+capability = "datagram-close-tag"
+upstream = "A Close says its reason and nothing of whose it is, and ends the link of the address it came from (`commons/zenoh-protocol/src/transport/close.rs` @ `pub struct Close {`, `vendor/zenoh-pico/src/protocol/codec/transport.c` @ `z_result_t _z_close_decode(_z_t_msg_close_t *msg, _z_zbuf_t *zbf, uint8_t header) {`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the InitSyn of a dialled datagram link carries the tag, and between two ends that
+# know it the other messages of the handshake and the Close do too.
+wire = "visible"
+on_node = "session"
+since = 2
+help = '''
+Whether the two ends of a datagram link (udp/, dtls/) know the Close of their
+session from a late one of another session of the same two addresses, which the
+network kept back or carries twice. Such addresses are the same only where the
+node that dials chose its port (`#bind=`): each dial takes another otherwise.
+Off, as zenoh and zenoh-pico, a Close ends the link of the address it came from,
+so a late one ends the session that stands there now. On, a node draws a tag
+for each such link it dials, the messages of its handshake and each Close carry
+it, and an end that knows its peer carries it passes over one with another tag
+or none. It acts between two sessions that both have it on. The tag is an
+extension a peer that does not know it reads past, zenoh, zenoh-pico and a
+session with it off among them: none of them ends a session for it, the InitSyn
+alone brings it to them, and with them each end reads a Close as with it off.
+The Close of a dial given up before its peer answered carries none, and may
+end a later dial that has not opened yet. A build without the datagram-close-tag
+capability has only off.
+'''
+
+[policy.basis]
+on = "use: A node that dials from a port it chose keeps its new session where the network brings the Close of its last one late."
+
+[policy.original_default]
+# A Close is its header and its reason
+# (`vendor/zenoh-pico/src/protocol/codec/transport.c` @ `z_result_t _z_close_encode(_z_wbuf_t *wbf, uint8_t header, const _z_t_msg_close_t *msg) {`).
+zenoh-pico = "off"
+
+[[policy]]
 id = "close-confirm"
 kind = "choice"
 kconfig = "WZ_POLICY_CLOSE_CONFIRM"
@@ -14460,6 +14517,7 @@ link-activation = "at-open"
 retraction-naming = "declared"
 entity-key-declaration = "zenoh-pico"
 close-tells-peers = "on"
+datagram-close-tag = "off"
 close-confirm = "wait"
 get-tells-cut-short = "on"
 initial-final-every-peer-link = "off"
@@ -14591,6 +14649,7 @@ link-activation = "at-open"
 retraction-naming = "declared"
 entity-key-declaration = "zenoh-pico"
 close-tells-peers = "on"
+datagram-close-tag = "off"
 close-confirm = "wait"
 get-tells-cut-short = "on"
 initial-final-every-peer-link = "on"

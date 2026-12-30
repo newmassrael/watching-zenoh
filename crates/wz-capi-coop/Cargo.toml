@@ -986,6 +986,13 @@ close-tells-peers = [
     "wz-runtime-coop/close-tells-peers",
     "wz-session-core/carries-close-tells-peers",
 ]
+# `datagram-close-tag`: the tag of a datagram link, for sessions whose policy of the same name is on:
+# neither end is ended by a late Close of another session of the same addresses. Off, a Close ends the
+# link of the address it came from, as in zenoh-pico.
+datagram-close-tag = [
+    "wz-runtime-coop/datagram-close-tag",
+    "wz-session-core/carries-datagram-close-tag",
+]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have,
 # the session core's feature of the same name: a timestamp stack read, a zid held to an id, a
 # suffix to UTF-8, a schema to 255 bytes and the bytes a body's fields leave over refused.
@@ -2196,6 +2203,7 @@ listen-set = "use: A program bounds the handshakes of one address its session li
 session-close-ingress = "use: A supervisor of a plant closes or resets the sessions a node holds with one peer, and reads what it holds, from its own session and by the node's grant, with no program on the node written for it."
 replay-cache = "use: A subscriber that arrives late is given what a publisher last sent, and what the publisher sends while it answers comes behind that answer."
 group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
+datagram-close-tag = "use: A node that dials from a port it chose keeps its new session where the network brings the Close of its last one late."
 group-interface-auto = "use: A node installed on hosts whose interfaces have other names is given one endpoint for all of them."
 group-key-form = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."
 link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."

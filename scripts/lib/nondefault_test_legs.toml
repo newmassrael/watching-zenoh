@@ -3886,6 +3886,15 @@
 "wz-capi-coop:tests::handshake_faults:::6eaadac3 connectivity" = ""
 "wz-capi-coop:tests::handshake_faults:::6eaadac3 link-dtls" = ""
 
+# The tag two ends know the Close of their datagram link by (`datagram-close-tag`), over `udp/` in the
+# simulated world, which brings a datagram again in a build with a query.
+"wz-capi-coop:tests::handshake_faults::link_tag:::68a1e1b5" = "wz-capi-coop|hook|tests::handshake_faults::link_tag::|"
+"wz-capi-coop:tests::handshake_faults::link_tag:::68a1e1b5 connectivity" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::68a1e1b5 datagram-close-tag" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::68a1e1b5 query" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::68a1e1b5 queryable" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::68a1e1b5 udp-listen" = ""
+
 # A network that carries each datagram twice costs a `udp/` port no value, read by the test, by reads
 # beside each other and by a team of owners (`read-team`).
 "wz-capi-coop:tests::heard_to_end::a_datagram_that_arrives_twice:3ce6b673" = "wz-capi-coop|hook|tests::heard_to_end::a_datagram_that_arrives_twice|"
@@ -6516,6 +6525,7 @@
 "wz-capi-pico:*:24b1f6a5 conformance-digest" = ""
 "wz-capi-pico:*:24b1f6a5 connect-joins-group" = ""
 "wz-capi-pico:*:24b1f6a5 connectivity" = ""
+"wz-capi-pico:*:24b1f6a5 datagram-close-tag" = ""
 "wz-capi-pico:*:24b1f6a5 declaration-refusal-excludes" = ""
 "wz-capi-pico:*:24b1f6a5 declaration-repeats-once" = ""
 "wz-capi-pico:*:24b1f6a5 device-requires" = ""
@@ -11139,6 +11149,12 @@
 "wz-runtime-coop:udp_link:::62975aee -default" = ""
 "wz-runtime-coop:udp_link:::62975aee fragment-pacing" = ""
 "wz-runtime-coop:udp_link:::62975aee session-slot" = ""
+
+# A `udp/` port that hands a Close to the link of the tag it says (`datagram-close-tag`).
+"wz-runtime-coop:udp_link::tests::a_close_that_says_a_tag:261d6c32" = "wz-runtime-coop|hook|udp_link::tests::a_close_that_says_a_tag|"
+"wz-runtime-coop:udp_link::tests::a_close_that_says_a_tag:261d6c32 alloc" = ""
+"wz-runtime-coop:udp_link::tests::a_close_that_says_a_tag:261d6c32 datagram-close-tag" = ""
+"wz-runtime-coop:udp_link::tests::a_close_that_says_a_tag:261d6c32 udp-listen" = ""
 "wz-runtime-coop:udp_link::tests::a_placed_socket_is_on_its_device_with_its_mark:2356639d" = "wz-runtime-coop|hook|udp_link::tests::a_placed_socket_is_on_its_device_with_its_mark|"
 "wz-runtime-coop:udp_link::tests::a_placed_socket_is_on_its_device_with_its_mark:2356639d link-socket-place" = ""
 "wz-runtime-coop:udp_link::tests::a_placed_socket_is_on_its_device_with_its_mark:2356639d quic" = ""
@@ -12315,6 +12331,7 @@
 "wz-session-core:handshake_encode:::41cdb491 codec-keep-alive" = ""
 "wz-session-core:handshake_encode:::41cdb491 codec-open-body" = ""
 "wz-session-core:handshake_encode:::41cdb491 codec-push" = ""
+"wz-session-core:handshake_encode:::41cdb491 datagram-close-tag" = ""
 "wz-session-core:handshake_encode:::41cdb491 pubsub-put" = ""
 "wz-session-core:handshake_encode:::41cdb491 session-fixed-storage" = ""
 "wz-session-core:handshake_encode:::41cdb491 session-unicast" = ""
@@ -12614,6 +12631,12 @@
 "wz-session-core:link_settings:::9102cf10 link-write-filter" = ""
 "wz-session-core:link_settings:::9102cf10 session-unicast" = ""
 
+# The tag of a datagram link: the entry it is said by, and what each end makes of it
+# (`datagram-close-tag`).
+"wz-session-core:link_tag:::9f695c6a" = "wz-session-core|hook|link_tag::|"
+"wz-session-core:link_tag:::9f695c6a datagram-close-tag" = ""
+"wz-session-core:link_tag:::9f695c6a storage-profile" = ""
+
 # The shares of a listen list's port rows, a listener entry's budget of handshakes or the
 # session's (`listen-set`, `listen_shares`).
 "wz-session-core:listen_shares::tests:::cb16041a" = "wz-session-core|hook|listen_shares::tests::|"
@@ -12757,6 +12780,7 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-concurrent-reads" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-holds-endpoint" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-joins-group" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-datagram-close-tag" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-address-reader" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-ext-body-rules" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-group-key-form" = ""

@@ -1447,6 +1447,10 @@ pub struct PortPeerRow {
     /// The mark of the `InitSyn` the link was opened by (`link_step::init_mark`), which another node's at
     /// the address is told by ([`PortRows::dialled_anew`]). It lies in the row's padding.
     init: u32,
+    /// The tag that `InitSyn` said (`wz_session_core::link_tag`): a Close that says one is the link's of
+    /// that tag alone ([`PortRows::route_close`]).
+    #[cfg(feature = "datagram-close-tag")]
+    tag: Option<core::num::NonZeroU32>,
     /// Where the datagram that opened the link was sent, where the socket told it: what the link's
     /// share takes as its own end ([`PortPeer::own`]).
     reached: Option<IpAddr>,
@@ -1602,6 +1606,23 @@ impl<H> PortRows<H> {
         }
     }
 
+    /// Where a Close of `peer`'s that says `tag` goes on `port`: to the link whose `InitSyn` said it, and to
+    /// none where that one is gone, however many links stand at the address. A link that answers no tag
+    /// is sent none, so what says one is of a session that knew it.
+    #[cfg(feature = "datagram-close-tag")]
+    fn route_close(&self, port: u32, peer: SocketAddr, tag: core::num::NonZeroU32) -> Route {
+        self.peers
+            .iter()
+            .position(|row| {
+                row.port == port
+                    && row.peer == peer
+                    && row.tag == Some(tag)
+                    && row.stage != PeerStage::Replaced
+                    && !row.given_up()
+            })
+            .map_or(Route::Stray, Route::Row)
+    }
+
     /// An `InitSyn` of the mark `init` came from `peer` on `port`: a link not open yet that another one
     /// opened there is over, as the node that dialled it is gone and a new one, or the same restarted,
     /// dials from its address. What wakes its reader, to find it so, where there was one. A source its
@@ -1628,6 +1649,14 @@ impl<H> PortRows<H> {
     fn opened_by(&mut self, share: u32, init: u32) {
         if let Some(row) = self.row_mut(share) {
             row.init = init;
+        }
+    }
+
+    /// The `InitSyn` the link of the row `share` is opened by said `tag`.
+    #[cfg(feature = "datagram-close-tag")]
+    fn tagged(&mut self, share: u32, tag: Option<core::num::NonZeroU32>) {
+        if let Some(row) = self.row_mut(share) {
+            row.tag = tag;
         }
     }
 
@@ -1716,6 +1745,8 @@ impl<H> PortRows<H> {
             open: false,
             closed: false,
             init: 0,
+            #[cfg(feature = "datagram-close-tag")]
+            tag: None,
             reached,
             put_off_at: 0,
         };
@@ -2452,6 +2483,10 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
         let what = Message::of_header(rx.read(len).first().copied());
         let init =
             (what == Message::InitSyn).then(|| wz_session_core::link_step::init_mark(rx.read(len)));
+        #[cfg(feature = "datagram-close-tag")]
+        let tag = matches!(what, Message::InitSyn | Message::Close)
+            .then(|| wz_session_core::link_tag::said(rx.read(len)))
+            .flatten();
         // A test's widening of the span before the port is told (`hand_new_sources_to_links`).
         #[cfg(all(feature = "model", any(unix, windows)))]
         if reader.is_some() && self.handed_to_links() && what == Message::InitSyn {
@@ -2468,7 +2503,14 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
             let held = self.held.load(Ordering::Acquire);
             let mut opens = false;
             over = init.and_then(|init| rows.dialled_anew(id, from, init));
-            let sorted = match rows.route(id, from, what) {
+            #[cfg(not(feature = "datagram-close-tag"))]
+            let route = rows.route(id, from, what);
+            #[cfg(feature = "datagram-close-tag")]
+            let route = match tag.filter(|_| what == Message::Close) {
+                Some(tag) => rows.route_close(id, from, tag),
+                None => rows.route(id, from, what),
+            };
+            let sorted = match route {
                 Route::Row(at) => {
                     if !rows.queue_at(at, what == Message::InitSyn, || rx.keep(len, next)) {
                         return Some(LINK_HOLDS_ITS_MOST);
@@ -2501,6 +2543,8 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
             };
             if let Some((share, init)) = sorted.zip(init) {
                 rows.opened_by(share, init);
+                #[cfg(feature = "datagram-close-tag")]
+                rows.tagged(share, tag);
             }
             if held
                 && !(rx.has_room() && rows.has_room())
@@ -3897,6 +3941,44 @@ mod tests {
         assert!(rows.looked(beside) && !rows.looked(second));
         assert_eq!(rows.route(0, PEER, Message::InitSyn), Route::Opens);
         assert_eq!(rows.route(0, PEER, Message::Data), Route::Row(0));
+    }
+
+    /// A Close that says a tag is the link's whose `InitSyn` said it: of two at one address the one that
+    /// opens, however the other stands, and none's once that one was closed or gone, nor another
+    /// address's or port's. One that says none is the link's of the address, as before. Turned red by a
+    /// `PortRows::route_close` that hands it to the link that stands.
+    #[cfg(all(
+        feature = "udp-listen",
+        feature = "datagram-close-tag",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_close_that_says_a_tag_is_the_link_of_that_tag() {
+        let tag = |tag| core::num::NonZeroU32::new(tag).expect("a tag");
+        let mut rows = lent_rows(3, 8);
+        let old = rows.take(0, PEER, None, b"syn".to_vec()).expect("a row");
+        rows.tagged(old, Some(tag(1)));
+        assert_eq!(rows.route_close(0, PEER, tag(1)), Route::Row(0));
+        assert_eq!(rows.route_close(0, PEER, tag(2)), Route::Stray);
+        assert_eq!(rows.route_close(1, PEER, tag(1)), Route::Stray);
+        assert_eq!(rows.route_close(0, STRANGER, tag(1)), Route::Stray);
+        assert_eq!(rows.route(0, PEER, Message::Close), Route::Row(0));
+
+        assert!(rows.take_fresh(old).is_some());
+        assert!(rows.opened(old).is_none());
+        let new = rows.take(0, PEER, None, b"next".to_vec()).expect("a row");
+        rows.tagged(new, Some(tag(2)));
+        assert!(rows.take_fresh(new).is_some());
+        assert_eq!(rows.route_close(0, PEER, tag(1)), Route::Row(0));
+        assert_eq!(rows.route_close(0, PEER, tag(2)), Route::Row(1));
+        rows.closes(1);
+        assert_eq!(
+            rows.route_close(0, PEER, tag(2)),
+            Route::Stray,
+            "its peer gave it up"
+        );
+        let _ = rows.forget(old);
+        assert_eq!(rows.route_close(0, PEER, tag(1)), Route::Stray);
     }
 
     /// The link another is opened beside is known by its reader's waker, asked by the reader's of the
