@@ -209,11 +209,20 @@ fn speaks_on(sim: &Sim, at: SocketAddr, every_ms: u64) -> Beside {
     })
 }
 
+/// What the line of a close says of a peer it stopped waiting for that lived and had not read all.
+#[cfg(feature = "link-facts")]
+fn unread_line() -> String {
+    format!(
+        "the peer did not read to the end within {LINGER_MS} ms: what it had not read may be lost"
+    )
+}
+
 /// The messages and the bytes the one line of `told` says never left.
 fn said_left(told: &[String]) -> (u64, u64) {
     let [told] = told else {
         panic!("one line: {told:?}");
     };
+    let (told, _) = told.split_once(" never left").expect("what never left");
     let mut numbers = told.split(' ').filter_map(|word| word.parse().ok());
     let (Some(messages), Some(bytes), None) = (numbers.next(), numbers.next(), numbers.next())
     else {
@@ -646,7 +655,7 @@ fn closed_and_told(sim: &Sim, engine: &IpEngine) -> (Vec<String>, u64) {
 }
 
 /// How a close's wait for a peer that reads nothing comes to an end.
-#[cfg(all(feature = "link-facts", feature = "liveliness"))]
+#[cfg(feature = "link-facts")]
 #[derive(Clone, Copy, Debug)]
 enum WaitEnds {
     /// The peer says nothing for the lease it said.
@@ -657,9 +666,83 @@ enum WaitEnds {
     Linger,
 }
 
+/// Have the wait of a close for the peer at `STAND_IN_AT` end as `ends` says, a stream's end half a
+/// second from now.
+#[cfg(feature = "link-facts")]
+fn ends_so(sim: &Sim, ends: WaitEnds) -> Option<Beside> {
+    let clock = sim.clock();
+    let ends_us = clock.now_us() + 500_000;
+    let left = Cell::new(false);
+    match ends {
+        WaitEnds::Lease => None,
+        WaitEnds::Linger => Some(speaks_on(sim, STAND_IN_AT, 200)),
+        WaitEnds::Stream => Some(sim.beside_each_turn(move || {
+            if clock.now_us() >= ends_us && !left.replace(true) {
+                leave_stream_beside(STAND_IN_AT, Leaves::Reset);
+            }
+        })),
+    }
+}
+
+/// A close whose link's stack took every put says in one line that the peer did not read to the end
+/// where its linger ended with a peer that lives and reads nothing, though no message is counted as
+/// never left. One whose peer read all, fell silent for its lease or lost its stream says nothing.
+/// The CONTROL is that the peer reads each put, where it reads. Turned red by a line said for a count
+/// alone (`EngineState::say_never_left`), by a last turn that cannot tell a limit from a wait of
+/// nothing (`CLOSE_OVER` in `wz-runtime-coop`), or by one that says it of each wait that ended.
+#[cfg(feature = "link-facts")]
+#[test]
+fn a_close_says_that_a_living_peer_did_not_read_to_the_end() {
+    const LEASE_MS: u64 = 4_000;
+    const PUTS: usize = 8;
+    let ways = [
+        Some(WaitEnds::Linger),
+        Some(WaitEnds::Lease),
+        Some(WaitEnds::Stream),
+        None,
+    ];
+    for (driven, ends) in [false, true]
+        .into_iter()
+        .flat_map(|driven| ways.map(|ends| (driven, ends)))
+    {
+        warnings::keep();
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        sim.reset_takes_unread();
+        let (router, engine) = dialled(&sim, LEASE_MS);
+        if driven {
+            engine.driven_by_program();
+        }
+        router.freeze();
+        for n in 0..PUTS {
+            assert!(put(&engine, n, 700, &blocking()), "CONTROL: put {n}");
+        }
+        let reads = Vec::from_iter(ends.is_none().then(|| Rc::clone(&router)));
+        let _runs = read_again(&sim, reads, 1_000);
+        let _beside = ends.and_then(|ends| ends_so(&sim, ends));
+        let from = sim.clock().now_us();
+        let (told, counted) = closed_and_told(&sim, &engine);
+        let took_ms = (sim.clock().now_us() - from) / 1_000;
+        let of = format!("driven {driven}, {ends:?}: closed in {took_ms} ms, told {told:?}");
+        assert_eq!(counted, 0, "{of}");
+        let (ends_ms, said) = match ends {
+            Some(WaitEnds::Linger) => (LINGER_MS, vec![unread_line()]),
+            Some(WaitEnds::Lease) => (LEASE_MS, vec![]),
+            Some(WaitEnds::Stream) => (500, vec![]),
+            None => (1_000, vec![]),
+        };
+        assert_eq!(told, said, "{of}");
+        assert!(
+            (ends_ms - SPARE_MS..ends_ms + SPARE_MS).contains(&took_ms),
+            "{of}"
+        );
+        let hears = if ends.is_none() { PUTS } else { 0 };
+        assert_eq!(heard(&router).len(), hears, "CONTROL: {of}");
+    }
+}
+
 /// A close says in one line what never left, the puts its link took and the tokens the session held
-/// alike, each one message, as many as its books count lost with it, whatever ended its wait. Turned red
-/// by a link that ends within a close and says so apart (`Ending::end`), by a declaration owed that is
+/// alike, each one message, as many as its books count lost with it, whatever ended its wait, and in the
+/// same line that a peer that lived did not read to the end. Turned red by a link that ends within a close and says so apart (`Ending::end`), by a declaration owed that is
 /// counted nowhere (`Session::count_what_stays`), or by the line said before the last link went.
 #[cfg(all(feature = "link-facts", feature = "liveliness"))]
 #[test]
@@ -672,22 +755,17 @@ fn a_close_says_once_what_never_left_however_its_wait_ends() {
             let (router, engine, took) =
                 tokens_behind_a_full_link(&sim, LEASE_MS, PUT_WAIT_MS, driven);
             let _runs = read_again(&sim, vec![], 0);
-            let clock = sim.clock();
-            let ends_us = clock.now_us() + 500_000;
-            let left = Cell::new(false);
-            let _beside = match ends {
-                WaitEnds::Lease => None,
-                WaitEnds::Linger => Some(speaks_on(&sim, STAND_IN_AT, 200)),
-                WaitEnds::Stream => Some(sim.beside_each_turn(move || {
-                    if clock.now_us() >= ends_us && !left.replace(true) {
-                        leave_stream_beside(STAND_IN_AT, Leaves::Reset);
-                    }
-                })),
-            };
+            let _beside = ends_so(&sim, ends);
+            let from_us = sim.clock().now_us();
             let (told, counted) = closed_and_told(&sim, &engine);
-            let of = format!("driven {driven}, {ends:?}: counted {counted}, told {told:?}");
+            let took_ms = (sim.clock().now_us() - from_us) / 1_000;
+            let of = format!(
+                "driven {driven}, {ends:?}: in {took_ms} ms counted {counted}, told {told:?}"
+            );
             assert_eq!(tokens_told(&router), 0, "CONTROL: {of}");
             let (messages, bytes) = said_left(&told);
+            let lived = matches!(ends, WaitEnds::Linger);
+            assert_eq!(told[0].contains(&unread_line()), lived, "{of}");
             // A declaration the stream's end refused is a send lost as well, and owed on.
             let refused = u64::from(matches!(ends, WaitEnds::Stream));
             assert!((messages..=messages + refused).contains(&counted), "{of}");
@@ -700,6 +778,36 @@ fn a_close_says_once_what_never_left_however_its_wait_ends() {
             assert!(bytes > (took - reached) * 700, "{took} puts taken: {of}");
         }
     }
+}
+
+/// A close that leaves its peer to the reads of another session of its thread says the same once those
+/// gave up on that peer, and nothing before. The CONTROL is the close that waits for no peer.
+/// Turned red by a line that the close alone says (`Session::read_out`).
+#[cfg(all(feature = "link-facts", wz_reads_out_beside))]
+#[test]
+fn a_close_read_out_by_another_session_says_that_its_peer_did_not_read_to_the_end() {
+    const LOOK_MS: u64 = 100;
+    warnings::keep();
+    let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+    sim.reset_takes_unread();
+    let (_peers, other) = listening(&sim, queued);
+    let (router, engine) = dialled(&sim, 4_000);
+    router.freeze();
+    assert!(put(&engine, 0, 700, &blocking()), "CONTROL: the put");
+    let _ = warnings::take_of_links();
+    let took_ms = closed_in_ms(&sim.clock(), &engine);
+    drop(engine);
+    assert!(took_ms < LOOK_MS, "CONTROL: closed in {took_ms} ms");
+    let mut told = Vec::new();
+    for look in 0..2 * LINGER_MS / LOOK_MS {
+        speak_beside(STAND_IN_AT);
+        let _ = SessionDrive::step_once(&*other, 0);
+        for line in warnings::take_of_links() {
+            told.push((look * LOOK_MS, line));
+        }
+        sim.clock().advance_ms(LOOK_MS);
+    }
+    assert_eq!(told, vec![(LINGER_MS, unread_line())]);
 }
 
 /// Two peers that read nothing, beside one that reads: the close says what neither was sent in one
