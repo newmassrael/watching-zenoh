@@ -3363,8 +3363,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// How many numbers of the member's channels `heard` says were sent and this node did not hear:
     /// those its seed passes over, which no frame after it shows. None under zenoh's rule, whose
     /// JOIN seeds nothing, so the next frame shows them; none of a member that began again, whose
-    /// numbers say nothing of those before; none of another node at the address. Asked before the
-    /// JOIN is met.
+    /// numbers say nothing of those before; none of another node at the address. One whose reliable
+    /// channel rests states the number it stated before, which is back of none heard: it went on.
+    /// Asked before the JOIN is met.
     #[cfg(wz_group_counts_loss)]
     pub(crate) fn frames_missed_by(&self, heard: &HeardJoin) -> u32 {
         let (JoinTerms::Agreed {
@@ -3382,9 +3383,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             .and_then(|row| self.peers.get(row))
             .filter(|member| member.member_zid() == Some(&heard.zid));
         let next = next_reliable(baseline, qos_next_sns.as_ref());
-        let Some(member) = member
-            .filter(|member| !heard.judges_rejoin && !member.began_again(baseline.sn_res, next))
-        else {
+        let anew = |member: &PeerSlot<W>| {
+            member.rx.gates().numbers_anew(next) && member.began_again(baseline.sn_res, next)
+        };
+        let Some(member) = member.filter(|member| !heard.judges_rejoin && !anew(member)) else {
             return 0;
         };
         member.rx.gates().passed_over(
