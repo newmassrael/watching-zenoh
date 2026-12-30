@@ -301,10 +301,11 @@ zext_stream_supervisor_get_notify(const zext_loaned_stream_supervisor_t *this_);
 /* The library polls every period_ms on a task of its own until stopped or
  * dropped; the callback then runs on that task. Z_OK; ZEXT_ERR_NULL for a NULL or
  * dropped supervisor; Z_EINVAL for a period of 0 or a task already
- * running; ZEXT_ERR_GENERIC when the host gave no thread. Z_OK from the stop
- * says the task has ended, to each thread that stops it, however many do at
- * once, and also when none runs. What each answers from the callback and the
- * time base is at THREADS; a refusal starts and stops nothing. */
+ * running; ZEXT_ERR_SYSTEM_TASK_FAILED when the host gave no thread, as
+ * z_task_init answers. Z_OK from the stop says the task has ended, to each
+ * thread that stops it, however many do at once, and also when none runs. What
+ * each answers from the callback and the time base is at THREADS; a refusal
+ * starts and stops nothing. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_stream_supervisor_start_task(const zext_loaned_stream_supervisor_t *this_,
                                   uint32_t period_ms);
