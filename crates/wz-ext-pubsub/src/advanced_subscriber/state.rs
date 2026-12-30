@@ -2579,8 +2579,8 @@ pub struct State {
     /// those that are out are taken for silent at, where they are watched ([`Self::WATCHED`]).
     #[cfg(feature = "engine-host")]
     every_by: (u32, u32),
-    /// How long a get waits on its last answer, and the millisecond the last answer to any of them
-    /// lets those that are out wait until.
+    /// How long a get waits on its last answer, and the millisecond the last answer to any of them that
+    /// brought a new sample lets what it brought wait until ([`Self::brought_new`]).
     #[cfg(feature = "engine-host")]
     patience_ms: u32,
     #[cfg(feature = "engine-host")]
@@ -3426,7 +3426,6 @@ impl State {
         let waits_until = now_ms.saturating_add(u64::from(self.patience_ms));
         #[cfg(feature = "engine-host")]
         if !live {
-            self.heard_by = waits_until;
             self.stirred = now_ms as u32;
         }
         // A live sample there is no room for ends a wait nothing is on its way for.
@@ -4559,16 +4558,17 @@ impl State {
         self.nodes_at_ask
     }
 
-    /// An answer brought a new sample of the source `tag` names at `now_ms`: where answers fall
-    /// silent, what is out for that source and for every publisher's history waits a get's time from
-    /// there.
+    /// An answer brought a new sample of the source `tag` names at `now_ms`: what a node that goes
+    /// leaves held waits for the next a get's time from there, and, where answers fall silent, what is
+    /// out for that source and for every publisher's history does.
     #[cfg(feature = "engine-host")]
     fn brought_new(&mut self, tag: SourceTag, now_ms: u64) {
         let (silence_ms, patience_ms) = (self.silence_ms, self.patience_ms);
+        self.heard_by = now_ms.saturating_add(u64::from(patience_ms));
         if silence_ms == 0 || patience_ms == 0 {
             return;
         }
-        let by = now_ms.saturating_add(u64::from(patience_ms)) as u32;
+        let by = self.heard_by as u32;
         if self.marks.has(Self::WATCHED) {
             let silent = silent_after(now_ms, silence_ms, self.every_attempt, by);
             self.every_by = (by, silent);
@@ -4594,16 +4594,17 @@ impl State {
     /// node holds. A timestamped source holds back what came of it meanwhile, and the answer is the
     /// millisecond until when: its publishers of one node answer one after another, so with it handed
     /// on what the later ones hold would come behind it. No longer than the get that was cut would
-    /// have waited on its last answer, as a node that comes later than that may be another.
+    /// have waited on the last answer that brought a new one, as a node that comes later than that may
+    /// be another, and each that comes brings the same again: past that it goes on at this walk's end,
+    /// the history counted as one that came short.
     #[cfg(feature = "engine-host")]
     pub(super) fn await_node(&mut self, now_ms: u64) -> Option<u64> {
         self.marks.set(Self::AWAITS_NODE, true);
-        let by = self.heard_by;
+        let by = self.heard_by.max(now_ms);
         let mut waits = false;
         let mut slot = 0;
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
-            if by > now_ms
-                && matches!(source, SourceKey::Timestamped(_))
+            if matches!(source, SourceKey::Timestamped(_))
                 && matches!(state.owed, Owes::Nothing | Owes::Answer)
                 && (state.held.len() != 0 || state.let_go_from().is_some())
             {
