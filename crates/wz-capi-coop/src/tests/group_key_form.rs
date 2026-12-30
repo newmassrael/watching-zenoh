@@ -733,6 +733,54 @@ fn an_answer_told_in_turns_names_its_keys_by_their_numbers() {
     });
 }
 
+/// A member that joins late is told the tokens that stand beside the subscribers and queryables where the
+/// session names its group's keys by a list and the member says the same or none, as one that holds
+/// the list asks for no token. The CONTROL is a member of another list and a group of no list, whose
+/// member asks for the tokens it wants: neither is told one, and each is told the subscriber. Turned
+/// red by tokens told by no list (`GroupNotes::owe_newcomer`), whose liveliness subscriber without
+/// history would be told of what stood before it.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_late_member_of_the_list_is_told_the_tokens_that_stand() {
+    use wz_codecs::declare::DeclareVariantIn;
+    use wz_session_core::network_message::NetworkMessage;
+    const LATE: u8 = 9;
+    let digest = |holds: Holds| holds.ids().expect("a list").digest();
+    let cases = [
+        (Holds::Same, digest(Holds::Same), true),
+        (Holds::Same, None, true),
+        (Holds::Same, digest(Holds::Other), false),
+        (Holds::Nothing, None, false),
+    ];
+    each_seed(|seed| {
+        for (nth, (holds, says, told)) in cases.into_iter().enumerate() {
+            let world = World::new(seed);
+            let session = world.open(1, holds);
+            let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+            declare(&session, KEY, ListenerAsk::subscriber(Locality::Any, sink));
+            declare(&session, KEY, ListenerAsk::token(()));
+            world.turns.for_ms(300);
+            let since = world.network.datagrams.lock().unwrap().len();
+            hand_in(&world.network, 1, LATE, &beacon_of(LATE, says));
+            world.turns.for_ms(300);
+            let (mut subscribers, mut tokens) = (0, 0);
+            for (_, datagram) in &world.network.datagrams.lock().unwrap()[since..] {
+                walk_datagram(datagram, |message| {
+                    if let Some(NetworkMessage::Declare(declare)) = message {
+                        match &declare.body {
+                            DeclareVariantIn::CodecZenohDeclSubscriber(_) => subscribers += 1,
+                            DeclareVariantIn::CodecZenohDeclToken(_) => tokens += 1,
+                            _ => {}
+                        }
+                    }
+                });
+            }
+            assert_eq!((subscribers, tokens), (1, usize::from(told)), "case {nth}");
+            close(&[&session]);
+        }
+    });
+}
+
 /// A node that stands at two addresses of the group says a token at each, by an id of that address, and
 /// at the second another on the key, and takes back the one and the other: the token said at both is
 /// told of once, and each is gone by itself, whichever list the node says it holds. The CONTROL is the node of the group's list.
