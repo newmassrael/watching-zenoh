@@ -9733,10 +9733,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             if begins {
                 self.words.owes.begin_wait();
-                #[cfg(wz_replies_wait)]
-                if self.words.owed_wait.load(Ordering::Relaxed) == OWED_ANEW {
-                    progress.rests_anew();
-                }
                 self.words.owed_wait.store(OWED_WAITS, Ordering::Relaxed);
             }
             progress.stands_at(took, now_us);
@@ -10141,9 +10137,6 @@ const OWED_WAITS: u8 = 0;
 /// It is spent: each send of what the link owes is made past its wait.
 #[cfg(wz_owes_answers)]
 const OWED_SPENT: u8 = 1;
-/// None is, and the next counts the rest of the peer anew (`Session::owed_waits_anew`).
-#[cfg(wz_replies_wait)]
-const OWED_ANEW: u8 = 2;
 
 /// The mark in `PeerProgress::since_ms` of a rest no blocking send has waited in: such a send, which may
 /// end its link, counts it from its own begin. None in a build whose droppable messages keep no mark.
@@ -10614,7 +10607,7 @@ pub(super) struct DirectWords<
     #[cfg(any(wz_kept_reports, feature = "call-cause"))]
     link_slot: super::link_sets::SlotWord,
     /// How the wait for room of what the face's link owes stands (`DirectFace::mark_owed`):
-    /// [`OWED_WAITS`], [`OWED_SPENT`] or [`OWED_ANEW`]. When it ends is read of `Self::progress`.
+    /// [`OWED_WAITS`] or [`OWED_SPENT`]. When it ends is read of `Self::progress`.
     #[cfg(wz_owes_answers)]
     owed_wait: AtomicU8,
     /// What the row's link was last found to have had of its peer, as the peer's lease ended with
@@ -26304,18 +26297,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         progress.stands_at(took.unwrap_or_default(), now_us);
         // Read once the place is held: another send may have found the peer moved meanwhile.
         Some(progress.left_us(limit_us, now_us))
-    }
-
-    /// The reader of the link at place `at` waited in a callback and read nothing of it, a read its peer
-    /// may have waited for as long: the rest of the peer counts anew once the read goes on, for what the
-    /// link is owed then (`DirectFace::mark_owed`). Not before: a reply the callback makes meanwhile finds
-    /// the peer at rest still.
-    #[cfg(wz_replies_wait)]
-    pub(super) fn owed_waits_anew(&self, at: usize) {
-        if let Some(face) = self.direct.get(at) {
-            face.end_owed_wait();
-            face.words.owed_wait.store(OWED_ANEW, Ordering::Relaxed);
-        }
     }
 
     /// A send that waits for the link at place `at` found its peer at rest by `now_us`, in a session no

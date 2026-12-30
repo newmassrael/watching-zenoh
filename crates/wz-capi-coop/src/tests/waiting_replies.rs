@@ -308,6 +308,42 @@ fn a_callback_waits_once_for_a_peer_that_takes_nothing() {
     });
 }
 
+/// A peer that asks on and takes nothing is waited for once by all its queries: the reply that waited is
+/// refused with its wait spent, and from there each query's replies, its Err and its Final are left
+/// without a wait, in steps that may wait for nothing. The clock moves by that one wait alone. Once the
+/// link has room each query has its end. The queries' ids lie apart, so no two of the ends are one
+/// message. Turned red by a wait of the read's own for what the callback left owed.
+#[test]
+fn the_queries_of_a_peer_that_takes_nothing_wait_once_together() {
+    const ASKED: u32 = 200;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let (engine, told) = answering(&sim, &[STAND_IN_AT]);
+        let began = asked(&sim, &engine, &router, &told);
+        let of_one = told.lock().unwrap().len();
+        for more in 1..ASKED {
+            router.send(asks(RID + 2 * more, "demo/long/a"));
+        }
+        sim.steps_until(&engine, 0, "each query's callback to return", || {
+            told.lock().unwrap().len() == of_one * ASKED as usize
+        });
+        assert_eq!(sim.clock().now_us() - began, WAIT_US, "seed {seed:#x}");
+        let later = told.lock().unwrap().split_off(of_one);
+        assert!(later.iter().all(|(came, _)| came.is_err()), "CONTROL");
+        assert_eq!(engine.faces_up(), 1, "the link stays up");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        for number in 0..ASKED {
+            assert_eq!(
+                heard_of(&router, RID + 2 * number).2,
+                1,
+                "{number}, seed {seed:#x}"
+            );
+        }
+    });
+}
+
 /// In a step of the program's a callback's reply waits for nothing, whichever its query asks for: the one
 /// its link has no room for is refused at once and each after it, no time spent, and the query ends with
 /// an Err before its Final once the link has room. The CONTROL is the same callback in a read of the
@@ -2581,11 +2617,14 @@ fn the_read_sleeps_while_a_links_line_has_the_turn() {
         sim.rest(&engine);
         let row = kept.lock().unwrap().take().expect("the kept query");
         sim.withhold_room(STAND_IN_AT);
-        router.send(Command::Query(RID + 1, "demo/long/a"));
+        let from_us = sim.clock().now_us();
+        router.send(Command::Query(RID + 1, "demo/short/b"));
         sim.steps_until(&engine, 0, "the callback to answer", || {
             !told.lock().unwrap().is_empty()
         });
         assert!(engine.owes_answers(), "CONTROL: the link is owed an answer");
+        let held = told.lock().unwrap()[0];
+        assert_eq!(held, (Ok(()), from_us), "CONTROL: the peer's wait is whole");
         sim.waits_block();
         let turned = std::rc::Rc::new(std::cell::Cell::new(None));
         {
