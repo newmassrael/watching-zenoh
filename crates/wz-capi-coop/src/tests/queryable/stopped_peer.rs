@@ -580,7 +580,12 @@ fn queries_wait_unread_only_while_the_program_keeps_every_row() {
                 filled.pass(2 * WAIT_US);
                 assert!(!filled.engine.reads_stopped_for_room(), "{of}");
             }
-            assert_eq!(filled.sim.waiting_for_the_session(), 0, "each read, {of}");
+            // What came as the clock last moved is read with no more of it.
+            filled
+                .sim
+                .steps_until(&filled.engine, 0, "each to be read", || {
+                    filled.sim.waiting_for_the_session() == 0
+                });
             let left = filled.kept.lock().unwrap().len();
             filled.let_go(left);
             filled.ends_each(&of);
