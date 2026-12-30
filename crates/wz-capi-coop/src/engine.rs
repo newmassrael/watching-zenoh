@@ -15100,8 +15100,10 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// by an ask of their own right ahead of the rest (`GroupFace::ask_tokens_again`), where a
     /// liveliness subscriber hears them: a member that answers none such has its tokens held as they
     /// were last heard, and ends them with itself or with a word of its own. The tokens that stand are
-    /// asked for with the rest only in the stead of a subscriber's ask for its history that had no answer
-    /// (`MulticastDispatcher::owes_tokens`): every member answers such an ask to the whole group, and a
+    /// asked for with the rest only in the stead of a subscriber's ask for its history that had no
+    /// answer, and of a member that answers none such and goes on in the life it was let go of in
+    /// (`MulticastDispatcher::owes_tokens`), and by neither while a member that may leave the group for
+    /// it holds none (`GroupFace::asks_tokens`): every member answers such an ask to the whole group, and a
     /// zenoh-pico member that cannot take a token said in answer ends its transport of the group for it
     /// (`vendor/zenoh-pico/src/transport/multicast/read.c` @
     /// `_Z_WARN("Multicast read task failed");`). A subscriber that asks for the history and a get ask
@@ -15433,7 +15435,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         #[cfg(feature = "liveliness")]
         let (tokens, again) = {
             let hears = hears_tokens(tables(app), group.nth());
-            let tokens = hears && group.asks_tokens(push);
+            let faces = &self.faces;
+            let holds = |member| registry::holds_token(faces, at, member);
+            let tokens = hears && group.asks_tokens(push, holds);
             (tokens, hears && !tokens && group.asks_tokens_again())
         };
         #[cfg(not(feature = "liveliness"))]

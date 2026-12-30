@@ -3578,10 +3578,11 @@ impl<
     }
 
     /// Whether the next ask of what the members declared is for the tokens that stand too
-    /// (`MulticastDispatcher::owes_tokens`): not where the session's egress rules refuse that. Under
-    /// the session's lock.
+    /// (`MulticastDispatcher::owes_tokens`): not where the session's egress rules refuse that, nor
+    /// while a member that may leave the group for it (`MulticastDispatcher::next_shy`) `holds` no
+    /// token, asked by its tag. Under the session's lock.
     #[cfg(feature = "liveliness")]
-    pub(super) fn asks_tokens(&self, push: &GroupTx<K, C>) -> bool {
+    pub(super) fn asks_tokens(&self, push: &GroupTx<K, C>, holds: impl Fn(u64) -> bool) -> bool {
         #[cfg(feature = "access-acl-multicast")]
         if told_refused(
             push,
@@ -3595,7 +3596,12 @@ impl<
             return false;
         }
         let _ = push;
-        self.table().is_some_and(|table| table.owes_tokens())
+        let Some(table) = self.table().filter(|table| table.owes_tokens()) else {
+            return false;
+        };
+        let shy = |after: Option<usize>| table.next_shy(after.map_or(0, |row| row + 1));
+        let mut shy = core::iter::successors(shy(None), |row| shy(Some(*row)));
+        shy.all(|row| member_tag(row).is_some_and(&holds))
     }
 
     /// The ask `interest_id` ([`Self::ask_returned`]) left, for the members' `tokens` too or not, and

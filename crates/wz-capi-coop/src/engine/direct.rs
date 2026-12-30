@@ -3005,8 +3005,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// Hand out the retraction of what a member that said again all it declares, in the frame just
     /// read, did not say: it undeclared it where this node did not hear. Where it said no tokens
     /// (`MulticastDispatcher::told_tokens`), of those the ones of a life or an address that is over alone:
-    /// any other is held as it was last heard, and one its loss told gone in the life it goes on with
-    /// told there again (`Session::hand_let_go_tokens`).
+    /// any other is held as it was last heard, and one its loss told gone stays gone: whether it was
+    /// taken back since, nothing says.
     #[cfg(feature = "group")]
     #[inline(always)]
     fn let_go_unsaid(&mut self) {
@@ -3031,7 +3031,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 #[cfg(feature = "liveliness")]
                 if !tokens {
                     self.end_former_tokens(member);
-                    self.engine.hand_let_go_tokens(at, member);
                 }
                 let mut held = self.engine.live();
                 #[cfg(feature = "liveliness")]
