@@ -329,13 +329,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let counts = link.facts.fact_peer_counts();
                 counts.map(|counts| counts.acked.wrapping_add(counts.came))
             };
+            // A link no count is read of says nothing the wait could go by.
             #[cfg(not(wz_runtime_link_owes))]
             let counts = None::<u32>;
             let Some(wire) = held.tx().and_then(|tx| tx.wire()) else {
                 continue;
             };
             owing.frames = owing.frames.wrapping_add(wire.actions.frames_numbered());
-            owing.heard = owing.heard.wrapping_add(counts.unwrap_or(0));
+            #[cfg(wz_runtime_link_owes)]
+            {
+                owing.heard = owing.heard.wrapping_add(counts.unwrap_or(0));
+            }
             let lease_us = wire.actions.adopted_lease_ms().saturating_mul(1_000);
             owing.lease_us = match (owing.lease_us, counts) {
                 (Some(longest_us), Some(_)) if lease_us != 0 => Some(longest_us.max(lease_us)),
