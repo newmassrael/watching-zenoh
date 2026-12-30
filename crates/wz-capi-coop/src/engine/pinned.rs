@@ -948,10 +948,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn hand_what_waited(&self) {
         #[cfg(all(wz_leaves_answers, wz_owners))]
         let (mut blocked, began_us) = (None, self.owners_now_us());
-        while let Some(waited) = self
-            .unreleased()
-            .and_then(|mut core| tables_mut(&mut core.0.app).take_waiting())
-        {
+        while let Some(waited) = self.unreleased().and_then(|mut core| {
+            let waited = tables_mut(&mut core.0.app).take_waiting();
+            #[cfg(all(feature = "advanced", wz_leaves_answers))]
+            if waited.is_none() {
+                core.0.engine.calls_over();
+            }
+            waited
+        }) {
             #[cfg(all(wz_leaves_answers, wz_owners))]
             if blocked.is_none() {
                 blocked = self.pool().hand_on_here();
