@@ -14,7 +14,7 @@ pub use wz_host_sync::wipe_room;
 /// Bytes whose block is wiped, all its room, before it is given back: where a secret is written,
 /// until it is whole. Bytes pushed past the room the block has move to another, and the old one
 /// keeps them, so a writer gives the block its room first.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 pub struct WipedBytes(Vec<u8>);
 
 impl From<Vec<u8>> for WipedBytes {
@@ -44,19 +44,29 @@ impl Drop for WipedBytes {
     }
 }
 
+/// `bytes` in a block of their own, of their length; `None` where the heap has no room for it.
+pub(crate) fn copy_of(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(bytes.len()).ok()?;
+    copy.extend_from_slice(bytes);
+    Some(copy)
+}
+
 /// A secret's bytes, whole and no longer written, in a block of their holder's own. A copy is wiped
-/// as its holder drops it, as the first is.
-#[derive(Clone, PartialEq, Eq)]
+/// as its holder drops it, as the first is. It has no `Clone`, which ends the program where the
+/// heap has no room: a copy is asked for with [`Self::try_clone`].
+///
+/// ```compile_fail,E0277
+/// fn copied<T: Clone>() {}
+/// copied::<wz_platform::secret_bytes::SecretBytes>();
+/// ```
+#[derive(PartialEq, Eq)]
 pub struct SecretBytes(WipedBytes);
 
 impl SecretBytes {
-    /// A copy of the secret; `None` where the heap has no room for it, which `Clone` ends the
-    /// program over.
+    /// A copy of the secret; `None` where the heap has no room for it.
     pub fn try_clone(&self) -> Option<Self> {
-        let mut copy = WipedBytes::default();
-        copy.try_reserve_exact(self.len()).ok()?;
-        copy.extend_from_slice(self);
-        Some(Self(copy))
+        copy_of(self).map(Self::from)
     }
 }
 
