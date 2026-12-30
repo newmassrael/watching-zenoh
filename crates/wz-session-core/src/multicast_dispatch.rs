@@ -135,7 +135,7 @@ use core::net::SocketAddr;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicU8, Ordering};
 
-#[cfg(all(feature = "group-key-form", any(wz_group_frames, test)))]
+#[cfg(all(feature = "group-key-form", wz_group_frames))]
 use crate::peer_list::Shown;
 #[cfg(feature = "group-key-form")]
 use crate::peer_list::{GroupNaming, PeerList, Said};
@@ -1083,7 +1083,7 @@ fn tell_naming(members: usize, first: Option<SocketAddr>, held_by: usize, nth: u
 }
 
 /// Say in the log that the member at `src`, the `nth` told of, holds another list than this node's.
-#[cfg(all(feature = "group-key-form", any(wz_group_frames, test)))]
+#[cfg(all(feature = "group-key-form", wz_group_frames))]
 #[cold]
 #[inline(never)]
 fn tell_other_list(src: SocketAddr, nth: u32) {
@@ -1096,7 +1096,7 @@ fn tell_other_list(src: SocketAddr, nth: u32) {
 
 /// Say in the log that the member of `zid` at `src`, the `nth` told of, is stated by the deployment to
 /// hold this node's list and shows that it does not.
-#[cfg(all(feature = "group-key-form", any(wz_group_frames, test)))]
+#[cfg(all(feature = "group-key-form", wz_group_frames))]
 #[cold]
 #[inline(never)]
 fn tell_unlike_stated(zid: Option<&SessionZid>, src: SocketAddr, nth: u32) {
@@ -2720,7 +2720,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     ///
     /// Whether the group is to be named every key in full from here on: the session names keys by the
     /// list, and this member has not shown that it holds it.
-    #[cfg(all(feature = "group-key-form", any(wz_group_frames, test)))]
+    #[cfg(all(feature = "group-key-form", wz_group_frames))]
     pub(crate) fn hear_list(&mut self, src: SocketAddr, told: Option<u64>) -> bool {
         let said = Said::of(told, self.key_list.as_ref());
         let Some(slot) = self.find_by_src(src).and_then(|idx| self.peers.get(idx)) else {
@@ -5613,7 +5613,7 @@ mod tests {
     /// next member of its row among them. The CONTROL is the group with no list, whose tags carry no
     /// mark. Turned red by a row that keeps what its last member said
     /// (`PeerSlot::leave`), or by a member read before it said (`Said::Unheard`).
-    #[cfg(feature = "group-key-form")]
+    #[cfg(all(feature = "group-key-form", feature = "alloc", wz_group_frames))]
     #[test]
     fn a_member_is_read_by_the_list_only_as_its_last_join_says() {
         use crate::shared_key_ids::{GroupForms, GroupList, KeyIds};
@@ -5665,7 +5665,7 @@ mod tests {
     /// later; one of a list of its own is neither. The CONTROL is the member beside it, of which
     /// nothing is stated. Turned red by a statement taken from another member's zid, or kept for the
     /// next member of a row.
-    #[cfg(feature = "group-key-form")]
+    #[cfg(all(feature = "group-key-form", feature = "alloc", wz_group_frames))]
     #[test]
     fn a_member_stated_to_hold_the_list_is_met_as_one_that_does() {
         use crate::shared_key_ids::{GroupForms, GroupList, KeyIds, ListHolders};
