@@ -8,7 +8,7 @@
 //! the member is in the group by what the name holds now, as zenoh-pico's is, which reads the
 //! device's address again each time it opens the group
 //! (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
-//! `unsigned long addrlen = __get_ip_from_iface(iface, rep._iptcp->ai_family, &lsockaddr);`).
+//! `unsigned int addrlen = __get_ip_from_iface(iface, rep._iptcp->ai_family, &lsockaddr);`).
 //!
 //! Two sessions of one process are the group: what one puts the host hands the other, both on the
 //! device the endpoint names.

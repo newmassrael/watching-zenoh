@@ -13,7 +13,7 @@ use wz_session_core::wireexpr_resolve::{KeyexprRow, COMPOSES_LONG_KEYS};
 
 use super::super::direct::{RecordActions, RecordsLent};
 use super::super::pinned::Walk;
-use super::super::registry::{NamedKey, OnFace, PushCame, NOTHING_CAME};
+use super::super::registry::{LongKeyRead, OnFace, PushCame, NOTHING_CAME};
 
 /// What became of a Push a face's read handed: done with, or to be handed again under another hold, as
 /// the number it names its key by showed the list that names it. Nothing in a build whose sessions hold
@@ -172,7 +172,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let sender = record.sender();
         match held.0.hand().long_key(face, sender, &parts) {
-            NamedKey::Long(key) => {
+            LongKeyRead::Long(key) => {
                 let mut handed = PushHanded::DONE;
                 let left = self.hand_under_key(held, key, record, &mut |held, named| {
                     handed = self.hand_lent_push_held(held, records, named);
@@ -182,7 +182,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 handed
             }
-            NamedKey::NoRoom(len) => {
+            LongKeyRead::NoRoom(len) => {
                 super::super::dropped::tell(
                     &mut held.0,
                     face,
@@ -193,8 +193,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
                 PushHanded::DONE
             }
-            NamedKey::Short => self.push_unreadable(held, face),
-            NamedKey::Unnamed => {
+            LongKeyRead::Short => self.push_unreadable(held, face),
+            LongKeyRead::Unnamed => {
                 #[cfg(feature = "shared-key-ids")]
                 if records.shows_list(&mut held.0, &parts, record.reliable()) {
                     return PushHanded::AGAIN;
