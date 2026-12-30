@@ -213,8 +213,8 @@ const SHORT_US: u32 = 100;
 /// How a step goes on past the calls it made of the program, whatever called it: the one word asked
 /// between two of the records it hands (`EventSink::takes_another`), and judged by the clock
 /// (`Session::step_ends`) behind the first record of each frame alone while the calls are short. In the
-/// low bits what comes next, and above them when the clock was read last, in microseconds, their low
-/// bits.
+/// low bits what comes next, whether nothing judges the calls of this step ([`Self::ALONE`]), and above
+/// them when the clock was read last, in microseconds, their low bits.
 #[cfg(wz_step_ends)]
 struct StepCalls(core::cell::Cell<u32>);
 
@@ -222,33 +222,53 @@ struct StepCalls(core::cell::Cell<u32>);
 impl StepCalls {
     /// The records of the frame go on, asked nothing.
     const GOES_ON: u32 = 0;
-    /// The calls are judged behind the next record: none of the frame was yet, or the last took long.
+    /// A call was made that no reading judged yet, or the last took long: the calls are judged before the
+    /// next record.
     const JUDGES: u32 = 1;
     /// The step reads no further.
     const ENDS: u32 = 2;
+    /// As [`Self::JUDGES`], and no call was made since the last judgement: a unit, or a run's first
+    /// repeat, comes next with no reading. A record is asked for behind another of its frame alone, so
+    /// one asked for is judged.
+    const BEGINS: u32 = 3;
     const SAYS: u32 = 3;
+    /// The session had no other row to wait for the calls as the step began: none of the step is judged.
+    const ALONE: u32 = 4;
+    const CLOCK_FROM: u32 = 3;
 
-    /// Of a step whose clock read `now_us`. The dial role's one link has no other beside it to wait for
-    /// its calls, which are then judged by nothing.
-    fn of(now_us: u64) -> Self {
-        let says = if cfg!(any(feature = "listen", feature = "group")) {
-            Self::JUDGES
+    /// Of a step whose clock read `now_us`, its calls judged by the clock where `judged`.
+    fn of(now_us: u64, judged: bool) -> Self {
+        let says = if judged {
+            Self::BEGINS
         } else {
-            Self::GOES_ON
+            Self::ALONE | Self::GOES_ON
         };
-        Self(core::cell::Cell::new(((now_us as u32) << 2) | says))
+        Self(core::cell::Cell::new(
+            ((now_us as u32) << Self::CLOCK_FROM) | says,
+        ))
     }
 
-    /// Whether the next record is asked for at all: the calls are to be judged before it, or it is not
-    /// read.
+    #[inline(always)]
+    fn says(&self) -> u32 {
+        self.0.get() & Self::SAYS
+    }
+
+    /// Whether the next record is asked for at all: the calls are to be judged before it or behind it, or
+    /// it is not read.
     #[inline(always)]
     fn asks(&self) -> bool {
-        self.0.get() & Self::SAYS != Self::GOES_ON
+        self.says() != Self::GOES_ON
     }
 
     #[inline(always)]
     fn ended(&self) -> bool {
-        self.0.get() & Self::SAYS == Self::ENDS
+        self.says() == Self::ENDS
+    }
+
+    /// Whether the next unit is asked for: a call the last ones made is not judged yet, or none is read.
+    #[inline(always)]
+    fn asks_of_unit(&self) -> bool {
+        matches!(self.says(), Self::JUDGES | Self::ENDS)
     }
 
     fn say(&self, says: u32) {
@@ -259,21 +279,35 @@ impl StepCalls {
         self.say(Self::ENDS);
     }
 
-    /// The records of a frame come next: the calls are judged behind its first, whatever was asked
-    /// between two frames, where no call was made since. Told by a group's step of each of its frames
-    /// and by the walk of a build whose Pushes come as runs.
-    #[cfg(any(feature = "group", all(feature = "listen", wz_push_runs)))]
+    /// The records of a frame come next, or the calls behind the last judgement are over: they are judged
+    /// behind the next record. A call no reading judged yet is judged before it.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
     fn frame_begins(&self) {
-        if !self.ended() {
-            self.say(Self::JUDGES);
+        if self.0.get() & (Self::ALONE | Self::SAYS) == Self::GOES_ON {
+            self.say(Self::BEGINS);
+        }
+    }
+
+    /// The records of a frame are over. One no reading was made behind is judged where something lies
+    /// behind it, before that is read: with nothing there the step is over, and no clock is read to end
+    /// it.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn frame_over(&self) {
+        match self.says() {
+            Self::GOES_ON => self.frame_begins(),
+            Self::BEGINS => self.say(Self::JUDGES),
+            _ => {}
         }
     }
 
     /// The clock was read at `now_us` behind a call: how the records behind it go on.
     #[cfg(any(feature = "listen", feature = "group"))]
     fn read_at(&self, now_us: u64) {
-        let now = (now_us as u32) << 2;
-        let took_us = now.wrapping_sub(self.0.get() & !Self::SAYS) >> 2;
+        let now = (now_us as u32) << Self::CLOCK_FROM;
+        let read = self.0.get() >> Self::CLOCK_FROM << Self::CLOCK_FROM;
+        let took_us = now.wrapping_sub(read) >> Self::CLOCK_FROM;
         let says = if took_us < SHORT_US {
             Self::GOES_ON
         } else {
@@ -1547,7 +1581,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(any(feature = "query", wz_step_ends))]
             read_us,
             #[cfg(wz_step_ends)]
-            calls: StepCalls::of(read_us),
+            calls: StepCalls::of(read_us, engine.judges_calls()),
             #[cfg(feature = "queryable")]
             asked,
             #[cfg(wz_owes_answers)]
@@ -1659,7 +1693,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(any(feature = "query", wz_step_ends))]
             read_us,
             #[cfg(wz_step_ends)]
-            calls: StepCalls::of(read_us),
+            calls: StepCalls::of(read_us, engine.judges_calls()),
             #[cfg(feature = "queryable")]
             asked: Some(asked),
             #[cfg(wz_owes_answers)]
@@ -5051,11 +5085,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             self.keeps_next = true;
         }
-        // A frame of one record is judged here, one of more behind its first.
         #[cfg(any(feature = "listen", feature = "group"))]
-        if !self.calls.asks() || !self.engine.step_ends(&self.calls, self.read_us) {
-            self.calls.say(StepCalls::JUDGES);
-        }
+        self.calls.frame_over();
     }
 
     // A link's read hands the Pushes it knows by their bytes as a run (`repeats`).
@@ -5083,9 +5114,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         #[cfg(wz_step_ends)]
-        if self.calls.ended() {
-            cold_path();
-            return false;
+        if self.calls.asks_of_unit() {
+            if self.engine.step_ends(&self.calls, self.read_us) {
+                cold_path();
+                return false;
+            }
+            #[cfg(any(feature = "listen", feature = "group"))]
+            self.calls.say(StepCalls::BEGINS);
         }
         // The next unit's first record is asked nothing (`Self::takes_another`), and an Interest
         // there could not be kept owed where the rows of the peer's side are full.
@@ -5200,10 +5235,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_step_ends)]
             if calls.asks() {
                 cold_path();
-                // The first of a frame is called before the calls are judged, if they are at all.
-                if (handed || calls.ended() || !engine.judges_calls())
-                    && engine.step_ends(calls, read_us)
-                {
+                // The first of a frame is called before the calls are judged.
+                if (handed || calls.ended()) && engine.step_ends(calls, read_us) {
                     return RunGoes::Stops;
                 }
                 if calls.asks() {
@@ -12080,13 +12113,16 @@ pub(super) unsafe fn inline_face_places<
 }
 
 /// What a read's steps of its links came to, the most any step came to, which the read returns: what
-/// a program's read asks (`Session::read_took`), none where the engine's threads read, and the units
-/// of input the step took, by which the read's passes end (`Session::read_what_is_there`).
+/// a program's read asks (`Session::read_took`), none where the engine's threads read, the units
+/// of input the step took, and whether it may have left some, by which the read's passes end
+/// (`Session::read_what_is_there`).
 #[derive(Clone, Copy)]
 pub(crate) struct Took {
     #[cfg(not(feature = "threads"))]
     read: super::ReadTook,
     units: u32,
+    /// Whether a step may have left input: no row is asked for any behind a pass whose steps left none.
+    left: bool,
 }
 
 impl Took {
@@ -12095,18 +12131,20 @@ impl Took {
         #[cfg(not(feature = "threads"))]
         read: super::ReadTook::Nothing,
         units: 0,
+        left: false,
     };
 
-    /// A step of a link that took `units` of its input, `datagrams` whether the link carries
-    /// datagrams, asked only of a step that took none (`ReadTook::of_step`).
+    /// A step of a link that took `units` of its input and may have `left` some, `datagrams` whether
+    /// the link carries datagrams, asked only of a step that took none (`ReadTook::of_step`).
     #[inline(always)]
-    fn of_step(units: usize, datagrams: impl FnOnce() -> bool) -> Self {
+    fn of_step(units: usize, left: bool, datagrams: impl FnOnce() -> bool) -> Self {
         #[cfg(feature = "threads")]
         let _ = datagrams;
         Self {
             #[cfg(not(feature = "threads"))]
             read: super::ReadTook::of_step(units, datagrams),
             units: u32::try_from(units).unwrap_or(u32::MAX),
+            left,
         }
     }
 
@@ -12118,6 +12156,7 @@ impl Took {
             self.read = self.read.max(other.read);
         }
         self.units = self.units.max(other.units);
+        self.left |= other.left;
     }
 
     /// What the read came to.
@@ -14022,7 +14061,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Ok(took);
         }
         let mut last = took;
-        while last.units != 0 && self.left_input() {
+        while last.units != 0 && last.left && self.left_input() {
             let (now_us, _) = self.read_begins();
             let left_us = until_us
                 .get_or_insert(now_us.saturating_add(HELD_FOR_US))
@@ -14068,6 +14107,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether a row the last pass turned may hold more input its next step reads: a link whose run
     /// left some (`Self::faces_hold_input`), or a group whose step did (`Groups::groups_left_input`).
+    // Out of line: a read whose steps left nothing (`Took::left`) asks none of it.
+    #[inline(never)]
     fn left_input(&self) -> bool {
         #[cfg(feature = "group")]
         if self.joins_groups
@@ -16140,7 +16181,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Whether the clock judges the calls a step makes: another row may wait for them.
+    /// Whether the clock judges the calls a step makes, asked once as it begins: another row may wait for
+    /// them. The dial role's one link has no other beside it.
     #[cfg(wz_step_ends)]
     fn judges_calls(&self) -> bool {
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -16165,10 +16207,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(any(feature = "listen", feature = "group"))]
         {
-            if !self.judges_calls() {
-                calls.say(StepCalls::GOES_ON);
-                return false;
-            }
             let now_us = self.due.now_us();
             if now_us.saturating_sub(read_us) >= CALLS_US {
                 calls.end();
@@ -16591,7 +16629,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .direct
             .walked()
             .any(|face| carries_datagrams(&self.seat_slot(face).0));
-        Took::of_step(0, || datagrams)
+        Took::of_step(0, false, || datagrams)
     }
 
     /// The read of a session whose one face is the dial role's, its caller in the reader's seat and
@@ -18888,8 +18926,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         // A library whose program steps its reads is told what each read took
         // (`Session::read_took`). A group's walk that read none tells no flow: a single read
-        // answers by the flow of a face's link alone.
-        walk.took.and(Took::of_step(units, || false));
+        // answers by the flow of a face's link alone. Whether it left input the group says once the
+        // read asks (`Session::left_input`).
+        walk.took.and(Took::of_step(units, units != 0, || false));
         // The rest of an answer a member is owed is gone on with before the slot is let go of,
         // after the step, which sent any JOIN its refusal asked for; then each Final left in its
         // query's row, the group's among them.
@@ -21219,7 +21258,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             hand.hand_asked();
             #[cfg(wz_step_ends)]
             {
-                ends = self.step_ends(&hand.calls, hand.read_us);
+                ends = hand.calls.asks() && self.step_ends(&hand.calls, hand.read_us);
             }
         }
         // SAFETY: the row holds its link's records, which the hand was made of, exactly while the
@@ -21449,7 +21488,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let debts = face.words.owes.word();
         let taken = read.taken().wrapping_sub(before);
         // What the step came to: the link's flow is read only where it took nothing.
-        took.and(Took::of_step(taken, || carries_datagrams(read)));
+        took.and(Took::of_step(taken, walked == Walked::Held, || {
+            carries_datagrams(read)
+        }));
         #[cfg(test)]
         self.takes.pump_reads.fetch_add(taken, Ordering::Relaxed);
         let chains_ms = read.rx().chains_due_ms();
@@ -31856,6 +31897,53 @@ mod row_wake_tests {
     }
 }
 
+#[cfg(all(test, any(feature = "listen", feature = "group"), wz_step_ends))]
+mod step_calls_tests {
+    use super::{StepCalls, SHORT_US};
+
+    /// Beside another row, a frame's first record is handed with no reading and judged behind: by the
+    /// record that follows it, or, the last of its frame, before the unit that does. A call short behind
+    /// that reading leaves the rest of its frame asked nothing. Turned red by a frame's end or beginning
+    /// that forgets a call not judged yet, and by one that leaves the next frame unasked.
+    #[test]
+    fn a_call_is_judged_where_something_lies_behind_it() {
+        let calls = StepCalls::of(5, true);
+        assert!(calls.asks() && !calls.asks_of_unit(), "a step's beginning");
+        calls.frame_begins();
+        assert_eq!(calls.says(), StepCalls::BEGINS, "nothing was called");
+        calls.frame_over();
+        assert!(calls.asks_of_unit(), "a frame's one call");
+        calls.frame_begins();
+        assert_eq!(calls.says(), StepCalls::JUDGES, "still not judged");
+        calls.read_at(u64::from(SHORT_US) + 4);
+        assert!(!calls.asks(), "behind a short one");
+        calls.frame_over();
+        assert!(calls.asks() && !calls.asks_of_unit(), "the next frame");
+        calls.read_at(u64::from(2 * SHORT_US) + 4);
+        assert_eq!(calls.says(), StepCalls::JUDGES, "behind a long one");
+        calls.end();
+        calls.frame_begins();
+        calls.frame_over();
+        assert!(calls.ended(), "an end stands");
+    }
+
+    /// No record of a step begun with no other row is asked for, over all its frames; its end is told all
+    /// the same. Turned red by a frame that has the calls judged whatever the step began as.
+    #[test]
+    fn a_step_with_no_other_row_judges_no_call() {
+        let calls = StepCalls::of(5, false);
+        for _ in 0..2 {
+            calls.frame_begins();
+            assert!(!calls.asks(), "a frame's first record");
+            calls.frame_over();
+            assert!(!calls.asks_of_unit(), "the unit behind it");
+        }
+        calls.end();
+        calls.frame_begins();
+        assert!(calls.ended() && calls.asks_of_unit());
+    }
+}
+
 // What a read its program steps came to, folded from its steps (`Session::read_took`), against the
 // count of the units the steps took, which is what tells a read that took input from one that took
 // none.
@@ -31910,7 +31998,7 @@ mod took_tests {
         for steps in &reads {
             let mut took = Took::NONE;
             for &(units, datagrams) in steps {
-                took.and(Took::of_step(units, || datagrams));
+                took.and(Took::of_step(units, false, || datagrams));
             }
             assert_eq!(took.read(), by_the_count(steps), "steps {steps:?}");
         }
@@ -31921,11 +32009,23 @@ mod took_tests {
     #[test]
     fn a_step_that_took_input_reads_no_flow() {
         assert_eq!(
-            Took::of_step(1, || unreachable!("the flow of a step that took input")).read(),
+            Took::of_step(1, false, || unreachable!(
+                "the flow of a step that took input"
+            ))
+            .read(),
             ReadTook::Input
         );
-        assert_eq!(Took::of_step(0, || true).read(), ReadTook::NoDatagram);
-        assert_eq!(Took::of_step(0, || false).read(), ReadTook::Nothing);
+        assert_eq!(
+            Took::of_step(0, false, || true).read(),
+            ReadTook::NoDatagram
+        );
+        assert_eq!(Took::of_step(0, false, || false).read(), ReadTook::Nothing);
+        const { assert!(!Took::NONE.left, "a read of no step left nothing") };
+        for [first, second] in [[false, false], [false, true], [true, false], [true, true]] {
+            let mut took = Took::of_step(2, first, || false);
+            took.and(Took::of_step(1, second, || false));
+            assert_eq!(took.left, first || second, "whichever step left some");
+        }
         assert_eq!(Took::NONE.read(), ReadTook::Nothing, "a read of no step");
     }
 }
