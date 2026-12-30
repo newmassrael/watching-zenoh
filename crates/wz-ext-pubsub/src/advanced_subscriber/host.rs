@@ -2017,11 +2017,13 @@ enum GetOn<'a> {
     /// A source's history once more, its cache's alone where a get of its own ran out of time and
     /// every cache of its node, `<base>/@adv/*/<zid>/**`, where one of every publisher's did
     /// (`whole`): asked of the node alone where a link reaches it (`to`), so no node that said
-    /// nothing is asked again, and of every link where it lies behind another.
+    /// nothing is asked again, and of every link where it lies behind another. Over within `within`
+    /// milliseconds.
     Again {
         source: &'a SourceKey,
         whole: bool,
         to: Option<SessionZid>,
+        within: u32,
     },
 }
 
@@ -2076,7 +2078,10 @@ unsafe fn ask_history<E: SubscriberHost>(
         Some(since) => GetParameters::rest(shared.contract, most, since),
         None => GetParameters::history(shared.contract, most, age),
     };
-    let mut timeout_ms = shared.timeout_ms;
+    let mut timeout_ms = match on {
+        GetOn::Again { within, .. } => within,
+        _ => shared.timeout_ms,
+    };
     let watched = match (finish, E::upgrade(&shared.engine)) {
         (_, Some(engine)) => {
             let now = engine.now_ms();
@@ -2311,7 +2316,7 @@ unsafe fn asks_begun<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) -> b
         unsafe {
             if let Some(source) = decide(shared, |state| state.source_to_ask_again(tag)) {
                 asked = true;
-                if ask_begun(shared, &source, finish) != Asked::NoRow {
+                if ask_begun(shared, &source, finish, shared.timeout_ms) != Asked::NoRow {
                     decide(shared, |state| state.source_asked(tag));
                 }
             }
@@ -2337,7 +2342,7 @@ unsafe fn asks_begun<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) -> b
         asked = true;
         // SAFETY: the caller's.
         unsafe {
-            if ask_begun(shared, &source, Finish::Again(tag)) == Asked::NoRow {
+            if ask_begun(shared, &source, Finish::Again(tag), shared.timeout_ms) == Asked::NoRow {
                 // The history owed is asked of every node, and all that is held back waits for it.
                 alone = false;
                 break;
@@ -2363,7 +2368,8 @@ unsafe fn is_of_time<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) -> b
         if unsafe { decide(shared, |state| state.is_timestamped(tag)) })
 }
 
-/// Ask once more for the history of `source` that began to come, by `finish`'s get: of its node
+/// Ask once more for the history of `source` that began to come, by `finish`'s get, over within `within`
+/// milliseconds: of its node
 /// alone, so no node that said nothing is asked again, and by its name on every link where the node
 /// lies behind another, which no link reaches.
 ///
@@ -2373,6 +2379,7 @@ unsafe fn ask_begun<E: SubscriberHost>(
     shared: &Shared<E>,
     source: &SourceKey,
     finish: Finish,
+    within: u32,
 ) -> Asked {
     let mut to = SessionZid::new(source.node()).ok();
     loop {
@@ -2380,6 +2387,7 @@ unsafe fn ask_begun<E: SubscriberHost>(
             source,
             whole: matches!(finish, Finish::Again(_)),
             to,
+            within,
         };
         // SAFETY: the caller's.
         let asked = unsafe {
@@ -2595,10 +2603,10 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
 unsafe fn ask_detected<E: SubscriberHost>(shared: &Shared<E>, tag: SourceTag, now: u64) {
     // SAFETY: the caller's.
     unsafe {
-        let Some(source) = decide(shared, |state| state.take_detected(tag)) else {
+        let Some((source, within)) = decide(shared, |state| state.take_detected(tag, now)) else {
             return;
         };
-        ask_begun(shared, &source, Finish::Source(tag));
+        ask_begun(shared, &source, Finish::Source(tag), within);
         // The count of its asking is given back.
         let run = decide(shared, |state| state.recovery_ended(tag));
         hand_run(shared, run, None, now);
@@ -2904,7 +2912,7 @@ unsafe fn ask_silent<E: SubscriberHost>(shared: &Shared<E>, tag: SourceTag, now:
                 return;
             }
             Some(AskedMore::History(source)) => {
-                ask_begun(shared, &source, Finish::Source(tag));
+                ask_begun(shared, &source, Finish::Source(tag), shared.timeout_ms);
             }
             Some(AskedMore::Nothing) => {}
             None => return,
@@ -2942,7 +2950,7 @@ unsafe fn ask_unasked<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, now
             }
             Some(AskedMore::History(source)) => {
                 // SAFETY: the caller's.
-                unsafe { ask_begun(shared, &source, finish) };
+                unsafe { ask_begun(shared, &source, finish, shared.timeout_ms) };
                 false
             }
             Some(AskedMore::Nothing) | None => false,
@@ -3016,7 +3024,7 @@ unsafe fn ask_holed<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, now: 
     match unsafe { decide(shared, |state| state.asked_more(tag, is_bounded(shared))) } {
         Some(AskedMore::History(source)) => {
             // SAFETY: the caller's.
-            unsafe { ask_begun(shared, &source, finish) };
+            unsafe { ask_begun(shared, &source, finish, shared.timeout_ms) };
         }
         Some(AskedMore::Hole(request)) => {
             // SAFETY: the caller's.
@@ -3304,7 +3312,7 @@ unsafe fn ask_rests<E: SubscriberHost>(shared: &Shared<E>, now: u64) {
         // SAFETY: the caller's.
         unsafe {
             if let Some(source) = source {
-                ask_begun(shared, &source, Finish::Source(tag));
+                ask_begun(shared, &source, Finish::Source(tag), shared.timeout_ms);
             }
             // The count of its asking is given back.
             let run = decide(shared, |state| state.recovery_ended(tag));
