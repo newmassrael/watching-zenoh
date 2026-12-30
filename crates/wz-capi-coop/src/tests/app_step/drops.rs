@@ -257,6 +257,7 @@ fn a_put_beside_a_full_group_is_counted_there_as_on_a_full_link() {
                 net,
                 subject,
                 peers: Vec::new(),
+                peer_limits: client_config().limits,
                 clock: sim.clock(),
                 sim,
             };

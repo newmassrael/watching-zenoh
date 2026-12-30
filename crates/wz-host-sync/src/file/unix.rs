@@ -19,9 +19,7 @@ impl File {
             if file >= 0 {
                 return Ok(Self(file));
             }
-            if !interrupted() {
-                return Err(ReadRefused::Unreadable);
-            }
+            refuse_unless_interrupted()?;
         }
     }
 
@@ -44,9 +42,7 @@ impl File {
             if let Ok(got) = usize::try_from(got) {
                 return Ok(got);
             }
-            if !interrupted() {
-                return Err(ReadRefused::Unreadable);
-            }
+            refuse_unless_interrupted()?;
         }
     }
 }
@@ -58,9 +54,10 @@ impl Drop for File {
     }
 }
 
-/// Whether the call that just failed was cut short by a signal (`EINTR`), so it is made again. A
-/// host whose `errno` this does not know the place of is answered no, and the failure stands.
-fn interrupted() -> bool {
+/// The refusal of the call that just failed, with its `errno`, or none where a signal cut it short
+/// (`EINTR`), so that it is made again. On a host whose `errno` this does not know the place of the
+/// failure stands, with no number.
+fn refuse_unless_interrupted() -> Result<(), ReadRefused> {
     #[cfg(target_os = "linux")]
     // SAFETY: the address of the calling thread's `errno`, valid for the thread's life.
     let error = unsafe { *libc::__errno_location() };
@@ -81,5 +78,8 @@ fn interrupted() -> bool {
         target_os = "freebsd"
     )))]
     let error = 0;
-    error == libc::EINTR
+    match error {
+        libc::EINTR => Ok(()),
+        error => Err(ReadRefused::Unreadable(error)),
+    }
 }

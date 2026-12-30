@@ -1458,7 +1458,7 @@ fn read_document_text<'r, 't: 'r>(
 /// log: where the text leaves JSON5, or, of one that does not, where it states what the build does not
 /// take. The place is all a record holds of the text, whose values may be secrets.
 // The text is walked again to tell the two apart, which a reader that refuses at the first fault does
-// not say; a build with no log walks nothing.
+// not say; a build that tells neither the log nor a cause walks nothing.
 #[cfg(feature = "config-document")]
 #[cold]
 #[inline(never)]
@@ -1472,29 +1472,30 @@ fn document_refused_at(text: &str, stopped: usize) -> ZResult {
             false => Err(lex.err("the end of the document")),
         }
     }
-    if Doublings::TELLS {
-        match walk(&mut Lexer::new(text)) {
-            Err(fault) => tell_document_at(
-                text.as_bytes(),
-                fault.offset,
-                fault.expected,
-                "expected there",
-            ),
-            Ok(()) => tell_document_at(
-                text.as_bytes(),
-                stopped,
-                "what stands there or just before",
-                "none this build takes",
-            ),
-        }
+    if !Doublings::TELLS && !cfg!(feature = "call-cause") {
+        return Z_ERR_CONFIG_INVALID_VALUE;
     }
-    Z_ERR_CONFIG_INVALID_VALUE
+    match walk(&mut Lexer::new(text)) {
+        Err(fault) => refused_in(
+            text.as_bytes(),
+            fault.offset,
+            fault.expected,
+            "expected there",
+        ),
+        Ok(()) => refused_in(
+            text.as_bytes(),
+            stopped,
+            "what stands there or just before",
+            "none this build takes",
+        ),
+    }
 }
 
-/// Say in the log that the document `text` is refused at the byte `at`, told as the line and the column
-/// an editor shows, as `subject` is `fault`.
+/// The code of the document `text`, refused at the byte `at` as `subject` is `fault`: the log is told
+/// so with the line and the column an editor shows, and the call's cause has the line.
 #[cfg(feature = "config-document")]
-fn tell_document_at(text: &[u8], at: usize, subject: &str, fault: &str) {
+#[cold]
+fn refused_in(text: &[u8], at: usize, subject: &str, fault: &str) -> ZResult {
     let before = text.get(..at).unwrap_or(text);
     let line = before.iter().filter(|byte| **byte == b'\n').count();
     // A character is counted by its first byte.
@@ -1508,6 +1509,15 @@ fn tell_document_at(text: &[u8], at: usize, subject: &str, fault: &str) {
     wz_session_core::diag_warn!(
         "the document is refused at line {line}, column {column}: {subject} is {fault}"
     );
+    #[cfg(feature = "call-cause")]
+    {
+        use crate::call_cause::{because, Why};
+        let line = i32::try_from(line).unwrap_or(i32::MAX);
+        let why = Why::with_native(wz_session_core::link::LinkCauseKind::Config, line);
+        because(Z_ERR_CONFIG_INVALID_VALUE, why)
+    }
+    #[cfg(not(feature = "call-cause"))]
+    Z_ERR_CONFIG_INVALID_VALUE
 }
 
 /// The code of a document refused for `why`, which no place of its text tells, and why in the log.
@@ -1517,6 +1527,23 @@ fn tell_document_at(text: &[u8], at: usize, subject: &str, fault: &str) {
 fn document_refused_for(why: core::fmt::Arguments<'_>) -> ZResult {
     wz_session_core::diag_warn!("the document is refused: {why}");
     Z_ERR_CONFIG_INVALID_VALUE
+}
+
+/// `code`, the answer of a door whose document's file the system did not read, for its number
+/// `native`, told in the log and in the call's cause.
+#[cfg(feature = "config-document")]
+#[cold]
+#[inline(never)]
+fn file_unread(code: ZResult, native: i32) -> ZResult {
+    wz_session_core::diag_warn!("the document's file cannot be read (native {native})");
+    #[cfg(feature = "call-cause")]
+    {
+        use crate::call_cause::{because, Why};
+        let kind = wz_session_core::link::LinkCauseKind::File;
+        because(code, Why::with_native(kind, native))
+    }
+    #[cfg(not(feature = "call-cause"))]
+    code
 }
 
 /// Hands on what the log was told while a door took a document or refused it, as it is dropped at the
@@ -1907,8 +1934,7 @@ fn take_document(state: &mut ConfigState, text: &[u8]) -> Result<(), ZResult> {
     }
     let document = text;
     let text = core::str::from_utf8(text).map_err(|refused| {
-        tell_document_at(text, refused.valid_up_to(), "UTF-8 text", "expected there");
-        Z_ERR_CONFIG_INVALID_VALUE
+        refused_in(text, refused.valid_up_to(), "UTF-8 text", "expected there")
     })?;
     #[cfg(feature = "shared-key-ids")]
     let states_keys = read_document(state, text, live.as_ref())?;
@@ -2065,7 +2091,7 @@ pub unsafe extern "C" fn zext_config_apply_file(
         }
         let read = wz_platform::file::read(path, ZEXT_CONFIG_FILE_MOST_BYTES);
         let bytes = read.map_err(|refused| match refused {
-            ReadRefused::Unreadable => Z_ERR_SYSTEM_GENERIC,
+            ReadRefused::Unreadable(native) => file_unread(Z_ERR_SYSTEM_GENERIC, native),
             ReadRefused::PastBound => document_refused_for(format_args!(
                 "its file holds more than {ZEXT_CONFIG_FILE_MOST_BYTES} bytes"
             )),

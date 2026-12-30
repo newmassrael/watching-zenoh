@@ -65,7 +65,7 @@ impl File {
 
     fn opened(file: HANDLE) -> Result<Self, ReadRefused> {
         if file == INVALID_HANDLE_VALUE {
-            return Err(ReadRefused::Unreadable);
+            return Err(ReadRefused::Unreadable(last_error()));
         }
         Ok(Self(file))
     }
@@ -91,14 +91,14 @@ impl File {
             )
         };
         if read == 0 {
+            let error = last_error();
             // A pipe whose writer is gone is at its end.
-            // SAFETY: no argument; the calling thread's last error, set by the call above.
-            if unsafe { GetLastError() } == ERROR_BROKEN_PIPE {
+            if error == i32::from_ne_bytes(ERROR_BROKEN_PIPE.to_ne_bytes()) {
                 return Ok(0);
             }
-            return Err(ReadRefused::Unreadable);
+            return Err(ReadRefused::Unreadable(error));
         }
-        usize::try_from(got).map_err(|_| ReadRefused::Unreadable)
+        usize::try_from(got).map_err(|_| ReadRefused::Unreadable(0))
     }
 }
 
@@ -107,6 +107,12 @@ impl Drop for File {
         // SAFETY: the handle is this value's own, closed once.
         unsafe { CloseHandle(self.0) };
     }
+}
+
+/// The number of the call that just failed, bit for bit.
+fn last_error() -> i32 {
+    // SAFETY: no argument; the calling thread's own last error.
+    i32::from_ne_bytes(unsafe { GetLastError() }.to_ne_bytes())
 }
 
 /// The verbatim form of the NUL-terminated `name`, resolved against the process's current
@@ -123,10 +129,10 @@ fn verbatim_of(name: &[u16]) -> Result<Option<Vec<u16>>, ReadRefused> {
         let units =
             unsafe { GetFullPathNameW(name.as_ptr(), room, full.as_mut_ptr(), ptr::null_mut()) };
         if units == 0 {
-            return Err(ReadRefused::Unreadable);
+            return Err(ReadRefused::Unreadable(last_error()));
         }
         let written = units < room;
-        let units = usize::try_from(units).map_err(|_| ReadRefused::Unreadable)?;
+        let units = usize::try_from(units).map_err(|_| ReadRefused::Unreadable(0))?;
         if written {
             // SAFETY: the call wrote `units` units and a NUL after them in the capacity.
             unsafe { full.set_len(units) };

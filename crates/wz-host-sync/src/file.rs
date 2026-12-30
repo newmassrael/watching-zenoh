@@ -24,8 +24,9 @@ use windows::File;
 /// Why a file was not read whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadRefused {
-    /// The path names no file that opens, or the file does not read to its end.
-    Unreadable,
+    /// The path names no file that opens, or the file does not read to its end: the system's own
+    /// number for it (`errno`, `GetLastError`'s bit for bit), 0 where the system gave none.
+    Unreadable(i32),
     /// The file holds more bytes than the read's bound.
     PastBound,
     /// The heap has no room for the path's copy or for the file's bytes.
@@ -103,7 +104,7 @@ fn whole(mut file: File, most: usize) -> Result<Vec<u8>, ReadRefused> {
 /// a NUL names no file. The units are no more than the path's bytes.
 fn name_of<U: Default>(path: &str, units: impl Iterator<Item = U>) -> Result<Vec<U>, ReadRefused> {
     if path.as_bytes().contains(&0) {
-        return Err(ReadRefused::Unreadable);
+        return Err(ReadRefused::Unreadable(0));
     }
     let mut name = Vec::new();
     name.try_reserve_exact(path.len().saturating_add(1))
