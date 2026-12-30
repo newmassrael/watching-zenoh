@@ -1048,5 +1048,37 @@ fn a_node_that_joins_a_second_group_is_refused_by_its_row() {
     SessionDrive::close(&*peer);
 }
 
+/// A node whose router holds its group refuses a put that asks what became of its sends, by name and
+/// with nothing noted: the router sends the group its copy and no report names it. The CONTROL is
+/// the same put asking nothing. Turned red by such a put taken with its group left out of the report
+/// (`Session::routes_groups` not read in `Session::put_on_links`).
+#[cfg(all(feature = "link-report", feature = "query"))]
+#[test]
+fn a_node_that_routes_its_group_refuses_a_report_of_a_puts_sends() {
+    use wz_capi_port::{FanoutError, StatementNotHonoured};
+
+    let turns = Turns::new(SEED);
+    let program = Arc::new(Program::default());
+    let node = open_on(
+        &turns,
+        &program,
+        Side::Node,
+        node_config(vec![join(GROUP, 0)]),
+    )
+    .expect("the node opens");
+    let put = |options: &PublishOptions<'_>| {
+        node.publish_on_wire_all("demo/grp/own", &WireKey::literal(), b"own", options)
+    };
+    let remote = || PublishOptions::put().with_locality(Locality::Remote);
+    assert!(put(&remote()).is_ok(), "CONTROL: a put that asks nothing");
+    let report = super::Reported::with_room(2);
+    assert_eq!(
+        put(&remote().with_link_report(&report)),
+        Err(FanoutError::NotHonoured(StatementNotHonoured::LinkReport))
+    );
+    assert!(report.entries().is_empty(), "nothing noted");
+    SessionDrive::close(&*node);
+}
+
 #[cfg(feature = "shared-key-ids")]
 mod key_ids;

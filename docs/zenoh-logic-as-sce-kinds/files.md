@@ -349,6 +349,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/room_wait.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/router_role.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/router_role/becomes.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/router_role/own_put.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/routing_spans.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/runtime_variable.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/seat.rs` | S7 | |

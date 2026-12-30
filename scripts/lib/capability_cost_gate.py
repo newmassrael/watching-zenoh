@@ -4987,7 +4987,7 @@ def cmd_selftest() -> int:
         (COOP_SCOUT, "wz_session_core::scouting_host::read_hello"),
         (COOP_ROUTER, "<wz_router_core::router_forward::FaceRouter<wz_capi_coop::engine::"
                       "router_role::CoopFace<L, C, A>, wz_router_core::host_router::HostRouter<"
-                      "wz_capi_coop::engine::router_role::CoopHost<L, C>>>>::publish_shm_with"),
+                      "wz_capi_coop::engine::router_role::CoopHost<L, C>>>>::publish_shm_own"),
         (GOSSIP_CORE, "<wz_router_core::gossip::rows::GossipTable<"
                       "wz_router_core::gossip::rows::GrowingGossipStore>>::write_entry"),
         (COOP_GROUP, "<wz_capi_coop::host_group::HostGroups<S> as "

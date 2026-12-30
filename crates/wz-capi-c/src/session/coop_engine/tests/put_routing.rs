@@ -82,3 +82,97 @@ fn a_subscriber_that_undeclared_receives_nothing_that_is_put_afterwards() {
         assert_eq!(heard.samples.load(SeqCst), 1, "{via:?}: once undeclared");
     });
 }
+
+/// Puts of a node whose one client reads nothing: one that waits for its room is told that no link
+/// had any, unless the node's own subscriber heard it, and so is one that may be dropped, a session
+/// its program drives dropping nothing for room (`Session::drops_for_room`). Turned red by
+/// `Session::routed_answer` answering what no link took as sent, and by a put its router's links
+/// refused kept from the node's own subscribers (`Session::put_once`).
+#[cfg(all(feature = "router-node", feature = "time-base"))]
+#[test]
+fn a_nodes_put_its_client_has_no_room_for_is_answered_as_it_rides() {
+    use crate::publisher::{Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP};
+    use crate::result::Z_EGENERIC;
+
+    // More than a link holds of what its stream did not take, in every two puts.
+    const BYTES: usize = 60_000;
+    const PUTS: usize = 6;
+    let message = vec![7_u8; BYTES];
+    for (congestion, own_hears, told) in [
+        (Z_CONGESTION_CONTROL_BLOCK, false, Z_EGENERIC),
+        (Z_CONGESTION_CONTROL_BLOCK, true, Z_OK),
+        (Z_CONGESTION_CONTROL_DROP, false, Z_EGENERIC),
+    ] {
+        let case = format!("congestion {congestion}, own subscriber {own_hears}");
+        let world = crate::sim_world::World::timed_by_looks(1);
+        let endpoint = format!("[\"{}\"]", crate::sim_world::World::locator(0));
+        let node = world.opened(
+            &[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+                // Well within a lease, so that the wait ends before the client's link does.
+                (
+                    "transport/link/tx/queue/congestion_control/block/wait_before_close",
+                    "20000".to_owned(),
+                ),
+                (
+                    "zext",
+                    r#"{ policies: { "tx-expiry-keeps-session": "on" } }"#.to_owned(),
+                ),
+            ],
+            "the node opens",
+        );
+        let client = world.opened(
+            &[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ],
+            "its client opens",
+        );
+        world.turns_to_rest();
+        let (at_client, own): (&'static Heard, &'static Heard) =
+            (Box::leak(Box::default()), Box::leak(Box::default()));
+        let subscribers = [
+            subscriber_of(&client, WANTED, at_client),
+            subscriber_of(&node, if own_hears { WANTED } else { UNRELATED }, own),
+        ];
+        // SAFETY: a local the default assigns whole.
+        let mut options = unsafe {
+            let mut options = std::mem::MaybeUninit::uninit();
+            crate::publisher::z_publisher_options_default(options.as_mut_ptr());
+            options.assume_init()
+        };
+        options.congestion_control = congestion;
+        let publisher = super::pair::publisher_under(&node, KEY, &mut options);
+        world.turns_to_rest();
+        world.stop_reading(&client);
+        let codes = [(); PUTS].map(|()| {
+            let mut payload = crate::abi::z_owned_bytes_t::null_value();
+            // SAFETY: every argument is a local of the test's, live for its call.
+            unsafe {
+                assert_eq!(
+                    crate::bytes::z_bytes_copy_from_buf(
+                        &mut payload,
+                        message.as_ptr(),
+                        message.len()
+                    ),
+                    Z_OK
+                );
+                let mut moved = crate::abi::z_moved_bytes_t { _this: payload };
+                crate::publisher::z_publisher_put(
+                    crate::publisher::z_publisher_loan(&publisher),
+                    &mut moved,
+                    std::ptr::null_mut(),
+                )
+            }
+        });
+        assert_eq!(codes[PUTS - 1], told, "{case}: {codes:?}");
+        let heard = [own, at_client].map(|heard| heard.samples.load(SeqCst));
+        assert_eq!(heard, [usize::from(own_hears) * PUTS, 0], "{case}");
+        super::pair::undeclare_publisher(publisher);
+        for subscriber in subscribers {
+            undeclare_subscriber(subscriber);
+        }
+        world.end([client, node]);
+    }
+}

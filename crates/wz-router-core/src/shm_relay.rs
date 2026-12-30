@@ -276,10 +276,35 @@ pub enum RelaySend {
     /// upstream drops such a message when it is received.
     Dropped,
     /// The face's link refused the message.
-    Failed,
+    Failed(wz_session_core::send_wire_error::SendWireError),
+}
+
+/// The references taken for the descriptors of a message mapped for one face and not sent yet
+/// ([`ShmRelay::map_for`]). Dropped, they go back.
+pub struct MappedRefs(Vec<Box<dyn ShmReservation>>);
+
+impl MappedRefs {
+    /// A link took the message: each reference is its receiver's.
+    pub fn commit(self) {
+        for reservation in self.0 {
+            reservation.commit();
+        }
+    }
 }
 
 impl<L: RouterLocks> ShmRelay<L> {
+    /// Map `msg` for the face `actions`, as [`Self::send`] does, for a send made once the pass has
+    /// ended: the message names no chunk the relay holds from here on. `None` is a message not to
+    /// be sent, which [`Self::send`] answers [`RelaySend::Dropped`].
+    pub fn map_for<F: FaceIo>(&self, actions: &F, msg: &mut NetworkMessage) -> Option<MappedRefs>
+    where
+        L: RouterEngine,
+    {
+        actions
+            .map_relayed(msg, L::relay_holds(self))
+            .map(MappedRefs)
+    }
+
     /// Open the pass for a Push that arrived on the face whose session is `actions` (`None` is a
     /// face this forwarder holds no session for, the multicast ingress among them), and
     /// acknowledge each of its shared-memory slices to the sender, as upstream's receiving
@@ -340,7 +365,7 @@ impl<L: RouterLocks> ShmRelay<L> {
         match actions.send_network_message_relayed(msg, reliable, express, priority, holds) {
             Ok(true) => RelaySend::Sent,
             Ok(false) => RelaySend::Dropped,
-            Err(_) => RelaySend::Failed,
+            Err(error) => RelaySend::Failed(error),
         }
     }
 }

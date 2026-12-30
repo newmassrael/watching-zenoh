@@ -232,8 +232,11 @@ zext_link_report_t  { size_t struct_size; [reserved_size]; zext_link_outcome_t *
   notes its group. A face whose leg never reached its link stays dropped. Filled
   where each face's leg is sent apart or under the send lock (`wz_write_reports`);
   refused by name (`LinkReport`) in the forms whose one leg holds the session,
-  beside the all-or-none form, a retry or a set of nodes, and in the router role.
-  Test: `a_publish_to_a_node_reports_its_face_else_its_one_group`.
+  beside the all-or-none form, a retry or a set of nodes, and of a node whose
+  router holds its groups. A node's own put is noted for each face its router
+  picks (`Session::owed_legs`).
+  Tests: `a_publish_to_a_node_reports_its_face_else_its_one_group`,
+  `the_nodes_own_puts_report_names_each_face_its_router_picked`.
 
 ## 6. F6: a liveliness get's link set
 

@@ -8979,6 +8979,9 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     #[cfg(feature = "router")]
     fn row(&self) -> usize;
 
+    #[cfg(feature = "router")]
+    fn link_since(&self) -> u64;
+
     #[cfg(all(feature = "router", feature = "group"))]
     fn relay_to_group(&self, send: &wz_session_core::owned_send::OwnedSend) -> bool;
 
@@ -9119,6 +9122,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     #[cfg(feature = "router")]
     fn row(&self) -> usize {
         self.at()
+    }
+
+    /// The first take that could find up the link the face holds (`DirectWords::up_from_take`),
+    /// which another link of the row changes.
+    #[cfg(feature = "router")]
+    fn link_since(&self) -> u64 {
+        self.words.up_from_take.load(Ordering::Relaxed)
     }
 
     // A group's row as the engine's router reaches it (`router_role::CoopHost::group_push`).
@@ -11202,6 +11212,67 @@ impl PeerProgress {
         let stands = self.acked.load(Ordering::Acquire) == acked.max(1) && self.whose() == 0;
         stands.then(|| self.rested_us(now_us))
     }
+}
+
+/// What the peer of the link whose send place is `held` took of what it was sent, a count that
+/// wraps, and how much more it has still to take: the bytes it acknowledged and those the link's
+/// stack holds for it yet (`SessionDatagramLink::peer_counts`), or, of a link whose stack counts
+/// nothing of its peer, the frames the link took for it and the next of them; of a group's, whose
+/// members acknowledge nothing, what its link took (`GroupTx::taken`). `None` of a link that went.
+#[cfg(any(wz_peer_progress, wz_owes_answers))]
+fn taken_by_peer<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    held: &mut WrittenLink<'_, DirectLock, DirectParts<L, C, Abi>>,
+) -> Option<(u32, u32)> {
+    #[cfg(feature = "group")]
+    if let Some(group) = held.tx().and_then(|tx| tx.group()) {
+        return Some((group.taken(), 1));
+    }
+    #[cfg(wz_runtime_link_owes)]
+    if let Some(counts) = held.link()?.facts.fact_peer_counts() {
+        return Some((counts.acked, counts.held));
+    }
+    let wire = held.tx()?.wire()?;
+    Some((wire.actions.frames_numbered(), 1))
+}
+
+/// `read` of the rest of the peer of `face`'s link, brought up to what the peer had taken by
+/// `now_us` (`Session::progress_left_us` says what that is), as a wait `begins` or goes on; `None`
+/// of a face with no link. Under the face's send place, waited for: another send may have found the
+/// peer moved meanwhile.
+#[cfg(wz_peer_progress)]
+fn peer_rest<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks, U>(
+    face: &DirectFace<L, C, Abi>,
+    now_us: u64,
+    begins: bool,
+    read: impl FnOnce(&PeerProgress) -> U,
+) -> Option<U> {
+    let progress = &face.words.progress;
+    let Lend::Lent(mut held) = hold_written(face, Some(Waiter::Link)) else {
+        return None;
+    };
+    let took = taken_by_peer(&mut held).map(|(took, _)| took);
+    if took.is_none() {
+        held.link()?;
+        if begins {
+            progress.rests_anew();
+        }
+    }
+    progress.stands_at(took.unwrap_or_default(), now_us);
+    Some(read(progress))
+}
+
+/// For how long the peer of `face`'s link took nothing of what it was sent, by `now_us`, asked by a
+/// router that holds something the link has no room for; `None` of a face with no link.
+#[cfg(all(feature = "router", wz_peer_progress))]
+pub(super) fn peer_rested_us<
+    L: CoopLinks + 'static,
+    C: ClockSource + 'static,
+    Abi: EngineCallbacks,
+>(
+    face: &DirectFace<L, C, Abi>,
+    now_us: u64,
+) -> Option<u64> {
+    peer_rest(face, now_us, false, |rest| rest.rested_us(now_us))
 }
 
 #[cfg(all(test, any(wz_peer_progress, wz_owes_answers)))]
@@ -23506,9 +23577,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_place_waits))]
             let _turn = self.place_turn();
             match hold_written(face, None) {
-                Lend::Lent(mut held) => {
-                    Some(Self::taken_by_peer(&mut held).map_or(0, |(took, _)| took))
-                }
+                Lend::Lent(mut held) => Some(taken_by_peer(&mut held).map_or(0, |(took, _)| took)),
                 Lend::Held => None,
                 Lend::Empty => Some(0),
             }
@@ -27788,27 +27857,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
-    /// What the peer of the link whose send place is `held` took of what it was sent, a count that
-    /// wraps, and how much more it has still to take: the bytes it acknowledged and those the link's
-    /// stack holds for it yet (`SessionDatagramLink::peer_counts`), or, of a link whose stack counts
-    /// nothing of its peer, the frames the link took for it and the next of them; of a group's, whose
-    /// members acknowledge nothing, what its link took (`GroupTx::taken`). `None` of a link that went.
-    #[cfg(any(wz_peer_progress, wz_owes_answers))]
-    fn taken_by_peer(
-        held: &mut WrittenLink<'_, DirectLock, DirectParts<L, C, Abi>>,
-    ) -> Option<(u32, u32)> {
-        #[cfg(feature = "group")]
-        if let Some(group) = held.tx().and_then(|tx| tx.group()) {
-            return Some((group.taken(), 1));
-        }
-        #[cfg(wz_runtime_link_owes)]
-        if let Some(counts) = held.link()?.facts.fact_peer_counts() {
-            return Some((counts.acked, counts.held));
-        }
-        let wire = held.tx()?.wire()?;
-        Some((wire.actions.frames_numbered(), 1))
-    }
-
     /// Whether the peer of the link at place `at` has taken no whole message since one that may be
     /// dropped was last waited for there in vain (`Self::falls_behind`): such a message, of `bytes`, is
     /// dropped there with no wait where the link has no room. Asked with nothing of the session held, it
@@ -27822,12 +27870,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let progress = &face.words.progress;
         progress.is_marked()
             && match hold_written(face, None) {
-                Lend::Lent(mut held) => {
-                    Self::taken_by_peer(&mut held).is_some_and(|(took, behind)| {
-                        progress.meets(took, behind, bytes);
-                        progress.is_behind(took)
-                    })
-                }
+                Lend::Lent(mut held) => taken_by_peer(&mut held).is_some_and(|(took, behind)| {
+                    progress.meets(took, behind, bytes);
+                    progress.is_behind(took)
+                }),
                 Lend::Held => true,
                 Lend::Empty => false,
             }
@@ -27845,7 +27891,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Lend::Lent(mut held) = hold_written(face, None) else {
             return;
         };
-        if let Some((took, behind)) = Self::taken_by_peer(&mut held) {
+        if let Some((took, behind)) = taken_by_peer(&mut held) {
             face.words.progress.falls_behind(took, behind, bytes);
         }
     }
@@ -27882,7 +27928,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Lend::Lent(mut held) = hold_written(face, None) else {
             return limit_us;
         };
-        let Some((took, behind)) = Self::taken_by_peer(&mut held) else {
+        let Some((took, behind)) = taken_by_peer(&mut held) else {
             return limit_us;
         };
         progress.stands_for_drops_at(took, now_us);
@@ -27924,19 +27970,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_replies_wait)]
         let _turn = self.place_turn();
-        let Lend::Lent(mut held) = hold_written(face, Some(Waiter::Link)) else {
-            return None;
-        };
-        let took = Self::taken_by_peer(&mut held).map(|(took, _)| took);
-        if took.is_none() {
-            held.link()?;
-            if begins {
-                progress.rests_anew();
-            }
-        }
-        progress.stands_at(took.unwrap_or_default(), now_us);
-        // Read once the place is held: another send may have found the peer moved meanwhile.
-        Some(progress.left_us(limit_us, now_us))
+        peer_rest(face, now_us, begins, |rest| rest.left_us(limit_us, now_us))
     }
 
     /// A send that waits for the link at place `at` found its peer at rest by `now_us`, in a session no

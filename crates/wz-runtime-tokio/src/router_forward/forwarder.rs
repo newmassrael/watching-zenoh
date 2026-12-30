@@ -33,7 +33,7 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::wire::RequestOwned;
 use wz_session_core::wire_id::EntityId;
 
-use super::{FaceRouter, HeldRouterQuery, LocalFaceSink, MatchPlane, TokioFace};
+use super::{FaceRouter, HeldRouterQuery, LocalFaceSink, MatchPlane, PublishSends, TokioFace};
 use crate::accept_loop::{DialIntentSender, FaceForwarder};
 use crate::routing_policy::{AutoConnect, WhatAmI, Zid};
 use crate::sync::PlainLocks;
@@ -215,7 +215,7 @@ entry_points! {
         keyexpr: &str,
         payload: &[u8],
         options: &PublishOptions<'_>,
-    ) -> Result<(), PublishError>;
+    ) -> Result<PublishSends, PublishError>;
     fn local_get(&self, request: &RequestOwned);
     fn watch_faces(&self, sink: FaceEventSink) -> u64;
     fn unwatch_faces(&self, id: u64) -> bool;
@@ -284,7 +284,7 @@ entry_points! {
         keyexpr: &str,
         payload: wz_session_core::extshm::ShmSendHandle,
         options: &PublishOptions<'_>,
-    ) -> Result<(), sce_forge_runtime::codec::CodecError>;
+    ) -> Result<PublishSends, sce_forge_runtime::codec::CodecError>;
     #[cfg(feature = "transport-shm")]
     fn has_shm_peer(&self) -> bool;
     #[cfg(feature = "transport-shm")]

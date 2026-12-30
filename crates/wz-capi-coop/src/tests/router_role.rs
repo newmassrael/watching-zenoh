@@ -1428,7 +1428,7 @@ fn a_routing_sessions_filtered_write_goes_to_the_router() {
 /// nothing, reaches no one. A filter addressed to C reads C's subscriber off the router, and one
 /// addressed to D matches nothing. The CONTROL is the same put addressed to no node, which B and
 /// C both hear. Turned red by an addressed put the router routes by its key
-/// (`Session::route_own_put` without `FaceRouter::publish_to`: B hears C's), a publisher's
+/// (`Session::route_own_put` with no `OwnSends::to`: B hears C's), a publisher's
 /// node the router is not handed (`Session::row_node`: B hears the filter's write), or a
 /// filter answered for the other nodes together (`RoutedMatches::declares_at`: the filter
 /// addressed to D matches B's and C's subscribers).
@@ -1526,15 +1526,24 @@ fn payload(n: usize) -> Vec<u8> {
 
 /// `from` puts `payload` on `key` to its links, waiting for room rather than dropping it.
 fn put_blocking(from: &IpEngine, key: &str, payload: &[u8]) {
+    put_riding(from, key, payload, CongestionControl::Block).expect("a put the links carry");
+}
+
+/// What `from` is told of a put of `payload` on `key` to its links, sent under `congestion`.
+fn put_riding(
+    from: &IpEngine,
+    key: &str,
+    payload: &[u8],
+    congestion: CongestionControl,
+) -> Result<usize, wz_capi_port::FanoutError> {
     from.publish_on_wire_all(
         key,
         &WireKey::literal(),
         payload,
         &PublishOptions::put()
             .with_locality(Locality::Remote)
-            .with_congestion_control(CongestionControl::Block),
+            .with_congestion_control(congestion),
     )
-    .expect("a put the links carry");
 }
 
 /// While the hub's face to C has no room, every put B sends reaches D, and none waits for C: the
@@ -1590,6 +1599,260 @@ fn a_face_with_no_room_holds_back_no_leg_to_another_face() {
             "D hears each put once, in order"
         );
     });
+}
+
+/// How many puts longer than a batch B sends while the hub's face to C has no room, and the bytes
+/// of each: together more than the face's link takes, so one of them finds no room partway, and each
+/// more than a lane of [`short_lanes`] holds.
+const LONG_PUTS: usize = 24;
+const LONG_PUT_BYTES: usize = 3_500;
+
+/// The `n`th of the puts longer than a batch, as long as the others.
+fn long_payload(n: usize) -> Vec<u8> {
+    let mut long = vec![0xa5; LONG_PUT_BYTES];
+    long[0] = u8::try_from(n).expect("a test's count");
+    long
+}
+
+/// [`hub_config`] with lanes that hold one batch each, so a put longer than two is a chain no send
+/// that may not wait begins unless its link keeps it (`SessionLinkActions::try_send_network_message_qos`).
+fn short_lanes() -> crate::tests::Stated {
+    hub_config().with(|config| CoopConfig {
+        tx_queue: wz_session_core::session_init_params::TxQueueConf {
+            sizes: [1; wz_session_core::qos::Priority::NUM],
+            ..config.tx_queue
+        },
+        ..config
+    })
+}
+
+/// Puts longer than a batch that B sends while the hub's face to C has no room reach C once it has
+/// some, whole and in the order B sent them: the read that routes each begins its chain on C's link,
+/// which keeps it where a fragment finds no room, and what follows is held behind it. The CONTROLs
+/// are that D, whose face has room, hears each of them, and that C heard none before it had room.
+/// Turned red by a chain sent on with the wait of a send its link has none of
+/// (`CoopFace::send_network_message_qos`), which its link's first want of room loses.
+#[test]
+fn a_chain_to_a_face_with_no_room_goes_on_once_it_has_some() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), short_lanes()));
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        let d = client(&sim, 5, 0xd4, &hub_at);
+        sim.turns_until("the hub to hold B, C and D", || hub.faces_up() == 3);
+        assert_eq!(hub.route_faces(), 3, "the router holds the three faces");
+        let at_c = hearing(&c, KEY);
+        let at_d = hearing(&d, KEY);
+        sim.turns_to_rest();
+        let hub_addr: SocketAddr = hub_at
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("the hub's endpoint names its address");
+        let to_c = sim
+            .dialled_from(host(4), hub_addr)
+            .expect("CONTROL: C dialled the hub");
+        sim.withhold_room(to_c);
+        for n in 0..LONG_PUTS {
+            put_blocking(&b, KEY, &long_payload(n));
+        }
+        sim.turns_until("CONTROL: D to hear every long put", || {
+            at_d.lock().unwrap().len() == LONG_PUTS
+        });
+        assert!(heard(&at_c).is_empty(), "CONTROL: C's link had no room");
+        sim.give_room(to_c);
+        sim.turns_until("C to hear every long put once its face has room", || {
+            at_c.lock().unwrap().len() == LONG_PUTS
+        });
+        assert!(
+            (0..LONG_PUTS).all(|n| at_c.lock().unwrap()[n] == long_payload(n)),
+            "C hears each put whole, in order"
+        );
+    });
+}
+
+/// Puts of the hub's own, longer than a batch and sent to wait for room, reach C whole and in order
+/// though its link has none until some time into them: the session waits for each face's room with
+/// the router's tables let go of, as it does for its links' without a router. The CONTROL is that
+/// the clock reached the time C's room came back at, which only a wait takes it to. Turned red by a
+/// put its router's leg is asked for room once (`Session::owed_legs` without
+/// `Session::until_room`), which is refused with the clock standing still.
+#[test]
+fn the_nodes_own_blocking_puts_wait_for_a_face_with_no_room() {
+    use wz_runtime_coop::ClockSource as _;
+
+    // Well within a put's wait and a link's lease.
+    const ROOM_AFTER_US: u64 = 10_000;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), short_lanes()));
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+        assert_eq!(hub.route_faces(), 1, "the router holds the face");
+        let at_c = hearing(&c, KEY);
+        sim.turns_to_rest();
+        let hub_addr: SocketAddr = hub_at
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("the hub's endpoint names its address");
+        let to_c = sim
+            .dialled_from(host(4), hub_addr)
+            .expect("CONTROL: C dialled the hub");
+        sim.withhold_room(to_c);
+        sim.room_again_at(to_c, sim.clock().now_us().saturating_add(ROOM_AFTER_US));
+        for n in 0..LONG_PUTS {
+            put_blocking(&hub, KEY, &long_payload(n));
+        }
+        assert_eq!(
+            sim.rooms_on_the_clock(),
+            0,
+            "CONTROL: a put waited for C's room"
+        );
+        sim.turns_until("C to hear every long put", || {
+            at_c.lock().unwrap().len() == LONG_PUTS
+        });
+        assert!(
+            (0..LONG_PUTS).all(|n| at_c.lock().unwrap()[n] == long_payload(n)),
+            "C hears each put whole, in order"
+        );
+    });
+}
+
+/// A put of the hub's own that D's link takes and C's has no room for within its wait is told so
+/// where it may not be dropped, each link being owed it, and is answered as sent where it may:
+/// `FanoutError::TookInPart`, as the session answers it with no router. D hears every one of them
+/// either way, and C's link stands, its session keeping a link whose wait is spent. Turned red by
+/// `Session::routed_answer` answering either as the other.
+#[test]
+fn the_nodes_own_put_a_face_never_takes_is_answered_as_it_rides() {
+    use wz_capi_port::FanoutError;
+    // Each put's wait, short of a link's lease in every put together.
+    const WAIT_US: u64 = 20_000;
+    for (congestion, told) in [
+        (CongestionControl::Block, Err(FanoutError::TookInPart)),
+        (CongestionControl::Drop, Ok(0)),
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let keeps = short_lanes().with(|config| CoopConfig {
+                tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                    expiry_keeps_session: true,
+                    wait_before_close_us: WAIT_US,
+                    ..config.tx_queue
+                },
+                ..config
+            });
+            let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), keeps));
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            let d = client(&sim, 5, 0xd4, &hub_at);
+            sim.turns_until("the hub to hold C and D", || hub.faces_up() == 2);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            let at_c = hearing(&c, KEY);
+            let at_d = hearing(&d, KEY);
+            sim.turns_to_rest();
+            let hub_addr: SocketAddr = hub_at
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("the hub's endpoint names its address");
+            let to_c = sim
+                .dialled_from(host(4), hub_addr)
+                .expect("CONTROL: C dialled the hub");
+            sim.withhold_room(to_c);
+            let answers: Vec<_> = (0..LONG_PUTS)
+                .map(|n| put_riding(&hub, KEY, &long_payload(n), congestion))
+                .collect();
+            assert_eq!(answers.last(), Some(&told), "{congestion:?}: {answers:?}");
+            sim.turns_until("D to hear every put", || {
+                at_d.lock().unwrap().len() == LONG_PUTS
+            });
+            assert!(heard(&at_c).is_empty(), "CONTROL: C's link had no room");
+            assert_eq!(hub.faces_up(), 2, "{congestion:?}: C's link stands");
+        });
+    }
+}
+
+/// A put of the hub's own that asks what became of its sends names each face its router picked, by
+/// the node there and what the face's link made of it, whether the put may be dropped or not: C and
+/// D, which declared the key, once each, taken while both have room and C's dropped once its link
+/// has had none for the put's wait. B, which declared nothing, is sent nothing and named nowhere.
+/// The answer beside the report is the one a put with no report has. Turned red by a report the
+/// routed legs do not fill (`Session::owed_legs`), by a put that may be dropped left to the
+/// router's shared bytes (`OwnSends::apart`: none is named), or by a leg given up that is left as
+/// one its link's end cut off (`ReportedLegs::left_waiting`).
+#[cfg(all(feature = "link-report", feature = "query"))]
+#[test]
+fn the_nodes_own_puts_report_names_each_face_its_router_picked() {
+    use wz_capi_port::FanoutError;
+    use wz_session_core::link_report::LinkOutcome;
+    // Each put's wait, short of a link's lease in every put together.
+    const WAIT_US: u64 = 20_000;
+    for (congestion, told) in [
+        (CongestionControl::Block, Err(FanoutError::TookInPart)),
+        (CongestionControl::Drop, Ok(0)),
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let keeps = short_lanes().with(|config| CoopConfig {
+                tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                    expiry_keeps_session: true,
+                    wait_before_close_us: WAIT_US,
+                    ..config.tx_queue
+                },
+                ..config
+            });
+            let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), keeps));
+            let _b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            let d = client(&sim, 5, 0xd4, &hub_at);
+            sim.turns_until("the hub to hold B, C and D", || hub.faces_up() == 3);
+            assert_eq!(hub.route_faces(), 3, "the router holds the three faces");
+            let _at_c = hearing(&c, KEY);
+            let at_d = hearing(&d, KEY);
+            sim.turns_to_rest();
+            let put = |payload: &[u8]| {
+                let report = super::Reported::with_room(4);
+                let sent = hub.publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    payload,
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(congestion)
+                        .with_link_report(&report),
+                );
+                let mut named: Vec<_> = (report.entries().iter())
+                    .map(|entry| (entry.1, entry.2))
+                    .collect();
+                named.sort_by_key(|entry| entry.0 != config_zid(0xc3));
+                (sent, named)
+            };
+            let named = |of_c| {
+                vec![
+                    (config_zid(0xc3), of_c),
+                    (config_zid(0xd4), LinkOutcome::Sent),
+                ]
+            };
+            let case = format!("{congestion:?}, seed {seed:#x}");
+            assert_eq!(put(b"own"), (Ok(0), named(LinkOutcome::Sent)), "{case}");
+            let hub_addr: SocketAddr = hub_at
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("the hub's endpoint names its address");
+            let to_c = sim
+                .dialled_from(host(4), hub_addr)
+                .expect("CONTROL: C dialled the hub");
+            sim.withhold_room(to_c);
+            let puts: Vec<_> = (0..LONG_PUTS).map(|n| put(&long_payload(n))).collect();
+            assert_eq!(
+                puts.last(),
+                Some(&(told, named(LinkOutcome::Dropped))),
+                "{case}: {puts:?}"
+            );
+            sim.turns_until("D to hear every put", || {
+                at_d.lock().unwrap().len() == LONG_PUTS + 1
+            });
+        });
+    }
 }
 
 /// The key C puts on for B to hear, over the face the hub's router holds to B.
@@ -2083,6 +2346,55 @@ fn a_face_the_router_stops_reading_is_read_again_once_the_face_with_no_room_is_c
             gated.hub.router_gated_faces(),
             Some(0),
             "the router reads B again"
+        );
+    });
+}
+
+/// A face whose peer takes a little at a time is kept however old what the router holds for it
+/// grows: C takes the writes that bring it a put or more each four seconds, under the five its hub
+/// waits for a peer that takes nothing, while what waits for it waits three times as long; then C
+/// reads, and hears every put in order. The CONTROL is that C hears more after each write, and not all. Turned red by a router
+/// that closes a destination by the age of what it holds (`FaceRouter::sweep_egress`), by an engine
+/// that tells it nothing of what its peers took (`FaceIo::peer_rested`), or by one that begins a put
+/// longer than a write again at each room, whose first fragment C then hears for ever
+/// (`Offer::chain_sender`).
+#[cfg(wz_peer_progress)]
+#[test]
+fn a_face_that_takes_a_little_at_a_time_is_not_closed_for_the_age_of_what_waits() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut gated = Gated::new(&sim);
+        gated.put_held(&sim);
+        for write in 0..3 {
+            let heard = gated.at_c.lock().unwrap().len();
+            for _ in 0..HELD_TURNS {
+                // A write may carry the link's keep-alive alone, or the rest of a batch.
+                if gated.at_c.lock().unwrap().len() == heard {
+                    super::sim::room_for_one_write(gated.to_c);
+                }
+                sim.turn();
+                sim.advance_ms(HELD_STEP_MS);
+            }
+            assert_eq!(
+                gated.hub.router_destinations_closed(),
+                Some(0),
+                "write {write}, seed {seed:#x}"
+            );
+            let hears = gated.at_c.lock().unwrap().len();
+            assert!(
+                heard < hears && hears < gated.sent,
+                "CONTROL: C heard {heard} then {hears} of {}",
+                gated.sent
+            );
+        }
+        sim.give_room(gated.to_c);
+        sim.turns_until("C to hear every put", || {
+            gated.at_c.lock().unwrap().len() == gated.sent
+        });
+        assert_eq!(
+            *gated.at_c.lock().unwrap(),
+            gated.puts(),
+            "C hears each put once, in order"
         );
     });
 }
@@ -4458,9 +4770,67 @@ mod routed_shared_memory {
 
     /// A buffer of the host's holding [`IN_BUFFER`].
     fn in_buffer() -> Arc<IssuedBuffer> {
-        let mut issued = IssuedBuffer::alloc(IN_BUFFER.len()).expect("the host gives a buffer");
-        issued.write(IN_BUFFER);
+        buffer_of(IN_BUFFER)
+    }
+
+    /// A buffer of the host's holding `bytes`.
+    fn buffer_of(bytes: &[u8]) -> Arc<IssuedBuffer> {
+        let mut issued = IssuedBuffer::alloc(bytes.len()).expect("the host gives a buffer");
+        issued.write(bytes);
         Arc::new(issued)
+    }
+
+    /// Puts of the hub's own whose payloads are buffers of shared memory, longer than a batch and
+    /// sent to wait for room, reach C, which reads none, whole and in order though its link has no
+    /// room until some time into them: such a put waits as one of plain bytes does
+    /// (`super::the_nodes_own_blocking_puts_wait_for_a_face_with_no_room`). The CONTROL is that the
+    /// clock reached the time C's room came back at. Turned red by a put of a buffer sent with the
+    /// router's tables read, which asks its link for room once.
+    #[test]
+    fn the_nodes_own_blocking_puts_of_a_buffer_wait_for_a_face_with_no_room() {
+        use wz_runtime_coop::ClockSource as _;
+
+        // Well within a put's wait and a link's lease.
+        const ROOM_AFTER_US: u64 = 10_000;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) =
+                handed_hub(&sim, sim.open_ip_on(hub_host(), offering(short_lanes())));
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let at_c = hearing(&c, SENT);
+            sim.turns_to_rest();
+            let hub_addr: SocketAddr = hub_at
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("the hub's endpoint names its address");
+            let to_c = sim
+                .dialled_from(host(4), hub_addr)
+                .expect("CONTROL: C dialled the hub");
+            sim.withhold_room(to_c);
+            sim.room_again_at(to_c, sim.clock().now_us().saturating_add(ROOM_AFTER_US));
+            let blocking = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block);
+            for n in 0..LONG_PUTS {
+                let buffer = buffer_of(&long_payload(n)).send_handle();
+                hub.publish_shm_on_wire_all(SENT, &WireKey::literal(), buffer, &blocking)
+                    .unwrap_or_else(|why| panic!("put {n} of a buffer: {why:?}"));
+            }
+            assert_eq!(
+                sim.rooms_on_the_clock(),
+                0,
+                "CONTROL: a put waited for C's room"
+            );
+            sim.turns_until("C to hear every long put", || {
+                at_c.lock().unwrap().len() == LONG_PUTS
+            });
+            assert!(
+                (0..LONG_PUTS).all(|n| at_c.lock().unwrap()[n] == long_payload(n)),
+                "C hears each put whole, in order"
+            );
+        });
     }
 
     /// What B and C kept into `kept` once the world of `sim` rests, and whether the owner of
@@ -4584,7 +4954,7 @@ mod routed_shared_memory {
     /// shared memory, as the buffer's descriptor (while B keeps what it was handed the owner does
     /// not hold the buffer alone), and C, whose face did not, as its bytes. The CONTROL, run first,
     /// is the same put while B offers none, which leaves the owner holding the buffer alone.
-    /// Turned red by a put routed as its bytes (`FaceRouter::publish_shm_with` not taken in
+    /// Turned red by a put routed as its bytes (`FaceRouter::publish_shm_own` not taken in
     /// `Session::route_own_put`: the owner holds it alone), or a descriptor sent to C (C is
     /// handed nothing).
     #[test]
@@ -4609,7 +4979,7 @@ mod routed_shared_memory {
     /// The routing session's put of a buffer of shared memory, addressed to B alone, reaches B as
     /// the buffer's descriptor, B's face having negotiated shared memory, and C not at all. The
     /// CONTROL, run first, is the same put while B offers none, which B is handed as the bytes.
-    /// Turned red by an addressed buffer put routed as its bytes (`FaceRouter::publish_shm_to`
+    /// Turned red by an addressed buffer put routed as its bytes (`FaceRouter::publish_shm_own`
     /// not taken in `Session::route_own_put`: the owner holds the buffer alone), or routed by
     /// its key (C is handed it too).
     #[cfg(feature = "publish-target")]
