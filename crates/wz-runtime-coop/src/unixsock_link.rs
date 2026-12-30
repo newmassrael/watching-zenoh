@@ -161,6 +161,10 @@ mod tests {
     impl FamilySocket for TestSocket {
         type Error = ();
 
+        fn lost_cause_of(_: &()) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
+
         fn write(&self, bytes: &[u8]) -> Result<usize, ()> {
             self.write.borrow_mut().extend(bytes.iter().copied());
             Ok(bytes.len())

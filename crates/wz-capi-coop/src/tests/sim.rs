@@ -512,6 +512,8 @@ struct StreamEnd {
     peer_shut: bool,
     /// The bytes of its writes that reached its peer's stack, which acknowledges each as it comes.
     acked: u32,
+    /// Those whose acknowledgement never came ([`Sim::lose_acknowledgements`]).
+    held: u32,
 }
 
 impl StreamEnd {
@@ -526,6 +528,7 @@ impl StreamEnd {
             shut: false,
             peer_shut: false,
             acked: 0,
+            held: 0,
         }
     }
 
@@ -790,6 +793,9 @@ struct NetState {
     /// it (`Sim::reset_takes_unread`).
     #[cfg(feature = "push")]
     reset_takes_unread: bool,
+    /// Whether no acknowledgement of what a stream writes comes back
+    /// ([`Sim::lose_acknowledgements`]).
+    acknowledgements_lost: bool,
     /// How often a stream was read, whether or not anything waited on it (`Sim::stream_reads`).
     stream_reads: usize,
     /// The stream ends whose next write reaches the other end only in the bytes beside each,
@@ -1700,7 +1706,12 @@ impl NetState {
         }
         let bytes = &bytes[..went];
         if let Some(end) = self.streams.get_mut(&id) {
-            end.acked = end.acked.wrapping_add(went as u32);
+            let count = if self.acknowledgements_lost {
+                &mut end.held
+            } else {
+                &mut end.acked
+            };
+            *count = count.wrapping_add(went as u32);
         }
         if let Some(end) = self.streams.get(&id) {
             if self.recorded_from == Some(end.local.ip()) {
@@ -4589,7 +4600,7 @@ impl StreamSocket for SimStream {
             return None;
         }
         let end = state.streams.get(&self.id);
-        let (acked, held) = (end.map_or(0, |end| end.acked), 0);
+        let (acked, held) = end.map_or((0, 0), |end| (end.acked, end.held));
         #[cfg(wz_owes_answers)]
         let (acked, held) = state
             .full_stack
@@ -4622,7 +4633,8 @@ impl StreamSocket for SimStream {
     // nothing tells elsewhere.
     #[cfg(feature = "push")]
     fn holds_sent(&self) -> bool {
-        !self.net.state().reset_takes_unread
+        let state = self.net.state();
+        !state.reset_takes_unread || state.streams.get(&self.id).is_some_and(|end| end.held != 0)
     }
 
     // A wait on an end that takes no more writes, its own side having shut it or its stream ended,
@@ -7407,6 +7419,19 @@ impl Sim {
     #[cfg(feature = "push")]
     pub(super) fn reset_takes_unread(&self) {
         self.net.state().reset_takes_unread = true;
+    }
+
+    /// From now on what a stream writes reaches its peer, and the peer's stack is heard to acknowledge
+    /// none of it, as over a path that carries one way alone.
+    #[cfg(all(
+        feature = "link-facts",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(super) fn lose_acknowledgements(&self) {
+        self.net.state().acknowledgements_lost = true;
     }
 
     /// The node whose stream end is bound at `at` keeps that socket once the session over it ended,
