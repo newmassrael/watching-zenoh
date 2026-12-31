@@ -7072,6 +7072,33 @@ impl<W: LinkWaits> LinkRooms<W> {
         &self.waits
     }
 
+    /// What a wait for room on the link of the face at place `at` waits on, where it names one.
+    #[cfg(feature = "group")]
+    pub(crate) fn room_of(&self, at: usize) -> Option<WaitOn> {
+        #[cfg(wz_held_waits)]
+        {
+            let place = lock(&self.rooms).places.get(at).copied().flatten();
+            place?.on
+        }
+        #[cfg(not(wz_held_waits))]
+        {
+            let _ = at;
+            None
+        }
+    }
+
+    /// Whether the link whose room `on` names takes bytes now, asked with no wait. One of the
+    /// program's transport that takes none keeps the session's wake, as in a wait.
+    #[cfg(feature = "group")]
+    pub(crate) fn takes_now(&self, on: WaitOn) -> bool {
+        if matches!(on, WaitOn::AppLink(_)) {
+            return self
+                .waits
+                .any_ready(&[wz_runtime_coop::session_drive::LinkWait::room(on)]);
+        }
+        self.waits.wait_room(on, 0)
+    }
+
     /// Make the bell of the sends that sleep in the stack's waits, before any does.
     #[cfg(wz_behind_waiters)]
     pub(crate) fn hang_bell(&mut self) -> Result<(), wz_session_core::link::HeapRefused> {
@@ -17469,6 +17496,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .joins()
                 .filter(move |group| !lent.holds(group.at())),
         );
+        // A full group's room, where another handle than its input's names it.
+        #[cfg(feature = "group")]
+        let others = {
+            let rooms = &self.engine.rooms;
+            others.chain(
+                (groups_of(&self.faces).joins())
+                    .filter(move |group| !lent.holds(group.at()) && group.waits_apart_for_room())
+                    .filter_map(move |group| rooms.room_of(group.at()).map(LinkWait::room)),
+            )
+        };
         #[cfg(not(feature = "group"))]
         let others = core::iter::empty::<LinkWait>();
         // The scouting group the session answers on, after its ports, dials and groups.
@@ -31165,6 +31202,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
+    /// The session's [`SessionApi::declare_matching_filter`].
+    // It counts what a listener on the key does (`Self::declare_matching_listener_in`), and is told
+    // to nobody until one is declared on it: no call of a program's is made here.
+    #[cfg(feature = "key-matching-listener")]
+    pub fn declare_matching_filter(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        locality: Locality,
+    ) -> Result<FilterId, Declined> {
+        let plane = plane_of(plane);
+        if !counts(plane) {
+            return Err(Declined::NotBuilt);
+        }
+        let declared = self.planned_whole("", |core, legs| -> Result<_, Declined> {
+            let filter = tables_mut(&mut core.app).declare_matching_filter(
+                plane,
+                keyexpr,
+                locality.allows_local() && delivers_own(plane, &core.engine.policy),
+                locality.allows_remote(),
+            )?;
+            if let Some(opened) = filter.interest {
+                core.announce(DeclaredRow::of(opened), false, legs);
+            }
+            Ok(filter.handle)
+        });
+        let (declared, at_write) = declared.ok_or(Declined::Closed)?;
+        let filter = declared?;
+        // The close came before its Interest was asked: taken back as a declaration is.
+        if at_write.is_closed() {
+            cold_path();
+            self.undeclare_row(DeclaredRow::of(filter));
+            return Err(Declined::Closed);
+        }
+        Ok(filter.to_bits().get())
+    }
+
     /// The session's [`SessionApi::matching_status`].
     // Read as its listener reads it (`Self::declare_matching_listener_in`): the session's own
     // entities, whatever their origin, where `locality` admits them and the session delivers to
@@ -35083,6 +35157,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         locality: Locality,
     ) -> Result<MatchId, Declined> {
         Session::declare_matching_listener_in(self, plane, keyexpr, sink, locality)
+    }
+
+    #[cfg(feature = "key-matching-listener")]
+    #[inline(always)]
+    fn declare_matching_filter(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        locality: Locality,
+    ) -> Result<FilterId, Declined> {
+        Session::declare_matching_filter(self, plane, keyexpr, locality)
     }
 
     #[cfg(feature = "key-matching-listener")]

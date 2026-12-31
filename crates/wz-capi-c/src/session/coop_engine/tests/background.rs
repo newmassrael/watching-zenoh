@@ -322,6 +322,26 @@ fn background_matching_listeners_end_with_their_entity() {
         );
     }
 
+    // One that sends to its peers alone is answered by its own write filter, which the default's
+    // is not: its listeners stand on that one.
+    // SAFETY: as above, of options this frame wrote.
+    unsafe {
+        let mut options = std::mem::zeroed();
+        crate::publisher::z_publisher_options_default(&mut options);
+        options.allowed_destination = crate::publisher::ZC_LOCALITY_REMOTE;
+        let publisher = super::pair::publisher_under(&session, KEY, &mut options);
+        let loan = crate::publisher::z_publisher_loan(&publisher);
+        stand(
+            &|drops| {
+                moved!(crate::matching::z_closure_matching_status, drops, |moved| {
+                    crate::matching::z_publisher_declare_background_matching_listener(loan, moved)
+                })
+            },
+            &|| undeclare_publisher(std::ptr::read(&publisher)),
+            "publisher to its peers",
+        );
+    }
+
     #[cfg(all(feature = "query", feature = "queryable"))]
     {
         let querier = super::pair::querier_of(&session, KEY);

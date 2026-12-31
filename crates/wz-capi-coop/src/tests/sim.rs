@@ -687,6 +687,10 @@ struct NetState {
     /// The datagrams each group's senders sent, whoever received them (`Sim::sent_to_group`).
     #[cfg(feature = "group")]
     sent_to_groups: BTreeMap<SocketAddr, usize>,
+    /// The datagrams the full sockets that send to each group were offered and refused
+    /// (`Sim::refused_of_group`).
+    #[cfg(feature = "group")]
+    refused_of_groups: BTreeMap<SocketAddr, usize>,
     /// The hosts the resolver of the world answers, each with its addresses in the order it answers
     /// them, behind how many askings it answers with none first (`Sim::name_host_after`).
     named: BTreeMap<String, (usize, Vec<IpAddr>)>,
@@ -4226,6 +4230,10 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
             return true;
         };
         if bytes > sender.fits && self.net.state().group_is_full(sender.group) {
+            uncounted(|| {
+                let mut state = self.net.state();
+                *state.refused_of_groups.entry(sender.group).or_default() += 1;
+            });
             return false;
         }
         uncounted(|| {
@@ -7890,6 +7898,22 @@ impl Sim {
     pub(super) fn sent_to_group(&self, group: SocketAddr) -> usize {
         let state = self.net.state();
         state.sent_to_groups.get(&group).copied().unwrap_or(0)
+    }
+
+    /// The datagrams the sockets that send to `group` refused, full, since the simulation began.
+    #[cfg(all(
+        feature = "group",
+        feature = "link-facts",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "udp-listen",
+        not(feature = "multicast-send-hold")
+    ))]
+    pub(super) fn refused_of_group(&self, group: SocketAddr) -> usize {
+        let state = self.net.state();
+        state.refused_of_groups.get(&group).copied().unwrap_or(0)
     }
 
     /// The times a member began to receive `group`, its first join and each join again.

@@ -223,6 +223,8 @@ impl MissListeners {
 
     /// The row held, retracted: freed with its callback handed back, or marked leaving when a walk
     /// calls it now.
+    // Out of line: a walk that retracts several had it laid out once for each.
+    #[inline(never)]
     fn leave(row: &mut Row) -> MissCallback {
         if row.calling != 0 {
             row.leaving = true;

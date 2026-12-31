@@ -18942,6 +18942,10 @@ layer_c2_cargo_clippy() {
     # an item only they use stands unused in no other form.
     _runci_leg windows-slot-clippy -- \
         _c2_cargo clippy -p wz-runtime-posix --all-features --target x86_64-pc-windows-msvc --all-targets --quiet -- -D warnings
+    # The host's sockets on Android, whose C library the `libc` crate declares less of than Linux's.
+    # Layer C1sp builds them where an NDK is alone; a lint links nothing, so it needs none.
+    _runci_leg android-sockets-clippy -- \
+        _c2_cargo clippy -p wz-runtime-posix --all-features --target aarch64-linux-android --all-targets --quiet -- -D warnings
     _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
         --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
         -- -D warnings
