@@ -75,8 +75,8 @@ fn a_put_kept_out_of_the_groups_place_is_sent_at_the_next_read() {
 /// A droppable put that finds the group's place taken is answered within its one wait however long the
 /// thread that keeps it from the place stands still: with the place in its hands, or given it as it slept
 /// for it and not yet awake. That thread's put stands still after each number of the points it passes. The
-/// droppable put is then sent, told refused or counted lost, once. CONTROL: in some order the place was the
-/// sleeping thread's and the put took it, its own wait over. Turned red by a wait for the place that ends
+/// droppable put is then sent or counted lost, once, and one refused is counted. CONTROL: in some order the
+/// place was the sleeping thread's and the put took it, its own wait over. Turned red by a wait for the place that ends
 /// with the other's take alone (`RawLock::try_lock_for`).
 #[test]
 fn a_put_that_finds_the_groups_place_taken_is_answered_in_its_wait() {
@@ -121,12 +121,10 @@ fn a_put_that_finds_the_groups_place_taken_is_answered_in_its_wait() {
                     .filter(|mark| **mark == 0xd)
                     .count();
                 let lost = member.messages_lost_on_the_books() as usize;
-                let told = usize::from(own == Err(FanoutError::HeldConduit));
-                assert_eq!(
-                    sent + lost.max(told),
-                    1,
-                    "{handed}, {points}: {own:?}, {lost} lost"
-                );
+                let refused = own == Err(FanoutError::HeldConduit);
+                let case = format!("{handed}, {points}: {own:?}, {lost} lost");
+                assert_eq!(sent + lost, 1, "{case}");
+                assert!(own == Ok(0) || refused && lost == 1, "{case}");
                 SessionDrive::close(&*member);
                 let found = member.takes.puts_found_held.load(Ordering::Relaxed);
                 (stood, waited_ns / 1_000, own, found)
