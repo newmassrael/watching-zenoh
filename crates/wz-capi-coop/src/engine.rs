@@ -11274,6 +11274,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
         group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::no_places()
     }
 
+    // Out of line: a member's row and a link's facts are read whole for the one zid they hold.
+    #[inline(never)]
     fn node_at(faces: &FaceTable<Self>, at: usize, sender: u64) -> Option<SessionZid> {
         let Some(row) = wz_session_core::wire_id::sender_tag(sender).checked_sub(1) else {
             return Self::peer_at(faces, at);

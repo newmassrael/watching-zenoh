@@ -255,6 +255,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &role,
             &core.app,
             &core.faces,
+            &LentKeys::from(core.keys),
             #[cfg(feature = "liveliness-to-self")]
             core.engine.config.liveliness_to_self.is_some(),
         );
