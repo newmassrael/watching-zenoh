@@ -1,0 +1,12 @@
+summary = '''
+`zext_interface_call`, of the extension interface (`zext_spi.h`), in a build with `call-cause`: a library of
+the additional features built apart from the core has the core run the body of each function it exports, and
+each call of the core that function makes, as one role of a call, `ZEXT_INTERFACE_CALL_PROGRAM`,
+`ZEXT_INTERFACE_CALL_STEP` or `ZEXT_INTERFACE_CALL_ASIDE`, so `zext_call_get_cause` answers a program of the
+two libraries as it answers one of the one library. Before, a refusal inside such a function was told as the
+program's failure, and the function's own was told not at all. The interface is version 2.1, and
+`zext_pfn_interface_call_t` is the function's type. No function of `zext.h` changes, and a program calls none
+of these. The function, its roles and its two refusals are by the judgment of the owner's delegate of
+2027-01-01, under the owner's standing instruction of 2026-12-31 to take the final form of the ABI.
+'''
+change = "addition"

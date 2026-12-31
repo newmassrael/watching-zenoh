@@ -2033,7 +2033,7 @@ const ASK_NTH: InterestId = (1 << ASK_NTH_BITS) - 1;
 
 /// The id of the `nth` ask the session `own` makes its group.
 pub fn group_ask_id(own: &SessionZid, nth: InterestId) -> InterestId {
-    let asker = crate::text_hash::hash(0, own.as_slice()) as InterestId;
+    let asker = crate::text_hash::hash_apart(0, own.as_slice()) as InterestId;
     GROUP_ASK | asker & !ASK_NTH | nth & ASK_NTH
 }
 
@@ -5229,7 +5229,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             let last_ms = next.at_ms(now_ms, lease_ms).min(now_ms);
             let from_ms = last_ms.saturating_add(NextAsk::pause_ms(next.made(), beat_ms));
             let most_ms = NextAsk::apart_ms(self.members, beat_ms);
-            let drawn = crate::text_hash::hash(now_ms, own.as_slice());
+            let drawn = crate::text_hash::hash_apart(now_ms, own.as_slice());
             let apart_ms = drawn % core::num::NonZeroU64::MIN.saturating_add(most_ms);
             next.set_at(from_ms.max(now_ms).saturating_add(apart_ms), lease_ms);
             next.has(NextAsk::SET, true);

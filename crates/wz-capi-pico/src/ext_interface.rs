@@ -52,7 +52,10 @@ use crate::session::{session_handle, z_loaned_session_t};
 #[cfg(feature = "query")]
 use wz_session_core::limit_binding::Quota;
 
-pub use crate::interface_version::{ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR};
+pub use crate::interface_version::{
+    ZEXT_INTERFACE_CALL_ASIDE, ZEXT_INTERFACE_CALL_PROGRAM, ZEXT_INTERFACE_CALL_STEP,
+    ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR,
+};
 
 /// What `replay_reply_shape` of the session facts says.
 pub type zext_replay_shape_kind_t = u8;
@@ -937,6 +940,45 @@ pub unsafe extern "C" fn zext_interface_run_in_callback(
     })
 }
 
+/// Run `body(context)` on the calling thread as `role` of a call, for the record of why a call failed
+/// (`zext_call_get_cause`), and answer what `body` answered, as it is.
+///
+/// - [`ZEXT_INTERFACE_CALL_PROGRAM`]: `body` is a call the program made. An error it answers is the
+///   thread's last failure, counted once, with the reason a step inside it gave for the same code.
+/// - [`ZEXT_INTERFACE_CALL_STEP`]: `body` calls a function of this library as a step of the program's
+///   call. What it is refused for is no failure of its own; its reason is told where the program's
+///   call answers the same code.
+/// - [`ZEXT_INTERFACE_CALL_ASIDE`]: `body` calls a function of this library whose answer is not the
+///   program's. Its refusal leaves the record as it was.
+///
+/// `Z_ERR_NULL` for no `body` and `Z_EINVAL` for a role that is none of these, each a refusal of the
+/// program's call with nothing run.
+///
+/// A role is no form of [`zext_interface_run_in_callback`]: that one says what waits do inside its
+/// body, and a door's steps are not run as a callback of the program.
+///
+/// # Safety
+/// `body` is null or safe to call with `context`.
+#[cfg(feature = "call-cause")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_interface_call(
+    role: u8,
+    body: Option<unsafe extern "C" fn(context: *mut c_void) -> ZResult>,
+    context: *mut c_void,
+) -> ZResult {
+    let Some(body) = body else {
+        return guarded(|| Z_ERR_NULL);
+    };
+    // SAFETY: the caller's; `body` is a C function, so nothing unwinds out of it into this frame.
+    let run = || unsafe { body(context) };
+    match role {
+        ZEXT_INTERFACE_CALL_PROGRAM => guarded(run),
+        ZEXT_INTERFACE_CALL_STEP => crate::ffi::step(run),
+        ZEXT_INTERFACE_CALL_ASIDE => crate::ffi::aside(run),
+        _ => guarded(|| Z_EINVAL),
+    }
+}
+
 /// A struct that stands for a link over a session of the simulated world.
 #[cfg(all(
     test,
@@ -1810,6 +1852,59 @@ mod tests {
             unsafe { zext_interface_run_in_callback(None, core::ptr::null_mut()) },
             Z_ERR_NULL
         );
+    }
+
+    /// Each role runs its body once with its context and answers what it answered, whatever that is;
+    /// no body and a role that is none of the three run nothing and are the program's refusals.
+    /// Turned red by a role that changes the answer, by a body run for a role this version does not
+    /// know, or by either refusal answered with the other's code.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn a_call_runs_its_body_once_in_each_role_and_in_no_other() {
+        use crate::call_cause::last;
+
+        #[derive(Default)]
+        struct Body {
+            runs: u32,
+            answers: ZResult,
+        }
+        unsafe extern "C" fn body(context: *mut c_void) -> ZResult {
+            let body = &mut *context.cast::<Body>();
+            body.runs += 1;
+            body.answers
+        }
+        wz_session_core::write_failure::in_callback(|| {
+            for role in [
+                ZEXT_INTERFACE_CALL_PROGRAM,
+                ZEXT_INTERFACE_CALL_STEP,
+                ZEXT_INTERFACE_CALL_ASIDE,
+            ] {
+                for answers in [Z_OK, 7, Z_EINVAL] {
+                    let mut asked = Body { runs: 0, answers };
+                    // SAFETY: the body reads the local it is handed, for the call.
+                    let code = unsafe {
+                        zext_interface_call(role, Some(body), core::ptr::addr_of_mut!(asked).cast())
+                    };
+                    assert_eq!((code, asked.runs), (answers, 1), "role {role}");
+                }
+            }
+            let before = last().serial;
+            for role in [3, u8::MAX] {
+                let mut asked = Body::default();
+                // SAFETY: as above.
+                let code = unsafe {
+                    zext_interface_call(role, Some(body), core::ptr::addr_of_mut!(asked).cast())
+                };
+                assert_eq!((code, asked.runs), (Z_EINVAL, 0), "role {role}");
+            }
+            assert_eq!((last().result, last().serial), (Z_EINVAL, before + 2));
+            for role in [ZEXT_INTERFACE_CALL_STEP, u8::MAX] {
+                // SAFETY: no body is named.
+                let code = unsafe { zext_interface_call(role, None, core::ptr::null_mut()) };
+                assert_eq!(code, Z_ERR_NULL, "role {role}");
+            }
+            assert_eq!((last().result, last().serial), (Z_ERR_NULL, before + 4));
+        });
     }
 
     /// A hold outlives the program's own reference and reads the program's time as wrapping

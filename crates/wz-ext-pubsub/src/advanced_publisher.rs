@@ -27,6 +27,8 @@
 use alloc::borrow::Cow;
 #[cfg(any(test, feature = "cache-heap", feature = "transport-shm"))]
 use alloc::sync::Arc;
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 
@@ -1073,27 +1075,27 @@ impl PublisherBlock {
     /// tick says the last sequence number through `send` on the `@adv` key every period, or with a
     /// sporadic beacon only when the number moved, and nothing before a first sample; it reaches
     /// `beacon`, what the beacon is sent on, weakly, and answers `false` once the host let go of
-    /// it, so a job that outlives the publisher is told to stop and sends nothing more.
+    /// it, so a job that outlives the publisher is told to stop and sends nothing more. `send` answers
+    /// whether every link took the beacon, and a sporadic one some link did not is sent again
+    /// ([`BeaconTold`]).
     #[cfg(feature = "ext-pubsub-sample-miss-detection")]
     pub fn beacon_tick<B: Send + Sync + 'static>(
         &self,
         beacon: &Arc<B>,
-        send: fn(&B, &str, &[u8], bool),
+        send: fn(&B, &str, &[u8], bool) -> bool,
     ) -> Option<(Duration, Arc<dyn Fn() -> bool + Send + Sync>)> {
         let (period, sporadic) = self.heartbeat?;
         let seqnum = Arc::clone(self.seqnum.as_ref()?);
         let beacon = Arc::downgrade(beacon);
         let keyexpr = self.adv_keyexpr.clone();
-        let last_emitted = AtomicU32::new(0);
+        let told = BeaconTold::new(sporadic);
         let tick: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
             let Some(beacon) = beacon.upgrade() else {
                 return false;
             };
             let sn = seqnum.load(Ordering::Relaxed);
-            if should_emit_heartbeat(sporadic, sn, last_emitted.load(Ordering::Relaxed))
-                && emit_heartbeat(sn, |payload| send(&beacon, &keyexpr, payload, sporadic))
-            {
-                last_emitted.store(sn, Ordering::Relaxed);
+            if let Some(payload) = heartbeat_payload(sn).filter(|_| told.is_due(sn)) {
+                told.told(sn, send(&beacon, &keyexpr, &payload, sporadic));
             }
             true
         });
@@ -1208,21 +1210,62 @@ pub fn heartbeat_payload(next: u32) -> Option<[u8; 4]> {
     next.checked_sub(1).map(u32::to_le_bytes)
 }
 
+/// What the links of a publisher were told by its heartbeat, for whoever runs its job. A beacon counts
+/// as sent once every link took it, so a sporadic one is said again until each has.
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+pub struct BeaconTold {
+    /// The counter's value the last beacon was made for; where that one or one after it reached not
+    /// every link, the first such one's. 0 before any.
+    next: AtomicU32,
+    /// Whether a link did not take the beacon made for it, nor one since.
+    short: AtomicBool,
+    /// Whether the publisher's heartbeat is the sporadic one.
+    sporadic: bool,
+}
+
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+impl BeaconTold {
+    /// Of a publisher that sent none, of the `sporadic` heartbeat or the periodic one.
+    pub const fn new(sporadic: bool) -> Self {
+        Self {
+            next: AtomicU32::new(0),
+            short: AtomicBool::new(false),
+            sporadic,
+        }
+    }
+
+    /// Whether a run of the job sends the beacon of a counter whose next number is `next`: a sporadic
+    /// one that moved, or that a link is owed still.
+    pub fn is_due(&self, next: u32) -> bool {
+        let moved_alone = self.sporadic && !self.short.load(Ordering::Relaxed);
+        should_emit_heartbeat(moved_alone, next, self.next.load(Ordering::Relaxed))
+    }
+
+    /// The beacon made for `next` was sent, to every link it was owed where `whole`.
+    pub fn told(&self, next: u32, whole: bool) {
+        let was_short = self.short.load(Ordering::Relaxed);
+        // The links that took an earlier number were not told this one: it is due to them still.
+        if !was_short || (whole && next == self.next.load(Ordering::Relaxed)) {
+            self.next.store(next, Ordering::Relaxed);
+        }
+        self.short.store(!whole, Ordering::Relaxed);
+    }
+}
+
 /// What one run of a heartbeat's job sends for a counter whose next number is `next`, when the
-/// last beacon it sent was for `last_sent` (0 before any), under `contract`'s rule: the payload,
-/// or `None` when, `sporadic`, nothing was published since. Before the first sample zenoh's
-/// periodic beacon sends nothing ([`heartbeat_payload`]) and zenoh-pico's sends the number before
-/// 0, `u32::MAX` (`vendor/zenoh-pico/include/zenoh-pico/collections/seqnumber.h` @
+/// links were told `told` of it, under `contract`'s rule: the payload, or `None` where none is due
+/// ([`BeaconTold::is_due`]). Before the first sample zenoh's periodic beacon sends nothing
+/// ([`heartbeat_payload`]) and zenoh-pico's sends the number before 0, `u32::MAX`
+/// (`vendor/zenoh-pico/include/zenoh-pico/collections/seqnumber.h` @
 /// `static inline uint32_t _z_seqnumber_prev(uint32_t current) { return (current == 0u) ? UINT32_MAX : (current - 1u); }`).
 /// For a host that runs the job itself.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
 pub fn heartbeat_due(
     contract: crate::advanced_contract::AdvancedContract,
-    sporadic: bool,
+    told: &BeaconTold,
     next: u32,
-    last_sent: u32,
 ) -> Option<[u8; 4]> {
-    if !should_emit_heartbeat(sporadic, next, last_sent) {
+    if !told.is_due(next) {
         return None;
     }
     match contract.linked() {

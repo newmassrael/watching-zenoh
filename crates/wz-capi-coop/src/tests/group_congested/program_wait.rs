@@ -7,7 +7,7 @@
 //! room counted in datagrams, and the clock the simulated world's: a wait is read to the
 //! microsecond.
 
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{FanoutError, SessionDrive, WireKey};
@@ -39,7 +39,7 @@ use super::{CLOSE_WAIT, DROP_WAIT};
 mod held;
 
 use crate::tests::group_stack::{member_config, GROUP};
-use crate::tests::sim::{each_seed, SeededEntropy, SetClock, Sim};
+use crate::tests::sim::{beside_the_next_withheld_room, each_seed, SeededEntropy, SetClock, Sim};
 use crate::tests::{app_links, client_config, AppLinks, Stated};
 use crate::EngineHold;
 
@@ -58,6 +58,8 @@ struct Stack {
     room: Mutex<usize>,
     link: Mutex<Option<LinkHandle>>,
     took: Mutex<Vec<Vec<u8>>>,
+    /// How many datagrams it was offered and had no room for.
+    refused: AtomicUsize,
 }
 
 struct Port(Arc<Stack>);
@@ -75,6 +77,7 @@ impl AppPort for Port {
         {
             let mut room = self.0.room.lock().unwrap();
             let Some(left) = room.checked_sub(1) else {
+                self.0.refused.fetch_add(1, SeqCst);
                 return ProgramSend::WouldBlock;
             };
             *room = left;
@@ -155,6 +158,7 @@ impl Member {
             room: Mutex::new(usize::MAX),
             link: Mutex::default(),
             took: Mutex::default(),
+            refused: AtomicUsize::new(0),
         });
         let transport =
             AppTransport::over_port(AppLinkTable::new(), Port(Arc::clone(&stack)), thread);
@@ -418,6 +422,77 @@ fn a_put_the_programs_stack_takes_within_its_wait_leaves_once_and_whole() {
                 SessionDrive::close(&*member.engine);
             });
         }
+    }
+}
+
+/// A put that waits for its group's stack bounds no wait at a look, however long it waits, and is
+/// offered to the program no more often for a longer one: the program says when it takes datagrams
+/// again, so nothing is looked for meanwhile. The CONTROL is that it waits. Turned red by a sleep
+/// that names no room of a program's link (`Session::names_group`), or by a bound of a look on one
+/// that does (`LinkRooms::sleep` with no bell).
+#[test]
+fn a_put_never_looks_at_the_programs_full_stack_by_the_clock() {
+    let waits_of = |congestion, wait_us: u64| {
+        let member = Member::stating(
+            3,
+            None,
+            |config| {
+                config.tx_queue.wait_before_drop_us = wait_us;
+                config.tx_queue.wait_before_close_us = wait_us;
+            },
+            |_, _| {},
+        );
+        *member.stack.room.lock().unwrap() = 0;
+        let offers = || member.stack.refused.load(SeqCst);
+        let before = offers();
+        let _ = member.sim.take_waits();
+        let (sent, took_us) = member.put(b"full", congestion);
+        assert!(sent.is_err(), "CONTROL: {congestion:?}, {wait_us} us");
+        assert!(took_us >= wait_us, "CONTROL: waited {took_us} us");
+        let waits = member.sim.take_waits();
+        assert!(
+            waits.iter().sum::<u64>() >= wait_us && !waits.contains(&LOOK_US),
+            "{congestion:?}, {wait_us} us: {waits:?}"
+        );
+        let offered = offers() - before;
+        SessionDrive::close(&*member.engine);
+        offered
+    };
+    for (congestion, _, _) in CLASSES {
+        let short = waits_of(congestion, 10 * LOOK_US);
+        assert_eq!(waits_of(congestion, 100 * LOOK_US), short, "{congestion:?}");
+    }
+}
+
+/// A put that waits for its group's stack leaves as the program says it takes datagrams again, at that
+/// moment of the wait and with the rest of it unspent. CONTROL: what the program says is said inside
+/// the wait. Turned red by a wait the program's word does not end.
+#[test]
+fn a_put_leaves_as_the_program_says_its_stack_has_room() {
+    /// When in the wait the program says so: less than either wait, and at no whole look of it.
+    const SAID_US: u64 = 2 * LOOK_US + LOOK_US / 2;
+    for (congestion, _, _) in CLASSES {
+        each_seed(|seed| {
+            let member = Member::of(seed);
+            *member.stack.room.lock().unwrap() = 0;
+            let took = || member.stack.took.lock().unwrap().len();
+            let before = took();
+            let said = Arc::new(AtomicBool::new(false));
+            beside_the_next_withheld_room({
+                let (stack, transport) = (Arc::clone(&member.stack), member.transport.clone());
+                let (clock, said) = (member.sim.clock(), Arc::clone(&said));
+                move || {
+                    clock.advance_us(SAID_US);
+                    opens(&stack, &transport);
+                    said.store(true, SeqCst);
+                }
+            });
+            let sent = member.put(b"full", congestion);
+            assert!(said.load(SeqCst), "CONTROL: {congestion:?}");
+            assert_eq!(sent, (Ok(0), SAID_US), "{congestion:?}");
+            assert_eq!(took(), before + 1, "{congestion:?}: once");
+            SessionDrive::close(&*member.engine);
+        });
     }
 }
 

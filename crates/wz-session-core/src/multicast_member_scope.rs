@@ -389,7 +389,7 @@ mod tests {
                 table.bind(*id, ()).expect("room for the row");
             }
             table
-                .least(rows.from..=rows.end, &mut |_| true)
+                .least(rows.from..=rows.end, |_| true)
                 .map(|(id, _)| id)
         };
         let mut rows = MemberRows::of(2);

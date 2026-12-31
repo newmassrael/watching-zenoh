@@ -3880,9 +3880,10 @@ mod stock;
 /// group holds no member reaches nobody.
 #[cfg(all(feature = "query", feature = "queryable"))]
 mod asked {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use wz_capi_port::{QueryRow, QueryableSink, Refusal, ReplyCallback, SessionDrive, WireKey};
+    use wz_host_sync::Mutex;
     use wz_session_core::locality::Locality;
     use wz_session_core::query_options::QueryOptions;
     use wz_session_core::query_sink::QueryRef;
@@ -3914,7 +3915,7 @@ mod asked {
 
     impl Drop for Ends {
         fn drop(&mut self) {
-            let mut seen = self.0.lock().unwrap();
+            let mut seen = self.0.lock();
             seen.open -= 1;
             seen.ended = seen.open == 0;
         }
@@ -3990,14 +3991,13 @@ mod asked {
         seen: &SeenByLegs,
     ) -> Result<usize, Refusal> {
         let into = Arc::clone(seen);
-        into.lock().unwrap().open += 1;
+        into.lock().open += 1;
         let ends = Ends(into);
         let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
-            ends.0.lock().unwrap().replies.push((
-                view.kind,
-                view.keyexpr.to_owned(),
-                view.payload.to_vec(),
-            ));
+            ends.0
+                .lock()
+                .replies
+                .push((view.kind, view.keyexpr.to_owned(), view.payload.to_vec()));
         });
         engine.issue_get(
             &wz_capi_port::GetOrder::plain(keyexpr, &WireKey::literal(), of),
@@ -4050,7 +4050,7 @@ mod asked {
             // Alone in the group: the group is owed no Final, so the get asks nobody.
             let (issued, seen) = ask(&first, "demo/group/ask");
             assert_eq!(issued, Ok(0), "a group with no member is asked nothing");
-            assert!(seen.lock().unwrap().replies.is_empty());
+            assert!(seen.lock().replies.is_empty());
 
             let second = turns
                 .open(&network, 2, member_config(2, GROUP))
@@ -4062,9 +4062,9 @@ mod asked {
             // group, long before the deadline would end the leg with a timeout.
             let (issued, seen) = ask(&first, "demo/group/ask");
             assert_eq!(issued, Ok(1), "one leg: the group");
-            turns.until("the leg to end", || seen.lock().unwrap().ended);
+            turns.until("the leg to end", || seen.lock().ended);
             assert_eq!(
-                seen.lock().unwrap().replies,
+                seen.lock().replies,
                 vec![(
                     ReplyKind::Put,
                     "demo/group/ask".to_owned(),
@@ -4109,11 +4109,11 @@ mod asked {
                     })
                     .collect();
                 turns.until("each get to end", || {
-                    asked.iter().all(|(_, seen)| seen.lock().unwrap().ended)
+                    asked.iter().all(|(_, seen)| seen.lock().ended)
                 });
                 let answers: Vec<usize> = asked
                     .iter()
-                    .map(|(_, seen)| seen.lock().unwrap().replies.len())
+                    .map(|(_, seen)| seen.lock().replies.len())
                     .collect();
                 assert_eq!(answers, [1; NODES as usize], "round {round}");
                 for (node, _) in &asked {
@@ -4163,8 +4163,8 @@ mod asked {
                 turns.turn();
                 let (issued, seen) = ask(&node, "demo/q/0");
                 assert_eq!(issued, Ok(1), "{after_ms} ms behind it");
-                turns.until("the get to end", || seen.lock().unwrap().ended);
-                assert_eq!(seen.lock().unwrap().replies.len(), 1, "{after_ms} ms");
+                turns.until("the get to end", || seen.lock().ended);
+                assert_eq!(seen.lock().replies.len(), 1, "{after_ms} ms");
                 SessionDrive::close(&*node);
 
                 #[cfg(feature = "liveliness-get")]
@@ -4178,8 +4178,8 @@ mod asked {
                     let tokens = wz_capi_port::GetOf::tokens(3_000);
                     let issued = ask_of(&*node, "demo/q/0", tokens, None, &seen);
                     assert_eq!(issued, Ok(1), "{after_ms} ms behind it");
-                    turns.until("the get to end", || seen.lock().unwrap().ended);
-                    let told = seen.lock().unwrap().replies.len();
+                    turns.until("the get to end", || seen.lock().ended);
+                    let told = seen.lock().replies.len();
                     assert_eq!(told, 1, "the token, {after_ms} ms");
                     SessionDrive::close(&*node);
                 }
@@ -4245,7 +4245,7 @@ mod asked {
                                 (5 << 1) | 1,
                                 Some(&schema),
                             ));
-                            into.lock().unwrap().push(sent);
+                            into.lock().push(sent);
                         }),
                     ),
                 )
@@ -4255,8 +4255,8 @@ mod asked {
         let answer_to = |keyexpr: &str| {
             let (issued, seen) = ask(&first, keyexpr);
             assert_eq!(issued, Ok(1), "one leg: the group");
-            turns.until("the leg to end", || seen.lock().unwrap().ended);
-            let replies = std::mem::take(&mut seen.lock().unwrap().replies);
+            turns.until("the leg to end", || seen.lock().ended);
+            let replies = std::mem::take(&mut seen.lock().replies);
             replies
                 .into_iter()
                 .map(|(kind, _, payload)| (kind, payload))
@@ -4268,7 +4268,7 @@ mod asked {
             "CONTROL: a schema the wire carries"
         );
         let heard = answer_to("demo/group/past");
-        let made = made.lock().unwrap().clone();
+        let made = made.lock().clone();
         assert_eq!(made.len(), 2, "one reply of each queryable");
         assert_eq!(made[0], Ok(()), "CONTROL: a schema the wire carries");
         if value == UnwritableReply::AnswerErr {
@@ -4331,7 +4331,7 @@ mod asked {
                 Ok(0),
                 "a group is asked nothing its wire cannot carry"
             );
-            assert!(seen.lock().unwrap().ended, "and the get is over");
+            assert!(seen.lock().ended, "and the get is over");
             SessionDrive::close(&*second);
             SessionDrive::close(&*first);
         });
@@ -4393,10 +4393,9 @@ mod asked {
                 opts.timeout_ms = 3_000;
                 let (issued, seen) = ask_with(&first, "demo/group/*", &opts, None);
                 assert!(issued.is_ok(), "{told:?}: {issued:?}");
-                turns.until("the get to end", || seen.lock().unwrap().ended);
+                turns.until("the get to end", || seen.lock().ended);
                 let mut answered: Vec<String> = seen
                     .lock()
-                    .unwrap()
                     .replies
                     .iter()
                     .map(|(_, key, _)| key.clone())
@@ -4430,13 +4429,13 @@ mod asked {
             node: Option<&wz_session_core::session_zid::SessionZid>,
             outcome: wz_session_core::link_report::LinkOutcome,
         ) -> Option<usize> {
-            let mut noted = self.0.lock().unwrap();
+            let mut noted = self.0.lock();
             noted.push((slot, node.copied(), outcome));
             Some(noted.len() - 1)
         }
 
         fn settle(&self, entry: usize, outcome: wz_session_core::link_report::LinkOutcome) {
-            if let Some(noted) = self.0.lock().unwrap().get_mut(entry) {
+            if let Some(noted) = self.0.lock().get_mut(entry) {
                 noted.2 = outcome;
             }
         }
@@ -4509,13 +4508,9 @@ mod asked {
             let opts = opts.with_link_report(&report);
             let (issued, seen) = ask_with(&first, "demo/group/*", &opts, None);
             assert_eq!(issued, Ok(1), "one leg, the group");
-            turns.until("the get to end", || seen.lock().unwrap().ended);
-            assert_eq!(
-                seen.lock().unwrap().replies.len(),
-                2,
-                "CONTROL: both members answer"
-            );
-            let noted = report.0.lock().unwrap().clone();
+            turns.until("the get to end", || seen.lock().ended);
+            assert_eq!(seen.lock().replies.len(), 2, "CONTROL: both members answer");
+            let noted = report.0.lock().clone();
             assert_eq!(noted.len(), 2, "one entry for each member: {noted:?}");
             assert!(
                 noted
@@ -4611,16 +4606,14 @@ mod asked {
                 None,
             );
             assert_eq!(issued, Ok(0), "CONTROL: no fallback, no link: nobody asked");
-            turns.until("the unasked get to end", || seen.lock().unwrap().ended);
-            assert!(seen.lock().unwrap().replies.is_empty());
+            turns.until("the unasked get to end", || seen.lock().ended);
+            assert!(seen.lock().replies.is_empty());
 
             let (issued, seen) = ask(&first, "demo/group/*");
             assert_eq!(issued, Ok(1), "CONTROL: one leg, the group");
-            turns.until("the get to every node to end", || {
-                seen.lock().unwrap().ended
-            });
+            turns.until("the get to every node to end", || seen.lock().ended);
             assert_eq!(
-                seen.lock().unwrap().replies.len(),
+                seen.lock().replies.len(),
                 2,
                 "CONTROL: both members answer a get to every node"
             );
@@ -4632,9 +4625,9 @@ mod asked {
                 None,
             );
             assert_eq!(issued, Ok(1), "one leg: the group that holds the node");
-            turns.until("the fallback's leg to end", || seen.lock().unwrap().ended);
+            turns.until("the fallback's leg to end", || seen.lock().ended);
             assert_eq!(
-                seen.lock().unwrap().replies,
+                seen.lock().replies,
                 vec![(
                     ReplyKind::Put,
                     "demo/group/two".to_owned(),
@@ -4717,7 +4710,6 @@ mod asked {
             let keys = |seen: &SeenByLegs| {
                 let mut keys: Vec<_> = seen
                     .lock()
-                    .unwrap()
                     .replies
                     .iter()
                     .map(|(_, key, _)| key.clone())
@@ -4737,7 +4729,7 @@ mod asked {
                 Ok(1),
                 "CONTROL: one leg, the group that holds the node"
             );
-            turns.until("the node's fallback to end", || seen.lock().unwrap().ended);
+            turns.until("the node's fallback to end", || seen.lock().ended);
             assert_eq!(
                 keys(&seen),
                 vec!["demo/group/two".to_owned()],
@@ -4751,9 +4743,7 @@ mod asked {
                 None,
             );
             assert_eq!(issued, Ok(1), "one leg: the group that holds the node");
-            turns.until("every member's fallback to end", || {
-                seen.lock().unwrap().ended
-            });
+            turns.until("every member's fallback to end", || seen.lock().ended);
             assert_eq!(
                 keys(&seen),
                 vec!["demo/group/three".to_owned(), "demo/group/two".to_owned()],
@@ -4838,16 +4828,16 @@ mod asked {
             );
             assert_eq!(issued, Ok(0), "no leg was issued before the cancel");
             assert!(
-                seen.lock().unwrap().ended,
+                seen.lock().ended,
                 "the cancel let the get's callback go before the call returned"
             );
             assert_eq!(token.active(), 0);
 
             let (issued, later) = ask(&first, "demo/group/later");
             assert_eq!(issued, Ok(1), "CONTROL: one leg, the group");
-            turns.until("the later get to end", || later.lock().unwrap().ended);
+            turns.until("the later get to end", || later.lock().ended);
             assert_eq!(
-                later.lock().unwrap().replies.len(),
+                later.lock().replies.len(),
                 1,
                 "CONTROL: the member answered the later get"
             );
@@ -4860,7 +4850,7 @@ mod asked {
                 1,
                 "the member was asked the later get alone"
             );
-            assert!(seen.lock().unwrap().replies.is_empty());
+            assert!(seen.lock().replies.is_empty());
             SessionDrive::close(&*second);
             SessionDrive::close(&*first);
         });
@@ -4891,8 +4881,8 @@ mod asked {
                 held + 1,
                 "the group's leg held its row's send place once"
             );
-            turns.until("the leg to end", || seen.lock().unwrap().ended);
-            assert_eq!(seen.lock().unwrap().replies.len(), 1, "the member's answer");
+            turns.until("the leg to end", || seen.lock().ended);
+            assert_eq!(seen.lock().replies.len(), 1, "the member's answer");
             SessionDrive::close(&*second);
             SessionDrive::close(&*first);
         });
@@ -4933,9 +4923,9 @@ mod asked {
                 "CONTROL: the hand-out ran inside the issue"
             );
             assert_eq!(issued, Ok(1), "one leg: the group");
-            turns.until("the get to end", || seen.lock().unwrap().ended);
+            turns.until("the get to end", || seen.lock().ended);
             assert_eq!(
-                seen.lock().unwrap().replies,
+                seen.lock().replies,
                 vec![(
                     ReplyKind::Put,
                     "demo/group/ask".to_owned(),
@@ -5005,10 +4995,10 @@ mod asked {
             );
             assert_eq!(issued, Ok(1), "one leg: the group");
             turns.until("the get to end with the staying member's Final", || {
-                seen.lock().unwrap().ended
+                seen.lock().ended
             });
             assert_eq!(
-                seen.lock().unwrap().replies,
+                seen.lock().replies,
                 vec![(
                     ReplyKind::Put,
                     "demo/group/ask".to_owned(),
@@ -5067,15 +5057,15 @@ mod asked {
                 assert_eq!(issued, Ok(1), "{run}: one leg: the group");
                 turns.for_ms(500);
                 assert_eq!(first.group_member_zids().len(), 2, "CONTROL: {run}");
-                assert!(!seen.lock().unwrap().ended, "CONTROL: {run}: owed still");
+                assert!(!seen.lock().ended, "CONTROL: {run}: owed still");
                 if closes {
                     network.unheard.lock().unwrap().clear();
                     SessionDrive::close(&*third);
                 }
                 let end = format!("the get to end with the staying member's Final: {run}");
-                turns.until(&end, || seen.lock().unwrap().ended);
+                turns.until(&end, || seen.lock().ended);
                 assert_eq!(first.group_member_zids(), [vec![2u8; 4]], "{run}");
-                let replies = core::mem::take(&mut seen.lock().unwrap().replies);
+                let replies = core::mem::take(&mut seen.lock().replies);
                 let (cuts, answers): (Vec<_>, Vec<_>) =
                     (replies.into_iter()).partition(|(kind, ..)| *kind == ReplyKind::Err);
                 assert_eq!(
@@ -5146,7 +5136,7 @@ mod asked {
                 let frame = encode_frame_with_response_final(sn, end, true);
                 hand_in(&network, 1, member, &frame);
                 turns.for_ms(1);
-                seen.lock().unwrap().ended
+                seen.lock().ended
             };
             for member in MEMBERS.filter(|member| *member != LEAVES) {
                 assert!(!says(member, 0), "{member}: the last owes yet");
@@ -5157,7 +5147,7 @@ mod asked {
             hand_in(&network, 1, LEAVES, &close[..len]);
             turns.for_ms(5);
             assert_eq!(stand(), MEMBERS.count() - 1, "it left");
-            assert!(seen.lock().unwrap().ended, "none that stands owes");
+            assert!(seen.lock().ended, "none that stands owes");
             SessionDrive::close(&*asker);
         });
     }
@@ -5195,21 +5185,21 @@ mod asked {
                 let (issued, seen) = ask_with(&first, "demo/group/ask", &opts, None);
                 assert_eq!(issued, Ok(1), "one leg: the group");
                 turns.for_ms(300);
-                assert!(!seen.lock().unwrap().ended, "CONTROL: owed still");
-                assert_eq!(seen.lock().unwrap().replies.len(), 1, "CONTROL: answered");
+                assert!(!seen.lock().ended, "CONTROL: owed still");
+                assert_eq!(seen.lock().replies.len(), 1, "CONTROL: answered");
                 seen
             };
             let before = ask();
             hand_in(&network, 1, RESTARTS, &beacon_at(RESTARTS, 2));
             turns.for_ms(100);
-            assert!(!before.lock().unwrap().ended, "CONTROL: it goes on");
+            assert!(!before.lock().ended, "CONTROL: it goes on");
             hand_in(&network, 1, RESTARTS, &beacon(RESTARTS));
             turns.for_ms(100);
-            assert!(before.lock().unwrap().ended, "its life before owes no more");
+            assert!(before.lock().ended, "its life before owes no more");
             let after = ask();
             hand_in(&network, 1, RESTARTS, &beacon(RESTARTS));
             turns.for_ms(100);
-            assert!(!after.lock().unwrap().ended, "its life now does");
+            assert!(!after.lock().ended, "its life now does");
             SessionDrive::close(&*second);
             SessionDrive::close(&*first);
         });
@@ -5326,7 +5316,7 @@ mod asked {
                         && third.group_member_zids().contains(&vec![1u8; 4])
                 },
             );
-            *keeps.lock().unwrap() = Some(third);
+            *keeps.lock() = Some(third);
         }));
         let mut opts = QueryOptions::get();
         opts.allowed_destination = Locality::Remote;
@@ -5334,7 +5324,6 @@ mod asked {
         let issued = ask_into(&first, "demo/group/ask", &opts, None, &seen);
         let third = joined
             .lock()
-            .unwrap()
             .take()
             .expect("CONTROL: the third joined inside the issue");
         assert_eq!(issued, Ok(1), "one leg: the group");
@@ -5343,10 +5332,10 @@ mod asked {
             [&first, &second, &third],
             order,
             &clock,
-            || seen.lock().unwrap().ended,
+            || seen.lock().ended,
         );
         assert_eq!(
-            seen.lock().unwrap().replies,
+            seen.lock().replies,
             vec![(
                 ReplyKind::Put,
                 "demo/group/ask".to_owned(),
@@ -5385,7 +5374,7 @@ mod asked {
                 assert_eq!(*issued, Ok(1), "one leg: the group");
             }
             step_until("every get's end", members.each_ref(), order, &clock, || {
-                asked.iter().all(|(_, seen)| seen.lock().unwrap().ended)
+                asked.iter().all(|(_, seen)| seen.lock().ended)
             });
             for (at, (_, seen)) in asked.iter().enumerate() {
                 assert_eq!(
@@ -5421,7 +5410,7 @@ mod asked {
                     stepped.each_ref(),
                     order,
                     &hook_clock,
-                    || ended.lock().unwrap().ended,
+                    || ended.lock().ended,
                 );
                 for member in &stepped {
                     SessionDrive::step_once(&**member, 0).expect("no read task steps a member");
@@ -5435,7 +5424,7 @@ mod asked {
             );
             assert_eq!(issued, Ok(1), "one leg: the group");
             step_until("the get's end", members.each_ref(), order, &clock, || {
-                seen.lock().unwrap().ended
+                seen.lock().ended
             });
             assert_eq!(
                 answers_of(&seen),
@@ -5516,7 +5505,6 @@ mod asked {
     fn answers_of(seen: &SeenByLegs) -> Vec<usize> {
         let mut from: Vec<usize> = seen
             .lock()
-            .unwrap()
             .replies
             .iter()
             .map(|(_, keyexpr, _)| {
@@ -5611,7 +5599,7 @@ mod asked {
                 // Steps enough for a Final sent past the hold to have reached the first.
                 turns.for_ms(20);
                 assert!(
-                    !seen.lock().unwrap().ended,
+                    !seen.lock().ended,
                     "no Final leaves while the group's place is held"
                 );
                 assert_eq!(
@@ -5629,10 +5617,10 @@ mod asked {
             // Far inside the get's timeout (`ask_under`).
             turns.for_ms(100);
             assert!(
-                seen.lock().unwrap().ended,
+                seen.lock().ended,
                 "the Final ended the leg, not the get's deadline"
             );
-            assert!(seen.lock().unwrap().replies.is_empty(), "a Final alone");
+            assert!(seen.lock().replies.is_empty(), "a Final alone");
             SessionDrive::close(&*second);
             SessionDrive::close(&*first);
         });
@@ -5681,7 +5669,7 @@ mod asked {
                                   _queryable: wz_capi_port::QblId| {
                                 let engine =
                                     reach.upgrade().expect("the session answering its query");
-                                *slot.lock().unwrap() =
+                                *slot.lock() =
                                     engine.keep_query(row).expect("room to keep the query");
                             },
                         ),
@@ -5693,7 +5681,7 @@ mod asked {
             let (issued, seen) = ask(&first, "demo/group/kept");
             assert_eq!(issued, Ok(1), "one leg: the group");
             turns.until("the second's queryable to keep the query", || {
-                kept.lock().unwrap().is_some()
+                kept.lock().is_some()
             });
             // No turn is made until both calls returned: nothing writes the second's datagrams but the
             // call that answers.
@@ -5714,11 +5702,11 @@ mod asked {
                 "CONTROL: a kept query sends nothing of its own accord"
             );
             assert!(
-                !seen.lock().unwrap().ended,
+                !seen.lock().ended,
                 "CONTROL: the leg waits for the kept query's Final"
             );
 
-            let held = kept.lock().unwrap().take().expect("the kept query");
+            let held = kept.lock().take().expect("the kept query");
             second
                 .reply_query(
                     held,
@@ -5744,9 +5732,9 @@ mod asked {
                 after_reply.len() + 1,
                 "the Final is on the group before the release returns"
             );
-            turns.until("the leg to end", || seen.lock().unwrap().ended);
+            turns.until("the leg to end", || seen.lock().ended);
             assert_eq!(
-                seen.lock().unwrap().replies,
+                seen.lock().replies,
                 vec![(
                     ReplyKind::Put,
                     "demo/group/kept".to_owned(),
@@ -13715,8 +13703,8 @@ mod link_slots {
                     let opts = opts.with_links(links).with_link_report(&report);
                     let (issued, seen) = ask_with(&first, ANSWERED, &opts, None);
                     assert_eq!(issued, Ok(1), "one leg, the group: {links:?}");
-                    turns.until("the get to end", || seen.lock().unwrap().ended);
-                    assert_eq!(seen.lock().unwrap().replies.len(), 1, "{links:?}");
+                    turns.until("the get to end", || seen.lock().ended);
+                    assert_eq!(seen.lock().replies.len(), 1, "{links:?}");
                     report.slots()
                 };
                 let named = get(LinkRestriction::Any);

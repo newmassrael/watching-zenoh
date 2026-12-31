@@ -1084,7 +1084,11 @@ impl PicoSessionHandle {
     /// The code a call that steps the session answers with where it finds the session closed: what
     /// `z_open` would have answered, where the open returned before the links
     /// (`link-activation` `at-first-run`) and they did not come up; `closed` for any other close.
-    #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+    #[cfg(any(
+        feature = "session-step",
+        feature = "send-wait",
+        not(feature = "multi-thread")
+    ))]
     #[cold]
     pub(crate) fn closed_code(&self, closed: ZResult) -> ZResult {
         self.drive
