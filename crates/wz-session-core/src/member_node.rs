@@ -114,16 +114,18 @@ impl Iterator for Duties {
 }
 
 /// What the document reads a JOIN and a frame by, from the answer of the documents that judge one.
-pub(crate) fn verdict(life: MemberLife) -> GroupMemberVerdictEnum {
-    match life {
-        MemberLife::Same => GroupMemberVerdictEnum::Same,
-        MemberLife::SameMissed => GroupMemberVerdictEnum::SameMissed,
-        MemberLife::Unknown => GroupMemberVerdictEnum::Unknown,
-        MemberLife::SameSkipped => GroupMemberVerdictEnum::SameSkipped,
-        MemberLife::Other => GroupMemberVerdictEnum::Other,
-        MemberLife::Before => GroupMemberVerdictEnum::Before,
-        MemberLife::UnknownAgain => GroupMemberVerdictEnum::UnknownAgain,
-        MemberLife::UnknownNamed => GroupMemberVerdictEnum::UnknownNamed,
+impl From<MemberLife> for GroupMemberVerdictEnum {
+    fn from(life: MemberLife) -> Self {
+        match life {
+            MemberLife::Same => Self::Same,
+            MemberLife::SameMissed => Self::SameMissed,
+            MemberLife::Unknown => Self::Unknown,
+            MemberLife::SameSkipped => Self::SameSkipped,
+            MemberLife::Other => Self::Other,
+            MemberLife::Before => Self::Before,
+            MemberLife::UnknownAgain => Self::UnknownAgain,
+            MemberLife::UnknownNamed => Self::UnknownNamed,
+        }
     }
 }
 
@@ -191,7 +193,7 @@ mod tests {
         for raw in 0..=u8::MAX {
             let judged = MemberLife::from_underlying(raw);
             assert_eq!(
-                judged.map(|life| verdict(life).sce_name()),
+                judged.map(|life| GroupMemberVerdictEnum::from(life).sce_name()),
                 judged.map(MemberLife::declared_name),
             );
             assert_eq!(
@@ -207,8 +209,8 @@ mod tests {
         assert_eq!(node.give(|_| {}).count(), 0, "a node not met yet has none");
         let met = node.give(|machine| {
             machine.process_node_join_with(crate::group_member::GroupMemberNodeJoinRef {
-                life: verdict(MemberLife::Unknown),
-                was: verdict(MemberLife::Unknown),
+                life: MemberLife::Unknown.into(),
+                was: MemberLife::Unknown.into(),
                 far: false,
             });
         });
