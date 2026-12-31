@@ -330,6 +330,7 @@ pub unsafe extern "C" fn zext_config_get_session_region_size(
     out: *mut usize,
 ) -> ZResult {
     guarded(|| {
+        let _told = crate::ffi::HandsOn;
         // SAFETY: the caller's.
         let block = unsafe { measured(config) }.and_then(|(measure, code)| measure.block(code));
         let bytes = block.map(|block| region_for(block).map(|(bytes, _)| bytes));

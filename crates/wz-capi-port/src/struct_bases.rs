@@ -79,7 +79,7 @@ struct_bases! {
     zext_group_options_t: 16, 16;
     zext_instance_key_t: 32, 32;
     zext_instance_keyer_counts_t: 32, 32;
-    zext_instance_keyer_options_t: 32, 16;
+    zext_instance_keyer_options_t: 16, 8;
     zext_interface_version_t: 16, 12;
     zext_key_set_t: 88, 44;
     zext_keyexpr_options_t: 16, 16;
@@ -95,7 +95,7 @@ struct_bases! {
     zext_matching_links_t: 32, 32;
     zext_memory_t: 48, 24;
     zext_message_entry_t: 40, 32;
-    zext_message_payload_options_t: 40, 20;
+    zext_message_payload_options_t: 24, 12;
     zext_object_pool_class_t: 56, 28;
     zext_object_pool_counts_t: 136, 68;
     zext_object_pool_kind_t: 56, 28;

@@ -465,7 +465,7 @@ impl<'a> KeyCatalogue<'a> {
         let text = self.text;
         let mut start = 0usize;
         self.ends.iter().filter_map(move |&end| {
-            let end = usize::from(end);
+            let end = end as usize;
             text.get(core::mem::replace(&mut start, end)..end)
         })
     }
