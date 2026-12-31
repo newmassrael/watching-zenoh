@@ -3807,6 +3807,11 @@
 "wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286 query" = ""
 "wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286 queryable" = ""
 
+# The wait for what a session sent on a group whose socket is full (`send-wait`).
+"wz-capi-coop:tests::group_congested::send_wait:::47f6eaa3" = "wz-capi-coop|hook|tests::group_congested::send_wait::|"
+"wz-capi-coop:tests::group_congested::send_wait:::47f6eaa3 group" = ""
+"wz-capi-coop:tests::group_congested::send_wait:::47f6eaa3 send-wait" = ""
+
 # A droppable put behind one that waits in the line of a full group for its room, where the line
 # moves on under it on two threads, searched (`model`).
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a" = "wz-capi-coop|hook|tests::group_congested::turns::|"
