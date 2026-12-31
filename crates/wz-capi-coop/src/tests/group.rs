@@ -6611,7 +6611,7 @@ mod alive {
                 };
                 let by_its_own = body.keyexpr.as_option().is_some_and(|key| {
                     let (number, spelt) = id_and_suffix(&key.body);
-                    number != 0 && number != listed.into() && spelt.is_none()
+                    number != 0 && number != listed && spelt.is_none()
                 });
                 ids.extend((!by_its_own).then_some(asked.interest_id));
             });
