@@ -28,7 +28,7 @@ fn a_wait_ends_as_the_group_is_told_what_was_declared() {
     use wz_capi_port::ListenerAsk;
     const TOKEN: &str = "demo/waited/token";
     each_seed(|seed| {
-        let (sim, member) = open_filling(seed);
+        let (sim, member) = open_filling(seed, |_| {});
         sim.spend_idle_waits();
         assert_eq!(waited(&member, GIVEN_MS), Some(0), "CONTROL seed {seed:#x}");
         let mut reader = group_reader();
