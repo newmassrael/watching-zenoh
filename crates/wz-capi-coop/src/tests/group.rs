@@ -6765,6 +6765,11 @@ mod alive {
                     }
                 };
                 joins();
+                // Said as it declares it, which a subscriber that asks for no history hears.
+                let token = fx::declare_envelope_decl_token(fx::decl_token(4, 0, Some(SHARED)));
+                let token = encode_frame_with_declare(0, fx::stamped(token), true);
+                hand_in(&network, 1, MEMBER, &token);
+                next[0].set(1);
                 answers(asked()[0], true);
                 beats();
                 assert_eq!(
@@ -7187,8 +7192,10 @@ mod alive {
     }
 
     /// An answer that names a key by a number its member was not heard to say the key of is no whole
-    /// one: the member is asked again at its next JOIN, and its token is told once it is named by its
-    /// key. The CONTROL is an answer that names the key, after which nothing is asked. Turned red by
+    /// one: the member is asked again at its next JOIN, to say its tokens again ahead of the rest, and
+    /// its token is told once it is named by its key. One that reads that ask is asked but once, and one
+    /// that does not, as zenoh-pico, once more, for the tokens that stand. The CONTROL is an answer that
+    /// names the key, after which nothing is asked. Turned red by
     /// a Final read as the end of a whole answer though a key of it is unknown
     /// (`GroupNotes::note_unread`). Run under each seed of `SEEDS`.
     #[test]
@@ -7196,7 +7203,8 @@ mod alive {
         use LivelinessSampleKind::Put;
         const MEMBER: u8 = 9;
         each_seed(|seed| {
-            for by_number in [false, true] {
+            for (by_number, reads) in [(false, false), (true, true), (true, false)] {
+                let case = format!("by a number {by_number}, reads {reads}");
                 let turns = Turns::new(seed);
                 let network = Arc::new(Network::default());
                 let session = turns
@@ -7223,7 +7231,24 @@ mod alive {
                     assert_eq!(taken(&heard), [], "nothing is told of a key unknown");
                     hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, 2));
                     turns.until("the ask past the number", || asked().len() == 1);
-                    answer(&network, MEMBER, asked()[0], 2, &[(4, SHARED)])
+                    let again = again_asks_of(&network, 1);
+                    assert_eq!(again.len(), 1, "ahead of it, {case}");
+                    if reads {
+                        let token =
+                            fx::declare_envelope_decl_token(fx::decl_token(4, 0, Some(SHARED)));
+                        let token = encode_frame_with_declare(2, fx::stamped(token), true);
+                        hand_in(&network, 1, MEMBER, &token);
+                        let after = answer(&network, MEMBER, again[0], 3, &[]);
+                        answer(&network, MEMBER, asked()[0], after, &[])
+                    } else {
+                        let after = answer(&network, MEMBER, asked()[0], 2, &[]);
+                        turns.for_ms(BEAT_MS);
+                        assert_eq!(taken(&heard), [], "CONTROL: {case}");
+                        let states = u8::try_from(after).unwrap();
+                        hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, states));
+                        turns.until("the ask for the tokens", || asked().len() == 2);
+                        answer(&network, MEMBER, asked()[1], after, &[(4, SHARED)])
+                    }
                 } else {
                     answer(&network, MEMBER, ask, 0, &[(4, SHARED)])
                 };
@@ -7233,8 +7258,9 @@ mod alive {
                     turns.for_ms(BEAT_MS);
                     hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, after));
                 }
-                assert_eq!(taken(&heard), [(Put, SHARED.to_owned())], "{by_number}");
-                assert_eq!(asked().len(), usize::from(by_number), "asked no more");
+                assert_eq!(taken(&heard), [(Put, SHARED.to_owned())], "{case}");
+                let asks = usize::from(by_number) + usize::from(by_number && !reads);
+                assert_eq!(asked().len(), asks, "asked no more, {case}");
                 SessionDrive::close(&*session);
             }
         });

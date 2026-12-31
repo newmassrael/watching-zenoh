@@ -945,7 +945,8 @@ fn what_a_member_heard_again_declared_is_there_again_within_a_lease() {
 enum Met {
     /// It said its token before the session joined.
     First,
-    /// It starts again past its lease, or within it, with another token.
+    /// It starts again past its lease, having sent more than the life before had, or within it, with
+    /// another token.
     Lost,
     Restarts,
     /// It goes on at another address, all it holds with it.
@@ -954,8 +955,8 @@ enum Met {
 
 /// A node let go of that starts again, the token it says as it opens lost, one begun again within its
 /// lease and one met at another address are asked for their tokens as long as they are not heard to
-/// answer, and what each holds is told there soon after it can hear. One met first is asked by the subscriber's own history alone, once. What the
-/// life before said ends with that life and is never told there again; what a node said at another
+/// answer, and what each holds is told there soon after it can hear. So is one met first, which the
+/// subscriber's own history asks. What the life before said ends with that life and is never told there again; what a node said at another
 /// address and goes on holding stands, or, where that address's lease ended before the node answered,
 /// is told gone by it and there by the answer. Turned red by an ask made a number of times
 /// (`AskAgain::APART`), by the rows of a life that is over told there (`DirectSink::name_as_beside`), or
@@ -985,8 +986,9 @@ fn what_a_node_holds_is_asked_for_until_it_answers() {
                     }
                     let held = 1 + usize::from(met == Met::Lost);
                     assert_eq!(world.takes_told().len(), held, "CONTROL: {met:?}");
-                    // What it said past its first JOIN is lost.
-                    node.next = u64::from(met == Met::Lost);
+                    // What it said past its first JOIN is lost: its token and one datagram more, or
+                    // its JOIN would state what the life before did.
+                    node.next = if met == Met::Lost { 2 } else { 0 };
                 }
                 match met {
                     Met::First => {}
@@ -1004,8 +1006,7 @@ fn what_a_node_holds_is_asked_for_until_it_answers() {
                 let gone = of(Delete, OLD);
                 let soon = |at: &[u64]| matches!(at, [at] if *at <= answered);
                 let right = match met {
-                    Met::First if deaf == Deaf::For(0) => soon(&old) && gone.is_empty(),
-                    Met::First => told.is_empty(),
+                    Met::First => soon(&old) && gone.is_empty(),
                     Met::Lost => old.is_empty() && gone.is_empty() && soon(&new),
                     Met::Restarts => old.is_empty() && gone.len() == 1 && soon(&new),
                     Met::Moves if told.is_empty() => answered >= SOON_MS,
