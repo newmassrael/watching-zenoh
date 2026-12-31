@@ -490,6 +490,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     ) -> Judged {
         let seat = home.and_then(|home| self.seat(home));
         let last = row.is_some_and(|row| self.is_met_last(row));
+        let since = seat
+            .filter(|_| !last)
+            .map(|seat| usize::from(seat.last.get()));
         let held = Held {
             life: seat.map(|seat| seat.node.life.get()),
             last,
@@ -497,6 +500,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 .and_then(|row| self.peers.get(row))
                 .and_then(PeerSlot::numbers),
             was: seat.and_then(|seat| seat.was()).filter(|_| last),
+            since: since
+                .and_then(|row| self.peers.get(row))
+                .and_then(PeerSlot::numbers),
         };
         judge_join(said, sent, ring, held)
     }
@@ -909,6 +915,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             last,
             numbers: before,
             was: seat.was(),
+            since: None,
         };
         let Judged { life, was } =
             judge_frame(sn::from_wire(head.sn), slot.rx.gates().ring(), held);
