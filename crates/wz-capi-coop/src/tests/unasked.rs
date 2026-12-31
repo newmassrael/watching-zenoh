@@ -171,7 +171,7 @@ impl World {
                     wait_before_drop_us: WAIT_US,
                     no_progress_us: None,
                     expiry_keeps_session: true,
-                    ..config.tx_queue
+                    ..super::one_batch_a_lane(config.tx_queue)
                 }),
                 ..config
             })
