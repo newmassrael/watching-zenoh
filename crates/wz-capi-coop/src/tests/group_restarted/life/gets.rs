@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What a get waits for of a node that says its life.
+
+use super::*;
+use crate::tests::group_start::{get, Heard};
+
+/// A get and a liveliness get of the session's, on the key of the node's token, which only an end the
+/// node says or its going ends within the test.
+fn gets(world: &Hears) -> [Heard; 2] {
+    const WAITS_MS: u32 = 60_000;
+    let mut opts = wz_session_core::query_options::QueryOptions::get();
+    opts.allowed_destination = wz_session_core::locality::Locality::Remote;
+    opts.timeout_ms = WAITS_MS;
+    [
+        wz_capi_port::GetOf::Query(opts.ask()),
+        wz_capi_port::GetOf::tokens(WAITS_MS),
+    ]
+    .map(|of| get(&world.session, OLD, of))
+}
+
+fn over(gets: &[Heard; 2]) -> [bool; 2] {
+    gets.each_ref().map(|heard| heard.lock().unwrap().1)
+}
+
+/// The gets a node left unanswered end with the JOIN of its next life, wherever that comes from: the life
+/// that heard them is over, and the next never heard them. The CONTROLs are the same life's next JOIN,
+/// behind which they are owed still, and the gets asked of the next life. Turned red by a get left to the
+/// lease of the address the life before had, or to its own time.
+#[test]
+fn a_get_is_owed_nothing_by_a_life_that_is_over() {
+    let mut wrong = Vec::new();
+    for at in [OLD_AT, NEW_AT] {
+        let (mut world, mut node) = settled_one(true);
+        node.deaf = true;
+        let before = gets(&world);
+        world.passes(SOON_MS);
+        node.beacons(&world);
+        world.passes(SOON_MS);
+        assert_eq!(over(&before), [false; 2], "CONTROL: {at}: owed still");
+        node.starts_again(at);
+        node.beacons(&world);
+        world.passes(SOON_MS);
+        let after = gets(&world);
+        world.passes(SOON_MS);
+        assert_eq!(over(&after), [false; 2], "CONTROL: {at}: of its life now");
+        if over(&before) != [true; 2] {
+            wrong.push((at, over(&before)));
+        }
+        SessionDrive::close(&*world.session);
+    }
+    assert!(
+        wrong.is_empty(),
+        "a get, and one of the tokens, over: {wrong:?}"
+    );
+}
