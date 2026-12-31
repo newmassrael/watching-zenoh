@@ -5957,16 +5957,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     // An answer that may have to wait for the running call of its get, or a Declare for that of a
-    // declaration watch, with no room to: left where its link holds it (`left`).
-    #[cfg(wz_leaves_answers)]
+    // declaration watch, with no room to: left where its link holds it (`left`). What may answer the
+    // close of a session that is closed is the close's to hear, on the link that was asked.
     #[inline(always)]
     fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {
+        if wz_session_core::network_message::may_end_a_close(head) {
+            #[cfg(feature = "group")]
+            if self.group.is_some() {
+                return false;
+            }
+            return self.engine.shut().is_some();
+        }
         #[cfg(wz_leaves_declares)]
         if self.leaves_declare(head) {
             cold_path();
             return true;
         }
-        self.leaves_behind(head, wire)
+        #[cfg(wz_leaves_answers)]
+        let leaves = self.leaves_behind(head, wire);
+        #[cfg(not(wz_leaves_answers))]
+        let leaves = {
+            let _ = wire;
+            false
+        };
+        leaves
     }
 
     // Handed to the session's queryables as its read would have handed it, and to nothing else of
