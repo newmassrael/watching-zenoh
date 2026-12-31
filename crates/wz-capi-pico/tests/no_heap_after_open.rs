@@ -8564,22 +8564,30 @@ fn leaked_region(bytes: usize) -> *mut u8 {
     region
 }
 
-/// The short region the probe of `region_bytes` hands each open it reads.
+/// The short region the probe of `size_the_regions` hands each open, which so binds and dials nothing.
 #[cfg(feature = "object-pool-region")]
 #[cfg(feature = "link-tcp")]
 static SHORT_REGION: AtomicUsize = AtomicUsize::new(0);
 
-/// The bytes of the probe's short region: its head and a little arena no session fits in.
+/// The bytes of the probe's short region, which no session fits in.
 #[cfg(feature = "object-pool-region")]
 #[cfg(feature = "link-tcp")]
-const SHORT_REGION_BYTES: usize =
-    wz_capi_pico::session_region::ZEXT_SESSION_REGION_HEAD_BYTES + 1024;
+const SHORT_REGION_BYTES: usize = 1024;
 
-/// Hand a config the probe's short region.
+/// Read what the session of a config takes of a region into the regions' bytes, where it is the most
+/// so far, and hand the config the probe's short region.
 #[cfg(feature = "object-pool-region")]
 #[cfg(feature = "link-tcp")]
 unsafe fn in_the_short_region(config: &mut wz_capi_pico::z_owned_config_t) {
-    use wz_capi_pico::session_region::zext_config_set_session_region;
+    use wz_capi_pico::session_region::{
+        zext_config_get_session_region_size, zext_config_set_session_region,
+    };
+    let mut bytes = 0;
+    assert_eq!(
+        zext_config_get_session_region_size(wz_capi_pico::z_config_loan(config), &mut bytes),
+        Z_OK
+    );
+    REGION_BYTES.fetch_max(bytes, Ordering::SeqCst);
     assert_eq!(
         zext_config_set_session_region(
             wz_capi_pico::z_config_loan_mut(config),
@@ -8591,38 +8599,23 @@ unsafe fn in_the_short_region(config: &mut wz_capi_pico::z_owned_config_t) {
     );
 }
 
-/// What a session of the region pair asks of its region: the most an open of either side over the
-/// pipe asked of a region too short, which refuses it having bound and dialled nothing. Read over
-/// the pipe, as the pair opens: an arena over the program's transport holds the queues of each link
+/// What a session of the region pair asks of its region, into the regions' bytes: the most the config
+/// of either side over the pipe takes. Read over the pipe, as the pair opens: an arena over the program's transport holds the queues of each link
 /// it may take, so one that listens there asks many times what one over the system's sockets does.
 #[cfg(feature = "object-pool-region")]
 #[cfg(feature = "link-tcp")]
-unsafe fn region_bytes() -> usize {
-    use wz_capi_pico::session_region::{
-        zext_session_region_get_state, zext_session_region_state_t,
-    };
+unsafe fn size_the_regions() -> usize {
+    REGION_BYTES.store(0, Ordering::SeqCst);
     let short = leaked_region(SHORT_REGION_BYTES);
     SHORT_REGION.store(short as usize, Ordering::SeqCst);
-    [pipe_pair::Side::Listening, pipe_pair::Side::Dialling]
-        .into_iter()
-        .map(|side| {
-            assert_eq!(
-                pipe_pair::open_answer(side, in_the_short_region),
-                wz_capi_pico::result::Z_EINVAL,
-                "the {side:?} session's arena asks more than a short region holds"
-            );
-            let mut state = zext_session_region_state_t {
-                struct_size: std::mem::size_of::<zext_session_region_state_t>(),
-                ..Default::default()
-            };
-            assert_eq!(
-                zext_session_region_get_state(short.cast(), &mut state),
-                Z_OK
-            );
-            state.asked_bytes
-        })
-        .max()
-        .expect("two sides")
+    for side in [pipe_pair::Side::Listening, pipe_pair::Side::Dialling] {
+        assert_eq!(
+            pipe_pair::open_answer(side, in_the_short_region),
+            wz_capi_pico::result::Z_EINVAL,
+            "the {side:?} session's arena asks more than a short region holds"
+        );
+    }
+    REGION_BYTES.load(Ordering::SeqCst)
 }
 
 /// Hand a config of the region pair the next of the regions.
@@ -8646,8 +8639,7 @@ unsafe fn in_the_next_region(config: &mut wz_capi_pico::z_owned_config_t) {
 #[cfg(feature = "object-pool-region")]
 #[cfg(feature = "link-tcp")]
 unsafe fn open_in_regions() -> Pair {
-    let bytes = region_bytes();
-    REGION_BYTES.store(bytes, Ordering::SeqCst);
+    let bytes = size_the_regions();
     for region in &REGIONS {
         region.store(leaked_region(bytes) as usize, Ordering::SeqCst);
     }

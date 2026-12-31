@@ -5,27 +5,27 @@
 //!
 //! A config may name a region of the program's memory (`zext_config_set_session_region`); the session
 //! opened from it reserves its one arena there in place of the build's memory (the system's pages
-//! on a host, the heap on an image). The library keeps its record of the region in the region's
-//! first [`ZEXT_SESSION_REGION_HEAD_BYTES`]: whether a session holds it, what the last open asked
-//! of it and what a session's arena holds of it now. So the record is the region's own, needs no
-//! memory of the library's, and a program reads it by the region's address
-//! (`zext_session_region_get_state`).
+//! on a host, the heap on an image). While an open or a session holds a region, the library's record
+//! of it lies in the region's head ([`RegionHead`]) and is linked to the records of the other regions
+//! held ([`HELD`]), so the records need no memory of the library's but the first one's address. What a
+//! region holds before it is taken is never read: whether a region is held is asked of the list, and
+//! a program may hand over memory with anything in it.
 //!
-//! A region starts at any address: its head lies at the first address on
-//! [`ZEXT_SESSION_REGION_ALIGN`] from there ([`head_from`]), the same whoever asks and whenever, so the
-//! record is found again by the region's address alone and what the alignment skips is never read.
+//! A region starts at any address: its head lies at the first address on the record's alignment from
+//! there, and what the alignment skips is neither read nor written.
 //!
 //! The region is the session's from its open until its arena is given back, when the session and
-//! every entity of it are dropped; one open at a time holds it, a second refused while it does.
-//! An open whose arena does not fit is refused with `Z_EINVAL`, having bound and dialled nothing,
-//! and the bytes it asked are left in the record. A program asks what a config's session takes before
-//! it (`zext_config_get_session_region_size`).
+//! every entity of it are dropped. One open at a time holds a byte: an open over a region that
+//! shares one with a region held is refused, wherever the two start.
+//! An open whose arena does not fit is refused with `Z_EINVAL`, having bound and dialled nothing.
+//! A program asks what a config's session takes before it (`zext_config_get_session_region_size`).
 
 use core::alloc::Layout;
+use core::cell::UnsafeCell;
 use core::ffi::c_void;
-use core::mem::size_of;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+
+use wz_platform::sync::ThreadsLock;
 
 use crate::abi::z_loaned_config_t;
 use crate::config::stating;
@@ -35,27 +35,11 @@ use crate::open_measure::measured;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::sized::Out;
 
-/// The alignment a region's head lies on; no longer asked of its base.
-pub const ZEXT_SESSION_REGION_ALIGN: usize = 16;
-/// The bytes from a region's first address on [`ZEXT_SESSION_REGION_ALIGN`] that hold the library's
-/// record of it; the arena lies after them.
-pub const ZEXT_SESSION_REGION_HEAD_BYTES: usize = 64;
+/// What a region's record takes of it, and the alignment it lies on.
+const HEAD: Layout = Layout::new::<RegionHead>();
 
 /// The bytes a region's head may take of it, wherever it starts.
-const HEAD_ANYWHERE_BYTES: usize = match headed(Layout::new::<()>()) {
-    Some(head) => Lent::told(head),
-    None => usize::MAX,
-};
-
-/// The record's mark: a head the library wrote holds it with the bits below, one never named is
-/// all zero.
-const MARK: usize = 0x5752_4700;
-/// An open is under way over the region, from its claim until it ends, opened or refused.
-const OPEN: usize = 1;
-/// A session's arena lies in the region, from its reserve until it is given back.
-const ARENA: usize = 2;
-/// What the open under way asked last is more than the region's bytes.
-const SHORT: usize = 4;
+const HEAD_ANYWHERE_BYTES: usize = Lent::told(HEAD);
 
 /// The bytes of a region that holds `block` after its head wherever it starts, and the alignment the
 /// library lays the two on in it: what [`RegionHead`] asks of a region. `None` past the address space.
@@ -69,12 +53,12 @@ pub(crate) const fn region_for(block: Layout) -> Option<(usize, usize)> {
 /// A region's head with `block` after it, from an address on the stricter of their alignments.
 /// `None` past the address space.
 const fn headed(block: Layout) -> Option<Layout> {
-    let align = if block.align() > ZEXT_SESSION_REGION_ALIGN {
+    let align = if block.align() > HEAD.align() {
         block.align()
     } else {
-        ZEXT_SESSION_REGION_ALIGN
+        HEAD.align()
     };
-    let Some(bytes) = ZEXT_SESSION_REGION_HEAD_BYTES.checked_add(block.size()) else {
+    let Some(bytes) = HEAD.size().checked_add(block.size()) else {
         return None;
     };
     match Layout::from_size_align(bytes, align) {
@@ -83,136 +67,124 @@ const fn headed(block: Layout) -> Option<Layout> {
     }
 }
 
-/// Where the head of the region at `base` lies: its first address on [`ZEXT_SESSION_REGION_ALIGN`],
-/// which the region's address alone says. `None` for a null `base`.
-fn head_from(base: *const c_void) -> Option<NonNull<u8>> {
-    Lent::on(ZEXT_SESSION_REGION_ALIGN, base.cast_mut())
-}
-
-/// The library's record of a region, in its head.
-#[repr(C)]
-pub(crate) struct RegionHead {
-    /// [`MARK`] with [`OPEN`], [`ARENA`] and [`SHORT`]: the region is free when none is set. Each
-    /// changes by one atomic step, so an arena given back while its open is still ending, or an
-    /// open ending while its arena lives on, leaves the other's bit as it is.
-    tag: AtomicUsize,
+/// What the library keeps of a region an open or a session holds.
+struct Held {
+    /// The next region of [`HELD`].
+    next: Option<&'static RegionHead>,
+    /// The region's first address, by the program's own pointer, which reaches the whole region: the
+    /// arena's block is lent from it.
+    base: NonNull<c_void>,
     /// The bytes of the region, the head among them, as the open that holds it stated them.
-    len: AtomicUsize,
-    /// What the last open asked of the region, the head among its bytes, fit or not.
-    asked: AtomicUsize,
-    /// What a session's arena holds of the region, the head among its bytes; 0 when none does.
-    held: AtomicUsize,
-    /// The head's first byte by the program's own pointer, which reaches the whole region: the arena's
-    /// block is lent from it.
-    origin: AtomicPtr<u8>,
+    len: usize,
+    /// What the open asked last of the region, the head among its bytes, fit or not; 0 before it.
+    asked: usize,
+    /// What a session's arena takes of the region, the head among its bytes, from its reserve until
+    /// it is given back; 0 for none.
+    arena: usize,
+    /// The open that took the region is under way.
+    opening: bool,
 }
 
-const _: () = assert!(
-    size_of::<RegionHead>() <= ZEXT_SESSION_REGION_HEAD_BYTES
-        && core::mem::align_of::<RegionHead>() <= ZEXT_SESSION_REGION_ALIGN,
-    "the record lies in the head"
-);
+impl Held {
+    /// Whether the region shares a byte with the `len` bytes at `base`.
+    fn meets(&self, base: *const c_void, len: usize) -> bool {
+        let (ours, theirs) = (self.base.as_ptr() as usize, base as usize);
+        ours < theirs.saturating_add(len) && theirs < ours.saturating_add(self.len)
+    }
 
-/// Whether every byte of the head at `base` is zero, read a word at a time through atomics, as
-/// the record's own words are read, so a record another open is writing is never read torn.
-///
-/// # Safety
-/// `head` is a region's ([`head_from`]): on [`ZEXT_SESSION_REGION_ALIGN`], with
-/// [`ZEXT_SESSION_REGION_HEAD_BYTES`] readable bytes.
-unsafe fn head_is_zero(head: NonNull<u8>) -> bool {
-    const WORDS: usize = ZEXT_SESSION_REGION_HEAD_BYTES / size_of::<usize>();
-    let words = head.as_ptr().cast_const().cast::<AtomicUsize>();
-    (0..WORDS).all(|at| {
-        // SAFETY: the caller's: word `at` lies in the head, aligned for a word.
-        unsafe { &*words.add(at) }.load(Ordering::Acquire) == 0
-    })
+    /// What is held of the region now: an open under way holds the record alone until its arena
+    /// lies there.
+    fn bytes(&self) -> usize {
+        self.arena.max(HEAD_ANYWHERE_BYTES)
+    }
 }
 
-/// Why a region is not one the library may use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NotARegion {
-    /// A null base.
-    Null,
-    /// A head that holds no record of the library's.
-    NoRecord,
-}
+/// The library's record of a region, in its head from the open that takes the region until both that
+/// open has ended and the session's arena is given back. Reached under [`HELD`]'s lock alone.
+#[repr(transparent)]
+pub(crate) struct RegionHead(UnsafeCell<Held>);
 
-impl NotARegion {
-    fn code(self) -> ZResult {
-        match self {
-            Self::Null => Z_ERR_NULL,
-            Self::NoRecord => Z_EINVAL,
+// SAFETY: what the cell holds is read and written under `HELD`'s lock alone.
+unsafe impl Sync for RegionHead {}
+
+/// The regions held, each by its record in its own head: the first of them.
+struct HeldRegions(Option<&'static RegionHead>);
+
+/// Every region an open or a session of the process holds. The program's own threads reach it beside
+/// the library's calls (`zext_session_region_get_state` names no session), so its lock keeps threads
+/// out in a build of one thread too.
+static HELD: ThreadsLock<HeldRegions> = ThreadsLock::new(HeldRegions(None));
+
+impl HeldRegions {
+    /// The first region held that `is` says yes of, and what `of` reads of it.
+    fn find<R>(&self, is: impl Fn(&Held) -> bool, of: impl FnOnce(&Held) -> R) -> Option<R> {
+        let mut at = self.0;
+        while let Some(head) = at {
+            // SAFETY: under the list's lock, which a borrow of the list is.
+            let held = unsafe { &*head.0.get() };
+            if is(held) {
+                return Some(of(held));
+            }
+            at = held.next;
+        }
+        None
+    }
+
+    /// Take `gone`, a region of the list, out of it.
+    fn unlink(&mut self, gone: &RegionHead) {
+        let mut at = &mut self.0;
+        while let Some(head) = *at {
+            // SAFETY: under the list's lock, which a borrow of the list is; each record is borrowed once,
+            // as the walk comes to it.
+            let next = unsafe { &mut (*head.0.get()).next };
+            if core::ptr::eq(head, gone) {
+                *at = *next;
+                return;
+            }
+            at = next;
         }
     }
 }
 
 impl RegionHead {
-    /// The record of the region at `base`, whose head holds one of the library's; a head whose every byte is zero is
-    /// taken as a free record when `adopt`, and as none otherwise. A head of the program's whose
-    /// mark word alone is zero is not adopted: the record's other words would be the program's
-    /// bytes read as what an open asked and what an arena holds.
-    ///
-    /// # Safety
-    /// `base` is null or the start of a region that holds its head ([`head_from`]), which the
-    /// program leaves to the library for as long as the program uses the
-    /// region with it.
-    unsafe fn at(base: *const c_void, adopt: bool) -> Result<&'static Self, NotARegion> {
-        let at = head_from(base).ok_or(NotARegion::Null)?;
-        // SAFETY: the caller's: the head is the library's, on the record's alignment.
-        let head = unsafe { at.cast::<Self>().as_ref() };
-        // SAFETY: as above, the head's bytes are readable and aligned for a word.
-        if adopt && unsafe { head_is_zero(at) } {
-            // A head that is still zero is taken as a free record; a record is left as it is.
-            let _ = head
-                .tag
-                .compare_exchange(0, MARK, Ordering::AcqRel, Ordering::Acquire);
-        }
-        if head.tag.load(Ordering::Acquire) & !(OPEN | ARENA | SHORT) == MARK {
-            Ok(head)
-        } else {
-            Err(NotARegion::NoRecord)
-        }
-    }
-
-    /// Take the region whose head `origin` is for one open, stating its `len`: `None` while
-    /// another open or a session holds it.
-    fn claim(&'static self, origin: NonNull<u8>, len: usize) -> Option<RegionClaim> {
-        self.tag
-            .compare_exchange(MARK, MARK | OPEN, Ordering::AcqRel, Ordering::Acquire)
-            .ok()?;
-        self.origin.store(origin.as_ptr(), Ordering::Release);
-        self.len.store(len, Ordering::Release);
-        Some(RegionClaim { head: self })
+    /// Read or change the record, and let the region go once nothing holds it: from then on it is the
+    /// program's, and its record is not reached again.
+    fn with<R>(&self, change: impl FnOnce(&mut Held) -> R) -> R {
+        HELD.with(|regions| {
+            let (answer, free) = {
+                // SAFETY: under the lock; the borrow ends before the list is walked.
+                let held = unsafe { &mut *self.0.get() };
+                let answer = change(held);
+                (answer, !held.opening && held.arena == 0)
+            };
+            if free {
+                regions.unlink(self);
+            }
+            answer
+        })
     }
 }
 
 impl wz_capi_coop::arena::ArenaMemory for RegionHead {
     /// The bytes after the head, aligned as `layout` asks, when the region would hold them wherever
-    /// it started and an open has claimed it; what that took of the region is recorded either way.
+    /// it started and no arena lies there. Asked by the open that holds the region.
     fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
         let whole = headed(layout)?;
         let asked = Lent::told(whole);
-        self.asked.store(asked, Ordering::Release);
-        self.tag.fetch_and(!SHORT, Ordering::AcqRel);
-        if asked > self.len.load(Ordering::Acquire) {
-            self.tag.fetch_or(SHORT, Ordering::AcqRel);
-            return None;
-        }
-        self.tag
-            .compare_exchange(
-                MARK | OPEN,
-                MARK | OPEN | ARENA,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .ok()?;
-        self.held.store(asked, Ordering::Release);
-        let origin = self.origin.load(Ordering::Acquire);
-        let past = origin.wrapping_add(ZEXT_SESSION_REGION_HEAD_BYTES);
-        // The region's `asked` bytes hold `whole` from any address on, and so `layout` from the
-        // first address past the head on its alignment: memory the program handed over until the
-        // arena is given back.
-        Lent::on(whole.align(), past.cast())
+        self.with(|held| {
+            held.asked = asked;
+            if asked > held.len || held.arena != 0 {
+                return None;
+            }
+            let head = Lent::on(HEAD.align(), held.base.as_ptr())?;
+            // The region's `asked` bytes hold `whole` from any address on, and so `layout` from the
+            // first address past the head on its alignment: memory the program handed over until the
+            // arena is given back.
+            let past = head.as_ptr().wrapping_add(HEAD.size());
+            let block = Lent::on(whole.align(), past.cast())?;
+            held.arena = asked;
+            Some(block)
+        })
     }
 
     // The region is the program's again once the session and every entity of it are dropped.
@@ -223,8 +195,7 @@ impl wz_capi_coop::arena::ArenaMemory for RegionHead {
     }
 
     unsafe fn release(&self, _base: NonNull<u8>, _layout: Layout) {
-        self.held.store(0, Ordering::Release);
-        self.tag.fetch_and(!ARENA, Ordering::AcqRel);
+        self.with(|held| held.arena = 0);
     }
 }
 
@@ -236,7 +207,7 @@ pub(crate) struct RegionClaim {
 
 impl Drop for RegionClaim {
     fn drop(&mut self) {
-        self.head.tag.fetch_and(!(OPEN | SHORT), Ordering::AcqRel);
+        self.head.with(|held| held.opening = false);
     }
 }
 
@@ -244,9 +215,8 @@ impl RegionClaim {
     /// The code of an open refused for want of the region's bytes, told with how many it lacks;
     /// `None` for one the region did not refuse.
     pub(crate) fn short(&self) -> Option<ZResult> {
-        let of = |word: &AtomicUsize| word.load(Ordering::Acquire);
-        (of(&self.head.tag) & SHORT != 0)
-            .then(|| crate::ffi::short_storage(of(&self.head.asked), of(&self.head.len)))
+        let (asked, len) = self.head.with(|held| (held.asked, held.len));
+        (asked > len).then(|| crate::ffi::short_storage(asked, len))
     }
 }
 
@@ -261,42 +231,64 @@ pub(crate) fn region_held() -> ZResult {
     Z_EINVAL
 }
 
-/// A region a config names (`zext_config_set_session_region`).
+/// A region a config names (`zext_config_set_session_region`), long enough for a head wherever it
+/// starts.
 #[derive(Clone, Copy)]
 pub(crate) struct SessionRegion {
-    head: &'static RegionHead,
-    /// The head's first byte, by the program's own pointer ([`RegionHead::origin`]).
-    origin: NonNull<u8>,
-    /// The bytes of the region, from the address the program handed it at.
+    base: NonNull<c_void>,
     len: usize,
 }
 
 // SAFETY: the region is the program's memory handed to the library (`zext_config_set_session_region`),
-// reached through the record's atomics and, for the arena's block, by the one open that claims it.
+// reached by the one open that claims it.
 unsafe impl Send for SessionRegion {}
-// SAFETY: as for `Send`: a shared region is read only through the record's atomics.
+// SAFETY: as for `Send`: a shared region is an address and a length.
 unsafe impl Sync for SessionRegion {}
 
 impl SessionRegion {
+    /// Take the region for one open: `None` while another open or a session holds a byte of it.
+    fn hold(self) -> Option<RegionClaim> {
+        let head = Lent::on(HEAD.align(), self.base.as_ptr())?.cast::<RegionHead>();
+        HELD.with(|regions| {
+            let met = regions.find(|held| held.meets(self.base.as_ptr(), self.len), |_| ());
+            if met.is_some() {
+                return None;
+            }
+            let record = RegionHead(UnsafeCell::new(Held {
+                next: regions.0,
+                base: self.base,
+                len: self.len,
+                asked: 0,
+                arena: 0,
+                opening: true,
+            }));
+            // SAFETY: the config door's caller left the region to the library, which holds none of its
+            // bytes yet; the region holds a head wherever it starts, and this one is on its alignment.
+            let head = unsafe {
+                head.write(record);
+                head.as_ref()
+            };
+            regions.0 = Some(head);
+            Some(RegionClaim { head })
+        })
+    }
+
     /// The memory the open's arena is reserved from, the region taken for that open: `None`
-    /// while another open or a session holds it.
+    /// while another open or a session holds a byte of it.
     pub(crate) fn claim(self) -> Option<(wz_capi_coop::arena::AnyMemory, RegionClaim)> {
-        let claim = self.head.claim(self.origin, self.len)?;
-        Some((wz_capi_coop::arena::AnyMemory::of(self.head), claim))
+        let claim = self.hold()?;
+        Some((wz_capi_coop::arena::AnyMemory::of(claim.head), claim))
     }
 }
 
 /// The session opened from `config` reserves its arena in the `len` bytes at `base`, any address,
-/// after the library's record of the region in its head, the `ZEXT_SESSION_REGION_HEAD_BYTES` from its
-/// first address on `ZEXT_SESSION_REGION_ALIGN`. A second call replaces the first. `Z_OK`;
-/// `Z_ERR_NULL` for a NULL config or base; `Z_EINVAL` for a `len` that a head may fill, or a head
-/// that is neither zero nor a record of the library's; `ZEXT_ERR_UNSUPPORTED` on the tokio engine, whose session
-/// lies in no arena.
+/// after the library's record of the region; what the bytes hold is not read. A second call replaces
+/// the first. `Z_OK`; `Z_ERR_NULL` for a NULL config or base; `Z_EINVAL` for a `len` the record may
+/// fill; `ZEXT_ERR_UNSUPPORTED` on the tokio engine, whose session lies in no arena.
 ///
 /// # Safety
 /// `config` is null or a loaned config. `base` is null or the start of `len` writable bytes the
-/// program leaves to the library from this call: the head for as long as it reads the region's
-/// record, the rest while a session's arena holds it.
+/// program leaves to the library while an open from the config, or its session, holds them.
 #[no_mangle]
 pub unsafe extern "C" fn zext_config_set_session_region(
     config: *mut z_loaned_config_t,
@@ -304,13 +296,11 @@ pub unsafe extern "C" fn zext_config_set_session_region(
     len: usize,
 ) -> ZResult {
     stating(config, |state| {
-        let origin = head_from(base).ok_or(Z_ERR_NULL)?;
+        let base = NonNull::new(base).ok_or(Z_ERR_NULL)?;
         if len <= HEAD_ANYWHERE_BYTES {
             return Err(crate::ffi::short_storage(HEAD_ANYWHERE_BYTES + 1, len));
         }
-        // The caller's: `len` bytes at `base`, past the head wherever they start.
-        let head = RegionHead::at(base, true).map_err(|refused| refused.code())?;
-        state.region = Some(SessionRegion { head, origin, len });
+        state.region = Some(SessionRegion { base, len });
         Ok(())
     })
 }
@@ -339,7 +329,7 @@ pub unsafe extern "C" fn zext_config_get_session_region_size(
     })
 }
 
-/// The library's record of the region at `base`, as `zext_session_region_get_state` reports it, into
+/// What is held of the region at `base`, as `zext_session_region_get_state` reports it, into
 /// a struct the program sized (`crate::sized`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -347,24 +337,20 @@ pub struct zext_session_region_state_t {
     /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
-    /// What the last open over the region asked of it, the head among its bytes, fit or not.
-    pub asked_bytes: usize,
-    /// What a session's arena holds of the region now, the head among its bytes; 0 when it is
-    /// the program's again.
+    /// What an open under way or a session holds of the region now, the library's record among its
+    /// bytes; 0 when the region is the program's.
     pub held_bytes: usize,
 }
 
 // SAFETY: `#[repr(C)]` with `struct_size` first.
 crate::sized::sized_out!(unsafe zext_session_region_state_t);
 
-/// The library's record of the region at `base`, in `out`. `Z_OK`; `Z_ERR_NULL` for a NULL
-/// argument; `Z_EINVAL` for a `struct_size` short of the base, or a head that holds no record of the
-/// library's. A refusal writes nothing.
+/// What is held of the region `base` lies in, in `out`; memory no open and no session holds is the
+/// program's, and nothing is held of it, whatever lies there. `Z_OK`; `Z_ERR_NULL` for a NULL
+/// argument; `Z_EINVAL` for a `struct_size` short of the base. A refusal writes nothing.
 ///
 /// # Safety
-/// `base` is null or a region a config was handed (`zext_config_set_session_region`), or readable bytes
-/// that hold a head wherever they start; `out` is null or a struct of
-/// `struct_size` writable bytes.
+/// `base` is any address, never read; `out` is null or a struct of `struct_size` writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_session_region_get_state(
     base: *const c_void,
@@ -375,15 +361,13 @@ pub unsafe extern "C" fn zext_session_region_get_state(
             Ok(out) => out,
             Err(code) => return code,
         };
-        // SAFETY: the caller's.
-        let head = match unsafe { RegionHead::at(base, false) } {
-            Ok(head) => head,
-            Err(refused) => return refused.code(),
-        };
+        if base.is_null() {
+            return Z_ERR_NULL;
+        }
+        let held = HELD.with(|regions| regions.find(|held| held.meets(base, 1), Held::bytes));
         out.put(&zext_session_region_state_t {
             struct_size: 0,
-            asked_bytes: head.asked.load(Ordering::Acquire),
-            held_bytes: head.held.load(Ordering::Acquire),
+            held_bytes: held.unwrap_or(0),
         });
         Z_OK
     })
@@ -401,6 +385,33 @@ mod tests {
         alloc::boxed::Box::leak(alloc::boxed::Box::new(Region([0; 1024])))
     }
 
+    /// What a program's memory holds before the library is handed it.
+    const LEFT: u8 = 0xA5;
+
+    /// The `len` bytes from `from` of a region of its own that holds [`LEFT`] throughout.
+    fn filled(from: usize, len: usize) -> SessionRegion {
+        let memory = core::ptr::from_mut(region()).cast::<u8>();
+        // SAFETY: a leaked region of the test's.
+        unsafe { memory.write_bytes(LEFT, size_of::<Region>()) };
+        SessionRegion {
+            base: NonNull::new(memory.wrapping_add(from).cast()).expect("a region"),
+            len,
+        }
+    }
+
+    /// The bytes of `region`, read one by one through the pointer the library was handed.
+    fn bytes(region: SessionRegion, at: core::ops::Range<usize>) -> impl Iterator<Item = u8> {
+        let base = region.base.as_ptr().cast::<u8>();
+        // SAFETY: `at` lies in the test's region, which no other thread reaches.
+        at.map(move |at| unsafe { base.add(at).read() })
+    }
+
+    /// What is held of the region `at` bytes into `region`.
+    fn held(region: SessionRegion, at: usize) -> usize {
+        let base = region.base.as_ptr().cast::<u8>().wrapping_add(at);
+        state(base.cast()).expect("an address").held_bytes
+    }
+
     fn state(base: *const c_void) -> Result<zext_session_region_state_t, ZResult> {
         let mut out = zext_session_region_state_t {
             struct_size: size_of::<zext_session_region_state_t>(),
@@ -413,13 +424,19 @@ mod tests {
         }
     }
 
-    /// A region never named holds no record, and the state door refuses a NULL argument, a short
-    /// struct. Turned red by a head of zeros read as a record.
+    /// Memory no session holds is the program's whatever lies in it, and the state door refuses a
+    /// NULL argument and a short struct. Turned red by a door that reads the memory it is asked of.
     #[test]
-    fn a_region_never_named_has_no_record_to_read() {
-        let memory = region();
-        let base = core::ptr::from_mut(memory).cast::<c_void>().cast_const();
-        assert_eq!(state(base), Err(Z_EINVAL));
+    fn nothing_is_held_of_memory_the_library_was_never_handed() {
+        let region = filled(0, size_of::<Region>());
+        let base = region.base.as_ptr().cast_const();
+        assert_eq!(
+            state(base),
+            Ok(zext_session_region_state_t {
+                struct_size: size_of::<zext_session_region_state_t>(),
+                held_bytes: 0,
+            })
+        );
         assert_eq!(state(core::ptr::null()), Err(Z_ERR_NULL));
         // SAFETY: null is the case the door refuses.
         assert_eq!(
@@ -465,212 +482,150 @@ mod tests {
         assert_eq!(size(&config), (refused, 0));
     }
 
-    /// The config door refuses a NULL config or base, a length a head may fill and a head that is neither zero nor a record, and leaves such a head as it was; a
-    /// region it takes holds a free record. Turned red by a head of the program's overwritten.
+    /// The config door refuses a NULL config or base and a length a head may fill, and takes any other
+    /// memory, whatever lies in it, which it neither writes nor holds: that is the open's. Turned red by
+    /// a door that asks the memory to be zero, or writes a record before an open.
     #[test]
-    fn the_config_door_takes_only_a_region_the_library_may_use() {
+    fn the_config_door_takes_memory_with_anything_in_it() {
         let mut cfg: crate::abi::z_owned_config_t = unsafe { core::mem::zeroed() };
+        let region = filled(0, size_of::<Region>());
+        let base = region.base.as_ptr();
         // SAFETY: each pointer is live or the null case the door refuses.
         unsafe {
             assert_eq!(crate::z_config_default(&mut cfg), Z_OK);
             let config = crate::z_config_loan_mut(&mut cfg);
-            let memory = region();
-            let base = core::ptr::from_mut(memory).cast::<c_void>();
-            let len = size_of::<Region>();
-            assert_eq!(
-                zext_config_set_session_region(core::ptr::null_mut(), base, len),
-                Z_ERR_NULL
-            );
-            assert_eq!(
-                zext_config_set_session_region(config, core::ptr::null_mut(), len),
-                Z_ERR_NULL
-            );
-            {
-                assert_eq!(
-                    zext_config_set_session_region(config, base, HEAD_ANYWHERE_BYTES),
-                    Z_EINVAL
-                );
-                let foreign = region();
-                foreign.0[0] = 0x7F;
-                let foreign_base = core::ptr::from_mut(foreign).cast::<c_void>();
-                assert_eq!(
-                    zext_config_set_session_region(config, foreign_base, len),
-                    Z_EINVAL
-                );
-                assert_eq!(
-                    foreign.0[0], 0x7F,
-                    "a head of the program's is left as it was"
-                );
-                assert_eq!(zext_config_set_session_region(config, base, len), Z_OK);
-                assert_eq!(
-                    state(base.cast_const()),
-                    Ok(zext_session_region_state_t {
-                        struct_size: size_of::<zext_session_region_state_t>(),
-                        asked_bytes: 0,
-                        held_bytes: 0,
-                    })
-                );
-                assert_eq!(
-                    zext_config_set_session_region(config, base, len),
-                    Z_OK,
-                    "a second call over the record replaces the first"
-                );
-            }
-            crate::z_config_drop(crate::z_config_move(&mut cfg));
-        }
-    }
-
-    /// A head whose mark word is zero and whose other bytes are not is the program's and not a
-    /// zero head: the config door refuses it and leaves it as it was, and the state door finds no
-    /// record in it, whether the byte that is set lies in the record's words or past them in the
-    /// head. The CONTROL is the same region with that byte zero, which the door takes. Turned red
-    /// by an adoption that reads the mark word alone, which took the program's bytes as the
-    /// record's.
-    #[test]
-    fn a_head_zero_in_its_mark_word_alone_is_not_taken() {
-        let mut cfg: crate::abi::z_owned_config_t = unsafe { core::mem::zeroed() };
-        // SAFETY: `cfg` is writable; each region is live, aligned and longer than the head.
-        unsafe {
-            assert_eq!(crate::z_config_default(&mut cfg), Z_OK);
-            let config = crate::z_config_loan_mut(&mut cfg);
-            let len = size_of::<Region>();
-            for set in [
-                size_of::<usize>(),
-                2 * size_of::<usize>(),
-                ZEXT_SESSION_REGION_HEAD_BYTES - 1,
+            for (config, base, len, answer) in [
+                (core::ptr::null_mut(), base, region.len, Z_ERR_NULL),
+                (config, core::ptr::null_mut(), region.len, Z_ERR_NULL),
+                (config, base, HEAD_ANYWHERE_BYTES, Z_EINVAL),
+                (config, base, HEAD_ANYWHERE_BYTES + 1, Z_OK),
+                (config, base, region.len, Z_OK),
             ] {
-                let memory = region();
-                memory.0[set] = 0x5A;
-                let base = core::ptr::from_mut(memory).cast::<c_void>();
                 assert_eq!(
                     zext_config_set_session_region(config, base, len),
-                    Z_EINVAL,
-                    "a head with byte {set} set"
-                );
-                assert_eq!(
-                    memory.0[set], 0x5A,
-                    "a head of the program's is left as it was"
-                );
-                assert!(
-                    memory.0[..size_of::<usize>()].iter().all(|&b| b == 0),
-                    "no mark was written over byte {set}'s head"
-                );
-                assert_eq!(state(base.cast_const()), Err(Z_EINVAL));
-                // Through the region's pointer: a write by its name would end the pointer the
-                // door is handed again below.
-                base.cast::<u8>().add(set).write(0);
-                assert_eq!(
-                    zext_config_set_session_region(config, base, len),
-                    Z_OK,
-                    "CONTROL: the same head zero is taken"
+                    answer,
+                    "{len} bytes"
                 );
             }
             crate::z_config_drop(crate::z_config_move(&mut cfg));
         }
+        assert!(bytes(region, 0..region.len).all(|byte| byte == LEFT));
+        assert_eq!(held(region, 0), 0);
     }
 
-    /// A region starts at any address, and its record is found again from that address alone: the
-    /// bytes before the head are neither read nor written, a second config of the same address meets
-    /// the first one's record, and an arena asks the same of it from every one, lies in what it
-    /// asked and is refused a byte less. Turned red by a head read where the region starts, a place
-    /// that hangs on more than the address, or bytes asked that do.
+    /// A region starts at any address with anything in it, and an arena asks the same of it from every
+    /// one, lies in what it asked and is refused a byte less; the bytes before the head are left as they
+    /// were. Turned red by a head laid where the region starts, or bytes asked that hang on the address.
     #[test]
-    fn a_region_is_found_again_wherever_it_starts() {
+    fn a_region_holds_what_an_arena_asks_wherever_it_starts() {
         use wz_capi_coop::arena::ArenaMemory;
         let arena = Layout::from_size_align(256, 64).expect("a layout");
         let asked = Lent::told(headed(arena).expect("a layout"));
-        for from in 0..ZEXT_SESSION_REGION_ALIGN {
-            let mut cfg: crate::abi::z_owned_config_t = unsafe { core::mem::zeroed() };
-            let memory = region();
-            memory.0.fill(0xA5);
-            let start = core::ptr::from_mut(memory).cast::<u8>().wrapping_add(from);
-            let skipped = from.next_multiple_of(ZEXT_SESSION_REGION_ALIGN) - from;
-            // SAFETY: the head and the bytes around it lie in the region, which is leaked.
-            unsafe {
-                start
-                    .add(skipped)
-                    .write_bytes(0, ZEXT_SESSION_REGION_HEAD_BYTES);
-                assert_eq!(crate::z_config_default(&mut cfg), Z_OK);
-                let config = crate::z_config_loan_mut(&mut cfg);
-                for named in 0..2 {
-                    let set = zext_config_set_session_region(config, start.cast(), asked);
-                    assert_eq!(set, Z_OK, "from {from}, named {named}");
-                }
-                crate::z_config_drop(crate::z_config_move(&mut cfg));
-
-                let base = start.cast::<c_void>().cast_const();
-                let head = RegionHead::at(base, false).expect("the record the door made");
-                let origin = head_from(base).expect("not null");
-                for (len, fits) in [(asked - 1, false), (asked, true)] {
-                    let claim = head.claim(origin, len).expect("a free region");
-                    let block = head.reserve(arena);
-                    assert_eq!(
-                        state(base).expect("found").asked_bytes,
-                        asked,
-                        "from {from}"
-                    );
-                    assert_eq!(block.is_some(), fits, "{len} bytes from {from}");
-                    let Some(block) = block else { continue };
-                    let again = RegionHead::at(base, true).expect("found again");
-                    assert!(again.claim(origin, len).is_none(), "held, from {from}");
-                    let at = block.as_ptr() as usize - start as usize;
-                    assert!((block.as_ptr() as usize).is_multiple_of(64));
-                    assert!(at >= skipped + ZEXT_SESSION_REGION_HEAD_BYTES && at + 256 <= asked);
-                    head.release(block, arena);
-                    drop(claim);
-                }
-                assert!(
-                    (0..skipped).all(|at| start.add(at).read() == 0xA5),
-                    "what the alignment skips is the program's, from {from}"
+        for from in 0..16 {
+            for (len, fits) in [(asked - 1, false), (asked, true)] {
+                let region = filled(from, len);
+                let start = region.base.as_ptr() as usize;
+                let skipped = start.next_multiple_of(HEAD.align()) - start;
+                let claim = region.hold().expect("memory nothing holds");
+                assert_eq!(
+                    held(region, 0),
+                    HEAD_ANYWHERE_BYTES,
+                    "the open's, from {from}"
                 );
+                let block = claim.head.reserve(arena);
+                assert_eq!(block.is_some(), fits, "{len} bytes from {from}");
+                assert_eq!(claim.short().is_none(), fits, "{len} bytes from {from}");
+                if let Some(block) = block {
+                    assert_eq!(held(region, 0), asked, "from {from}");
+                    assert_eq!(claim.head.reserve(arena), None, "one arena in a region");
+                    let at = block.as_ptr() as usize - start;
+                    assert!((start + at).is_multiple_of(64));
+                    assert!(at >= skipped + HEAD.size() && at + 256 <= asked);
+                    // SAFETY: the block the reserve gave, given back once.
+                    unsafe { claim.head.release(block, arena) };
+                }
+                drop(claim);
+                assert_eq!(held(region, 0), 0, "from {from}");
+                assert!(bytes(region, 0..skipped).all(|byte| byte == LEFT));
             }
         }
     }
 
-    /// One open at a time claims a region; its arena lies past the head when it fits, what it
-    /// asked recorded either way; the region is free again only once both the open has ended and
+    /// One open at a time claims a region, which is free again only once both the open has ended and
     /// the arena is given back, in either order. Turned red by an open's end that frees a region
     /// whose arena still lies there.
     #[test]
     fn a_region_holds_one_arena_and_is_free_once_open_and_arena_end() {
         use wz_capi_coop::arena::ArenaMemory;
-        let memory = region();
-        let origin = NonNull::from(&mut *memory).cast::<u8>();
-        let base = origin.as_ptr().cast::<c_void>().cast_const();
-        let len = size_of::<Region>();
-        // SAFETY: a live region, aligned, longer than the head.
-        let head = unsafe { RegionHead::at(base, true) }.expect("a zero head is taken");
-
-        let claim = head.claim(origin, len).expect("a free region");
-        assert!(head.claim(origin, len).is_none(), "one open at a time");
-        let too_large = Layout::from_size_align(len, 16).expect("a layout");
-        assert_eq!(head.reserve(too_large), None);
-        let asked = state(base).expect("a record").asked_bytes;
-        assert_eq!(asked, HEAD_ANYWHERE_BYTES + len);
+        let region = filled(0, size_of::<Region>());
         let fits = Layout::from_size_align(256, 16).expect("a layout");
-        let block = head.reserve(fits).expect("it fits past the head");
-        assert_eq!(
-            block.as_ptr() as usize - origin.as_ptr() as usize,
-            ZEXT_SESSION_REGION_HEAD_BYTES
-        );
-        let held = state(base).expect("a record");
-        let took = HEAD_ANYWHERE_BYTES + 256;
-        assert_eq!((held.asked_bytes, held.held_bytes), (took, took));
 
         // The open ends first: the arena still lies there.
+        let claim = region.hold().expect("a free region");
+        assert!(region.hold().is_none(), "one open at a time");
+        let head = claim.head;
+        let block = head.reserve(fits).expect("it fits past the head");
         drop(claim);
-        assert!(head.claim(origin, len).is_none(), "the arena holds it");
+        assert!(region.hold().is_none(), "the arena holds it");
+        assert!(held(region, 0) > 256);
         // SAFETY: the block the reserve gave, given back once.
         unsafe { head.release(block, fits) };
-        assert_eq!(state(base).expect("a record").held_bytes, 0);
+        assert_eq!(held(region, 0), 0);
 
         // The arena goes first: the open still holds it until it ends.
-        let claim = head.claim(origin, len).expect("free again");
-        let block = head.reserve(fits).expect("it fits");
+        let claim = region.hold().expect("free again");
+        let block = claim.head.reserve(fits).expect("it fits");
         // SAFETY: as above.
-        unsafe { head.release(block, fits) };
-        assert!(head.claim(origin, len).is_none(), "the open holds it");
+        unsafe { claim.head.release(block, fits) };
+        assert!(region.hold().is_none(), "the open holds it");
         drop(claim);
-        assert!(head.claim(origin, len).is_some(), "free once both ended");
+        assert!(region.hold().is_some(), "free once both ended");
+    }
+
+    /// A region that shares a byte with one held is refused, wherever the two start, and one beside it
+    /// is taken; every address in a region held answers that region, and none beside it does. Turned red
+    /// by a region held by its first address alone.
+    #[test]
+    fn a_region_that_shares_a_byte_with_one_held_is_refused() {
+        let whole = filled(0, size_of::<Region>());
+        let part = |from: usize, len| SessionRegion {
+            base: NonNull::new(whole.base.as_ptr().cast::<u8>().wrapping_add(from).cast())
+                .expect("a region"),
+            len,
+        };
+        let claim = part(256, 256).hold().expect("a free region");
+        for (from, len, taken) in [
+            (0, 1024, false),
+            (0, 257, false),
+            (300, 100, false),
+            (511, 256, false),
+            (0, 256, true),
+            (512, 256, true),
+        ] {
+            let other = part(from, len);
+            assert_eq!(other.hold().is_some(), taken, "{len} bytes from {from}");
+        }
+        for (at, holds) in [(255, false), (256, true), (511, true), (512, false)] {
+            assert_eq!(held(whole, at) > 0, holds, "the byte {at}");
+        }
+        drop(claim);
+        assert!(whole.hold().is_some(), "free once the open ended");
+    }
+
+    /// Each region held is let go of by itself, whichever was taken first. Turned red by a list that
+    /// loses the regions behind the one that goes, or keeps it.
+    #[test]
+    fn a_region_let_go_leaves_the_others_held() {
+        for first_to_go in 0..3 {
+            let regions = [(); 3].map(|()| filled(0, size_of::<Region>()));
+            let mut claims = regions.map(|region| region.hold());
+            assert!(claims.iter().all(Option::is_some));
+            for gone in [first_to_go, (first_to_go + 1) % 3, (first_to_go + 2) % 3] {
+                claims[gone] = None;
+                for (region, claim) in regions.iter().zip(&claims) {
+                    assert_eq!(held(*region, 0) > 0, claim.is_some());
+                }
+            }
+        }
     }
 }

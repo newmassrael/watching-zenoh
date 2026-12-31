@@ -1193,42 +1193,32 @@ ZEXT_API z_result_t ZEXT_CALL zext_advanced_subscriber_get_losses(
  * In a library built with the object-pool-region capability, a config may
  * name a region of the program's memory that the session opened from it
  * reserves its arena in, in place of the build's memory. The region may
- * start at any address since revision @abi-revision(storages-anywhere). The
- * library keeps its record of the region in the region's head, the
- * ZEXT_SESSION_REGION_HEAD_BYTES from the region's first address on
- * ZEXT_SESSION_REGION_ALIGN, zero when the program first hands it, and lays
- * the arena after them. One base always has one head, so a config that names
- * the base again and zext_session_region_get_state find the record there;
- * what lies before the head is neither read nor written. The region is the session's from the open until
+ * start at any address since revision @abi-revision(storages-anywhere) and
+ * hold anything: the library reads none of it before an open takes it. While
+ * an open or a session holds the region, the library's record of it lies at
+ * its start and the arena after that; what the alignment of the record skips
+ * is neither read nor written. The region is the session's from the open until
  * the session and every entity of it are dropped, and that drop waits for the
  * peers of its links as one of a provided block does (ZEXT_MEMORY_SESSION
- * above); one open at a time holds it. An open whose arena does not fit is
- * refused with Z_EINVAL before anything is bound or dialled, what it asked
- * recorded and the bytes it lacked told as every short storage's are (STORAGE
+ * above). One open at a time holds a byte: an open over a region that shares
+ * one with a region another open or a session holds is refused. An open whose
+ * arena does not fit is refused with Z_EINVAL before anything is bound or
+ * dialled, the bytes it lacked told as every short storage's are (STORAGE
  * OF THE PROGRAM'S, zext.h). zext_config_get_session_region_size answers what
- * a config's session takes, before the program has a region. */
-/* What a region's head lies on. No longer asked of the region's base. */
-#define ZEXT_SESSION_REGION_ALIGN ((size_t)16)
-#define ZEXT_SESSION_REGION_HEAD_BYTES ((size_t)64)
+ * a config's session takes. */
 
-/* The library's record of a region, written by zext_session_region_get_state:
- * what the last open asked of it and what a session's arena holds of it now. */
+/* What is held of a region, written by zext_session_region_get_state. */
 typedef struct zext_session_region_state_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-  size_t asked_bytes; /* what the last open asked of the region wherever it
-                         starts, head included, fit or not */
-  size_t held_bytes;  /* what a session's arena holds of it now, head
-                         included; 0: the program's again */
+  size_t held_bytes;  /* what an open under way or a session holds of the region
+                         now, the library's record included; 0: the program's */
 } zext_session_region_state_t;
 
 /* The session opened from config reserves its arena in the len bytes at
  * base. A second call replaces the first. Z_OK; ZEXT_ERR_NULL for a NULL
- * config or base; Z_EINVAL for a len a head may fill
- * (ZEXT_SESSION_REGION_HEAD_BYTES + ZEXT_SESSION_REGION_ALIGN - 1 or fewer),
- * or a head that is neither zero nor a record of the library's (left as it
- * is);
+ * config or base; Z_EINVAL for a len the library's record may fill;
  * ZEXT_ERR_UNSUPPORTED where the sessions lie in no region the program places.
- * z_open over a region another open or a session holds, or too short for the
+ * z_open over a region that shares a byte with one held, or too short for the
  * arena, answers Z_EINVAL, since revision
  * @abi-revision(short-storage-answers). Requires: the object-pool-region
  * capability. */
@@ -1237,7 +1227,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_session_region(
     z_loaned_config_t *config, void *base, size_t len);
 
 /* The bytes of a region that holds the session z_open opens from config,
- * wherever the region starts, its head included, in out: the len to hand
+ * wherever the region starts, the library's record included, in out: the len to hand
  * zext_config_set_session_region. Ask once everything else of the config is
  * stated: what is stated after may take more. The config is read as z_open
  * reads it, and is neither consumed nor changed; nothing is opened, bound,
@@ -1251,9 +1241,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_session_region(
 ZEXT_API z_result_t ZEXT_CALL zext_config_get_session_region_size(
     const z_loaned_config_t *config, size_t *out);
 
-/* The library's record of the region at base, in out. Z_OK; ZEXT_ERR_NULL for
- * a NULL argument; Z_EINVAL for a struct_size short of the base, or a head
- * that holds no record. A refusal writes nothing.
+/* What is held of the region base lies in, in out; 0 bytes for memory no open
+ * and no session holds, whatever lies there: base is not read. Z_OK;
+ * ZEXT_ERR_NULL for a NULL argument; Z_EINVAL for a struct_size short of the
+ * base. A refusal writes nothing.
  * Requires: the object-pool-region capability. */
 ZEXT_API z_result_t ZEXT_CALL zext_session_region_get_state(
     const void *base, zext_session_region_state_t *out);
@@ -1333,8 +1324,8 @@ typedef struct zext_config_plan_t {
   size_t session_align;     /* the alignment it asks the block on */
   size_t region_bytes;      /* the len of a region that holds the session
                                wherever it starts
-                               (zext_config_set_session_region), head
-                               included; 0 in a build without the
+                               (zext_config_set_session_region), the
+                               library's record included; 0 in a build without the
                                object-pool-region capability */
   size_t region_align;      /* what the session lies on in the region, whose
                                base need not be on it */

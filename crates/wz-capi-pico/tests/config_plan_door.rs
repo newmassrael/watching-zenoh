@@ -43,7 +43,7 @@ use wz_capi_pico::object_pool::{
 use wz_capi_pico::result::Z_EINVAL;
 use wz_capi_pico::session_region::{
     zext_config_get_session_region_size, zext_config_set_session_region,
-    zext_session_region_get_state, zext_session_region_state_t, ZEXT_SESSION_REGION_ALIGN,
+    zext_session_region_get_state, zext_session_region_state_t,
 };
 use wz_capi_pico::{
     z_config_default, z_config_drop, z_config_loan, z_config_loan_mut, z_config_move,
@@ -195,7 +195,7 @@ fn a_plan_states_what_its_open_takes_and_takes_nothing() {
             (short.session_bytes, short.session_align),
             "the pools size no session"
         );
-        assert_eq!(plan.region_align, ZEXT_SESSION_REGION_ALIGN);
+        assert_eq!(plan.region_align, plan.session_align, "the session's own");
         let mut region_bytes = 0;
         assert_eq!(
             zext_config_get_session_region_size(z_config_loan(&cfg), &mut region_bytes),
