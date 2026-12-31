@@ -31288,18 +31288,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         order: wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback<Abi>>,
     ) -> Result<Declared<EntityRow>, Declined> {
         let stated = KeyStated::on_callers(wire.declared(), retraction.is_some());
-        let kind = order.kind();
+        // The policy rules how an entity is named to the peers: one told to none declares them no key.
+        let ruled = (order.origin().allows_remote()).then(|| order.kind());
         // A kind this build keeps no row of leaves the place empty, which the tables refuse.
         let mut place = built_ask::<Abi>(order);
-        self.declare_row_ruled(
-            keyexpr,
-            stated,
-            Some(kind),
-            links,
-            RowAsk::Listener(&mut place),
-        )
-        .map(|(id, _)| Declared { id })
-        .map_err(declined)
+        self.declare_row_ruled(keyexpr, stated, ruled, links, RowAsk::Listener(&mut place))
+            .map(|(id, _)| Declared { id })
+            .map_err(declined)
     }
 
     /// The session's [`SessionApi::filter_key_loan`].
