@@ -894,7 +894,9 @@ impl Cut {
     feature = "declare",
     feature = "local-queryable"
 ))]
-fn keeping_all(engine: &EngineHold<IpEngine>) -> Arc<Mutex<Vec<wz_capi_port::QueryRow>>> {
+fn keeping_all<L: crate::CoopLinks + 'static>(
+    engine: &EngineHold<crate::Session<L, super::sim::SetClock>>,
+) -> Arc<Mutex<Vec<wz_capi_port::QueryRow>>> {
     use wz_session_core::locality::Locality;
     let kept: Arc<Mutex<Vec<_>>> = Arc::default();
     let into = kept.clone();
@@ -1649,6 +1651,181 @@ fn a_lossy_groups_subscriber_hears_each_value_soon_after_it_was_put() {
     }
 }
 
+/// A subscriber of `session` on `demo/data` with `options` in `core`, the numbers it hears, and in
+/// `lost` what it counts of a history that came short.
+///
+/// # Safety
+/// `core` and `lost` outlive `session`, whose close lets go of the column that holds the subscriber's
+/// part.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[allow(clippy::type_complexity)]
+unsafe fn hears_counted(
+    session: &EngineHold<super::group_stack::WorldMember>,
+    options: &AdvancedSubscriberOptions,
+    core: &mut SubscriberCore<EngineHold<super::group_stack::WorldMember>>,
+    lost: &std::sync::atomic::AtomicU64,
+) -> (
+    EngineSubscriber<EngineHold<super::group_stack::WorldMember>>,
+    Arc<Mutex<Vec<u32>>>,
+) {
+    // SAFETY: the caller's, and neither place takes anything back.
+    let lent = unsafe {
+        LentCore::new(core.into(), |_| {}, core::ptr::null_mut()).counting_losses_in(lost.into())
+    };
+    let heard: Arc<Mutex<Vec<u32>>> = Arc::default();
+    let into = heard.clone();
+    let on_sample = move |sample: wz_ext_pubsub::advanced_subscriber::Delivery<'_>| {
+        let number =
+            sample.with_view(|view| u32::from_le_bytes(view.payload[..4].try_into().unwrap()));
+        into.lock().unwrap().push(number);
+    };
+    let mut place = core::mem::MaybeUninit::uninit();
+    EngineSubscriber::declare_in(
+        &mut place,
+        session,
+        "demo/data",
+        options,
+        &Literal,
+        Callbacks {
+            on_sample: OnSample::boxed(Box::new(on_sample)),
+            scope: None,
+        },
+        lent,
+    )
+    .expect("the subscriber declares in the lent core");
+    // SAFETY: the declaration wrote the subscriber in `place`, which is read out of it once.
+    (unsafe { place.assume_init_read() }, heard)
+}
+
+/// A cache of a group that gives a value of its history each so often, well within the time a get waits
+/// for its next answer and longer than an answer is silent for before it is asked again, gives all of
+/// it: each value is handed on once and in order, what is live after them, and nothing is counted.
+/// Every question is answered from the first value on, one asked again beside the one before it. Of a
+/// publisher that numbers its values and of one that gives them a time alone. The CONTROL is that the
+/// answers were asked for again. Turned red by an answer that comes and is waited on for no longer
+/// than one falls silent in (`State::brought_new`).
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "local-queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
+    use super::group_stack::{member_config, Network, Turns, GROUP};
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    use wz_capi_port::{PeerLists, SessionDrive, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::query_sink::{AnswerParts, ReplyFrom, ReplyMeta};
+    use wz_session_core::sample::{SourceInfo, TimestampHint};
+    const KEPT: u32 = 10;
+    const LIVE: u32 = 12;
+    // The session's lease, the time of a get, and how far apart an answer's values are.
+    let paces = [
+        (10_000, 3_000, 1_200),
+        (10_000, 3_000, 2_500),
+        (1_000, 1_000, 400),
+        (1_000, 1_000, 900),
+    ];
+    for ((lease_ms, timeout_ms, apart_ms), numbered) in paces
+        .into_iter()
+        .flat_map(|pace| [(pace, true), (pace, false)])
+    {
+        let run = format!(
+            "lease {lease_ms}, a get's time {timeout_ms}, {apart_ms} apart, numbered {numbered}"
+        );
+        let turns = Turns::new(60);
+        let network = Arc::new(Network::default());
+        network.keeps.store(true, SeqCst);
+        let members = [1u8, 2].map(|id| {
+            let config =
+                member_config(id, GROUP).with(|config| crate::CoopConfig { lease_ms, ..config });
+            turns.open(&network, id, config).expect("the member joins")
+        });
+        turns.until("each member to list the other", || {
+            members.iter().all(|m| m.group_member_zids().len() == 1)
+        });
+        let silence_ms = u64::from(members[1].silence_ms());
+        assert!((1..apart_ms).contains(&silence_ms), "CONTROL: {run}");
+        let kept = keeping_all(&members[0]);
+        turns.for_ms(200);
+        let lost = AtomicU64::new(0);
+        let mut core = SubscriberCore::vacant();
+        let options = AdvancedSubscriberOptions::default()
+            .with_history(HistoryConfig::new())
+            .with_query_timeout(Duration::from_millis(timeout_ms));
+        // SAFETY: both places outlive the session, closed below.
+        let (subscriber, heard) = unsafe { hears_counted(&members[1], &options, &mut core, &lost) };
+        turns.until("the cache to be asked", || !kept.lock().unwrap().is_empty());
+        let stamp = |number| TimestampHint::new(100 + u64::from(number), &[1; 4]).unwrap();
+        let mut gives = Vec::new();
+        for round in 0..2 * (KEPT + LIVE) {
+            let rows = kept.lock().unwrap().clone();
+            gives.resize(rows.len(), 0);
+            for (&row, number) in rows.iter().zip(&mut gives) {
+                if *number < KEPT {
+                    let (source, stamp) = (SourceInfo::new(&[1; 4], 7, *number), stamp(*number));
+                    let meta = ReplyMeta::new()
+                        .with_timestamp(Some(&stamp))
+                        .with_source_info(numbered.then_some(&source));
+                    let payload = number.to_le_bytes();
+                    let answer = AnswerParts::keyed_meta("demo/data", &payload, meta);
+                    members[0]
+                        .reply_query(row, "demo/data", &(&answer).into(), ReplyFrom::default())
+                        .expect("a reply the group carries");
+                } else if *number == KEPT {
+                    members[0].release_query(row);
+                }
+                *number += 1;
+            }
+            if round < LIVE {
+                let number = KEPT + round;
+                let mut options = PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_timestamp(stamp(number));
+                if numbered {
+                    options = options.with_source_info(SourceInfo::new(&[1; 4], 7, number));
+                }
+                let payload = number.to_le_bytes();
+                members[0]
+                    .publish_on_wire_all("demo/data", &WireKey::literal(), &payload, &options)
+                    .expect("a put the group carries");
+            }
+            turns.for_ms(apart_ms);
+        }
+        assert!(gives.len() > 1, "CONTROL: {run}: asked again");
+        let whole: Vec<u32> = (0..KEPT + LIVE).collect();
+        assert_eq!(
+            *heard.lock().unwrap(),
+            whole,
+            "{run}: asked {}",
+            gives.len()
+        );
+        assert_eq!(lost.load(SeqCst), 0, "{run}: asked {}", gives.len());
+        drop(subscriber);
+        for member in &members {
+            SessionDrive::close(&**member);
+        }
+    }
+}
+
 /// What a history of the four hundred values a publisher that numbers nothing keeps brings over a group,
 /// and what is counted as lost of it: the values handed on, the count, and how often it was asked for.
 /// `loses` says of each datagram sent from the subscriber's declaration on whether none hears it, and
@@ -1728,41 +1905,14 @@ fn history_over_a_lossy_group(
     }));
     let lost = AtomicU64::new(0);
     let mut core = SubscriberCore::vacant();
-    // SAFETY: both places outlive the session, whose close lets go of the column that holds the
-    // subscriber's part, and neither takes anything back.
-    let lent = unsafe {
-        LentCore::new((&mut core).into(), |_| {}, core::ptr::null_mut())
-            .counting_losses_in((&lost).into())
-    };
     let history = HistoryConfig::new();
     let options = AdvancedSubscriberOptions::default().with_history(if detects {
         history.detect_late_publishers()
     } else {
         history
     });
-    let heard: Arc<Mutex<Vec<u32>>> = Arc::default();
-    let into = heard.clone();
-    let on_sample = move |sample: wz_ext_pubsub::advanced_subscriber::Delivery<'_>| {
-        let number =
-            sample.with_view(|view| u32::from_le_bytes(view.payload[..4].try_into().unwrap()));
-        into.lock().unwrap().push(number);
-    };
-    let mut place = core::mem::MaybeUninit::uninit();
-    EngineSubscriber::declare_in(
-        &mut place,
-        &members[1],
-        "demo/data",
-        &options,
-        &Literal,
-        Callbacks {
-            on_sample: OnSample::boxed(Box::new(on_sample)),
-            scope: None,
-        },
-        lent,
-    )
-    .expect("the subscriber declares in the lent core");
-    // SAFETY: the declaration wrote the subscriber in `place`, which is read out of it once.
-    let subscriber = unsafe { place.assume_init_read() };
+    // SAFETY: both places outlive the session, closed below.
+    let (subscriber, heard) = unsafe { hears_counted(&members[1], &options, &mut core, &lost) };
     turns.for_ms(40_000);
     drop(subscriber);
     for member in &members {
