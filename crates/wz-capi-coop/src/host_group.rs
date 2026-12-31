@@ -39,7 +39,6 @@ use wz_runtime_posix::multicast::{
 #[cfg(feature = "group-interface-auto")]
 use wz_session_core::group_locator::IFACE_AUTO;
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
-use wz_session_core::link::HeapRefused;
 #[cfg(feature = "multicast-loopback")]
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::policy::{MulticastLinkRequiresIface, SessionPolicy};
@@ -208,21 +207,12 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
         bind_link::<S>(group.group().ip(), port, &config).map_err(|e| refused::<S>(group, e))?;
     #[cfg(feature = "group-port-kept")]
     let bound = link.group.port();
-    let mut halves = HostGroupTransport::halves(
-        link.read,
-        link.write,
-        link.group,
-        rx,
-        slots,
-        link.destinations,
-    )
-    .map_err(|HeapRefused| LinkOpenError::NoMemory)?;
+    let halves = HostGroupTransport::laid(link, rx, slots)?;
     // Nothing refuses the join from here.
     #[cfg(feature = "group-port-kept")]
     if let Some(joined) = keeps {
         joined.keep(bound);
     }
-    halves.receive.stand_on(link.stands);
     Ok(halves)
 }
 
@@ -245,10 +235,11 @@ fn refused<S: MulticastSocket>(group: &UdpGroup, e: MulticastError<S::Error>) ->
             format_args!("{e}"),
         );
     }
-    if matches!(&e, MulticastError::Plan(why) if why.lasts()) {
-        return LinkOpenError::Unsupported;
+    match e {
+        MulticastError::Plan(why) if why.lasts() => LinkOpenError::Unsupported,
+        MulticastError::NoMemory => LinkOpenError::NoMemory,
+        _ => LinkOpenError::Refused,
     }
-    LinkOpenError::Refused
 }
 
 /// The slots of a group's batch the buffer `rx` holds: a burst (`arena::GROUP_RX_SLOTS`) in one
