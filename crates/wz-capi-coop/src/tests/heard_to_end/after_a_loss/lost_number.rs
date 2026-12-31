@@ -395,22 +395,31 @@ fn what_is_declared_or_asked_by_a_lost_number_is_known_after_the_ask() {
 /// no rule could judge it as it came. The CONTROL is the same pair under no rule, which knows both.
 /// Turned red by a declaration taken past the rules as its key comes, or by one the rules refused for
 /// its number alone that is not asked for again (`Session::refused_unread`).
-#[cfg(all(feature = "interceptors", feature = "remote-declaration-watch"))]
+#[cfg(all(
+    feature = "interceptors",
+    feature = "interest-answer",
+    feature = "remote-declaration-watch"
+))]
 #[test]
 fn a_subscriber_ahead_of_its_key_is_judged_by_the_rules_once_the_key_is_known() {
     use super::super::super::access_rules::{denying, policy_of as rules};
     use wz_capi_port::DeclWatchSink;
     use wz_router_core::interceptor::{AclFlow, AclMessage, SubjectSelector};
     use wz_session_core::decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchKey};
+    use wz_session_core::policy::InterestAnswer;
     const SECRET: &str = "demo/secret";
     const OPEN: &str = "demo/open";
     each_seed(|seed| {
         for (denied, hears_dials) in [(false, false), (true, false), (false, true), (true, true)] {
             let what = format!("denied {denied}, dials {hears_dials} (seed {seed:#x})");
             let sim = Sim::new(seed);
+            let mut policy = policy_of(ReliableGapReconnect::Off);
+            policy
+                .select_interest_answer(InterestAnswer::On)
+                .expect("a test build carries every value");
             let two = Two::open_stated(
                 &sim,
-                policy_of(ReliableGapReconnect::Off),
+                policy,
                 (WhatAmI::Peer, WhatAmI::Peer),
                 hears_dials,
                 |stated| {
