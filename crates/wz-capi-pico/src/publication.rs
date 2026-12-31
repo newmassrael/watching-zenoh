@@ -888,7 +888,16 @@ impl Default for zext_put_options_t {
     feature = "publish-retry",
     feature = "switch-doors"
 ))]
-crate::sized_in::sized_in!(unsafe zext_put_options_t);
+crate::sized_in::sized_in!(unsafe zext_put_options_t, reserved: [
+    reserved_size,
+    reserved_tail,
+    #[cfg(feature = "publication-fallback")]
+    reserved_fallback,
+    #[cfg(feature = "publication-fallback")]
+    reserved_link_report,
+    #[cfg(feature = "publication-reached-targets")]
+    reserved_targets_mode,
+]);
 
 #[cfg(any(
     feature = "publication-options",
@@ -963,7 +972,14 @@ impl Default for zext_publisher_put_options_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values.
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
-crate::sized_in::sized_in!(unsafe zext_publisher_put_options_t);
+crate::sized_in::sized_in!(unsafe zext_publisher_put_options_t, reserved: [
+    #[cfg(feature = "publication-fallback")]
+    reserved_fallback,
+    #[cfg(feature = "publication-fallback")]
+    reserved_link_report,
+    #[cfg(feature = "publication-reached-targets")]
+    reserved_targets_mode,
+]);
 
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
 impl WriteOptions for zext_publisher_put_options_t {
@@ -1029,7 +1045,11 @@ impl Default for zext_delete_options_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values.
 #[cfg(feature = "publication-reached-targets")]
-crate::sized_in::sized_in!(unsafe zext_delete_options_t);
+crate::sized_in::sized_in!(unsafe zext_delete_options_t, reserved: [
+    reserved_fallback,
+    reserved_link_report,
+    reserved_targets_mode,
+]);
 
 #[cfg(feature = "publication-reached-targets")]
 impl WriteOptions for zext_delete_options_t {
@@ -2239,7 +2259,12 @@ impl Default for zext_publisher_options_t {
     feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
-crate::sized_in::sized_in!(unsafe zext_publisher_options_t);
+crate::sized_in::sized_in!(unsafe zext_publisher_options_t, reserved: [
+    reserved_size,
+    reserved_tail,
+    reserved_end,
+    reserved_rule,
+]);
 
 /// The node `destination` names, admitted by `policy`, the snapshot of the session the
 /// publisher is declared on: `None` for no destination, whatever the policy; `Z_EINVAL` for
@@ -2626,7 +2651,11 @@ mod publisher_options {
     /// member a build without its capability ignores.
     #[test]
     fn the_publisher_options_keep_the_size_rule() {
-        crate::sized_in::the_size_rule_holds(&zext_publisher_options_t::default(), Z_OK, declared);
+        crate::sized_in::the_size_rule_holds::<zext_publisher_options_t>(
+            &zext_publisher_options_t::default(),
+            Z_OK,
+            declared,
+        );
         crate::sized_options::the_default_writes_no_further_than_its_size(
             PUBLISHER_DEFAULTS,
             &zext_publisher_options_t::default(),
@@ -2937,7 +2966,11 @@ mod members {
     /// or a default that states a member.
     #[test]
     fn the_put_options_keep_the_size_rule() {
-        crate::sized_in::the_size_rule_holds(&zext_put_options_t::default(), Z_OK, answer_at);
+        crate::sized_in::the_size_rule_holds::<zext_put_options_t>(
+            &zext_put_options_t::default(),
+            Z_OK,
+            answer_at,
+        );
         crate::sized_options::the_default_writes_no_further_than_its_size(
             PUT_DEFAULTS,
             &zext_put_options_t::default(),
@@ -3161,8 +3194,12 @@ mod members {
     #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
     #[test]
     fn the_other_write_options_keep_the_size_rule() {
-        crate::sized_in::the_size_rule_holds(&zext_delete_options_t::default(), Z_OK, answer_at);
-        crate::sized_in::the_size_rule_holds(
+        crate::sized_in::the_size_rule_holds::<zext_delete_options_t>(
+            &zext_delete_options_t::default(),
+            Z_OK,
+            answer_at,
+        );
+        crate::sized_in::the_size_rule_holds::<zext_publisher_put_options_t>(
             &zext_publisher_put_options_t::default(),
             Z_OK,
             answer_at,

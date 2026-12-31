@@ -100,7 +100,7 @@ impl Default for wz_capi_c_offload_options_t {
     }
 }
 
-crate::sized_in::sized_in!(unsafe wz_capi_c_offload_options_t);
+crate::sized_in::sized_in!(unsafe wz_capi_c_offload_options_t, reserved: [reserved]);
 
 /// A snapshot of an offloaded subscriber's lane, sized by the program (`crate::sized`).
 #[repr(C)]
@@ -810,13 +810,10 @@ mod tests {
             // SAFETY: a struct of its `struct_size` bytes.
             unsafe { stated_overload(offload) }.map_or_else(|code| code, |_| Z_OK)
         };
-        let mut stated = wz_capi_c_offload_options_t::default();
-        crate::sized_in::the_size_rule_holds(&stated, Z_OK, declared);
-        stated.reserved[6] = 1;
-        assert_eq!(
-            declared(&stated),
-            crate::result::WZ_CAPI_C_E_UNSUPPORTED,
-            "a reserved byte"
+        crate::sized_in::the_size_rule_holds::<wz_capi_c_offload_options_t>(
+            &wz_capi_c_offload_options_t::default(),
+            Z_OK,
+            declared,
         );
     }
 

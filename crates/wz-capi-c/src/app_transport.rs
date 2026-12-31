@@ -136,7 +136,7 @@ pub struct wz_capi_c_transport_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
 // context, a NULL call, no fact).
-crate::sized_in::sized_in!(unsafe wz_capi_c_transport_t);
+crate::sized_in::sized_in!(unsafe wz_capi_c_transport_t, reserved: [reserved]);
 
 /// What the program hands with one datagram (`wz_capi_c_transport_received_meta`): the locator it
 /// came from, the address it was sent to and the interface it arrived on, each NUL-terminated or
@@ -204,7 +204,7 @@ impl wz_capi_c_link_cause_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are an unstated cause.
-crate::sized_in::sized_in!(unsafe wz_capi_c_link_cause_t);
+crate::sized_in::sized_in!(unsafe wz_capi_c_link_cause_t, reserved: [reserved]);
 
 /// The bytes of a transport's storage, which the program gives `wz_capi_c_transport_new`.
 pub const WZ_CAPI_C_TRANSPORT_STORAGE_SIZE: usize = TRANSPORT_STORAGE_BYTES;
@@ -873,8 +873,8 @@ mod tests {
     #[test]
     fn the_transport_door_refuses_what_it_cannot_make() {
         let drops = AtomicUsize::new(0);
-        let made = |calls: &wz_capi_c_transport_t| {
-            // SAFETY: a slot of this frame; `calls` is a live table of its `struct_size`.
+        let made = |calls: *const wz_capi_c_transport_t| {
+            // SAFETY: a slot of this frame; `calls` is a table of its `struct_size` bytes.
             unsafe {
                 let mut made: wz_capi_c_owned_transport_t = core::mem::zeroed();
                 made.handle = std::ptr::dangling_mut::<c_void>();
@@ -926,26 +926,16 @@ mod tests {
         );
         assert_eq!(
             made(&wz_capi_c_transport_t {
-                reserved: 1,
-                ..table(&drops)
-            }),
-            (WZ_CAPI_C_E_UNSUPPORTED, true)
-        );
-        assert_eq!(
-            made(&wz_capi_c_transport_t {
                 datagram_facts: 4,
                 ..table(&drops)
             }),
             (Z_EINVAL, true)
         );
-        let short = core::mem::offset_of!(wz_capi_c_transport_t, drained) - 1;
-        assert_eq!(
-            made(&wz_capi_c_transport_t {
-                struct_size: short,
-                ..table(&drops)
-            }),
-            (Z_EINVAL, true)
-        );
+        crate::sized_in::the_size_rule_holds::<wz_capi_c_transport_t>(&table(&drops), Z_OK, |at| {
+            let (code, gravestone) = made(at);
+            assert_eq!(gravestone, code != Z_OK);
+            code
+        });
     }
 
     /// The calls into a transport refuse a NULL transport, a link it does not hold, an event no
@@ -991,13 +981,10 @@ mod tests {
                 native: 0,
             };
             assert_eq!(wz_capi_c_transport_failed(loan, 99, &cause(77)), Z_EINVAL);
-            let reserved = wz_capi_c_link_cause_t {
-                reserved: [0, 0, 1],
-                ..cause(WZ_CAPI_C_LINK_CAUSE_RESET)
-            };
-            assert_eq!(
-                wz_capi_c_transport_failed(loan, 99, &reserved),
-                WZ_CAPI_C_E_UNSUPPORTED
+            crate::sized_in::the_size_rule_holds::<wz_capi_c_link_cause_t>(
+                &cause(WZ_CAPI_C_LINK_CAUSE_RESET),
+                WZ_CAPI_C_E_LINK_UNKNOWN,
+                |cause| wz_capi_c_transport_failed(loan, 99, cause),
             );
             assert_eq!(
                 wz_capi_c_transport_failed(loan, 99, &cause(WZ_CAPI_C_LINK_CAUSE_RESET)),

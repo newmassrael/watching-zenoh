@@ -66,7 +66,7 @@ crate::sized::sized_out!(unsafe zext_entity_settings_t as zext_entity_settings_w
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values: nothing
 // stated.
-crate::sized_in::sized_in!(unsafe zext_entity_settings_t);
+crate::sized_in::sized_in!(unsafe zext_entity_settings_t, reserved: [reserved]);
 
 /// What a kind of entity has of the settings, which its doors read and change it by.
 #[derive(Clone, Copy, Debug)]
@@ -316,6 +316,18 @@ mod tests {
         }
     }
 
+    /// The doors read the settings no further than their size, and refuse a reserved byte set. Turned
+    /// red by a change made of a reserved byte.
+    #[test]
+    fn the_settings_are_read_no_further_than_their_size() {
+        crate::sized_in::the_size_rule_holds::<zext_entity_settings_t>(&stating(0), Z_OK, |at| {
+            // SAFETY: the rule's buffers hold their `struct_size` bytes.
+            unsafe { crate::sized_in::read_in(at) }
+                .and_then(|settings| change_of(&settings, kind(true, true)))
+                .map_or_else(|code| code, |_| Z_OK)
+        });
+    }
+
     /// A kind with a completeness, or without, that hears the session's own traffic or not, as
     /// a build may have either.
     fn kind(completes: bool, hears_local: bool) -> Kind {
@@ -427,7 +439,7 @@ mod tests {
         );
     }
 
-    /// Refused changes: a bit or a reserved byte this library does not have, a completeness of a
+    /// Refused changes: a bit this library does not have, a completeness of a
     /// kind without one, an origin no value of `z_locality_t` names, and one of the session's own
     /// traffic alone where the build hands the kind none, where the origin of everyone is taken as
     /// the peers' alone; each is taken as it is where the build does. Turned red by a change that
@@ -438,12 +450,6 @@ mod tests {
             change_of(&stating(1 << 31), kind(true, true)),
             Err(ZEXT_ERR_UNSUPPORTED),
             "a bit past the members"
-        );
-        let mut reserved = stating(0);
-        reserved.reserved[1] = 1;
-        assert_eq!(
-            change_of(&reserved, kind(true, true)),
-            Err(ZEXT_ERR_UNSUPPORTED)
         );
         assert_eq!(
             change_of(&stating(ZEXT_ENTITY_SETTINGS_COMPLETE), kind(false, true)),

@@ -345,7 +345,10 @@ impl Default for zext_subscriber_options_t {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set and no
 // rule. `link_rule` was added past the struct as it was made, so a program built before it hands
 // the base and is read with no rule.
-crate::sized_in::sized_in!(unsafe zext_subscriber_options_t);
+crate::sized_in::sized_in!(unsafe zext_subscriber_options_t, reserved: [
+    reserved_size,
+    reserved_rule,
+]);
 
 declare_options!(zext_subscriber_options_t, ruled, hears: true);
 
@@ -394,7 +397,10 @@ impl Default for zext_queryable_options_t {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set and no
 // rule. `link_rule` was added past the struct as it was made, so a program built before it hands
 // the base and is read with no rule.
-crate::sized_in::sized_in!(unsafe zext_queryable_options_t);
+crate::sized_in::sized_in!(unsafe zext_queryable_options_t, reserved: [
+    reserved_size,
+    reserved_rule,
+]);
 
 declare_options!(zext_queryable_options_t, ruled, hears: false);
 
@@ -443,7 +449,7 @@ impl Default for zext_querier_options_t {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set and no
 // rule. `link_rule` was added past the struct as it was made, so a program built before it hands
 // the base and is read with no rule.
-crate::sized_in::sized_in!(unsafe zext_querier_options_t);
+crate::sized_in::sized_in!(unsafe zext_querier_options_t, reserved: [reserved_size, reserved_rule]);
 
 declare_options!(zext_querier_options_t, ruled, hears: false);
 
@@ -492,7 +498,10 @@ impl Default for zext_liveliness_token_options_t {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set and no
 // rule. `link_rule` was added past the struct as it was made, so a program built before it hands
 // the base and is read with no rule.
-crate::sized_in::sized_in!(unsafe zext_liveliness_token_options_t);
+crate::sized_in::sized_in!(unsafe zext_liveliness_token_options_t, reserved: [
+    reserved_size,
+    reserved_rule,
+]);
 
 declare_options!(zext_liveliness_token_options_t, ruled, hears: false);
 
@@ -533,7 +542,7 @@ impl Default for zext_liveliness_subscriber_options_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set.
-crate::sized_in::sized_in!(unsafe zext_liveliness_subscriber_options_t);
+crate::sized_in::sized_in!(unsafe zext_liveliness_subscriber_options_t, reserved: [reserved_size]);
 
 declare_options!(zext_liveliness_subscriber_options_t, plain);
 
@@ -577,7 +586,7 @@ impl Default for zext_keyexpr_options_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set.
 #[cfg(feature = "keyexpr-on-links")]
-crate::sized_in::sized_in!(unsafe zext_keyexpr_options_t);
+crate::sized_in::sized_in!(unsafe zext_keyexpr_options_t, reserved: [reserved_size]);
 
 #[cfg(feature = "keyexpr-on-links")]
 declare_options!(zext_keyexpr_options_t, plain);
@@ -997,8 +1006,8 @@ pub(crate) mod tests {
     }
 
     /// The defaults state no set, written no further than `struct_size`, and each declaring door's
-    /// options are read under the size rule. Turned red by a default that states a set, or a base
-    /// other than the whole struct.
+    /// options are read under the size rule. Turned red by a default that states a set, a base
+    /// other than the whole struct, or a reserved byte of any door's options taken.
     #[test]
     fn the_declaring_options_keep_the_size_rule() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
@@ -1044,12 +1053,23 @@ pub(crate) mod tests {
             // SAFETY: as above.
             |at| unsafe { zext_keyexpr_options_default(at) },
         );
-        crate::sized_in::the_size_rule_holds(&zext_queryable_options_t::default(), Z_OK, |at| {
-            // SAFETY: as above.
-            unsafe { stated_on(core::ptr::null(), at) }
-                .admitted()
-                .map_or_else(|code| code, |_| Z_OK)
-        });
+        fn read<T: DeclareOptions>(at: *const T) -> ZResult {
+            // SAFETY: as above, and no session.
+            let read = unsafe { stated_on(core::ptr::null(), at) };
+            read.admitted().map_or_else(|code| code, |_| Z_OK)
+        }
+        use crate::sized_in::the_size_rule_holds;
+        the_size_rule_holds::<zext_subscriber_options_t>(&Default::default(), Z_OK, read);
+        the_size_rule_holds::<zext_queryable_options_t>(&Default::default(), Z_OK, read);
+        the_size_rule_holds::<zext_querier_options_t>(&Default::default(), Z_OK, read);
+        the_size_rule_holds::<zext_liveliness_token_options_t>(&Default::default(), Z_OK, read);
+        the_size_rule_holds::<zext_liveliness_subscriber_options_t>(
+            &Default::default(),
+            Z_OK,
+            read,
+        );
+        #[cfg(feature = "keyexpr-on-links")]
+        the_size_rule_holds::<zext_keyexpr_options_t>(&Default::default(), Z_OK, read);
         for defaults in [
             zext_liveliness_token_options_t::default().links,
             zext_liveliness_subscriber_options_t::default().links,

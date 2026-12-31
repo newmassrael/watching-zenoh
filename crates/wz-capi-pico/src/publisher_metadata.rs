@@ -83,7 +83,7 @@ crate::sized::sized_out!(unsafe zext_publisher_metadata_t as zext_publisher_meta
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values: nothing
 // stated.
-crate::sized_in::sized_in!(unsafe zext_publisher_metadata_t);
+crate::sized_in::sized_in!(unsafe zext_publisher_metadata_t, reserved: [reserved]);
 
 /// What a publisher's declaration reserved for it for its life, in a struct the program sized:
 /// what its metadata may be, and how many matching listeners are its own.
@@ -788,9 +788,11 @@ mod sessions {
                 assert_eq!(set(&refused), Z_ERR_SYSTEM_OUT_OF_MEMORY, "{refused:?}");
             }
             assert_eq!(bare(), carried, "every refusal left it as it was");
-            crate::sized_in::the_size_rule_holds(&stating(0), Z_OK, |at| {
-                zext_publisher_set_metadata(loaned, at)
-            });
+            crate::sized_in::the_size_rule_holds::<zext_publisher_metadata_t>(
+                &stating(0),
+                Z_OK,
+                |at| zext_publisher_set_metadata(loaned, at),
+            );
             crate::sized::a_short_struct_is_refused_untouched(
                 |at| zext_publisher_get_metadata(loaned, at),
                 Z_EINVAL,

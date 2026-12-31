@@ -805,7 +805,7 @@ pub struct wz_capi_c_advanced_publisher_ext_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero is a valid value that states nothing.
-crate::sized_in::sized_in!(unsafe wz_capi_c_advanced_publisher_ext_t);
+crate::sized_in::sized_in!(unsafe wz_capi_c_advanced_publisher_ext_t, reserved: [reserved]);
 
 /// `ze_declare_advanced_publisher`, stating more than its options do (`ext`, null for nothing).
 /// With `link_history_ms` above 0, each link that comes up after the declaration carries none of
@@ -2384,16 +2384,13 @@ mod tests {
             } else {
                 assert_eq!(stated, Err(WZ_CAPI_C_E_UNSUPPORTED));
             }
-            assert_eq!(
-                link_history_of(&ext(0, [0, 1, 0, 0])),
-                Err(WZ_CAPI_C_E_UNSUPPORTED)
-            );
-            let short = wz_capi_c_advanced_publisher_ext_t {
-                struct_size: core::mem::size_of::<usize>(),
-                ..ext(500, [0; 4])
-            };
-            assert_eq!(link_history_of(&short), Err(Z_EINVAL));
         }
+        crate::sized_in::the_size_rule_holds::<wz_capi_c_advanced_publisher_ext_t>(
+            &ext(0, [0; 4]),
+            Z_OK,
+            // SAFETY: the rule's buffers hold their `struct_size` bytes.
+            |at| unsafe { link_history_of(at) }.err().unwrap_or(Z_OK),
+        );
     }
 
     /// The gate of each link that comes up after an advanced publisher's declaration

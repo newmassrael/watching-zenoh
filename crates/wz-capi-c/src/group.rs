@@ -139,7 +139,7 @@ impl Default for wz_capi_c_member_options_t {
     }
 }
 
-crate::sized_in::sized_in!(unsafe wz_capi_c_member_options_t);
+crate::sized_in::sized_in!(unsafe wz_capi_c_member_options_t, reserved: [reserved]);
 
 // No byte of the struct is padding, and its base ends with a member.
 const _: () = {

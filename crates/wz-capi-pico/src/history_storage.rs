@@ -206,12 +206,20 @@ const _: () = {
 // gated. A program built before the gate ends its struct where `link_history_ms` begins, and asks
 // none.
 #[cfg(feature = "advanced-lent-storage")]
-crate::sized_in::sized_in!(unsafe zext_advanced_publisher_options_t);
+crate::sized_in::sized_in!(unsafe zext_advanced_publisher_options_t, reserved: [
+    storage.reserved,
+    #[cfg(feature = "link-history-gate")]
+    reserved_link_history,
+]);
 
 // SAFETY: as above; a zero `link_history` gates no link. A program built before the gate ends its
 // struct where `link_history` begins, and asks none.
 #[cfg(feature = "advanced-lent-storage")]
-crate::sized_in::sized_in!(unsafe zext_advanced_subscriber_options_t);
+crate::sized_in::sized_in!(unsafe zext_advanced_subscriber_options_t, reserved: [
+    storage.reserved,
+    #[cfg(feature = "link-history-gate")]
+    reserved_link_history,
+]);
 
 /// Bytes a program lent, read from its storage bundle and checked, and what gives them back.
 #[cfg(feature = "advanced-lent-storage")]
@@ -773,8 +781,9 @@ mod tests {
     }
 
     /// The options are read by the size rule, and options the rule refuses are not taken: their
-    /// release does not run, since their members are not the library's to read; null options
-    /// lend nothing. Turned red by a read of the options whatever their size.
+    /// release does not run, since their members are not the library's to read; one refused for a
+    /// reserved byte was read, and its release runs; null options lend nothing. Turned red by a
+    /// read of the options whatever their size, or a reserved byte that leaves the bytes lent.
     #[cfg(feature = "advanced-lent-storage")]
     #[test]
     fn the_options_hold_the_size_rule_and_refused_ones_are_not_released() {
@@ -785,19 +794,53 @@ mod tests {
             ..zext_advanced_publisher_options_t::DEFAULT
         };
         let mut taken = 0;
-        crate::sized_in::the_size_rule_holds(&whole, Z_OK, |at| {
-            // SAFETY: the rule's buffers hold their `struct_size` bytes, and `words` is live.
-            match unsafe { lent_by(at, |ext| ext.storage) } {
-                Ok(Some(storage)) => {
-                    taken += 1;
-                    drop(storage);
-                    Z_OK
-                }
-                Ok(None) => crate::result::Z_ERR_GENERIC,
-                Err(code) => code,
+        let mut answered = |read: Result<Option<HistoryStorage>, ZResult>| match read {
+            Ok(Some(storage)) => {
+                taken += 1;
+                drop(storage);
+                Z_OK
             }
-        });
-        assert_eq!(released.0.load(Ordering::SeqCst), taken);
+            Ok(None) => crate::result::Z_ERR_GENERIC,
+            Err(code) => code,
+        };
+        crate::sized_in::the_size_rule_holds::<zext_advanced_publisher_options_t>(
+            &whole,
+            Z_OK,
+            |at| {
+                // SAFETY: the rule's buffers hold their `struct_size` bytes, and `words` is live.
+                #[cfg(feature = "link-history-gate")]
+                let read = unsafe { publisher_ext(at) }.map(|(storage, _)| storage);
+                // SAFETY: as above.
+                #[cfg(not(feature = "link-history-gate"))]
+                let read = unsafe { lent_by(at, |ext| ext.storage) };
+                answered(read)
+            },
+        );
+        let whole = zext_advanced_subscriber_options_t {
+            storage: whole.storage,
+            ..zext_advanced_subscriber_options_t::DEFAULT
+        };
+        crate::sized_in::the_size_rule_holds::<zext_advanced_subscriber_options_t>(
+            &whole,
+            Z_OK,
+            |at| {
+                // SAFETY: as above.
+                #[cfg(feature = "link-history-gate")]
+                let read = unsafe { subscriber_ext(at) }.map(|(storage, _)| storage);
+                // SAFETY: as above.
+                #[cfg(not(feature = "link-history-gate"))]
+                let read = unsafe { lent_by(at, |ext| ext.storage) };
+                answered(read)
+            },
+        );
+        // Options with a reserved byte set were read, so what they lend is let go of.
+        let reserved = |members: &[crate::sized_in::Reserved]| -> usize {
+            members.iter().map(|member| member.len).sum()
+        };
+        use crate::sized_in::SizedIn;
+        let refused = reserved(<zext_advanced_publisher_options_t as SizedIn>::RESERVED)
+            + reserved(<zext_advanced_subscriber_options_t as SizedIn>::RESERVED);
+        assert_eq!(released.0.load(Ordering::SeqCst), taken + refused);
         let none: *const zext_advanced_subscriber_options_t = core::ptr::null();
         // SAFETY: null options are the case under test.
         assert!(matches!(

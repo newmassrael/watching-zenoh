@@ -86,7 +86,11 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
-crate::sized_in::sized_in!(unsafe zext_group_options_t);
+crate::sized_in::sized_in!(unsafe zext_group_options_t, reserved: [
+    reserved_size,
+    reserved,
+    reserved_tail,
+]);
 
 /// The least batch a row may state: a Join and a frame's header fit with room for a message.
 pub(crate) const MIN_GROUP_BATCH: u16 = 64;
@@ -608,15 +612,20 @@ mod tests {
             |at| unsafe { zext_group_options_default(at) },
         );
         let locator = group_at(1);
-        crate::sized_in::the_size_rule_holds(&zext_group_options_t::DEFAULT, Z_OK, |at| {
-            let mut cfg = ConfigState::default();
-            let mut config = loaned(&mut cfg);
-            // SAFETY: a live config; the rule's buffers hold their `struct_size` bytes.
-            let code =
-                unsafe { zext_config_group(&mut config, core::ptr::null(), locator.as_ptr(), at) };
-            assert_eq!(door_rows(&cfg).is_empty(), code != Z_OK);
-            code
-        });
+        crate::sized_in::the_size_rule_holds::<zext_group_options_t>(
+            &zext_group_options_t::DEFAULT,
+            Z_OK,
+            |at| {
+                let mut cfg = ConfigState::default();
+                let mut config = loaned(&mut cfg);
+                // SAFETY: a live config; the rule's buffers hold their `struct_size` bytes.
+                let code = unsafe {
+                    zext_config_group(&mut config, core::ptr::null(), locator.as_ptr(), at)
+                };
+                assert_eq!(door_rows(&cfg).is_empty(), code != Z_OK);
+                code
+            },
+        );
         let mut cfg = ConfigState::default();
         assert_eq!(
             group(

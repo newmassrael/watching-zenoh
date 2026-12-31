@@ -100,7 +100,7 @@ impl Default for zext_e2e_sender_options_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct (no stream, the
 // refusing rollover, no cache), which the door refuses or reads as it reads a program's.
-crate::sized_in::sized_in!(unsafe zext_e2e_sender_options_t);
+crate::sized_in::sized_in!(unsafe zext_e2e_sender_options_t, reserved: [reserved_size, reserved]);
 
 /// The handle word of a loaned sender.
 fn word(this_: *const zext_loaned_e2e_sender_t) -> *const *mut c_void {
@@ -547,34 +547,11 @@ mod sized_tests {
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
             |at| unsafe { zext_e2e_sender_options_default(at) },
         );
-        crate::sized_in::the_size_rule_holds(&zext_e2e_sender_options_t::default(), Z_OK, |at| {
+        crate::sized_in::the_size_rule_holds::<zext_e2e_sender_options_t>(
+            &zext_e2e_sender_options_t::default(),
+            Z_OK,
             // SAFETY: the rule's buffers hold their `struct_size` bytes.
-            unsafe { crate::sized_in::read_in(at) }.map_or_else(|code| code, |_| Z_OK)
-        });
-        crate::sized_in::the_size_rule_holds(&zext_e2e_sender_options_t::default(), Z_OK, |at| {
-            // SAFETY: as above; the door every sender's options are read by.
-            unsafe { sender_options(at) }.map_or_else(|code| code, |_| Z_OK)
-        });
-    }
-
-    /// Every reserved byte this target has is refused set, and the defaults are taken. Turned red
-    /// by a reading that leaves `reserved` or `reserved_size` unread.
-    #[test]
-    fn a_reserved_byte_set_is_refused() {
-        let read = |options: &zext_e2e_sender_options_t| {
-            // SAFETY: a live struct of this build's size.
-            unsafe { sender_options(options) }.map_or_else(|code| code, |_| Z_OK)
-        };
-        let defaults = zext_e2e_sender_options_t::default();
-        assert_eq!(read(&defaults), Z_OK);
-        for at in 0..defaults.reserved_size.len() + defaults.reserved.len() {
-            let mut set = defaults;
-            if let Some(byte) = set.reserved_size.get_mut(at) {
-                *byte = 1;
-            } else {
-                set.reserved[at - defaults.reserved_size.len()] = 1;
-            }
-            assert_eq!(read(&set), crate::result::ZEXT_ERR_UNSUPPORTED, "byte {at}");
-        }
+            |at| unsafe { sender_options(at) }.map_or_else(|code| code, |_| Z_OK),
+        );
     }
 }

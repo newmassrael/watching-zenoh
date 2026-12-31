@@ -271,7 +271,11 @@ impl Default for zext_get_options_t {
     feature = "get-to-peer",
     feature = "switch-doors"
 ))]
-crate::sized_in::sized_in!(unsafe zext_get_options_t);
+crate::sized_in::sized_in!(unsafe zext_get_options_t, reserved: [
+    reserved_size,
+    reserved,
+    reserved_link_report,
+]);
 
 /// The wz options of `zext_liveliness_get`, read under the size rule (`crate::sized_in`); every
 /// member's zero is its default.
@@ -313,7 +317,10 @@ impl Default for zext_liveliness_get_options_t {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults (no `ended`, no
 // destination, no fallback, no set).
 #[cfg(all(feature = "get-options", feature = "liveliness-get"))]
-crate::sized_in::sized_in!(unsafe zext_liveliness_get_options_t);
+crate::sized_in::sized_in!(unsafe zext_liveliness_get_options_t, reserved: [
+    reserved_size,
+    reserved,
+]);
 
 #[cfg(any(
     feature = "get-options",
@@ -788,11 +795,52 @@ mod members {
             |at| unsafe { zext_get_options_default(at) },
         );
         let (taken, _) = asked(core::ptr::null());
-        crate::sized_in::the_size_rule_holds(&zext_get_options_t::default(), taken, |at| {
-            let (code, dropped) = asked(at);
-            assert_eq!(dropped, 1);
+        crate::sized_in::the_size_rule_holds::<zext_get_options_t>(
+            &zext_get_options_t::default(),
+            taken,
+            |at| {
+                let (code, dropped) = asked(at);
+                assert_eq!(dropped, 1);
+                code
+            },
+        );
+    }
+
+    /// The liveliness get reads its options no further than their size, its closure spent whatever
+    /// it answers. Turned red by options read whole, a reserved byte taken, or a refusal that keeps
+    /// the closure.
+    #[cfg(all(feature = "get-options", feature = "liveliness-get"))]
+    #[test]
+    fn a_liveliness_get_reads_its_options_no_further_than_their_size() {
+        let asked = |ext: *const zext_liveliness_get_options_t| {
+            let drops = AtomicUsize::new(0);
+            let mut callback = z_moved_closure_reply_t {
+                _this: z_owned_closure_reply_t {
+                    context: core::ptr::from_ref(&drops).cast_mut().cast(),
+                    call: None,
+                    drop: Some(count_drop),
+                },
+            };
+            // SAFETY: the closure is live and the options hold their `struct_size` bytes, or are
+            // null; a null session and key are refused once the closure is consumed.
+            let code = unsafe {
+                zext_liveliness_get(
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    &mut callback,
+                    core::ptr::null_mut(),
+                    ext,
+                )
+            };
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
             code
-        });
+        };
+        let taken = asked(core::ptr::null());
+        crate::sized_in::the_size_rule_holds::<zext_liveliness_get_options_t>(
+            &zext_liveliness_get_options_t::default(),
+            taken,
+            asked,
+        );
     }
 
     /// The report lies last, where a program built before it ended its struct, which the base

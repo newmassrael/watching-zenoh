@@ -11,18 +11,19 @@ use alloc::vec::Vec;
 use core::ffi::{c_char, c_void, CStr};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use super::binding::{binding_options, BINDING_DEFAULTS};
 use super::tests::{message, take_text, PLACE_BYTES, PROTOCOL, TARGET};
 use super::{
     zext_loaned_transfer_endpoint_t, zext_owned_transfer_endpoint_t,
-    zext_transfer_binding_options_t, zext_transfer_endpoint_bind, zext_transfer_endpoint_drive,
-    zext_transfer_endpoint_drop, zext_transfer_endpoint_event_t,
-    zext_transfer_endpoint_get_next_due, zext_transfer_endpoint_give_back,
-    zext_transfer_endpoint_loan, zext_transfer_endpoint_move, zext_transfer_endpoint_new_in,
-    zext_transfer_endpoint_next_event, zext_transfer_endpoint_next_put,
-    zext_transfer_endpoint_node_gone, zext_transfer_endpoint_options_t,
-    zext_transfer_endpoint_poll, zext_transfer_endpoint_receive, zext_transfer_endpoint_send,
-    zext_transfer_endpoint_settle, zext_transfer_endpoint_shape_t, zext_transfer_put_t,
-    zext_transfer_recipient_t, ZEXT_TRANSFER_END_GONE, ZEXT_TRANSFER_END_SENT,
+    zext_transfer_binding_options_default, zext_transfer_binding_options_t,
+    zext_transfer_endpoint_bind, zext_transfer_endpoint_drive, zext_transfer_endpoint_drop,
+    zext_transfer_endpoint_event_t, zext_transfer_endpoint_get_next_due,
+    zext_transfer_endpoint_give_back, zext_transfer_endpoint_loan, zext_transfer_endpoint_move,
+    zext_transfer_endpoint_new_in, zext_transfer_endpoint_next_event,
+    zext_transfer_endpoint_next_put, zext_transfer_endpoint_node_gone,
+    zext_transfer_endpoint_options_t, zext_transfer_endpoint_poll, zext_transfer_endpoint_receive,
+    zext_transfer_endpoint_send, zext_transfer_endpoint_settle, zext_transfer_endpoint_shape_t,
+    zext_transfer_put_t, zext_transfer_recipient_t, ZEXT_TRANSFER_END_GONE, ZEXT_TRANSFER_END_SENT,
     ZEXT_TRANSFER_END_STALLED, ZEXT_TRANSFER_EVENT_FAILED, ZEXT_TRANSFER_EVENT_OVER,
     ZEXT_TRANSFER_EVENT_RECEIVED, ZEXT_TRANSFER_EVENT_RECEIVER_ENDED, ZEXT_TRANSFER_FAILURE_GONE,
     ZEXT_TRANSFER_PUT_SENT,
@@ -51,6 +52,27 @@ const CONTROL: &CStr = c"demo/transfer/control";
 const PIECES: &CStr = c"demo/transfer/pieces";
 const READY: &CStr = c"demo/transfer/ready";
 const STREAM: &CStr = c"demo/transfer/stream";
+
+/// The binding's options are defaulted and read no further than the program's `struct_size`, a
+/// reserved byte set refused. Turned red by a default that writes the whole struct whatever its
+/// size, or a reading that leaves a reserved byte unread.
+#[test]
+fn the_binding_options_are_the_programs_size() {
+    let defaults = zext_transfer_binding_options_t::default();
+    crate::sized_options::the_default_writes_no_further_than_its_size(
+        BINDING_DEFAULTS,
+        &defaults,
+        |a, b| a == b,
+        // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
+        |at| unsafe { zext_transfer_binding_options_default(at) },
+    );
+    crate::sized_in::the_size_rule_holds::<zext_transfer_binding_options_t>(
+        &defaults,
+        Z_OK,
+        // SAFETY: the rule's buffers hold their `struct_size` bytes.
+        |at| unsafe { binding_options(at) }.map_or_else(|code| code, |_| Z_OK),
+    );
+}
 
 /// What an endpoint of these tests is made of: its protocol, the key of each of its channels, and
 /// how long a piece and the longest message it receives are.

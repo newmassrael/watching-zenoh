@@ -335,7 +335,7 @@ fn a_members_options_are_the_programs_size() {
         })
     };
     let whole = wz_capi_c_member_options_t::default();
-    crate::sized_in::the_size_rule_holds(&whole, Z_OK, made);
+    crate::sized_in::the_size_rule_holds::<wz_capi_c_member_options_t>(&whole, Z_OK, made);
 
     for (reserved, past) in [(1, 0), (0, 1)] {
         // The second struct's first word is the set byte past the first, where the first says it

@@ -176,11 +176,11 @@ impl Default for wz_capi_c_query_ext_t {
     }
 }
 
-crate::sized_in::sized_in!(unsafe wz_capi_c_entity_ext_t);
+crate::sized_in::sized_in!(unsafe wz_capi_c_entity_ext_t, reserved: [reserved_size]);
 
-crate::sized_in::sized_in!(unsafe wz_capi_c_publish_ext_t);
+crate::sized_in::sized_in!(unsafe wz_capi_c_publish_ext_t, reserved: [reserved_size, reserved]);
 
-crate::sized_in::sized_in!(unsafe wz_capi_c_query_ext_t);
+crate::sized_in::sized_in!(unsafe wz_capi_c_query_ext_t, reserved: [reserved_size, reserved]);
 
 // The members lie where `wz_capi_c.h` lays them on every target, no byte of a struct is padding,
 // and each base ends with a member.
@@ -702,7 +702,6 @@ pub unsafe extern "C" fn wz_capi_c_liveliness_get_ext(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::result::WZ_CAPI_C_E_UNSUPPORTED;
 
     /// The snapshot an open of this ABI resolves until a document states a policy: zenoh-c's
     /// own values.
@@ -898,22 +897,16 @@ mod tests {
     /// as this build's struct whatever its size, or a reserved byte let by.
     #[test]
     fn a_statement_is_read_no_further_than_the_programs_struct() {
-        use crate::sized_in::the_size_rule_holds as held;
+        use crate::sized_in::the_size_rule_holds;
         fn door<E: Stated + SizedIn>(ext: *const E) -> ZResult {
             // SAFETY: no session, and a struct of its `struct_size` bytes.
             unsafe { admitted_on(std::ptr::null(), ext) }
                 .err()
                 .expect("a session that is not there admits nothing")
         }
-        held(&wz_capi_c_entity_ext_t::default(), Z_ENULL, door);
-        held(&wz_capi_c_publish_ext_t::default(), Z_ENULL, door);
-        held(&wz_capi_c_query_ext_t::default(), Z_ENULL, door);
-        let mut publish = wz_capi_c_publish_ext_t::default();
-        publish.reserved[6] = 1;
-        assert_eq!(door(&publish), WZ_CAPI_C_E_UNSUPPORTED);
-        let mut query = wz_capi_c_query_ext_t::default();
-        query.reserved[0] = 1;
-        assert_eq!(door(&query), WZ_CAPI_C_E_UNSUPPORTED);
+        the_size_rule_holds::<wz_capi_c_entity_ext_t>(&Default::default(), Z_ENULL, door);
+        the_size_rule_holds::<wz_capi_c_publish_ext_t>(&Default::default(), Z_ENULL, door);
+        the_size_rule_holds::<wz_capi_c_query_ext_t>(&Default::default(), Z_ENULL, door);
     }
 
     #[test]

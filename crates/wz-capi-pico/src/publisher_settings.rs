@@ -128,7 +128,7 @@ crate::sized::sized_out!(unsafe zext_publisher_settings_t as zext_publisher_sett
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values: nothing
 // stated.
-crate::sized_in::sized_in!(unsafe zext_publisher_settings_t);
+crate::sized_in::sized_in!(unsafe zext_publisher_settings_t, reserved: [reserved, reserved_end]);
 
 /// The settings `live` is, every member stated. The bytes are zenoh-pico's values: a
 /// congestion control of `Z_CONGESTION_CONTROL_DROP` (0) or `Z_CONGESTION_CONTROL_BLOCK` (1), or
@@ -1051,7 +1051,7 @@ mod sessions {
                 Z_OK,
                 "the settings read back are taken whole"
             );
-            crate::sized_in::the_size_rule_holds(
+            crate::sized_in::the_size_rule_holds::<zext_publisher_settings_t>(
                 &zext_publisher_settings_t::default(),
                 Z_OK,
                 |at| zext_publisher_set_settings(loaned, at),

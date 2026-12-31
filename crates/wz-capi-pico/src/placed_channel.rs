@@ -111,7 +111,7 @@ const _: () = {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero bytes a value (a capacity of 0, which a door
 // refuses, the refusing policy, no bound in bytes and the largest element).
-crate::sized_in::sized_in!(unsafe zext_channel_options_t);
+crate::sized_in::sized_in!(unsafe zext_channel_options_t, reserved: [reserved]);
 
 /// What a channel has done, written by `zext_channel_*_get_counts` (`crate::sized`).
 #[repr(C)]
@@ -1542,7 +1542,7 @@ mod tests {
                 Z_ERR_NULL
             );
         }
-        crate::sized_in::the_size_rule_holds(
+        crate::sized_in::the_size_rule_holds::<zext_channel_options_t>(
             &options(2, ZEXT_CHANNEL_FULL_DROP_OLDEST),
             Z_OK,
             |at| {

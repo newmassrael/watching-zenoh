@@ -79,7 +79,7 @@ impl Default for wz_capi_c_lifecycle_words_t {
     }
 }
 
-crate::sized_in::sized_in!(unsafe wz_capi_c_lifecycle_words_t);
+crate::sized_in::sized_in!(unsafe wz_capi_c_lifecycle_words_t, reserved: [reserved]);
 
 /// What an answer was read as.
 pub type wz_capi_c_lifecycle_kind_t = i32;
@@ -458,10 +458,11 @@ mod tests {
                 wz_capi_c_lifecycle_key(words, out.as_mut_ptr(), out.len(), core::ptr::null_mut())
             }
         };
-        crate::sized_in::the_size_rule_holds(&words(c"close"), Z_OK, make);
-        let mut set = words(c"close");
-        set.reserved[6] = 1;
-        assert_eq!(make(&set), crate::result::WZ_CAPI_C_E_UNSUPPORTED);
+        crate::sized_in::the_size_rule_holds::<wz_capi_c_lifecycle_words_t>(
+            &words(c"close"),
+            Z_OK,
+            make,
+        );
         crate::sized::the_size_rule_holds::<wz_capi_c_lifecycle_read_t>(Z_OK, |out| {
             // SAFETY: no bytes, and a struct of its `struct_size` bytes.
             unsafe { wz_capi_c_lifecycle_read(core::ptr::null(), 0, out) }

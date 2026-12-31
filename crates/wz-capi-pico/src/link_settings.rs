@@ -224,7 +224,15 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
-crate::sized_in::sized_in!(unsafe zext_link_settings_t);
+crate::sized_in::sized_in!(unsafe zext_link_settings_t, reserved: [
+    reserved_size,
+    reserved,
+    reserved_pace,
+    reserved_group,
+    reserved_link,
+    reserved_open,
+    reserved_filter,
+]);
 
 /// The width a code names: `None` for the session's, an `Err` for a code no constant names.
 fn width_of(code: zext_sn_resolution_t) -> Result<Option<SnResolution>, ZResult> {
@@ -568,7 +576,11 @@ const _: () = {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
 // The base is the struct before `dispatch_events`, which a program compiled before it hands.
-crate::sized_in::sized_in!(unsafe zext_path_tasks_t);
+crate::sized_in::sized_in!(unsafe zext_path_tasks_t, reserved: [
+    reserved_size,
+    reserved,
+    reserved_dispatch,
+]);
 
 /// The tasks the program's struct asks, every member checked: a flag of 0 or 1, an overload a
 /// constant names, a bound of 0 none. `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, and for a task
@@ -943,14 +955,29 @@ mod tests {
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
             |at| unsafe { zext_link_settings_default(at) },
         );
-        crate::sized_in::the_size_rule_holds(&zext_link_settings_t::DEFAULT, Z_OK, |at| {
-            let mut cfg = config(false);
-            let mut config = loaned(&mut cfg);
-            // SAFETY: a live config; the rule's buffers hold their `struct_size` bytes.
-            let code = unsafe { zext_config_set_link_settings(&mut config, DIAL.as_ptr(), at) };
-            assert_eq!(stated_by(&cfg).is_empty(), code != Z_OK);
-            code
-        });
+        crate::sized_in::the_size_rule_holds::<zext_link_settings_t>(
+            &zext_link_settings_t::DEFAULT,
+            Z_OK,
+            |at| {
+                let mut cfg = config(false);
+                let mut config = loaned(&mut cfg);
+                // SAFETY: a live config; the rule's buffers hold their `struct_size` bytes.
+                let code = unsafe { zext_config_set_link_settings(&mut config, DIAL.as_ptr(), at) };
+                assert_eq!(stated_by(&cfg).is_empty(), code != Z_OK);
+                code
+            },
+        );
+        crate::sized_in::the_size_rule_holds::<zext_path_tasks_t>(
+            // SAFETY: all-zero bytes are a struct that asks no task (`SizedIn`).
+            &unsafe { core::mem::zeroed() },
+            Z_OK,
+            |at| {
+                // SAFETY: the rule's buffers hold their `struct_size` bytes.
+                unsafe { crate::sized_in::read_in(at) }
+                    .and_then(|raw| tasks_of(&raw))
+                    .map_or_else(|code| code, |_| Z_OK)
+            },
+        );
         let mut cfg = config(false);
         assert_eq!(state(&mut cfg, DIAL, &zext_link_settings_t::DEFAULT), Z_OK);
         assert_eq!(
