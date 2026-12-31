@@ -624,12 +624,16 @@ fn a_snapshot_is_handed_a_key_its_session_answered_once() {
 /// A peer's answer another thread reads while the issue runs is handed after every token of the
 /// session's own the snapshot is answered with, and each key once: read before the issue knows what
 /// its links made of the request, and read between two of the session's own tokens as the issue
-/// hands them. The CONTROL is the peer's other token, read inside the issue each time. Turned red by
+/// hands them. The CONTROL is that answer read inside the issue each time: the peer's other token
+/// handed there, or, where the issue holds the get's call from one of its tokens to the next, the
+/// session's own all let through before it. Turned red by
 /// a peer's answer handed ahead of the session's own (`Session::hand_token`), by a token both
 /// threads hand, or by one neither does (`GetRow::own_tokens_ahead`).
 #[cfg(all(feature = "liveliness-to-self", feature = "std"))]
 #[test]
 fn a_peers_answer_read_inside_the_issue_comes_after_the_own_tokens_once() {
+    /// The reads that bring the peer's answer at most, and the Interest ids looked among.
+    const READS: usize = 64;
     for between_own_tokens in [false, true] {
         each_seed(|seed| {
             let case = format!("seed {seed:#x}, between two own tokens: {between_own_tokens}");
@@ -657,20 +661,27 @@ fn a_peers_answer_read_inside_the_issue_comes_after_the_own_tokens_once() {
             let handed =
                 |engine: &Session<_, _>| engine.takes.pinned_replies.load(Ordering::SeqCst);
             let before = handed(&engine);
+            let read = move |engine: &Session<_, _>| {
+                handed(engine) > before
+                    || between_own_tokens
+                        && engine.read_tables(|tables| {
+                            (0..READS as u32)
+                                .filter_map(|id| tables.kept_pending_get(tables.snapshot_get(id)?))
+                                .any(|snapshot| snapshot.own_tokens_handed())
+                        })
+            };
             let session = crate::EngineHold::downgrade(&engine);
             let read_inside = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let told = read_inside.clone();
             let reads = Box::new(move || {
-                /// The reads that bring the peer's answer at most.
-                const READS: usize = 64;
                 let engine = session.upgrade().expect("the test holds the session");
                 for _ in 0..READS {
-                    if handed(&engine) > before {
+                    if read(&engine) {
                         break;
                     }
                     let _ = SessionDrive::read(&*engine, false);
                 }
-                told.store(handed(&engine) > before, Ordering::SeqCst);
+                told.store(read(&engine), Ordering::SeqCst);
             });
             if between_own_tokens {
                 engine.takes.mid_known_tokens.set(reads);
