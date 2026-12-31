@@ -28117,7 +28117,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                                 (tx, room),
                                                 send.rid.get(),
                                                 keyexpr,
-                                                sent,
                                             ),
                                             #[cfg(not(feature = "liveliness-get"))]
                                             None => group::GroupAsked::Unwritten,
