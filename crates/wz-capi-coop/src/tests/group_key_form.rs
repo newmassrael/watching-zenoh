@@ -856,18 +856,12 @@ fn a_member_is_read_by_the_list_its_last_join_said() {
             let digest = |holds: Holds| holds.ids().expect("a list").digest();
             assert_ne!(digest(Holds::Same), digest(Holds::Other), "CONTROL");
             let says = |heard: &Heard| {
-                // Each JOIN says that the member begins, its next number 0.
-                let mut sn = 0;
                 let by_number = build_push_aliased(NUMBER, None, b"number").expect("a put");
                 let whole = build_push_literal(OUTSIDE, b"whole").expect("a put");
-                for push in [by_number, whole] {
-                    hand_in(
-                        &world.network,
-                        1,
-                        9,
-                        &encode_frame_with_push(sn, push, true),
-                    );
-                    sn += 1;
+                // Each JOIN says that the member begins, its next number 0.
+                for (sn, push) in (0..).zip([by_number, whole]) {
+                    let frame = encode_frame_with_push(sn, push, true);
+                    hand_in(&world.network, 1, 9, &frame);
                 }
                 world.turns.for_ms(20);
                 core::mem::take(&mut *heard.lock().unwrap())
