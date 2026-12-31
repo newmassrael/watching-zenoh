@@ -841,17 +841,6 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         sent
     }
 
-    /// Whether the run the calling thread is in stands for a link, so its put is no group's and no
-    /// subscriber's of the session.
-    #[cfg(all(
-        wz_owes_answers,
-        feature = "local-subscriber",
-        feature = "transport-shm"
-    ))]
-    pub(super) fn goes_to_link(&self) -> bool {
-        self.link_here().is_some()
-    }
-
     /// The face whose link may keep a chain of a put for one link that was not made now, with the name
     /// it was sent by, once.
     #[cfg(wz_owes_answers)]
