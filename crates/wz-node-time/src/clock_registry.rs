@@ -84,37 +84,19 @@ pub struct NotRegistered;
 /// Returns 0 with both outputs written, or any other value when the clock cannot say what time it
 /// is (not set, not yet synchronised, its bus silent). It is called from whichever thread stamps,
 /// possibly several at once, and must be safe to call that way.
-pub type ReadFn = unsafe extern "C" fn(context: *mut c_void, secs: *mut u64, nanos: *mut u32) -> i8;
-
-/// [`ReadFn`] with its context last, as the pico ABI's callbacks take it.
-pub type ReadContextLastFn =
-    unsafe extern "C" fn(secs: *mut u64, nanos: *mut u32, context: *mut c_void) -> i8;
-
-/// A read function, in the argument order of the ABI that registered it.
-#[derive(Clone, Copy)]
-pub enum ClockCall {
-    /// The context first.
-    ContextFirst(ReadFn),
-    /// The context last.
-    ContextLast(ReadContextLastFn),
-}
+pub type ReadFn = unsafe extern "C" fn(secs: *mut u64, nanos: *mut u32, context: *mut c_void) -> i8;
 
 /// A program's clock: its read function, its drop and the context both are called with. The read
 /// is called from whichever thread stamps, possibly several at once, and the drop from the thread
 /// that lets go of it or returns from its last read.
-pub type ReadCallback = Closure<ClockCall>;
+pub type ReadCallback = Closure<ReadFn>;
 
 /// The time `read` reads with `context`, a closure's.
-fn read_clock(read: ClockCall, context: *mut c_void) -> Result<SinceEpoch, EpochUnavailable> {
+fn read_clock(read: ReadFn, context: *mut c_void) -> Result<SinceEpoch, EpochUnavailable> {
     let (mut secs, mut nanos) = (0u64, 0u32);
     // SAFETY: the pointers are to locals that outlive the call; the callback is the program's,
     // under the contract of its closure (`Closure::new`).
-    let code = unsafe {
-        match read {
-            ClockCall::ContextFirst(read) => read(context, &mut secs, &mut nanos),
-            ClockCall::ContextLast(read) => read(&mut secs, &mut nanos, context),
-        }
-    };
+    let code = unsafe { read(&mut secs, &mut nanos, context) };
     // A callback that says it read a time but names a nanosecond past the second has not read one.
     if code == 0 && nanos < 1_000_000_000 {
         Ok(SinceEpoch { secs, nanos })
@@ -234,7 +216,7 @@ impl<'s> Table<'s> {
 }
 
 impl Holds for Table<'_> {
-    type Call = ClockCall;
+    type Call = ReadFn;
 
     fn calls(&mut self) -> &mut Calls {
         &mut self.calls
@@ -480,13 +462,7 @@ mod tests {
 
         fn source(&'static self) -> ReadCallback {
             // SAFETY: the read and the drop touch only the leaked context's atomics.
-            unsafe {
-                Closure::new(
-                    ClockCall::ContextLast(read_scripted),
-                    Some(drop_scripted),
-                    self.context(),
-                )
-            }
+            unsafe { Closure::new(read_scripted, Some(drop_scripted), self.context()) }
         }
 
         fn cannot_say(&self) {
@@ -693,67 +669,32 @@ mod tests {
         assert!(node.try_since_epoch().expect("system").secs > 1_700_000_000);
     }
 
-    /// A clock the test drives through its context: `*context` is the seconds it reads, and 0 is a
-    /// clock that is not set.
-    unsafe extern "C" fn read_from_context(
-        context: *mut c_void,
-        secs: *mut u64,
-        nanos: *mut u32,
-    ) -> i8 {
-        let at = (*(context as *const AtomicU64)).load(Ordering::Relaxed);
-        if at == 0 {
-            return -1;
-        }
-        *secs = at;
-        *nanos = 6;
-        0
-    }
-
     unsafe extern "C" fn reads_a_bad_nanosecond(
-        _context: *mut c_void,
         secs: *mut u64,
         nanos: *mut u32,
+        _context: *mut c_void,
     ) -> i8 {
         *secs = 1;
         *nanos = 1_000_000_000;
         0
     }
 
+    /// A read is handed the context it was registered with, and a code other than 0 is no time.
     #[test]
     fn a_callback_that_reads_a_time_is_an_epoch_source() {
-        let at = AtomicU64::new(123);
-        let context = (&at as *const AtomicU64).cast_mut().cast();
-        let read = || read_clock(ClockCall::ContextFirst(read_from_context), context);
-        assert_eq!(
-            read(),
-            Ok(SinceEpoch {
-                secs: 123,
-                nanos: 6
-            })
-        );
-        at.store(0, Ordering::Relaxed);
+        let clock = Scripted::at(77);
+        let read = || read_clock(read_scripted, clock.context());
+        assert_eq!(read(), Ok(SinceEpoch { secs: 77, nanos: 5 }));
+        clock.cannot_say();
         assert_eq!(read(), Err(EpochUnavailable));
     }
 
     #[test]
     fn a_callback_naming_a_nanosecond_past_the_second_has_not_read_a_time() {
         assert_eq!(
-            read_clock(
-                ClockCall::ContextFirst(reads_a_bad_nanosecond),
-                core::ptr::null_mut()
-            ),
+            read_clock(reads_a_bad_nanosecond, core::ptr::null_mut()),
             Err(EpochUnavailable)
         );
-    }
-
-    /// A read that takes its context last is handed the context it was registered with, last.
-    #[test]
-    fn a_callback_taking_its_context_last_is_read_with_it() {
-        let clock = Scripted::at(77);
-        let read = || read_clock(ClockCall::ContextLast(read_scripted), clock.context());
-        assert_eq!(read(), Ok(SinceEpoch { secs: 77, nanos: 5 }));
-        clock.cannot_say();
-        assert_eq!(read(), Err(EpochUnavailable));
     }
 
     /// A callback is held in the registry's own place: registering one up to the capacity and
@@ -762,24 +703,18 @@ mod tests {
     #[test]
     fn callbacks_are_registered_in_place_up_to_the_capacity() {
         let registry = leaked(1);
-        let at = AtomicU64::new(9);
-        // SAFETY: the callback reads the local through the context, and the source is removed
-        // before the local goes.
-        let source = || unsafe {
-            Closure::new(
-                ClockCall::ContextFirst(read_from_context),
-                None,
-                (&at as *const AtomicU64).cast_mut().cast(),
-            )
-        };
+        let clock = Scripted::at(9);
+        // SAFETY: the read touches only the leaked context's atomics.
+        let source = || unsafe { Closure::new(read_scripted, None, clock.context()) };
         let id = registry.register(source()).expect("room");
         assert!(registry.register(source()).is_err());
         assert_eq!(
             RegisteredOrSystem::over(registry).try_since_epoch(),
-            Ok(SinceEpoch { secs: 9, nanos: 6 })
+            Ok(SinceEpoch { secs: 9, nanos: 5 })
         );
         assert!(removed(registry, id));
         assert!(registry.is_empty());
+        assert_eq!(clock.drops(), 0, "registered with no drop");
     }
 
     /// A registry lent no slots accepts no source and reads the system clock; lent slots, it
@@ -859,7 +794,7 @@ mod tests {
             // SAFETY: the read touches only the leaked context and its registry.
             let source = unsafe {
                 Closure::new(
-                    ClockCall::ContextLast(move_to_the_end),
+                    move_to_the_end,
                     None,
                     (this as *const Moves).cast_mut().cast(),
                 )

@@ -577,7 +577,7 @@ pub fn open_on_host_pages() -> Result<(), OpenRefused> {
 mod tests {
     use super::*;
     #[cfg(feature = "clock-source")]
-    use crate::clock_registry::{ClockCall, ReadCallback};
+    use crate::clock_registry::ReadCallback;
     #[cfg(feature = "clock-source")]
     use std::sync::atomic::AtomicBool;
 
@@ -810,7 +810,7 @@ mod tests {
             // outlives them.
             unsafe {
                 ReadCallback::new(
-                    ClockCall::ContextLast(read_dial),
+                    read_dial,
                     Some(drop_dial),
                     (self as *const Self).cast_mut().cast(),
                 )
@@ -1002,7 +1002,7 @@ mod tests {
             // SAFETY: the read is safe from any thread, and the leaked context outlives it.
             let source = unsafe {
                 ReadCallback::new(
-                    ClockCall::ContextLast(leave),
+                    leave,
                     Some(left),
                     (leaves as *const Leaves).cast_mut().cast(),
                 )

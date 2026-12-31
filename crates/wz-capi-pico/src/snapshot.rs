@@ -27,7 +27,7 @@
 
 use core::ffi::c_void;
 
-use wz_node_time::observation::snapshot::{self, SourceCall};
+use wz_node_time::observation::snapshot;
 use wz_node_time::observation::Refusal;
 
 use crate::pubsub::z_closure_drop_callback_t;
@@ -50,7 +50,7 @@ pub type zext_resource_reading_t = snapshot::SourceReading;
 
 /// The program's resource source: fills `out` and answers `Z_OK`, or answers any other code
 /// when it cannot answer at all, which takes the snapshot with no part available.
-pub type zext_snapshot_source_fn = snapshot::SourceContextLastFn;
+pub type zext_snapshot_source_fn = snapshot::SourceFn;
 
 /// The latest snapshot as the admin space's JSON document, or `None` before the program has taken
 /// the first one: the node does not sample on its own, so there is nothing to say until it is
@@ -88,7 +88,7 @@ pub unsafe extern "C" fn zext_snapshot_set_source(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's contract.
-        unsafe { snapshot::set_source(read.map(SourceCall::ContextLast), drop, context) };
+        unsafe { snapshot::set_source(read, drop, context) };
         Z_OK
     })
 }

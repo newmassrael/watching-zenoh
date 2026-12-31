@@ -102,74 +102,9 @@ impl SourceReading {
     }
 }
 
-/// [`SourceReading`] as a source that takes its context first writes it.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct ResourceReadingC {
-    /// The bytes of the struct the library hands the source.
-    pub struct_size: usize,
-    /// Which of the readings the source answers.
-    pub available: u8,
-    pub reserved: u8,
-    /// How much of the time the CPU was busy since the last reading, in thousandths.
-    pub cpu_permille: u16,
-    /// How many tasks the node runs.
-    pub tasks: u16,
-    pub reserved2: u16,
-    /// Bytes on the heap in use now.
-    pub heap_in_use: u64,
-    /// The most bytes there have been in use.
-    pub heap_high_water: u64,
-}
-
-impl Default for ResourceReadingC {
-    /// Nothing answered, sized as this build's struct.
-    fn default() -> Self {
-        Self {
-            struct_size: core::mem::size_of::<Self>(),
-            available: 0,
-            reserved: 0,
-            cpu_permille: 0,
-            tasks: 0,
-            reserved2: 0,
-            heap_in_use: 0,
-            heap_high_water: 0,
-        }
-    }
-}
-
-impl From<ResourceReadingC> for SourceReading {
-    /// The byte beside `available` is the high one of the wider `available`, where a bit set is a
-    /// part this build does not know.
-    fn from(out: ResourceReadingC) -> Self {
-        Self {
-            available: u16::from_le_bytes([out.available, out.reserved]),
-            cpu_permille: out.cpu_permille,
-            tasks: out.tasks,
-            reserved: out.reserved2,
-            heap_in_use: out.heap_in_use,
-            heap_high_water: out.heap_high_water,
-            ..Self::default()
-        }
-    }
-}
-
 /// The program's resource source: fills `out` and returns 0, or returns anything else when it
 /// cannot answer at all, which takes the snapshot with no part available.
-pub type SourceFn = unsafe extern "C" fn(context: *mut c_void, out: *mut ResourceReadingC) -> i8;
-
-/// [`SourceFn`], with the context last.
-pub type SourceContextLastFn =
-    unsafe extern "C" fn(out: *mut SourceReading, context: *mut c_void) -> i8;
-
-/// A source, in the argument order of the ABI that set it.
-#[derive(Clone, Copy)]
-pub enum SourceCall {
-    /// The context first.
-    ContextFirst(SourceFn),
-    /// The context last.
-    ContextLast(SourceContextLastFn),
-}
+pub type SourceFn = unsafe extern "C" fn(out: *mut SourceReading, context: *mut c_void) -> i8;
 
 /// The source answers the CPU use.
 pub const AVAILABLE_CPU: u16 = HAS_CPU as u16;
@@ -180,23 +115,13 @@ pub const AVAILABLE_TASKS: u16 = HAS_TASKS as u16;
 
 /// What the source `read` answers called with `context`, a closure's, or nothing for a source that
 /// could not.
-fn read_source(read: SourceCall, context: *mut c_void) -> ResourceReading {
+fn read_source(read: SourceFn, context: *mut c_void) -> ResourceReading {
     // Sized as this build's struct, so a source compiled against a shorter one writes its own
     // prefix and the fields past it stay unanswered.
     let mut out = SourceReading::default();
-    // SAFETY: the pointers are to locals that outlive the call; the source is the program's, under
+    // SAFETY: the pointer is to a local that outlives the call; the source is the program's, under
     // the contract of its closure (`Closure::new`).
-    let code = unsafe {
-        match read {
-            SourceCall::ContextFirst(read) => {
-                let mut own = ResourceReadingC::default();
-                let code = read(context, &mut own);
-                out = own.into();
-                code
-            }
-            SourceCall::ContextLast(read) => read(&mut out, context),
-        }
-    };
+    let code = unsafe { read(&mut out, context) };
     if code == 0 {
         out.answered()
     } else {
@@ -206,12 +131,12 @@ fn read_source(read: SourceCall, context: *mut c_void) -> ResourceReading {
 
 struct Doors {
     sampler: BuildSampler,
-    source: Place<SourceCall>,
+    source: Place<SourceFn>,
     origin: Instant,
 }
 
 impl Holds for Doors {
-    type Call = SourceCall;
+    type Call = SourceFn;
 
     fn calls(&mut self) -> &mut Calls {
         self.source.calls()
@@ -284,7 +209,7 @@ fn locked() -> MutexGuard<'static, Doors> {
 /// # Safety
 /// `read` and `drop` must be safe to call with `context` from any thread, and `context` valid,
 /// until `drop` has run; without one, until no read runs after the source was let go of.
-pub unsafe fn set_source(read: Option<SourceCall>, drop: Option<DropFn>, context: *mut c_void) {
+pub unsafe fn set_source(read: Option<SourceFn>, drop: Option<DropFn>, context: *mut c_void) {
     // SAFETY: the contract of this function is the closure's.
     let source = read.map(|read| unsafe { Closure::new(read, drop, context) });
     let nothing_to_read = source.is_none();
@@ -382,7 +307,7 @@ mod tests {
         }
 
         fn read(&mut self) -> ResourceReading {
-            read_source(SourceCall::ContextLast(answer), self.context())
+            read_source(answer, self.context())
         }
     }
 
@@ -441,11 +366,6 @@ mod tests {
         assert_eq!(offset_of!(SourceReading, heap_in_use), 16);
         assert_eq!(offset_of!(SourceReading, heap_high_water), 24);
         assert_eq!(size_of::<SourceReading>(), 32);
-        assert_eq!(
-            offset_of!(ResourceReadingC, available),
-            size_of::<usize>(),
-            "the one that takes its context first"
-        );
     }
 
     /// A source is handed the bytes of the struct it writes, each part it answers is read, and a
@@ -507,50 +427,9 @@ mod tests {
         }
     }
 
-    /// The same of a source that takes its context first.
-    #[test]
-    fn a_source_taking_its_context_first_is_judged_as_the_other() {
-        unsafe extern "C" fn first(context: *mut c_void, out: *mut ResourceReadingC) -> i8 {
-            // SAFETY: the test hands a reading as the context, and the library a whole one.
-            unsafe { *out = *context.cast::<ResourceReadingC>() };
-            0
-        }
-        let answers = |mut told: ResourceReadingC| {
-            read_source(
-                SourceCall::ContextFirst(first),
-                (&raw mut told).cast::<c_void>(),
-            )
-        };
-        let good = ResourceReadingC {
-            available: HAS_CPU,
-            cpu_permille: 250,
-            ..Default::default()
-        };
-        assert_eq!(answers(good).cpu_permille, Some(250), "CONTROL");
-        for told in [
-            ResourceReadingC {
-                reserved: 1,
-                ..good
-            },
-            ResourceReadingC {
-                reserved2: 1,
-                ..good
-            },
-            ResourceReadingC {
-                available: HAS_CPU | 0x80,
-                ..good
-            },
-        ] {
-            assert_eq!(answers(told), ResourceReading::default());
-        }
-    }
-
     #[test]
     fn a_field_past_what_a_source_writes_is_not_answered() {
-        let reading = read_source(
-            SourceCall::ContextLast(write_a_shorter_struct),
-            core::ptr::null_mut(),
-        );
+        let reading = read_source(write_a_shorter_struct, core::ptr::null_mut());
         assert_eq!(reading.cpu_permille, Some(250));
         assert_eq!(reading.tasks, None);
         assert_eq!(reading.heap, None);
@@ -562,7 +441,7 @@ mod tests {
     fn a_source_is_dropped_as_it_leaves_its_place() {
         let mut told = [(); 3].map(|()| Told::answering(whole()));
         let [first, second, unread] = &mut told;
-        let read = Some(SourceCall::ContextLast(answer));
+        let read = Some(answer);
         let drops = |told: &Told| told.drops;
         // SAFETY: the contexts are the test's locals, dropped before it returns, and no other test
         // of this crate polls.

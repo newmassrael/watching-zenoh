@@ -1259,12 +1259,25 @@ bool wz_capi_c_internal_group_check(const wz_capi_c_owned_group_t *this_);
  * clock, and `z_timestamp_new` gives a program that clock's time, as
  * upstream's gives its node clock's (a session whose role does not
  * timestamp holds no node clock and is given the system time, as
- * upstream's is). The read callback returns 0 with `*secs` (since the
+ * upstream's is). The read callback returns Z_OK with `*secs` (since the
  * Unix epoch) and `*nanos` (within the second, below 10^9) written, or
- * any other value when the clock cannot say what time it is; it is
- * called from whichever thread stamps, possibly several at once. After
- * unregister returns the library calls it no more, though a call
- * already running on another thread may still be inside it.
+ * any other code when the clock cannot say what time it is; it is
+ * called from whichever thread stamps, possibly several at once and with no
+ * lock of the library held. After
+ * unregister returns no read of it begins; one already running on another
+ * thread may not have returned.
+ *
+ * The library takes the read, `drop` and `context` as one closure,
+ * whatever register answers. `drop`, which may be NULL, runs once with
+ * `context`, after the last read has returned: the read is not called after
+ * it, and `context` is the program's again. It runs when the clock is
+ * unregistered, when the registry is let go of with the block it lies in,
+ * and before register returns when it refuses the clock; where a read of the
+ * clock is running then, it runs as the last of them returns, on that
+ * thread. It runs with no lock of the library held. `context` must stay
+ * valid until then, and with no `drop` until the program knows that no read
+ * runs. A clock may unregister itself from inside its read. Since revision
+ * @abi-revision(sources-are-closures-c).
  *
  * The library cannot tell whether the clock follows a reference. The
  * program can, and reports it; a build whose clock-quality-stamping
@@ -1284,11 +1297,10 @@ bool wz_capi_c_internal_group_check(const wz_capi_c_owned_group_t *this_);
  * ABI of the same process gave its block back (zext_object_pool_release),
  * the clocks registered gone with it, until a next config opens them again;
  * nothing is registered, removed or reported. With no clock registered the
- * node reads the system clock. A read runs while the library holds the
- * registry, so a release waits for it: it makes and drops none of the
- * library's objects. */
+ * node reads the system clock. Neither the release nor an unregistration
+ * waits for a read that runs. */
 
-typedef int8_t (*wz_capi_c_clock_read_fn)(void *context, uint64_t *secs, uint32_t *nanos);
+typedef z_result_t (*wz_capi_c_clock_read_fn)(uint64_t *secs, uint32_t *nanos, void *context);
 
 typedef uint8_t wz_capi_c_clock_event_t;
 #define WZ_CAPI_C_CLOCK_SYNC_ACQUIRED 0
@@ -1299,8 +1311,8 @@ typedef uint8_t wz_capi_c_clock_event_t;
  * can say what time it is answers); `out_handle`, when not NULL,
  * receives the handle unregister takes. Z_ENULL for a NULL `read`,
  * WZ_CAPI_C_E_FULL when every place of the registry is taken. */
-z_result_t wz_capi_c_clock_source_register(wz_capi_c_clock_read_fn read, void *context,
-                                           uint32_t *out_handle);
+z_result_t wz_capi_c_clock_source_register(uint32_t *out_handle, wz_capi_c_clock_read_fn read,
+                                           void (*drop)(void *context), void *context);
 /* Z_EINVAL for a handle that is not registered. */
 z_result_t wz_capi_c_clock_source_unregister(uint32_t handle);
 /* One of the three events above; Z_EINVAL for another value. Reporting
@@ -1439,33 +1451,48 @@ uint8_t wz_capi_c_supervision_state(uint8_t checkpoint);
  * that wrap. A hosted node serves the same record as JSON at
  * zext/@/<zid>/snapshot on its own. */
 
+/* Which of the readings a source answers, one bit each. */
+typedef uint16_t wz_capi_c_snapshot_parts_t;
+#define WZ_CAPI_C_SNAPSHOT_HAS_CPU ((wz_capi_c_snapshot_parts_t)1)
+#define WZ_CAPI_C_SNAPSHOT_HAS_HEAP ((wz_capi_c_snapshot_parts_t)2)
+#define WZ_CAPI_C_SNAPSHOT_HAS_TASKS ((wz_capi_c_snapshot_parts_t)4)
+
 /* The library hands the source this struct with struct_size set to its
  * bytes, every field zeroed, and the source writes no byte past
  * struct_size: a field is only ever added at the end, so a source
- * compiled before it leaves it unanswered. Since revision
- * @abi-revision(resource-reading-size). */
+ * compiled before it leaves it unanswered. A reserved byte the source
+ * left other than zero, or a bit of `available` this library does not
+ * know, makes the whole answer no answer: what it means, this library
+ * cannot tell. 32 bytes on every target. Since revision
+ * @abi-revision(sources-are-closures-c). */
 typedef struct wz_capi_c_resource_reading_t {
     size_t struct_size;
-    uint8_t available; /* WZ_CAPI_C_SNAPSHOT_HAS_*: which of the readings below the source answers */
-    uint8_t reserved;
+#if SIZE_MAX == 0xFFFFFFFFu
+    uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+    wz_capi_c_snapshot_parts_t available; /* the WZ_CAPI_C_SNAPSHOT_HAS_* bits */
     uint16_t cpu_permille; /* busy share of the CPU since the last reading, in thousandths */
     uint16_t tasks;
-    uint16_t reserved2;
+    uint16_t reserved; /* zero */
     uint64_t heap_in_use;
     uint64_t heap_high_water;
 } wz_capi_c_resource_reading_t;
 
-#define WZ_CAPI_C_SNAPSHOT_HAS_CPU 1
-#define WZ_CAPI_C_SNAPSHOT_HAS_HEAP 2
-#define WZ_CAPI_C_SNAPSHOT_HAS_TASKS 4
-
-/* Fill `out` and return 0, or return anything else when the source
+/* Fill `out` and return Z_OK, or return any other code when the source
  * cannot answer at all, which takes the snapshot with no part available. */
-typedef int8_t (*wz_capi_c_snapshot_source_fn)(void *context, wz_capi_c_resource_reading_t *out);
+typedef z_result_t (*wz_capi_c_snapshot_source_fn)(wz_capi_c_resource_reading_t *out,
+                                                   void *context);
 
-/* Clear the source with a NULL `read`. With none set a snapshot is
- * still taken, with the message counts and no part of the platform's. */
-z_result_t wz_capi_c_snapshot_set_source(wz_capi_c_snapshot_source_fn read, void *context);
+/* Set the source poll asks, or clear it with a NULL `read`. With none set a
+ * snapshot is still taken, with the message counts and no part of the
+ * platform's. The library takes `read`, `drop` and `context` as one closure,
+ * as clock_source_register does: `drop`, which may be NULL, runs once with
+ * `context`, after the last read has returned, when another source takes its
+ * place or it is cleared, and before this returns for a NULL `read`. A source
+ * may set another, or clear itself, from inside its read. Since revision
+ * @abi-revision(sources-are-closures-c). */
+z_result_t wz_capi_c_snapshot_set_source(wz_capi_c_snapshot_source_fn read,
+                                         void (*drop)(void *context), void *context);
 /* 1 when a snapshot was taken, 0 when none was due, Z_ENULL for a NULL
  * or closed session. The first call takes one. */
 z_result_t wz_capi_c_snapshot_poll(const z_loaned_session_t *session);
