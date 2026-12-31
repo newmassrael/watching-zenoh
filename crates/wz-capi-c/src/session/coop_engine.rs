@@ -1574,6 +1574,7 @@ fn open_planned(
     let runtime_limits = plan.runtime_limits;
     let PlannedOpen {
         config,
+        asks,
         limits,
         policy,
         session: defaults,
@@ -1700,6 +1701,7 @@ fn open_planned(
         host::entropy(),
         wz_capi_coop::open_source::OpenInput::of(
             config,
+            asks,
             &mut config_at,
             &limits,
             &dial_views,

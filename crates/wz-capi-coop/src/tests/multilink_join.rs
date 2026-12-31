@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A link whose handshake completed to a peer another face of the session is up to, where the
-//! session holds more than one link to a peer (`CoopConfig::max_links`): it joins that face when
+//! session holds more than one link to a peer (`OpenAsks::max_links`): it joins that face when
 //! both links ran the multilink extension with the same key of the peer's, and is closed with
 //! `INVALID` when the keys differ or one link ran it and the other did not, or with `MAX_LINKS`
 //! when neither did or the face holds as many links taken off a port as the session admits, as
@@ -131,8 +131,11 @@ fn a_second_dial_joins_the_first(listed: impl Fn(Vec<String>) -> Vec<String>) {
             holding(2)
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa1),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
                 })
                 .listen(vec![format!("tcp/{SESSION_HOST}:0"); 2]),
         );
@@ -145,10 +148,13 @@ fn a_second_dial_joins_the_first(listed: impl Fn(Vec<String>) -> Vec<String>) {
                 holding(2)
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(0xc1),
-                        dial_set: crate::DialSet::Every,
                         max_faces: 1,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xc1),
+                        dial_set: crate::DialSet::Every,
+                        ..asks
                     })
                     .dial(listed(ports)),
             ),
@@ -202,8 +208,11 @@ fn a_link_with_another_key_of_the_peers_zid_is_refused() {
                 holding(2)
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(0xc1),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xc1),
+                        ..asks
                     })
                     .listen(vec![format!("tcp/{at}:0")]),
             ),
@@ -283,8 +292,11 @@ fn linked_admitting(
         at_listener
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
     );
@@ -297,8 +309,11 @@ fn linked_admitting(
         at_client
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xc1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc1),
+                ..asks
             })
             .dial(vec![endpoint.clone()])
             .listen(vec![format!("tcp/{CLIENT_HOST}:0")]),
@@ -375,8 +390,11 @@ fn banded_of(
         qos()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![format!("tcp/{SESSION_HOST}:0"); 2]),
     );
@@ -1448,8 +1466,11 @@ fn an_owned_face_whose_joined_link_reads_the_session_close_ends_at_its_owners_ne
         let config = holding(2)
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xc1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc1),
+                ..asks
             })
             .dial(vec![endpoint.clone()]);
         let mut policy = crate::engine::resolve_policy(&config);
@@ -2289,9 +2310,9 @@ fn stating_dialler(sim: &Sim, listener: &HandedSession, endpoint: &str) -> Hande
     use wz_session_core::policy::{MultiRouteAtomicTx, PublisherAdmissionRetry};
 
     let config = holding(2)
-        .with(|config| CoopConfig {
+        .asking(|asks| crate::OpenAsks {
             zid: config_zid(0xc1),
-            ..config
+            ..asks
         })
         .dial(vec![endpoint.to_owned()]);
     let mut policy = crate::engine::resolve_policy(&config);
@@ -2497,11 +2518,14 @@ mod told_of {
             links(most)
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(id),
                     transport_mode: Some(crate::SessionTransport::Qos),
                     gossip: Some(GossipAsk::of(GossipPolicy::shipped(WhatAmI::Peer))),
-                    dial_set: crate::DialSet::Every,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(id),
+                    dial_set: crate::DialSet::Every,
+                    ..asks
                 })
                 .listen(listens)
                 .dial(dials.to_vec()),

@@ -32,13 +32,16 @@ fn listening_again_config(scheme: &str, at: SocketAddr) -> (crate::tests::Stated
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa3),
             persistence: OpenPersistence {
                 listen: OpenRetry::For { ms: 1_000 },
                 listen_required: false,
                 ..OpenPersistence::default()
             },
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa3),
+            ..asks
         })
         .listen(vec![format!("{scheme}/{at}")]);
     let mut policy = crate::engine::resolve_policy(&config);

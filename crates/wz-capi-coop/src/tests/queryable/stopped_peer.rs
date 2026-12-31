@@ -46,7 +46,6 @@ fn answering(seed: u64, keeps: bool, uncounted: bool) -> (Sim, StandIn, EngineHo
     let engine = sim.open_ip(
         sim.config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xfb),
                 tx_queue: TxQueueConf {
                     // The one frame a link of the arena keeps, kept by a lane of its own too.
                     sizes: [1; Priority::NUM],
@@ -56,6 +55,10 @@ fn answering(seed: u64, keeps: bool, uncounted: bool) -> (Sim, StandIn, EngineHo
                     ..config.tx_queue
                 },
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xfb),
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
     );
@@ -364,7 +367,6 @@ impl Filled {
         let engine = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xfc),
                     // Past every span of the tests: the peer hears nothing while it reads nothing.
                     lease_ms: 100 * ROUTER_LEASE_MS,
                     tx_queue: TxQueueConf {
@@ -375,6 +377,10 @@ impl Filled {
                         ..config.tx_queue
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xfc),
+                    ..asks
                 })
                 .with(|config| CoopConfig {
                     whatami: if listens {
@@ -828,7 +834,6 @@ fn two_sessions_that_ask_each_other_for_answers_of_every_kind_keep_their_link() 
                     super::super::client_config()
                         .with(|config| CoopConfig {
                             whatami: WhatAmI::Peer,
-                            zid: config_zid(id),
                             // Well inside a get's own bound.
                             lease_ms: LEASE_MS,
                             tx_queue: TxQueueConf {
@@ -838,6 +843,10 @@ fn two_sessions_that_ask_each_other_for_answers_of_every_kind_keep_their_link() 
                                 ..config.tx_queue
                             },
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(id),
+                            ..asks
                         })
                         .under(lowered(|l| {
                             l.select_max_pending_finals(Quota::at_most(rows))

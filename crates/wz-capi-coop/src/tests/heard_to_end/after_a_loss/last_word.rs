@@ -52,11 +52,15 @@ fn nodes(sim: &Sim, gap: ReliableGapReconnect) -> [HandedSession; 2] {
 /// [`nodes`] under `policy`.
 fn nodes_under(sim: &Sim, policy: SessionPolicy) -> [HandedSession; 2] {
     let open = |host, zid, config: crate::tests::Stated| {
-        let config = config.with(|config| crate::CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(zid),
-            ..config
-        });
+        let config = config
+            .with(|config| crate::CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(zid),
+                ..asks
+            });
         let engine = sim
             .open_ip_keyed(host, config, policy, crate::OpenKeyIds::none())
             .expect("the session opens");

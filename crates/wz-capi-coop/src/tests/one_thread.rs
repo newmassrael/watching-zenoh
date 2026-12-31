@@ -180,8 +180,11 @@ mod listen {
             let mut config = client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(zid),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(zid),
+                    ..asks
                 })
                 .listen(vec!["tcp/127.0.0.1:0".to_owned()]);
             tune(&mut config);
@@ -206,8 +209,11 @@ mod listen {
                 client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(zid),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(zid),
+                        ..asks
                     })
                     .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
                 policy,
@@ -232,9 +238,9 @@ mod listen {
         OwnThread::open(move || {
             open_with_under(
                 client_config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(zid),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![endpoint]),
                 policy,
@@ -248,9 +254,9 @@ mod listen {
         OwnThread::open(move || {
             open_with(
                 client_config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(zid),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![endpoint]),
             )
@@ -668,8 +674,11 @@ mod shared_key_ids {
                 client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(0xa1),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xa1),
+                        ..asks
                     })
                     .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
             )
@@ -683,9 +692,9 @@ mod shared_key_ids {
         let client = OwnThread::open(move || {
             keyed(
                 client_config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(0xc1),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![endpoint]),
             )

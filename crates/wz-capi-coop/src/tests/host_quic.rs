@@ -150,8 +150,11 @@ fn two_sessions_exchange_puts_over(metadata: &str) -> String {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![format!("quic/127.0.0.1:0{metadata}")]),
         &material,
@@ -160,9 +163,9 @@ fn two_sessions_exchange_puts_over(metadata: &str) -> String {
     let at_lab = hear(&listener, "lab/**");
     let client = opened(
         client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xc1),
-                ..config
+                ..asks
             })
             .dial(vec![endpoint.clone()]),
         &material,
@@ -222,8 +225,11 @@ fn a_quic_link_names_the_common_name_its_peer_presented() {
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa1),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
                 })
                 .listen(vec![format!("quic/127.0.0.1:0{metadata}")]),
             &material,
@@ -232,9 +238,9 @@ fn a_quic_link_names_the_common_name_its_peer_presented() {
         let at_lab = hear(&listener, "lab/**");
         let client = opened(
             client_config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xc1),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![endpoint]),
             &material,
@@ -271,10 +277,13 @@ fn seat_pair(
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 idle_wait_ms: bound_ms,
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec!["quic/127.0.0.1:0".to_owned()]),
         material,
@@ -284,10 +293,13 @@ fn seat_pair(
     let client = opened(
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xc1),
                 idle_wait_ms: client_bound_ms,
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc1),
+                ..asks
             })
             .dial(vec![endpoint.clone()]),
         material,
@@ -344,9 +356,12 @@ fn a_dial_to_a_quic_listener_on_its_seat_is_taken_at_once() {
     let second = opened(
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xc2),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc2),
+                ..asks
             })
             .dial(vec![endpoint]),
         &material,
@@ -475,13 +490,17 @@ fn each_client_of_one_port_is_heard(endpoint: &str, owned: bool) {
     pool.name(core::num::NonZeroUsize::new(1))
         .expect("the build holds that many owners");
     let quiet = |whatami, zid| {
-        client_config().with(|config| CoopConfig {
-            whatami,
-            zid: config_zid(zid),
-            idle_wait_ms: QUIET_MS,
-            lease_ms: 4 * u64::from(QUIET_MS),
-            ..config
-        })
+        client_config()
+            .with(|config| CoopConfig {
+                whatami,
+                idle_wait_ms: QUIET_MS,
+                lease_ms: 4 * u64::from(QUIET_MS),
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(zid),
+                ..asks
+            })
     };
     let config = quiet(WhatAmI::Peer, 0xa1).listen([endpoint]);
     let mut policy = crate::engine::resolve_policy(&config);

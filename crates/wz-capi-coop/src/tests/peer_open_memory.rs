@@ -155,7 +155,7 @@ fn print_what_a_peer_of_zenohs_document_reserves_and_makes_resident() {
         ("dials", &["tcp/127.0.0.1:7447"][..], &[][..]),
     ] {
         let opened = planned(connect, listen);
-        let config = &super::Stated::of(opened.config)
+        let config = &super::Stated::of(opened.config, opened.asks)
             .dial(connect.iter().map(|at| (*at).to_owned()))
             .listen(listen.iter().map(|at| (*at).to_owned()));
         let plan = plan_over::<HostLinks, host::Clock>(config).expect("the plan lays an arena out");
@@ -190,6 +190,7 @@ fn print_what_a_peer_of_zenohs_document_reserves_and_makes_resident() {
         let listen = ["tcp/127.0.0.1:0"];
         let PlannedOpen {
             config,
+            asks,
             limits,
             policy,
             ..
@@ -201,6 +202,7 @@ fn print_what_a_peer_of_zenohs_document_reserves_and_makes_resident() {
             host::Entropy,
             OpenInput::of(
                 config,
+                asks,
                 &mut core::mem::MaybeUninit::uninit(),
                 &limits,
                 &[],

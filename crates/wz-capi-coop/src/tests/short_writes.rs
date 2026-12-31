@@ -145,9 +145,12 @@ fn publisher_config(sim: &Sim) -> crate::tests::Stated {
     sim.config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa5),
             tx_queue,
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa5),
+            ..asks
         })
         .dial(vec![format!("tcp/{STAND_IN_AT}")])
 }

@@ -56,8 +56,11 @@ fn listening_with(
             super::client_config()
                 .with(|config| crate::CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: super::config_zid(0xa1),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: super::config_zid(0xa1),
+                    ..asks
                 })
                 .listen(vec![format!("tcp/{at}:0")]),
             policy,

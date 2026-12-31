@@ -213,9 +213,12 @@ fn a_pico_sessions_token_is_told_its_first_transport_in_zenoh_picos_order() {
                 client_config()
                     .with(|config| CoopConfig {
                         whatami: role,
-                        zid: config_zid(0xa7),
                         initial_final: InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xa7),
+                        ..asks
                     })
                     .dial(vec![format!("tcp/{STAND_IN_AT}")])
                     .spoken_in(WireDialect::Pico),
@@ -386,10 +389,10 @@ fn tell_an_entity_and_its_own_key(whatami: wz_session_core::WhatAmI) {
         let session = sim.open_handed(
             SESSION_HOST,
             client_config()
-                .with(|config| CoopConfig {
-                    whatami,
+                .with(|config| CoopConfig { whatami, ..config })
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xa7),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")])
                 .spoken_in(WireDialect::Pico),
@@ -498,10 +501,10 @@ fn watched_with_history(
         .map(|(at, zid)| sim.tcp_stand_in_announcing(*at, zid, WhatAmI::Peer, CatchAll::None))
         .collect();
     let config = client_config()
-        .with(|config| CoopConfig {
-            whatami,
+        .with(|config| CoopConfig { whatami, ..config })
+        .asking(|asks| crate::OpenAsks {
             zid: config_zid(0xa7),
-            ..config
+            ..asks
         })
         .dial(vec![format!("tcp/{}", peers[0])])
         .spoken_in(WireDialect::Pico);

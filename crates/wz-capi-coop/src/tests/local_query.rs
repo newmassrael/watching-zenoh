@@ -799,9 +799,12 @@ fn a_get_one_of_two_links_took_asks_the_sessions_own_queryables() {
             SESSION_HOST,
             sim.config()
                 .with(|config| CoopConfig {
-                    dial_set: crate::DialSet::Every,
                     whatami: WhatAmI::Peer,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    dial_set: crate::DialSet::Every,
+                    ..asks
                 })
                 .dial(vec![
                     format!("udp/{}", super::sim::STAND_IN_AT),

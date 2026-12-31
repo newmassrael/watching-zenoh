@@ -102,12 +102,16 @@ pub struct StateRegion<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCal
 /// them, which the open leaves unwritten: from the registry on it writes one run of fields, the
 /// engine's and the arena's rows after it, which takes a page more where it starts inside one.
 /// Counted for the port's callbacks, the ones a session is built of.
+///
+/// None where the open commits the block in parts (`build.rs`, `wz_rows_late`): it commits every page
+/// up to the first run that waits, those bytes' own among them, so the page they would save the run is
+/// one they take.
 #[cfg(wz_rows_apart)]
 const TO_THE_PAGE: usize = {
     type Ported = Ahead<crate::engine::LinklessParts, wz_capi_port::PortCallbacks>;
     let page = wz_host_sync::pages::ALIGN;
     let end = crate::image::state_from::<Ported>() + core::mem::size_of::<Ported>();
-    if end <= page {
+    if cfg!(wz_rows_late) || end <= page {
         0
     } else {
         end.next_multiple_of(page) - end

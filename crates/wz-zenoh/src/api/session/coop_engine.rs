@@ -607,6 +607,7 @@ impl CoopSession {
         let runtime_limits = plan.runtime_limits;
         let PlannedOpen {
             config,
+            asks,
             limits,
             policy,
             session,
@@ -621,11 +622,11 @@ impl CoopSession {
         // The space is the session's under the role its config opens it as.
         let whatami = config.whatami;
         #[cfg(feature = "internal")]
-        let peer_keys = config.pubkey.as_ref().map(|auth| auth.lookup().clone());
+        let peer_keys = asks.pubkey.as_ref().map(|auth| auth.lookup().clone());
         #[cfg(feature = "internal")]
-        let config = wz_capi_coop::CoopConfig {
+        let asks = wz_capi_coop::OpenAsks {
             handshake_offer: Some(handshake_offer),
-            ..config
+            ..asks
         };
         // The plan gives a session whose document enables shared memory the reader of the
         // process; one opened over the application's clients reads through them instead and lists
@@ -689,6 +690,7 @@ impl CoopSession {
             host::entropy(),
             wz_capi_coop::open_source::OpenInput::of(
                 config,
+                asks,
                 &mut config_at,
                 &limits,
                 &dial_views,

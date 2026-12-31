@@ -43,7 +43,6 @@ fn opened_holding(sim: &Sim, keeps: bool, holds: bool) -> (StandIn, EngineHold<I
     let base = sim.config();
     let client = sim.open_ip(
         base.with(|config| CoopConfig {
-            zid: config_zid(0xc1),
             tx_queue: TxQueueConf {
                 wait_before_close_us: WAIT_US,
                 no_progress_us: None,
@@ -54,6 +53,10 @@ fn opened_holding(sim: &Sim, keeps: bool, holds: bool) -> (StandIn, EngineHold<I
                 ..config.tx_queue
             },
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xc1),
+            ..asks
         })
         .dial(vec![format!("tcp/{STAND_IN_AT}")]),
     );
@@ -595,10 +598,13 @@ fn a_peer_that_reads_nothing_leaves_the_sessions_other_peer_its_keep_alives() {
         let answerer = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xc2),
                     whatami: wz_session_core::WhatAmI::Peer,
-                    dial_set: crate::DialSet::Every,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc2),
+                    dial_set: crate::DialSet::Every,
+                    ..asks
                 })
                 .dial([STAND_IN_AT, BESIDE_AT].map(|at| format!("tcp/{at}"))),
         );
@@ -655,10 +661,13 @@ fn a_keep_alive_a_full_link_owes_holds_the_read_of_no_other() {
         let engine = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xc2),
                     whatami: wz_session_core::WhatAmI::Peer,
-                    dial_set: crate::DialSet::Every,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc2),
+                    dial_set: crate::DialSet::Every,
+                    ..asks
                 })
                 .dial([STAND_IN_AT, BESIDE_AT].map(|at| format!("tcp/{at}"))),
         );
@@ -729,13 +738,16 @@ fn fill_each_other(sim: &Sim, opts: &wz_session_core::query_options::QueryOption
             at,
             base.with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(id),
                 tx_queue: TxQueueConf {
                     wait_before_close_us: WAIT_US,
                     expiry_keeps_session: false,
                     ..config.tx_queue
                 },
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(id),
+                ..asks
             })
             .dial(dial)
             .listen(vec![format!("tcp/{at}:0")]),

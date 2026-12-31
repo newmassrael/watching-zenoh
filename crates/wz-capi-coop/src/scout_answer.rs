@@ -39,7 +39,7 @@ type AnswerSocket = wz_runtime_posix::net::PosixUdpSocket;
 #[cfg(windows)]
 type AnswerSocket = wz_runtime_posix::windows::net::WindowsUdpSocket;
 
-/// What a session that answers Scouts asks of its open (`CoopConfig::scout_answer`): the group
+/// What a session that answers Scouts asks of its open (`OpenAsks::scout_answer`): the group
 /// it is found on, as its document's `scouting/multicast` keys state it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScoutAnswerAsk {
