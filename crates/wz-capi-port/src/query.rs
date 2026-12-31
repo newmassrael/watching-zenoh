@@ -534,15 +534,17 @@ pub type OwnerEnd =
 pub enum LegLeft {
     /// Its link had no room for the get, and has some since: it was asked nothing.
     Unasked(Option<SessionZid>),
-    /// It was asked, and said no Final by the get's deadline; or its link had no room till then.
+    /// Its link had no room for the get to the get's deadline: it was asked nothing.
+    Full(Option<SessionZid>),
+    /// It was asked, and said no Final by the get's deadline.
     Silent(Option<SessionZid>),
     /// It is reached no more since the get ended.
     Gone,
 }
 
 wz_session_core::thin_fn_mut! {
-    /// The legs a get ended with, one a call, `None` once each was told. A leg that names no node of its
-    /// own, a group's or a router's on others' behalf, is not among them. Read once: each call says how the
+    /// The legs a get ended with, one a call, `None` once each was told. A leg of no one node's, a group's
+    /// or a router's on others' behalf, names none. Read once: each call says how the
     /// node stands now.
     pub struct LegsLeft: FnMut() -> Option<LegLeft>;
 }

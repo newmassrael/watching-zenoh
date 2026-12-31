@@ -3097,6 +3097,8 @@ unsafe fn ask_node_unasked<E: SubscriberHost>(
 struct Left {
     /// The engine told one.
     told: bool,
+    /// A node's link had no room for the get to its end.
+    full: bool,
     /// A node whose link had no room for the get, and has some since, is asked by another or is to be.
     unasked: bool,
     /// A node is reached no more, so the next that comes is asked.
@@ -3124,6 +3126,7 @@ unsafe fn read_left<E: SubscriberHost>(
     let mut read = Left::default();
     while let Some(leg) = left.call() {
         read.told = true;
+        read.full |= matches!(leg, LegLeft::Full(_));
         match leg {
             // Where no node is named one get asks them all.
             LegLeft::Unasked(None) if every && read.unasked => {}
@@ -3137,12 +3140,14 @@ unsafe fn read_left<E: SubscriberHost>(
                 }
             }
             LegLeft::Unasked(_) if !timed_out => read.unasked = true,
-            LegLeft::Unasked(Some(node)) | LegLeft::Silent(Some(node)) => {
+            LegLeft::Unasked(Some(node))
+            | LegLeft::Full(Some(node))
+            | LegLeft::Silent(Some(node)) => {
                 // SAFETY: the caller's.
                 unsafe { count_silent(shared, finish, node) };
             }
             LegLeft::Gone if every || !timed_out => read.gone = true,
-            LegLeft::Unasked(None) | LegLeft::Silent(None) | LegLeft::Gone => read.unnamed = true,
+            _ => read.unnamed = true,
         }
     }
     read
@@ -3282,7 +3287,7 @@ unsafe fn get_ended<E: SubscriberHost>(
     };
     // A link that refused the request for more than its room has the get end as one that was cut, but one
     // out of its time, which waited long enough for a node to come.
-    let refused = unasked && !read.unasked;
+    let refused = unasked && !read.unasked && !read.full;
     cut |= read.gone || refused && !timed_out;
     // SAFETY: the caller's.
     if read.unasked && !timed_out && unsafe { ask_unasked(shared, finish, now) } {

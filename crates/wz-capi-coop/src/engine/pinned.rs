@@ -978,19 +978,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Tell the column whose get `taken` is of its end with the legs left of it, each as it stands as it
-    /// is told: a node whose link had no room for the get, but where its time passed first and there is
-    /// none still, one that answered nothing, or
-    /// one reached no more, whose place may be another's that came past the `nodes` the session had come
-    /// to as the get was taken. A leg of the router's or of a group's names no node, and is not told.
+    /// is told: a node whose link had no room for the get, which has some since but where the get's time
+    /// passed first, one that answered nothing, or one reached no more, whose place may be another's that
+    /// came past the `nodes` the session had come to as the get was taken. The router's leg and a group's
+    /// name no node.
     #[cfg(all(feature = "advanced", feature = "query"))]
     #[cold]
     #[inline(never)]
     fn tell_legs(&self, taken: &TakenGet<Abi>, callback: &GetLatched<Abi>, nodes: u32) {
         use wz_capi_port::LegLeft;
-        use wz_session_core::get_legs::LegColumn;
         let mut from = 0;
-        let mut next = || loop {
-            let (asked, unasked) = (taken.asked.next_link(from), taken.unasked.next_link(from));
+        let mut next = || {
+            let (asked, unasked) = (taken.asked.next_owed(from), taken.unasked.next_owed(from));
             let at = match (asked, unasked) {
                 (Some(asked), Some(unasked)) => asked.min(unasked),
                 (at, None) | (None, at) => at?,
@@ -1000,17 +999,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if at == registry::LOCAL_PLACE {
                 return Some(LegLeft::Silent(named(Some(self.zid))));
             }
-            if at >= registry::LEG_PLACES {
-                continue;
+            if at >= registry::LEG_PLACES || taken.asked.group_finals(at) != 0 {
+                return Some(LegLeft::Silent(None));
             }
             let Some(peer) = self.peer_since(at, nodes) else {
                 return Some(LegLeft::Gone);
             };
             #[cfg(wz_asks_again)]
-            if unasked == Some(at) && (taken.end != GetFate::TimedOut || self.has_room(at)) {
-                return Some(LegLeft::Unasked(named(peer)));
+            if unasked == Some(at) {
+                let roomed = taken.end != GetFate::TimedOut || self.has_room(at);
+                let leg = if roomed {
+                    LegLeft::Unasked
+                } else {
+                    LegLeft::Full
+                };
+                return Some(leg(named(peer)));
             }
-            return Some(LegLeft::Silent(named(peer)));
+            Some(LegLeft::Silent(named(peer)))
         };
         /// The node of a leg, in a build that asks a get of one node by name.
         fn named(peer: Option<SessionZid>) -> Option<SessionZid> {

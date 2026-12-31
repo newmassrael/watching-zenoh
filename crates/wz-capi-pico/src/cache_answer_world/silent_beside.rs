@@ -842,8 +842,7 @@ unsafe fn heard_past_a_full_link(stands: bool) -> (Vec<usize>, usize, u64) {
 
 /// A live value that waits for its history goes on after what a second get brings, though the link that
 /// get is asked over had no room for it at first; and the cache is asked no third time. Turned red by a
-/// node whose link has room again taken for one that came (`Comers::Roomed`), or by a second get left
-/// unasked taken for one that is over (`ask_node_unasked`), each of which hands the live value on
+/// second get left unasked taken for one that is over (`ask_node_unasked`), which hands the live value on
 /// first, so what is older is dropped; the count beside the values says whether that is told of.
 #[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 #[test]
@@ -1093,7 +1092,7 @@ fn no_silent_node_goes_uncounted_beside_one_asked_again() {
 /// The history of a node whose link had no room for the request, and ended before it could be asked, is
 /// counted one that came short, though another whose link lacked room beside it is asked; and nothing is
 /// counted where both are. Turned red by a get that lets go of the leg of a link that lacks room as
-/// another has some (`unasked_come`), so the loss of the first is told to nobody.
+/// another has some (`SessionTables::links_have_room`), so the loss of the first is told to nobody.
 #[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 #[test]
 fn no_node_that_goes_unasked_beside_one_with_room_goes_uncounted() {

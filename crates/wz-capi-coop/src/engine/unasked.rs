@@ -32,6 +32,17 @@ pub(super) fn wanted_room(why: Option<SendWireError>) -> bool {
     )
 }
 
+/// What a get is told of a peer it leaves out: that it was not asked, but, beside the links whose room it
+/// waits for (`waited`), as of one that was lost. That one is not asked of is those links' word at its end
+/// then, which its column reads by the legs left, and no leg is left to say so of this one.
+pub(super) fn left_out(waited: &registry::LinkLegs) -> GetFate {
+    if waited.is_empty() {
+        GetFate::Unasked
+    } else {
+        GetFate::Lost
+    }
+}
+
 /// The links of the faces `left` had no room for the request of the column's get `get`: it goes on owing
 /// the legs of those the answer names, and waits for their room. Not that of a link whose session is over,
 /// nor any of a get that is. A link of `routed` was asked by the router, whose one leg stands for all it
@@ -137,5 +148,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.unasked.store(false, Ordering::Release);
         }
         self.end_held(held);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A peer left out is one that was not asked, but beside a link whose room the get waits for, whose
+    /// leg takes that word at the get's end. Turned red by one word for both (`left_out`), under which
+    /// the peer refused beside such a link is told by nothing.
+    #[test]
+    fn a_peer_left_out_beside_a_link_waited_for_is_told_as_one_lost() {
+        let mut waited = registry::LinkLegs::NONE;
+        assert_eq!(left_out(&waited), GetFate::Unasked);
+        let _ = waited.owe(1, LegOwes::Final);
+        assert_eq!(left_out(&waited), GetFate::Lost);
     }
 }

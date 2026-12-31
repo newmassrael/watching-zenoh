@@ -4301,8 +4301,8 @@ fn a_numbered_history_cut_short_is_counted_unless_a_node_comes_to_ask() {
 /// A history whose answer is short of more than one thing is asked for again for each, none hiding
 /// another: the node that was not asked is asked alone, what may have a hole or was not over in its time
 /// once more, and a node that went is counted once unless another comes to ask, whatever the others
-/// answer to that. A node silent to the end is counted at once unless it is asked once more itself, and so
-/// is one whose link refused the request. The CONTROLs are the ends of one thing. Turned red by an end that
+/// answer to that. A node silent to the end, or whose link was full to it, is counted at once unless it is
+/// asked once more itself, and so is one whose link refused the request. The CONTROLs are the ends of one thing. Turned red by an end that
 /// is read for one of them alone (`get_ended`), or by a node asked again that hides the silence of another
 /// (`count_silent`).
 #[test]
@@ -4313,7 +4313,8 @@ fn a_history_short_of_more_than_one_thing_is_asked_and_counted_for_each() {
     let (lacks_room, late) = (ShortOf::UNASKED, ShortOf::TIMED_OUT);
     // Each end with the legs left, the gets asked for it, whether one of them asks the node with room
     // alone, and what is counted of it at once.
-    let ends: [(ShortOf, &[LegLeft], usize, bool, u64); 13] = [
+    let full = |zid| LegLeft::Full(named(zid));
+    let ends: [(ShortOf, &[LegLeft], usize, bool, u64); 15] = [
         (lacks_room, &[unasked], 1, true, 0),
         (ShortOf::HOLED, &[], 1, false, 0),
         (late, &[begun], 1, false, 0),
@@ -4326,6 +4327,8 @@ fn a_history_short_of_more_than_one_thing_is_asked_and_counted_for_each() {
         (lacks_room.with(late), &[unasked, begun], 2, true, 0),
         (lacks_room.with(late), &[], 1, false, 1),
         (lacks_room.with(late), &[begun], 1, false, 1),
+        (lacks_room.with(late), &[full(2)], 1, false, 0),
+        (lacks_room.with(late), &[full(4), begun], 1, false, 1),
         (ShortOf::HOLED.with(late), &[begun], 1, false, 0),
     ];
     let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());

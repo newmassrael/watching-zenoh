@@ -229,7 +229,12 @@ unsafe fn no_reply(
 
 /// The owned get's end: what it saw of the let-go.
 #[cfg(feature = "query")]
-unsafe fn end_reads(_owner: *mut core::ffi::c_void, _tag: u64, _end: GetOutcome) {
+unsafe fn end_reads(
+    _owner: *mut core::ffi::c_void,
+    _tag: u64,
+    _end: GetOutcome,
+    _: wz_capi_port::LegsLeft<'_>,
+) {
     let runs = GET_RUNS.get().expect("set before the get");
     GET_SAW.lock().push(runs.load(Ordering::SeqCst));
 }
@@ -297,7 +302,13 @@ fn a_gets_end_after_its_row_went_reaches_a_standing_place() {
 #[cfg(feature = "query")]
 #[test]
 fn a_columns_get_says_which_nodes_it_was_asked_of() {
-    unsafe fn no_end(_owner: *mut core::ffi::c_void, _tag: u64, _end: GetOutcome) {}
+    unsafe fn no_end(
+        _owner: *mut core::ffi::c_void,
+        _tag: u64,
+        _end: GetOutcome,
+        _: wz_capi_port::LegsLeft<'_>,
+    ) {
+    }
     let sim = Sim::new(SEED);
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
@@ -488,6 +499,7 @@ fn a_column_is_held_by_a_standing_subscribers_row_alone() {
         Entry::GetEnd {
             tag: 1,
             end: GetOutcome::Answered,
+            left: wz_capi_port::LegsLeft::none(),
         },
     );
     assert_eq!(
@@ -500,6 +512,7 @@ fn a_column_is_held_by_a_standing_subscribers_row_alone() {
         Entry::GetEnd {
             tag: 1,
             end: GetOutcome::Answered,
+            left: wz_capi_port::LegsLeft::none(),
         },
     );
     assert_eq!(
@@ -634,6 +647,7 @@ unsafe fn walk_seen(at: *mut core::ffi::c_void, _entry: Entry<'_>, _now_ms: u64)
             Entry::GetEnd {
                 tag: 1,
                 end: GetOutcome::Answered,
+                left: wz_capi_port::LegsLeft::none(),
             },
         );
     }
@@ -670,6 +684,7 @@ fn a_panic_inside_a_columns_walk_ends_its_call_and_the_close_returns() {
             Entry::GetEnd {
                 tag: 1,
                 end: GetOutcome::Answered,
+                left: wz_capi_port::LegsLeft::none(),
             },
         );
     }));
@@ -717,6 +732,7 @@ fn a_column_walked_from_inside_its_own_walk_is_walked_there() {
         Entry::GetEnd {
             tag: 1,
             end: GetOutcome::Answered,
+            left: wz_capi_port::LegsLeft::none(),
         },
     );
     assert_eq!(
@@ -783,6 +799,7 @@ fn a_columns_walk_is_a_delivery_of_its_session_alone() {
         Entry::GetEnd {
             tag: 1,
             end: GetOutcome::Answered,
+            left: wz_capi_port::LegsLeft::none(),
         },
     );
     assert_eq!(
@@ -857,6 +874,7 @@ mod searches {
                         Entry::GetEnd {
                             tag: 1,
                             end: GetOutcome::Answered,
+                            left: wz_capi_port::LegsLeft::none(),
                         },
                     )
                 });
@@ -865,6 +883,7 @@ mod searches {
                     Entry::GetEnd {
                         tag: 2,
                         end: GetOutcome::Answered,
+                        left: wz_capi_port::LegsLeft::none(),
                     },
                 );
             });
