@@ -327,7 +327,7 @@ fn search_owners() {
 fn in_a_world(test: impl Fn(&Sim) + Sync + Send + 'static) -> impl Fn() + Sync + Send + 'static {
     use wz_host_test_support::seeds::SEEDS;
 
-    move || test(&Sim::new(SEEDS[0]))
+    move || test(&Sim::searched(SEEDS[0]))
 }
 
 /// The search of [`every_schedule`], or its drawn sample alone where not `bounded`.
@@ -5743,6 +5743,8 @@ pub(super) struct Sim {
     net: Net,
     clock: SetClock,
     seed: u64,
+    /// What the sessions it opens reserve their arenas from.
+    memory: crate::arena::AnyMemory,
 }
 
 impl Sim {
@@ -5799,7 +5801,31 @@ impl Sim {
         let net = Net::default();
         WORLD.with(|world| *world.net.borrow_mut() = Some(net.clone()));
         let clock = net.state().clock.clone();
-        Self { net, clock, seed }
+        Self {
+            net,
+            clock,
+            seed,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
+        }
+    }
+
+    /// [`Self::new`] of a run of a search, whose sessions' arenas are the system's fresh pages, as a
+    /// host ABI's are (`crate::arena::HostPages`): an open writes the rows it uses alone, where
+    /// over the allocator's bytes it writes those of every link the build admits, in each of a
+    /// search's hundreds of runs.
+    #[cfg(all(feature = "threads", feature = "model"))]
+    fn searched(seed: u64) -> Self {
+        let mut sim = Self::new(seed);
+        sim.memory = crate::arena::AnyMemory::of(&crate::arena::HostPages);
+        sim
+    }
+
+    /// What a session of the world is laid out over.
+    fn storage(&self) -> crate::arena::OpenStorage<crate::arena::NoRegions> {
+        crate::arena::OpenStorage {
+            memory: self.memory,
+            plan: crate::arena::PlanFrom::config(),
+        }
     }
 
     /// Have each stand-in made from here on hold `ids`, as its handshake announces: a node of the
@@ -5922,10 +5948,7 @@ impl Sim {
             config.stating(statements),
             policy,
             crate::OpenKeyIds::none(),
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )
         .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
@@ -5949,10 +5972,7 @@ impl Sim {
             config,
             policy,
             key_ids,
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )
         .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
@@ -6020,10 +6040,7 @@ impl Sim {
     {
         opening(&config);
         use crate::open_source::OpenSource;
-        let storage = crate::arena::OpenStorage {
-            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-            plan: crate::arena::PlanFrom::config(),
-        };
+        let storage = self.storage();
         let engine = config
             .open_with(|input| {
                 Session::assemble(
@@ -6131,10 +6148,7 @@ impl Sim {
     {
         opening(&config);
         use crate::open_source::OpenSource;
-        let storage = crate::arena::OpenStorage {
-            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-            plan: crate::arena::PlanFrom::config(),
-        };
+        let storage = self.storage();
         let engine = config
             .open_with(|input| {
                 Session::assemble(
@@ -6221,10 +6235,7 @@ impl Sim {
             config.stating(statements),
             policy,
             crate::OpenKeyIds::none(),
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )?;
         opened_on(&engine, SESSION_HOST);
         Ok(engine)
@@ -6267,10 +6278,7 @@ impl Sim {
             config.stating(statements),
             policy,
             crate::OpenKeyIds::none(),
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )
         .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
@@ -6373,10 +6381,7 @@ impl Sim {
             config,
             policy,
             key_ids,
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )
         .inspect(|engine| opened_on(engine, host))
     }
