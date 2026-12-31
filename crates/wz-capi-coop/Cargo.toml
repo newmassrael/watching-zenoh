@@ -1583,7 +1583,8 @@ session-counts = [
 # (`Session::send_wait`), and what the session lost of it by then: a look at each link and group in
 # turn, made by the call alone, so a session no call of it waits on does and keeps nothing more. Off,
 # which is pico's build, a program learns of neither: `zp_batch_flush` waits for the open batch.
-send-wait = ["session-counts"]
+# It asks the process's table of engines whether the thread is inside a call of any session.
+send-wait = ["session-counts", "engine-rows"]
 # Where a session is in its life (`Session::phase`: prepared, starting, open, closing, closed)
 # and a close begun with nothing closed (`Session::begin_closing`), which a close that stops at a
 # failed step or at what is still owed leaves the session in. Upstream reads only whether a

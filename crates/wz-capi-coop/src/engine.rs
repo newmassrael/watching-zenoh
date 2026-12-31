@@ -4321,7 +4321,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the calling thread is inside a call the library makes into the program, of any session
     /// of the process: a callback of one ([`EngineDeliveries::delivers_here`]) or a call into its
     /// transport ([`Self::is_in_program_call`]). What a cancel of a get that may be any session's asks
-    /// before it waits for the get's calls: made inside such a call, the wait may be for that call,
+    /// before it waits for the get's calls, and a program's wait for its sends before it waits
+    /// (`Self::send_wait`): made inside such a call, the wait may be for that call,
     /// or for one of another thread that waits for this one. With one thread, a call still running
     /// lies below on the one stack, so no wait for it ends and the answer is always `true`.
     ///
@@ -4331,7 +4332,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// # Safety
     /// Every session the process opens is a `Self`, as in a library of one C ABI.
-    #[cfg(feature = "query")]
+    #[cfg(any(feature = "query", feature = "send-wait"))]
     pub unsafe fn is_in_any_call() -> bool {
         #[cfg(feature = "threads")]
         {
@@ -32503,7 +32504,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let next_floor = tables(&guard.0.app).next_generation_floor();
             // A call of it may run still, this close's own or one it waits for below: the session
             // stays among those asked whether a thread is inside one (`Self::is_in_any_call`).
-            #[cfg(all(feature = "query", feature = "threads"))]
+            #[cfg(all(any(feature = "query", feature = "send-wait"), feature = "threads"))]
             self.reach.leave(next_floor);
             #[cfg(not(all(feature = "query", feature = "threads")))]
             self.reach.close(next_floor);
@@ -32635,7 +32636,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let over = self.is_over(stopped);
         // No call of the session runs any more where this close waited for them; elsewhere one does,
         // below this close, and the engine's last holder takes it out (`Drop`).
-        #[cfg(all(feature = "query", feature = "threads"))]
+        #[cfg(all(any(feature = "query", feature = "send-wait"), feature = "threads"))]
         if joins {
             self.reach.vacate(NonNull::from(self));
         }
@@ -35902,7 +35903,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let next_floor = tables(&self.dropping().app).next_generation_floor();
             self.reach.close(next_floor);
             // One closed inside a call is in its row still.
-            #[cfg(all(feature = "query", feature = "threads"))]
+            #[cfg(all(any(feature = "query", feature = "send-wait"), feature = "threads"))]
             self.reach.vacate(NonNull::from(&*self));
         }
         // The last holder closed the session before it let go of the engine

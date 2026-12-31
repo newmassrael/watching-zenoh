@@ -14,7 +14,7 @@
 //! nothing owed: a program that goes on sending on a full link may be told late, and never early.
 //!
 //! The wait writes nothing of its own past the open batch: a session's read task writes what is held as
-//! room comes, and a session the program steps is stepped here.
+//! room comes, and a session the program steps is stepped by the wait's caller between two looks.
 
 use super::*;
 use wz_runtime_coop::session_drive::{CloseClock, LOOK_US};
@@ -34,9 +34,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// for a session closed before the call. A link or a group that ends meanwhile holds nothing any
     /// more, nor does any once the session closes: what they had not written is counted lost.
     ///
+    /// `step` steps the session once, waiting for nothing, as its program does; it is made between two
+    /// looks, and one refused, the session's read task or another thread's step serving it, is none.
+    ///
     /// With `given_ms` 0, and from inside a call of the session's into the program, whose thread is
     /// the one that would write or hear the rest, each is looked at once and nothing is waited for.
-    pub fn send_wait(&self, given_ms: u32) -> Option<usize> {
+    pub fn send_wait(&self, given_ms: u32, step: &dyn Fn()) -> Option<usize> {
         // The frames below hold the place the call is made from, which no look may take.
         if self.is_in_program_call() {
             return Some(1);
@@ -64,10 +67,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let rest = rows.filter(|face| !self.wrote_all(face, &mut None));
                     return Some(rest.count().saturating_add(1));
                 }
-                // A session its program steps is stepped here; one that its read task or another
-                // thread's step serves writes what it holds itself. The step waits for nothing, so
-                // the wait below is the one the time given is counted by.
-                let _ = self.step_once(0);
+                // The step waits for nothing, so the wait below is the one the time given is counted
+                // by.
+                step();
                 if self.wrote_all(face, &mut handed) {
                     break;
                 }

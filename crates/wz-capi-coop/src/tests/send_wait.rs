@@ -64,6 +64,13 @@ fn put(engine: &IpEngine) {
         .expect("the put is accepted");
 }
 
+/// The wait of `engine`, stepped by it as a program steps its session.
+fn waited(engine: &IpEngine, given_ms: u32) -> Option<usize> {
+    engine.send_wait(given_ms, &|| {
+        let _ = SessionDrive::step_once(engine, 0);
+    })
+}
+
 /// The puts of [`KEY`] the stand-in read.
 fn heard(router: &StandIn) -> usize {
     router.seen(|s| s.samples.iter().filter(|(key, _)| key == KEY).count())
@@ -78,7 +85,7 @@ fn a_wait_with_nothing_held_ends_at_once() {
         let (_router, engine) = opened(&sim);
         put(&engine);
         let from_us = sim.clock().now_us();
-        assert_eq!(engine.send_wait(GIVEN_MS), Some(0), "seed {seed:#x}");
+        assert_eq!(waited(&engine, GIVEN_MS), Some(0), "seed {seed:#x}");
         assert_eq!(sim.clock().now_us(), from_us, "seed {seed:#x}");
         assert_eq!(engine.receivers_known(), Some(1), "seed {seed:#x}");
         SessionDrive::close(&*engine);
@@ -101,7 +108,7 @@ fn a_wait_ends_as_the_link_took_what_it_was_handed() {
         put(&engine);
         let from_us = sim.clock().now_us();
         assert_eq!(
-            engine.send_wait(0),
+            waited(&engine, 0),
             Some(1),
             "CONTROL seed {seed:#x}: the link holds the put"
         );
@@ -112,7 +119,7 @@ fn a_wait_ends_as_the_link_took_what_it_was_handed() {
         );
         assert_eq!(heard(&router), 0, "CONTROL seed {seed:#x}");
         sim.room_again_at(STAND_IN_AT, from_us + READS_AGAIN_US);
-        assert_eq!(engine.send_wait(GIVEN_MS), Some(0), "seed {seed:#x}");
+        assert_eq!(waited(&engine, GIVEN_MS), Some(0), "seed {seed:#x}");
         let took_us = sim.clock().now_us() - from_us;
         assert!(
             (READS_AGAIN_US..GIVEN_US).contains(&took_us),
@@ -139,7 +146,7 @@ fn a_wait_ends_at_its_time_while_the_link_holds_the_put() {
         sim.withhold_room(STAND_IN_AT);
         put(&engine);
         let from_us = sim.clock().now_us();
-        assert_eq!(engine.send_wait(GIVEN_MS), Some(1), "seed {seed:#x}");
+        assert_eq!(waited(&engine, GIVEN_MS), Some(1), "seed {seed:#x}");
         let took_us = sim.clock().now_us() - from_us;
         // A wait of the world that has something to turn ends with the clock standing, and is counted
         // as the time it was made for.
@@ -166,10 +173,10 @@ fn a_put_its_link_lost_is_counted_as_the_wait_ends() {
         let (_router, engine) = opened(&sim);
         sim.withhold_room(STAND_IN_AT);
         put(&engine);
-        assert_eq!(engine.send_wait(0), Some(1), "CONTROL seed {seed:#x}");
+        assert_eq!(waited(&engine, 0), Some(1), "CONTROL seed {seed:#x}");
         let lost = engine.messages_lost().expect("no call is under way");
         sim.end_stream_at(STAND_IN_AT);
-        assert_eq!(engine.send_wait(GIVEN_MS), Some(0), "seed {seed:#x}");
+        assert_eq!(waited(&engine, GIVEN_MS), Some(0), "seed {seed:#x}");
         assert_eq!(engine.messages_lost(), Some(lost + 1), "seed {seed:#x}");
         assert_eq!(engine.receivers_known(), Some(0), "seed {seed:#x}");
         SessionDrive::close(&*engine);
@@ -184,7 +191,7 @@ fn a_closed_session_is_waited_for_no_more() {
         let sim = Sim::new(seed);
         let (_router, engine) = opened(&sim);
         SessionDrive::close(&*engine);
-        assert_eq!(engine.send_wait(GIVEN_MS), None, "seed {seed:#x}");
+        assert_eq!(waited(&engine, GIVEN_MS), None, "seed {seed:#x}");
         assert_eq!(engine.receivers_known(), None, "seed {seed:#x}");
         assert_eq!(engine.messages_lost(), Some(0), "seed {seed:#x}");
     });
@@ -217,7 +224,7 @@ fn a_wait_inside_a_callback_looks_once() {
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let engine = session.upgrade().expect("the session calling back");
                         let from_us = clock.now_us();
-                        let left = engine.send_wait(GIVEN_MS);
+                        let left = waited(&engine, GIVEN_MS);
                         at.lock().unwrap().push((left, clock.now_us() - from_us));
                     }),
                 ),
@@ -251,7 +258,7 @@ fn a_wait_writes_the_open_batch_and_leaves_it_open() {
         put(&engine);
         sim.turns_to_rest();
         assert_eq!(heard(&router), 0, "CONTROL seed {seed:#x}: batched");
-        assert_eq!(engine.send_wait(GIVEN_MS), Some(0), "seed {seed:#x}");
+        assert_eq!(waited(&engine, GIVEN_MS), Some(0), "seed {seed:#x}");
         sim.turns_to_rest();
         assert_eq!(heard(&router), 1, "seed {seed:#x}: written");
         put(&engine);
