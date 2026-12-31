@@ -5029,10 +5029,9 @@ mod asked {
     /// test's turns.
     #[test]
     fn a_get_of_the_group_ends_without_the_member_that_left_unanswered() {
-        #[cfg(feature = "liveliness-get")]
-        const KINDS: usize = 2;
-        #[cfg(not(feature = "liveliness-get"))]
-        const KINDS: usize = 1;
+        use wz_capi_port::PeerLists;
+        /// A query, and in a build that has them the tokens alive.
+        const KINDS: usize = 1 + cfg!(feature = "liveliness-get") as usize;
         each_seed(|seed| {
             for (closes, kind) in [true, false]
                 .into_iter()
@@ -5061,14 +5060,7 @@ mod asked {
                 opts.timeout_ms = 60_000;
                 let of = match kind {
                     0 => wz_capi_port::GetOf::Query(opts.ask()),
-                    #[cfg(feature = "liveliness-get")]
-                    _ => wz_capi_port::GetOf::Tokens {
-                        timeout_ms: 60_000,
-                        #[cfg(feature = "addressed-tokens")]
-                        target_peer: None,
-                    },
-                    #[cfg(not(feature = "liveliness-get"))]
-                    _ => unreachable!("one kind of get"),
+                    _ => wz_capi_port::GetOf::tokens(60_000),
                 };
                 let seen = Arc::new(Mutex::new(Seen::default()));
                 let issued = ask_of(&first, "demo/group/ask", of, None, &seen);
