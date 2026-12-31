@@ -4419,24 +4419,37 @@ fn walk_hold() -> Option<Box<dyn FnOnce()>> {
 
 #[cfg(all(test, wz_host_listen_tests))]
 std::thread_local! {
-    /// What the next step of a link or a group on this thread runs once it read what its row owes
-    /// ([`hold_debts_with`]).
-    static DEBTS_HOLD: core::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+    /// What the next step of a link or a group of the session named runs, on this thread, once it
+    /// read what its row owes ([`hold_debts_with`]).
+    static DEBTS_HOLD: core::cell::RefCell<Option<DebtsHold>> =
         const { core::cell::RefCell::new(None) };
 }
 
-/// Have the next step of a link or a group on this thread run `hold` once, between its read of what
-/// the row owes and the due it leaves (`direct::Session::walk`, `direct::Session::group_step`): where
-/// a cause on another thread may come.
+/// The session a hold of a step is set for: where it lies, compared and never read.
 #[cfg(all(test, wz_host_listen_tests))]
-pub(crate) fn hold_debts_with(hold: impl FnOnce() + 'static) {
-    DEBTS_HOLD.with(|held| *held.borrow_mut() = Some(Box::new(hold)));
+type DebtsOf = *const ();
+
+/// A hold of a step: the session it is set for, and what its step runs.
+#[cfg(all(test, wz_host_listen_tests))]
+type DebtsHold = (DebtsOf, Box<dyn FnOnce()>);
+
+/// Have the next step of a link or a group of the session at `of` run `hold` once on this thread,
+/// between its read of what the row owes and the due it leaves (`direct::Session::walk`,
+/// `direct::Session::group_step`): where a cause on another thread may come. The session is named, as
+/// the world steps others on the thread too, inside the waits of the one a test reads.
+#[cfg(all(test, wz_host_listen_tests))]
+fn hold_debts_with(of: DebtsOf, hold: Box<dyn FnOnce()>) {
+    DEBTS_HOLD.with(|held| *held.borrow_mut() = Some((of, hold)));
 }
 
-/// Run the hold a test set for the step under way ([`hold_debts_with`]).
+/// Run the hold a test set for the step under way of the session at `of` ([`hold_debts_with`]).
 #[cfg(all(test, wz_host_listen_tests))]
-fn run_debts_hold() {
-    if let Some(hold) = DEBTS_HOLD.with(|held| held.borrow_mut().take()) {
+fn run_debts_hold(of: DebtsOf) {
+    let hold = DEBTS_HOLD.with(|held| {
+        let mut held = held.borrow_mut();
+        held.take_if(|(set_for, _)| *set_for == of)
+    });
+    if let Some((_, hold)) = hold {
         hold();
     }
 }
