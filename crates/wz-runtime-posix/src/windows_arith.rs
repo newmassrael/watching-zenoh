@@ -136,6 +136,24 @@ mod tests {
         assert_eq!(told, [FROM, FROM, FILLED, FILLED, FILLED, FILLED, FILLED]);
     }
 
+    /// Three peers whose window is shut at every reading: one that reads nothing, and one each that
+    /// opened a window of 768 and of 300 bytes between two readings and took all of it. What the first
+    /// is said to have taken stands from its first reading, and what the other two are said to have
+    /// taken moves by those bytes at the reading after them and by none of the probes. Turned red by a
+    /// rule that takes an opening smaller than a segment for probes, or a probe for bytes taken.
+    #[test]
+    fn a_small_window_filled_between_two_readings_was_taken_and_a_probe_was_not() {
+        const FROM: u32 = 65_536;
+        for opened in [0, 768, 300] {
+            let taken = TakenByPeer::new();
+            // One probe, the opening filled, and two probes more.
+            let counts = [0, 1, 1 + opened, 2 + opened, 3 + opened];
+            let told = counts.map(|count| taken.of(FROM + count, true) - FROM);
+            let after = if opened == 0 { 0 } else { 1 + opened };
+            assert_eq!(told, [0, 0, after, after, after], "a window of {opened}");
+        }
+    }
+
     /// A window that opened and shut again between two readings let a segment go at the least, which
     /// the peer took; one found open tells the count as the stack has it, the bytes probed among it;
     /// and the probes after either are left out again. So over the wrap of the count, and of the bits
