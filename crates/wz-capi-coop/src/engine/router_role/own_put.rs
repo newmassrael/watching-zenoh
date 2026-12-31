@@ -41,6 +41,16 @@ impl<'r, 'a> OwedBy<'r, 'a> {
     }
 }
 
+/// What bounds the faces a put of the session's own is routed to, beside what their peers declared.
+pub(in crate::engine) struct OwnReach {
+    /// The one node it is addressed to, by its options or by its publisher's row.
+    #[cfg(feature = "publish-target")]
+    pub(in crate::engine) node: Option<SessionZid>,
+    /// The gates of its publisher, whose history gates its links.
+    #[cfg(feature = "link-history-gate")]
+    pub(in crate::engine) gate: Option<GatedBy>,
+}
+
 /// A message of the session's own that the router made for one face, until it left there or its wait
 /// is spent.
 struct OwedLeg<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
@@ -65,11 +75,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's own subscribers are handed it by the session (`Self::publish_to_subscribers`),
     /// so the router is asked for the faces alone. Answered as
     /// the session's own legs answer it (`Self::routed_answer`), and refused when the router cannot
-    /// build it. A put addressed to one node, by its options or by its publisher's row (`node`),
-    /// is sent to that node's face alone, where that node declared its key, and one of a publisher
-    /// whose history gates its links (`gate`) to the faces its gates admit alone. One whose caller
-    /// asks what became of its sends has each face it is sent to noted in that report, as the
-    /// session's own legs note it: its router offers it to each face apart, and makes no send of it.
+    /// build it. A put addressed to one node is sent to that node's face alone, where that node
+    /// declared its key, and one of a publisher whose history gates its links to the faces its gates
+    /// admit alone, as `within` says. One whose caller asks what became of its sends has each face it
+    /// is sent to noted in that report, as the session's own legs note it: its router offers it to
+    /// each face apart, and makes no send of it.
     pub(in crate::engine) fn route_own_put(
         &self,
         router: &CoopRouter<L, C, Abi>,
@@ -77,9 +87,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &PutOn<'_>,
         opts: &wz_session_core::publish_options::PublishOptions,
         droppable: bool,
-        #[cfg(feature = "publish-target")] node: Option<SessionZid>,
-        #[cfg(feature = "link-history-gate")] gate: Option<GatedBy>,
+        within: OwnReach,
     ) -> Result<usize, FanoutError> {
+        let OwnReach {
+            #[cfg(feature = "publish-target")]
+            node,
+            #[cfg(feature = "link-history-gate")]
+            gate,
+        } = within;
         let wait = SendWait::of(droppable).carrying(put.carries());
         #[cfg(wz_link_pipeline)]
         wait.goes_first(put.by.block_first());
@@ -175,7 +190,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.narrow_put(put.left_by(), &mut reached);
                 legs.retain(|leg| reached.contains(leg.face.face().row()));
             }
-            OwedBy::Put { put: _, .. } => {}
+            OwedBy::Put { .. } => {}
             #[cfg(feature = "query")]
             OwedBy::Get(_) => {}
         }
