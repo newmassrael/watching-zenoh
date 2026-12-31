@@ -1258,6 +1258,8 @@ typedef struct zext_session_counts_t {
                                   callback;
                                 - a kind the library does not read, with what
                                   followed it in its frame, one for all of it;
+                                - a put or a delete on a text that is no key
+                                  expression, as "a//b": no subscriber meets it;
                                 - one that does not decode, of a group's member
                                   or sent in fragments, with what followed it,
                                   one for all of it (in a link's frame it ends

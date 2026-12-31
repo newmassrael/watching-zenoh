@@ -12589,6 +12589,19 @@ impl<'k> PinnedFanOut<'k> {
         self
     }
 
+    /// Whether it is the first walk of a peer's message: not of one the session itself published, of a
+    /// token, nor of the second copy of a message told by another way.
+    pub fn is_a_peers_first_copy(&self) -> bool {
+        matches!(
+            self.reach,
+            FanReach::Samples {
+                remote: true,
+                #[cfg(feature = "group-link-once")]
+                told: None,
+            }
+        )
+    }
+
     /// This walk, of a message or a token that came over the face of `face`: a row whose links
     /// do not admit that face is not reached. A message of the session's own is heard by no
     /// face, and is reached whatever this says.
