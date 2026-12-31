@@ -23791,6 +23791,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "app-transport",
         any(
             all(
+                feature = "declare",
+                feature = "interest-answer",
+                feature = "lease-beside-read",
+                feature = "listen",
+                feature = "liveliness",
+                feature = "model",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                feature = "threads"
+            ),
+            all(
                 feature = "std",
                 feature = "listen",
                 feature = "query",

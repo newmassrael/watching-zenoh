@@ -251,6 +251,11 @@ fn beside_the_port<T>(
     let engine = sim.open_begun_over(app_links(links).waited_by_owner(), config);
     let hands_in = || port.hands_in(&transport);
     up(sim, &engine, hands_in);
+    // A session the library drives, whose close waits for the room the program's socket makes.
+    #[cfg(feature = "lease-beside-read")]
+    if !driven {
+        engine.driven_by_the_library();
+    }
     let scene = scene(router, engine, |engine| {
         let rested = (0..STEPS).any(|_| {
             let at_rest = sim.rests(engine);
