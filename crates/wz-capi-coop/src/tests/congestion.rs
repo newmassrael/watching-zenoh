@@ -1771,7 +1771,7 @@ fn a_close_beside_a_put_that_waits_takes_the_puts_wait_off_its_own_time() {
             .expect("the close returns");
         assert_eq!(
             closed_at - from,
-            u64::from(wz_session_core::caps::LINK_CLOSE_LINGER_US),
+            wz_session_core::caps::LINK_CLOSE_LINGER_US as u64,
             "the close lasts its one time from where it began (seed {seed:#x})"
         );
     });
