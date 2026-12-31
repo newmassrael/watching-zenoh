@@ -1056,6 +1056,8 @@ unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
     answered(0);
     let answered_ms = world.now_ms();
     while world.now_ms() < answered_ms + 3 * LIMIT_MS {
+        // What only time brings is no unrest of the world.
+        world.turn();
         world.turns_to_rest();
         if full {
             [1, 2].into_iter().for_each(&answered);
@@ -1067,7 +1069,11 @@ unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
         .iter()
         .map(|(nth, _)| *nth)
         .collect();
-    assert_eq!(heard, [1, 2, 3], "CONTROL: {leaves:?}: what the first gave");
+    assert_eq!(
+        heard,
+        [1, 2, 3],
+        "CONTROL: {leaves:?}: what the first gave, {came:?}"
+    );
     [0, 1, 2].into_iter().for_each(&answered);
     ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber));
     world.turns_to_rest();
