@@ -1431,6 +1431,7 @@ pub mod time_base {
 
     core_imports! {
         extern "C" {
+            pub fn zext_time_base_storage_size(out: *mut usize) -> crate::result::ZResult;
             pub fn zext_time_base_new_in(
                 this_: *mut zext_owned_time_base_t,
                 storage: *mut c_void,

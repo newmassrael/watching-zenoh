@@ -38,9 +38,11 @@ use crate::option_defaults::{defaults, write_defaults, Defaults};
 #[cfg(feature = "proto-text")]
 use crate::proto_file::{proto_files, zext_proto_file_t};
 use crate::refusal_slot::refuse_document;
+#[cfg(any(feature = "e2e-receiver", feature = "e2e-sender"))]
+use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW,
-    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK, Z_RES_CHANNEL_NODATA,
+    ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    Z_RES_CHANNEL_NODATA,
 };
 use crate::sized::{Out, SizedOut};
 
