@@ -20591,21 +20591,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut faces_due_us = u64::MAX;
         let mut owes = !self.dial_opened.load(Ordering::Relaxed);
         // The rows are looked at first only where the reader may have the wait already: elsewhere the
-        // walk that puts the entries reads what the look does.
-        let put = wz_runtime_coop::faces::gather_faces(
-            &mut own.room,
-            &mut own.faces,
-            beside_kept,
-            |put| {
-                self.walk_faces(
-                    lent,
-                    |face, established| self.row_waits_until(face, established),
-                    &mut faces_due_us,
-                    &mut owes,
-                    put,
-                )
-            },
-        );
+        // walk that puts the entries reads what the look does. One walk, made apart for the two: the
+        // look of a wait nothing moved before, an idle read's, asks nothing of what a put needs.
+        let row_us = |face: &_, established| self.row_waits_until(face, established);
+        let look =
+            beside_kept.then(|| self.walk_faces(lent, row_us, &mut faces_due_us, &mut owes, None));
+        let put =
+            wz_runtime_coop::faces::gather_faces(&mut own.room, &mut own.faces, look, |put| {
+                self.walk_faces(lent, row_us, &mut faces_due_us, &mut owes, Some(put))
+            });
         #[cfg(test)]
         let put = put.filter(|_| !self.takes.finds_input_held());
         let looks = put.is_none();
