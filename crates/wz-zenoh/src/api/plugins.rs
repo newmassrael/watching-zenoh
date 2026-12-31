@@ -173,9 +173,7 @@ impl StartedPlugins {
     /// a library's among them.
     pub(crate) fn start(&self, name: &str, plugin: RunningPlugin) {
         #[cfg(feature = "plugin-dynamic-loading")]
-        if let Err(e) = self.0.libraries().stop(name) {
-            tracing::error!("{e}");
-        }
+        self.0.libraries().stop(name);
         let replaced = self.0.lock().insert(name.to_owned(), Arc::from(plugin));
         // Dropped once the table is let go of: a plugin's drop undeclares what it declared on the
         // node, and may wait for a callback of its own that writes a plugin's configuration, which
@@ -275,33 +273,47 @@ impl PluginsStatus {
             .map(|(name, plugin)| (name.clone(), plugin.clone()))
             .collect();
         let query = KeyExpr::try_from(query).ok();
-        let names = query.as_ref().and_then(|query| self.names_in(query));
-        let records: Vec<AdminPlugin> = started
+        let records = started
             .into_iter()
             .map(|(name, plugin)| {
-                let leaves = query
-                    .as_ref()
-                    .map(|query| self.leaves(&name, plugin.as_ref(), query))
-                    .unwrap_or_default();
                 let record = AdminPlugin::wz_static(
                     &name,
                     &name,
                     Some(plugin.plugin_version()),
                     AdminPluginState::Started,
                 )
-                .with_long_version(plugin.plugin_long_version())
-                .with_status_leaves(leaves);
-                let Some(names) = names else {
-                    return record;
-                };
-                let record = match reported(&name, plugin.as_ref(), names) {
-                    Some(report) => record.with_report(report),
-                    None => record,
-                };
-                record.with_subplugins(subplugins(&name, plugin.as_ref(), names))
+                .with_long_version(plugin.plugin_long_version());
+                self.told(record, plugin.as_ref(), query.as_ref(), |query, root| {
+                    plugin.adminspace_getter(query, root)
+                })
             })
             .collect();
-        self.with_libraries(records)
+        self.with_libraries(records, query.as_ref())
+    }
+
+    /// `record` with what the plugin it is of states of itself to `query`: what `space` answers of
+    /// its part of the space and, for a query that reaches the records, its report and the records of
+    /// the plugins it runs.
+    fn told(
+        &self,
+        record: AdminPlugin,
+        plugin: &dyn PluginControl,
+        query: Option<&KeyExpr<'_>>,
+        space: impl FnOnce(&KeyExpr<'_>, &str) -> ZResult<Vec<Response>>,
+    ) -> AdminPlugin {
+        let Some(query) = query else { return record };
+        let leaves = self.leaves(&record.id, query, |root| space(query, root));
+        let Some(names) = self.names_in(query) else {
+            return record.with_status_leaves(leaves);
+        };
+        let subplugins = subplugins(&record.id, plugin, names);
+        let report = reported(&record.id, plugin, names);
+        AdminPlugin {
+            report,
+            ..record
+                .with_status_leaves(leaves)
+                .with_subplugins(subplugins)
+        }
     }
 
     /// What `query` asks of the records' names: nothing for one that reaches no record.
@@ -311,15 +323,26 @@ impl PluginsStatus {
     }
 
     /// `records` with the record of each plugin the node loaded from a library beside them, in
-    /// key order; a plugin the application runs under the same key is its own record.
+    /// key order; a plugin the application runs under the same key is its own record. One that runs
+    /// is asked as the application's are, its table let go of.
     #[cfg(feature = "plugin-dynamic-loading")]
-    fn with_libraries(&self, mut records: Vec<AdminPlugin>) -> Vec<AdminPlugin> {
+    fn with_libraries(
+        &self,
+        mut records: Vec<AdminPlugin>,
+        query: Option<&KeyExpr<'_>>,
+    ) -> Vec<AdminPlugin> {
         let libraries = self.plugins.0.libraries().records();
         let application: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
         records.extend(
             libraries
                 .into_iter()
-                .filter(|library| !application.contains(&library.id)),
+                .filter(|(library, _)| !application.contains(&library.id))
+                .map(|(record, running)| match running {
+                    Some(plugin) => self.told(record, &*plugin, query, |query, root| {
+                        Ok(plugin.space(query, root))
+                    }),
+                    None => record,
+                }),
         );
         records.sort_by(|a, b| a.id.cmp(&b.id));
         records
@@ -327,18 +350,22 @@ impl PluginsStatus {
 
     /// `records`: a build that loads no library has no other plugin to report.
     #[cfg(not(feature = "plugin-dynamic-loading"))]
-    fn with_libraries(&self, records: Vec<AdminPlugin>) -> Vec<AdminPlugin> {
+    fn with_libraries(
+        &self,
+        records: Vec<AdminPlugin>,
+        _query: Option<&KeyExpr<'_>>,
+    ) -> Vec<AdminPlugin> {
         records
     }
 
-    /// What the plugin `name` answers of its part of the space to `query`: nothing for a query
-    /// that does not reach into it, for a plugin that fails or panics, and for a response under a
-    /// key outside it or that is no key.
+    /// What the plugin `name` answers of its part of the space to `query`, asked by `space` with the
+    /// key that part hangs off: nothing for a query that does not reach into it, for a plugin that
+    /// fails or panics, and for a response under a key outside it or that is no key.
     fn leaves(
         &self,
         name: &str,
-        plugin: &(dyn RunningPluginTrait + Send + Sync),
         query: &KeyExpr<'_>,
+        space: impl FnOnce(&str) -> ZResult<Vec<Response>>,
     ) -> Vec<AdminPluginStatusLeaf> {
         let plugin_key = format!("{}/{name}", self.root);
         let reached =
@@ -346,7 +373,7 @@ impl PluginsStatus {
         if !reached {
             return Vec::new();
         }
-        let responses = match asked(name, query, || plugin.adminspace_getter(query, &plugin_key)) {
+        let responses = match asked(name, query, || space(&plugin_key)) {
             Some(Ok(responses)) => responses,
             Some(Err(e)) => {
                 tracing::error!("Plugin {} bailed from responding to {}: {}", name, query, e);
@@ -398,11 +425,7 @@ fn asked<T>(name: &str, of: &keyexpr, ask: impl FnOnce() -> T) -> Option<T> {
 
 /// The report of the plugin `name`, as the JSON its record carries.
 #[cfg(wz_engine)]
-fn reported(
-    name: &str,
-    plugin: &(dyn RunningPluginTrait + Send + Sync),
-    names: &keyexpr,
-) -> Option<String> {
+fn reported(name: &str, plugin: &dyn PluginControl, names: &keyexpr) -> Option<String> {
     let report = asked(name, names, || plugin.report())?;
     serde_json::to_string(&report).ok()
 }
@@ -414,7 +437,7 @@ fn reported(
 #[cfg(wz_engine)]
 fn subplugins(
     name: &str,
-    plugin: &(dyn RunningPluginTrait + Send + Sync),
+    plugin: &dyn PluginControl,
     names: &keyexpr,
 ) -> Vec<AdminPluginStatusLeaf> {
     let below = keyexpr::new(name)
@@ -512,23 +535,24 @@ impl Started {
         self.libraries().apply(&section, &loader, &application)
     }
 
-    /// A change of the document of `name`, a plugin the application does not run, as upstream's
-    /// reader would load it: refused where that reader panics, and refused below a plugin that
-    /// runs from a library, which has no checker, as upstream's default checker refuses it.
+    /// The plugin `name` a change to `new` of its document is put to, of those the application does
+    /// not run: one that runs from a library, or none. The change is refused where upstream's reader
+    /// of the document panics.
     #[cfg(feature = "plugin-dynamic-loading")]
-    fn check_library_change(&self, name: &str, new: &Document) -> ZResult<()> {
+    fn library_plugin(
+        &self,
+        name: &str,
+        new: &Document,
+    ) -> ZResult<Option<Arc<crate::api::library_plugin::LibraryPlugin>>> {
         if crate::api::loader::composed(name) {
-            return Ok(());
+            return Ok(None);
         }
         if let Err(e) =
             crate::api::loader::LoadRequest::of(name, &serde_json::Value::Object(new.clone()))
         {
             bail!("{e}");
         }
-        if self.libraries().runs(name) {
-            bail!("Runtime configuration change not supported");
-        }
-        Ok(())
+        Ok(self.libraries().plugin(name))
     }
 }
 
@@ -573,7 +597,9 @@ impl zenoh_config::ConfigValidator for Started {
         // stops another one while it checks does not wait on itself.
         let Some(plugin) = self.lock().get(name).cloned() else {
             #[cfg(feature = "plugin-dynamic-loading")]
-            self.check_library_change(name, new)?;
+            if let Some(plugin) = self.library_plugin(name, new)? {
+                return plugin.config_check(path, current, new);
+            }
             tracing::warn!("Plugin `{}` is not started", name);
             return Ok(None);
         };
@@ -1254,6 +1280,49 @@ mod tests {
         }
     }
 
+    /// A change below a plugin of a library lands as the plugin answers it: as written, as the document
+    /// it would rather hold, or not at all, and it goes on running as it is. Turned red by a change that
+    /// does not reach the plugin, or by one it took that starts it again.
+    #[cfg(feature = "plugin-dynamic-loading")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
+    fn a_change_below_a_plugin_of_a_library_lands_as_the_plugin_answers() {
+        let (config, plugins) = node();
+        let so = crate::api::loader::tests::example_plugin();
+        let document = serde_json::json!({ "__path__": so.display().to_string() });
+        config
+            .insert_json5("plugins/wz_example", &document.to_string())
+            .expect("nobody checks it");
+        plugins.load_from(&config).expect("it loads");
+        let runs = || plugins.0.libraries().plugin("wz_example").expect("it runs");
+        let first = runs();
+        let held = || {
+            let text = config.lock().get_json("plugins/wz_example").expect("held");
+            serde_json::from_str::<serde_json::Value>(&text).expect("JSON")
+        };
+
+        config
+            .insert_json5("plugins/wz_example/a", "1")
+            .expect("taken");
+        let mut taken = document;
+        taken["a"] = serde_json::json!(1);
+        assert_eq!(held(), taken);
+        assert!(config
+            .insert_json5("plugins/wz_example/refuse", "true")
+            .is_err());
+        assert_eq!(held(), taken);
+        config
+            .insert_json5("plugins/wz_example/journal", r#""elsewhere""#)
+            .expect("answered with another document");
+        assert_eq!(held(), taken);
+        assert!(Arc::ptr_eq(&first, &runs()));
+        plugins.stop_all();
+    }
+
     /// A started plugin's report stands in its record and each plugin it runs is listed at its own
     /// id, named below it. The plugin is asked for the names the query has below its own id, as
     /// upstream's plugins manager asks it, and by no query that reaches none; one whose id is no
@@ -1302,5 +1371,55 @@ mod tests {
             assert!(records[0].subplugins.is_empty(), "{other}");
         }
         assert_eq!(asked.lock().unwrap().len(), 2);
+    }
+
+    /// A plugin of a library states itself where one the application runs does: its report and the
+    /// plugin it runs beside its record, and its key in its own part of the space. A query of another
+    /// part asks it nothing. Turned red by a record of a library's plugin that is not completed.
+    #[cfg(all(feature = "plugin-dynamic-loading", wz_engine))]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
+    fn a_plugin_of_a_library_states_itself_as_the_applications_do() {
+        let (config, plugins) = node();
+        let so = crate::api::loader::tests::example_plugin();
+        let document = serde_json::json!({ "__path__": so.display().to_string() });
+        config
+            .insert_json5("plugins/wz_example", &document.to_string())
+            .expect("nobody checks it");
+        plugins.load_from(&config).expect("it loads");
+        let status = plugins.admin_status("0102", "peer");
+
+        let records = status.records("@/0102/peer/plugins/**");
+        let [record] = records.as_slice() else {
+            panic!("one plugin: {records:?}");
+        };
+        assert_eq!(
+            record.report.as_deref(),
+            Some(r#"{"level":"Info","messages":["an example"]}"#)
+        );
+        let [part] = record.subplugins.as_slice() else {
+            panic!("one part: {record:?}");
+        };
+        assert_eq!(part.suffix, "part");
+        assert!(part.json_body.contains(r#""name":"wz_example/part""#));
+        assert!(record.status_leaves.is_empty());
+
+        let records = status.records("@/0102/peer/status/plugins/wz_example/**");
+        assert_eq!(
+            records[0].status_leaves,
+            [wz_admin::adminspace::AdminPluginStatusLeaf::new(
+                "lines", "1"
+            )]
+        );
+        assert_eq!(records[0].report, None);
+        assert!(records[0].subplugins.is_empty());
+
+        plugins.stop_all();
+        let records = status.records("@/0102/peer/**");
+        assert!(records[0].status_leaves.is_empty(), "{records:?}");
     }
 }

@@ -2684,7 +2684,7 @@
 # stream. The build leaves the program's transport out, whose links are the leg `program::` below,
 # and the lease's own thread, whose orders are the leg `orders::`: the searches of one process take
 # turns, and the legs of one build run in one shard, where three builds may fall to three. Scope
-# `lane`: two of the seven calls ran 575 s over both sorts of links (2026-12-30).
+# `lane`: its eleven tests ran 109 s in the search alone (2026-12-31).
 "wz-capi-coop:tests::close_told::calls:::8a05604b" = "wz-capi-coop|lane|tests::close_told::calls::|"
 "wz-capi-coop:tests::close_told::calls:::8a05604b connectivity" = ""
 "wz-capi-coop:tests::close_told::calls:::8a05604b declare" = ""
@@ -2696,8 +2696,8 @@
 "wz-capi-coop:tests::close_told::calls:::8a05604b queryable" = ""
 
 # The orders of the same named one by one, over a session its peer dialled and one its read task
-# reads (`lease-beside-read`) beside those. Scope `lane`: its tests ran 1,306 s
-# (2026-12-30).
+# reads (`lease-beside-read`) beside those. Scope `lane`: its tests ran 175 s
+# (2026-12-31).
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843" = "wz-capi-coop|lane|tests::close_told::calls::orders::|"
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843 app-transport" = ""
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843 connectivity" = ""
@@ -3792,8 +3792,8 @@
 "wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286 query" = ""
 "wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286 queryable" = ""
 
-# A droppable put behind one that waits for a full group's room with the group's place held, on two
-# threads, searched (`model`): 8 s.
+# A droppable put behind one that waits in the line of a full group for its room, where the line
+# moves on under it on two threads, searched (`model`).
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a" = "wz-capi-coop|hook|tests::group_congested::turns::|"
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a app-transport" = ""
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a group" = ""

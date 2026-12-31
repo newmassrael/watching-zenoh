@@ -430,6 +430,16 @@ impl Run {
         self.threads.len() - 1
     }
 
+    /// Whether the run has started no thread past the scenario's own. There is nothing to choose then,
+    /// and every step made so far happens before each step of a thread started later, which starts
+    /// with its starter's clock: no load can read a store older than the latest of now, and no
+    /// release or fence of now orders more than the start does. So the run keeps no history of its
+    /// atomics while this holds, and a location's begins with what it holds at the first access after
+    /// ([`Self::location`]).
+    fn is_alone(&self) -> bool {
+        self.threads.len() == 1
+    }
+
     fn fail(&mut self, failure: String) {
         if self.outcome.is_none() {
             self.outcome = Some(Outcome::Failed(failure));
@@ -521,6 +531,9 @@ impl Run {
                 std::backtrace::Backtrace::force_capture()
             ));
             return None;
+        }
+        if self.is_alone() && !yields && self.order.is_none() && continuing.is_some() {
+            return continuing;
         }
         let (reaching, now_ns) = (self.current, self.now_ns);
         if let Some(order) = self.order.as_mut() {
@@ -1011,6 +1024,9 @@ impl Run {
     /// it read, a release fence makes its stores after it release its clock, and a `SeqCst` fence
     /// does both, after every `SeqCst` fence and store before it.
     fn fence(&mut self, place: usize, order: Ordering) {
+        if self.is_alone() {
+            return;
+        }
         self.tick(place);
         if acquires(order) {
             let pending = core::mem::take(&mut self.fences_of(place).pending);
@@ -1179,6 +1195,9 @@ impl Run {
             !matches!(order, Ordering::Release | Ordering::AcqRel),
             "there is no such thing as a releasing load"
         );
+        if self.is_alone() {
+            return latest;
+        }
         self.tick(place);
         self.location(address, latest);
         let options = self.told_apart(place, address, order);
@@ -1229,6 +1248,9 @@ impl Run {
         latest: u64,
         of: impl Fn(u64) -> bool,
     ) -> bool {
+        if self.is_alone() {
+            return false;
+        }
         self.location(address, latest);
         let (first, last) = self.readable(place, address, Ordering::Relaxed);
         let stores = &self.locations[&address].stores;
@@ -1245,6 +1267,9 @@ impl Run {
         order: Ordering,
         release: Option<Vec<u64>>,
     ) {
+        if self.is_alone() {
+            return;
+        }
         let stamp = self.tick(place);
         let release = self.released(place, order, release);
         if order == Ordering::SeqCst {
@@ -1282,6 +1307,9 @@ impl Run {
         success: Ordering,
         failure: Ordering,
     ) -> Result<u64, u64> {
+        if self.is_alone() {
+            return next(latest).map(|_| latest).ok_or(latest);
+        }
         let location = self.location(address, latest);
         let index = location.stores.len() - 1;
         let (read, release) = {
