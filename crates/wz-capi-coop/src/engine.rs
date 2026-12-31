@@ -27822,7 +27822,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             // The router's own leg, given back where none took the request, is no link's.
                             let untold = left.less(&waited).next_from(0);
                             if untold.is_some_and(|at| at < registry::LEG_PLACES) {
-                                send.cut_by(GetFate::Unasked);
+                                send.cut_by(unasked::left_out(&waited));
                             }
                         }
                         // A link that refused the request written after the take leaves the view at the
@@ -27839,6 +27839,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 }
                             }
                         }
+                        // A group left out is no link the get waits for.
+                        #[cfg(all(feature = "group", wz_asks_again))]
+                        let left_out = unasked::left_out(&waited);
+                        #[cfg(all(feature = "group", not(wz_asks_again)))]
+                        let left_out = GetFate::Unasked;
                         // The group's members are counted here, once, in the hold that writes the query to them: the
                         // leg owes the members it is written to, one that joined since the get began among them.
                         #[cfg(feature = "group")]
@@ -27878,7 +27883,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     // A group the get's row has no count for: asked nothing, told why when no
                                     // other leg goes out.
                                     unsent = Some(Declined::GroupsPastBound);
-                                    send.cut_by(GetFate::Unasked);
+                                    send.cut_by(left_out);
                                 }
                                 // Narrowed to its node's answers before the query is written, so no other
                                 // member's reply or Final is taken, unless it takes every member's.
@@ -27987,7 +27992,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                         unsent = Some(unsent_refusal(None));
                                     }
                                     if full || made == group::GroupAsked::Unwritten {
-                                        send.cut_by(GetFate::Unasked);
+                                        send.cut_by(left_out);
                                     }
                                     // Nothing was queued: the leg goes back with the hold's others, and with it
                                     // its members' count on the get's row. One that waits for the group's room
