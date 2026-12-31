@@ -4026,6 +4026,7 @@
 "wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e push" = ""
 "wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e query" = ""
 "wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e queryable" = ""
+"wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e reader-never-waits" = ""
 "wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e replay-cache" = ""
 "wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e std" = ""
 "wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e threads" = ""
