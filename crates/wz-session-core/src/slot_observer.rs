@@ -3628,7 +3628,7 @@ mod tests {
     fn an_answer_lets_go_of_the_tokens_it_was_the_end_of_alone() {
         use crate::multicast_member_scope::MemberRows;
         let token = |id, key| fx::stamped(fx::declare(fx::decl_token(id, 0, Some(key))));
-        let id = |id: u64| (1 << 32) | id;
+        let id = |id: u64| crate::wire_id::sender_entity_id(1, id);
         let mut f = fixture(false);
         for declare in [
             fx::stamped(fx::declare(fx::decl_subscriber(1, 0, Some("@home/sub")))),
