@@ -6937,7 +6937,14 @@ mod alive {
                 let ask = asks_of(&network, 1, true)[0];
                 let tokens: &[(u64, &str)] = if holds { &[(4, SHARED)] } else { &[] };
                 hand_in(&network, 1, MEMBER, &beacon(MEMBER));
-                let next = answer(&network, MEMBER, ask, 0, tokens);
+                // Declared as it is made: one said in the answer stood before this subscriber, which
+                // asked for none of those.
+                if holds {
+                    let token = fx::declare_envelope_decl_token(fx::decl_token(4, 0, Some(SHARED)));
+                    let token = encode_frame_with_declare(0, fx::stamped(token), true);
+                    hand_in(&network, 1, MEMBER, &token);
+                }
+                let next = answer(&network, MEMBER, ask, holds.into(), &[]);
                 let next = u8::try_from(next).expect("a few frames");
                 if gone_ms.is_some() {
                     let listens = fx::declare(fx::decl_subscriber(6, NUMBER, None));
