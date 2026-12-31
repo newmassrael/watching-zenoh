@@ -2538,9 +2538,19 @@ pub(crate) struct Run {
     first: Option<Drain>,
     lent: Handed,
     then: Option<Drain>,
-    ask_after: Option<SourceTag>,
+    reads: Reads,
+}
+
+/// What is read once a step's state is let go of ([`Run`]).
+#[cfg(feature = "advanced-recovery")]
+#[derive(Clone, Copy)]
+enum Reads {
+    Nothing,
+    /// The recovery of the source, once what the step hands on went ([`State::recovery_after`]).
+    Recovery(SourceTag),
+    /// The caches of the source's node, before anything goes ([`State::note_alone`]).
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    begins: Option<SourceTag>,
+    Caches(SourceTag),
 }
 
 /// Whether the sample a step was handed goes on ([`Run`]).
@@ -2575,9 +2585,7 @@ impl Run {
         first: None,
         lent: Handed::No,
         then: None,
-        ask_after: None,
-        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-        begins: None,
+        reads: Reads::Nothing,
     };
 
     /// A step that hands on what `drain` takes out.
@@ -2615,13 +2623,19 @@ impl Run {
     /// yet that another cache answers for its node: what that has is read next ([`State::note_alone`]).
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     pub(super) fn begins(&self) -> Option<SourceTag> {
-        self.begins
+        match self.reads {
+            Reads::Caches(tag) => Some(tag),
+            _ => None,
+        }
     }
 
     /// The source whose recovery is read once the step handed on what it hands
     /// ([`State::recovery_after`]).
     pub(crate) fn ask_after(&self) -> Option<SourceTag> {
-        self.ask_after
+        match self.reads {
+            Reads::Recovery(tag) => Some(tag),
+            _ => None,
+        }
     }
 }
 
@@ -4222,7 +4236,7 @@ impl State {
         if !live && !state.links.has(speaks) {
             let numbered = matches!(source, SourceKey::Sequenced(_));
             if !numbered && (is_first || state.links.has(SourceState::ALONE)) {
-                run.begins = Some(tag);
+                run.reads = Reads::Caches(tag);
             }
             state.links.set(SourceState::TELLS, numbered);
             state.links.set(speaks, true);
@@ -4558,7 +4572,7 @@ impl State {
         // Sample-driven trigger, read once the sample and what follows it went on
         // ([`Self::recovery_after`]): none for what a history that ended is about to hand on.
         if live && retransmission && !waits_its_turn {
-            run.ask_after = Some(tag);
+            run.reads = Reads::Recovery(tag);
         }
         if refused {
             #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
@@ -4640,7 +4654,11 @@ impl State {
             }
             let how = if answered { self.at_an_end() } else { How::All };
             Run {
-                ask_after: answered.then_some(tag),
+                reads: if answered {
+                    Reads::Recovery(tag)
+                } else {
+                    Reads::Nothing
+                },
                 ..Run::draining(Drain::one(tag, how))
             }
         } else {
