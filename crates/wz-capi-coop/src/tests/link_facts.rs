@@ -330,9 +330,8 @@ fn declared_links_lost_are_those_whose_peer_was_being_told() {
 ))]
 #[test]
 fn a_client_knows_the_one_queryable_that_answers_of_a_peer_that_ended_its_declarations() {
-    use wz_capi_port::{ListenerAsk, SessionApi};
+    use wz_capi_port::{ListenerAsk, SessionApi, WireKey};
     use wz_session_core::locality::Locality;
-    use wz_session_core::wire_key::WireKey;
     const CACHE: &str = "demo/a/@adv/pub/a1a1a1a1/uhlc/_";
     const HISTORY: &str = "demo/a/@adv/**";
 
