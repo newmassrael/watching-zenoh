@@ -5545,7 +5545,7 @@ rc=2"
         "$(package_plan_args --platform linux-x86_64-glibc --profile host-peer --first-link /f --out /o; echo "$plan_why")/$(package_plan_args --profile-file /c.conf; echo "$plan_why")/$(package_plan_args --first-link /f --out /o; echo "$plan_why")/$(package_plan_args --out /o --out /p; echo "$plan_why")/$(package_plan_args --include; echo "$plan_why")/$(package_plan_args --first-link /f --include i --out /o; echo "$plan_why")" \
         "'--platform' is no word of package-plan (package-plan --first-link LIB --include DIR --out LIST [--store DIR])/'--profile-file' is no word of package-plan (package-plan --first-link LIB --include DIR --out LIST [--store DIR])/no --include is named (package-plan --first-link LIB --include DIR --out LIST [--store DIR])/--out is named twice/--include names nothing/--include i is no absolute path (package-plan runs from the tree's root)"
     selftest_check "package-plan reads its words on a machine the pinned C compiler is not laid on, and says which it takes" \
-        "$(HOME="$dir/no-home" bash "$root/scripts/pico-compare.sh" package-plan --first-link 2>/dev/null | sed 's/ C compiler, .*/ C compiler/' | paste -sd'|')" \
+        "$(HOME="$dir/no-home" bash "$root/scripts/pico-compare.sh" package-plan --first-link 2>/dev/null | sed -n -e '/what package-plan builds is built with/{s/ C compiler, .*/ C compiler/p;}' -e '/NOT-MEASURED/p' | paste -sd'|')" \
         "pico-compare: what package-plan builds is built with this machine's C compiler|pico-compare: NOT-MEASURED, package-plan: --first-link names nothing"
     mkdir -p "$dir/include/zenoh-pico"
     : >"$dir/include/zenoh-pico.h"
