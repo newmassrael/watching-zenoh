@@ -324,6 +324,7 @@
         "wz-runtime-posix::scouting",
         "wz-capi-coop::look_up",
         "wz-capi-coop::scout_answer::ScoutAnswer.own",
+        "wz-runtime-posix::multicast::BesideRow",
         "wz-runtime-posix::multicast::Burst"
       ],
       "basis": {

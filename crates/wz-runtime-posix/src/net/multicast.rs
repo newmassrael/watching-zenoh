@@ -9,10 +9,7 @@
 use core::ffi::{c_int, c_uint};
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use wz_runtime_coop::group_transport::GroupInterface;
 #[cfg(any(target_os = "linux", target_os = "android"))]
-use wz_session_core::group_locator::GROUP_JOIN_CAPACITY;
-
 use super::{
     bound_at, call_at, name_of, poll_writable, set_nonblocking, set_option, PosixNetError,
     PosixUdpSocket,
@@ -34,6 +31,7 @@ use crate::group::GROUP_RX_SLOTS;
 use crate::group::{Hears, JoinedOn};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use crate::interfaces;
+use wz_runtime_coop::group_transport::GroupInterface;
 
 /// The option that joins an IPv6 group: RFC 3493's `IPV6_JOIN_GROUP`, which Linux and Android
 /// spell `IPV6_ADD_MEMBERSHIP` (the same number), and which zenoh-pico's POSIX link sets
@@ -55,8 +53,8 @@ pub(super) struct GroupFilter {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 impl GroupFilter {
-    /// The most instructions one holds: an IPv4 link's, of as many groups as an endpoint can name.
-    const MOST: usize = 16 + GROUP_JOIN_CAPACITY;
+    /// The most instructions one holds: an IPv4 link's.
+    const MOST: usize = 16;
     /// What a kept datagram keeps of itself: the whole of it.
     pub(super) const KEEP: u32 = u32::MAX;
 
@@ -78,10 +76,10 @@ impl GroupFilter {
     pub(super) const LOOPED: u32 = 5;
 
     /// The filter that keeps what `hears` says, or `None` where none can say it: an IPv4 link's
-    /// whose interface the host did not name, or of more groups than an endpoint can.
+    /// whose interface the host did not name.
     ///
-    /// An IPv4 link's keeps what was sent to one of its groups and came by the interface it joined
-    /// them on, or was looped back by this host from an address of that interface's subnet: a member
+    /// An IPv4 link's keeps what was sent to its group and came by the interface it joined it on, or
+    /// was looped back by this host from an address of that interface's subnet: a member
     /// on another interface of the same network, whose datagram the kernel refuses where it comes in
     /// by the wire, as its source is an address of the host's own (`accept_local`, which it leaves
     /// off). An IPv6 link's keeps every datagram but its own, its reader judging the rest by their
@@ -90,15 +88,15 @@ impl GroupFilter {
     /// Either drops what `hears.own` sent, the source compared as upstream's link compares it with
     /// its send socket's address (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
     /// `if self.unicast_addr == addr {`).
-    pub(super) fn of(hears: &Hears<'_>, on: Option<JoinedOn>) -> Option<Self> {
+    pub(super) fn of(hears: &Hears, on: Option<JoinedOn>) -> Option<Self> {
         let mut filter = Self {
             code: [Self::instruction(Self::RETURN, 0, 0, Self::KEEP); Self::MOST],
             len: 0,
         };
         match hears.group {
-            IpAddr::V4(_) => {
+            IpAddr::V4(group) => {
                 filter.drops_own(hears.own);
-                filter.keeps_on(hears, on?)?;
+                filter.keeps_on(group, on?);
             }
             IpAddr::V6(_) => {
                 if !filter.drops_own(hears.own) {
@@ -157,26 +155,10 @@ impl GroupFilter {
         false
     }
 
-    /// Keep what was sent to a group of `hears` and is of the link joined on `on`, and drop the
-    /// rest. `None` for more groups than the filter has room for, or one of the other family.
-    fn keeps_on(&mut self, hears: &Hears<'_>, on: JoinedOn) -> Option<()> {
-        let groups = 1 + hears.joins.len();
-        if groups > 1 + GROUP_JOIN_CAPACITY {
-            return None;
-        }
+    /// Keep what was sent to `group` and is of the link joined on `on`, and drop the rest.
+    fn keeps_on(&mut self, group: Ipv4Addr, on: JoinedOn) {
         self.put(Self::LOAD_WORD, 0, 0, Self::NETWORK + 16);
-        for (n, group) in core::iter::once(&hears.group)
-            .chain(hears.joins)
-            .enumerate()
-        {
-            let IpAddr::V4(group) = group else {
-                return None;
-            };
-            // Past the groups after it where it is this one, and to the drop where it is none.
-            let after = groups - 1 - n;
-            let none = if after == 0 { 8 } else { 0 };
-            self.put(Self::IF_EQUAL, after, none, u32::from(*group));
-        }
+        self.put(Self::IF_EQUAL, 0, 8, u32::from(group));
         let mask = on.mask();
         self.put(Self::LOAD_WORD, 0, 0, Self::CAME_BY);
         self.put(Self::IF_EQUAL, 5, 0, on.index);
@@ -187,7 +169,6 @@ impl GroupFilter {
         self.put(Self::IF_EQUAL, 0, 1, u32::from(on.address) & mask);
         self.put(Self::RETURN, 0, 0, Self::KEEP);
         self.put(Self::RETURN, 0, 0, 0);
-        Some(())
     }
 
     /// The instructions written.
@@ -326,7 +307,7 @@ impl PosixUdpSocket {
     /// shares the port by `SO_REUSEADDR` alone, which binds beside zenoh-pico's and zenoh's sockets,
     /// each of which sets both.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    pub(crate) fn bind_hearing(at: SocketAddr, hears: &Hears<'_>) -> Result<Self, PosixNetError> {
+    pub(crate) fn bind_hearing(at: SocketAddr, hears: &Hears) -> Result<Self, PosixNetError> {
         if at.is_ipv6() {
             return Self::bind_shared(at);
         }
@@ -348,7 +329,7 @@ impl PosixUdpSocket {
     /// took it. What it drops wakes no receive, which would pay a system call and a reading of the
     /// clock for each. One the filter cannot say is left to the receive, and nothing is set.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    pub(crate) fn hear(&self, hears: &Hears<'_>) -> bool {
+    pub(crate) fn hear(&self, hears: &Hears) -> bool {
         let on = hears.on.and_then(|on| self.joined_on(on));
         let Some(mut filter) = GroupFilter::of(hears, on) else {
             return false;

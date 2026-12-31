@@ -127,17 +127,9 @@ fn a_listener_beside_a_link_of_several_groups_hears_every_datagram_sent_to_it() 
     use wz_runtime_posix::multicast::{bind_link, HostGroupTransport, LinkSockets};
 
     let half = |link: LinkSockets<host::UdpSocket>| {
-        let rx = GroupRx::lent_or_own(None, || std::vec![0; 64]);
-        let GroupHalves { transport, mut receive } = HostGroupTransport::<host::UdpSocket>::halves(
-            link.read,
-            link.write,
-            link.group,
-            rx,
-            1,
-            link.destinations,
-        )
-        .expect("the heap has room");
-        receive.stand_on(link.stands);
+        let rx: GroupRx<std::vec::Vec<u8>> = GroupRx::lent_or_own(None, || std::vec![0; 64]);
+        let GroupHalves { transport, receive } =
+            HostGroupTransport::laid(link, rx, 1).expect("the host has room");
         (transport, receive)
     };
     let v4 = |last| IpAddr::V4(Ipv4Addr::new(239, 255, 77, last));
