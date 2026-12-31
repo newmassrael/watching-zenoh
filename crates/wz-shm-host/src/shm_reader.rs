@@ -160,7 +160,8 @@ pub struct ReceivedBuffer {
 }
 
 impl ReceivedBuffer {
-    pub(crate) fn new(buffer: Arc<ShmBufInner>) -> Self {
+    /// `buffer`, held by one more holder of its `Arc`: a host's own hold of a payload it was handed.
+    pub fn new(buffer: Arc<ShmBufInner>) -> Self {
         Self {
             buffer: UntilLastCall::new(buffer),
         }
@@ -212,10 +213,6 @@ impl ShmChunkView for ReceivedBuffer {
     /// its only holder and its provider has not invalidated it.
     fn is_unique(&self) -> bool {
         self.buffer().is_writable()
-    }
-
-    fn writable_ptr(&self) -> Option<*mut u8> {
-        Some(self.buffer().data_ptr())
     }
 }
 

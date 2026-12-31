@@ -132,7 +132,7 @@ pub(in crate::engine) struct Lent<
     /// The rows of the engine's own tables, written by nothing yet: each table's maker takes its
     /// own.
     #[cfg(wz_rows_handed)]
-    pub(in crate::engine) engine_rows: table_rows::EngineTableRows<Abi>,
+    pub(in crate::engine) engine_rows: table_rows::EngineTableRows,
     /// The stores of the replies the links have no room for, one for each place a link may take, written
     /// by nothing yet.
     #[cfg(wz_replies_by_link)]

@@ -304,6 +304,7 @@ fn a_peer_met_again_has_told_nothing() {
 ))]
 mod searches {
     use super::super::sim::every_schedule;
+    use super::super::CatchAll;
     use super::*;
     use std::collections::BTreeSet;
     use std::sync::{Arc, Mutex};

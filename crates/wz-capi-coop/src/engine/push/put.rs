@@ -2282,11 +2282,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     keyexpr,
                     put,
                     opts,
-                    droppable,
-                    #[cfg(feature = "publish-target")]
-                    node,
-                    #[cfg(feature = "link-history-gate")]
-                    gate,
+                    &crate::engine::router_role::OwnWay {
+                        droppable,
+                        #[cfg(feature = "publish-target")]
+                        node,
+                        #[cfg(feature = "link-history-gate")]
+                        gate,
+                    },
                 );
                 sent.and_then(|sent| routed.map(|_| sent))
             }

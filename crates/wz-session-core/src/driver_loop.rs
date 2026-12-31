@@ -1995,6 +1995,23 @@ impl IterationEvent<'_, '_> {
     }
 }
 
+/// Whether a walk of what `on_event`'s link holds goes on to what comes next, whether that begins with
+/// an end asked of `begins_with_end` where the host's read is over: the one rule of a walk between two
+/// records of a frame and between two messages of a batch ([`EventSink::takes_ends`]).
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "storage-profile",
+    any(feature = "session-unicast", wz_group_frames)
+))]
+#[inline(always)]
+pub(crate) fn takes_next<F: EventSink + ?Sized>(
+    on_event: &mut F,
+    begins_with_end: impl FnOnce() -> bool,
+) -> bool {
+    (on_event.takes_another() && !on_event.ends_alone())
+        || (on_event.takes_ends() && begins_with_end())
+}
+
 /// Where a receive path reports what it reads: every [`IterationEvent`], and, apart from
 /// them, the records of a frame it LENDS.
 ///
@@ -2238,6 +2255,23 @@ pub trait EventSink {
     /// handed. Asked between two units. Defaults to `true`.
     fn reads_on(&self) -> bool {
         true
+    }
+
+    /// Whether a host whose read is over ([`Self::takes_another`] or [`Self::reads_on`] `false`, or its
+    /// time gone) takes, of the unit it is in and of the next its link holds, the ends at the front:
+    /// the end of a get's answers calls the program for nothing but that end, so a read that handed the
+    /// last answer tells it too, up to the first record that calls for more. From a `true` on the host
+    /// is handed nothing else ([`Self::ends_alone`]), reads on to no unit, and answers the same again.
+    /// One that stops for another reason (its session closed, what it owes or left unread) answers
+    /// `false`, as this defaults to.
+    fn takes_ends(&mut self) -> bool {
+        false
+    }
+
+    /// Whether the host is handed the ends its link holds and no other record ([`Self::takes_ends`]).
+    /// A sink around another asks that one. Defaults to `false`.
+    fn ends_alone(&self) -> bool {
+        false
     }
 
     /// Takes of whole units begin (`begun`) or ended (`face_read::FaceRx::runs`): between the two
@@ -2677,6 +2711,15 @@ impl AskPlace {
             left: true,
             #[cfg(wz_asked_requests)]
             waits: false,
+        }
+    }
+
+    /// Have each record left here from now on handed by the walk that leaves it ([`Self::under_walk`]),
+    /// where one waited for the take ([`Self::after_take`]).
+    pub fn hand_under_walk(&mut self) {
+        #[cfg(wz_asked_requests)]
+        {
+            self.waits = false;
         }
     }
 
@@ -3557,12 +3600,15 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
 
     // Asked with nothing of the record read, so one left is neither counted nor handed, and is read
     // whole by a later walk. A host with no room for another ends the walk before it, as one that
-    // leaves a Request does before that, and a frame's last record asks it nothing.
-    fn takes(&mut self, follows: bool, request: Option<usize>) -> bool {
+    // leaves a Request does before that, but for the ends a host whose read is over takes still
+    // (`takes_next`), and a frame's last record asks it nothing. What is left of the
+    // frame is the most a Request's bytes can be.
+    fn takes(&mut self, ahead: &[u8], follows: bool, request: bool) -> bool {
         if self.lends
             && self.may_stop
-            && (!self.on_event.takes_another()
-                || request.is_some_and(|most| self.on_event.leaves_request(most)))
+            && (!takes_next(&mut *self.on_event, || {
+                crate::network_message::ends_an_ask(ahead)
+            }) || (request && self.on_event.leaves_request(ahead.len())))
         {
             self.dispatched = true;
             return false;
@@ -6346,11 +6392,14 @@ mod lending_walk_tests {
 
     /// A host that notes the records it is handed, the events beside them and how often its
     /// records were ended, takes another record while `room` is not run out, leaves a Request while
-    /// `leaves`, and does nothing with an Interest while `passes`.
+    /// `leaves`, does nothing with an Interest while `passes`, and past its last room takes the
+    /// ends of what it asked while `takes_ends`.
     struct Host {
         room: usize,
         leaves: bool,
         passes: bool,
+        takes_ends: bool,
+        ends_alone: bool,
         handed: Vec<RecordKind>,
         events: usize,
         ended: usize,
@@ -6363,6 +6412,8 @@ mod lending_walk_tests {
                 room,
                 leaves,
                 passes: false,
+                takes_ends: false,
+                ends_alone: false,
                 handed: Vec::new(),
                 events: 0,
                 ended: 0,
@@ -6401,6 +6452,15 @@ mod lending_walk_tests {
 
         fn passes_interests(&self) -> bool {
             self.passes
+        }
+
+        fn takes_ends(&mut self) -> bool {
+            self.ends_alone = self.takes_ends;
+            self.takes_ends
+        }
+
+        fn ends_alone(&self) -> bool {
+            self.ends_alone
         }
 
         fn end_records(&mut self) {
@@ -6470,6 +6530,51 @@ mod lending_walk_tests {
             .try_as_borrowed()
             .expect("a view")
             .encode_to_vec()
+    }
+
+    /// A host with no room for another record that takes ends still is handed those behind its last, up
+    /// to the first record that is none, whatever it says: a value, or a declaration, whose id is where
+    /// an end has its own. The CONTROLs are a host that takes none, whose walk stops at the first end,
+    /// and one with room for all. Turned red by a walk that stops where its host has no room
+    /// (`takes_next`), or by a look that takes every Declare for an end (`ends_an_ask`).
+    #[cfg(all(
+        feature = "codec-response-final",
+        feature = "rx-response",
+        feature = "codec-declare",
+        feature = "rx-control"
+    ))]
+    #[test]
+    fn a_host_past_its_room_is_handed_the_ends_ahead_alone() {
+        use wz_codecs::wire_const::{
+            D_MID_FINAL, D_MID_SUBSCRIBER, FLAG_N_DECLARE_I, N_MID_DECLARE, N_MID_RESPONSE_FINAL,
+        };
+        let ends = [
+            &[N_MID_RESPONSE_FINAL, 5][..],
+            &[N_MID_DECLARE | FLAG_N_DECLARE_I, 7, D_MID_FINAL],
+        ]
+        .concat();
+        // A subscriber told in answer to an Interest: its id, and a key named by a declared one.
+        let declared = [
+            N_MID_DECLARE | FLAG_N_DECLARE_I,
+            D_MID_FINAL,
+            D_MID_SUBSCRIBER,
+            D_MID_FINAL,
+            1,
+        ];
+        for behind in [&push()[..], &declared] {
+            let payload = [&ends[..], behind].concat();
+            for (room, takes_ends, read, handed) in [
+                (0, true, (ends.len(), true), 2),
+                (0, false, (2, true), 1),
+                (usize::MAX, true, (payload.len(), false), 3),
+            ] {
+                let mut host = Host::new(room, false);
+                host.takes_ends = takes_ends;
+                let at = walk(&payload, true, true, &mut host);
+                assert_eq!(at, read, "room {room}, takes {takes_ends}, {behind:?}");
+                assert_eq!(host.handed.len(), handed);
+            }
+        }
     }
 
     /// Each record is handed once, in order, and the host's records end behind each Request and at

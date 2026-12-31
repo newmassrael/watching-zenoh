@@ -57,22 +57,27 @@ impl TableLate {
         Self { rows, lent: 0 }
     }
 
-    /// Commit the table, whose first place is at `first`, as far as the end of the place at `at`, of
-    /// `bytes` bytes: `false`, with nothing changed, when the system has no page to give.
+    /// Commit a table of places of `bytes` bytes each lent from its last, at `last`, down
+    /// ([`crate::byte_cells::LentByteCells::turned`]), as far as the start of the one at `at`:
+    /// `false`, with nothing changed, when the system has no page to give.
     ///
     /// # Safety
-    /// The table is the one this was made for, its block standing, asked through this alone.
+    /// The table is the one this was made for by a column that lies down from its end
+    /// (`OpenCommit::column_down`), its block standing, asked through this alone.
     #[inline(always)]
-    pub unsafe fn reach(&mut self, first: NonNull<u8>, at: NonNull<u8>, bytes: usize) -> bool {
+    pub unsafe fn reach_down(&mut self, last: NonNull<u8>, at: NonNull<u8>, bytes: usize) -> bool {
         #[cfg(wz_rows_late)]
         {
-            let before = (at.as_ptr() as usize).wrapping_sub(first.as_ptr() as usize);
+            let past = (last.as_ptr() as usize).wrapping_sub(at.as_ptr() as usize);
             // SAFETY: the caller's.
-            unsafe { self.rows.reach(first, before.saturating_add(bytes)) }
+            unsafe {
+                self.rows
+                    .reach_down(last, bytes, past.saturating_add(bytes))
+            }
         }
         #[cfg(not(wz_rows_late))]
         {
-            let _ = (first, at, bytes);
+            let _ = (last, at, bytes);
             true
         }
     }
@@ -82,7 +87,8 @@ impl TableLate {
     /// nothing changed, when the system has no page to give.
     ///
     /// # Safety
-    /// As [`Self::reach`]'s; the table lends its places in order, and this one was just lent.
+    /// The table is the one this was made for, its block standing, asked through this alone; it lends its
+    /// places in order, and this one was just lent.
     #[inline(always)]
     pub unsafe fn open(
         &mut self,
@@ -1062,8 +1068,9 @@ mod tests {
         assert_eq!(whole - account.waiting(), bytes);
     }
 
-    /// A table of short places is committed as far as the last place lent. Turned red by a table
-    /// committed whole at its first place, or one that lends a place past what is committed.
+    /// A table of short places lent from its last down is committed as far as the last one lent. Turned
+    /// red by a table committed whole at its first place, one committed from its other end, or one that
+    /// lends a place past what is committed.
     #[cfg(wz_rows_late)]
     #[test]
     fn a_table_of_short_places_is_committed_as_far_as_the_last_one_lent() {
@@ -1075,20 +1082,21 @@ mod tests {
         // SAFETY: the account and the block outlive the walk and what it hands back.
         let rows = unsafe {
             let mut walk = OpenCommit::new(block.0, 0, LateRef::new(NonNull::from(&account)));
-            let rows = walk.column(16, BYTES, places, 0).expect("the door answers");
+            let rows = walk.column_down(48 * PAGE + 1024, BYTES, places, 0);
+            let rows = rows.expect("the door answers");
             assert!(walk.finish(49 * PAGE));
             rows
         };
         let whole = account.waiting();
         let mut table = TableLate::of(rows);
         // SAFETY: the places lie in the block.
-        let first = unsafe { block.0.add(16) };
+        let last = unsafe { block.0.add(48 * PAGE + 1024 - BYTES) };
         let mut lend = |index: usize| {
             // SAFETY: as above: a place of the table's.
-            unsafe { table.reach(first, first.add(index * BYTES), BYTES) }
+            unsafe { table.reach_down(last, last.sub(index * BYTES), BYTES) }
         };
         assert!(lend(0));
-        assert_eq!(account.waiting(), whole, "the first page is the open's");
+        assert_eq!(account.waiting(), whole, "the last page is the open's");
         assert!(lend(PAGE / BYTES));
         assert_eq!(account.waiting(), whole - CHUNK);
         assert!(lend(places - 1));

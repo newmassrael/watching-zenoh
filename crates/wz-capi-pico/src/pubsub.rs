@@ -523,12 +523,12 @@ impl SampleCell {
 }
 
 impl SampleShape {
-    /// The shape over `payload`, borrowed.
-    fn viewing(payload: &ByteBuf) -> Self {
+    /// The shape over `payload`, a borrow.
+    pub(crate) const fn viewing(payload: z_owned_bytes_t) -> Self {
         Self {
             _pico_keyexpr: [core::ptr::null();
                 PICO_SAMPLE_PAYLOAD_OFFSET / core::mem::size_of::<*const c_void>() - 1],
-            payload: z_owned_bytes_t::borrowed(payload),
+            payload,
         }
     }
 }
@@ -585,6 +585,31 @@ struct Views {
     loaned_encoding: crate::encoding::z_loaned_encoding_t,
     timestamp: z_timestamp_t,
     source_info: z_source_info_t,
+}
+
+impl Views {
+    /// Write into the views at `to` the encoding's, of the encoding `packed_id` and `schema`, as it
+    /// reads once the views lie at `lies`.
+    ///
+    /// # Safety
+    /// `to` is valid for writes of the views, `lies` is the place of some, and the schema's bytes
+    /// outlive them.
+    #[inline(always)]
+    const unsafe fn write_encoding(
+        to: *mut Self,
+        lies: *mut Self,
+        packed_id: u32,
+        schema: Option<&[u8]>,
+    ) {
+        // SAFETY: the caller's; each view is written once through a pointer to it.
+        unsafe {
+            (&raw mut (*to).encoding)
+                .write(crate::encoding::EncodingState::lent(packed_id, schema));
+            let mut loaned = crate::encoding::z_loaned_encoding_t::unbound();
+            loaned.handle = (&raw mut (*lies).encoding).cast::<c_void>();
+            (&raw mut (*to).loaned_encoding).write(loaned);
+        }
+    }
 }
 
 /// Who holds a sample's marshal ([`SampleMarshal::held`]).
@@ -646,18 +671,68 @@ impl SampleMarshal {
     // through this one body.
     #[inline(never)]
     unsafe fn viewing(sample: *const SampleRef<'static>, shows_timestamp: bool) -> Self {
-        let parts = &*sample;
+        Self::over(sample, (*sample).keyexpr, shows_timestamp)
+    }
+
+    /// The marshal over the sample at `sample`, whose key is `keyexpr`, with no view written.
+    #[inline(always)]
+    const fn over(sample: *const SampleRef<'static>, keyexpr: &str, shows_timestamp: bool) -> Self {
         Self {
             sample,
-            loaned_keyexpr: z_loaned_keyexpr_t::borrowed(
-                parts.keyexpr.as_ptr(),
-                parts.keyexpr.len(),
-            ),
+            loaned_keyexpr: z_loaned_keyexpr_t::borrowed(keyexpr.as_ptr(), keyexpr.len()),
             shows_timestamp,
             held: Held::Lent,
             bound: AtomicU8::new(0),
             views: UnsafeCell::new(MaybeUninit::uninit()),
         }
+    }
+
+    /// The marshal, made as a constant to lie at `at`, of a reply whose sample, `sample`, lies at
+    /// `lies`: its encoding's view is written ([`Self::encoding_written`]), and no other is, so of
+    /// its readers only a key's, a payload's and that one may be asked.
+    ///
+    /// # Safety
+    /// `at` and `lies` are the places the marshal and the sample are read at, and the sample
+    /// carries an encoding.
+    #[cfg(feature = "query")]
+    pub(crate) const unsafe fn standing(
+        at: *const Self,
+        lies: *const SampleRef<'static>,
+        sample: &SampleRef<'static>,
+    ) -> Self {
+        let mut views = MaybeUninit::<Views>::uninit();
+        let mut bound = 0;
+        if let Some((packed_id, schema)) = sample.encoding {
+            // SAFETY: the views are this frame's, read where the marshal will lie; the schema's bytes
+            // are the image's.
+            unsafe {
+                let read_at = UnsafeCell::raw_get(&raw const (*at).views).cast::<Views>();
+                Views::write_encoding(views.as_mut_ptr(), read_at, packed_id, schema);
+            }
+            bound = View::Encoding as u8;
+        }
+        // Made whole at once: with the model checker the word of the claim has a drop, which no
+        // constant function may run, and a word written over is dropped.
+        Self {
+            sample: lies,
+            loaned_keyexpr: z_loaned_keyexpr_t::borrowed(
+                sample.keyexpr.as_ptr(),
+                sample.keyexpr.len(),
+            ),
+            shows_timestamp: true,
+            held: Held::OfReply,
+            bound: AtomicU8::new(bound),
+            views: UnsafeCell::new(views),
+        }
+    }
+
+    /// The loaned view of the encoding of a marshal made with it written ([`Self::standing`]), which
+    /// claims nothing: such a marshal lies in memory nobody may write, where no atomic read that
+    /// orders is defined.
+    #[cfg(feature = "query")]
+    pub(crate) fn encoding_written(&self) -> *const crate::encoding::z_loaned_encoding_t {
+        // SAFETY: a field of the marshal's own views, whose address alone is made.
+        unsafe { &raw const (*UnsafeCell::raw_get(&self.views).cast::<Views>()).loaned_encoding }
     }
 
     /// Write at `dst` the cell naming this marshal with the sample's payload, where it lies: a
@@ -676,7 +751,7 @@ impl SampleMarshal {
             let payload = ByteBuf::lent_in(parts.payload, parts.payload_cell);
             dst.write(SampleCell {
                 handle: core::ptr::from_ref(self).cast_mut().cast::<c_void>(),
-                shape: SampleShape::viewing(&payload),
+                shape: SampleShape::viewing(z_owned_bytes_t::borrowed(&payload)),
             });
         }
     }
@@ -694,14 +769,7 @@ impl SampleMarshal {
     /// A marshal viewing nothing, for the tests of its views' claims. No accessor may read it.
     #[cfg(test)]
     pub(crate) fn unbound() -> Self {
-        Self {
-            sample: core::ptr::null(),
-            loaned_keyexpr: z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
-            shows_timestamp: true,
-            held: Held::Lent,
-            bound: AtomicU8::new(0),
-            views: UnsafeCell::new(MaybeUninit::uninit()),
-        }
+        Self::over(core::ptr::null(), "", true)
     }
 
     /// Write at `at` the marshal over `parts`, which lie where they will be read from now on: every
@@ -835,7 +903,7 @@ impl SampleMarshal {
         unsafe {
             let views = self.view(View::Attachment, |views| {
                 core::ptr::addr_of_mut!((*views).attachment)
-                    .write(z_loaned_bytes_t::borrowed(&ByteBuf::lent(attachment)));
+                    .write(z_loaned_bytes_t::lent(attachment));
             });
             core::ptr::addr_of!((*views).attachment)
         }
@@ -852,11 +920,7 @@ impl SampleMarshal {
         // SAFETY: the schema's bytes outlive this marshal; the views written are its own.
         unsafe {
             let views = self.view(View::Encoding, |views| {
-                let at = core::ptr::addr_of_mut!((*views).encoding);
-                at.write(crate::encoding::EncodingState::lent(packed_id, schema));
-                let mut loaned = crate::encoding::z_loaned_encoding_t::unbound();
-                loaned.handle = at.cast::<c_void>();
-                core::ptr::addr_of_mut!((*views).loaned_encoding).write(loaned);
+                Views::write_encoding(views, views, packed_id, schema);
             });
             core::ptr::addr_of!((*views).loaned_encoding)
         }

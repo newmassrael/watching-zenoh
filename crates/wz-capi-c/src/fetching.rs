@@ -132,8 +132,8 @@ impl Fetching {
         let mut state = self.lock();
         state.pending = state.pending.saturating_sub(1);
         if state.pending == 0 {
-            for sample in state.queue.drain() {
-                self.deliver(sample.as_loaned());
+            for mut sample in state.queue.drain() {
+                self.deliver(sample.lend());
             }
         }
     }
@@ -141,36 +141,37 @@ impl Fetching {
     /// A live sample.
     ///
     /// # Safety
-    /// `sample` must be null or a pointer this crate handed to a sample callback.
-    pub(crate) unsafe fn live(&self, sample: *const z_loaned_sample_t) {
+    /// `sample` must be null or a pointer this crate handed to a sample callback, which nothing else
+    /// reaches for the length of this call.
+    pub(crate) unsafe fn live(&self, sample: *mut z_loaned_sample_t) {
         let mut state = self.lock();
         if state.pending == 0 {
             self.deliver(sample);
             return;
         }
         // SAFETY: the caller's contract.
-        let Some(mut copy) = (unsafe { EscapedSample::copy_of(sample) }) else {
+        let Some(mut taken) = (unsafe { EscapedSample::taken_from(sample) }) else {
             return;
         };
-        if copy.timestamp().is_none() {
-            copy.stamp(self.arrival_stamp());
+        if taken.timestamp().is_none() {
+            taken.stamp(self.arrival_stamp());
         }
-        let instant = copy.timestamp().as_ref().map(Instant::of);
-        state.queue.push(instant, copy);
+        let instant = taken.timestamp().as_ref().map(Instant::of);
+        state.queue.push(instant, taken);
     }
 
     /// One OK reply's sample. It is parked whatever the count, as upstream parks it.
     ///
     /// # Safety
-    /// `sample` must be null or a pointer this crate handed to a sample callback.
-    pub(crate) unsafe fn reply(&self, sample: *const z_loaned_sample_t) {
+    /// As [`Self::live`].
+    pub(crate) unsafe fn reply(&self, sample: *mut z_loaned_sample_t) {
         let mut state = self.lock();
         // SAFETY: the caller's contract.
-        let Some(copy) = (unsafe { EscapedSample::copy_of(sample) }) else {
+        let Some(taken) = (unsafe { EscapedSample::taken_from(sample) }) else {
             return;
         };
-        let instant = copy.timestamp().as_ref().map(Instant::of);
-        state.queue.push(instant, copy);
+        let instant = taken.timestamp().as_ref().map(Instant::of);
+        state.queue.push(instant, taken);
     }
 
     fn deliver(&self, sample: *const z_loaned_sample_t) {

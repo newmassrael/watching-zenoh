@@ -216,7 +216,7 @@ pub(super) struct SendWait {
     #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
     took: core::cell::Cell<bool>,
     /// Whether it was dropped on every face as one, not each link asked ([`Self::dropped_as_one`]).
-    #[cfg(wz_drops_whole)]
+    #[cfg(all(wz_drops_whole, not(wz_one_lock)))]
     as_one: core::cell::Cell<bool>,
     /// Whether every link is owed the message, as one that may not be dropped is
     /// ([`Self::owed`]).
@@ -507,7 +507,7 @@ impl SendWait {
             left: core::cell::Cell::new(false),
             #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
             took: core::cell::Cell::new(false),
-            #[cfg(wz_drops_whole)]
+            #[cfg(all(wz_drops_whole, not(wz_one_lock)))]
             as_one: core::cell::Cell::new(false),
             #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
             owes: !droppable,
@@ -759,7 +759,7 @@ impl SendWait {
 
     /// The put is dropped on every face behind a send on one of them
     /// (`held-publish-drop = every-face`), the links not asked for room each.
-    #[cfg(wz_drops_whole)]
+    #[cfg(all(wz_drops_whole, not(wz_one_lock)))]
     pub(super) fn drop_as_one(&self) {
         self.as_one.set(true);
     }
@@ -1984,7 +1984,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// waited on, one at least: the one place not of `no_room`, or each such place whose link is
     /// gone, or says that it takes no more, where others of them took the message or refused it; and
     /// one unknown where none does. The sends of the pass noted `told` of them as they failed: those
-    /// are counted already, whichever they were.
+    /// are counted already, whichever they were. What the stack said of the thread's own send is of
+    /// the one place, where it is one.
     #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
     #[cold]
     #[inline(never)]
@@ -2000,6 +2001,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let alone = next(from).is_none();
+        // Read whichever is told, so a later write does not meet this one's.
+        let said = wz_session_core::write_failure::refusal().filter(|_| alone);
         let mut unsaid = told == 0;
         let unknown = cause_of_unsent(FanoutError::LinkLost);
         loop {
@@ -2010,7 +2013,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let lost = self.lost_at(at);
             if went || lost.is_some() {
                 if told == 0 {
-                    self.note_link_at(at, lost.unwrap_or(unknown));
+                    let ended = lost.unwrap_or(unknown);
+                    let met = said.map_or(ended, |said| ended.met_by_a_send(said));
+                    self.note_link_at(at, met);
                     unsaid = false;
                 } else {
                     told = told.saturating_sub(1);
@@ -2681,17 +2686,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 unnamed |= !named;
             }
-            // A link that paces its fragments frees its room at the due of the frame it keeps first, and
-            // a group's at the session's next step, while their sockets take bytes at every ask.
+            // A link that paces its fragments frees its room at the due of the frame it keeps first,
+            // while its socket takes bytes at every ask.
             #[cfg(feature = "fragment-pacing")]
             if core.0.engine.policy.datagram_fragment_pacing() {
                 on.clear();
                 unnamed = true;
             }
             #[cfg(feature = "group")]
-            if self.joins_groups {
-                on.clear();
-                unnamed = true;
+            {
+                unnamed |= self.waits_on_a_group(&core.0.faces, no_room);
+            }
+            // A thread that reads the links on reads the groups as often as it looks at the room, as no
+            // wait names a group's socket.
+            #[cfg(all(wz_reads_on, feature = "group"))]
+            {
+                unnamed |= self.joins_groups && wait.reads_on().is_some();
             }
         }
         #[cfg(not(wz_runtime_link_owes))]
@@ -3189,6 +3199,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.seat.sits_here() || self.deliveries.delivers_here()
     }
 
+    /// Whether a send that waits for room on `waited` waits for a group's. No wait of the stack names
+    /// it: a group's socket refuses what it has no room for, and the frames its link keeps are written
+    /// at the session's next step, so the send looks each millisecond. One that waits for links alone
+    /// sleeps on them, whatever groups its session joins.
+    #[cfg(all(
+        feature = "group",
+        wz_send_waits,
+        not(wz_one_link),
+        any(wz_runtime_link_owes, not(wz_behind_waiters))
+    ))]
+    fn waits_on_a_group(&self, faces: &FaceTable<FaceRec<C, L, Abi>>, waited: &DroppedOn) -> bool {
+        self.joins_groups
+            && (0..crate::arena::MAX_FACE_SETS)
+                .any(|at| waited.contains(at) && faces.kind(at) == Some(FaceKind::Group))
+    }
+
     /// Wait where no other thread sends, with nothing of the session or of any face held, within
     /// `left_us`, on the stack's own waits, whose time is the session's clock: for the links that owe
     /// their stack (`owing`) to take bytes, or, where none owes, for the slot the send lacks. A link's
@@ -3212,13 +3238,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(core) if core.0.engine.policy.datagram_fragment_pacing() => left_us.min(1_000),
             _ => left_us,
         };
-        // Nor does it end at the room of a group's link, whose socket refuses what it has none for
-        // and whose kept frames the session writes at its next step: no wait names it.
+        // Nor does it end at the room of a group's link.
         #[cfg(feature = "group")]
-        let left_us = if self.joins_groups {
-            left_us.min(1_000)
-        } else {
-            left_us
+        let left_us = match self.live() {
+            Some(core) if self.waits_on_a_group(&core.0.faces, waited) => left_us.min(1_000),
+            _ => left_us,
         };
         #[cfg(all(test, feature = "listen", feature = "push"))]
         self.takes.slot_wait(
