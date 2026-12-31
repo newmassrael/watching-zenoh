@@ -1714,12 +1714,20 @@ def sized_by_programs(baselines: list[dict], layouts: dict) -> set[str]:
     return asked
 
 
+def laid_out_at_filing(records: list[dict]) -> tuple[str, ...]:
+    """The summaries of the breaks of the pending 'records' where one of them releases the major: the structs
+    they name are laid out for the next one, whose baselines the filing writes."""
+    if not any(record["release"] for record in records):
+        return ()
+    return tuple(record["summary"] for record in records if record["change"] == "break")
+
+
 def base_findings(family: Family, rows: dict[str, tuple[int, int]], was: dict[str, tuple[int, int]],
                   baselines: list[dict], sources: dict[str, str], said: list[str],
                   unfiled: tuple[str, ...] = ()) -> list[str]:
     """What the table of struct bases 'rows' says wrong of the structs of 'family' (check 6g): 'was' is the
     base's table, 'sources' the family's doors by path, 'said' what each approved change tells a reader and
-    'unfiled' the summaries of the pending breaks among them."""
+    'unfiled' those of laid_out_at_filing."""
     out = []
     mine = {name: row for name, row in rows.items() if name.startswith(family.sized)}
     for name, old in was.items():
@@ -1918,7 +1926,7 @@ def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, 
                         [json.loads(body) for path, body in held_by[family.name].items()
                          if family.baselines and path.endswith(".json")],
                         doors, approved_words(base, register, mine),
-                        tuple(record["summary"] for record in mine if record["change"] == "break"))
+                        laid_out_at_filing(mine))
         except Refusal as err:
             findings.append(str(err))
         findings += told_findings(register, mine, family)
@@ -3543,6 +3551,11 @@ def struct_base_arms(arm) -> None:
             for name in ("zext_a_t", "zext_b_t")}
     arm("struct bases: a struct a pending break names is not held to the layout before it, and another is",
         laid["zext_a_t"] == [] and len(laid["zext_b_t"]) == 1, laid)
+    pending = [{"change": "break", "release": False, "summary": "`zext_a_t` is laid out again."},
+               {"change": "addition", "release": False, "summary": "`zext_b_t` is new."}]
+    waits = [laid_out_at_filing(records) for records in (pending, [{**pending[0], "release": True}, pending[1]])]
+    arm("struct bases: a layout waits for its filing where a pending record releases the major, and for a break alone",
+        waits == [(), (pending[0]["summary"],)], waits)
     rowless = found({"zext_a_t": (24, 12)}, was={}, sources={"a.rs": "sized_in!(unsafe zext_a_t);"})
     arm("struct bases: a struct another points to is one a program sizes; one a closure's call hands on is not",
         len(rowless) == 1 and "zext_b_t is a struct a program sizes" in rowless[0], rowless)
