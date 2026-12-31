@@ -136,6 +136,12 @@ struct Node {
     /// Whether the session did not hear all it said of its tokens while it held the node for one that
     /// stands, and heard no answer to an ask for them since.
     untold: bool,
+    /// Whether the session heard it answer an ask with a token in this life: it says those it holds as
+    /// it is asked, so the end of an answer ends the rest.
+    shows: bool,
+    /// The keys of the tokens it took back where the session did not hear, never having shown so: its
+    /// answer is that of a node that says none as it is asked, whose tokens stand until its life ends.
+    kept: [bool; 2],
 }
 
 struct Group {
@@ -236,6 +242,10 @@ impl Group {
 
     fn says(&mut self, node: usize, id: u64, key: usize, asked: Option<Ask>) {
         if self.is_heard(node) {
+            if asked.and_then(Ask::named).is_some() {
+                self.nodes[node].shows = true;
+                self.nodes[node].kept = [false; 2];
+            }
             self.nodes[node].fresh.push(id);
             self.nodes[node].before.retain(|said| *said != id);
         } else if asked.is_none() {
@@ -351,6 +361,8 @@ impl Group {
                 opened.before = opened.heard.clone();
                 opened.let_go.clear();
                 opened.untold = false;
+                opened.shows = false;
+                opened.kept = [false; 2];
                 self.joins(node, 0);
                 for (id, key) in self.nodes[node].tokens.clone() {
                     self.says(node, id, key, None);
@@ -397,6 +409,8 @@ impl Group {
                 own[key] = 1;
                 if !self.is_heard(node) {
                     self.misses(node);
+                    let node = &mut self.nodes[node];
+                    node.kept[key] = !self.reads && !node.shows;
                 }
                 self.declares(
                     node,
@@ -432,6 +446,8 @@ impl Group {
                     node.heard.clear();
                     node.before.clear();
                     node.let_go.clear();
+                    node.shows = false;
+                    node.kept = [false; 2];
                 }
             }
             Does::Lapse(deaf) => {
@@ -696,7 +712,9 @@ impl Group {
                 let holds = node.tokens.iter().any(|t| t.1 == key);
                 node.at.is_some() && (node.untold || self.is_doubted(at)) && (holds || !held)
             };
-            if held != self.alive[key] && !(0..NODES).any(excused) {
+            let kept = |node: &Node| node.at.is_some() && node.kept[key];
+            let excused = (0..NODES).any(excused) || !held && self.nodes.iter().any(kept);
+            if held != self.alive[key] && !excused {
                 let what = if held { "unknown" } else { "still alive" };
                 return Err(format!("{what} at rest"));
             }
@@ -827,6 +845,8 @@ impl Group {
                     node.unheard,
                     node.hidden,
                     node.untold,
+                    node.shows,
+                    keys.map(|key| node.kept[key]),
                 );
                 (
                     nodes[at],
@@ -942,8 +962,12 @@ fn every_way_of_two_nodes_is_told_as_they_stand() {
 }
 
 /// The same of two that read no ask to say their tokens again, as zenoh-pico's do: what they said in a
-/// lost datagram is asked for of the whole group, and stays unknown where it was not. Turned red as the
-/// walk beside it is, or by a token said again at another address told anew (`pinned::said_by_node`).
+/// lost datagram is asked for of the whole group, and stays unknown where it was not. One that took a
+/// token back in such a datagram, and never answered with one, is told to hold it until its life ends: a
+/// node that says its tokens by its own word alone answers the same, byte for byte, and holds them
+/// (`WholeKnown` of `docs/formal/group-tokens/GroupMemberKnowledge.tla`). Turned red as the walk beside it is, by a token
+/// said again at another address told anew (`pinned::said_by_node`), or by the answers of a node that
+/// showed it says its tokens let go of none (`MulticastDispatcher::told_tokens`).
 #[test]
 fn every_way_of_two_nodes_that_say_it_all_as_they_open_is_told_as_they_stand() {
     walks_every_way(false);
