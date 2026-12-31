@@ -1357,15 +1357,26 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         Rec::tag_beside(self, at, sender, after)
     }
 
+    #[cfg(all(feature = "liveliness", wz_counts_others))]
+    fn said_token(&self, token: (usize, u64)) -> SaidToken {
+        let (at, id) = token;
+        let sender = wz_session_core::wire_id::entity_sender(id);
+        SaidToken {
+            token,
+            node: Rec::node_at(self, at, sender),
+        }
+    }
+
     // Out of line: asked of a token whose key another row of the session holds, which few are.
     #[cfg(all(feature = "liveliness", wz_counts_others))]
     #[inline(never)]
     fn token_beside(
         &self,
-        (at, id): (usize, u64),
+        said: &SaidToken,
         (other, mut after): (usize, Option<u64>),
     ) -> Option<u64> {
         use wz_session_core::wire_id::{entity_sender, sender_entity_id};
+        let (at, id) = said.token;
         let sender = entity_sender(id);
         // A link's one peer has one tag.
         if other == at && sender == 0 {
@@ -1378,9 +1389,9 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         if self.get(other)?.row.retracting {
             return after.is_none().then_some(own);
         }
-        let node = Rec::node_at(self, at, sender)?;
+        let node = said.node.as_ref()?;
         loop {
-            let tag = Rec::tag_at(self, other, &node, after)?;
+            let tag = Rec::tag_at(self, other, node, after)?;
             if (other, tag) != (at, sender) {
                 return Some(sender_entity_id(tag, own));
             }
@@ -1432,6 +1443,16 @@ wz_session_core::thin_fn_mut! {
     /// What [`FaceSets::each_retracting`] hands each set that owes retractions, to write, with its
     /// place: whether to go on.
     pub(super) struct OnRetracting: FnMut(at: usize, set: &mut FaceRow) -> bool;
+}
+
+/// A token as a walk of the other faces looks for it there ([`FaceSets::token_beside`]).
+#[cfg(all(feature = "liveliness", wz_counts_others))]
+#[derive(Clone, Copy)]
+pub(super) struct SaidToken {
+    /// The place of the face it was declared on and the id the rows there hold it under.
+    token: (usize, u64),
+    /// The node that declared it ([`FaceGroups::node_at`]), read once for the whole walk.
+    node: Option<SessionZid>,
 }
 
 /// The face table as a dispatch reaches it: each face's row at its place, found by the face's place
@@ -1492,11 +1513,15 @@ pub(super) trait FaceSets {
         asked: impl Fn(usize) -> bool,
     ) -> bool;
 
-    /// The id the rows of the face at the place of `at` hold the token `token`, a place and the id its
-    /// rows hold it under, under as well: its node's own id of it, where that node stands there too,
-    /// under the first of its tags there past the one of `at` ([`FaceGroups::tag_at`]).
+    /// The token `token`, a place and the id its rows hold it under, with the node that declared it.
     #[cfg(all(feature = "liveliness", wz_counts_others))]
-    fn token_beside(&self, token: (usize, u64), at: (usize, Option<u64>)) -> Option<u64>;
+    fn said_token(&self, token: (usize, u64)) -> SaidToken;
+
+    /// The id the rows of the face at the place of `at` hold the token `said` under as well: its
+    /// node's own id of it, where that node stands there too, under the first of its tags there past
+    /// the one of `at` ([`FaceGroups::tag_at`]).
+    #[cfg(all(feature = "liveliness", wz_counts_others))]
+    fn token_beside(&self, said: &SaidToken, at: (usize, Option<u64>)) -> Option<u64>;
 
     /// [`FaceGroups::tag_beside`] of the face at place `at`.
     #[cfg(all(feature = "group", feature = "query"))]
@@ -4445,22 +4470,30 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         let asking = row.owed().owes(ISSUE_PLACE);
         #[cfg(not(any(feature = "group", wz_issue_waits)))]
         let asking = false;
-        let mut from = (0, None);
-        let beside = loop {
-            let Some((other, ..)) = next_beside(faces, token, from) else {
-                break false;
-            };
-            if asking || row.owed().owes(other) {
-                break true;
+        let (at, id) = token;
+        // A link's one peer stands there once.
+        let once = entity_sender(id) == 0;
+        let owes_from = |from: usize| {
+            let other = row.owed().next_owed(from)?;
+            if once && other == at {
+                return row.owed().next_owed(other.saturating_add(1));
             }
-            from = (other.saturating_add(1), None);
+            Some(other)
         };
+        let mut other = if asking { None } else { owes_from(0) };
+        if other.is_none() && !asking && !row.keeps() {
+            return None;
+        }
+        let said = faces.said_token(token);
+        let mut beside = asking && next_beside(faces, &said, (0, None)).is_some();
+        while let Some(owing) = other.filter(|_| !beside) {
+            beside = faces.token_beside(&said, (owing, None)).is_some();
+            other = owes_from(owing.saturating_add(1));
+        }
         if !beside && !row.keeps() {
             return None;
         }
-        let (at, id) = token;
-        let node = Rec::node_at(faces, at, entity_sender(id))?;
-        Some((node, sender_entity_id(0, id), beside))
+        Some((said.node?, sender_entity_id(0, id), beside))
     }
 
     /// Admit `reply`, the token a walk of what the session knows read at `at`
@@ -4622,9 +4655,10 @@ fn read_before(
     token: (usize, u64),
     key: &str,
 ) -> bool {
+    let said = faces.said_token(token);
     let mut from = (0, None);
     while let Some((place, set, id)) =
-        next_beside(faces, token, from).filter(|&(at, _, id)| (at, id) < token)
+        next_beside(faces, &said, from).filter(|&(at, _, id)| (at, id) < token)
     {
         from = (place, Some(wz_session_core::wire_id::entity_sender(id)));
         if known.reads(place, set) && set.peer.tokens().holds(id, key, known.given) {
@@ -4643,21 +4677,21 @@ fn read_before(_: &impl FaceSets, _: KnownTokens<'_>, _: (usize, u64), _: &str) 
 }
 
 /// The first face from the place `from` on, and there past its tag, whose peer is the node that
-/// declared `token` too, a place and the id its rows hold it under: its place, its set and the id its
-/// rows hold the token under ([`FaceSets::token_beside`]).
+/// declared `said` too: its place, its set and the id its rows hold the token under
+/// ([`FaceSets::token_beside`]).
 // Out of line: a snapshot's answer and a walk of the tokens the session knows go by this one walk.
 #[cfg(all(feature = "liveliness", wz_counts_others))]
 #[cold]
 #[inline(never)]
-fn next_beside(
-    faces: &impl FaceSets,
-    token: (usize, u64),
+fn next_beside<'a>(
+    faces: &'a impl FaceSets,
+    said: &SaidToken,
     mut from: (usize, Option<u64>),
-) -> Option<(usize, &FaceRow, u64)> {
+) -> Option<(usize, &'a FaceRow, u64)> {
     loop {
         let (place, set) = faces.next_standing(from.0)?;
         let after = from.1.filter(|_| place == from.0);
-        if let Some(id) = faces.token_beside(token, (place, after)) {
+        if let Some(id) = faces.token_beside(said, (place, after)) {
             return Some((place, set, id));
         }
         from = (place.saturating_add(1), None);
@@ -4735,6 +4769,9 @@ std::thread_local! {
     /// session's own to find those a key meets (`next_own_token`).
     pub(crate) static TOKEN_ROWS_READ: core::cell::Cell<usize> =
         const { core::cell::Cell::new(0) };
+
+    /// How many times this thread read the node at the other end of a link (`FaceRec::peer_at`).
+    pub(crate) static NODES_READ: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 /// The rows of the tokens that say `key`, the peers' and the session's own, of the session whose keys
@@ -5531,7 +5568,12 @@ pub(super) mod test_faces {
 
         /// The sets a test lays out name no node.
         #[cfg(all(feature = "liveliness", wz_counts_others))]
-        fn token_beside(&self, _: (usize, u64), _: (usize, Option<u64>)) -> Option<u64> {
+        fn said_token(&self, token: (usize, u64)) -> super::SaidToken {
+            super::SaidToken { token, node: None }
+        }
+
+        #[cfg(all(feature = "liveliness", wz_counts_others))]
+        fn token_beside(&self, _: &super::SaidToken, _: (usize, Option<u64>)) -> Option<u64> {
             None
         }
 

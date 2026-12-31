@@ -538,6 +538,14 @@ mod registry;
     feature = "std",
     feature = "listen",
     feature = "push",
+    feature = "liveliness-get"
+))]
+pub(crate) use registry::NODES_READ;
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "listen",
+    feature = "push",
     feature = "declare",
     feature = "query",
     feature = "queryable",
@@ -10925,6 +10933,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     /// whose session ended, whose tokens stand until its loss is told.
     #[cfg(any(all(feature = "liveliness", wz_counts_others), feature = "group"))]
     fn peer_at(faces: &FaceTable<Self>, at: usize) -> Option<SessionZid> {
+        #[cfg(all(test, feature = "std", any(wz_counts_others, wz_own_snapshot)))]
+        registry::NODES_READ.set(registry::NODES_READ.get() + 1);
         let face = faces.face(at)?;
         Self::came_up(face)?;
         face.facts.get()?.peer
