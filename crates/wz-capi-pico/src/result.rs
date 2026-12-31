@@ -943,7 +943,7 @@ mod tests {
             if let Some(other) = values.insert(value, name.to_string()) {
                 panic!("ZEXT_ERR_{name} and ZEXT_ERR_{other} are both {value}");
             }
-            assert!(value < 0 || value >= 64, "ZEXT_ERR_{name} ({value})");
+            assert!(!(0..64).contains(&value), "ZEXT_ERR_{name} ({value})");
             if (-64..0).contains(&value) {
                 let (low, high) = band.unwrap_or_else(|| panic!("ZEXT_ERR_{name} is in no band"));
                 assert!(
