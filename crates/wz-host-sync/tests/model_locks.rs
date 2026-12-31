@@ -355,6 +355,28 @@ mod models {
         });
     }
 
+    /// The steps a scenario makes outside its search are one schedule, whose first thread goes on while
+    /// it can, so the lost increment of two threads among them is not looked for and the search ends
+    /// with its first run.
+    #[test]
+    fn what_runs_outside_the_search_is_one_schedule_of_it() {
+        let runs = model::check_with(model::Search::default(), || {
+            model::unsearched(lost_increment)
+        });
+        assert_eq!(runs, 1);
+    }
+
+    /// The schedules of the steps that come after a part outside the search are searched: the lost
+    /// increment is found. Turned red by a run that stays in one order past that part.
+    #[test]
+    #[should_panic(expected = "an increment was lost")]
+    fn what_follows_a_part_outside_the_search_is_searched() {
+        check(|| {
+            model::unsearched(model::switch_point);
+            lost_increment();
+        });
+    }
+
     #[test]
     fn the_shorter_of_two_sleeps_ends_first_in_every_schedule() {
         check(|| {
@@ -736,7 +758,55 @@ mod models {
         });
     }
 
-    /// The fault the two above look for, a holder that lets go past a note left to it, is one the
+    /// A thread that finds the lock held, leaves its holder a note and waits for nothing takes the lock or
+    /// is told in every schedule: the holder that lets go last of those the note was handed to tells it,
+    /// and a lock let go of between the try and the leave is tried again. Two holders, one of which may
+    /// sleep on the other's hold and is handed the note with the lock, to hand on as it lets go. Turned red
+    /// by a leave that notes no holder (`RawLock::leave_held`), or by a waiter that takes a leave with no
+    /// holder for a wake to come.
+    #[test]
+    fn a_try_that_leaves_a_note_takes_the_lock_or_is_told() {
+        use wz_host_sync::in_place::MutexGuard;
+
+        check(|| {
+            let lock = Noted::const_new(wz_host_sync::RawLock::new(), 0);
+            let (took, told) = (AtomicBool::new(false), AtomicBool::new(false));
+            let let_go = |mut held: MutexGuard<'_, u32, wz_host_sync::RawLock>| {
+                while let Err((back, _)) = MutexGuard::unlock_noted(held) {
+                    held = back;
+                    told.store(true, Ordering::Release);
+                }
+            };
+            let hold = || {
+                let (held, notes) = lock.lock_noted();
+                if notes != 0 {
+                    assert!(lock.leave_held(notes), "this thread holds it");
+                }
+                let_go(held);
+            };
+            model::scope(|threads| {
+                threads.spawn(hold);
+                threads.spawn(hold);
+                loop {
+                    if let Some(held) = lock.try_lock() {
+                        took.store(true, Ordering::Relaxed);
+                        let_go(held);
+                        break;
+                    }
+                    if lock.leave_held(1) {
+                        break;
+                    }
+                }
+            });
+            assert!(
+                took.load(Ordering::Relaxed) || told.load(Ordering::Acquire),
+                "waits with no wake to come"
+            );
+            assert_eq!(lock.noted(), 0, "no note left");
+        });
+    }
+
+    /// The fault those above look for, a holder that lets go past a note left to it, is one the
     /// search reaches: the release that finds the note fails, as a lock is never freed or handed
     /// with one in it.
     #[test]

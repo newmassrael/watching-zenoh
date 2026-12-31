@@ -33,6 +33,9 @@
 //! scouting window takes is answered as could not be read, which leaves the socket on the interface
 //! the system's routing picks, as the host crate answers it there.
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) mod request;
+
 #[cfg(all(target_os = "linux", feature = "interface-list-no-heap"))]
 mod asked;
 // Without that list, what a group's receive half asks of its interface is all that asks it.
@@ -43,6 +46,36 @@ wz_runtime_coop::with_heap_link_seams! {
 }
 #[cfg(all(target_os = "linux", feature = "interface-list-no-heap"))]
 mod netlink;
+wz_runtime_coop::with_heap_link_seams! {
+    #[cfg(all(target_os = "linux", feature = "host-multicast"))]
+    pub(crate) mod notices;
+    #[cfg(all(windows, feature = "host-multicast"))]
+    #[path = "interfaces/windows_notices.rs"]
+    pub(crate) mod notices;
+    #[cfg(all(not(any(target_os = "linux", windows)), feature = "host-multicast"))]
+    #[path = "interfaces/no_notices.rs"]
+    pub(crate) mod notices;
+
+    /// Say once in the process that the host gives no notice of its interfaces: a group on one asks
+    /// for it at its beacons and its refused sends alone.
+    #[cfg(all(any(target_os = "linux", windows), feature = "host-multicast"))]
+    #[cold]
+    fn no_notices_given() {
+        use core::sync::atomic::{AtomicBool, Ordering};
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            wz_session_core::diag_warn!(
+                "the host gives no notice of its interfaces: a group whose interface is made again \
+                 is joined again at its next beacon"
+            );
+        }
+    }
+}
+wz_runtime_coop::without_heap_link_seams! {
+    #[cfg(feature = "host-multicast")]
+    #[path = "interfaces/no_notices.rs"]
+    pub(crate) mod notices;
+}
 
 #[cfg(feature = "host-multicast")]
 use alloc::vec::Vec;
@@ -1168,6 +1201,18 @@ pub(crate) fn standing(index: u32, laid: LaidOn<'_>, v6: bool) -> Standing {
         return Standing::Away;
     }
     listed
+}
+
+/// The length of the prefix of `own` on the interface of index `index`: `None` of an IPv6 address,
+/// on a host whose links read none, and where the host does not say.
+#[cfg(feature = "host-multicast")]
+pub(crate) fn prefix(index: u32, own: IpAddr) -> Option<u8> {
+    #[cfg(target_os = "linux")]
+    if let IpAddr::V4(own) = own {
+        return asked::prefix_v4(index, own);
+    }
+    let _ = (index, own);
+    None
 }
 
 /// [`standing`] as the host's list tells it: `named` answers what a link laid by a name would stand

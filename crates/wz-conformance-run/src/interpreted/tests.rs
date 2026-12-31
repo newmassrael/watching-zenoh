@@ -136,6 +136,8 @@ faults! {
     DropsLoneFragment,
     /// It neither sends nor gives a reply of more than 1024 bytes.
     DropsLongReply,
+    /// It takes nothing of the reliable channel.
+    DropsReliable,
     /// It drops what it had of a message with a Frame or a Fragment of a number it had.
     DropsUnderWay,
     /// It takes no Request of a consolidation the base does not name.
@@ -210,6 +212,9 @@ faults! {
     ForgetsHeld,
     /// It holds nothing of what it declared for an Interest once it has read the one of mode final.
     ForgetsTold,
+    /// It takes nothing of the reliable channel, and indicates each sample of the best-effort one
+    /// twice.
+    GivesBestEffortTwice,
     /// It gives a delete as a put of nothing.
     GivesDeleteAsPut,
     /// It gives the encoding of an error as the beginning of its payload.
@@ -412,8 +417,6 @@ faults! {
     OtherVersion,
     /// It goes on with a link its peer said nothing on for the lease the peer stated.
     OutlivesLease,
-    /// The ids of its Requests are past the agreed resolution.
-    PassesRequestIds,
     /// A next sequence number of its Join is past the resolution.
     PassesResolution,
     /// The next sequence number of a priority of its Join is past the resolution.
@@ -1585,7 +1588,7 @@ impl Implementation {
                 &[given],
             ];
             self.indicates(now, "SAMPLE", &sample);
-            if self.fault == Fault::GivesTwice {
+            if matches!(self.fault, Fault::GivesTwice | Fault::GivesBestEffortTwice) {
                 self.indicates(now, "SAMPLE", &sample);
             }
         }
@@ -1883,11 +1886,7 @@ impl Implementation {
                 for link in self.links.clone() {
                     self.link = link;
                     let (flags, key) = self.names(now, key);
-                    let past: &[u8] = match self.fault {
-                        Fault::PassesRequestIds => &[0x80, 0x80, 0x80, 0x80, 0x01],
-                        _ => &[0x02],
-                    };
-                    let head = [&[0x1c | extended | flags, id], past].concat();
+                    let head = [0x1c | extended | flags, id, 0x02];
                     self.frames(now, &[&head[..], &key, &timed, &query].concat());
                 }
             }
@@ -2740,6 +2739,13 @@ impl Implementation {
             _ if self.fault == Fault::SharesNumbers => 0,
             0 if self.fault == Fault::DropsBestEffort => return,
             0 => 0,
+            _ if matches!(
+                self.fault,
+                Fault::DropsReliable | Fault::GivesBestEffortTwice
+            ) =>
+            {
+                return
+            }
             _ => 1,
         };
         let (number, mut carried) = read_number(&message[1..]);
@@ -3569,12 +3575,24 @@ fn reasons_to_fail(id: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The fail of a case whose question hangs on the PICS, where the answers of [`answers`] ask the
-/// other one: `a_join_without_sizes_is_of_a_member_of_the_default_ones` has it said.
-const OF_OTHER_ANSWERS: (&str, &str) = (
-    "TP-JOIN-3",
-    "the Push after a Join without S gave no sample, whose sizes are its own",
-);
+/// The fail of a Join without sizes, which `a_join_without_sizes_is_of_a_member_of_the_default_ones`
+/// has said.
+const OF_OWN_SIZES: &str =
+    "the Push after a Join without S gave no sample, whose sizes are its own";
+
+/// The fail of a Request's id, which `an_id_of_a_request_past_the_agreed_resolution_fails` has
+/// said: the answers of [`answers`] state 32 bits, and no id the codec reads is past them.
+const OF_THE_RESOLUTION: &str = "the id of the Request does not fit the agreed resolution";
+
+/// The fails of the cases whose question hangs on the PICS, where the answers of [`answers`] ask
+/// the other one.
+const OF_OTHER_ANSWERS: [(&str, &str); 5] = [
+    ("TP-EXT-5", OF_THE_RESOLUTION),
+    ("TP-JOIN-3", OF_OWN_SIZES),
+    ("TP-REPLY-6", OF_THE_RESOLUTION),
+    ("TP-REPLY-7", OF_THE_RESOLUTION),
+    ("TP-REQ-2", OF_THE_RESOLUTION),
+];
 
 /// The reasons `result` gives for a fail.
 fn failed_for(result: &TestCaseResult) -> impl Iterator<Item = &str> {
@@ -3593,8 +3611,8 @@ fn every_case_passes_what_conforms_and_not_what_does_not() {
     let mut wrong = Vec::new();
     for (id, faults) in &verdicts {
         let mut unseen = reasons_to_fail(id);
-        if id == OF_OTHER_ANSWERS.0 {
-            assert!(unseen.remove(OF_OTHER_ANSWERS.1), "{id} says it");
+        for (_, reason) in OF_OTHER_ANSWERS.iter().filter(|(of, _)| of == id) {
+            assert!(unseen.remove(*reason), "{id} says it");
         }
         for (fault, verdict) in faults {
             let result = run(id, *fault);
@@ -3774,7 +3792,7 @@ fn a_join_without_sizes_is_of_a_member_of_the_default_ones() {
         assert_eq!(result.verdict, expected, "{batch}: {:#?}", result.log);
         if fault == Fault::RefusesUnsized {
             let said: Vec<&str> = failed_for(&result).collect();
-            assert_eq!(said, [OF_OTHER_ANSWERS.1]);
+            assert_eq!(said, [OF_OWN_SIZES]);
         }
     }
 }
@@ -3904,16 +3922,22 @@ fn a_lease_whose_threefold_cannot_be_told_or_waited_for_is_judged_in_no_way() {
 
 #[test]
 fn an_id_of_a_request_past_the_agreed_resolution_fails() {
-    let mut pics = pics("pico");
-    let mut verdict = |bits: &str| {
+    let mut pics = answers();
+    let mut run_at = |id: &str, bits: &str| {
         pics.insert("T-RID-RES".to_string(), PicsAnswer::Value(bits.to_string()));
-        let prepared = prepare("TP-REQ-2", &pics, &environment()).unwrap();
+        let prepared = prepare(id, &pics, &environment()).unwrap();
         recorded_of(&prepared, Fault::None).0
     };
-    // The made implementation's id is 300.
-    for (bits, expected) in [("8", Verdict::Fail), ("16", Verdict::Pass)] {
-        let result = verdict(bits);
-        assert_eq!(result.verdict, expected, "{bits}: {:#?}", result.log);
+    let asked = OF_OTHER_ANSWERS.iter();
+    let asked = asked.filter(|(_, reason)| *reason == OF_THE_RESOLUTION);
+    for (id, reason) in asked {
+        // The made implementation's id is 300.
+        let past = run_at(id, "8");
+        let said: Vec<&str> = failed_for(&past).collect();
+        assert_eq!(past.verdict, Verdict::Fail, "{id}: {:#?}", past.log);
+        assert_eq!(said, [*reason], "{id}");
+        let fits = run_at(id, "16");
+        assert_eq!(fits.verdict, Verdict::Pass, "{id}: {:#?}", fits.log);
     }
 }
 

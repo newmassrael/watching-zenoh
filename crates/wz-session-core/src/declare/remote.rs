@@ -1314,6 +1314,18 @@ impl<P: Storage> RemoteDeclPeer<P> {
         )
     }
 
+    /// Whether one declaration of `kind`, and no more, is on a key that meets `keyexpr`, with none the
+    /// rows miss.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn meets_one(&self, keys: &P::Keys, kind: DeclKind, keyexpr: &str) -> bool {
+        let mut met = Self::declared_ref(&self.declared, keys, kind)
+            .into_entries()
+            .filter(|(_, held)| {
+                crate::keyexpr_match::keyexpr_intersects(held.keyexpr.as_ref(), keyexpr)
+            });
+        !self.misses(kind) && met.next().is_some() && met.next().is_none()
+    }
+
     /// Drop everything the peer declared of `kind`, in place; the refusal count is kept. Returns
     /// how many declarations were dropped.
     #[cfg(feature = "storage-profile")]
@@ -2924,6 +2936,13 @@ const ANSWERS: u16 = 1 << 15;
 /// [`RowSaid::LET_GO`] yet.
 const LAST_GIVEN: crate::wire_id::EntityId = (1 << 30) - 2;
 
+/// A session that starts to count at the last place it may, counts as far again before a row keeps less
+/// than its id.
+const _: () = assert!(
+    LAST_GIVEN / 2 >= crate::wire_id::RequestNames::LAST_START,
+    "a token's row keeps the ids a session hands out"
+);
+
 impl RowSaid {
     /// Of a subscriber or a queryable.
     pub fn entity(complete: bool, met: Met) -> Self {
@@ -3750,6 +3769,21 @@ mod tests {
             let stopped = FilterMoves::UNCOUNTED;
             assert_eq!(after(&declare, !met, stopped).1, 1, "CONTROL");
             assert_eq!(after(&undeclare, met, stopped), (met, 1), "not counted");
+        }
+    }
+
+    /// A token's row keeps the last id its session handed out, wherever the session counts from and
+    /// for a long count after: one kept short is of a token a subscriber declared before it is told
+    /// twice, as news and as history. Turned red by a mark in a bit those ids reach (`IN_DOUBT`), or by
+    /// a start that leaves the count no room (`RequestNames::entities_from`).
+    #[test]
+    fn a_tokens_row_keeps_each_id_a_session_counts_to() {
+        use crate::wire_id::RequestNames;
+        for drawn in (0..64).map(|part| part << 26) {
+            let from = RequestNames::entities_from(&[1; 4], drawn);
+            for given in [from, from + 1, from + (1 << 28)] {
+                assert_eq!(RowSaid::token(given).given(), given, "from {from:#x}");
+            }
         }
     }
 

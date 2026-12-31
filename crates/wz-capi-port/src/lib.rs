@@ -137,8 +137,8 @@ pub use drive::{
 #[cfg(feature = "entity-change")]
 pub use engine::{ChangeRefusal, EntitySettings, SettingsChange};
 pub use engine::{
-    Comers, EngineHolder, FilterLinks, GetOf, GetOrder, NextNode, RedeclareRefusal, Retraction,
-    SessionApi, Tickers, TokenState,
+    Comers, EngineHolder, FilterLinks, GetOf, GetOrder, NextNode, RedeclareRefusal, SessionApi,
+    Tickers, TokenState,
 };
 pub use link_facts::{LinkFacts, LinkRole, SessionCounts, SessionLinkCounts};
 pub use peers::{
@@ -164,7 +164,9 @@ pub use wz_session_core::callbacks::EngineDeliveries;
 #[cfg(feature = "call-cause")]
 pub use wz_session_core::endpoint_tries::EndpointFacts;
 // Why a declaration was refused is the core's, whose tables refuse it.
-pub use wz_session_core::declare_refusal::{DeclareRefusal, Refusal, StatementNotHonoured};
+pub use wz_session_core::declare_refusal::{
+    DeclareRefusal, Refusal, Retraction, StatementNotHonoured,
+};
 pub use wz_session_core::held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 // A hold on a declaration and what it asks of its session are the core's, where the count it is
 // one of lies: every ABI's object of a declaration keeps this one hold.
@@ -1195,7 +1197,8 @@ pub enum FanoutError {
     /// congestion drop is the publish's success, and this is never answered of one. Nor is it of a
     /// peer's that no link had room for, each of which counts it, in a session its library drives
     /// whose `peer-drop-told` policy is off: that publish is answered as sent, as zenoh-pico's peer
-    /// answers one, and handed to the session's own subscribers. Answered too
+    /// answers one, and handed to the session's own subscribers. One its groups alone were there
+    /// for is answered this whatever that policy says. Answered too
     /// of a publish, whether or not it may be dropped, whose datagram the stack of a link that
     /// still stands refused, where the session answers a write its link failed
     /// (`send-without-link = refuse`).
@@ -1240,14 +1243,20 @@ pub enum FanoutError {
     /// group, and nothing will until it is joined again. A face's: a client's one link that was gone
     /// or failed the write, or a link the publish waited on. Where another face or
     /// group took the publish it is answered as sent, as a held conduit's drop is, but for one that
-    /// waited for a link that was lost ([`Self::TookInPart`]).
+    /// waited for a link that was lost ([`Self::LostInPart`]).
     LinkLost,
-    /// A link took the publish and another it was made for did not: one that still stands, with no
-    /// room for a publish that may not be dropped within its wait, or its send refused there; or
-    /// one that was lost, or whose session closed, as any publish waited for it. Its caller is
-    /// told, though what took it keeps it: one that is made again is sent to those a second time. The session is kept, and its own subscribers are handed the
-    /// publish as they are one every link took.
+    /// A link took the publish and another it was made for, which still stands, did not: it had no
+    /// room for a publish that may not be dropped within its wait, or refused its send. Its caller
+    /// is told, though what took it keeps it: one that is made again is sent to those a second
+    /// time. The session is kept, and its own subscribers are handed the publish as they are one
+    /// every link took. Told whatever the session's `send-without-link` says, and before a link the
+    /// same publish lost.
     TookInPart,
+    /// A link took the publish and another it waited for was lost, or its session closed, before it
+    /// did: [`Self::LinkLost`] of a publish that another link took. Told in a session whose
+    /// `send-without-link` is `refuse`, where `accept` answers the publish sent, and otherwise as
+    /// [`Self::TookInPart`] is.
+    LostInPart,
     /// The publish was made by a run that puts what waited for an answer
     /// (`AfterAnswer::putting`, of `replay-cache` builds), and a link had no room for it, or for the
     /// one the run made before it: the run comes again once that link has, and makes the publish
@@ -1261,6 +1270,15 @@ pub enum FanoutError {
     /// was sent. A caller that read the session open and is told so was overtaken by its close, and
     /// answers as one that reads it closed.
     SessionClosed,
+}
+
+impl FanoutError {
+    /// Whether some link took the publish and another it was for did not, whichever of the two
+    /// failures the other came to: its caller is told, and what took it keeps it.
+    #[inline]
+    pub fn is_in_part(self) -> bool {
+        self == Self::TookInPart || self == Self::LostInPart
+    }
 }
 
 impl From<StatementNotHonoured> for FanoutError {
@@ -2802,9 +2820,12 @@ mod tests {
     }
 
     impl KeyHolds for CountedHolds {
-        fn release_keyexpr(&self, row: wz_session_core::session_tables::KeyexprHandle) -> bool {
+        fn release_keyexpr(
+            &self,
+            row: wz_session_core::session_tables::KeyexprHandle,
+        ) -> Retraction {
             self.released.push(row);
-            false
+            Retraction::Unsent
         }
 
         // The double counts holds and keeps no tables, so no row declares a key.
@@ -2834,7 +2855,7 @@ mod tests {
     ///
     /// A `from_parts` that names another row or address, or an id where it names no count, reds
     /// the first assertion; an `outlived_its_session` that gives a hold back reds `released`
-    /// before the last.
+    /// before the last; a `release` that answers of itself reds the answer read.
     #[test]
     fn a_hold_that_names_no_count_reaches_none_and_goes_back_to_its_session() {
         let session = CountedHolds::default();
@@ -2857,7 +2878,11 @@ mod tests {
             session.released.read().is_empty(),
             "the naming gave no hold back"
         );
-        named.release(&session);
+        assert_eq!(
+            named.release(&session),
+            Retraction::Unsent,
+            "the hold answers what its session did"
+        );
         assert_eq!(
             session.released.read(),
             [ROW_BITS],

@@ -699,13 +699,37 @@ impl<K: LockFamily, L: FaceListeners> FacePlane<K, L> {
     /// looks again once it lets go, so a change held while it told is not left owed with no
     /// hand-out to tell it. While a history is read it hands nothing out and leaves what is owed
     /// to the history's end.
-    pub fn hand_out(&self, mut take: impl FnMut() -> Option<(FaceEventKind, NumberedRow)>) -> bool {
+    pub fn hand_out(&self, take: impl FnMut() -> Option<(FaceEventKind, NumberedRow)>) -> bool {
+        self.hand_out_while(|| true, take)
+    }
+
+    /// [`Self::hand_out`] of the changes numbered below `bar` alone, an answer of
+    /// [`Self::next_held`]: what an engine that tells the changes in one order with what else it
+    /// hands its program tells at the mark it kept of them there, the later ones left to theirs.
+    pub fn hand_out_before(
+        &self,
+        bar: u64,
+        take: impl FnMut() -> Option<(FaceEventKind, NumberedRow)>,
+    ) -> bool {
+        self.hand_out_while(|| self.order.with(|order| order.taken) < bar, take)
+    }
+
+    /// The one hand-out, of the changes until `goes_on` says no more.
+    #[inline(always)]
+    fn hand_out_while(
+        &self,
+        goes_on: impl Fn() -> bool,
+        mut take: impl FnMut() -> Option<(FaceEventKind, NumberedRow)>,
+    ) -> bool {
         let mut handed = false;
-        while self.owed() && !self.paused() {
+        while goes_on() && self.owed() && !self.paused() {
             let Some(_telling) = Telling::claim(self) else {
                 return handed;
             };
-            while let Some((kind, told)) = take() {
+            while goes_on() {
+                let Some((kind, told)) = take() else {
+                    break;
+                };
                 self.tell(kind, &told);
                 handed = true;
             }
@@ -1421,6 +1445,27 @@ mod tests {
                     .map(|(kind, zid)| (kind, NumberedRow::new(0, row(zid), LinkTexts::none())))
             })
         }
+    }
+
+    /// A hand-out up to a bar tells the changes numbered below it and leaves the later ones owed,
+    /// which their own bar tells. Turned red by a hand-out that takes every change held
+    /// (`FacePlane::hand_out_before` reading no bar: both are told at the first).
+    #[test]
+    fn a_hand_out_before_a_bar_leaves_the_changes_past_it_owed() {
+        let plane = Arc::<FacePlane<StdLocks>>::from(plane::<StdLocks>());
+        let places: HeldPlaces = Arc::new(Mutex::new([(1, Untold::new()), (2, Untold::new())]));
+        let told = Arc::new(AtomicUsize::new(0));
+        plane.watch(counting(&told)).unwrap();
+        plane.came(&mut places.lock().unwrap()[0].1, seat(0));
+        let first = plane.next_held();
+        plane.came(&mut places.lock().unwrap()[1].1, seat(1));
+        assert!(plane.hand_out_before(first, take_from(&plane, &places)));
+        assert_eq!(told.load(Ordering::Relaxed), 1);
+        assert!(plane.owed(), "the second is owed still");
+        assert!(!plane.hand_out_before(first, take_from(&plane, &places)));
+        let second = plane.next_held();
+        assert!(plane.hand_out_before(second, take_from(&plane, &places)));
+        assert_eq!(told.load(Ordering::Relaxed), 2);
     }
 
     /// A place reads as the changes taken out of it announced it, from what it holds untold

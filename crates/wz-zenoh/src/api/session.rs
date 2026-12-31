@@ -5724,8 +5724,8 @@ mod tests {
     /// A publication whose link was lost answers its caller as sent under
     /// `send-without-link = accept`, as upstream's put is told nothing of a link that failed under
     /// its transports, and as the failure it is under `refuse`, while any other refusal is the error
-    /// under either. Turned red by `port_glue::publish_answer` answering `FanoutError::LinkLost`
-    /// alike under both.
+    /// under either. So is one that another link took. Turned red by `port_glue::publish_answer`
+    /// answering `FanoutError::LinkLost` or `FanoutError::LostInPart` alike under both.
     #[test]
     fn a_publication_on_a_lost_link_answers_its_caller_as_the_session_states() {
         use wz_capi_port::FanoutError;
@@ -5733,12 +5733,14 @@ mod tests {
         let publication = stated_publication(SampleKind::Put);
         let answered =
             |answer, unsent| port_glue::publish_answer(answer, unsent, &publication).is_ok();
-        assert!(answered(Err(FanoutError::LinkLost), Accept));
-        assert_eq!(
-            answered(Err(FanoutError::LinkLost), Refuse),
-            !SendWithoutLink::MAY_REFUSE_UNLINKED,
-            "a build whose domain leaves `refuse` out has no such session"
-        );
+        for lost in [FanoutError::LinkLost, FanoutError::LostInPart] {
+            assert!(answered(Err(lost), Accept), "{lost:?}");
+            assert_eq!(
+                answered(Err(lost), Refuse),
+                !SendWithoutLink::MAY_REFUSE_UNLINKED,
+                "{lost:?}: a build whose domain leaves `refuse` out has no such session"
+            );
+        }
         for unsent in [Accept, Refuse] {
             assert!(
                 answered(Err(FanoutError::RetrySpent), unsent),

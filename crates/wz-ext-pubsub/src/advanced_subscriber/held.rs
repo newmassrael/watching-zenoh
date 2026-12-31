@@ -385,6 +385,20 @@ impl Held {
         noted
     }
 
+    /// Whether samples `name` names came each after an earlier one, as the notes from `first` on say: the
+    /// cache that answered with them gives the oldest first.
+    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
+    pub(crate) fn ascends(&self, first: NonZeroU32, name: u64) -> bool {
+        let mut ascends = false;
+        self.each_note(Some(first), name, &mut |note| {
+            // SAFETY: a note [`Self::each_note`] hands, read alone.
+            let [of, earliest, latest] = unsafe { note.read() };
+            ascends = of & !(MARKS & !LATEST_FIRST) == name && earliest < latest;
+            ascends
+        });
+        ascends
+    }
+
     /// The first block of notes, of none yet, where the share has room for it.
     #[cfg(feature = "advanced-history")]
     pub(crate) fn first_notes(&mut self) -> Option<NonZeroU32> {

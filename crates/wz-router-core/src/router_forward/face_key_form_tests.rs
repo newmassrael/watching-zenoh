@@ -790,10 +790,11 @@ fn only_a_face_under_shared_to_a_peer_no_router_names_keys_by_the_dictionary() {
     }
 }
 
-/// A face under `shared` whose peer announced no dictionary is read by it until the peer declares
+/// A face of any form whose peer announced no dictionary is read by it until the peer declares
 /// another key under an id of it: from there on its undeclared ids name no key, but for those of the
 /// router's own space. Over a link that may lose a declaration it is read so for what the peer
-/// declares alone. It is sent every key whole throughout. The CONTROLs are the dictionary's own key
+/// declares alone, and only under `shared`, by which the deployment vouches for it, as the face is told
+/// of no loss. It is sent every key whole throughout. The CONTROLs are the dictionary's own key
 /// declared under its id, a key declared under an id outside it, and a peer that announced the same
 /// dictionary. Turned red by a face that does not weigh its peer's declarations
 /// (`FaceKeyForm::hear_key_declared`), or by one that reads by the dictionary past them
@@ -802,12 +803,15 @@ fn only_a_face_under_shared_to_a_peer_no_router_names_keys_by_the_dictionary() {
 fn a_vouched_face_is_read_by_the_dictionary_until_it_declares_another_key() {
     let ids = dictionary();
     let held = DictionaryRead::Every;
+    let (shared, declared) = (KeyWireForm::Shared, KeyWireForm::Declared);
     let scenes = [
-        (LinkKind::Tcp, DictionaryRead::Vouched),
-        (LinkKind::Udp, DictionaryRead::Said),
+        (LinkKind::Tcp, shared, DictionaryRead::Vouched),
+        (LinkKind::Udp, shared, DictionaryRead::Said),
+        (LinkKind::Tcp, declared, DictionaryRead::Vouched),
+        (LinkKind::Udp, declared, DictionaryRead::Ours),
     ]
     .into_iter()
-    .flat_map(|(kind, vouched)| {
+    .flat_map(|(kind, form, vouched)| {
         [
             (None, None, vouched),
             (None, Some((40, "lab/rig")), vouched),
@@ -815,12 +819,12 @@ fn a_vouched_face_is_read_by_the_dictionary_until_it_declares_another_key() {
             (None, Some((40, "lab/own")), DictionaryRead::Ours),
             (ids.digest(), Some((40, "lab/own")), held),
         ]
-        .map(|(announced, declared, read)| (kind, announced, declared, read))
+        .map(|(announced, declared, read)| (kind, form, announced, declared, read))
     });
-    for (kind, announced, declared, read) in scenes {
-        let what = format!("{kind:?}, announced {announced:?}, declared {declared:?}");
+    for (kind, form, announced, declared, read) in scenes {
+        let what = format!("{kind:?}, {form:?}, announced {announced:?}, declared {declared:?}");
         let (peer, _sink) = client_over(RecordingLinkDriver::of_kind(kind), 0xAA);
-        peer.install_link_keys(LinkKeys::new(Some(ids.clone()), KeyWireForm::Shared, 8));
+        peer.install_link_keys(LinkKeys::new(Some(ids.clone()), form, 8));
         peer.admit_peer_dictionary(announced);
         let fwd = router_of(&[&peer]);
         if let Some((id, key)) = declared {
@@ -840,7 +844,8 @@ fn a_vouched_face_is_read_by_the_dictionary_until_it_declares_another_key() {
         }
         let on = fwd.on_tables();
         let face = &on.tables.faces.held(FaceId(0)).runtime;
-        assert_eq!(face.key_form.names_by_ids(), announced.is_some(), "{what}");
+        let names = announced.is_some() && form == shared;
+        assert_eq!(face.key_form.names_by_ids(), names, "{what}");
         assert_eq!(face.key_table_reading().dictionary(), read, "{what}");
     }
 }

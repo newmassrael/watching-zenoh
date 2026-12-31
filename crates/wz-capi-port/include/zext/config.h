@@ -213,7 +213,8 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * whatever wait is stated: only a build with tx-held-wait, under that policy,
  * has it wait out of its own wait_before_drop. A put so dropped on every link of
  * a session is told to its caller in a client, and in a peer whose peer-drop-told
- * policy is on (ZEXT_SEND_DROPPED, zext/publication.h). At a wait_before_drop of 0 such a
+ * policy is on, and one dropped on a group where no link was there for it in any
+ * peer (ZEXT_SEND_DROPPED, zext/publication.h). At a wait_before_drop of 0 such a
  * message waits for nothing, not for another thread's put that is writing to
  * the same peer either, and may be dropped behind it though the peer has room,
  * as zenoh-pico's is in a client and on a group; a zenoh-pico peer's waits
@@ -418,7 +419,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_open_table_from_config(
 #endif
 
 /* Write the table of len bytes at table as text for a person to read, a line for
- * each thing it says: its revision, the digest of the library that made it, its
+ * each thing it says: its table_format, the digest of the library that made it, its
  * flags, then each statement, by the fields it has. A statement this library does
  * not know is told by its number and its length, and one it does not take is said
  * to be refused by it, so the text of a table another library made is had too.
@@ -432,8 +433,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_open_table_from_config(
  * otherwise. table may lie at any address.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL argument; ZEXT_ERR_UNSUPPORTED for a table of a
- * later revision than this library's or whose head says what it does not know;
- * Z_EINVAL for bytes that are no table. The string is null on every refusal.
+ * later table_format than this library reads or whose head says what it does not
+ * know; Z_EINVAL for bytes that are no table. The string is null on every refusal.
  * Since revision @abi-revision(open-table-text).
  * Requires: open-table-tool. Stable. */
 #if defined(ZEXT_FEATURE_OPEN_TABLE_TOOL) && ZEXT_FEATURE_OPEN_TABLE_TOOL == 1

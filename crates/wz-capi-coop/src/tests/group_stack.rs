@@ -147,6 +147,7 @@ impl Network {
     /// Have `member`'s stack say its group's link takes datagrams again.
     #[cfg(any(
         feature = "threads",
+        all(feature = "push", feature = "session-counts"),
         all(
             feature = "liveliness",
             feature = "multicast-beside-unicast",
@@ -188,6 +189,7 @@ impl Network {
     /// stays down: its session's joins again are refused.
     #[cfg(any(
         feature = "threads",
+        all(feature = "push", feature = "session-counts"),
         all(
             feature = "atomic-tx",
             feature = "listen",
@@ -664,6 +666,7 @@ impl Turns {
             feature = "multicast-beside-unicast",
             feature = "threads"
         ),
+        all(feature = "push", feature = "session-counts"),
         all(feature = "shared-key-ids", feature = "threads", feature = "push"),
         all(feature = "group-key-form", feature = "multicast-beside-unicast")
     ))]
@@ -754,6 +757,7 @@ impl Turns {
 
     /// [`Self::open`] under `policy`, the session holding `key_ids`.
     #[cfg(any(
+        all(feature = "push", feature = "session-counts"),
         all(feature = "shared-key-ids", feature = "threads", feature = "push"),
         all(feature = "group-key-form", feature = "multicast-beside-unicast")
     ))]
@@ -904,8 +908,7 @@ impl Turns {
     #[cfg(all(
         feature = "liveliness",
         feature = "multicast-beside-unicast",
-        feature = "query",
-        feature = "queryable"
+        any(feature = "push", all(feature = "query", feature = "queryable"))
     ))]
     pub(super) fn turn_of(&self, steps: usize, ms: u64) {
         for _ in 0..steps {

@@ -982,30 +982,48 @@ pub enum TokenRow {
 /// # Safety
 /// No row of the session's tables is written, or let go of, while the rows are read.
 #[cfg(feature = "peer-row-pools")]
-pub unsafe fn tokens_on(
-    keys: &crate::key_arena::LentKeys,
-    key: &str,
-) -> impl Iterator<Item = TokenRow> {
-    use crate::key_arena::postings::PostingKind;
-    let space = crate::row_pool::lent_space::<DeclarationKind>(keys, PeerSlot::Declarations);
-    // SAFETY: the caller's.
-    let rows = keys.space().map(|keys| unsafe { keys.rows_on(key) });
-    rows.into_iter()
-        .flatten()
-        .filter_map(move |(name, posting)| {
+pub unsafe fn tokens_on(keys: &crate::key_arena::LentKeys, key: &str) -> TokenRows {
+    TokenRows {
+        space: crate::row_pool::lent_space::<DeclarationKind>(keys, PeerSlot::Declarations),
+        // SAFETY: the caller's.
+        rows: keys.space().map(|keys| unsafe { keys.rows_on(key) }),
+    }
+}
+
+/// The walk of [`tokens_on`]: a type of its own, so whoever asks something of the rows of a key reads
+/// them by one body.
+#[cfg(feature = "peer-row-pools")]
+pub struct TokenRows {
+    space: crate::row_pool::RowSpace<DeclarationKind>,
+    rows: Option<crate::key_arena::postings::KeyRows>,
+}
+
+#[cfg(feature = "peer-row-pools")]
+impl Iterator for TokenRows {
+    type Item = TokenRow;
+
+    #[inline(never)]
+    fn next(&mut self) -> Option<TokenRow> {
+        use crate::key_arena::postings::PostingKind;
+        for (name, posting) in self.rows.as_mut()? {
             let PostingKind::Token = posting.kind;
-            let (own, at) = name.place()?;
+            let Some((own, at)) = name.place() else {
+                continue;
+            };
             if own {
                 return Some(TokenRow::Own(usize::from(at)));
             }
-            // SAFETY: a list names rows that stand, which the caller keeps as they are.
-            let (id, row) = unsafe { space.at(at) }?;
-            Some(TokenRow::Peer {
-                face: usize::from(posting.face),
-                id,
-                gone: row.said.is_gone(),
-            })
-        })
+            // SAFETY: a list names rows that stand, which the walk's maker keeps as they are.
+            if let Some((id, row)) = unsafe { self.space.at(at) } {
+                return Some(TokenRow::Peer {
+                    face: usize::from(posting.face),
+                    id,
+                    gone: row.said.is_gone(),
+                });
+            }
+        }
+        None
+    }
 }
 
 /// What each pool a session lent its peers' rows in holds now ([`peer_pool_counts`]).

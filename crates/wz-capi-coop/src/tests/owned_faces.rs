@@ -1058,6 +1058,46 @@ fn a_write_left_owed_on_an_owned_face_wakes_its_owner_and_takes_no_heap() {
     });
 }
 
+/// An owner that finds the read slot of a face its wait found ready held elsewhere sleeps till the
+/// holder lets go of it, which wakes the owner: the input is heard then, the clock standing. CONTROL:
+/// the owner tried the slot while it was held, and heard nothing. Turned red by a holder that wakes
+/// nobody (`SlotHold`'s drop), whose owner looks again as its own time comes, or by an owner that
+/// leaves no tell (`Session::owners_slot`). Run under each seed of `SEEDS`.
+#[test]
+fn a_slot_let_go_of_wakes_the_owner_that_found_it_held() {
+    /// The one listened row a link is taken into first.
+    const AT: usize = 0;
+    /// The turns the owner is given to find the put.
+    const ENOUGH: usize = 8;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        let heard = Heard::by(&listener);
+        let peer = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("CONTROL: the face owned", || owned(&listener) == 1);
+        sim.turns_to_rest();
+        let mut owner = listener.owner_beside(&sim);
+        let tries = || listener.takes.read_slot_takes.load(Ordering::SeqCst);
+        let before = tries();
+        listener
+            .beside_held_slot(AT, || {
+                put(&peer, KEY, b"held");
+                for _ in 0..ENOUGH {
+                    if tries() != before {
+                        break;
+                    }
+                    let again = owner().expect("the team has an owner");
+                    assert!(!again, "no turn at once while the slot is held ({seed:#x})");
+                }
+            })
+            .expect("the face's row");
+        assert_ne!(tries(), before, "CONTROL: the slot was tried ({seed:#x})");
+        assert_eq!(heard.count(), 0, "CONTROL: held meanwhile ({seed:#x})");
+        sim.turns_until("the put, once the slot was free", || heard.count() == 1);
+    });
+}
+
 /// The seat wakes an owner for a face it gave once the face's read slot is free: the owner's one turn
 /// at the wake, made before the seat goes on, as on a host whose one processor runs the owner first,
 /// takes the face in and steps it. Turned red by a wake made while the seat holds the slot
@@ -1363,6 +1403,7 @@ mod searches {
     use std::sync::Arc;
 
     use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+    use wz_host_sync::model::unsearched;
     use wz_host_sync::yield_now;
     use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks};
     use wz_session_core::locality::Locality;
@@ -1390,7 +1431,9 @@ mod searches {
 
     /// A link the seat turns between the end of a run and the end of the path's receive task of
     /// that run is not that task's: the stop, once it joined the task, leaves the link owned by
-    /// none, and the receive task of the next run is given it and hands out what comes over it.
+    /// none, and the receive task of the next run is given it and hands out what comes over it. What
+    /// is searched is that overlap, from the run's end to the join: the task's start before it and
+    /// the next run after it are one schedule each.
     /// CONTROL: in some schedule the task still took faces in once the seat had turned the link;
     /// and the next run's task owns it. Turned red by a face given to a task in any run but the
     /// one the task lets go of it in (`Session::give_path`): the row stays marked, and no thread
@@ -1441,7 +1484,7 @@ mod searches {
                 until("the task's body", || {}, || engine.path_reads(0));
                 run
             };
-            let run = begin();
+            let run = unsearched(begin);
             // The two halves of a stop, the seat's turn of the link between them.
             engine.end_reader_run();
             router.send(Command::Push(KEY, b"1"));
@@ -1453,20 +1496,22 @@ mod searches {
             seen.fetch_add(usize::from(engine.path_reads(0)), Ordering::SeqCst);
             engine.join_paths_of(run);
             assert_eq!(engine.rows_of_path_task(0), 0, "owned past its task's end");
-            let run = begin();
-            for n in 2..=3 {
-                router.send(Command::Push(KEY, b"1"));
-                until(
-                    "a put of the next run",
-                    || step(&engine),
-                    || heard.load(Ordering::SeqCst) == n,
-                );
-            }
-            assert_eq!(engine.rows_of_path_task(0), 1, "CONTROL: its own task's");
-            engine.end_reader_run();
-            engine.join_paths_of(run);
-            assert_eq!(engine.rows_of_path_task(0), 0);
-            SessionDrive::close(&*engine);
+            unsearched(|| {
+                let run = begin();
+                for n in 2..=3 {
+                    router.send(Command::Push(KEY, b"1"));
+                    until(
+                        "a put of the next run",
+                        || step(&engine),
+                        || heard.load(Ordering::SeqCst) == n,
+                    );
+                }
+                assert_eq!(engine.rows_of_path_task(0), 1, "CONTROL: its own task's");
+                engine.end_reader_run();
+                engine.join_paths_of(run);
+                assert_eq!(engine.rows_of_path_task(0), 0);
+                SessionDrive::close(&*engine);
+            });
         });
         assert!(
             beside_the_task.load(Ordering::SeqCst) > 0,

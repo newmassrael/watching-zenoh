@@ -274,7 +274,7 @@ fn put_all_or_none<L: CoopLinks + 'static>(
 /// and the ring with room holds.
 /// Once the full link's stream takes what it holds, the next all-or-none put reaches both faces,
 /// which is the CONTROL that both links still carry the form. The put is lost once, on the full link
-/// (`Session::given_up_for`). Turned red by a link that promises
+/// (`Session::count_short_of_whole`). Turned red by a link that promises
 /// room its ring does not hold (`BoxedLinkDriver::try_reserve_rooms_for` left at the trivial
 /// promise of a driver with no queue), under which the face with room hears the put, the full
 /// face does not, and the caller is told of the full face's failed send.
@@ -694,7 +694,7 @@ fn a_begun_all_or_none_put_gives_a_link_up_after_a_lease_with_nothing_leaving() 
         });
         assert_eq!(
             put_all_or_none(&listener, "lab/long", &long),
-            Err(wz_capi_port::FanoutError::TookInPart)
+            Err(wz_capi_port::FanoutError::LostInPart)
         );
         assert!(
             clock.now_us() - began_us >= lease_us,

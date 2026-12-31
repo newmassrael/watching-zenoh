@@ -162,6 +162,9 @@ pub enum ReplyAcceptance<'a> {
     /// Gate every Put / Del reply on intersection with this keyexpr —
     /// [`ReplyKeyExpr::MatchingQuery`], the upstream default.
     Matching(&'a str),
+    /// No keyexpr gate, the key the get was asked on kept beside it: a liveliness get whose answers
+    /// are handed unjudged, and which is handed the tokens on this key that its session knows.
+    Unjudged(&'a str),
 }
 
 impl<'a> ReplyAcceptance<'a> {
@@ -171,6 +174,15 @@ impl<'a> ReplyAcceptance<'a> {
     pub fn for_query(keyexpr: &'a str, mode: ReplyKeyExpr) -> Self {
         match mode {
             ReplyKeyExpr::Any => Self::Any,
+            ReplyKeyExpr::MatchingQuery => Self::Matching(keyexpr),
+        }
+    }
+
+    /// What a liveliness get on `keyexpr` accepts in a session of `dialect`: its key is kept whether
+    /// or not it judges by it.
+    pub const fn for_snapshot(keyexpr: &'a str, dialect: ReplyKeyDialect) -> Self {
+        match dialect.snapshot_accepts() {
+            ReplyKeyExpr::Any => Self::Unjudged(keyexpr),
             ReplyKeyExpr::MatchingQuery => Self::Matching(keyexpr),
         }
     }
@@ -192,7 +204,8 @@ impl<'a> ReplyAcceptance<'a> {
         key_quota: crate::limits::MaxKeyexprBytesHeld,
     ) -> Result<ReplyAcceptanceStored<P>, crate::registry_error::RegisterError> {
         let keyexpr = match self {
-            Self::Any => None,
+            // A registry reads no token its session knows.
+            Self::Any | Self::Unjudged(_) => None,
             Self::Matching(keyexpr) => {
                 if !key_quota.admits_in::<P>(keyexpr.len()) {
                     return Err(crate::registry_error::RegisterError::KeyexprTooLong);
@@ -322,6 +335,21 @@ mod tests {
     fn a_reply_keyed_otherwise_goes_on_to_the_walk() {
         assert!(reply_key_admitted("a/*", "a/b"));
         assert!(!reply_key_admitted("a/*", "b/b"));
+    }
+
+    /// A liveliness get keeps the key it is asked on in either dialect, and judges by it in zenoh-pico's
+    /// alone. Turned red by a get whose key is let go of where it judges nothing.
+    #[test]
+    fn a_snapshot_keeps_its_key_whether_or_not_it_judges_by_it() {
+        let accepts = |dialect| ReplyAcceptance::for_snapshot("a/b", dialect);
+        assert_eq!(
+            accepts(ReplyKeyDialect::Zenoh),
+            ReplyAcceptance::Unjudged("a/b")
+        );
+        assert_eq!(
+            accepts(ReplyKeyDialect::Pico),
+            ReplyAcceptance::Matching("a/b")
+        );
     }
 
     #[test]

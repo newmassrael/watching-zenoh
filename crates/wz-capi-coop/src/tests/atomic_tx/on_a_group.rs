@@ -68,6 +68,12 @@ fn sender(sim: &Sim, listens: bool, keeps: bool) -> Member {
             policy
                 .select_multi_route_atomic_tx(wz_session_core::policy::MultiRouteAtomicTx::On)
                 .expect("the test build's domain holds every value");
+            #[cfg(feature = "admission-retry")]
+            policy
+                .select_publisher_admission_retry(
+                    wz_session_core::policy::PublisherAdmissionRetry::On,
+                )
+                .expect("the test build's domain holds every value");
             #[cfg(feature = "link-sets")]
             policy
                 .select_entity_link_restriction(wz_session_core::policy::EntityLinkRestriction::On)
@@ -447,6 +453,70 @@ fn an_all_or_none_put_before_the_first_join_of_a_group_joined_again_answers_the_
     }
 }
 
+/// An all-or-none put no join of its group carries is counted lost once where it is answered as sent:
+/// before the first JOIN left, which a full stack holds back, once the group's link was lost, and
+/// before the JOIN of the join after that left. CONTROL: nothing leaves. Run under each seed of
+/// `SEEDS`.
+#[cfg(all(feature = "app-transport", feature = "session-counts"))]
+#[test]
+fn an_all_or_none_put_no_join_of_the_group_carries_is_counted_lost() {
+    use std::sync::Arc;
+
+    use wz_session_core::policy::SendWithoutLink;
+
+    use super::super::group_stack::{member_config, Network, Turns, WorldMember, GROUP};
+
+    /// The puts made of each state of the group, a turn after each.
+    const PUTS: u64 = 4;
+
+    let lost = |member: &WorldMember| {
+        let counts = member.session_counts();
+        counts.expect("the session is open").messages_lost
+    };
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        network.full.lock().unwrap().push(1);
+        let config = member_config(1, GROUP).under(crate::tests::rejoined_after(100));
+        let member = turns
+            .open_holding_under(
+                &network,
+                1,
+                config,
+                atomic_stating(SendWithoutLink::Accept),
+                crate::OpenKeyIds::none(),
+            )
+            .expect("the member joins");
+        let puts = |of: &str| {
+            let before = lost(&member);
+            for nth in 1..=PUTS {
+                assert_eq!(
+                    put_all_or_none(&member, "lab/unjoined", b"v"),
+                    Ok(0),
+                    "{of}"
+                );
+                assert_eq!(lost(&member), before + nth, "{of}, put {nth}");
+                turns.turn();
+            }
+        };
+        puts("before the first JOIN left");
+        assert_eq!(network.beacons_of(1), 0, "CONTROL: no JOIN left");
+        network.full.lock().unwrap().clear();
+        network.writable(1);
+        turns.until("the group to be up", || network.beacons_of(1) > 0);
+        network.full.lock().unwrap().push(1);
+        let sent = || network.datagrams.lock().unwrap().len();
+        let at_the_cut = sent();
+        network.cut(1);
+        puts("once the join was lost");
+        turns.until("the group to be joined again", || network.joins_of(1) > 1);
+        puts("before the JOIN of the next join left");
+        assert_eq!(network.joins_of(1), 2, "CONTROL: in the one join");
+        assert_eq!(sent(), at_the_cut, "CONTROL: nothing left");
+        wz_capi_port::SessionDrive::close(&*member);
+    });
+}
+
 /// An all-or-none put of a session in two groups, the link of one of which was lost, answers the
 /// loss and is not sent to the other either where the session states `send-without-link = refuse`,
 /// while the lost link's row still stands and once a step let go of it. Under `accept` the lost
@@ -565,7 +635,9 @@ mod beside_a_face {
 
     /// An all-or-none put to a face and a group whose socket is full reaches neither, whether the
     /// group's link keeps what the socket refuses, its own queue full too, or keeps nothing, and is
-    /// answered as a put dropped. Once the group has room the next reaches both, which is the
+    /// answered as a put dropped, lost once, on the group's link, but for one whose retry is spent,
+    /// which its caller is refused and is lost nowhere. Once the group has room the next
+    /// reaches both, which is the
     /// CONTROL that the group was all that held it back. Turned red by a group whose want of room is
     /// read as no part in the put (`Session::promise_groups`), under which the face hears the first.
     #[test]
@@ -583,7 +655,30 @@ mod beside_a_face {
                 if keeps {
                     fill_the_groups_link(&sender);
                 }
+                #[cfg(feature = "link-facts")]
+                let lost = || {
+                    wz_capi_port::SessionApi::session_link_counts(&*sender.session)
+                        .messages_lost_this_life
+                };
+                #[cfg(feature = "link-facts")]
+                let before = lost();
                 let answer = put_all_or_none(&*sender, "lab/all", b"first");
+                #[cfg(feature = "link-facts")]
+                assert_eq!(lost(), before + 1, "keeps {keeps}: lost on the group");
+                // One that asked again is refused to its caller, whose it is still.
+                #[cfg(all(feature = "admission-retry", feature = "link-facts"))]
+                {
+                    let retry = wz_session_core::admission_retry::AdmissionRetry::new(3, 1_000);
+                    let again = super::super::all_or_none()
+                        .with_admission_retry(retry.expect("further passes"));
+                    let literal = wz_capi_port::WireKey::literal();
+                    assert_eq!(
+                        sender.publish_on_wire_all("lab/all", &literal, b"again", &again),
+                        Err(FanoutError::RetrySpent),
+                        "keeps {keeps}"
+                    );
+                    assert_eq!(lost(), before + 1, "keeps {keeps}: its caller's still");
+                }
                 sim.fill_group_for(GROUP_AT, 0);
                 sim.turns_to_rest();
                 assert_eq!(

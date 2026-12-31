@@ -9,15 +9,9 @@ use core::mem::size_of;
 wz_runtime_coop::with_heap_link_seams! {
     #[cfg(feature = "host-multicast")]
     use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-}
 
-/// `struct ifreq` as the requests here read it: a name, then what the request is of at the front
-/// of the rest: the index, the flags or an address.
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub(super) struct InterfaceRequest {
-    pub(super) name: [u8; libc::IFNAMSIZ],
-    pub(super) data: [u8; 24],
+    #[cfg(feature = "host-multicast")]
+    use super::request::InterfaceRequest;
 }
 
 /// A socket a question opens and closes.
@@ -38,7 +32,7 @@ impl Socket {
     /// The socket `fd` names, or none where the call that made it failed (`fd` below zero). A
     /// socket is made only of a descriptor that was made: one made of a failure and let go of would
     /// close a descriptor no one owns, and leave `errno` naming that close and not the failure.
-    fn of(fd: libc::c_int) -> Option<Self> {
+    pub(super) fn of(fd: libc::c_int) -> Option<Self> {
         if fd < 0 {
             None
         } else {
@@ -135,9 +129,7 @@ fn is_up(mut request: InterfaceRequest) -> bool {
 /// (`net/ipv4/devinet.c` @ `if (tryaddrmatch) {`).
 #[cfg(feature = "host-multicast")]
 fn holds_v4(mut request: InterfaceRequest, address: Ipv4Addr) -> bool {
-    // `struct sockaddr_in`: the family, the port, the address.
-    request.data[..2].copy_from_slice(&(libc::AF_INET as libc::sa_family_t).to_ne_bytes());
-    request.data[4..8].copy_from_slice(&address.octets());
+    request.ask_of(address);
     let Some(asked) = Socket::open(libc::AF_INET, libc::SOCK_DGRAM, 0) else {
         return true;
     };
@@ -145,6 +137,14 @@ fn holds_v4(mut request: InterfaceRequest, address: Ipv4Addr) -> bool {
     // writes the answer into, live for the call.
     let answered = unsafe { libc::ioctl(asked.0, libc::SIOCGIFADDR as _, &mut request) } == 0;
     answered && request.data[4..8] == address.octets()
+}
+
+/// The length of the prefix of `address` on the interface of index `index`; `None` where the kernel
+/// does not say.
+#[cfg(feature = "host-multicast")]
+pub(super) fn prefix_v4(index: u32, address: Ipv4Addr) -> Option<u8> {
+    let asked = Socket::open(libc::AF_INET, libc::SOCK_DGRAM, 0)?;
+    super::request::prefix_v4(asked.0, index, address)
 }
 
 /// Whether the interface of index `index` holds an IPv6 address: the routing socket asked for that one address of the interface,

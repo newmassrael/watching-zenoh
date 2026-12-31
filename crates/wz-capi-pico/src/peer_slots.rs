@@ -16,7 +16,7 @@ use wz_session_core::link_restriction::{judge_peer_slots, PeerSlotError, PeerSlo
 
 use crate::abi::z_loaned_config_t;
 use crate::config::{stating, ConfigState};
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL};
+use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL};
 
 /// One row of a config's table of peers: the node's zid, its first `zid_len` bytes (1 to 16, not
 /// all zero), the slot its faces are given (below 64) and six reserved bytes, zero.
@@ -31,15 +31,15 @@ const _: () = {
     assert!(core::mem::align_of::<zext_peer_slot_row_t>() == 1);
 };
 
-/// The code a table judged on its own is refused with: every fault a row or two rows can have is
-/// the program's value, `Z_EINVAL`.
+/// The code a table judged on its own is refused with: a reserved byte set is a member this library
+/// does not have, and every other fault a row or two rows can have the program's value.
 fn code(refused: PeerSlotError) -> ZResult {
     match refused {
         PeerSlotError::Zid
         | PeerSlotError::SlotOutOfRange(_)
-        | PeerSlotError::Reserved
         | PeerSlotError::ZidTwice
         | PeerSlotError::SlotTaken(_) => Z_EINVAL,
+        PeerSlotError::Reserved => ZEXT_ERR_UNSUPPORTED,
     }
 }
 
@@ -57,8 +57,8 @@ pub(crate) fn admitted(rows: &'static [PeerSlotRow]) -> Result<&'static [PeerSlo
 /// the table back; a second call replaces the first.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config or a NULL array with rows; `Z_EINVAL` for a row whose zid
-/// has no byte, more than 16 or only zero bytes, whose slot is 64 or past, or whose reserved byte
-/// is set, and for two rows naming one node. A refused call leaves the config as it was. `z_open`
+/// has no byte, more than 16 or only zero bytes, or whose slot is 64 or past, and for two rows
+/// naming one node; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set. A refused call leaves the config as it was. `z_open`
 /// refuses a config with rows whose session resolves `entity-link-restriction` off, and rows that
 /// give a node a slot the session numbers a link of its own by (the dial role's 0, a port's, a
 /// group's), with `Z_ERR_CONFIG_INVALID_VALUE`.
@@ -140,7 +140,7 @@ mod tests {
             ([row(0xc3, 6), no_zid], Z_EINVAL),
             ([row(0xc3, 6), long_zid], Z_EINVAL),
             ([row(0xc3, 6), row(0xc4, 64)], Z_EINVAL),
-            ([row(0xc3, 6), reserved], Z_EINVAL),
+            ([row(0xc3, 6), reserved], ZEXT_ERR_UNSUPPORTED),
             ([row(0xc3, 6), row(0xc3, 7)], Z_EINVAL),
         ];
         for (rows, refused) in refusals {
