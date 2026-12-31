@@ -780,11 +780,13 @@ mod tests {
             // The build allows one value of a policy: there is no pair of snapshots to hand.
             return;
         }
-        let mut publish = wz_capi_c_publish_ext_t::default();
-        publish.link_mask = 1;
-        publish.attempts = 2;
-        publish.delay_ms = 10;
-        publish.all_or_none = 1;
+        let publish = wz_capi_c_publish_ext_t {
+            link_mask: 1,
+            attempts: 2,
+            delay_ms: 10,
+            all_or_none: 1,
+            ..Default::default()
+        };
         assert_eq!(
             super::admitted_by(Some(&publish), &on).map(|got| states(
                 &got,
@@ -798,9 +800,11 @@ mod tests {
             super::admitted_by(Some(&publish), &off).err(),
             Some(WZ_CAPI_C_E_POLICY_OFF)
         );
-        let mut query = wz_capi_c_query_ext_t::default();
-        query.has_target = 1;
-        query.target = some_id();
+        let query = wz_capi_c_query_ext_t {
+            has_target: 1,
+            target: some_id(),
+            ..Default::default()
+        };
         assert_eq!(
             super::admitted_by(Some(&query), &on),
             Ok(QueryStatement {
@@ -1023,8 +1027,10 @@ mod tests {
             Ok(QueryStatement::default())
         );
         // A target left unstated is not read, whatever its bytes say.
-        let mut unread = wz_capi_c_query_ext_t::default();
-        unread.target = some_id();
+        let unread = wz_capi_c_query_ext_t {
+            target: some_id(),
+            ..Default::default()
+        };
         assert_eq!(
             query_statement(Some(&unread)),
             Ok(QueryStatement::default())
@@ -1042,8 +1048,10 @@ mod tests {
             LinkRestriction::only([1, 2]).expect("two slots"),
             entity_links(Some(&stated)),
         );
-        let mut publish = wz_capi_c_publish_ext_t::default();
-        publish.link_mask = 0b110;
+        let publish = wz_capi_c_publish_ext_t {
+            link_mask: 0b110,
+            ..Default::default()
+        };
         decided(
             links_on(),
             true,
@@ -1056,8 +1064,10 @@ mod tests {
                 )
             }),
         );
-        let mut query = wz_capi_c_query_ext_t::default();
-        query.link_mask = 0b110;
+        let query = wz_capi_c_query_ext_t {
+            link_mask: 0b110,
+            ..Default::default()
+        };
         decided(
             links_on(),
             QueryStatement {
@@ -1070,9 +1080,11 @@ mod tests {
 
     #[test]
     fn a_retry_is_admitted_only_when_the_policy_is_on_and_its_numbers_are_a_retry() {
-        let mut publish = wz_capi_c_publish_ext_t::default();
-        publish.attempts = 3;
-        publish.delay_ms = 20;
+        let publish = wz_capi_c_publish_ext_t {
+            attempts: 3,
+            delay_ms: 20,
+            ..Default::default()
+        };
         decided(
             retry_on(),
             true,
@@ -1088,9 +1100,11 @@ mod tests {
         // Half a retry is no retry, whatever the policy: it is refused in the statement's shape,
         // as `wz_capi_c.h` says of a retry of no pass or no delay.
         for (attempts, delay_ms) in [(0, 5), (5, 0)] {
-            let mut half = wz_capi_c_publish_ext_t::default();
-            half.attempts = attempts;
-            half.delay_ms = delay_ms;
+            let half = wz_capi_c_publish_ext_t {
+                attempts,
+                delay_ms,
+                ..Default::default()
+            };
             assert_eq!(
                 publish_statement(Some(&half)).err(),
                 Some(Z_EINVAL),
@@ -1098,16 +1112,20 @@ mod tests {
             );
         }
         // A number past what a retry holds is no retry, whatever the policy.
-        let mut wide = wz_capi_c_publish_ext_t::default();
-        wide.attempts = 256;
-        wide.delay_ms = 1;
+        let wide = wz_capi_c_publish_ext_t {
+            attempts: 256,
+            delay_ms: 1,
+            ..Default::default()
+        };
         assert_eq!(publish_statement(Some(&wide)).err(), Some(Z_EINVAL));
     }
 
     #[test]
     fn all_or_none_is_admitted_only_when_the_policy_is_on() {
-        let mut publish = wz_capi_c_publish_ext_t::default();
-        publish.all_or_none = 1;
+        let mut publish = wz_capi_c_publish_ext_t {
+            all_or_none: 1,
+            ..Default::default()
+        };
         decided(
             atomic_on(),
             true,
@@ -1126,9 +1144,11 @@ mod tests {
 
     #[test]
     fn a_target_is_admitted_only_when_the_policy_is_on_and_names_a_node() {
-        let mut query = wz_capi_c_query_ext_t::default();
-        query.has_target = 1;
-        query.target = some_id();
+        let mut query = wz_capi_c_query_ext_t {
+            has_target: 1,
+            target: some_id(),
+            ..Default::default()
+        };
         decided(
             target_on(),
             QueryStatement {
@@ -1147,11 +1167,13 @@ mod tests {
 
     #[test]
     fn a_publish_stating_several_things_is_refused_when_any_policy_is_off() {
-        let mut publish = wz_capi_c_publish_ext_t::default();
-        publish.link_mask = 1;
-        publish.attempts = 2;
-        publish.delay_ms = 10;
-        publish.all_or_none = 1;
+        let publish = wz_capi_c_publish_ext_t {
+            link_mask: 1,
+            attempts: 2,
+            delay_ms: 10,
+            all_or_none: 1,
+            ..Default::default()
+        };
         let all_on = links_on() && retry_on() && atomic_on();
         let got = publish_statement(Some(&publish)).map(|got| {
             states(
@@ -1178,9 +1200,11 @@ mod tests {
     fn the_doors_on_no_session_answer_the_twin_whatever_is_stated() {
         let refused_or_null = |_policy_on: bool| Z_ENULL;
 
-        let mut no_retry = wz_capi_c_publish_ext_t::default();
-        no_retry.attempts = 256;
-        no_retry.delay_ms = 1;
+        let no_retry = wz_capi_c_publish_ext_t {
+            attempts: 256,
+            delay_ms: 1,
+            ..Default::default()
+        };
         // SAFETY: every handle is null and the statement is a local.
         unsafe {
             assert_eq!(
@@ -1195,8 +1219,10 @@ mod tests {
                 "256 passes is no retry, whatever the session"
             );
         }
-        let mut no_pass = wz_capi_c_publish_ext_t::default();
-        no_pass.delay_ms = 5;
+        let no_pass = wz_capi_c_publish_ext_t {
+            delay_ms: 5,
+            ..Default::default()
+        };
         // SAFETY: every handle is null and the statement is a local.
         unsafe {
             assert_eq!(
@@ -1212,14 +1238,20 @@ mod tests {
             );
         }
 
-        let mut retry = wz_capi_c_publish_ext_t::default();
-        retry.attempts = 2;
-        retry.delay_ms = 10;
-        let mut mask = wz_capi_c_entity_ext_t::default();
-        mask.link_mask = 1;
-        let mut target = wz_capi_c_query_ext_t::default();
-        target.has_target = 1;
-        target.target = some_id();
+        let retry = wz_capi_c_publish_ext_t {
+            attempts: 2,
+            delay_ms: 10,
+            ..Default::default()
+        };
+        let mask = wz_capi_c_entity_ext_t {
+            link_mask: 1,
+            ..Default::default()
+        };
+        let target = wz_capi_c_query_ext_t {
+            has_target: 1,
+            target: some_id(),
+            ..Default::default()
+        };
 
         // SAFETY: every handle is null, which each door answers; the owned out-parameters and the
         // moved closures are zeroed locals, which are gravestones.
@@ -1304,8 +1336,10 @@ mod tests {
                 ),
                 refused_or_null(target_on())
             );
-            let mut nobody = wz_capi_c_query_ext_t::default();
-            nobody.has_target = 1;
+            let nobody = wz_capi_c_query_ext_t {
+                has_target: 1,
+                ..Default::default()
+            };
             assert_eq!(
                 wz_capi_c_get_ext(
                     session,
@@ -1448,8 +1482,10 @@ mod tests {
     #[test]
     fn the_liveliness_get_door_refuses_a_statement_before_the_handles() {
         let refused_or_null = Z_ENULL;
-        let mut mask = wz_capi_c_entity_ext_t::default();
-        mask.link_mask = 1;
+        let mask = wz_capi_c_entity_ext_t {
+            link_mask: 1,
+            ..Default::default()
+        };
 
         // SAFETY: every handle is null, which the door answers; the moved closure is a zeroed
         // local, which is a gravestone.

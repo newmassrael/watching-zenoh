@@ -57,9 +57,11 @@ fn member(
     on_key(id, |ke| {
         // SAFETY: the options and the member are locals; the id stands for the call, which copies it.
         unsafe {
-            let mut options = wz_capi_c_member_options_t::default();
-            options.lease_ms = LEASE_MS;
-            options.refresh_ratio = BEACON_MS as f32 / LEASE_MS as f32;
+            let mut options = wz_capi_c_member_options_t {
+                lease_ms: LEASE_MS,
+                refresh_ratio: BEACON_MS as f32 / LEASE_MS as f32,
+                ..Default::default()
+            };
             state(&mut options);
             let mut member: wz_capi_c_owned_member_t = std::mem::zeroed();
             match wz_capi_c_member_new(&mut member, ke, &mut options) {
