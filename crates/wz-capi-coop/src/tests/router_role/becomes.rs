@@ -1158,7 +1158,7 @@ fn a_query_out_as_the_first_client_comes_is_answered_and_ends() {
 #[cfg(all(wz_asks_again, feature = "push", feature = "queryable"))]
 #[test]
 fn a_columns_get_left_out_as_the_first_client_comes_is_told_of_the_room() {
-    use crate::tests::unasked::{ended, of_a_column};
+    use crate::tests::unasked::{a_column, ended, of_a_column};
     use wz_capi_port::GetOutcome;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::session_init_params::TxQueueConf;
@@ -1178,6 +1178,8 @@ fn a_columns_get_left_out_as_the_first_client_comes_is_told_of_the_room() {
         });
         let (hub, at) = answering_hub(&sim, config);
         let _a = peer_beside(&sim, &hub, at);
+        let column = a_column(&hub);
+        sim.turns_to_rest();
         let from = sim.dialled_from(host(3), at).expect("A dialled");
         sim.withhold_room(from);
         let fill = || {
@@ -1187,7 +1189,11 @@ fn a_columns_get_left_out_as_the_first_client_comes_is_told_of_the_room() {
         };
         let full = (0..4_096).any(|_| fill().is_err());
         assert!(full, "CONTROL: a put finds the link full");
-        assert_eq!(of_a_column(&hub, tag, 60_000), Ok(1), "seed {seed:#x}");
+        assert_eq!(
+            of_a_column(&hub, &column, tag, 60_000),
+            Ok(1),
+            "seed {seed:#x}"
+        );
         let _c = client_beside(&sim, at);
         sim.turns_until("the hub to be a node", || hub.links_routed() == 2);
         assert_eq!(ended(tag), None, "CONTROL: seed {seed:#x}: it waits");

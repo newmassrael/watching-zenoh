@@ -1325,10 +1325,19 @@ fn a_columns_get_hears_of_the_loss_of_a_link_it_was_left_out_of() {
         let case = format!("seed {seed:#x}");
         ENDED.with(|ended| ended.borrow_mut().clear());
         let world = World::new(seed, true);
+        let column = a_column(&world.engine);
         world.stall(&[1]);
-        assert_eq!(of_a_column(&world.engine, 2, 600_000), Ok(2), "{case}");
+        assert_eq!(
+            of_a_column(&world.engine, &column, 2, 600_000),
+            Ok(2),
+            "{case}"
+        );
         world.stall(&[0, 1]);
-        assert_eq!(of_a_column(&world.engine, 1, 600_000), Ok(1), "{case}");
+        assert_eq!(
+            of_a_column(&world.engine, &column, 1, 600_000),
+            Ok(1),
+            "{case}"
+        );
         world.stands_for(100);
         leave_stream_beside(world.peers[0].1, Leaves::Reset);
         world
