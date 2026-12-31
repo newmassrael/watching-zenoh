@@ -7496,6 +7496,68 @@ mod tests {
         }
         over_each_place!(a_paced_links_kept_fragments_fill_its_ring_and_its_close_writes_them_all);
 
+        /// A kept fragment, whose sender was answered sent, stays where the socket has no room for it
+        /// at its due: it is offered again at the link's tick, the fragment behind it waiting, and a
+        /// sender finds no room meanwhile, though the ring has some. Once the socket has room both
+        /// leave in order, the gap between them. Turned red by a link that lets go of the refused
+        /// fragment (`write_kept`), names no due for it (`paced_due_us`), or answers the ring's
+        /// room behind it (`wait_paced`).
+        fn a_kept_fragment_the_socket_refuses_at_its_due_leaves_once_it_has_room<P: LoopPlace>() {
+            let tick_us = u64::from(SERVICE_WAIT_MS.unsigned_abs()) * 1_000;
+            let link = paced::<P>(LoopState::default(), 4, 1, 1_000);
+            for tag in 1..=3 {
+                assert_eq!(hand(&link, FRAGMENT, tag), LinkSendOutcome::Sent);
+            }
+            link.looped().refusing.set(Some(Refused::Full));
+            link.pace_to(11_000);
+            assert_eq!(tags(&link), [1], "CONTROL: the socket is full at the due");
+            assert_eq!(link.paced_due_us(), Some(11_000 + tick_us));
+            assert_eq!(
+                link.wait_for_room(Priority::Data, RoomWait::Drop { wait_us: 0 }),
+                RoomAnswer::at_once(LinkRoom::Congested)
+            );
+            link.pace_to(11_000 + tick_us);
+            assert_eq!(tags(&link), [1], "the socket is full still");
+            link.looped().refusing.set(None);
+            let left_us = 11_000 + 2 * tick_us;
+            link.pace_to(left_us);
+            assert_eq!(tags(&link), [1, 2], "the refused fragment leaves first");
+            assert_eq!(
+                link.paced_due_us(),
+                Some(left_us + 1_000),
+                "the gap goes on"
+            );
+            link.pace_to(left_us + 1_000);
+            assert_eq!(tags(&link), [1, 2, 3]);
+            assert_eq!(link.paced_due_us(), None, "nothing kept");
+        }
+        over_each_place!(a_kept_fragment_the_socket_refuses_at_its_due_leaves_once_it_has_room);
+
+        /// A sender behind a refused datagram, over a socket whose answer of room its send does not
+        /// bear out, spends its wait in ticks and is answered congestion, as one whose send waits for
+        /// the room is. Turned red by a wait that counts such an answer for no time (`wait_paced`).
+        #[cfg(all(wz_sends_wait, feature = "multicast-send-hold"))]
+        fn a_room_the_send_does_not_find_spends_a_tick_of_the_senders_wait<P: LoopPlace>() {
+            let tick_us = u64::from(SERVICE_WAIT_MS.unsigned_abs()) * 1_000;
+            let link = holding::<P>();
+            assert_eq!(hand(&link, FRAME, 1), LinkSendOutcome::Sent);
+            link.looped().room_is_gone.set(true);
+            let wait_us = 3 * tick_us;
+            assert_eq!(
+                link.wait_for_room(Priority::Data, RoomWait::Drop { wait_us }),
+                RoomAnswer {
+                    room: LinkRoom::Congested,
+                    waited_us: wait_us,
+                }
+            );
+            assert_eq!(
+                *link.looped().room_waits.borrow(),
+                [wait_us, 2 * tick_us, tick_us]
+            );
+        }
+        #[cfg(all(wz_sends_wait, feature = "multicast-send-hold"))]
+        over_each_place!(a_room_the_send_does_not_find_spends_a_tick_of_the_senders_wait);
+
         /// A link that keeps what its socket had no room for, pacing nothing, over a socket full
         /// from the start, told the time 10 000 us.
         #[cfg(feature = "multicast-send-hold")]
