@@ -227,7 +227,8 @@ pub struct MulticastConfig {
     /// (`vendor/zenoh-pico/src/net/filtering.c` @
     /// `_z_filter_target_t target = {.decl_id = msg->id, .peer = (uintptr_t)peer};`). A host that
     /// hands the ids on, as a router does to its other faces, must not: the scoped ids are wider
-    /// than the 32 bits both upstreams number an entity in. A build without `alloc` and
+    /// than the 32 bits both upstreams number an entity in. Such a host asks the members for nothing, so
+    /// no ask of them ever comes due in its table ([`MulticastDispatcher::takes_ask`]). A build without `alloc` and
     /// `codec-declare` has no member declarations to keep apart.
     pub scope_members: bool,
     /// The rules the records of the group's members are judged by: the group's link's
@@ -873,7 +874,7 @@ impl NextAsk {
     /// One is made.
     fn makes(&self) {
         let made = self.made().saturating_add(1).min(Self::PAUSES);
-        self.has(Self::MADES | Self::SET, false);
+        self.has(Self::MADES | Self::SET | Self::WANTED, false);
         self.has(made.saturating_mul(Self::MADE), true);
     }
 }
@@ -3372,11 +3373,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// multicast reassembly chain key ([`multicast_chain_key`]). `None` if
     /// no live peer is keyed there. The index is stable for the peer's
     /// lifetime; the caller aborts the slot's chains at eviction
-    /// ([`close_by_src`] / [`drop_by_src_evicting`] / [`sweep_with`]) so a
+    /// ([`close_by_src`] / [`drop_by_src`] / [`sweep_with`]) so a
     /// recycled index can never continue a dead peer's chain.
     ///
     /// [`close_by_src`]: MulticastDispatcher::close_by_src
-    /// [`drop_by_src_evicting`]: MulticastDispatcher::drop_by_src_evicting
+    /// [`drop_by_src`]: MulticastDispatcher::drop_by_src
     /// [`sweep_with`]: MulticastDispatcher::sweep_with
     pub fn peer_index_by_src(&self, src: SocketAddr) -> Option<usize> {
         self.find_by_src(src)
@@ -4997,17 +4998,13 @@ mod tests {
         assert!(same(&d));
         let _ = d.sweep(0);
         let _ = d.ingest_join(c, SRC_A, sn0_whatami(WhatAmI::Peer), 1_000);
-        assert_eq!(
-            by_row(&d).0,
-            [b, c],
-            "the new zid at A, past the row that remembers the one it replaced"
-        );
+        assert_eq!(by_row(&d).0, [c, b], "the new zid at A, in its row");
         assert!(same(&d), "CONTROL: the members' own");
-        // B was last heard at 0, A at 1_000: B's row is freed and the walk reads past it.
+        // B was last heard at 0, A at 1_000: no member stands in B's row, which the walk reads on past.
         assert_eq!(d.sweep(5_500), 1);
         let (ids, rows) = by_row(&d);
-        assert_eq!(ids, [c], "the member left, past B's free row");
-        assert!(rows >= 2, "the walk reached past the freed row: {rows}");
+        assert_eq!(ids, [c], "the member left");
+        assert!(rows >= 2, "the walk reached past the row of none: {rows}");
         assert!(same(&d));
     }
 
@@ -5843,10 +5840,10 @@ mod tests {
 
     /// A member that joins after the group's walk with a lease shorter than the time to the next
     /// due brings the due down to its own lapse, and is let go a lease after it was last heard:
-    /// B, held to 3 s and admitted at 5 s beside A, held to 9 s, is let go at 8.001 s, and a frame it sends after is read from no member. The
-    /// CONTROL is A, heard at 7 s, which stands. Turned red by an admission that leaves the due
-    /// where the walk before it put it (`MulticastDispatcher::hold_lapse`), under which B stood
-    /// and its frame was read until a judgment of the group's.
+    /// B, held to 3 s and admitted at 5 s beside A, held to 9 s, is let go at 8.001 s, and the next frame
+    /// it sends has it a member again. The CONTROL is A, heard at 7 s, which stands. Turned red by an
+    /// admission that leaves the due where the walk before it put it
+    /// (`MulticastDispatcher::hold_lapse`), under which B stood until a judgment of the group's.
     #[test]
     fn a_member_that_joins_after_a_walk_is_let_go_at_its_own_lease() {
         let mut d = running_dispatcher::<4>(10_000);
@@ -5865,15 +5862,12 @@ mod tests {
         assert_eq!(d.sweep(8_000), 0, "B was heard within its lease");
         assert_eq!(d.sweep(8_001), 1, "B");
         assert!(stands(&d, &ZID_A), "CONTROL");
+        assert!(!stands(&d, &ZID_B));
         assert_eq!(d.first_lapse_ms(), 16_001, "A's lapse");
-        assert!(
-            matches!(
-                d.admit_member_head(SRC_B, frame_head(true, 0), 8_002)
-                    .judged,
-                HeadIngest::UnknownPeer
-            ),
-            "a frame of B after its lapse is read from no member"
-        );
+        let back = d.admit_member_head(SRC_B, frame_head(true, 0), 8_002);
+        assert_eq!(back.judged.verdict(), Some(RxAdmit::Accept));
+        assert_eq!(back.arrived.map(|facts| facts.zid), Some(ZID_B));
+        assert!(stands(&d, &ZID_B));
     }
 
     /// One walk at the members' lease due lets go of the member whose lease lapsed and reads the
@@ -6283,8 +6277,9 @@ mod tests {
     }
 
     /// Each place a row changes hands moves the index of a grown table with it, named one by one:
-    /// an admission enters the member, a Close and a lease expiry take it out, a freed row taken by
-    /// another member answers for that member only, and the reset with the link empties it.
+    /// an admission enters the address, a Close takes it out, a freed row taken by another member answers
+    /// for that member only, a lease expiry leaves the address, at which its member may be heard again,
+    /// until its row is taken, and the reset with the link empties it.
     #[cfg(feature = "alloc")]
     #[test]
     fn the_src_index_follows_each_place_a_row_changes_hands() {
@@ -6316,9 +6311,17 @@ mod tests {
 
         // `b` was last heard at 0 and `c` at 1_000; the sweep is past `b`'s lease only.
         assert_eq!(d.sweep(5_500), 1);
-        assert_eq!(d.by_src.lookup(&b), Some(None), "a lease expiry");
-        assert_eq!(d.by_src.members(), Some(1));
+        assert_eq!(d.by_src.lookup(&b), Some(Some(1)), "a lease expiry");
+        assert_eq!(d.peer_index_by_src(b), None, "of a member no more");
+        assert_eq!(d.by_src.members(), Some(2));
         assert_eq!(d.active_peers(), 1);
+        for (n, row) in [(3, 2), (4, 3), (5, 1)] {
+            let src = member_src(n);
+            let admitted = d.ingest_join([n as u8 + 1].into(), src, sn0(), 5_500);
+            assert_eq!(admitted, JoinOutcome::Admitted, "{n}");
+            assert_eq!(d.by_src.lookup(&src), Some(Some(row)), "{n}");
+        }
+        assert_eq!(d.by_src.lookup(&b), Some(None), "its row taken");
 
         assert_eq!(d.stop(), RELEASE_LINK);
         assert_eq!(d.by_src.lookup(&c), Some(None), "the reset with the link");
@@ -6370,8 +6373,8 @@ mod tests {
         answers_as_a_scan(|| running_table::<2, SpareTable<4>>(config(), NoKeys));
     }
 
-    /// A member found by its address in a table `make` runs is, after each of any steps, the one a
-    /// scan of the rows finds, and the table counts the members that stand.
+    /// The row found by an address in a table `make` runs is, after each of any steps, the one a scan of
+    /// the rows finds, as is the member found there, and the table counts the members that stand.
     fn answers_as_a_scan<const N: usize, Grow: TableGrowth>(
         make: impl Fn() -> MulticastDispatcher<N, Grow>,
     ) {
@@ -6402,9 +6405,13 @@ mod tests {
                     }
                 }
                 for src in pool {
+                    let row = d.peers.iter().position(|peer| peer.matches_src(src));
+                    assert_eq!(d.ear_at(src), row, "round {round} step {step}: {src}");
+                    let stands = |row: &usize| d.peers.get(*row).is_some_and(PeerSlot::stands);
+                    let member = row.filter(stands);
                     assert_eq!(
                         d.find_by_src(src),
-                        d.peers.iter().position(|peer| peer.matches_src(src)),
+                        member,
                         "round {round} step {step}: {src}"
                     );
                 }

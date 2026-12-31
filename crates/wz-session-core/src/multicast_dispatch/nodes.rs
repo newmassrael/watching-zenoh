@@ -237,12 +237,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// When a time of the node of seat `home` comes next. An ask of it that is due by `now_ms` is noted,
-    /// which leaves behind the pause of the group's asks ([`Self::takes_ask`]).
+    /// which leaves behind the pause of the group's asks ([`Self::takes_ask`]); none ever is of a table
+    /// whose host keeps no member's declarations apart ([`MulticastConfig::scope_members`]).
     pub(super) fn node_due_ms(&self, home: usize, now_ms: u64) -> Option<u64> {
         let seat = self.seat(home)?;
         let mut due_ms = seat.node.due_ms(self.lease_of(seat), now_ms);
-        if self.asks_by(seat, now_ms) {
-            self.owes_join.next.has(NextAsk::WANTED, true);
+        if seat.node.due().0 == Due::Ask && !self.config.scope_members {
+            due_ms = None;
+        } else if self.asks_by(seat, now_ms) {
+            self.wants_ask();
             due_ms = None;
         }
         let times = [
@@ -910,10 +913,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             #[cfg(feature = "group-key-form")]
             self.naming.moved();
         }
+        let leaves = how == Departs::Leaves;
+        if lost.is_none() && !leaves {
+            // Its address fell already, which its node was told.
+            return none;
+        }
         let unshared = reason == MulticastPeerLostReason::CapabilitiesChanged;
         slot.falls(if unshared { Ear::Unshared } else { Ear::Fell });
         let beside = self.moves_from(row, PeerSlot::stands);
-        let leaves = how == Departs::Leaves;
         let duties = if beside || how == Departs::Moves {
             if let Some(seat) = self.seat(home) {
                 let many = self.rows_of(home).filter(|(_, slot)| slot.stands()).count() > 1;
@@ -1069,6 +1076,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.ask_ms.store(now_ms, Ordering::Relaxed);
         }
         due
+    }
+
+    /// The group is to be asked, after the pause since the last ask: a node is to be, or the ask that was
+    /// due found no room to leave by.
+    pub fn wants_ask(&self) {
+        self.owes_join.next.has(NextAsk::WANTED, true);
     }
 
     /// The group was asked, each node that was to be having been given so.
@@ -1228,7 +1241,8 @@ mod tests {
         let asked_ms = (1_000..1_000 + LEASE_MS).find(|now_ms| d.takes_ask(*now_ms, &own));
         let asked_ms = asked_ms.expect("within a lease");
         let (next, duties) = d.asks_node(0, asked_ms).expect("the node is to be asked");
-        assert_eq!((duties.sender, told(duties)), (tag, [Duty::SayAsk].into()));
+        assert_eq!(duties.sender, tag);
+        assert_eq!(told(duties), [Duty::LinesUnsure, Duty::SayAsk]);
         assert!(d.asks_node(next, asked_ms).is_none(), "the only node");
         d.note_asked(asked_ms);
         assert!(!d.takes_ask(asked_ms, &own), "asked just now");
@@ -1323,6 +1337,8 @@ mod tests {
             let until_ms = now_ms + LEASE_MS;
             while !d.takes_ask(now_ms, &own) {
                 now_ms += 1;
+                let _ = d.refresh_by_src(SRC_A, now_ms);
+                let _ = d.sweep(now_ms);
                 if now_ms > until_ms {
                     return false;
                 }
@@ -1356,7 +1372,7 @@ mod tests {
         let tag = d.sender_at(0);
         let elsewhere = joins(&mut d, (ZID_A, SRC_B), None, 1, 1_000);
         assert_eq!(elsewhere.outcome, JoinOutcome::Admitted);
-        assert_eq!(told(elsewhere.duties), [Duty::DoubtLifeAgain].to_vec());
+        assert_eq!(told(elsewhere.duties), [Duty::DoubtLife]);
         assert_eq!((d.active_peers(), d.members_met()), (2, 1));
         assert_eq!((d.sender_at(0), d.sender_at(1)), (tag, tag));
         assert_eq!(d.row_tagged(tag), Some(1), "met there last");
@@ -1504,7 +1520,7 @@ mod tests {
         let left = met.left.map(|lost| (lost.reason, lost.sender));
         assert_eq!(left, Some((MulticastPeerLostReason::Replaced, tag)));
         assert!(told(met.gone).is_empty() && told(met.taken).is_empty());
-        assert_eq!(told(met.duties), [Duty::DoubtLifeAgain]);
+        assert_eq!(told(met.duties), [Duty::DoubtLife]);
         assert_eq!((d.active_peers(), d.sender_at(0)), (1, tag));
         let other = joins(&mut d, (ZID_B, SRC_A), None, 0, 2_000);
         let full = JoinOutcome::Refused(JoinRefuse::PeerTableFull);
