@@ -32,3 +32,13 @@ mod text;
 pub(crate) mod values;
 #[cfg(feature = "open-table-tool")]
 mod write;
+
+use crate::result::{ZResult, Z_OK};
+
+/// `code`, what stating one thing of a config came to.
+fn taken(code: ZResult) -> Result<(), ZResult> {
+    match code {
+        Z_OK => Ok(()),
+        refused => Err(refused),
+    }
+}

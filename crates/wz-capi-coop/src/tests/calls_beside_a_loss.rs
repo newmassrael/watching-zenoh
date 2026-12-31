@@ -421,24 +421,17 @@ fn an_all_or_none_put_waits_for_the_read_that_drops_the_lost_link() {
     }
 }
 
-/// Have the read of `session` take the link it lost apart, whose far end `router` is, until the link
-/// is dropped: what a test runs inside a put's wait that holds nothing of the session.
+/// Have the read of `session` take the link it lost apart, whose far end `router` is, until its face
+/// is down, and mark `lost`: what a test runs inside a put's wait that holds nothing of the session.
+/// The link's stream may stay open past it, held by the wait that names it.
 #[cfg(not(wz_in_place))]
-fn lose_the_link(session: &IpEngine, router: StandIn, dropped: &Cell<bool>) {
+fn lose_the_link(session: &IpEngine, router: StandIn, lost: &Cell<bool>) {
     end_stream_beside(STAND_IN_AT);
     drop(router);
-    while !dropped.get() {
+    while session.faces_up() != 0 {
         let _ = wz_capi_port::SessionDrive::read(session, false);
     }
-}
-
-/// Mark `dropped` as `sim` drops the session's link.
-#[cfg(not(wz_in_place))]
-fn mark_the_drop(sim: &Sim) -> Rc<Cell<bool>> {
-    let dropped = Rc::new(Cell::new(false));
-    let mark = Rc::clone(&dropped);
-    sim.beside_the_link_drop(move || mark.set(true));
-    dropped
+    lost.set(true);
 }
 
 /// Where a test loses a put's link: within a wait of the put for the link's room, or in the pause of
@@ -467,18 +460,19 @@ fn answered_as_its_link_goes(
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine, _) = session_of(&sim, unsent);
-        let dropped = mark_the_drop(&sim);
+        let lost = Rc::new(Cell::new(false));
         sim.withhold_room(STAND_IN_AT);
         let session = engine.clone();
-        let lost = Rc::clone(&dropped);
+        let mark = Rc::clone(&lost);
         beside(
             &sim,
-            Box::new(move || lose_the_link(&session, router, &lost)),
+            Box::new(move || lose_the_link(&session, router, &mark)),
         );
         let put = (0..FILL)
             .map(|_| engine.publish_on_wire_all(KEY, &WireKey::literal(), payload, options))
-            .find(|_| dropped.get());
-        assert_eq!(put, Some(answer), "{unsent:?} (seed {seed:#x})");
+            .find(|_| lost.get());
+        let long = payload.len();
+        assert_eq!(put, Some(answer), "{unsent:?}, {long} B (seed {seed:#x})");
     });
 }
 

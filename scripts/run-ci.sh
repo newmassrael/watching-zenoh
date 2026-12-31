@@ -23087,10 +23087,11 @@ PY
     # the test makes in a network of its own. With `connectivity`, whose links say which address
     # each member is known by, and `config-policy` and `listen-in-background`, by which a session
     # opens before its group has a device, and `group-interface-auto`, by which one is left to the
-    # host. Serial, for the devices' names.
+    # host, and `log-sink`, by which a host that gives no notices is seen to be said so once.
+    # Serial, for the devices' names.
     wz_test_args wz-capi-pico group_device_returns
     _runci_leg a-pico-c-abi-session-follows-its-group-s-device -- _runci_guarded_test "M a pico C ABI session follows its group's device" \
-        cargo test -p wz-capi-pico --features connectivity,config-policy,group-interface-auto,listen-in-background "${WZ_TEST_ARGS[@]}" \
+        cargo test -p wz-capi-pico --features connectivity,config-policy,group-interface-auto,link-settings,listen-in-background,log-sink "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
     # A scout by a device the host has not, has down, or gives no descriptor to ask by: a link that
     # did not open, its cause in the thread's record (`call-cause`), and not a wrong locator; and one

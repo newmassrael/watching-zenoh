@@ -9,8 +9,9 @@
 //! one plan, [`GroupSockets::laid`]) and Winsock's (`windows::group::WindowsGroupTransport`). It has the shape zenoh gives a
 //! multicast link (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
 //! `let ucast_sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))`): TWO sockets,
-//! a RECEIVER bound to the wildcard address on the group's port so that it can share the port with
-//! every other member on this host ([`MulticastSocket::bind_shared`]) and joined to the group, and
+//! a RECEIVER on the group's port, which it can share with every other member on this host
+//! ([`MulticastSocket::bind_shared`]), joined to the group and bound to it where the host binds one
+//! (`multicast::Plan::link_bind_addr`) and to the wildcard address elsewhere, and
 //! a SENDER of its own on a port the system picks, so the source a peer sees names this member and
 //! no other, even when two members live on one host. One socket for both, as the Zephyr and lwIP
 //! transports have, would send every member of a host from the group's port.

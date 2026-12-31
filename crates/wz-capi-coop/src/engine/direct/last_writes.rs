@@ -316,6 +316,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             &pump.notes(),
                         );
                         if !(self.program_drives() && pump.by_the_program()) {
+                            #[cfg(all(test, feature = "multicast-send-hold"))]
+                            (self.takes.group_leave_waits).fetch_add(1, Ordering::Relaxed);
                             let waits = pump.waits_for_room(self.place_turn().key());
                             waiting = waiting.saturating_add(usize::from(waits));
                         }
