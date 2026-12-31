@@ -164,8 +164,8 @@ struct Node {
     /// those it holds as it is asked so, and the end of its answer ends the rest. An ask on the key of
     /// a subscriber has another form, and shows nothing of this one.
     shows: bool,
-    /// The keys of the tokens it took back where the session did not hear, never having shown so: its
-    /// answer is that of a node that says none as it is asked, whose tokens stand until its life ends.
+    /// The keys of the tokens it took back where the session did not hear, or held in a life before that
+    /// one of its is not told from, never having shown so: its answer is that of a node that says none as it is asked, whose tokens stand until its life ends.
     kept: [bool; 2],
 }
 
@@ -444,7 +444,18 @@ impl Group {
         match does {
             Does::Opens { node, at, again } => {
                 let hidden = self.opens_hidden(node, at);
+                // It states the number the session waits for from there: nothing says of it that the
+                // life it had is over.
+                let alike = self.owner(at) == Some(node) && self.waits_for(at) == 0;
+                let reads = self.reads;
                 let opened = &mut self.nodes[node];
+                opened.shows &= alike;
+                opened.kept = opened.kept.map(|kept| kept && alike);
+                if again && alike && !reads && !opened.shows {
+                    for (_, key) in &opened.tokens {
+                        opened.kept[*key] = true;
+                    }
+                }
                 opened.hidden = hidden;
                 opened.at = Some(at);
                 opened.next = 0;
@@ -458,8 +469,6 @@ impl Group {
                 opened.before = opened.heard.clone();
                 opened.let_go.clear();
                 opened.untold = false;
-                opened.shows = false;
-                opened.kept = [false; 2];
                 self.joins(node, 0);
                 for (id, key) in self.nodes[node].tokens.clone() {
                     self.says(node, id, key, None);
