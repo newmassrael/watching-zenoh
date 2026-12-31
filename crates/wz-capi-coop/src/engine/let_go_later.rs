@@ -123,7 +123,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .waits()
             .between_calls(&mut |still| self.standing.0.take_left(still));
         let left = lock(&self.let_go_later).take();
-        self.deliveries.within(|| {
+        self.deliveries.within_apart(|| {
             for one in left {
                 match one {
                     LetGoLater::Row(row, word) => {

@@ -6550,14 +6550,26 @@ pub(super) fn member_tag(row: usize) -> Option<u64> {
 #[cfg(feature = "liveliness")]
 #[cold]
 fn may_leave(table: &MemberTable, holds: impl Fn(u64, bool) -> bool) -> bool {
-    let shy = |after: Option<usize>| table.next_shy(after.map_or(0, |row| row.wrapping_add(1)));
-    let mut shy = core::iter::successors(shy(None), |row| shy(Some(*row)));
+    // Each walk asks for its first and its next at one place, so what it asks is compiled once.
+    let mut from = 0;
+    let mut shy = core::iter::from_fn(|| {
+        let row = table.next_shy(from)?;
+        from = row.wrapping_add(1);
+        Some(row)
+    });
     shy.any(|row| {
+        // The member's own row, then those its node stands at beside it: its token may be one its
+        // node said at another of its addresses.
+        let mut last = None;
+        let mut rows = core::iter::from_fn(|| {
+            last = match last {
+                None => Some(row),
+                Some(at) => table.row_beside(row, Some(at).filter(|at| *at != row)),
+            };
+            last
+        });
         let holds = |at| member_tag(at).is_some_and(|member| holds(member, table.gapped_at(row)));
-        // Its token may be one its node said at another of its addresses.
-        let beside = |at: Option<usize>| table.row_beside(row, at);
-        let mut others = core::iter::successors(beside(None), |at| beside(Some(*at)));
-        table.may_have_said_at(row) || !(holds(row) || others.any(holds))
+        table.may_have_said_at(row) || !rows.any(holds)
     })
 }
 

@@ -5190,15 +5190,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     for DirectSink<'_, L, C, Abi>
 {
     #[cfg(feature = "declare")]
-    #[cold]
-    #[inline(never)]
-    fn late_key(&mut self, record: InPlaceRecord<'_, '_>) {
-        let Some((id, true)) = record.lent_declare().and_then(LentDeclare::numbered_key) else {
-            return;
-        };
-        if self.knows_number(id) == Some(false) {
-            self.record(record);
-        }
+    fn takes_late_key(&mut self, id: ExprId) -> bool {
+        self.knows_number(id) == Some(false)
     }
 
     fn event(&mut self, event: IterationEvent<'_, '_>) {
