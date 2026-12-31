@@ -761,7 +761,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use wz_host_test_support::program_storage::{lies_in_what_it_was_told, ProgramStorage};
+    use wz_host_test_support::program_storage::{lies_in_what_it_was_told_or, ProgramStorage};
 
     /// A link refused for a session whose every row holds one answers the code of a table that
     /// is full, apart from a link's queue that is. Turned red by a map that reads the two alike.
@@ -860,7 +860,7 @@ mod tests {
             }
         };
         // SAFETY: every transport made is dropped before the call returns.
-        unsafe { lies_in_what_it_was_told(wz_capi_c_transport_storage_size, Z_EINVAL, lay) };
+        unsafe { lies_in_what_it_was_told_or(wz_capi_c_transport_storage_size, Z_EINVAL, lay) };
         assert_eq!((made, refused), (16, 16));
         assert_eq!(drops.load(Ordering::SeqCst), made);
         // SAFETY: a null count is the case under test.

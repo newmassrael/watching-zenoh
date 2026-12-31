@@ -286,13 +286,25 @@ impl LentStorage {
 /// # Safety
 /// `lay` keeps nothing in the storage past its return.
 #[track_caller]
-pub unsafe fn lies_in_what_it_was_told(
+pub unsafe fn lies_in_what_it_was_told(size: SizeCall, lay: impl FnMut(*mut c_void, usize) -> i8) {
+    // SAFETY: the caller's.
+    unsafe { lies_in_what_it_was_told_or(size, SHORT, lay) };
+}
+
+/// [`lies_in_what_it_was_told`] of an ABI whose doors answer `short` to storage a byte too short: the
+/// two families number an invalid argument apart.
+///
+/// # Safety
+/// As [`lies_in_what_it_was_told`]'s.
+#[track_caller]
+pub unsafe fn lies_in_what_it_was_told_or(
     size: SizeCall,
+    short: i8,
     mut lay: impl FnMut(*mut c_void, usize) -> i8,
 ) {
     for from in 0..LINE {
         let storage = ProgramStorage::starting(size, from);
-        assert_eq!(lay(storage.at(), storage.bytes() - 1), SHORT, "from {from}");
+        assert_eq!(lay(storage.at(), storage.bytes() - 1), short, "from {from}");
         // SAFETY: the caller's: a refused call made nothing.
         let untouched = unsafe { storage.is_untouched() };
         assert!(untouched, "a refused call writes nothing, from {from}");
