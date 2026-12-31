@@ -190,6 +190,8 @@ pub(crate) struct Script {
     telling: AtomicBool,
     /// The nodes that gave all of their answer to each get that is out.
     answered: Mutex<Vec<SessionZid>>,
+    /// The nodes a get that is out waits for.
+    owing: Mutex<Vec<SessionZid>>,
     /// Whether each cancellation of an owner's gets was asked to wait, in order.
     cancels: Mutex<Vec<bool>>,
     /// What was declared and retracted, in order.
@@ -968,7 +970,11 @@ impl wz_capi_port::SessionApi for Script {
         }
     }
 
-    fn node_answered(&self, _: wz_capi_port::GetsOwner, node: &[u8], _: u32) -> bool {
+    fn node_answered(&self, _: wz_capi_port::GetsOwner, node: &[u8], since: Option<u32>) -> bool {
+        if since.is_none() {
+            let owing = self.owing.lock().unwrap();
+            return !owing.iter().any(|one| one.as_slice() == node);
+        }
         let answered = self.answered.lock().unwrap();
         answered.iter().any(|one| one.as_slice() == node)
     }
@@ -4405,6 +4411,72 @@ fn no_numbers_of_another_take_back_the_count_of_a_silent_node() {
             live(&sample(6, 16).record());
             assert_eq!(*delivered.lock().unwrap(), [13, 14, 15, 16]);
             assert_eq!(losses.load(Ordering::SeqCst), lost, "{left:?}");
+        });
+    }
+}
+
+/// A node that went before it was heard to the end is counted beside one that answered, whose numbers do
+/// not take it back; and one that went with a part of its own answer heard is counted no more once its
+/// numbers go on, as it is back. Turned red by a history cut from its node that is counted as one numbers
+/// tell of (`count_gone`), or by one counted for good whoever it came of.
+#[cfg(feature = "link-history-gate")]
+#[test]
+fn no_numbers_of_another_take_back_the_count_of_a_node_that_went() {
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let late: &[LegLeft] = &[LegLeft::Gone];
+    for (end, left) in [(GetOutcome::CUT, &[][..]), (GetOutcome::TIMED_OUT, late)] {
+        for stays in [true, false] {
+            let case = format!("{end:?}, the one that answered stays {stays}");
+            counting_where_silent((64 * 1024, 0), &options, |script, delivered, losses| {
+                let mut live = script.callback(0);
+                script.time_comes(1_000);
+                if stays {
+                    script.peers.lock().unwrap().push(named(2).unwrap());
+                }
+                (0..3).for_each(|sn| script.reply(0, 0, &reply(sn, 10 + sn as u8)));
+                script.end_with(0, 0, end, left);
+                for get in script.gets_out().collect::<Vec<_>>() {
+                    script.answer_leg(get, 0);
+                }
+                script.time_comes(1_000 + get_timeout());
+                tell_room(script, true);
+                assert_eq!(losses.load(Ordering::SeqCst), 1, "CONTROL: {case}");
+                live(&sample(3, 13).record());
+                assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 13], "{case}");
+                assert_eq!(losses.load(Ordering::SeqCst), u64::from(stays), "{case}");
+            });
+        }
+    }
+}
+
+/// A node whose answer never came is counted once the time of a history is over that was asked again as
+/// it fell silent, though its engine waits on for the one that answers, and no number of that one's takes
+/// it back. The CONTROL is the one that answered, its end alone lost. Turned red by gets given up for
+/// silent whose nodes nobody asks about (`owing`).
+#[cfg(feature = "link-history-gate")]
+#[test]
+fn a_silent_node_is_counted_as_the_gets_that_wait_for_it_are_given_up() {
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    for (owes, lost) in [(2, 0), (4, 1)] {
+        let room = (64 * 1024, SILENCE as u32);
+        counting_where_silent(room, &options, |script, delivered, losses| {
+            (script.peers.lock().unwrap()).extend([2, 4].map(|zid| named(zid).unwrap()));
+            script.owing.lock().unwrap().push(named(owes).unwrap());
+            (0..3).for_each(|sn| script.reply(0, 0, &reply(sn, 10 + sn as u8)));
+            let over = get_timeout();
+            (1..)
+                .map(|nth| nth * SILENCE)
+                .take_while(|&now| now < over)
+                .for_each(|now| silence_comes(script, now));
+            assert!(script.get_count() > 1, "CONTROL: asked again");
+            assert_eq!(losses.load(Ordering::SeqCst), 0, "CONTROL: {owes}");
+            // Its gets are out still, as an engine has them that waits for one that speaks.
+            script.now.store(over, Ordering::SeqCst);
+            tell_room(script, false);
+            script.callback(0)(&sample(3, 13).record());
+            script.time_comes(2 * over);
+            assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 13], "{owes}");
+            assert_eq!(losses.load(Ordering::SeqCst), lost, "{owes} owes");
         });
     }
 }

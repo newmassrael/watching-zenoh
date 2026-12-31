@@ -1166,11 +1166,12 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// (`QueryAsk::owner`), each of its replies handed, while other nodes still owe theirs: what lets a
     /// machine that asked every node hand on what that node's publishers put, however long another says
     /// nothing. A node the session reached since [`Self::nodes_came`] answered `since` was not asked by
-    /// what was asked then, and did not. Where it answers later than this is asked, the machines held as
+    /// what was asked then, and did not; with no `since` one that was asked nothing owes nothing, so the
+    /// answer is whether no get of `owner` waits for that node. Where it answers later than this is asked, the machines held as
     /// columns are told, as of room for a get ([`crate::column::Entry::GetRoom`]). The provided answer is
     /// no, for an engine that does not tell one node's answer from another's: its machine waits for the
     /// get's end.
-    fn node_answered(&self, owner: crate::GetsOwner, node: &[u8], since: u32) -> bool {
+    fn node_answered(&self, owner: crate::GetsOwner, node: &[u8], since: Option<u32>) -> bool {
         let _ = (owner, node, since);
         false
     }

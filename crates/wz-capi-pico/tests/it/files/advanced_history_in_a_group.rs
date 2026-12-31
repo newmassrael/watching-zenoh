@@ -153,12 +153,13 @@ unsafe fn put(publisher: &ze_owned_advanced_publisher_t, at: usize) {
     );
 }
 
-/// A subscriber of `node` that asks for what was put before it, which `told` is told.
-unsafe fn late(node: &Node, told: &Told) -> ze_owned_advanced_subscriber_t {
+/// A subscriber of `node` that asks for what was put before it, each question over in `limit_ms`, which
+/// `told` is told.
+unsafe fn late(node: &Node, told: &Told, limit_ms: u64) -> ze_owned_advanced_subscriber_t {
     let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
     ze_advanced_subscriber_options_default(&mut options);
     options.history.is_enabled = true;
-    options.query_timeout_ms = TIMEOUT_MS;
+    options.query_timeout_ms = limit_ms;
     let mut closure = std::mem::zeroed();
     let context = std::ptr::from_ref(told).cast_mut().cast();
     let made = z_closure_sample(&mut closure, Some(on_sample), None, context);
@@ -199,8 +200,8 @@ fn asked_late(paced: bool, keeps: usize) -> (Vec<Vec<usize>>, Vec<usize>) {
                 .iter()
                 .all(|node| crate::group_peers::members(node).len() == 1)
         });
-        let mut subscriber = late(&asks, &told);
-        world.for_ms(5_000);
+        let mut subscriber = late(&asks, &told, TIMEOUT_MS);
+        world.for_ms(TIMEOUT_MS);
 
         let sent = streams.sent_by(serving);
         let answers = sent[live..].iter().map(|sent| values_in(sent));
@@ -244,8 +245,9 @@ unsafe extern "C" fn ends(_: *const z_loaned_query_t, kept: *mut c_void) {
 
 /// What a member that came late heard of one whose cache keeps so many numbered values and that puts
 /// two more once the history's time is over, and how many it counts lost: another does `beside` with each
-/// question, and one more comes to the group while the first is out where `joins`.
-fn beside_another(beside: Beside, joins: bool) -> (Vec<usize>, u32) {
+/// question, each over in `limit_ms`, and one more comes to the group while the first is out where
+/// `joins`.
+fn beside_another(beside: Beside, joins: bool, limit_ms: u64) -> (Vec<usize>, u32) {
     let (told, kept) = (Told::default(), Kept::default());
     let world = World::new();
     let streams = Streams::new();
@@ -278,13 +280,13 @@ fn beside_another(beside: Beside, joins: bool) -> (Vec<usize>, u32) {
             (nodes.iter()).all(|node| crate::group_peers::members(node).len() == others)
         };
         world.until("the members to meet", || met(&[&holds, &silent, &asks]));
-        let mut subscriber = late(&asks, &told);
+        let mut subscriber = late(&asks, &told, limit_ms);
         world.until("the other to be asked", || {
             let kept = kept.lock().unwrap();
             kept.0.len() + kept.1 != 0
         });
         let later = joins.then(|| member(&world, &streams, false));
-        world.for_ms(3 * TIMEOUT_MS);
+        world.for_ms(3 * limit_ms);
         for at in HELD..HELD + 2 {
             put(&publisher, at);
             world.for_ms(100);
@@ -320,20 +322,22 @@ fn beside_another(beside: Beside, joins: bool) -> (Vec<usize>, u32) {
 /// short, though the numbers of another's tell that nothing of that one's is missing, and whoever comes to
 /// the group meanwhile, who was asked nothing. The CONTROL is a member that ends each question: none is
 /// counted. Turned red by a group's leg that names nobody
-/// (`Session::tell_legs`), by a member that said its Final or came since named as silent, and by one
+/// (`Session::tell_legs`) as a question ends that no silence is shorter than, by questions given up for
+/// silent that name nobody, by a member that said its Final or came since named as silent, and by one
 /// counted as the node of the numbers that came.
 #[test]
 fn a_member_that_keeps_the_question_is_counted_beside_one_that_answers() {
     let _program = crate::programs::admit();
     let mut wrong = Vec::new();
-    for joins in [false, true] {
+    let runs = [(false, 500), (false, TIMEOUT_MS), (true, TIMEOUT_MS)];
+    for (joins, limit_ms) in runs {
         for beside in [Beside::Ends, Beside::Keeps] {
-            let (heard, lost) = beside_another(beside, joins);
+            let (heard, lost) = beside_another(beside, joins, limit_ms);
             let whole: Vec<usize> = (0..HELD + 2).collect();
             let expected = u32::from(beside == Beside::Keeps);
             if (&heard, lost) != (&whole, expected) {
                 wrong.push(format!(
-                    "{beside:?}, joins {joins}: {heard:?}, {lost} not {expected}"
+                    "{beside:?}, joins {joins}, {limit_ms} ms: {heard:?}, {lost} not {expected}"
                 ));
             }
         }

@@ -5684,20 +5684,24 @@ impl State {
         Some(instant(by, now_ms))
     }
 
-    /// Count the history that was cut short once the time of it is come at `now_ms`, or, by `room`'s
-    /// word, no node comes any more. The answer is the millisecond the subscriber is to be told by of
-    /// what waits for a node yet, as its engine tells once, and the end of any get may be what it told
-    /// of. None where nothing does.
+    /// Whether the history that was cut short is to be counted: once the time of it is come at
+    /// `now_ms`, or, by `room`'s word, no node comes any more. One that is not over is noted again.
     #[cfg(feature = "engine-host")]
-    pub(super) fn wait_ends(&mut self, now_ms: u64, room: RoomWord) -> Option<u64> {
-        if self.unheard.has(Self::CUT) {
-            let by = self.cut_by;
-            if room == RoomWord::Over || is_come(by, now_ms) {
-                self.count_unheard();
-            } else {
-                self.note_owed(by);
-            }
+    pub(super) fn cut_ends(&mut self, now_ms: u64, room: RoomWord) -> bool {
+        if !self.unheard.has(Self::CUT) {
+            return false;
         }
+        let over = room == RoomWord::Over || is_come(self.cut_by, now_ms);
+        if !over {
+            self.note_owed(self.cut_by);
+        }
+        over
+    }
+
+    /// The millisecond the subscriber is to be told by of what waits for a node yet, as its engine tells
+    /// once, and the end of any get may be what it told of. None where nothing does.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn wait_ends(&self, now_ms: u64) -> Option<u64> {
         let by = self
             .recoveries_owed
             .filter(|_| self.marks.has(Self::AWAITS_NODE))?;

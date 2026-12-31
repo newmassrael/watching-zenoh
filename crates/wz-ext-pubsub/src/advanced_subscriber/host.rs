@@ -64,9 +64,9 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 
 use wz_capi_port::column::{Column, ColumnLife, Entry, Job, JobOut, OwnerTurn, Side};
 use wz_capi_port::{
-    each_peer, Comers, EngineHolder, EntityRow, GetOutcome, LegLeft, LegsLeft, ListenerAsk,
-    MadeLiveliness, MadeReply, MadeSample, NextNode, Refusal, Retraction, SessionApi, ShortOf,
-    Tick, TickerId, Tickers, WireKey,
+    each_known_node, each_peer, Comers, EngineHolder, EntityRow, GetOutcome, KnownNode, LegLeft,
+    LegsLeft, ListenerAsk, MadeLiveliness, MadeReply, MadeSample, NextNode, PeerIdentity, Refusal,
+    Retraction, SessionApi, ShortOf, Tick, TickerId, Tickers, WireKey,
 };
 #[cfg(any(test, feature = "cache-heap"))]
 use wz_heap::Block;
@@ -2965,13 +2965,16 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
             hand_run(shared, run, None, now);
         },
         Some(EverySilent::Over) => {
+            let engine = E::upgrade(&shared.engine);
+            let mut owing = engine.as_ref().map(|engine| owing(shared, engine));
+            let mut left = || owing.as_mut().and_then(|owing| owing());
             // SAFETY: the caller's.
             unsafe {
                 get_ended(
                     shared,
                     Finish::History,
                     GetOutcome::TIMED_OUT,
-                    LegsLeft::none(),
+                    LegsLeft::new(&mut left),
                     now,
                 )
             };
@@ -2981,7 +2984,10 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
     if let Some(engine) = E::upgrade(&shared.engine) {
         // SAFETY: the caller's.
         unsafe {
-            if let Some(by) = decide(shared, |state| state.wait_ends(now, told)) {
+            if decide(shared, |state| state.cut_ends(now, told)) {
+                count_gone(shared);
+            }
+            if let Some(by) = decide(shared, |state| state.wait_ends(now)) {
                 // A node that came meanwhile is told of already.
                 let _ = engine.awaits_node_after(engine.nodes_came(), Some(by));
             }
@@ -3146,11 +3152,39 @@ unsafe fn read_left<E: SubscriberHost>(
                 // SAFETY: the caller's.
                 unsafe { count_silent(shared, finish, node) };
             }
-            LegLeft::Gone if every || !timed_out => read.gone = true,
+            LegLeft::Gone if !timed_out => read.gone = true,
+            // SAFETY: the caller's.
+            LegLeft::Gone => unsafe { count_gone(shared) },
             _ => read.unnamed = true,
         }
     }
     read
+}
+
+/// The legs the gets of `shared` that are out wait for, one a call, as the end of each would say them
+/// (`Entry::GetEnd`): the nodes `engine` reaches, and its own, that owe one its answer, or where none
+/// does the one that is reached no more.
+fn owing<'a, E: SubscriberHost>(
+    shared: &'a Shared<E>,
+    engine: &'a E,
+) -> impl FnMut() -> Option<LegLeft> + 'a {
+    let (mut peers, mut member) = (Some(0), None);
+    let (mut own, mut over) = (Some(engine.session_zid()), false);
+    move || loop {
+        let peer = peers.and_then(|from| engine.next_peer(from));
+        peers = peer.and_then(|(key, _)| key.checked_add(1));
+        let node = peer.map(|(_, peer)| peer.zid).or_else(|| {
+            member = Some(engine.next_group_member(member)?);
+            member
+        });
+        let Some(node) = node.or_else(|| own.take()) else {
+            return (!core::mem::replace(&mut over, true)).then_some(LegLeft::Gone);
+        };
+        if !engine.node_answered(shared.gets_owner(), node.as_slice(), None) {
+            over = true;
+            return Some(LegLeft::Silent(Some(node)));
+        }
+    }
 }
 
 /// The get of `finish` ran out of its time with nothing heard to the end of `node`: its history is
@@ -3196,6 +3230,39 @@ unsafe fn count_silent<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, no
         }
     }
     let count = if came {
+        State::count_unheard
+    } else {
+        State::count_silent
+    };
+    // SAFETY: the caller's.
+    unsafe { decide(shared, count) };
+}
+
+/// The history of a node that went before it was heard to the end is counted one that came short: of a
+/// node nothing came of ([`State::count_silent`]), but where something came of one that is reached no
+/// more, which it may be and whose numbers tell once it is back.
+///
+/// # Safety
+/// As [`decide`]'s.
+#[cold]
+unsafe fn count_gone<E: SubscriberHost>(shared: &Shared<E>) {
+    let Some(engine) = E::upgrade(&shared.engine) else {
+        return;
+    };
+    let own = engine.session_zid();
+    let (mut from, mut went) = (0, false);
+    // SAFETY: the caller's.
+    while let Some((source, _)) =
+        unsafe { decide(shared, |state| state.next_come(&mut from, own.as_slice())) }
+    {
+        let mut reached = source.node() == own.as_slice();
+        each_known_node(&*engine, |node| {
+            let (KnownNode::Peer(PeerIdentity { zid, .. }) | KnownNode::GroupMember(zid)) = node;
+            reached |= names_node(source.node(), zid.as_slice());
+        });
+        went |= !reached;
+    }
+    let count = if went {
         State::count_unheard
     } else {
         State::count_silent
@@ -3543,7 +3610,7 @@ unsafe fn hear_nodes<E: SubscriberHost>(shared: &Shared<E>, now: u64) {
         let Some(engine) = E::upgrade(&shared.engine) else {
             return;
         };
-        if engine.node_answered(shared.gets_owner(), source.node(), nodes) {
+        if engine.node_answered(shared.gets_owner(), source.node(), Some(nodes)) {
             // SAFETY: the caller's.
             unsafe {
                 let run = decide(shared, |state| state.node_answered(tag));

@@ -100,6 +100,8 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     pub asked: F::GetLegs,
     #[cfg(feature = "reply-loss-marks")]
     pub unasked: F::GetLegs,
+    #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+    pub(super) members: super::get_row::MembersAsked,
     /// What it held back, lent whole to hand before that reply and given back after, with no
     /// lock on the tables
     /// ([`HeldLentChain::give_back`](crate::reply_hold::HeldLentChain::give_back)): none of a get
@@ -137,6 +139,18 @@ impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
     pub fn left_legs(&self) -> bool {
         use crate::get_legs::LegColumn;
         self.end.hands() && !(self.asked.is_empty() && self.unasked.is_empty())
+    }
+
+    /// Whether `node`, the member of the group at place `at` whose records are handed under the tag
+    /// `sender`, owes the get its Final, by the members that stood as it was taken: `None` where the
+    /// row told that member apart from no other.
+    #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+    pub fn owes_member(&self, at: usize, sender: u64, node: &[u8]) -> Option<bool> {
+        use crate::get_legs::LegColumn;
+        if !self.asked.is_first_group(at) {
+            return None;
+        }
+        self.members.owes(sender, node)
     }
 
     /// Whether a reply is handed with its timestamp, as its row answered it.
@@ -194,6 +208,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             (asked, unasked)
         };
+        #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+        let members = row.members_asked();
         let (end, short) = (row.fate(), row.short());
         let expose = row.shows_time();
         let told = end.cut_short() && ender.tells_cut();
@@ -232,6 +248,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             asked,
             #[cfg(feature = "reply-loss-marks")]
             unasked,
+            #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+            members,
             #[cfg(feature = "storage-profile")]
             held,
             #[cfg(not(feature = "storage-profile"))]

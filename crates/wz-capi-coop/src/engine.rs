@@ -33399,7 +33399,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         owner: wz_capi_port::GetsOwner,
         node: &[u8],
-        since: u32,
+        since: Option<u32>,
     ) -> bool {
         use wz_session_core::peer_target::names_node;
         use wz_session_core::session_tables::FaceHeard;
@@ -33434,8 +33434,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // The count wraps, so a node came after another where it is less than half of it on.
             let count = place.facts.came(wz_capi_port::Comers::Later);
-            let after = count.wrapping_sub(since);
-            let asked = count != 0 && (after == 0 || after > u32::MAX / 2);
+            let asked = since.is_none_or(|since| {
+                let after = count.wrapping_sub(since);
+                count != 0 && (after == 0 || after > u32::MAX / 2)
+            });
             heard = Some(if asked {
                 tables_mut(&mut core.app).heard_of_face(owner, at, LINK)
             } else {
@@ -33457,7 +33459,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !names_node(member.zid.as_slice(), node) {
                     continue;
                 }
-                let every_one_asked = core.engine.get_room.nodes_came() == since;
+                let every_one_asked =
+                    since.is_none_or(|since| core.engine.get_room.nodes_came() == since);
                 let tag = group::member_tag(row).filter(|_| every_one_asked);
                 heard = Some(tag.map_or(FaceHeard::InPart, |tag| {
                     tables_mut(&mut core.app).heard_of_face(owner, group.at(), tag)
@@ -33473,6 +33476,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = (owner, node, names_node);
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let _ = since;
+        if since.is_none() {
+            return heard != Some(FaceHeard::InPart);
+        }
         if heard == Some(FaceHeard::BehindACall) {
             core.engine.get_room.awaits_call();
         }
@@ -35000,7 +35006,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(all(feature = "advanced", feature = "query"))]
     #[inline(always)]
-    fn node_answered(&self, owner: wz_capi_port::GetsOwner, node: &[u8], since: u32) -> bool {
+    fn node_answered(
+        &self,
+        owner: wz_capi_port::GetsOwner,
+        node: &[u8],
+        since: Option<u32>,
+    ) -> bool {
         Session::node_answered(self, owner, node, since)
     }
 

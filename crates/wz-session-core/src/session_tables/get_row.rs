@@ -441,12 +441,22 @@ impl MembersOver {
         }
     }
 
-    /// Whether the member tagged `sender` was noted. Gated as its reader
-    /// ([`GetRow::owes_from`]) is.
-    #[cfg(any(feature = "storage-profile", all(test, feature = "group-key-form")))]
+    /// Whether the member tagged `sender` was noted. Gated as its readers
+    /// ([`GetRow::owes_from`], [`MembersAsked::owes`]) are.
+    #[cfg(any(
+        feature = "storage-profile",
+        feature = "reply-loss-marks",
+        all(test, feature = "group-key-form")
+    ))]
     pub(super) fn has(self, sender: u64) -> bool {
         let (byte, bit) = Self::at(sender);
         self.0.get(byte).is_some_and(|rows| rows & bit != 0)
+    }
+
+    /// Whether the member tagged `sender` has a bit.
+    #[cfg(feature = "reply-loss-marks")]
+    fn tells(sender: u64) -> bool {
+        Self::at(sender).0 < MEMBERS_OVER_BYTES
     }
 
     /// Where the bit of the member tagged `sender` lies: past the bits for a tag that has none.
@@ -455,6 +465,32 @@ impl MembersOver {
         let row = row.map(usize::try_from);
         let row = row.and_then(Result::ok).unwrap_or(usize::MAX);
         (row / 8, 1 << (row % 8))
+    }
+}
+
+/// Which members of a group a get asked and which of them owe it nothing more, of a get taken out of
+/// its row ([`super::TakenGet::owes_member`]).
+#[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+#[derive(Clone, Copy)]
+pub(super) struct MembersAsked {
+    over: MembersOver,
+    #[cfg(feature = "addressed-gets")]
+    answerer: Option<crate::session_zid::SessionZid>,
+}
+
+#[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+impl MembersAsked {
+    /// Whether the member `node`, tagged `sender`, owes its Final: `None` for one with no bit.
+    pub(super) fn owes(&self, sender: u64, node: &[u8]) -> Option<bool> {
+        #[cfg(feature = "addressed-gets")]
+        if (self.answerer.as_ref())
+            .is_some_and(|only| !crate::peer_target::names_node(only.as_slice(), node))
+        {
+            return Some(false);
+        }
+        #[cfg(not(feature = "addressed-gets"))]
+        let _ = node;
+        MembersOver::tells(sender).then(|| !self.over.has(sender))
     }
 }
 
@@ -615,6 +651,16 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             false
         };
         !over && self.owed.owes(at)
+    }
+
+    /// What a taker of the get reads of a group's members once the row went.
+    #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+    pub(super) fn members_asked(&self) -> MembersAsked {
+        MembersAsked {
+            over: self.members_over,
+            #[cfg(feature = "addressed-gets")]
+            answerer: self.answerer,
+        }
     }
 
     /// Whether a reply or a Final that came from `member`, the member of a group that sent it, is
