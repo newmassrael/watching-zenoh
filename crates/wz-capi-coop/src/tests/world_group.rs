@@ -1048,6 +1048,7 @@ fn a_put_that_waits_for_its_group_has_the_interface_asked_for_once() {
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
+    use wz_session_core::session_init_params::TxQueueConf;
 
     use super::sim::{each_seed, SESSION_HOST};
 
@@ -1059,7 +1060,7 @@ fn a_put_that_waits_for_its_group_has_the_interface_asked_for_once() {
         let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
         let waits = |config: &mut crate::tests::Stated| {
             config.groups[0].profile.lease_ms = 60_000;
-            config.tx_queue = crate::TxQueueConf {
+            config.tx_queue = TxQueueConf {
                 wait_before_close_us: WAIT_US,
                 no_progress_us: None,
                 ..client_config().tx_queue
