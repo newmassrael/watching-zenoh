@@ -5178,7 +5178,7 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
 /// of it, so what its peer holds is read through its Interests ([`Replays::held_by_peer`]).
 #[cfg(feature = "interest-answer")]
 fn told_as_asked(asks: bool, facts: Option<&super::UpFacts>) -> bool {
-    asks && facts.is_some_and(|facts| facts.client_south)
+    asks && facts.is_some_and(|facts| facts.asked.is_client_south())
 }
 
 /// A change of the declarations offered a face's link, by the writer of what a face is owed

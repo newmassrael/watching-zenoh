@@ -550,6 +550,42 @@ fn a_refused_table_leaves_no_session_and_lets_go_of_the_declarations() {
     }
 }
 
+/// A refused open is one failure of the thread's, whether the table is refused or the config it states,
+/// and tells the reason the open told. Turned red by a call the open makes that is counted beside it,
+/// or by a reason the letting go of what the open was handed forgets.
+#[cfg(all(feature = "call-cause", feature = "shared-key-ids"))]
+#[test]
+fn a_refused_open_from_a_table_is_told_once() {
+    use wz_session_core::link::LinkCauseKind;
+    let later = table_as(FORMAT + 1, own_digest(), 0, &[]);
+    let form = joined(&[text("key-wire-form"), text("shared")]);
+    let without_ids = table(&[part(2, &[form])]);
+    for (table, code, kind) in [
+        (&later, ZEXT_ERR_UNSUPPORTED, None),
+        (&without_ids, Z_EINVAL, Some(LinkCauseKind::Config)),
+    ] {
+        wz_session_core::write_failure::in_callback(|| {
+            let none = core::ptr::null();
+            let at = table.as_ptr().cast::<zext_open_table_t>();
+            let len = core::mem::size_of_val(table.as_slice());
+            // SAFETY: a table of as many bytes, a session of this frame, and a cause of the size it says.
+            let cause = unsafe {
+                let mut session: z_owned_session_t = core::mem::zeroed();
+                let refused = zext_open_from(&mut session, at, len, none, none.cast(), none.cast());
+                assert_eq!(refused, code);
+                let mut cause: crate::call_cause::zext_call_cause_t = core::mem::zeroed();
+                cause.struct_size = core::mem::size_of_val(&cause);
+                assert_eq!(crate::call_cause::zext_call_get_cause(&mut cause), Z_OK);
+                cause
+            };
+            assert_eq!((cause.serial, cause.result), (1, code));
+            if let Some(kind) = kind {
+                assert_eq!(cause.kind, kind.code());
+            }
+        });
+    }
+}
+
 /// The device is read as every struct a program sizes. Turned red by a member read past the size the
 /// program states.
 #[test]

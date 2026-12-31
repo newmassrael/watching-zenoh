@@ -131,6 +131,8 @@ struct Lan {
     away: std::sync::atomic::AtomicBool,
     returned: std::sync::atomic::AtomicBool,
     joins: std::sync::atomic::AtomicUsize,
+    /// Whether the host gave notice of a change of its interfaces, until the next ask.
+    noticed: std::sync::atomic::AtomicBool,
     /// The one number each join's socket is waited on by, as a host gives a socket the number of
     /// one closed before it; 0 for the number the world gives.
     number: usize,
@@ -184,6 +186,7 @@ impl GroupReceive for Receiver {
         let Some(lan) = self.lan else {
             return LookedAt::Stands;
         };
+        lan.noticed.store(false, Relaxed);
         let iface = look.group.and_then(|group| group.iface());
         (lan.asked.lock().unwrap()).push(iface.unwrap_or_default().to_owned());
         if lan.moved.swap(false, Relaxed) {
@@ -199,6 +202,10 @@ impl GroupReceive for Receiver {
         } else {
             LookedAt::Stands
         }
+    }
+
+    fn interfaces_changed(&self) -> bool {
+        (self.lan).is_some_and(|lan| lan.noticed.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
@@ -941,6 +948,79 @@ fn a_refused_send_keeps_the_member_in_its_group_until_its_interface_is_back() {
         turn(0);
         assert_eq!(lan.joins.load(Relaxed), 2, "joined again ({seed:#x})");
         assert!(member.has_transport(), "in the group again ({seed:#x})");
+        SessionDrive::close(&*member);
+    });
+}
+
+/// A member that owes the group nothing for an hour asks for its interface at the host's notice of a
+/// change, and lays its link again on the one it finds and tells the group so at once; a notice of a
+/// change of another's asks once and changes nothing. CONTROL: the member asks nothing in the hour's
+/// first minute, though the interface moved. Turned red by a member that asks at its beacon and its
+/// refused sends alone (`GroupPump::interface_told`), and by a wait that does not end at a notice
+/// (`GroupPump::due_us`).
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push",
+    feature = "udp-listen"
+))]
+#[test]
+fn a_member_asks_for_its_interface_at_a_notice_of_the_host() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use wz_capi_port::SessionDrive;
+
+    use super::sim::{each_seed, SESSION_HOST};
+
+    const HOUR_MS: u64 = 3_600_000;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let lan: &'static Lan = Box::leak(Box::default());
+        let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
+        let silent = |config: &mut crate::tests::Stated| {
+            config.groups[0].profile.join_interval_ms = HOUR_MS;
+            config.groups[0].profile.lease_ms = 4 * HOUR_MS;
+        };
+        let member = open_member_on(&sim, groups, 0xb7, silent, |_| {});
+        let turn = |ms| {
+            sim.advance_ms(ms);
+            for _ in 0..3 {
+                assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
+            }
+        };
+        let asked = || lan.asked.lock().unwrap().len();
+        turn(0);
+        lan.lays_again.store(true, Relaxed);
+        lan.moved.store(true, Relaxed);
+        let (before, sent) = (asked(), sim.sent_to_group(GROUP_AT));
+        for _ in 0..60 {
+            turn(1_000);
+        }
+        assert_eq!(asked(), before, "CONTROL: nothing told ({seed:#x})");
+        assert_eq!(sim.sent_to_group(GROUP_AT), sent, "CONTROL: ({seed:#x})");
+        lan.noticed.store(true, Relaxed);
+        turn(0);
+        assert_eq!(asked(), before + 1, "asked at the notice ({seed:#x})");
+        assert!(!lan.moved.load(Relaxed), "laid again ({seed:#x})");
+        assert!(
+            sim.sent_to_group(GROUP_AT) > sent,
+            "the group is told at once ({seed:#x})"
+        );
+        assert_eq!(
+            lan.joins.load(Relaxed),
+            1,
+            "its session goes on ({seed:#x})"
+        );
+        let sent = sim.sent_to_group(GROUP_AT);
+        lan.noticed.store(true, Relaxed);
+        turn(50);
+        turn(50);
+        assert_eq!(asked(), before + 2, "asked once more ({seed:#x})");
+        assert_eq!(sim.sent_to_group(GROUP_AT), sent, "it stands ({seed:#x})");
         SessionDrive::close(&*member);
     });
 }

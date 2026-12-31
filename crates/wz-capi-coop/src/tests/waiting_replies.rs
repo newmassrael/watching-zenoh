@@ -2957,3 +2957,82 @@ fn a_reply_on_a_link_a_caches_node_stands_for_waits_for_nothing() {
         });
     }
 }
+
+/// A read whose link is owed an answer sleeps behind a send that holds the link's place, past the end of
+/// the answer's wait too: that send wakes the read as it lets go, so no read is made at once, or a look at
+/// a time, until it does. On a stack that tells what its peer took the wait ends behind the holder, and
+/// what is owed waits for the place alone; on one that tells nothing the holder keeps the count that says
+/// whether it ended. The CONTROLS are that an answer is owed and left to the holder. Turned red by a wait
+/// that ended due at once beside a holder (`Session::debts_left`), and by one due a look later where the
+/// count could not be read (`DirectFace::mark_owed`). Where a link keeps no batch it had no room for:
+/// each step offers a kept one, which waits for the place and not for what the holder counts.
+#[cfg(all(
+    wz_peer_progress,
+    wz_runtime_link_owes,
+    wz_place_waits,
+    not(wz_dial_alone),
+    feature = "tx-lend-only"
+))]
+#[test]
+fn an_answer_owed_behind_a_held_place_is_looked_at_as_the_holder_leaves() {
+    use wz_capi_port::SessionDrive;
+
+    /// The bytes of a reply, which one batch carries.
+    const REPLY: usize = 100;
+    /// More replies than the link takes and keeps before the session is owed one.
+    const MOST: usize = 2_000;
+    /// The most reads that sleep past the answer's wait and as long again: a few before each sleep, which
+    /// find what the turn before left, and fewer than a look at a time makes.
+    const SLEEPS: usize = 16;
+
+    each_seed(|seed| {
+        for counts in [true, false] {
+            let of = format!("the stack counts {counts}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            if !counts {
+                sim.count_nothing_of_peers();
+            }
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let (engine, _) = answering_with(0, &sim, &[STAND_IN_AT]);
+            let asked: Arc<Mutex<Option<bool>>> = Arc::default();
+            let into = asked.clone();
+            declare(&engine, "demo/short/**", move |engine, query, row| {
+                let mut told = (0..MOST)
+                    .take_while(|_| !engine.face_owes(0))
+                    .map(|_| reply_own(engine, query, row, &[7; REPLY]));
+                *into.lock().unwrap() = Some(told.all(|came| came.is_ok()));
+            });
+            sim.steps_until(&engine, 0, "the router to see each queryable", || {
+                router.seen(|s| s.declares) >= 2
+            });
+            sim.rest(&engine);
+            sim.spend_idle_waits();
+            sim.fill_stack_of(STAND_IN_AT, None);
+            router.send(asks(RID, "demo/short/a"));
+            sim.steps_until(&engine, 0, "the callback to return", || {
+                asked.lock().unwrap().is_some()
+            });
+            assert_eq!(*asked.lock().unwrap(), Some(true), "CONTROL: {of}");
+            assert!(engine.face_owes(0), "CONTROL: nothing owed, {of}");
+            let clock = sim.clock();
+            let from_us = clock.now_us();
+            let mut reads = 0;
+            engine.with_place_held(0, || {
+                while clock.now_us() < from_us + 2 * WAIT_US && reads <= SLEEPS {
+                    let _ = SessionDrive::read(&*engine, false);
+                    reads += 1;
+                }
+                assert!(
+                    engine.face_waits_for_place(0),
+                    "CONTROL: the answer was not left to the holder, {of}"
+                );
+            });
+            assert!(
+                reads <= SLEEPS,
+                "{reads} reads came to {} us of {} beside the holder, {of}",
+                clock.now_us() - from_us,
+                2 * WAIT_US
+            );
+        }
+    });
+}
