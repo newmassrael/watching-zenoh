@@ -157,6 +157,12 @@ fn request(rid: wz_session_core::wire_id::RequestId) -> NetworkMessage {
     ))
 }
 
+/// The number of the `nth` of queries numbered so far apart that no row of the table says of two how
+/// they end, so each needs one of its own while its `Final` is owed.
+fn apart(nth: u32) -> wz_session_core::wire_id::RequestId {
+    nth * 1_000
+}
+
 fn no_aliases() -> hashbrown::HashMap<u64, String> {
     hashbrown::HashMap::new()
 }
@@ -263,7 +269,7 @@ fn the_request_past_pending_finals_never_reaches_a_queryable_and_is_counted() {
     let mut finals =
         wz_session_core::query_rows::FinalHolds::<wz_session_core::bounded::Static>::new_static();
     let aliases = no_aliases();
-    let msgs: Vec<NetworkMessage> = (1..=n as u32 + 1).map(request).collect();
+    let msgs: Vec<NetworkMessage> = (1..=n as u32 + 1).map(apart).map(request).collect();
     for m in &msgs[..n] {
         QueryPeer::default().dispatch_messages(
             &mut reg,
@@ -290,7 +296,7 @@ fn the_request_past_pending_finals_never_reaches_a_queryable_and_is_counted() {
     );
     // The Finals owed are the ones that were admitted, in order, and a drain makes room.
     let rids: Vec<u32> = owed(&mut finals).into_iter().map(|(rid, _)| rid).collect();
-    assert_eq!(rids, (1..=n as u32).collect::<Vec<_>>());
+    assert_eq!(rids, (1..=n as u32).map(apart).collect::<Vec<_>>());
     QueryPeer::default().dispatch_messages(
         &mut reg,
         &msgs[n..],
@@ -299,6 +305,34 @@ fn the_request_past_pending_finals_never_reaches_a_queryable_and_is_counted() {
         &mut finals.of_link(1, 0),
     );
     assert_eq!(finals.len(), 1, "after a drain the refused rid is admitted");
+}
+
+/// Queries answered one after another, numbered in turn as a requester numbers its own, share the
+/// rows their `Final`s are owed by: more of them than the table has rows each reach the queryable,
+/// none is refused, and each is owed its `Final`. Turned red by a table that gives every `Final`
+/// owed a row of its own.
+#[test]
+fn queries_numbered_in_turn_past_pending_finals_each_reach_the_queryable() {
+    let past = 2 * caps::MAX_PENDING_FINALS as u32 + 1;
+    let (mut reg, seen) = registry(Vec::new());
+    let mut replies = wz_session_core::reply_pass::NoReplyUnderLock;
+    let mut finals =
+        wz_session_core::query_rows::FinalHolds::<wz_session_core::bounded::Static>::new_static();
+    let aliases = no_aliases();
+    for rid in 1..=past {
+        QueryPeer::default().dispatch_messages(
+            &mut reg,
+            &[request(rid)],
+            &aliases,
+            &mut replies,
+            &mut finals.of_link(1, 0),
+        );
+    }
+    let runs = seen.lock().expect("not poisoned").runs;
+    assert_eq!((finals.refused(), runs), (0, past as usize));
+    let mut rids: Vec<u32> = owed(&mut finals).into_iter().map(|(rid, _)| rid).collect();
+    rids.sort_unstable();
+    assert_eq!(rids, (1..=past).collect::<Vec<_>>());
 }
 
 #[test]
@@ -313,7 +347,7 @@ fn one_session_with_full_tables_leaves_the_other_sessions_replies_and_finals_alo
         for rid in 1..=(caps::MAX_PENDING_FINALS as u32 + 4) {
             QueryPeer::default().dispatch_messages(
                 &mut reg,
-                &[request(rid)],
+                &[request(apart(rid))],
                 &aliases,
                 &mut *pass,
                 &mut flooded_finals.of_link(1, 0),
