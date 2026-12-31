@@ -718,14 +718,27 @@ type JobMoves = wz_session_core::periodic_jobs::MoveCount;
 type JobMoves = wz_session_core::periodic_jobs::NoMoves;
 /// The session's periodic jobs ([`wz_capi_port::Tickers::start_ticker`]), a relation of its state.
 #[cfg(feature = "ticker")]
-type Tickers =
-    wz_session_core::periodic_jobs::PeriodicJobs<Tick, JobHold, JobMoves, table_rows::RowsHeld>;
+type Tickers = wz_session_core::periodic_jobs::PeriodicJobs<
+    Tick,
+    JobHold,
+    JobMoves,
+    table_rows::RowsHeld,
+    JOB_LINKS,
+>;
 /// Their rows, which the open hands their maker.
 #[cfg(feature = "ticker")]
 type TickerRows = table_rows::UnmadeRows<
-    wz_session_core::periodic_jobs::JobRow<Tick, JobHold>,
+    wz_session_core::periodic_jobs::JobRow<Tick, JobHold, JOB_LINKS>,
     { caps::MAX_TICKERS },
 >;
+/// The words of a job's set of the links it owes, sixteen links each: every one the session holds, and
+/// none where a job's put is any other (`direct::beats`).
+#[cfg(feature = "ticker")]
+const JOB_LINKS: usize = if cfg!(wz_beats_wait) {
+    crate::arena::MAX_FACE_SETS.div_ceil(16)
+} else {
+    0
+};
 use wz_session_core::replay_pacing::ReplayPacing;
 
 #[cfg(any(
@@ -4017,6 +4030,10 @@ pub struct Session<
     /// word. Set and cleared under the session's lock.
     #[cfg(wz_asks_again)]
     unasked: AtomicBool,
+    /// Whether a periodic job may owe a link its word (`direct::beats`), so a put and a look read one word to
+    /// know that none does. Written under the session's lock.
+    #[cfg(wz_beats_wait)]
+    beats_owed: AtomicBool,
     /// Whether a row of the faces' table owes the parts of a link it lost to the send place of
     /// another row's face (`direct::Session::pay_joined`), so the session reads one word to know
     /// whether any does. Written under the session's lock.
@@ -21390,6 +21407,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).waits_owed).write(AtomicBool::new(false));
             #[cfg(wz_asks_again)]
             addr_of_mut!((*at).unasked).write(AtomicBool::new(false));
+            #[cfg(wz_beats_wait)]
+            addr_of_mut!((*at).beats_owed).write(AtomicBool::new(false));
             #[cfg(wz_joins_apart)]
             addr_of_mut!((*at).owes_parts).write(AtomicBool::new(false));
             #[cfg(all(wz_send_lock, not(wz_in_place)))]
@@ -21629,6 +21648,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     waits_owed: _,
                 #[cfg(wz_asks_again)]
                     unasked: _,
+                #[cfg(wz_beats_wait)]
+                    beats_owed: _,
                 #[cfg(wz_joins_apart)]
                     owes_parts: _,
                 #[cfg(all(wz_send_lock, not(wz_in_place)))]
@@ -24185,6 +24206,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         loop {
             #[cfg(wz_owners)]
             let mut wakes = false;
+            #[cfg(wz_beats_wait)]
+            let mut marked = false;
             let (done, next) = match self.live() {
                 Some(mut core) => {
                     // Handed on no more: one this thread does not come to is due as any other.
@@ -24192,18 +24215,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if ran.is_none() && self.owners.take_jobs() {
                         core.0.engine.tickers.dues_read_anew();
                     }
+                    #[cfg(wz_beats_wait)]
+                    let ran_one = ran.is_some();
                     let done = ran.and_then(|(id, tick, goes_on)| {
                         let now_ms = core.0.engine.clock.now_us() / 1000;
                         let done = core.0.engine.tickers.rearm(id, tick, goes_on, now_ms);
                         done.map(|done| (id, done))
                     });
+                    #[cfg(wz_beats_wait)]
+                    if ran_one && self.beats_owed.load(Ordering::Acquire) {
+                        marked = self.mark_for_beats(&core.0);
+                    }
                     // A job that kept the hold of every link leaves the jobs still due to the read
                     // after its let go: one of the session's own writes on the links
                     // (`direct::Session::goes_on`).
                     let next = if self.keeps_transmit() {
                         None
                     } else {
-                        core.0.engine.tickers.take_next_due(started_ms)
+                        (core.0.engine.tickers).take_next_due(started_ms, seat::this_thread())
                     };
                     #[cfg(wz_owners)]
                     {
@@ -24217,6 +24246,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_owners)]
             if let Some(waker) = self.reader_wake.as_ref().filter(|_| wakes) {
                 waker.wake_by_ref();
+            }
+            #[cfg(wz_beats_wait)]
+            if marked {
+                self.wake_for_beats();
             }
             // Let go of with no lock held: what a job holds may take the session's lock as it goes.
             // Its row stands until then, which is what a stop made on another thread waits on.
