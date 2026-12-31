@@ -2816,8 +2816,10 @@ impl Default for EntityKeyDeclaration {
 /// in the order it reads, says that all before it was read. The close returns with it, or
 /// once the peer ends the stream. Under either value a peer that answers nothing is waited
 /// for as long as it was silent for less than its lease, and no longer than the linger of
-/// the close; and a link this node dialled, a peer that is a router or a client, a datagram
-/// link and a group are closed the same.
+/// the close; a peer whose link carried none of the program's messages (no value,
+/// declaration or answer, and nothing that takes one back) is asked nothing and not waited
+/// for; and a link this node dialled, a peer that is a router or a client, a datagram link
+/// and a group are closed the same.
 /// Upstream: Neither library's close asks its peer anything: zenoh's writes a Close behind
 /// what its pipeline holds and lets the link go
 /// (`io/zenoh-transport/src/unicast/universal/link.rs` @

@@ -13730,11 +13730,14 @@
 "wz-session-core:session_actions::bundle_tests::a_question_:a0ff6db7 codec-init-body" = ""
 "wz-session-core:session_actions::bundle_tests::a_question_:a0ff6db7 codec-open-body" = ""
 "wz-session-core:session_actions::bundle_tests::a_question_:a0ff6db7 codec-response-final" = ""
+"wz-session-core:session_actions::bundle_tests::a_question_:a0ff6db7 declare-subscriber" = ""
+"wz-session-core:session_actions::bundle_tests::a_question_:a0ff6db7 link-settings" = ""
 "wz-session-core:session_actions::bundle_tests::a_question_:a0ff6db7 request-query" = ""
 "wz-session-core:session_actions::bundle_tests::a_question_:a0ff6db7 session-extcompression" = ""
 "wz-session-core:session_actions::bundle_tests::a_question_:a0ff6db7 session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::a_question_:a0ff6db7 session-unicast-accept" = ""
 "wz-session-core:session_actions::bundle_tests::a_question_:a0ff6db7 storage-profile" = ""
+"wz-session-core:session_actions::bundle_tests::a_question_:a0ff6db7 transport-batching" = ""
 "wz-session-core:session_actions::bundle_tests::a_question_:a0ff6db7 transport-lowlatency" = ""
 
 # A session's token declarations as they are handed to it (`declare-token`): each key is

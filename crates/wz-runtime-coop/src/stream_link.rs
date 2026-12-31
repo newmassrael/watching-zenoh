@@ -2754,6 +2754,10 @@ mod stream_state {
         /// which it is.
         const NO_WAIT: u64 = Self::WAITS_NO_MORE - Self::TOLD_BESIDE as u64;
 
+        /// The high half of [`Self::quiet`] that stands for no listening at all, apart from the longest
+        /// one kept.
+        const LISTENS_NO_MORE: u64 = u32::MAX as u64;
+
         /// The longest wait a link that writes a frame whole in its send keeps, in microseconds: its
         /// two waits lie in one word, its close's in the high half and a write's in the low, and
         /// stay apart from the words that stand for none.
@@ -2807,7 +2811,16 @@ mod stream_state {
         pub(in crate::stream_link) fn keep_quiet(&self, lease_ms: u64) {
             let quiet_us = lease_ms.saturating_mul(1_000);
             self.quiet.store(
-                quiet_us.min(u64::from(u32::MAX)) << 32,
+                quiet_us.min(Self::LISTENS_NO_MORE - 1) << 32,
+                core::sync::atomic::Ordering::Relaxed,
+            );
+        }
+
+        /// The link's close listens for nothing of its peer ([`Self::keep_quiet`]).
+        #[cfg(feature = "alloc")]
+        pub(in crate::stream_link) fn listen_no_more(&self) {
+            self.quiet.store(
+                Self::LISTENS_NO_MORE << 32,
                 core::sync::atomic::Ordering::Relaxed,
             );
         }
@@ -2823,6 +2836,10 @@ mod stream_state {
         ) -> u64 {
             let word = self.quiet.load(core::sync::atomic::Ordering::Relaxed);
             let (quiet_us, heard) = (word >> 32, word & u64::from(u32::MAX));
+            #[cfg(feature = "alloc")]
+            if quiet_us == Self::LISTENS_NO_MORE {
+                return 0;
+            }
             let now = now_us.saturating_add(CLOSE_BEGINS_AT);
             let heard = if spoke || heard == 0 || heard > now {
                 self.keep_heard(now)
@@ -7004,6 +7021,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     pub(crate) fn set_lease(&self, lease_ms: u64) {
         if let Some(state) = self.stream() {
             state.keep_quiet(lease_ms);
+        }
+    }
+
+    // The close listens for nothing of its peer: its session has nothing the peer is to read
+    // (`StreamState::listen_no_more`).
+    #[cfg(feature = "alloc")]
+    pub(crate) fn listen_no_more(&self) {
+        if let Some(state) = self.stream() {
+            state.listen_no_more();
         }
     }
 
