@@ -1618,6 +1618,26 @@ mod tests {
         assert_eq!(over, [(false, [Duty::SweepFormer].into())]);
     }
 
+    /// A node back at an address by the number it left it with is in the life it had there only where that
+    /// goes on from what it said at the address it was met at since: one behind that began again, and what
+    /// was said since ends with a lease. Turned red by a JOIN read by the numbers of its own address alone
+    /// (`judge_join`).
+    #[test]
+    fn a_node_back_behind_what_it_said_elsewhere_began_again() {
+        for (stated, back) in [
+            (0, vec![Duty::DoubtLife]),
+            (1, vec![Duty::KeepFormer, Duty::LinesUnsure]),
+        ] {
+            let mut d = table::<4>();
+            let _ = joins(&mut d, (ZID_A, SRC_A), None, 0, 1_000);
+            let _ = joins(&mut d, (ZID_A, SRC_B), None, 0, 2_000);
+            let said = says(&mut d, SRC_B, 0, 2_500);
+            assert_eq!(said.judged.verdict(), Some(RxAdmit::Accept));
+            let met = joins(&mut d, (ZID_A, SRC_A), None, stated, 3_000);
+            assert_eq!(told(met.duties), back, "{stated}");
+        }
+    }
+
     /// Of a node whose addresses are both silent for a lease as one walk comes by, the one it was heard at
     /// last is where it is met: a frame from there brings it back. Turned red by addresses let go of in the
     /// order of their rows (`MulticastDispatcher::fell_first`).
