@@ -4,12 +4,16 @@
 //! The group socket of a scouting window as the host joins it.
 
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+#[cfg(target_os = "linux")]
+use core::net::{Ipv6Addr, SocketAddrV6};
 use std::net::UdpSocket;
 
 use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_host_test_support::stall::until;
 use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_runtime_posix::host;
+#[cfg(target_os = "linux")]
+use wz_runtime_posix::interfaces::interface_named;
 use wz_runtime_posix::multicast::bind_scout_group;
 use wz_runtime_posix::scouting::ScoutMembers;
 
@@ -63,6 +67,40 @@ fn a_group_socket_hears_its_own_scout_and_a_stranger_and_no_other_group() {
         .send_to(b"answer", (asked, port))
         .expect("sent to the group");
     assert_eq!(next(&mut window, "the stranger's answer"), b"answer");
+}
+
+/// The group socket of an IPv6 group of a link's own scope hears the window's own Scout and a
+/// stranger's datagram on the host's interface, as one of a wider group does, which is the
+/// CONTROL. Turned red by a socket bound to the group without the zone of an interface, which the
+/// host refuses.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_group_of_a_links_own_scope_is_heard_as_a_wider_one_is() {
+    if enter_network(
+        "scouting-interfaces",
+        &libtest_name!(a_group_of_a_links_own_scope_is_heard_as_a_wider_one_is),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let on = interface_named("wzhost0", true)
+        .expect("the network holds it")
+        .expect("it holds an IPv6 address");
+    for scope in [0xff05, 0xff02] {
+        let probe = host::UdpSocket::bind_shared(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)))
+            .expect("a port");
+        let port = probe.local().port();
+        let stranger = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).expect("a sending socket");
+        let group = Ipv6Addr::new(scope, 0, 0, 0, 0, 0, 0x91, 0x79);
+        let mut window = listening(group.into(), port);
+        assert!(window.send(b"scout"), "the window asks {group}");
+        assert_eq!(next(&mut window, "the window's own Scout"), b"scout");
+        stranger
+            .send_to(b"answer", SocketAddrV6::new(group, port, 0, on.index))
+            .expect("sent to the group");
+        assert_eq!(next(&mut window, "the stranger's answer"), b"answer");
+    }
 }
 
 /// A window's group socket reads its group and not a datagram sent to the host's address on its

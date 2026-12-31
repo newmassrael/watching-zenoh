@@ -98,8 +98,7 @@ enum Gate {
         key: GateKey,
         generation: u32,
     },
-    /// Closed until `until_ms`, zero for one whose link had no room for its request
-    /// ([`LinkGates::lapse`]).
+    /// Closed until `until_ms`.
     Closed {
         key: GateKey,
         until_ms: u64,
@@ -235,12 +234,11 @@ impl<const N: usize> LinkGates<N> {
     }
 
     /// Let the traffic of `key` pass from now on, a link whose history is asked with every other's,
-    /// unless a gate names it already, one that waits for room ([`Self::lapse`]) apart: whether a row
-    /// names it after.
+    /// unless a gate names it already: whether a row names it after.
     pub fn open_known(&mut self, key: GateKey) -> bool {
         match place_of(&mut self.rows, &key) {
             Some((_, gate)) => {
-                if matches!(gate, Gate::Free | Gate::Closed { until_ms: 0, .. }) {
+                if matches!(gate, Gate::Free) {
                     *gate = Gate::Open { key, generation: 0 };
                 }
                 true
@@ -253,33 +251,6 @@ impl<const N: usize> LinkGates<N> {
     pub fn is_known(&self, key: &GateKey) -> bool {
         (naming(&self.rows, key).and_then(|place| self.rows.get(place)))
             .is_some_and(|gate| matches!(gate, Gate::Open { generation: 0, .. }))
-    }
-
-    /// The link of the gate `ticket` closed had no room for the request, so it waits for that: its
-    /// traffic passes, as past a deadline.
-    pub fn lapse(&mut self, ticket: GateTicket) {
-        if let Some(Gate::Closed {
-            until_ms,
-            generation,
-            ..
-        }) = self.rows.get_mut(usize::from(ticket.row))
-        {
-            if *generation == ticket.generation {
-                *until_ms = 0;
-            }
-        }
-    }
-
-    /// The key of a gate whose link waits for room ([`Self::lapse`]), of `key` alone where one is named.
-    pub fn lapsed(&self, key: Option<&GateKey>) -> Option<GateKey> {
-        self.rows.iter().find_map(|gate| match gate {
-            Gate::Closed {
-                key: named,
-                until_ms: 0,
-                ..
-            } if key.is_none_or(|key| key == named) => Some(*named),
-            _ => None,
-        })
     }
 
     /// Open the gate `ticket` closed, if no later closing or forgetting took its row: whether it
@@ -445,30 +416,6 @@ mod tests {
         assert!(!gates.is_known(&node(1)));
         assert!(gates.open(ticket) && gates.open_known(node(1)));
         assert!(!gates.is_known(&node(1)), "its own history opened it");
-    }
-
-    /// A gate whose request had no room lets its traffic pass and says so, until it is asked again or
-    /// asked with every other's; a ticket of an earlier closing lapses none. Turned red by `lapse`
-    /// that reads no generation.
-    #[test]
-    fn a_lapsed_gate_waits_for_room_until_it_is_asked() {
-        let mut gates = LinkGates::<2>::new();
-        let first = gates.close(node(1), u64::MAX).unwrap();
-        let second = gates.close(node(1), u64::MAX).unwrap();
-        gates.lapse(first);
-        assert_eq!(gates.lapsed(None), None);
-        gates.lapse(second);
-        assert_eq!(gates.lapsed(None), Some(node(1)));
-        assert_eq!(gates.lapsed(Some(&node(1))), Some(node(1)));
-        assert_eq!(gates.lapsed(Some(&node(2))), None);
-        assert_eq!(gates.admission(&node(1), 0), Admission::Open);
-        assert_eq!(gates.key_of(second), Some(node(1)));
-        gates.close(node(1), u64::MAX).unwrap();
-        assert_eq!(gates.lapsed(None), None);
-        let third = gates.close(node(1), u64::MAX).unwrap();
-        gates.lapse(third);
-        assert!(gates.open_known(node(1)) && gates.is_known(&node(1)));
-        assert_eq!(gates.lapsed(None), None);
     }
 
     #[test]

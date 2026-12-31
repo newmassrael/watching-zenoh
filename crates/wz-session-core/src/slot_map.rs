@@ -365,7 +365,7 @@ struct Meta {
     generation: u32,
     /// One word for two uses that never meet: the link of the next free slot ([`link`]) or
     /// [`NIL`] while the slot is free, or the next row of its chain while a chain holds it
-    /// ([`ChainSlots::next`]), which pins no row; the count of pins while a table's row is in it.
+    /// ([`ChainLinks::next`]), which pins no row; the count of pins while a table's row is in it.
     /// One word keeps the slot at 8 bytes with its generation at 32 bits.
     link: u16,
     state: State,
@@ -424,7 +424,7 @@ impl Meta {
 
 /// The metadata of a slot a chain holds, as a chain's row reads it: the next row and the run, in the
 /// words that hold a slot map's pins and generation. Made for a held slot of a [`ChainSlots`] alone
-/// ([`ChainHead::held`]), whose slots no handle names and no pin holds, so no word is read as both.
+/// ([`ChainLinks`]), whose slots no handle names and no pin holds, so no word is read as both.
 struct ChainedMark<'m>(&'m mut Meta);
 
 impl ChainedMark<'_> {
@@ -458,12 +458,21 @@ impl ChainedMark<'_> {
         ((self.0.generation >> side.shift()) as u16).checked_sub(1)
     }
 
-    /// Have this row name `kid` on `side`, or nothing.
-    fn set_kid(&mut self, side: Side, kid: Option<u16>) {
-        // A place is below `MAX_CHAIN_SLOTS`.
-        let named = u32::from(kid.map_or(0, |kid| kid.wrapping_add(1)));
+    /// Have this row name `kid` on `side`.
+    fn set_kid(&mut self, side: Side, kid: u16) {
         let kept = self.0.generation & !(u32::from(u16::MAX) << side.shift());
-        self.0.generation = kept | (named << side.shift());
+        self.0.generation = kept | Self::named_on(side, kid);
+    }
+
+    /// Have this row name `kid` on `side` and `other` on the other one.
+    fn set_kids(&mut self, side: Side, kid: u16, other: u16) {
+        self.0.generation = Self::named_on(side, kid) | Self::named_on(side.other(), other);
+    }
+
+    /// What names `kid` in the half of the word `side` has.
+    fn named_on(side: Side, kid: u16) -> u32 {
+        // A place is below `MAX_CHAIN_SLOTS`.
+        u32::from(kid.wrapping_add(1)) << side.shift()
     }
 
     /// The mark the chain's owner set on the row, zero as the slot is taken.
@@ -488,7 +497,114 @@ impl ChainedMark<'_> {
     }
 }
 
-/// A side of a row that names another on each ([`ChainSlots::kid`]).
+/// The slots made of a [`ChainSlots`], each found by its place: where the first lies and the bytes to
+/// the next, which stand for as long as the table does. A walk over a chain holds the two beside each
+/// other, so no step of it reads the table's head again.
+///
+/// The one rule for whoever reads by it: each place it is handed is of a slot made and held, as that
+/// of every row a chain holds is, so no step asks whether it is one. A slot added after it was
+/// answered is read by a later one.
+#[derive(Clone, Copy)]
+pub(crate) struct ChainLinks {
+    first: NonNull<u8>,
+    step: isize,
+    #[cfg(debug_assertions)]
+    made: u16,
+}
+
+impl ChainLinks {
+    /// Where the slot at `at` lies.
+    #[inline(always)]
+    fn slot(self, at: u16) -> NonNull<u8> {
+        #[cfg(debug_assertions)]
+        assert!(at < self.made, "a chain's row is a slot made");
+        // SAFETY: a slot made (the type's rule), which lies in the block its table's slots do.
+        unsafe { self.first.offset((at as isize).wrapping_mul(self.step)) }
+    }
+
+    /// The metadata of the slot at `at`, as its chain's row.
+    #[inline(always)]
+    fn held(&self, at: u16) -> ChainedMark<'_> {
+        // SAFETY: a slot starts with its metadata, aligned for it and written as the slot was made; the
+        // one thread that reaches the table reaches it by this alone until the borrow ends, which is
+        // before any call that reads another.
+        ChainedMark(unsafe { self.slot(at).cast::<Meta>().as_mut() })
+    }
+
+    /// The place of the row at `at`: past the slot's metadata.
+    #[inline(always)]
+    pub(crate) fn row(self, at: u16) -> NonNull<u8> {
+        // SAFETY: a slot is its metadata and then its row.
+        unsafe { self.slot(at).add(MARK_BYTES) }
+    }
+
+    /// The row after the one at `at` in its chain, if any.
+    pub(crate) fn next(self, at: u16) -> Option<u16> {
+        self.held(at).next()
+    }
+
+    /// Have the row at `at` link to `next`, or end its chain there.
+    pub(crate) fn set_next(self, at: u16, next: Option<u16>) {
+        self.held(at).set_next(next);
+    }
+
+    /// The run noted at the row at `at`: none in a slot just taken.
+    pub(crate) fn run(self, at: u16) -> u16 {
+        self.held(at).run()
+    }
+
+    /// Note `run` at the row at `at`, for as long as the row is held or until another is noted.
+    pub(crate) fn set_run(self, at: u16, run: u16) {
+        self.held(at).set_run(run);
+    }
+
+    /// The row the one at `at` names on `side` ([`ChainedMark::kid`]), none in a slot just taken.
+    pub(crate) fn kid(self, at: u16, side: Side) -> Option<u16> {
+        self.held(at).kid(side)
+    }
+
+    /// Have the row at `at` name `kid` on `side`.
+    pub(crate) fn set_kid(self, at: u16, side: Side, kid: u16) {
+        self.held(at).set_kid(side, kid);
+    }
+
+    /// Have the row at `at` name `kid` on `side` and `other` on the other one.
+    pub(crate) fn set_kids(self, at: u16, side: Side, kid: u16, other: u16) {
+        self.held(at).set_kids(side, kid, other);
+    }
+
+    /// The mark of the row at `at`: zero in a slot just taken.
+    pub(crate) fn mark(self, at: u16) -> u8 {
+        self.held(at).mark()
+    }
+
+    /// Mark the row at `at`.
+    pub(crate) fn set_mark(self, at: u16, mark: u8) {
+        self.held(at).set_mark(mark);
+    }
+
+    /// The byte noted at the row at `at` ([`ChainedMark::note`]).
+    pub(crate) fn note(self, at: u16) -> u8 {
+        self.held(at).note()
+    }
+
+    /// Note a byte at the row at `at`.
+    pub(crate) fn set_note(self, at: u16, note: u8) {
+        self.held(at).set_note(note);
+    }
+
+    /// Have the row at `heir` be marked and name the rows the one at `at` is and does.
+    pub(crate) fn note_as(self, heir: u16, at: u16) {
+        let noted = {
+            let row = self.held(at);
+            (row.0.mark, row.0.generation)
+        };
+        let row = self.held(heir);
+        (row.0.mark, row.0.generation) = noted;
+    }
+}
+
+/// A side of a row that names another on each ([`ChainLinks::kid`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Side {
     /// The half of the row's word a run is noted in.
@@ -1044,13 +1160,6 @@ impl ChainHead {
         self.core.free = NIL;
         self.core.last = NIL;
     }
-
-    /// What `work` makes of the held slot at `at`, as its chain's row; `None` past the slots made.
-    fn held<R>(&mut self, at: u16, work: impl FnOnce(ChainedMark<'_>) -> R) -> Option<R> {
-        let (_, mut meta) = self.slots();
-        meta.get_mut(usize::from(at))
-            .map(|slot| work(ChainedMark(slot)))
-    }
 }
 
 /// The bytes of a chain table's head: one span of an arena.
@@ -1284,92 +1393,16 @@ impl ChainSlots {
         });
     }
 
-    /// The row after the held one at `at` in its chain, if any.
-    pub fn next(self, at: u16) -> Option<u16> {
-        self.with(|head| head.held(at, |row| row.next())).flatten()
-    }
-
-    /// Make `next` follow the held row at `at` in its chain, or end the chain there.
-    pub fn set_next(self, at: u16, next: Option<u16>) {
-        let _ = self.with(|head| head.held(at, |mut row| row.set_next(next)));
-    }
-
-    /// The run noted at the held row at `at` ([`Self::set_run`]): zero from when it is taken.
-    ///
-    /// # Safety
-    /// The slot at `at` is held.
+    /// The slots made, each found by its place with nothing of the head read again.
     #[inline(always)]
-    pub(crate) unsafe fn run(self, at: u16) -> u16 {
-        // SAFETY: the metadata of a slot made, as the caller's holds, reached by this alone while
-        // `with` lends the head.
-        self.with(|head| unsafe {
-            ChainedMark(
-                head.marks_at()
-                    .place(usize::from(at))
-                    .cast::<Meta>()
-                    .as_mut(),
-            )
-            .run()
-        })
-    }
-
-    /// Note at the held row at `at` how many rows of its chain from it on its owner finds by
-    /// counting ([`crate::row_pool`]), kept until the row is released.
-    pub(crate) fn set_run(self, at: u16, run: u16) {
-        let _ = self.with(|head| head.held(at, |mut row| row.set_run(run)));
-    }
-
-    /// The row the held one at `at` names on `side`, in a table whose rows hang in a tree
-    /// ([`crate::row_pool`]).
-    pub(crate) fn kid(self, at: u16, side: Side) -> Option<u16> {
-        self.with(|head| head.held(at, |row| row.kid(side)))
-            .flatten()
-    }
-
-    /// Have the held row at `at` name `kid` on `side`, or nothing.
-    pub(crate) fn set_kid(self, at: u16, side: Side, kid: Option<u16>) {
-        let _ = self.with(|head| head.held(at, |mut row| row.set_kid(side, kid)));
-    }
-
-    /// What the owner of the held row at `at` marked it with: zero from when it is taken.
-    pub(crate) fn mark(self, at: u16) -> u8 {
-        self.with(|head| head.held(at, |row| row.mark()))
-            .unwrap_or_default()
-    }
-
-    /// Mark the held row at `at`, until it is released.
-    pub(crate) fn set_mark(self, at: u16, mark: u8) {
-        let _ = self.with(|head| head.held(at, |mut row| row.set_mark(mark)));
-    }
-
-    /// What the owner of the held row at `at` noted beside its mark ([`Self::set_note`]), a byte that
-    /// says nothing before it did.
-    pub(crate) fn note(self, at: u16) -> u8 {
-        self.with(|head| head.held(at, |row| row.note()))
-            .unwrap_or_default()
-    }
-
-    /// Note `note` at the held row at `at`, until it is released.
-    pub(crate) fn set_note(self, at: u16, note: u8) {
-        let _ = self.with(|head| head.held(at, |mut row| row.set_note(note)));
-    }
-
-    /// Have the held row at `heir` note what the one at `at` does: its mark and the two rows it names.
-    /// The row each is linked to is its own.
-    pub(crate) fn note_as(self, heir: u16, at: u16) {
-        self.with(|head| {
-            let noted = head.held(at, |row| (row.0.mark, row.0.generation));
-            if let Some(noted) = noted {
-                let _ = head.held(heir, |row| (row.0.mark, row.0.generation) = noted);
-            }
-        });
-    }
-
-    /// The place of the row at `at`, the rows `stride` bytes each.
-    pub fn row(self, at: u16, stride: usize) -> NonNull<u8> {
-        // SAFETY: the head's slots, where they lie (the invariant); `at` is a slot taken, below the
-        // slots made.
-        self.with(|head| unsafe { InSlot.row(head.marks_at(), usize::from(at), stride) })
+    pub(crate) fn links(self) -> ChainLinks {
+        let marks = self.with(|head| head.marks_at());
+        ChainLinks {
+            first: marks.first,
+            step: marks.step as isize,
+            #[cfg(debug_assertions)]
+            made: marks.slots,
+        }
     }
 
     /// Where the table's rows lie: the first, the bytes from one to the next, and how many there are.
@@ -4140,11 +4173,19 @@ impl<K, T, H> Entry<'_, K, T, H> {
     /// Remove the row, as [`SlotsMut::remove`] does: handed back now, or by its last unpin when it
     /// is pinned.
     pub fn remove(self) -> Option<Removal<T>> {
+        self.remove_for(|row| row)
+    }
+
+    /// [`Self::remove`], what `part` keeps of a row handed back now in place of the row, the rest let
+    /// go of here ([`Removal::map`]).
+    // Compiled into its caller, so what is not kept of a long row is moved through no frame.
+    #[inline(always)]
+    pub fn remove_for<U>(self, part: impl FnOnce(T) -> U) -> Option<Removal<U>> {
         match self.core.retire_at(self.marks, self.at)? {
             // SAFETY: the place of the row whose slot was just freed, which no take reached
             // since; the row is taken out once, leaving the `None` a free slot's row holds.
             Retired::Now(_) => unsafe { RowCell::<H, T>::row_at(self.row).as_ptr().replace(None) }
-                .map(Removal::Taken),
+                .map(|row| Removal::Taken(part(row))),
             Retired::Deferred => Some(Removal::AfterCalls),
         }
     }

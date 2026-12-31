@@ -7,8 +7,8 @@
 //! property of its form and of no member. A node whose keys are named by a list it was given stops
 //! sending for good on an ask of tokens that spells its key, names none, or names it by a number of
 //! that list; it goes on beside one that names its key by a number the asker declared just ahead of
-//! it. So tokens are asked for in that form alone ([`TokenAsk`]), and no other form of
-//! [`GroupAsk`] can name them.
+//! it. So the tokens that stand are asked for in that form alone ([`TokenAsk`]), and the one other
+//! form of [`GroupAsk`] that names tokens asks for none that stand ([`GroupAsk::TokensAgain`]).
 
 use crate::wire_id::ExprId;
 use core::num::NonZero;
@@ -111,6 +111,12 @@ mod written {
         },
         /// For the tokens its members hold now on a key.
         Tokens(TokenAsk<'a>),
+        /// For each member to say its own tokens again ([`TOKENS_AGAIN`]), beside no ask for those that
+        /// stand: a node of zenoh-pico answers it nothing.
+        TokensAgain {
+            /// The Interest's id.
+            id: u64,
+        },
     }
 
     /// An ask for the tokens a group's members hold on a key: the key declared under a number, the
@@ -135,16 +141,18 @@ mod written {
         pub namespace: Option<&'a str>,
     }
 
+    /// The ask `id` for each member to say its own tokens again.
+    fn tokens_again(id: u64) -> Result<crate::lent_control::LentInterest<'static>, CodecError> {
+        let ask = TOKENS_AGAIN;
+        interest_exact(id, ask.kinds, ask.current, ask.future, None)
+    }
+
     impl TokenAsk<'_> {
         /// Write it whole.
         fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
             let (number, tokens) = (self.number.get(), InterestKinds::TOKENS);
             let ask = interest_exact(self.id, tokens, true, false, Some((number, None)))?;
-            let again = |id| {
-                let ask = TOKENS_AGAIN;
-                interest_exact(id, ask.kinds, ask.current, ask.future, None)
-            };
-            let again = self.again.map(again).transpose()?;
+            let again = self.again.map(tokens_again).transpose()?;
             let named = LentDeclaration::Keyexpr {
                 mapping_id: self.number,
                 suffix: self.key,
@@ -171,6 +179,7 @@ mod written {
             let (id, kinds, key) = match *self {
                 Self::Tokens(ask) => return ask.write_wire(out),
                 Self::End { id } => return InterestOf(&interest_final(id)).write_wire(out),
+                Self::TokensAgain { id } => return InterestOf(&tokens_again(id)?).write_wire(out),
                 Self::Entities { id, keyexprs } => {
                     let entities = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
                     let kinds = if keyexprs {
@@ -385,10 +394,10 @@ mod tests {
             assert_eq!(laid(&GroupAsk::Tokens(ask)), whole);
         }
 
-        /// No other ask names tokens, and each is one message of the kinds it says, on every key or on
-        /// the one it names. Turned red by a kind more or less (`GroupAsk::write_wire`).
+        /// No other ask names tokens that stand, and each is one message of the kinds it says, on every
+        /// key or on the one it names. Turned red by a kind more or less (`GroupAsk::write_wire`).
         #[test]
-        fn every_other_ask_is_one_interest_that_names_no_token() {
+        fn every_other_ask_is_one_interest_that_names_no_token_that_stands() {
             let key = GroupKey::literal("lab/one");
             let spelled = |kind: u8| {
                 let mut wire = Vec::from([0x39, 0x07, 0x70 | kind, 0x00, 0x07]);
@@ -412,6 +421,10 @@ mod tests {
                 ),
                 (GroupAsk::Keyexprs { id: 7 }, Vec::from([0x39, 0x07, 0x01])),
                 (GroupAsk::End { id: 7 }, Vec::from([0x19, 0x07])),
+                (
+                    GroupAsk::TokensAgain { id: 7 },
+                    Vec::from([0x59, 0x07, 0x08]),
+                ),
                 (
                     GroupAsk::Filter {
                         id: 7,

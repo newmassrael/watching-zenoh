@@ -154,6 +154,16 @@
                                       callbacks had not ended by the close's
                                       deadline. The session stays closing;
                                       the same call goes on */
+#define ZEXT_ERR_SEND_NOT_TOLD (-14)  /* zext_session_send_wait: a receiver does
+                                      not tell what the wait asks. Nothing was
+                                      waited for */
+#define ZEXT_ERR_SEND_LOST (-15)   /* zext_session_send_wait: something that was
+                                      sent was lost since the program last
+                                      looked */
+#define ZEXT_ERR_SEND_NOT_YET (-16) /* zext_session_send_wait: some of what was
+                                      sent did not get as far as asked in the
+                                      time given. It stays where it is and may
+                                      get there yet */
 
 /* ---- -17 to -24: a session's open, scout, drive and step ---------------- */
 

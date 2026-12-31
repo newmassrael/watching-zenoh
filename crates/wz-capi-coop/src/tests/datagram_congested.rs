@@ -3,9 +3,9 @@
 
 //! A session over `udp/` to one peer whose socket has no room for a datagram, as one whose send
 //! buffer is full until the network card drains it. The socket answers a send at once, so what
-//! waits for its room is the put, within the wait of its own class and no longer, where zenoh-pico's
-//! waits in its socket for as long as the interface takes nothing. The socket is the simulated
-//! world's (`tests::sim`), so a wait spends the world's clock alone and its length is read off it.
+//! waits for its room is the put, within the wait of its own class and no longer. The socket is the
+//! simulated world's (`tests::sim`), so a wait spends the world's clock alone and its length is read
+//! off it.
 //! Each test runs under every seed. A build whose session keeps the batch its socket refused answers
 //! the put that made it as sent and has the next one wait, so each test puts until one waited.
 

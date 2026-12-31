@@ -958,8 +958,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
         keys: &P::Keys,
         asks: &mut dyn FnMut(DeclKind, Option<&str>) -> bool,
     ) {
-        let kinds = [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token];
-        self.mark_unheard_of(keys, &kinds, asks);
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
+            self.mark_unheard_of(keys, kind, asks);
+        }
     }
 
     /// Hold what the member `sender` declared under no name of its own, unheard, as it began again and
@@ -975,16 +976,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
         feature = "storage-profile"
     ))]
     fn mark_member_unheard(&mut self, keys: &P::Keys, sender: u64) {
-        use crate::wire_id::sender_entity_id;
         for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
-            let last = sender_entity_id(sender, u64::MAX);
-            let mut next = sender_entity_id(sender, NAMELESS);
-            while let Some(id) = self.least_declared(keys, kind, next..=last) {
-                next = id.saturating_add(1);
-                self.marks(keys, kind, id, |said| said.marked(true));
-            }
-            let named = sender_entity_id(sender, 0)..=sender_entity_id(sender, NAMELESS - 1);
-            let _ = self.set_all_aside(keys, kind, named, &mut |_| true, sender);
+            self.mark_kind_unheard(keys, kind, sender);
         }
     }
 
@@ -1011,32 +1004,56 @@ impl<P: Storage> RemoteDeclPeer<P> {
         });
     }
 
-    /// [`Self::mark_unheard`] of `kinds` alone, the marks of the others left as they are.
+    /// [`Self::mark_member_unheard`] of one `kind`.
+    // Out of line: the walk of the three kinds had it laid out once for each.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[inline(never)]
+    fn mark_kind_unheard(&mut self, keys: &P::Keys, kind: DeclKind, sender: u64) {
+        use crate::wire_id::sender_entity_id;
+        let last = sender_entity_id(sender, u64::MAX);
+        let mut next = sender_entity_id(sender, NAMELESS);
+        while let Some(id) = self.least_declared(keys, kind, next..=last) {
+            next = id.saturating_add(1);
+            self.marks(keys, kind, id, |said| said.marked(true));
+        }
+        let named = sender_entity_id(sender, 0)..=sender_entity_id(sender, NAMELESS - 1);
+        let _ = self.set_all_aside(keys, kind, named, &mut |_| true, sender);
+    }
+
+    /// [`Self::mark_unheard`] of `kind` alone, the marks of the others left as they are.
+    // Out of line: each walk of the kinds had it laid out once for each.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[inline(never)]
     fn mark_unheard_of(
         &mut self,
         keys: &P::Keys,
-        kinds: &[DeclKind],
+        kind: DeclKind,
         asks: &mut dyn FnMut(DeclKind, Option<&str>) -> bool,
     ) {
         use crate::id_map::IdMap;
-        for &kind in kinds {
-            let unheard = asks(kind, None);
-            // SAFETY: as `declared_ref`'s.
-            let mut rows =
-                unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
-            rows.change_each(&mut |row| {
-                let asked = unheard && asks(kind, Some(row.keyexpr.as_ref()));
-                row.said = row.said.marked(asked);
-            });
-            let missing = self.missing.of_mut(kind);
-            if *missing != Missing::Nothing {
-                *missing = if unheard {
-                    Missing::Asked
-                } else {
-                    Missing::Some
-                };
-            }
+        let unheard = asks(kind, None);
+        // SAFETY: as `declared_ref`'s.
+        let mut rows =
+            unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
+        rows.change_each(&mut |row| {
+            let asked = unheard && asks(kind, Some(row.keyexpr.as_ref()));
+            row.said = row.said.marked(asked);
+        });
+        let missing = self.missing.of_mut(kind);
+        if *missing != Missing::Nothing {
+            *missing = if unheard {
+                Missing::Asked
+            } else {
+                Missing::Some
+            };
         }
     }
 
@@ -1339,6 +1356,18 @@ impl<P: Storage> RemoteDeclPeer<P> {
             complete_required,
             rule,
         )
+    }
+
+    /// Whether one declaration of `kind`, and no more, is on a key that meets `keyexpr`, with none the
+    /// rows miss.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn meets_one(&self, keys: &P::Keys, kind: DeclKind, keyexpr: &str) -> bool {
+        let mut met = Self::declared_ref(&self.declared, keys, kind)
+            .into_entries()
+            .filter(|(_, held)| {
+                crate::keyexpr_match::keyexpr_intersects(held.keyexpr.as_ref(), keyexpr)
+            });
+        !self.misses(kind) && met.next().is_some() && met.next().is_none()
     }
 
     /// Drop everything the peer declared of `kind`, in place; the refusal count is kept. Returns
@@ -1962,8 +1991,9 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     #[cold]
     pub fn mark_entities_unheard(&mut self) {
         let (peer, keys) = self.parts();
-        let kinds = [DeclKind::Subscriber, DeclKind::Queryable];
-        peer.mark_unheard_of(keys, &kinds, &mut |_, _| true);
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable] {
+            peer.mark_unheard_of(keys, kind, &mut |_, _| true);
+        }
     }
 
     /// Hold what a group's member tagged `from` declared as the one tagged `to` did from here on, as

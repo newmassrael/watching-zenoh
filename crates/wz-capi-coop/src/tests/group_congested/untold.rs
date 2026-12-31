@@ -353,7 +353,9 @@ mod held {
 /// told it by the first step after the program says the socket has room, the clock standing, and its
 /// row asks for no look of the socket before that. The CONTROLs are the token told as it was declared,
 /// and nothing taken while the socket is full. Turned red by a row that is due again on its tick
-/// while the socket has no room, or whose wait leaves the room out (`GroupPump::due_us`).
+/// while the socket has no room, or whose wait leaves the room out (`GroupPump::due_us`), or by a
+/// refused JOIN that has the row due at once each time a telling takes it ahead (`GroupTx::join_met`),
+/// whose reads look at the clock without rest.
 #[cfg(feature = "app-transport")]
 #[test]
 fn a_telling_the_full_socket_refuses_again_is_told_at_its_room() {
@@ -366,56 +368,69 @@ fn a_telling_the_full_socket_refuses_again_is_told_at_its_room() {
 
     /// The token told with room, and the one declared while there is none.
     const KEYS: [&str; 2] = ["demo/untold/standing", "demo/untold/refused"];
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (socket, transport, member) = super::open_on_program_socket(&sim, false);
-        // The session's read, as many times as leaves it nothing due at this reading of the clock.
-        let step = || {
-            for _ in 0..8 {
-                SessionDrive::step_once(&*member, 0).expect("the session steps");
-            }
-        };
-        let told = || {
-            let took = socket.took.lock().unwrap();
-            KEYS.map(|key| {
-                let names = |datagram: &&Vec<u8>| {
-                    let mut texts = datagram.windows(key.len());
-                    texts.any(|bytes| bytes == key.as_bytes())
-                };
-                took.iter().filter(names).count()
-            })
-        };
-        let declare = |key: &str| {
-            member
-                .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
-                .expect("the token is declared");
-        };
-        declare(KEYS[0]);
-        step();
-        assert_eq!(told(), [1, 0], "CONTROL: told as it was declared");
-        let tick = u64::from(crate::engine::GROUP_TICK_MS) * 1_000;
-        let due_on_tick = || {
-            let due = member.group_row_due_us().expect("the group's row");
-            due <= sim.clock().now_us() + tick
-        };
-        assert!(!due_on_tick(), "a row owed nothing");
-        socket.full.store(true, SeqCst);
-        declare(KEYS[1]);
-        step();
-        assert_eq!(told(), [1, 0], "CONTROL: the full socket takes nothing");
-        assert!(!due_on_tick(), "the row waits for the room");
-        socket.full.store(false, SeqCst);
-        let link = socket.link.lock().unwrap().expect("the group was joined");
-        let _ = transport.event(link, ProgramEvent::Writable);
-        step();
-        assert_eq!(told(), [1, 1], "told at the room");
-        for _ in 0..3 {
-            sim.advance_ms(tick / 1_000);
+    // The interval of the group's JOINs (`super::open_on_program_socket`).
+    const JOIN_MS: u64 = 60_000;
+    // What the full socket refuses first: the telling, or the group's own JOIN, which each send after
+    // it takes ahead of itself.
+    for join_first in [false, true] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (socket, transport, member) = super::open_on_program_socket(&sim, false);
+            // The session's read, as many times as leaves it nothing due at this reading of the clock.
+            let step = || {
+                for _ in 0..8 {
+                    SessionDrive::step_once(&*member, 0).expect("the session steps");
+                }
+            };
+            let told = || {
+                let took = socket.took.lock().unwrap();
+                KEYS.map(|key| {
+                    let names = |datagram: &&Vec<u8>| {
+                        let mut texts = datagram.windows(key.len());
+                        texts.any(|bytes| bytes == key.as_bytes())
+                    };
+                    took.iter().filter(names).count()
+                })
+            };
+            let declare = |key: &str| {
+                member
+                    .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
+                    .expect("the token is declared");
+            };
+            declare(KEYS[0]);
             step();
-        }
-        assert_eq!(told(), [1, 1], "and none told again");
-        SessionDrive::close(&*member);
-    });
+            assert_eq!(told(), [1, 0], "CONTROL: told as it was declared");
+            let tick = u64::from(crate::engine::GROUP_TICK_MS) * 1_000;
+            let due_on_tick = || {
+                let due = member.group_row_due_us().expect("the group's row");
+                due <= sim.clock().now_us() + tick
+            };
+            assert!(!due_on_tick(), "a row owed nothing");
+            socket.full.store(true, SeqCst);
+            if join_first {
+                sim.advance_ms(JOIN_MS);
+                step();
+            }
+            declare(KEYS[1]);
+            step();
+            assert_eq!(told(), [1, 0], "CONTROL: the full socket takes nothing");
+            assert!(
+                !due_on_tick(),
+                "the row waits for the room, a JOIN first: {join_first}"
+            );
+            socket.full.store(false, SeqCst);
+            let link = socket.link.lock().unwrap().expect("the group was joined");
+            let _ = transport.event(link, ProgramEvent::Writable);
+            step();
+            assert_eq!(told(), [1, 1], "told at the room");
+            for _ in 0..3 {
+                sim.advance_ms(tick / 1_000);
+                step();
+            }
+            assert_eq!(told(), [1, 1], "and none told again");
+            SessionDrive::close(&*member);
+        });
+    }
 }
 
 /// A close says in its one line the declarations its group was never told, each by its number and with
@@ -542,19 +557,22 @@ fn a_close_waits_for_the_room_the_programs_stack_makes_for_its_group() {
     }
 }
 
-/// The end of what a session asked its group, a liveliness subscriber's Interest, which its full
-/// socket refuses and keeps none of, is told within the row's tick of the socket's room, once. The
+/// The end of what a session asked its group, a publisher's Interest, which its full socket refuses
+/// and keeps none of, is told within the row's tick of the socket's room, once. The
 /// CONTROLs are the same end told at once while the socket has room, and nothing taken while it has
-/// none. Turned red by an end the socket refused taken as told (the `InterestEnds` arm of
-/// `tell_group`), or by a row whose due leaves it out (`GroupFace::owe_ends`).
-#[cfg(all(feature = "app-transport", not(wz_told_at_once)))]
+/// none. A liveliness subscriber's ask has none (`docs/group-token-knowledge.md`, rule 4). Turned red by
+/// an end the socket refused taken as told (the `InterestEnds` arm of `tell_group`), or by a row whose
+/// due leaves it out (`GroupFace::owe_ends`).
+#[cfg(all(feature = "app-transport", feature = "push", not(wz_told_at_once)))]
 #[test]
 fn an_asks_end_the_full_socket_refuses_is_told_within_the_rows_tick() {
     use std::sync::atomic::Ordering::SeqCst;
-    use wz_capi_port::{ListenerAsk, LivelinessSink, SessionDrive, WireKey};
+    use wz_capi_port::group::GroupDeclarations;
+    use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
     use wz_runtime_coop::ClockSource;
     use wz_session_core::app_link_table::ProgramEvent;
-    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    use wz_session_core::declare_form::InterestAsk;
+    use wz_session_core::locality::Locality;
 
     use super::{each_seed, Sim};
 
@@ -562,36 +580,44 @@ fn an_asks_end_the_full_socket_refuses_is_told_within_the_rows_tick() {
     const STEP_MS: u64 = 10;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (socket, transport, member) = super::open_on_program_socket(&sim, false);
+        // The members are asked what a publisher's filter counts in this dialect alone.
+        let mut config =
+            super::super::group_stack::member_config(1, super::super::group_stack::GROUP);
+        config.groups[0].declarations = GroupDeclarations::Mapped;
+        let (socket, transport, member) =
+            super::open_on_program_socket_of(&sim, false, config, |_, _| {});
         let step = || {
             for _ in 0..8 {
                 SessionDrive::step_once(&*member, 0).expect("the session steps");
             }
         };
         let took = || socket.took.lock().unwrap().len();
-        let subscribe = || {
+        let publisher_on = |key: &str| {
             member
-                .declare_entity_on_wire(
-                    "demo/untold/**",
-                    WireKey::literal(),
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    key,
+                    &WireKey::literal(),
+                    Some(InterestAsk {
+                        mapping_id: 0,
+                        suffix: Some(key),
+                        aggregate: false,
+                    }),
+                    Locality::Remote,
                     None,
-                    ListenerAsk::liveliness_subscriber(
-                        false,
-                        LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
-                    ),
                 )
-                .expect("the subscriber is declared")
+                .expect("the publisher's filter is declared")
                 .id
         };
-        let first = subscribe();
-        let second = subscribe();
+        let first = publisher_on("demo/untold/1");
+        let second = publisher_on("demo/untold/2");
         step();
         let asked = took();
-        member.undeclare_entity(first);
+        member.undeclare_write_filter(first);
         step();
         assert_eq!(took(), asked + 1, "CONTROL: an end told with room");
         socket.full.store(true, SeqCst);
-        member.undeclare_entity(second);
+        member.undeclare_write_filter(second);
         step();
         assert_eq!(took(), asked + 1, "CONTROL: the full socket takes nothing");
         socket.full.store(false, SeqCst);
@@ -618,9 +644,12 @@ fn an_asks_end_the_full_socket_refuses_is_told_within_the_rows_tick() {
 /// at nothing else, the session reads the clock no more over seconds than its own dues have it, and what
 /// is owed leaves at the instant the stack has room, then the rest in its turns, each once. The CONTROLs
 /// are that the walk had begun as the stack filled, that the stack took nothing meanwhile, and that no
-/// turn of it had ended the walk. Turned red by a row due again after each refusal, on the interval of
-/// the turns or on the group's tick (`GroupPump::due_us`), and by a wait that names the group's input
-/// alone (`GroupFace::input`).
+/// turn of it had ended the walk. The JOIN that stands for the KeepAlives there was no room for, or for
+/// itself where one fell due, leaves once, ahead of what is owed. Turned red by a refused send that
+/// wakes the session's own read (`GroupTx::join_met`), by a row due again after each refusal, on the
+/// interval of the turns or on the group's tick (`GroupPump::due_us`), by a wait that names the
+/// group's input alone (`GroupFace::input`), and by a KeepAlive or a JOIN refused and forgotten
+/// (`GroupTx::own_sends`).
 #[cfg(all(
     feature = "app-transport",
     feature = "interest-answer",
@@ -640,6 +669,7 @@ fn a_group_with_no_room_is_waited_for_and_not_looked_at() {
     use wz_session_core::locality::Locality;
     use wz_session_core::policy::DeclarationSyncPacing;
     use wz_session_core::sink::SampleRef;
+    use wz_session_core::wire_const::T_MID_JOIN;
 
     use super::{each_seed, Sim};
     use crate::tests::group_stack::source;
@@ -658,117 +688,305 @@ fn a_group_with_no_room_is_waited_for_and_not_looked_at() {
     const FULL_MS: u64 = 3_400;
     /// The most readings of the clock the session's own dues of that time call for: its KeepAlives'.
     const READINGS: usize = 40;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (socket, transport, member) =
-            super::open_on_program_socket_under(&sim, false, |limits, policy| {
-                policy
-                    .select_declaration_sync_pacing(DeclarationSyncPacing::On)
-                    .expect("a test build keeps each value of the pacing");
-                limits
-                    .select_declaration_sync_burst_messages(1)
-                    .expect("a test build takes a burst of one");
-                limits
-                    .select_declaration_sync_interval_ms(TURN_MS as usize)
-                    .expect("a test build takes the interval");
-            });
-        let step = || SessionDrive::step_once(&*member, 0).expect("the session steps");
-        let waits_room = || member.group_waits().iter().any(|wait| wait.room);
-        // How often the stack took each key.
-        let told = || {
-            let took = socket.took.lock().unwrap();
-            KEYS.map(|key| {
-                let names = |datagram: &&Vec<u8>| {
-                    let mut texts = datagram.windows(key.len());
-                    texts.any(|bytes| bytes == key.as_bytes())
-                };
-                took.iter().filter(names).count()
-            })
-        };
-        let link = socket.link.lock().unwrap().expect("the group was joined");
-        for key in KEYS {
-            member
-                .declare_entity_on_wire(
-                    key,
-                    WireKey::literal(),
-                    None,
-                    ListenerAsk::subscriber(
-                        Locality::Any,
-                        SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                    ),
-                )
-                .expect("the subscriber is declared");
-        }
-        (0..8).for_each(|_| step());
-        assert_eq!(told(), [1; 4], "CONTROL: each told as it was declared");
-        transport
-            .received(link, &beacon(LATE), Some(&source(LATE)))
-            .expect("the transport takes the beacon");
-        let mut waited_ms = 0;
-        while told() == [1; 4] {
-            assert!(waited_ms < 1_000, "CONTROL: the member is told what stands");
-            sim.advance_ms(1);
-            waited_ms += 1;
-            step();
-        }
-        let begun = told();
-        assert_ne!(begun, [2; 4], "CONTROL: its walk goes on in turns");
-        assert!(
-            !waits_room(),
-            "CONTROL: a stack with room is not waited for"
-        );
-
-        socket.full.store(true, SeqCst);
-        let sent = socket.took.lock().unwrap().len();
-        let clock = sim.clock();
-        let (from_us, before) = (clock.now_us(), member.clock_reads());
-        let until_us = from_us + FULL_MS * 1_000;
-        // The read of a session whose waits nothing ends: it sleeps to its row's next due.
-        loop {
-            let due_us = member.group_row_due_us().expect("the group's row");
-            let now_us = clock.now_us();
-            if due_us >= until_us {
-                break;
+    /// The interval of the group's JOINs (`super::open_on_program_socket`), and how long before the
+    /// next the stack fills where one falls due meanwhile, in milliseconds.
+    const JOIN_MS: u64 = 60_000;
+    const AHEAD_MS: u64 = 1_500;
+    for join_due in [false, true] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (socket, transport, member) =
+                super::open_on_program_socket_under(&sim, false, |limits, policy| {
+                    policy
+                        .select_declaration_sync_pacing(DeclarationSyncPacing::On)
+                        .expect("a test build keeps each value of the pacing");
+                    limits
+                        .select_declaration_sync_burst_messages(1)
+                        .expect("a test build takes a burst of one");
+                    limits
+                        .select_declaration_sync_interval_ms(TURN_MS as usize)
+                        .expect("a test build takes the interval");
+                });
+            let step = || SessionDrive::step_once(&*member, 0).expect("the session steps");
+            let waits_room = || member.group_waits().iter().any(|wait| wait.room);
+            // How often the stack took each key.
+            let told = || {
+                let took = socket.took.lock().unwrap();
+                KEYS.map(|key| {
+                    let names = |datagram: &&Vec<u8>| {
+                        let mut texts = datagram.windows(key.len());
+                        texts.any(|bytes| bytes == key.as_bytes())
+                    };
+                    took.iter().filter(names).count()
+                })
+            };
+            let link = socket.link.lock().unwrap().expect("the group was joined");
+            for key in KEYS {
+                member
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::literal(),
+                        None,
+                        ListenerAsk::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                        ),
+                    )
+                    .expect("the subscriber is declared");
             }
-            sim.advance_us(due_us.saturating_sub(now_us));
-            step();
-            let readings = member.clock_reads() - before;
+            (0..8).for_each(|_| step());
+            assert_eq!(told(), [1; 4], "CONTROL: each told as it was declared");
+            if join_due {
+                sim.advance_ms(JOIN_MS - AHEAD_MS);
+                (0..8).for_each(|_| step());
+            }
+            transport
+                .received(link, &beacon(LATE), Some(&source(LATE)))
+                .expect("the transport takes the beacon");
+            let mut waited_ms = 0;
+            while told() == [1; 4] {
+                assert!(waited_ms < 1_000, "CONTROL: the member is told what stands");
+                sim.advance_ms(1);
+                waited_ms += 1;
+                step();
+            }
+            let begun = told();
+            assert_ne!(begun, [2; 4], "CONTROL: its walk goes on in turns");
             assert!(
-                readings <= READINGS,
-                "seed {seed:#x}: {readings} readings of the clock within {} ms of no room",
+                !waits_room(),
+                "CONTROL: a stack with room is not waited for"
+            );
+
+            socket.full.store(true, SeqCst);
+            let sent = socket.took.lock().unwrap().len();
+            let clock = sim.clock();
+            let (from_us, before) = (clock.now_us(), member.clock_reads());
+            let until_us = from_us + FULL_MS * 1_000;
+            // The session's read: it sleeps to its row's next due, or until its wake ends the wait.
+            let mut steps = 0;
+            loop {
+                if !member.takes_wake() {
+                    let due_us = member.group_row_due_us().expect("the group's row");
+                    if due_us >= until_us {
+                        break;
+                    }
+                    sim.advance_us(due_us.saturating_sub(clock.now_us()));
+                }
+                step();
+                steps += 1;
+                let readings = member.clock_reads() - before;
+                assert!(
+                steps.max(readings) <= READINGS,
+                "seed {seed:#x}, a JOIN due {join_due}: {steps} steps and {readings} readings of the \
+                 clock within {} ms of no room",
                 (clock.now_us() - from_us) / 1_000
             );
-        }
-        sim.advance_us(until_us.saturating_sub(clock.now_us()));
-        assert_eq!(
-            socket.took.lock().unwrap().len(),
-            sent,
-            "CONTROL: the stack took nothing"
-        );
-        assert!(
-            waits_room(),
-            "seed {seed:#x}: a read's wait ends at the room"
-        );
+            }
+            sim.advance_us(until_us.saturating_sub(clock.now_us()));
+            assert_eq!(
+                socket.took.lock().unwrap().len(),
+                sent,
+                "CONTROL: the stack took nothing"
+            );
+            assert!(
+                waits_room(),
+                "seed {seed:#x}: a read's wait ends at the room"
+            );
 
-        socket.full.store(false, SeqCst);
-        let _ = transport.event(link, ProgramEvent::Writable);
-        step();
-        assert_eq!(
-            told().iter().sum::<usize>(),
-            begun.iter().sum::<usize>() + 1,
-            "seed {seed:#x}: the next leaves at the instant of the room"
-        );
-        for _ in 0..KEYS.len() * 2 {
-            sim.advance_ms(TURN_MS);
+            socket.full.store(false, SeqCst);
+            let _ = transport.event(link, ProgramEvent::Writable);
             step();
+            assert_eq!(
+                told().iter().sum::<usize>(),
+                begun.iter().sum::<usize>() + 1,
+                "seed {seed:#x}: the next leaves at the instant of the room"
+            );
+            let joins = || {
+                let took = socket.took.lock().unwrap();
+                let is_join = |datagram: &Vec<u8>| {
+                    datagram.first().map(|head| head & 0x1f) == Some(T_MID_JOIN)
+                };
+                let after = &took[sent..];
+                let first = after.first().is_some_and(is_join);
+                (
+                    first,
+                    after.iter().filter(|datagram| is_join(datagram)).count(),
+                )
+            };
+            assert_eq!(
+                joins(),
+                (true, 1),
+                "seed {seed:#x}, a JOIN due {join_due}: a JOIN leaves first, and once"
+            );
+            for _ in 0..KEYS.len() * 2 {
+                sim.advance_ms(TURN_MS);
+                step();
+            }
+            assert_eq!(
+                told(),
+                [2; 4],
+                "seed {seed:#x}: each once more, in its turn"
+            );
+            assert!(!waits_room(), "seed {seed:#x}: nothing is owed");
+            SessionDrive::close(&*member);
+        });
+    }
+}
+
+/// Whatever a session owes a group whose program's stack has no room, its threads rest: the read
+/// between its dues, and the thread that keeps the session's leases beside it between its turns. What
+/// is owed comes while there is no room: a token declared, one undeclared, a member met and a member's
+/// Interest. The CONTROL is that the stack took nothing meanwhile. Turned red by anything of the
+/// group's that ends the read's wait with no room come (`GroupPump::due_us`, `GroupTx::join_met`).
+#[cfg(all(
+    feature = "app-transport",
+    feature = "interest-answer",
+    feature = "lease-beside-read",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+#[test]
+fn a_session_that_owes_a_group_with_no_room_rests() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use wz_capi_port::{ListenerAsk, SessionDrive, WireKey};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::frame_encode::encode_frame_with_interest;
+    use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
+    use wz_session_core::policy::LeaseBesideRead;
+
+    use super::{each_seed, Sim};
+    use crate::tests::group_stack::source;
+    use crate::tests::group_wire::beacon;
+
+    const MET: u8 = 7;
+    const LATE: u8 = 8;
+    /// How long the stack has no room, and the most steps and readings of the clock of that time.
+    const FULL_MS: u64 = 8_000;
+    const MOST: usize = 100;
+    let owings = [
+        "nothing",
+        "a token",
+        "an end",
+        "a member met",
+        "an Interest",
+        "all",
+    ];
+    each_seed(|seed| {
+        let mut restless = Vec::new();
+        for owing in owings {
+            for join_ms in [2_500, 60_000] {
+                for beside in [false, true] {
+                    let sim = Sim::new(seed);
+                    let (socket, transport, member) = super::open_on_program_socket_stating(
+                        &sim,
+                        false,
+                        |config| config.groups[0].profile.join_interval_ms = join_ms,
+                        |_, policy| {
+                            let beside = if beside {
+                                LeaseBesideRead::On
+                            } else {
+                                LeaseBesideRead::Off
+                            };
+                            policy
+                                .select_lease_beside_read(beside)
+                                .expect("a test build keeps each value");
+                        },
+                    );
+                    let step = || SessionDrive::step_once(&*member, 0).expect("the session steps");
+                    let link = socket.link.lock().unwrap().expect("the group was joined");
+                    let hand_in = |from: u8, datagram: &[u8]| {
+                        transport
+                            .received(link, datagram, Some(&source(from)))
+                            .expect("the stack takes the datagram");
+                    };
+                    let declare = |key: &str| {
+                        member
+                            .declare_entity_on_wire(
+                                key,
+                                WireKey::literal(),
+                                None,
+                                ListenerAsk::token(()),
+                            )
+                            .expect("the token is declared")
+                            .id
+                    };
+                    let stands = declare("demo/rest/standing");
+                    hand_in(MET, &beacon(MET));
+                    for _ in 0..8 {
+                        step();
+                        sim.advance_ms(crate::engine::GROUP_TICK_MS.into());
+                    }
+                    socket.full.store(true, SeqCst);
+                    let sent = socket.took.lock().unwrap().len();
+                    let is = |what: &str| owing == what || owing == "all";
+                    if is("a token") {
+                        declare("demo/rest/refused");
+                    }
+                    if is("an end") {
+                        member.undeclare_entity(stands);
+                    }
+                    if is("a member met") {
+                        hand_in(LATE, &beacon(LATE));
+                    }
+                    if is("an Interest") {
+                        let asked = Some((0, Some("demo/rest/**")));
+                        let interest =
+                            build_interest_exact(5, InterestKinds::TOKENS, true, false, asked)
+                                .expect("an Interest");
+                        hand_in(MET, &encode_frame_with_interest(0, interest, true));
+                    }
+                    let clock = sim.clock();
+                    let (from_us, before) = (clock.now_us(), member.clock_reads());
+                    let until_us = from_us + FULL_MS * 1_000;
+                    let (mut steps, mut turns, mut lease_us) = (0, 0, from_us);
+                    while steps + turns < MOST * 4 {
+                        let now_us = clock.now_us();
+                        if beside && now_us >= lease_us {
+                            let next_ms = member.own_lease_turn().expect("the session is open");
+                            lease_us = now_us.saturating_add(next_ms.saturating_mul(1_000));
+                            turns += 1;
+                            continue;
+                        }
+                        let left_us = member.rests_us(now_us);
+                        if left_us != 0 {
+                            let next_us = now_us.saturating_add(left_us);
+                            let next_us = if beside {
+                                next_us.min(lease_us)
+                            } else {
+                                next_us
+                            };
+                            if next_us >= until_us {
+                                break;
+                            }
+                            sim.advance_us(next_us - now_us);
+                            if next_us != now_us + left_us {
+                                continue;
+                            }
+                        }
+                        step();
+                        steps += 1;
+                    }
+                    let readings = member.clock_reads() - before;
+                    assert_eq!(
+                        socket.took.lock().unwrap().len(),
+                        sent,
+                        "CONTROL: the stack took nothing"
+                    );
+                    if steps.max(turns).max(readings) > MOST {
+                        restless.push(format!(
+                            "{owing}, JOINs each {join_ms} ms, leases beside {beside}: {steps} steps, \
+                             {turns} turns, {readings} readings in {} ms",
+                            (clock.now_us() - from_us) / 1_000
+                        ));
+                    }
+                    SessionDrive::close(&*member);
+                }
+            }
         }
-        assert_eq!(
-            told(),
-            [2; 4],
-            "seed {seed:#x}: each once more, in its turn"
-        );
-        assert!(!waits_room(), "seed {seed:#x}: nothing is owed");
-        SessionDrive::close(&*member);
+        assert!(restless.is_empty(), "seed {seed:#x}: {restless:#?}");
     });
 }
 

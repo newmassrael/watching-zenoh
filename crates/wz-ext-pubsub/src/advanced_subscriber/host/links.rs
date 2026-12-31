@@ -35,7 +35,7 @@ use core::ptr::NonNull;
 use alloc::sync::Arc;
 
 use wz_capi_port::column::Entry;
-use wz_capi_port::{Comers, EntityRow, NextNode, Refusal, SessionApi, ShortOf};
+use wz_capi_port::{EntityRow, LegLeft, Refusal, SessionApi, ShortOf};
 use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
 use wz_session_core::link_gate::{Admission, GateKey, GateTicket, LinkGates};
 use wz_session_core::session_zid::SessionZid;
@@ -73,11 +73,11 @@ pub(super) unsafe fn gates<E: SubscriberHost>(shared: &Shared<E>) -> bool {
 /// having its node's history asked first, and the end of such a history's get, whose row is told. A get
 /// its link was cut from is asked once more where a link reaches the node, and otherwise what it brought
 /// waits for the next link that comes ([`await_link`]), or for the history asked over one that came
-/// since; one its link had no room for is asked again once it has some ([`ask_lapsed`]).
+/// since; one its link had no room for ended once that has some, and is asked again.
 ///
 /// # Safety
 /// In the column's turn: from a walk of the column, the one around it included.
-pub(super) unsafe fn reads<E: SubscriberHost>(shared: &Shared<E>, entry: &Entry<'_>) -> Came {
+pub(super) unsafe fn reads<E: SubscriberHost>(shared: &Shared<E>, entry: &mut Entry<'_>) -> Came {
     match entry {
         Entry::Sample(sample) => {
             let peer = sample.link_peer.map(|zid| zid.to_padded());
@@ -94,7 +94,7 @@ pub(super) unsafe fn reads<E: SubscriberHost>(shared: &Shared<E>, entry: &Entry<
                 _ => {}
             }
         }
-        Entry::GetEnd { tag, end } => {
+        Entry::GetEnd { tag, end, left } => {
             if let Finish::Link(ticket) = Finish::of_tag(*tag) {
                 // SAFETY: the caller's.
                 unsafe {
@@ -102,13 +102,13 @@ pub(super) unsafe fn reads<E: SubscriberHost>(shared: &Shared<E>, entry: &Entry<
                     let short = end.short();
                     if short.has(ShortOf::TIMED_OUT) {
                         with_gates(shared, |gates| gates.open(ticket));
-                    } else if short.has(ShortOf::UNASKED) {
-                        with_gates(shared, |gates| gates.lapse(ticket));
-                        ask_lapsed(shared);
-                        if lacks_room(shared) {
-                            await_link(shared);
-                        }
-                    } else if short.has(ShortOf::CUT) {
+                    } else if short.has(ShortOf::UNASKED)
+                        && !matches!(left.call(), Some(LegLeft::Unasked(_)))
+                    {
+                        // Refused for more than room: what is live over it waits for nothing more.
+                        await_unless_asked(shared, ticket);
+                        with_gates(shared, |gates| gates.open(ticket));
+                    } else if short.has(ShortOf::UNASKED) || short.has(ShortOf::CUT) {
                         if !ask_now(shared, ticket, false) {
                             await_unless_asked(shared, ticket);
                         }
@@ -154,43 +154,6 @@ unsafe fn await_unless_asked<E: SubscriberHost>(shared: &Shared<E>, ticket: Gate
     unsafe {
         if !with_gates(shared, |gates| gates.is_superseded(ticket)).unwrap_or(false) {
             await_link(shared);
-        }
-    }
-}
-
-/// Whether a link had no room for its history's request.
-///
-/// # Safety
-/// As [`with_gates`]'s.
-unsafe fn lacks_room<E: SubscriberHost>(shared: &Shared<E>) -> bool {
-    // SAFETY: the caller's.
-    unsafe { with_gates(shared, |gates| gates.lapsed(None)) }.is_some_and(|peer| peer.is_some())
-}
-
-/// Ask the history of each node whose link had no room for its request and has some now, as the engine
-/// tells it: a node with room since ([`SessionApi::node_after`], [`Comers::Roomed`]), any of them where
-/// it names none. One that came by a new link is asked as that is told.
-///
-/// # Safety
-/// In the column's turn; the gates are borrowed for no call of this.
-pub(super) unsafe fn ask_lapsed<E: SubscriberHost>(shared: &Shared<E>) {
-    // SAFETY: the caller's.
-    while unsafe { lacks_room(shared) } {
-        // SAFETY: the caller's.
-        let since = unsafe { decide(shared, |state| state.nodes_at_ask()) };
-        let next =
-            E::upgrade(&shared.engine).map(|engine| engine.node_after(since, Comers::Roomed));
-        let Some(NextNode::Came { count, node }) = next else {
-            return;
-        };
-        // SAFETY: the caller's.
-        unsafe {
-            decide(shared, |state| state.note_room(count));
-            let peer = node.map(|node| node.to_padded());
-            let lapsed = with_gates(shared, |gates| gates.lapsed(peer.as_ref()));
-            if let Some(Some(peer)) = lapsed {
-                ask(shared, peer, false);
-            }
         }
     }
 }
@@ -260,7 +223,7 @@ unsafe fn came<E: SubscriberHost>(shared: &Shared<E>, peer: GateKey, links: usiz
 /// Ask the history of the node whose row `ticket` names, of that node alone, if no later ask or the
 /// going of the node's last face took the row since: whether it was asked, `again` for what an answer
 /// of it may have left out. What waited for a node to ask ([`await_link`]) waits for this one's answer
-/// from here, but while another's link has no room.
+/// from here.
 ///
 /// # Safety
 /// In the column's turn; the gates are borrowed for no call of this.
@@ -273,28 +236,14 @@ unsafe fn ask_now<E: SubscriberHost>(shared: &Shared<E>, ticket: GateTicket, aga
     // SAFETY: the caller's.
     unsafe {
         decide(shared, |state| state.ask_link(again));
-        note_room(shared);
+        if let Some(engine) = E::upgrade(&shared.engine) {
+            super::note_nodes(shared, &engine);
+        }
         let asked = ask_history(shared, on, Finish::Link(ticket), false) != Asked::Nobody;
-        if asked && !lacks_room(shared) {
+        if asked {
             decide(shared, State::node_asked_by_link);
         }
         asked
-    }
-}
-
-/// Note the nodes the engine came to reach, before a link is asked: one that gets room for its request
-/// comes after them. Not while another waits for room, which may have come untold.
-///
-/// # Safety
-/// In the column's turn; the gates are borrowed for no call of this.
-unsafe fn note_room<E: SubscriberHost>(shared: &Shared<E>) {
-    // SAFETY: the caller's.
-    if unsafe { lacks_room(shared) } {
-        return;
-    }
-    if let Some(engine) = E::upgrade(&shared.engine) {
-        // SAFETY: the caller's.
-        unsafe { super::note_nodes(shared, &engine) };
     }
 }
 
@@ -307,7 +256,7 @@ pub(super) unsafe fn await_link<E: SubscriberHost>(shared: &Shared<E>) {
     if let Some(engine) = E::upgrade(&shared.engine) {
         // SAFETY: the caller's.
         unsafe {
-            note_room(shared);
+            super::note_nodes(shared, &engine);
             super::wait_for_node(shared, &engine);
         }
     }

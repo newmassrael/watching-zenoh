@@ -298,7 +298,7 @@ driven-reader = ["threads", "reader-never-waits"]
 # same name (deploy/wz-config.toml) carries it, which the zenoh-pico preset leaves off. Only a build
 # with a read task beside the program's calls reads from two threads, so it asks for `threads`.
 concurrent-reads = ["threads", "wz-session-core/carries-concurrent-reads"]
-# `thread-names`: the threads the engine starts (its read task, a team's owners) named by their
+# `thread-names`: the threads the engine starts (its read task, its paths' tasks, a team's owners) named by their
 # role and their count (`wz-platform`'s `thread-names`), as zenoh names each thread of its
 # runtimes. On in this crate's own build and named by the C ABIs' capability of the same name
 # (deploy/wz-config.toml), which the zenoh-pico preset leaves off: without it a thread keeps the
@@ -1579,6 +1579,12 @@ session-counts = [
     "wz-runtime-coop/lifetime-counts",
     "wz-session-core/received-loss-count",
 ]
+# A program's wait until what it had the session send so far was written to the links' sockets
+# (`Session::send_wait`), and what the session lost of it by then: a look at each link and group in
+# turn, made by the call alone, so a session no call of it waits on does and keeps nothing more. Off,
+# which is pico's build, a program learns of neither: `zp_batch_flush` waits for the open batch.
+# It asks the process's table of engines whether the thread is inside a call of any session.
+send-wait = ["session-counts", "engine-rows"]
 # Where a session is in its life (`Session::phase`: prepared, starting, open, closing, closed)
 # and a close begun with nothing closed (`Session::begin_closing`), which a close that stops at a
 # failed step or at what is still owed leaves the session in. Upstream reads only whether a
@@ -2216,6 +2222,7 @@ workspace = true
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+send-wait = "use: A door that waits for what a program sent asks the engine what its links hold, in one form for every link and group."
 lost-declarations-asked = "use: A subscriber whose link lost the one message that said the key of a number goes on hearing that key, in place of nothing until the link ends."
 paced-window = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
 liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no region holds a token on it any longer (`zenoh/src/net/routing/dispatcher/token.rs` @ `hat.remote_tokens_of(ctx.tables, &res)`)"

@@ -302,6 +302,7 @@ pub unsafe extern "C" fn zext_open_from(
     ext: *const zext_open_options_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
+        let _told = crate::ffi::HandsOn;
         let mut config = z_owned_config_t::null_value();
         let stated = state_open(&mut config, table, len, device);
         let config = core::ptr::from_mut(&mut config).cast::<z_moved_config_t>();
@@ -335,6 +336,7 @@ pub unsafe extern "C" fn zext_open_table_from_config(
     flags: zext_open_table_flags_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
+        let _told = crate::ffi::HandsOn;
         if table.is_null() {
             return Z_ERR_NULL;
         }
@@ -372,6 +374,7 @@ pub unsafe extern "C" fn zext_open_table_to_text(
     len: usize,
 ) -> ZResult {
     crate::ffi::guarded(|| {
+        let _told = crate::ffi::HandsOn;
         if text.is_null() {
             return Z_ERR_NULL;
         }

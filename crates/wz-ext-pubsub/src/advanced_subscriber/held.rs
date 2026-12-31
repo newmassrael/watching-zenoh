@@ -385,6 +385,20 @@ impl Held {
         noted
     }
 
+    /// Whether samples `name` names came each after an earlier one, as the notes from `first` on say: the
+    /// cache that answered with them gives the oldest first.
+    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
+    pub(crate) fn ascends(&self, first: NonZeroU32, name: u64) -> bool {
+        let mut ascends = false;
+        self.each_note(Some(first), name, &mut |note| {
+            // SAFETY: a note [`Self::each_note`] hands, read alone.
+            let [of, earliest, latest] = unsafe { note.read() };
+            ascends = of & !(MARKS & !LATEST_FIRST) == name && earliest < latest;
+            ascends
+        });
+        ascends
+    }
+
     /// The first block of notes, of none yet, where the share has room for it.
     #[cfg(feature = "advanced-history")]
     pub(crate) fn first_notes(&mut self) -> Option<NonZeroU32> {
@@ -669,8 +683,10 @@ impl Held {
     }
 
     /// Run `with` over each record `tree` holds, in `order`.
+    // Out of line, as [`Self::each_note`] is: each walk of them all had it laid out for its own.
     #[cfg(feature = "advanced-history")]
-    fn each_held(&self, tree: &Tree, order: Order, mut with: impl FnMut(NonNull<Record>)) {
+    #[inline(never)]
+    fn each_held(&self, tree: &Tree, order: Order, with: &mut dyn FnMut(NonNull<Record>)) {
         let mut next = self.first(tree, order);
         while let Some((key, id)) = next {
             with(at(self.area, id));
@@ -691,7 +707,7 @@ impl Held {
     /// Each sample `tree` holds by its time is to be brought by an answer again ([`Self::answered`]).
     #[cfg(feature = "advanced-history")]
     pub(crate) fn unanswered(&mut self, tree: &Tree) {
-        self.each_held(tree, Order::Time, |record| {
+        self.each_held(tree, Order::Time, &mut |record| {
             mark_answered(record, Answered::Not);
         });
     }
@@ -701,7 +717,7 @@ impl Held {
     #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
     pub(crate) fn all_answered(&self, tree: &Tree, order: Order) -> Answered {
         let mut all = Answered::Not;
-        self.each_held(tree, order, |record| match (all, answered(record)) {
+        self.each_held(tree, order, &mut |record| match (all, answered(record)) {
             (_, Answered::Not) | (Answered::Loose, _) => {}
             (_, one) => all = one,
         });

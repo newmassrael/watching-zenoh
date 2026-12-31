@@ -807,10 +807,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         LinkSendOutcome::Dropped(match fault.lost_datagram {
             Some(loss) => loss.drop_cause(),
             None => {
-                #[cfg(feature = "call-cause")]
-                if let Some(lost) = fault.lost {
-                    wz_session_core::write_failure::send_refused(lost.link_cause());
-                }
                 self.error.set(fault);
                 LinkDropCause::WriterGone
             }

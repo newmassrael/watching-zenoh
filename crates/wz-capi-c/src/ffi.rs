@@ -106,6 +106,7 @@ impl<C: Copy> CClosure<C> {
 
     /// The closure's three words, its function, its context and its drop, for a holder that owes
     /// the `drop(context)` from here: a sink of the port, which keeps them where it lies.
+    #[cfg(any(feature = "liveliness", feature = "query"))]
     pub(crate) fn into_parts(
         self,
     ) -> (

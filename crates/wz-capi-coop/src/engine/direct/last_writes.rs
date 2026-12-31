@@ -253,6 +253,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// end of an answer. What a group owes its members its notes say apart.
     #[inline(always)]
     fn face_is_owed(face: &DirectFace<L, C, Abi>) -> bool {
+        // Read of no word where a link is owed nothing past its batches: a read of one is made however
+        // little is made of it.
+        if cfg!(all(wz_told_at_once, not(wz_owes_answers))) {
+            return false;
+        }
         #[cfg(feature = "group")]
         if face.words.read.marks.kind() == RowKind::Group {
             return false;
