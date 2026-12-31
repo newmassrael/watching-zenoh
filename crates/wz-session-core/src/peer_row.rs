@@ -220,9 +220,10 @@ impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
         let sn = crate::sn::from_wire(head.sn);
         if self.gates.admits(head.priority, head.reliable, sn) {
             let held = self.turned_away();
-            let more = u64::from(held.saturating_add(numbers) - held);
+            let more = u64::from(numbers.min(u32::MAX.wrapping_sub(held)));
             let word = self.lease_ms.load(Ordering::Relaxed);
-            self.lease_ms.store(word + more, Ordering::Relaxed);
+            self.lease_ms
+                .store(word.wrapping_add(more), Ordering::Relaxed);
         }
     }
 
