@@ -12522,6 +12522,16 @@
 "wz-session-core:delivery_lane::copied:::59875b29" = "wz-session-core|hook|delivery_lane::copied::|"
 "wz-session-core:delivery_lane::copied:::59875b29 link-peer" = ""
 
+# A message behind a kept Request, of a kind the build reads nothing of among them: the build has no
+# decoder of a Response, which the wide legs have.
+"wz-session-core:driver_loop::line_tests:::e4b7cd6c" = "wz-session-core|hook|driver_loop::line_tests::|"
+"wz-session-core:driver_loop::line_tests:::e4b7cd6c codec-push" = ""
+"wz-session-core:driver_loop::line_tests:::e4b7cd6c codec-request" = ""
+"wz-session-core:driver_loop::line_tests:::e4b7cd6c rx-push" = ""
+"wz-session-core:driver_loop::line_tests:::e4b7cd6c rx-request" = ""
+"wz-session-core:driver_loop::line_tests:::e4b7cd6c session-unicast" = ""
+"wz-session-core:driver_loop::line_tests:::e4b7cd6c storage-profile" = ""
+
 # The number a Push carries (`group-link-once`) read where its frame lies.
 "wz-session-core:driver_loop::record_view_tests:::47e55521" = "wz-session-core|hook|driver_loop::record_view_tests::|"
 "wz-session-core:driver_loop::record_view_tests:::47e55521 group-link-once" = ""
