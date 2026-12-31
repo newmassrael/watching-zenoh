@@ -1167,6 +1167,9 @@ impl link_report::ReportedLegs<'_> {
     /// dropped though the link ends for it (`link_report::of_closed`), and so is one its queue profile
     /// tells no caller of, whatever it answered: its caller forgot the drops before the send
     /// (`SessionLinkActions::take_untold_drop`). A send left to wait for room is not settled here.
+    // Out of line: few puts state a report, and each send of a leg would hold a copy of this.
+    #[cold]
+    #[inline(never)]
     pub(in crate::engine) fn settle_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         at: usize,
