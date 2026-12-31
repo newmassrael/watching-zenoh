@@ -929,7 +929,7 @@ unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
     };
     if full {
         for node in [&second, &last] {
-            world.stops(node);
+            world.stop_reading(node, 0);
         }
         // To the last byte a request would find room in, the first node reading what it is sent.
         for bytes in [1_000, 1_000, 8, 8] {
@@ -994,9 +994,9 @@ unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
 
     let mut last = Some(last);
     if full {
-        world.steps_again(&second);
+        world.reads_again(&second);
         if leaves == Leaves::AskedLater {
-            last.iter().for_each(|last| world.steps_again(last));
+            last.iter().for_each(|last| world.reads_again(last));
         }
         turns();
         if leaves == Leaves::Goes {
