@@ -686,6 +686,9 @@ pub(super) fn draw_life<E: wz_session_core::entropy::EntropySource>(
     Ok(u32::from_le_bytes(number).max(1))
 }
 
+#[cfg(test)]
+mod life_tests;
+
 /// The groups' rows, lent by the arena at the open. A row never moves while the rows stand.
 type GroupRowStore<K, C, G, Abi> = BoundedVec<GroupSlot<K, C, G, Abi>, { usize::MAX }, Lent>;
 

@@ -8,6 +8,9 @@
 
 use super::*;
 
+#[cfg(feature = "liveliness-get")]
+mod gets;
+
 const LEASE_MS: u64 = 2_000;
 /// How often a node says a JOIN.
 const BEACON_MS: u64 = 200;
