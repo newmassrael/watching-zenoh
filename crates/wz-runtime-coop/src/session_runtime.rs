@@ -1524,14 +1524,14 @@ mod cookie_nonce_draw_tests {
                     threads
                         .spawn(move || {
                             let _held = theirs.lock();
-                            let _rank = RankHeld::tried(HoldRank::Session).naming(theirs);
+                            let _rank = RankHeld::tried(HoldRank::Session, theirs);
                             there.try_next_u64().is_ok_and(|n| n == first)
                         })
                         .join()
                 });
                 assert!(drawn, "the other thread's draw is the source's first value");
                 let _held = lock.lock();
-                let _rank = RankHeld::tried(HoldRank::Session).naming(&lock);
+                let _rank = RankHeld::tried(HoldRank::Session, &lock);
                 assert_eq!(here.try_next_u64().ok(), Some(second));
             });
         }

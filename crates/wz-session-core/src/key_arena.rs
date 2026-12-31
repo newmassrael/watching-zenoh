@@ -75,7 +75,8 @@ use core::marker::PhantomData;
 use core::ops::Deref;
 use core::ptr::{addr_of_mut, NonNull};
 #[cfg(debug_assertions)]
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::bounded::{
     Arena, ByteBacking, KeyBacking, KeyFound, KeyMaker, KeyUnkept, RegionLines, RowCounts,
@@ -100,18 +101,47 @@ const NIL: u32 = u32::MAX;
 /// key's length with the granules the block took past the key's own (`held_word`).
 const SIZE: u32 = 0;
 
-/// The header word that holds how many keys hold a block and how many of those are liveliness tokens'
-/// ([`HOLDER`]), or the next free block of a free one.
+/// The header word that holds how many keys hold a block ([`HOLDER`]) and the low bits of the first of
+/// the rows that say it ([`KeyStore::head`]), or the next free block of a free one.
 const LINK: u32 = 1;
 
-/// One holder of a block in its count word: the holders are counted above [`TOKENS`], and as many as
+/// One holder of a block in its count word: the holders are counted above [`HEAD_LOW`], and as many as
 /// the word names stay so, the block kept for good.
-const HOLDER: u32 = TOKENS + 1;
+const HOLDER: u32 = HEAD_LOW + 1;
 
-/// The bits of a held block's count word that say how many of its holders are the rows of liveliness
-/// tokens, the peers' and the session's own ([`KeyRef::count_token`]). All of them set say more than
-/// they count, and stay set until the block is given back.
-const TOKENS: u32 = 0xf;
+/// The bits of a held block's count word that name the first of the rows that say its text
+/// ([`KeyStore::head`]), the low ones of a row's name: the rest lie past the text's length.
+const HEAD_LOW: u32 = 0xfff;
+
+/// How many low bits of a row's name [`HEAD_LOW`] holds.
+#[cfg(feature = "peer-row-pools")]
+const HEAD_LOW_BITS: u32 = HEAD_LOW.count_ones();
+
+/// Where the rest of a row's name lies in the length word of a text's block: past the length.
+#[cfg(feature = "peer-row-pools")]
+const HEAD_HIGH_SHIFT: u32 = LEN_SHIFT + TEXT_LEN_BITS;
+
+/// The bits of a text's length in its block's length word: a block of other bytes, which no row says,
+/// has the whole word past its kind for its own.
+const TEXT_LEN_BITS: u32 = 24;
+
+/// The longest text the length word of its block says.
+const MAX_TEXT_LEN: usize = (1 << TEXT_LEN_BITS) - 1;
+
+#[cfg(feature = "peer-row-pools")]
+const _: () = assert!(
+    HEAD_HIGH_SHIFT + postings::NAME_BITS - HEAD_LOW_BITS == u32::BITS,
+    "the two words of a text's block hold its length, its holders and the name of a row"
+);
+
+/// Every row that keeps a key is one of a table of at most [`MAX_SLOTS`](crate::slot_map::MAX_SLOTS):
+/// the peers' numbers, declarations and interests, and the session's own.
+const KEYED_TABLES: usize = 15;
+
+const _: () = assert!(
+    KEYED_TABLES * crate::slot_map::MAX_SLOTS <= (u32::MAX / HOLDER) as usize,
+    "a key has more rows than its block counts holders"
+);
 
 /// The most bytes of blocks an arena of keys holds: every offset and length is a `u32`, and the
 /// largest `u32` marks no block.
@@ -148,7 +178,12 @@ const fn held_word(len: u32, kind: BlockKind, slack: u32) -> u32 {
 
 /// The length of the bytes the held block whose length word is `word` keeps.
 const fn held_len(word: u32) -> u32 {
-    word >> LEN_SHIFT
+    let len = word >> LEN_SHIFT;
+    if BlockKind::is_text(word) {
+        len & MAX_TEXT_LEN as u32
+    } else {
+        len
+    }
 }
 
 /// The bytes of a held block whose length word is `word`.
@@ -179,6 +214,13 @@ pub(crate) struct OwnerLock {
 mod far;
 
 use far::{FAR, NEAR_KEY_BYTES};
+
+#[cfg(feature = "peer-row-pools")]
+pub(crate) mod postings;
+#[cfg(feature = "peer-row-pools")]
+use postings::RowName;
+#[cfg(feature = "peer-row-pools")]
+pub use postings::MOST_FACES;
 
 /// The far area of a key arena ([`far`]) as its state names it.
 struct FarArea {
@@ -293,16 +335,39 @@ struct KeyStore {
     #[cfg(debug_assertions)]
     held: AtomicBool,
     /// The longest key the arena keeps: the session's `MAX_KEYEXPR_BYTES` its creator lent the
-    /// arena with ([`Arena::lend_keys`]), held in no byte where the build fixes the bound.
-    longest: crate::limits::MaxKeyexprBytesHeld,
+    /// arena with ([`Arena::lend_keys`]), as its snapshot keeps it: in no word where the build fixes
+    /// the bound ([`Self::longest`]).
+    longest: [u32; <crate::limits::MaxKeyexprBytes as crate::limit_binding::LimitSpec>::HELD],
     /// The directory of where the rows the session's peers write lie, once the session lent them
     /// ([`KeySpace::keep_peer_rows`]): what a table of a face, which holds this arena, reaches its
     /// rows through, so it holds no pointer of its own to them.
     #[cfg(feature = "peer-row-pools")]
     peer_rows: Cell<Option<NonNull<crate::peer_tables::PeerSpaces>>>,
+    /// Where the key of the first of the session's own entities lies, and the bytes from one to the
+    /// next, once a token of its own says one (`ArenaBytes::keep_own_rows`).
+    #[cfg(feature = "peer-row-pools")]
+    own_first: Cell<Option<NonNull<u8>>>,
+    #[cfg(feature = "peer-row-pools")]
+    own_step: Cell<i32>,
 }
 
 impl KeyStore {
+    /// The longest key the arena keeps.
+    #[inline]
+    fn longest(&self) -> crate::limits::MaxKeyexprBytesHeld {
+        crate::limits::MaxKeyexprBytesHeld::in_words(&self.longest, 0)
+    }
+
+    /// The words `longest` is kept in.
+    fn longest_words(
+        longest: crate::limits::MaxKeyexprBytesHeld,
+    ) -> [u32; <crate::limits::MaxKeyexprBytes as crate::limit_binding::LimitSpec>::HELD] {
+        let mut words =
+            [0; <crate::limits::MaxKeyexprBytes as crate::limit_binding::LimitSpec>::HELD];
+        longest.keep_in(&mut words, 0);
+        words
+    }
+
     /// Fail at once, in a build with debug assertions, when a key of an arena its owner's lock
     /// guards is made, shared or let go of by a thread that does not hold that lock: the counts are
     /// cells, and a thread that touches them outside the lock races the one that holds it. The
@@ -320,30 +385,70 @@ impl KeyStore {
         }
     }
 
-    /// Header word `word` of the block at `at`.
+    /// Header word `word` of the block at `at`. Read and written as one, for the length word of a
+    /// text's block is read by who holds a key past the owner's lock ([`ArenaBytes::as_bytes`]) while
+    /// the lock's holder changes the row the same word names.
     fn word(&self, at: u32, word: u32) -> u32 {
+        self.word_at(at, word).load(Ordering::Relaxed)
+    }
+
+    /// Where [`Self::word`] lies.
+    fn word_at(&self, at: u32, word: u32) -> &AtomicU32 {
         // SAFETY: every block lies below `top`, inside the blocks, and starts on a multiple of
-        // `BLOCK_ALIGN` from their aligned start, so its header's words are in bounds and aligned.
+        // `BLOCK_ALIGN` from their aligned start, so its header's words are in bounds and aligned; the
+        // arena's bytes are its own, and a header's are read and written as these alone.
         unsafe {
-            self.blocks
-                .as_ptr()
-                .add(at as usize)
-                .cast::<u32>()
-                .add(word as usize)
-                .read()
+            AtomicU32::from_ptr(
+                self.blocks
+                    .as_ptr()
+                    .add(at as usize)
+                    .cast::<u32>()
+                    .add(word as usize),
+            )
         }
     }
 
     /// Write header word `word` of the block at `at`.
     fn set_word(&self, at: u32, word: u32, value: u32) {
-        // SAFETY: as `word`; the arena's bytes are its own, and no reference to a header is held.
-        unsafe {
-            self.blocks
-                .as_ptr()
-                .add(at as usize)
-                .cast::<u32>()
-                .add(word as usize)
-                .write(value)
+        self.word_at(at, word).store(value, Ordering::Relaxed);
+    }
+
+    /// The first of the rows that say the text of the held block at `at`.
+    #[cfg(feature = "peer-row-pools")]
+    fn head(&self, at: u32) -> RowName {
+        let high = self.word(at, SIZE) >> HEAD_HIGH_SHIFT;
+        RowName::of_bits((high << HEAD_LOW_BITS) | (self.word(at, LINK) & HEAD_LOW))
+    }
+
+    /// Have the held block of a text at `at` name `first` as the first of its rows.
+    #[cfg(feature = "peer-row-pools")]
+    fn set_head(&self, at: u32, first: RowName) {
+        let (size, link) = (self.word(at, SIZE), self.word(at, LINK));
+        debug_assert!(
+            BlockKind::is_text(size),
+            "bytes no one reads as text have no row"
+        );
+        let size = size & ((1 << HEAD_HIGH_SHIFT) - 1);
+        let high = (first.bits() >> HEAD_LOW_BITS) << HEAD_HIGH_SHIFT;
+        self.set_word(at, SIZE, size | high);
+        self.set_word(at, LINK, (link & !HEAD_LOW) | (first.bits() & HEAD_LOW));
+    }
+
+    /// Where the keys of the peers' declarations lie, if the session lent them.
+    #[cfg(feature = "peer-row-pools")]
+    fn declared_keys(&self) -> Option<postings::KeysAt> {
+        let rows = self.peer_rows.get()?;
+        // SAFETY: `KeySpace::keep_peer_rows`'s contract: the directory lives as long as the arena
+        // is used and is not written again.
+        unsafe { rows.as_ref() }.declared_keys()
+    }
+
+    /// One more holder of the held block at `at`. A count at its largest stays there, the block kept
+    /// for good, rather than wrap to none.
+    fn hold_more(&self, at: u32) {
+        let word = self.word(at, LINK);
+        if word < !HEAD_LOW {
+            self.set_word(at, LINK, word.wrapping_add(HOLDER));
         }
     }
 
@@ -623,9 +728,13 @@ impl KeySpace {
                 guard: Cell::new(None),
                 #[cfg(debug_assertions)]
                 held: AtomicBool::new(false),
-                longest,
+                longest: KeyStore::longest_words(longest),
                 #[cfg(feature = "peer-row-pools")]
                 peer_rows: Cell::new(None),
+                #[cfg(feature = "peer-row-pools")]
+                own_first: Cell::new(None),
+                #[cfg(feature = "peer-row-pools")]
+                own_step: Cell::new(0),
             });
         }
         Self { store }
@@ -635,7 +744,7 @@ impl KeySpace {
     /// was lent with. The value is compared even where the build fixes it, because on the lent
     /// policy no row is a buffer that would refuse a longer key by itself: the arena is the bound.
     pub fn holds_key(&self, len: usize) -> bool {
-        self.store().longest.get().admits(len)
+        self.store().longest().get().admits(len)
     }
 
     /// Whether a block of `len` bytes leaves a quarter of the arena to the keys.
@@ -674,7 +783,7 @@ impl KeySpace {
     /// The longest key of a peer's that leaves the session's own no more than their share
     /// ([`Self::left_by_key`]): four times as long as those.
     fn unshared(&self) -> usize {
-        let own = self.store().longest.get().most();
+        let own = self.store().longest().get().most();
         own.map_or(0, |own| own.saturating_mul(4))
     }
 
@@ -739,10 +848,7 @@ impl KeySpace {
             core::ptr::copy_nonoverlapping(base.as_ptr(), to, base.len());
             core::ptr::copy_nonoverlapping(rest.as_ptr(), to.add(base.len()), rest.len());
         }
-        Some(LongKey::of_text(ArenaBytes {
-            store: self.store,
-            at,
-        }))
+        Some(LongKey::of_text(ArenaBytes::of(self.store, at)))
     }
 
     /// Give back `key`, one the arena made ([`LongKey`]).
@@ -771,11 +877,11 @@ impl KeySpace {
     pub(crate) fn holds_any(&self) -> bool {
         let store = self.store();
         store.assert_owner_lock();
-        let Some(own) = store.longest.get().most() else {
+        let Some(own) = store.longest().get().most() else {
             return false;
         };
         let longest =
-            if crate::caps::PEER_KEYS_RUN_LONGER && store.longest.admits_peer_key(usize::MAX) {
+            if crate::caps::PEER_KEYS_RUN_LONGER && store.longest().admits_peer_key(usize::MAX) {
                 let most = (self.counts().bytes / KEYS_SHARE).min(u16::MAX as usize);
                 most.max(self.unshared())
             } else {
@@ -880,10 +986,7 @@ impl KeySpace {
     ) -> Result<ArenaBytes, KeysExhausted> {
         if len == 0 {
             cold_path();
-            return Ok(ArenaBytes {
-                store: self.store,
-                at: NIL,
-            });
+            return Ok(ArenaBytes::of(self.store, NIL));
         }
         let store = self.store();
         store.assert_owner_lock();
@@ -892,7 +995,12 @@ impl KeySpace {
             KeysExhausted { asked }
         };
         // The length first: the bytes of a block of one not past the bound are never too many.
-        let Some(need) = (len <= MAX_KEY_LEN).then(|| block_bytes(len)).flatten() else {
+        let most = if BlockKind::is_text(kind.bits()) {
+            MAX_TEXT_LEN
+        } else {
+            MAX_KEY_LEN
+        };
+        let Some(need) = (len <= most).then(|| block_bytes(len)).flatten() else {
             return Err(refused(None));
         };
         // The bump area's own block lies in one run of code, every other in a body of its own.
@@ -916,10 +1024,7 @@ impl KeySpace {
                 store.index_far(at);
             }
         }
-        Ok(ArenaBytes {
-            store: self.store,
-            at,
-        })
+        Ok(ArenaBytes::of(self.store, at))
     }
 
     /// The text of the key a holder keeps apart ([`KeyRef::into_raw`], [`KeyRef::hold_apart`]),
@@ -1259,7 +1364,7 @@ impl KeyHead {
             addr_of_mut!((*state).bytes).write(near_bytes(bytes));
             addr_of_mut!((*state).far).write(FarArea::past_near(bytes));
             addr_of_mut!((*state).free).write(Cell::new(NIL));
-            addr_of_mut!((*state).longest).write(longest);
+            addr_of_mut!((*state).longest).write(KeyStore::longest_words(longest));
             #[cfg(debug_assertions)]
             {
                 addr_of_mut!((*state).guard).write(Cell::new(None));
@@ -1459,7 +1564,7 @@ impl KeyMaker<KeyRef> for LentKeys {
         let Some(keys) = &self.0 else {
             return Err(KeyUnkept::NoRoom);
         };
-        if !keys.store().longest.admits_peer_key(text.len()) {
+        if !keys.store().longest().admits_peer_key(text.len()) {
             return Err(KeyUnkept::TooLong);
         }
         keys.peer_key(text)
@@ -1505,16 +1610,37 @@ pub struct ArenaBytes {
     store: NonNull<KeyStore>,
     /// The block, or [`NIL`] for no bytes, which take none.
     at: u32,
+    /// The next of the rows that say the key, where a row keeps it and says one ([`postings`]).
+    #[cfg(feature = "peer-row-pools")]
+    link: Cell<postings::Link>,
 }
 
 const _: () = assert!(
     core::mem::size_of::<KeyRef>()
-        == (core::mem::size_of::<usize>() + core::mem::size_of::<u32>())
-            .next_multiple_of(core::mem::align_of::<usize>()),
-    "a row's key says more than where its block lies"
+        == (core::mem::size_of::<usize>()
+            + (1 + cfg!(feature = "peer-row-pools") as usize) * core::mem::size_of::<u32>())
+        .next_multiple_of(core::mem::align_of::<usize>()),
+    "a row's key says more than where its block lies and the next row on it"
 );
 
 impl ArenaBytes {
+    /// The block at `at` of `store`, one holder of which this is from now on.
+    fn of(store: NonNull<KeyStore>, at: u32) -> Self {
+        Self {
+            store,
+            at,
+            #[cfg(feature = "peer-row-pools")]
+            link: Cell::default(),
+        }
+    }
+
+    /// The state of the arena the block lies in.
+    #[cfg(feature = "peer-row-pools")]
+    fn store(&self) -> &KeyStore {
+        // SAFETY: as `as_bytes`.
+        unsafe { self.store.as_ref() }
+    }
+
     /// The bytes, where their block holds them. Out of line: every reader of a key's text reads it
     /// here, and the store's bounds read inlined at each was a copy of them.
     #[inline(never)]
@@ -1552,40 +1678,6 @@ impl ArenaBytes {
         (self.at, self.len())
     }
 
-    /// How many of the block's holders are rows of tokens ([`TOKENS`]); as many as the word
-    /// cannot count for no bytes, whose holders nothing counts.
-    fn tokens(&self) -> u32 {
-        if self.at == NIL {
-            return TOKENS;
-        }
-        // SAFETY: as `as_bytes`.
-        let store = unsafe { self.store.as_ref() };
-        store.assert_owner_lock();
-        store.word(self.at, LINK) & TOKENS
-    }
-
-    /// Count one more of the block's holders the row of a token, or one fewer. A count past
-    /// what the word holds is not counted down, so it never says fewer than there are.
-    fn count_token(&self, more: bool) {
-        let tokens = self.tokens();
-        if tokens == TOKENS {
-            return;
-        }
-        // SAFETY: as `as_bytes`.
-        let store = unsafe { self.store.as_ref() };
-        let word = store.word(self.at, LINK);
-        debug_assert!(more || tokens != 0, "a token goes that none counted");
-        store.set_word(
-            self.at,
-            LINK,
-            if more {
-                word.wrapping_add(1)
-            } else {
-                word.wrapping_sub(1)
-            },
-        );
-    }
-
     /// Whether the bytes are `space`'s: their block, if they have one, lies in that arena.
     pub fn is_of(&self, space: &KeySpace) -> bool {
         self.store == space.store
@@ -1599,10 +1691,7 @@ impl ArenaBytes {
 
     /// Let go of the block now and hold none in its place ([`KeyRef::let_go`]).
     pub fn let_go(&mut self) {
-        *self = Self {
-            store: self.store,
-            at: NIL,
-        };
+        *self = Self::of(self.store, NIL);
     }
 }
 
@@ -1612,14 +1701,9 @@ impl Clone for ArenaBytes {
             // SAFETY: as `as_bytes`.
             let store = unsafe { self.store.as_ref() };
             store.assert_owner_lock();
-            // A count held at its largest keeps the block for good rather than wrap to none.
-            let holders = store.word(self.at, LINK);
-            store.set_word(self.at, LINK, holders.saturating_add(HOLDER));
+            store.hold_more(self.at);
         }
-        Self {
-            store: self.store,
-            at: self.at,
-        }
+        Self::of(self.store, self.at)
     }
 }
 
@@ -1633,6 +1717,8 @@ impl Drop for ArenaBytes {
         if self.at == NIL {
             return;
         }
+        #[cfg(feature = "peer-row-pools")]
+        self.leave();
         // SAFETY: as `as_bytes`.
         let store = unsafe { self.store.as_ref() };
         store.assert_owner_lock();
@@ -1641,7 +1727,7 @@ impl Drop for ArenaBytes {
         let holders = word.wrapping_sub(HOLDER);
         if holders >= HOLDER {
             // At its largest the count may be short of the holders, so it says no fewer.
-            if word < !TOKENS {
+            if word < !HEAD_LOW {
                 store.set_word(self.at, LINK, holders);
             }
             return;
@@ -1686,7 +1772,7 @@ pub use interned::{KeyRef, TextFound};
 mod interned {
     use super::{
         class_of, counted, held_bytes, held_len, ArenaBytes, FarArea, KeyFound, KeySpace,
-        KeysExhausted, KeysLocked, HOLDER, LEN_SHIFT, LINK, NIL, SIZE,
+        KeysExhausted, KeysLocked, LEN_SHIFT, LINK, NIL, SIZE, TEXT_LEN_BITS,
     };
 
     /// What a held block keeps, written in its length word (`held_word`): bytes no one reads as
@@ -1697,6 +1783,9 @@ mod interned {
 
     /// Where a held block's kind lies in its length word, under its length.
     const KIND_SHIFT: u32 = LEN_SHIFT - 1;
+
+    /// The bits of a text's length word that say its length and what lies below it.
+    const SAID: u32 = (1 << (LEN_SHIFT + TEXT_LEN_BITS)) - 1;
 
     impl BlockKind {
         /// Bytes no one reads as text (a schema): never a key's block.
@@ -1780,10 +1869,7 @@ mod interned {
             crate::slot_map::finds::one_text();
             if text.is_empty() {
                 self.store().assert_owner_lock();
-                return Some(KeyRef(ArenaBytes {
-                    store: self.store,
-                    at: NIL,
-                }));
+                return Some(KeyRef(ArenaBytes::of(self.store, NIL)));
             }
             let store = self.store();
             store.assert_owner_lock();
@@ -1801,8 +1887,10 @@ mod interned {
             crate::slot_map::finds::one_walk();
             let store = self.store();
             // The length word of a block of the text but for its slack: its length and its kind,
-            // read by one compare. A text's length is an `isize`'s, so the shift loses no bit.
+            // read by one compare past the row the word names. A text's length is an `isize`'s, so the
+            // shift loses no bit.
             let sought = (text.len() << 1) | (BlockKind::TEXT.0 >> KIND_SHIFT) as usize;
+            let said = |word: u32| ((word & SAID) >> KIND_SHIFT) as usize;
             let (mut at, mut free) = (0, store.free.get());
             while at < store.top.get() {
                 let word = store.word(at, SIZE);
@@ -1814,9 +1902,7 @@ mod interned {
                     continue;
                 }
                 let held = held_len(word);
-                if (word >> KIND_SHIFT) as usize == sought
-                    && store.text(at, held) == text.as_bytes()
-                {
+                if said(word) == sought && store.text(at, held) == text.as_bytes() {
                     return Some(self.one_more(at));
                 }
                 at = at.wrapping_add(held_bytes(word));
@@ -1828,11 +1914,8 @@ mod interned {
         /// The key of the held block at `at`, one holder more.
         fn one_more(&self, at: u32) -> KeyRef {
             let store = self.store();
-            store.set_word(at, LINK, store.word(at, LINK).saturating_add(HOLDER));
-            KeyRef(ArenaBytes {
-                store: self.store,
-                at,
-            })
+            store.hold_more(at);
+            KeyRef(ArenaBytes::of(self.store, at))
         }
     }
 
@@ -1844,10 +1927,7 @@ mod interned {
         /// `at` is the place `into_raw` gave for a key of this arena, whose holder it still is, and
         /// is not used again.
         pub unsafe fn adopt(&self, at: u32) -> KeyRef {
-            KeyRef(ArenaBytes {
-                store: self.keys.store,
-                at,
-            })
+            KeyRef(ArenaBytes::of(self.keys.store, at))
         }
     }
 
@@ -1875,19 +1955,56 @@ mod interned {
             self.0
         }
 
-        /// Count the row that keeps this key as a liveliness token's, or no more as one: what the
-        /// owner of those rows says of each as it writes it and lets it go, under the arena owner's
-        /// lock.
-        pub(crate) fn count_token(&self, more: bool) {
-            self.0.count_token(more);
+        /// The key's block.
+        #[cfg(feature = "peer-row-pools")]
+        pub(super) fn block(&self) -> &ArenaBytes {
+            &self.0
         }
 
-        /// How many rows of liveliness tokens hold the key's block, which every key of its text in the
-        /// arena shares: `None` past what the block counts, and for the empty key. Read under the
-        /// arena owner's lock.
+        /// Whether no row of a table that lists its keys says this one: false where the build has no
+        /// such list.
         #[cfg(any(test, feature = "storage-profile"))]
-        pub(crate) fn tokens(&self) -> Option<u32> {
-            Some(self.0.tokens()).filter(|tokens| *tokens != super::TOKENS)
+        pub(crate) fn said_by_none(&self) -> bool {
+            #[cfg(feature = "peer-row-pools")]
+            return self.0.said_by_none();
+            #[cfg(not(feature = "peer-row-pools"))]
+            false
+        }
+
+        /// Whether one row alone of those says this key.
+        #[cfg(any(test, feature = "storage-profile"))]
+        pub(crate) fn said_by_one(&self) -> bool {
+            #[cfg(feature = "peer-row-pools")]
+            return self.0.said_by_one();
+            #[cfg(not(feature = "peer-row-pools"))]
+            false
+        }
+
+        /// List the row that keeps this key where it lies among those that say it
+        /// (`super::postings`).
+        #[cfg(feature = "peer-row-pools")]
+        pub(crate) fn join(&self, posting: super::postings::Posting) {
+            self.0.join(posting);
+        }
+
+        /// List the row at the place `at` of the session's own entities, which keeps this key where it
+        /// lies, as one of a token. `cells` is where the rows of their table lie
+        /// (`SlotMap::cells_at`), the one table of the arena's session whose rows are listed.
+        ///
+        /// # Safety
+        /// The key lies in the row at `at` of `cells`, each other row of which keeps its own as far
+        /// into it, and they stand as long as a list names one.
+        #[cfg(feature = "peer-row-pools")]
+        pub(crate) unsafe fn join_own(&self, at: usize, cells: (core::ptr::NonNull<u8>, i32, u16)) {
+            // SAFETY: the caller's.
+            unsafe { self.0.join_own(at, cells) };
+        }
+
+        /// Take the row that keeps this key where it lies out of the key's list, before the key is moved
+        /// out of it.
+        pub(crate) fn leave(&self) {
+            #[cfg(feature = "peer-row-pools")]
+            self.0.leave();
         }
 
         /// Whether the key is one of `space`'s: its block, if it has one, lies in that arena.
@@ -1929,6 +2046,12 @@ mod interned {
         /// The text looked for.
         pub fn text(&self) -> &'t str {
             self.text
+        }
+
+        /// The block that keeps it, if one does.
+        #[cfg(feature = "peer-row-pools")]
+        pub(super) fn kept(self) -> Option<KeyRef> {
+            self.kept
         }
 
         /// Whether a block keeps it.
@@ -2021,7 +2144,7 @@ impl PartialEq<&str> for KeyRef {
 mod tests {
     use super::*;
     use crate::bounded::{LendRefused, ARENA_ALIGN};
-    use crate::limit_binding::{LimitSpec, Quota};
+    use crate::limit_binding::Quota;
     use crate::limits::SessionLimits;
 
     /// One block of an arena's memory in a test, aligned as an arena's spans start.
@@ -2658,46 +2781,118 @@ mod tests {
         assert_eq!(keys.counts().used, 0);
     }
 
-    /// The rows of tokens are counted apart from a block's other holders: a key held beside them
-    /// makes no token, and each goes in any order. A count past what the word holds says nothing until
-    /// the block is given back, whose holders are still counted right. Turned red by a count that
-    /// reads a clone as a token, that goes down once it is past, or that a new block keeps.
+    /// A block keeps a text of as many bytes as its length word names beside the row it names, and refuses
+    /// one byte more, taking nothing; a block of other bytes, which names no row, holds longer ones.
+    /// Turned red by a length that reaches the row's bits, or by one bound for both kinds.
+    #[cfg(feature = "peer-row-pools")]
     #[test]
-    fn the_tokens_of_a_key_are_counted_apart_from_its_other_holders() {
-        let keys = keys_of(128);
-        let number = keys.key("shared/key").expect("room");
-        assert_eq!(number.tokens(), Some(0));
-        let rows: std::vec::Vec<KeyRef> = (0..TOKENS)
-            .map(|at| {
-                let row = number.clone();
-                row.count_token(true);
-                assert_eq!(
-                    row.tokens(),
-                    Some(at + 1).filter(|counted| *counted < TOKENS)
-                );
-                row
-            })
-            .collect();
-        for row in rows {
-            row.count_token(false);
-            drop(row);
-            assert_eq!(number.tokens(), None, "more than are counted");
-        }
-        assert_eq!(number.as_str(), "shared/key");
-        drop(number);
-        assert_eq!(keys.counts().used, 0, "the last holder gave the block back");
+    fn a_text_is_as_long_as_its_block_says_beside_a_row() {
+        let keys = keys_of(3 * (MAX_TEXT_LEN + BLOCK_HEADER));
+        let mut text = "k".repeat(MAX_TEXT_LEN);
+        let key = keys.key(&text).expect("the longest a block says");
+        let last = RowName::own(u16::MAX - 1);
+        let at = key.parts().0;
+        keys.store().set_head(at, last);
+        assert_eq!(key.as_str().len(), MAX_TEXT_LEN);
+        assert_eq!(keys.store().head(at), last);
+        assert_eq!(keys.key(&text).expect("held").parts().0, at, "found by it");
+        keys.store().set_head(at, RowName::default());
+        drop(key);
+        text.push('k');
+        assert!(keys.key(&text).is_err(), "one byte more");
+        assert_eq!(keys.counts().used, 0);
+        let other = keys.bytes(text.as_bytes()).expect("no text");
+        assert_eq!(other.len() as usize, MAX_TEXT_LEN + 1);
+    }
 
-        let (first, second) = (
-            keys.key("a/b").expect("room"),
-            keys.key("a/b").expect("room"),
-        );
-        first.count_token(true);
-        second.count_token(true);
-        first.count_token(false);
-        drop(first);
-        assert_eq!(second.tokens(), Some(1));
-        second.count_token(false);
-        assert_eq!(second.tokens(), Some(0));
+    /// The first row a block names changes neither its text's length nor how many hold it, whichever
+    /// row that is, and is as it was after holders come and go. Turned red by a head that shares a bit
+    /// with either.
+    #[cfg(feature = "peer-row-pools")]
+    #[test]
+    fn a_blocks_first_row_lies_beside_its_length_and_its_holders() {
+        let keys = keys_of(256);
+        let key = keys.key("shared/key").expect("room");
+        let at = key.parts().0;
+        let names = [0, 1, 0xffe, 0xfff, 0x1000, u16::MAX - 1]
+            .into_iter()
+            .flat_map(|at| [RowName::peer(at), RowName::own(at)]);
+        for name in names.chain([RowName::NONE]) {
+            keys.store().set_head(at, name);
+            let more = (key.clone(), key.clone());
+            assert_eq!(keys.store().head(at), name);
+            assert_eq!(keys.store().word(at, LINK) / HOLDER, 3);
+            drop(more);
+            assert_eq!(keys.store().head(at), name);
+            assert_eq!(keys.store().word(at, LINK) / HOLDER, 1);
+            assert_eq!(key.as_str(), "shared/key");
+        }
+        drop(key);
+        assert_eq!(keys.counts().used, 0);
+    }
+
+    /// The rows of a table that keep one key are listed from the last that joined, each leaves the list
+    /// wherever it stands in it as its key is dropped where it lies, and one that left before its key was
+    /// moved out is in it no more. Of a second table no row is listed. The same for rows that lie down
+    /// from the first. Turned red by a row left named as its key goes, or by a row that takes the rest
+    /// of the list with it.
+    #[cfg(feature = "peer-row-pools")]
+    #[test]
+    fn a_row_leaves_its_keys_list_as_its_key_is_dropped_in_it() {
+        const ROWS: usize = 4;
+        type Row = (u64, Option<KeyRef>);
+        let step = core::mem::size_of::<Row>() as i32;
+        for (down, gone) in [false, true]
+            .into_iter()
+            .flat_map(|down| (0..ROWS).map(move |gone| (down, gone)))
+        {
+            let keys = keys_of(256);
+            let mut rows: [Row; ROWS] = Default::default();
+            for row in &mut rows {
+                row.1 = keys.key("shared/key").ok();
+            }
+            let base = NonNull::from(&mut rows).cast::<Row>();
+            // The place `at` of a table lies here among the rows.
+            let lies = |at: usize| if down { ROWS - 1 - at } else { at };
+            // SAFETY: a row of the array each, which outlives every use of it here.
+            let row = |at: usize| unsafe { &mut (*base.as_ptr().add(lies(at))).1 };
+            let cells = (
+                // SAFETY: as above.
+                unsafe { base.add(lies(0)) }.cast::<u8>(),
+                if down { -step } else { step },
+                ROWS as u16,
+            );
+            for at in 0..ROWS {
+                let key = row(at).as_ref().expect("made above");
+                // SAFETY: the rows stand till the end of the turn, a listed one leaving its list first.
+                unsafe { key.join_own(at, cells) };
+            }
+            // SAFETY: no row changes while the list is read.
+            let listed = || -> std::vec::Vec<usize> {
+                unsafe { keys.rows_on("shared/key") }
+                    .map(|(name, _)| usize::from(name.place().expect("a row").1))
+                    .collect()
+            };
+            assert_eq!(listed(), [3, 2, 1, 0]);
+            *row(gone) = None;
+            let left: std::vec::Vec<usize> = (0..ROWS).rev().filter(|at| *at != gone).collect();
+            assert_eq!(listed(), left, "down {down}, gone {gone}");
+            let moved = left[1];
+            row(moved).as_ref().expect("a row").leave();
+            let key = row(moved).take();
+            assert_eq!(listed(), [left[0], left[2]]);
+            let elsewhere = (0_u64, key.clone());
+            let apart = elsewhere.1.as_ref().expect("cloned");
+            // SAFETY: the row stands till the end of the turn, and is listed in no list.
+            unsafe { apart.join_own(0, (NonNull::from(&elsewhere).cast(), step, 1)) };
+            assert_eq!(listed(), [left[0], left[2]], "of a second table");
+            for at in 0..ROWS {
+                *row(at) = None;
+            }
+            assert!(key.as_ref().is_some_and(KeyRef::said_by_none));
+            drop((key, elsewhere));
+            assert_eq!(keys.counts().used, 0);
+        }
     }
 
     /// A count of holders at its largest is counted down no more, so a block with more holders than
@@ -2708,12 +2903,12 @@ mod tests {
         let first = keys.key("shared/key").expect("room");
         let used = keys.counts().used;
         let at = first.parts().0;
-        keys.store().set_word(at, LINK, !TOKENS - HOLDER);
+        keys.store().set_word(at, LINK, !HEAD_LOW - HOLDER);
         let (second, third) = (first.clone(), first.clone());
         drop((second, third));
-        assert_eq!(keys.store().word(at, LINK), u32::MAX);
+        assert_eq!(keys.store().word(at, LINK), !HEAD_LOW);
         drop(first);
-        assert_eq!(keys.store().word(at, LINK), u32::MAX);
+        assert_eq!(keys.store().word(at, LINK), !HEAD_LOW);
         assert_eq!(keys.counts().used, used);
     }
 
@@ -3230,7 +3425,8 @@ mod tests {
         let mut limits = SessionLimits::defaults();
         if limits.select_max_keyexpr_bytes(Quota::at_most(8)).is_err() {
             assert!(
-                <crate::limits::MaxKeyexprBytes as LimitSpec>::DOMAIN.is_singleton(),
+                <crate::limits::MaxKeyexprBytes as crate::limit_binding::LimitSpec>::DOMAIN
+                    .is_singleton(),
                 "only a domain of one value refuses a lower bound"
             );
             return;

@@ -5264,20 +5264,11 @@ impl KindCounts {
     }
 }
 
-/// Count the row of an entity of `kind` on `key` written (`more`) or gone, where it is a token of the
-/// session's own, among the tokens said on its key, as a peer's row is
-/// ([`KeyRef::tokens`](crate::key_arena::KeyRef::tokens)).
+/// Whether a row of `kind`, in tables that hand their rows to `F`, is a token of the session's own,
+/// which is listed among the rows that say its key as a peer's is (`crate::key_arena::postings`).
 #[inline(always)]
-fn count_token<F: RowCallbacks, Key: crate::bounded::KeyBacking>(
-    kind: ListenerKind,
-    key: &Key,
-    more: bool,
-) {
-    if <F::LivelinessPresence as Presence>::KEPT && kind == ListenerKind::Token {
-        if let Some(key) = key.held() {
-            key.count_token(more);
-        }
-    }
+fn lists_key<F: RowCallbacks>(kind: ListenerKind) -> bool {
+    <F::LivelinessPresence as Presence>::KEPT && kind == ListenerKind::Token
 }
 
 /// The session's one table set. See the module.
@@ -7235,13 +7226,25 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     callback: Latched::new(callback),
                     told: RowTold::default(),
                 });
-                count_token::<F, _>(kind, &row.key.key, true);
                 // SAFETY: the row was written here, so no loan of it was handed out; its key stays
                 // where the row keeps it, and the row holds the declaration, for as long as the row
                 // stands.
                 unsafe { row.loan.lend(row.key.as_str(), lent) };
                 let loan = row.loan.words();
                 let row = core::ptr::NonNull::from(row);
+                #[cfg(feature = "peer-row-pools")]
+                if lists_key::<F>(kind) {
+                    let lend = self.subscribers_lend();
+                    if let Some(cells) = self.subscribers.cells_at(lend) {
+                        // SAFETY: the row was written here, and nothing has changed the table since.
+                        let key = unsafe { row.as_ref() }.key.key.held();
+                        if let Some(key) = key {
+                            // SAFETY: the row lies at its handle's place of the cells, which stand as
+                            // long as the tables do, and a listed one leaves its list as it goes.
+                            unsafe { key.join_own(handle.place(), cells) };
+                        }
+                    }
+                }
                 move_plans::<P>(&mut self.plan_epoch);
                 if kind == ListenerKind::Samples {
                     self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
@@ -7845,9 +7848,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             return None;
         }
-        // Past every refusal, so a row that stands is counted.
-        if let Some(row) = entry.get() {
-            count_token::<F, _>(kind, &row.key.key, false);
+        // Past every refusal, so a row that stands is listed, and before its key is moved out of it.
+        if lists_key::<F>(kind) {
+            if let Some(key) = entry.get().and_then(|row| row.key.key.held()) {
+                key.leave();
+            }
         }
         // Read only where it is held: a build that holds none keeps no read of it.
         let held_on = if keeps || owes { entry.get_mut() } else { None };

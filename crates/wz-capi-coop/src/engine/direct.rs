@@ -32245,7 +32245,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn send_places_are_free(&self) -> bool {
         // As [`Self::send_place_is_free`] marks its look.
-        let _under = crate::form::rank_tried(HoldRank::SendLock);
+        let _under = crate::form::rank_lent(HoldRank::SendLock, self);
         self.direct.iter().all(|face| {
             let tried = face.site.try_lend_under(PlaceKey::unlocked(), |_| ());
             !matches!(tried, Lend::Held)
@@ -32263,7 +32263,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let key = PlaceKey::unlocked();
         // Marked as a hold of the send lock, which the place is taken under where the faces share
         // it: no send runs beside this look.
-        let _under = crate::form::rank_tried(HoldRank::SendLock);
+        let _under = crate::form::rank_lent(HoldRank::SendLock, self);
         !matches!(
             self.first_row().site.try_lend_under(key, |_| ()),
             Lend::Held
