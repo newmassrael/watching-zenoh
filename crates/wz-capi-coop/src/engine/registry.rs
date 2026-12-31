@@ -1358,17 +1358,17 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
             node: Rec::node_at(self, at, sender),
         }
     }
+
     // Out of line: asked of a token whose key another row of the session holds, which few are.
     #[cfg(all(feature = "liveliness", wz_counts_others))]
     #[inline(never)]
     fn token_beside(&self, said: &SaidToken, other: usize) -> Option<u64> {
-        use wz_session_core::wire_id::{entity_sender, sender_entity_id};
+        use wz_session_core::wire_id::sender_entity_id;
         let (at, id) = said.token;
         // A node has one tag at a face.
         if other == at {
             return None;
         }
-        let sender = entity_sender(id);
         let own = sender_entity_id(0, id);
         // The node of a lost link is said by nothing any more, and its tokens stand until each is
         // told gone: one of the same id on the same key is taken as the same token, which its key
@@ -4455,7 +4455,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         token: (usize, u64),
     ) -> Option<(SessionZid, u64, bool)> {
         use wz_session_core::get_legs::LegColumn;
-        use wz_session_core::wire_id::{entity_sender, sender_entity_id};
+        use wz_session_core::wire_id::sender_entity_id;
         let faces = &self.state.faces;
         let row = self.state.app.tables.kept_pending_get(get)?;
         // A get still being issued asks the groups after its links, which may have answered by then.
@@ -4477,9 +4477,9 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             return None;
         }
         let said = faces.said_token(token);
-        let mut beside = asking && next_beside(faces, &said, (0, None)).is_some();
+        let mut beside = asking && next_beside(faces, &said, 0).is_some();
         while let Some(owing) = other.filter(|_| !beside) {
-            beside = faces.token_beside(&said, (owing, None)).is_some();
+            beside = faces.token_beside(&said, owing).is_some();
             other = owes_from(owing.saturating_add(1));
         }
         if !beside && !row.keeps() {

@@ -908,7 +908,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         keys: &P::Keys,
         (sender, duty): (u64, Duty),
         given: EntityId,
-        asked: &dyn Fn(&str) -> bool,
+        asked: Consult<'_, str>,
     ) {
         if duty == Duty::KeepFormer {
             self.name_former(keys, sender);
@@ -921,7 +921,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
             Duty::SettleLines => marks.settled(),
             Duty::EndLife => {
                 let recent = marks.life == Life::SinceJoin && !marks.untold;
-                if recent && (kind != DeclKind::Token || asked(key)) {
+                if recent && (kind != DeclKind::Token || asked.call(key)) {
                     marks.settled().unsure()
                 } else {
                     marks.doubted(false)
@@ -1970,7 +1970,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
         sender: u64,
         duty: Duty,
         given: EntityId,
-        asked: &dyn Fn(&str) -> bool,
+        asked: Consult<'_, str>,
     ) {
         let (peer, keys) = self.parts();
         peer.mark_member(keys, (sender, duty), given, asked);
@@ -1985,10 +1985,10 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     ))]
     #[cold]
     #[inline(never)]
-    pub fn asked_lines(&mut self, sender: u64, asked: &dyn Fn(&str) -> bool) {
+    pub fn asked_lines(&mut self, sender: u64, asked: Consult<'_, str>) {
         let (peer, keys) = self.parts();
         peer.change_member(keys, sender, 0, &mut |kind, key, marks| {
-            marks.asked(kind != DeclKind::Token || (!marks.sure() && asked(key)))
+            marks.asked(kind != DeclKind::Token || (!marks.sure() && asked.call(key)))
         });
     }
 
@@ -3822,10 +3822,20 @@ mod tests {
                     .count()
             };
             let first = says(&mut peer, "first");
-            peer.mark_member(keys, (1, Duty::DoubtLife), 7, &|_| false);
+            peer.mark_member(
+                keys,
+                (1, Duty::DoubtLife),
+                7,
+                Consult::new(&|_: &str| false),
+            );
             let second = says(&mut peer, "second");
             let (reads, ()) = crate::slot_map::finds::of(|| {
-                peer.mark_member(keys, (1, Duty::DoubtLife), 7, &|_| false)
+                peer.mark_member(
+                    keys,
+                    (1, Duty::DoubtLife),
+                    7,
+                    Consult::new(&|_: &str| false),
+                )
             });
             let held: Vec<_> = peer.iter_declared(keys, kind).collect();
             assert_eq!(held.len(), first + second, "none is lost");
@@ -3897,7 +3907,12 @@ mod tests {
             Err(Some(of(u64::MAX - 1))),
             "the least of its ids is held, and the greatest that is free is given"
         );
-        peer.mark_member(keys, (1, Duty::DoubtLife), 7, &|_| false);
+        peer.mark_member(
+            keys,
+            (1, Duty::DoubtLife),
+            7,
+            Consult::new(&|_: &str| false),
+        );
         let sure = peer.least_row(keys, kind, member_ids(1), &mut |said| said.known(kind));
         assert_eq!(sure, None);
     }
@@ -3949,13 +3964,23 @@ mod tests {
             };
             assert_eq!(names(&peer, here(5)), Some((there(5), "c".to_string())));
             assert_eq!(names(&peer, here(6)), None);
-            peer.mark_member(keys, (1, Duty::DoubtLife), 8, &|_| false);
+            peer.mark_member(
+                keys,
+                (1, Duty::DoubtLife),
+                8,
+                Consult::new(&|_: &str| false),
+            );
             assert!(held(&peer).iter().all(|(id, _)| id & NAMELESS != 0));
             assert_eq!(
                 names(&peer, there(4)),
                 Some((nameless(there(4)), "b".to_string()))
             );
-            peer.mark_member(keys, (1, Duty::KeepFormer), 8, &|_| false);
+            peer.mark_member(
+                keys,
+                (1, Duty::KeepFormer),
+                8,
+                Consult::new(&|_: &str| false),
+            );
             assert_eq!(held(&peer), before);
         }
     }
@@ -3984,7 +4009,12 @@ mod tests {
             for (id, key) in [(3, "three"), (4, "four")] {
                 assert!(peer.bind(keys, kind, of(id), key, said).is_some(), "{key}");
             }
-            peer.mark_member(keys, (1, Duty::DoubtLife), 8, &|_| false);
+            peer.mark_member(
+                keys,
+                (1, Duty::DoubtLife),
+                8,
+                Consult::new(&|_: &str| false),
+            );
             assert!(peer.bind(keys, kind, of(4), "other", said).is_some());
             peer
         };
@@ -4001,7 +4031,12 @@ mod tests {
         };
         let row = |id, key: &str| (id, key.to_string());
         let mut kept = doubted();
-        kept.mark_member(keys, (1, Duty::KeepFormer), 8, &|_| false);
+        kept.mark_member(
+            keys,
+            (1, Duty::KeepFormer),
+            8,
+            Consult::new(&|_: &str| false),
+        );
         assert_eq!(
             rows(&kept, &|marks| !marks.former()),
             [
@@ -4013,7 +4048,7 @@ mod tests {
         for asked in [true, false] {
             let mut over = doubted();
             let mut view = crate::table_view::TableViewMut::new(&mut over, keys);
-            view.mark_member(1, Duty::EndLife, 9, &|_| asked);
+            view.mark_member(1, Duty::EndLife, 9, Consult::new(&|_: &str| asked));
             let of_the_life = rows(&over, &|marks| marks.former());
             assert_eq!(of_the_life.len(), if asked { 2 } else { 3 }, "{asked}");
             // The one that may be of either life is said by no number the next may give another.

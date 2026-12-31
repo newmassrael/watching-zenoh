@@ -1208,7 +1208,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if !next.is(NextAsk::SET) {
             let from_ms = last_ms.saturating_add(NextAsk::pause_ms(next.made(), beat_ms));
             let most_ms = NextAsk::apart_ms(self.members, beat_ms);
-            let drawn = crate::text_hash::hash(now_ms, own.as_slice());
+            let drawn = crate::text_hash::hash_apart(now_ms, own.as_slice());
             let apart_ms = drawn % core::num::NonZeroU64::MIN.saturating_add(most_ms);
             let met_ms = self.owes_join.met_by_ms();
             let at_ms = from_ms.max(now_ms).max(met_ms).saturating_add(apart_ms);

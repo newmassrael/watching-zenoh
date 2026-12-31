@@ -3649,12 +3649,13 @@ mod tests {
                 sender,
                 crate::member_duty::Duty::LinesUnsure,
                 9,
-                &|_| false,
+                crate::thin_call::Consult::new(&|_: &str| false),
             );
         }
-        f.peers
-            .remote_mut()
-            .asked_lines(1, &|key| !key.contains('@'));
+        f.peers.remote_mut().asked_lines(
+            1,
+            crate::thin_call::Consult::new(&|key: &str| !key.contains('@')),
+        );
         take_from_member(&mut f, 1, &token(5, "home/again"));
         assert_eq!(
             retract(&mut f, MemberRows::asked_of(1, false)),
@@ -3667,9 +3668,12 @@ mod tests {
         assert!(retract(&mut f, MemberRows::former_of(1)).is_empty());
         let rest = MemberRows::asked_of(1, true);
         assert_eq!(retract(&mut f, rest), [("token", id(4), 1)], "of every key");
-        f.peers
-            .remote_mut()
-            .mark_member(1, crate::member_duty::Duty::DoubtLife, 9, &|_| false);
+        f.peers.remote_mut().mark_member(
+            1,
+            crate::member_duty::Duty::DoubtLife,
+            9,
+            crate::thin_call::Consult::new(&|_: &str| false),
+        );
         let former = retract(&mut f, MemberRows::former_of(1));
         let nameless = crate::declare::remote::nameless(5);
         assert_eq!(former, [("token", id(nameless), 1)]);

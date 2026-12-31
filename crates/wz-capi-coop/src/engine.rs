@@ -16377,7 +16377,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         };
         #[cfg(not(feature = "liveliness"))]
         let asks = |_: &str| tokens == Some(true);
-        place.row.peer.remote_mut().asked_lines(member, &asks);
+        place
+            .row
+            .peer
+            .remote_mut()
+            .asked_lines(member, wz_session_core::thin_call::Consult::new(&asks));
     }
 
     #[cfg(feature = "group")]

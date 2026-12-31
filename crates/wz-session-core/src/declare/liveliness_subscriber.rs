@@ -4818,7 +4818,7 @@ mod tests {
                 1,
                 crate::member_duty::Duty::DoubtLife,
                 0,
-                &|_| false,
+                crate::thin_call::Consult::new(&|_: &str| false),
             );
             let former = |peers: &crate::peer_tables::PeerTables<_>| {
                 MemberRows::former_of(1).next_in(peers).is_some()

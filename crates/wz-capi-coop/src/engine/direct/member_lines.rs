@@ -71,7 +71,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let asks = |_: &str| false;
         if let Some(place) = core.faces.get_mut(at) {
             let mut remote = place.row.peer.remote_mut();
-            remote.mark_member(member, duty, tables.last_entity_id(), &asks);
+            remote.mark_member(
+                member,
+                duty,
+                tables.last_entity_id(),
+                wz_session_core::thin_call::Consult::new(&asks),
+            );
         }
     }
 }

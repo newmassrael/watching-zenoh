@@ -1824,7 +1824,7 @@ pub(crate) fn said_elsewhere<'a, V: 'a>(
     let ids = member_ids(entity_member(id)?);
     let mut next = *ids.start();
     while next <= *ids.end() {
-        let (first, _) = rows.least(next..=*ids.end(), &mut |_| true)?;
+        let (first, _) = rows.least(next..=*ids.end(), |_| true)?;
         let there = first & !NUMBER;
         if there != id & !NUMBER {
             for mark in marks {
