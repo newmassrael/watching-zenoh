@@ -16,3 +16,7 @@ pub struct zext_link_set_t {
     /// The slots of the set, bit `n` for slot `n`.
     pub slots: u64,
 }
+
+/// How a declaration's set of links is read, bits of `ZEXT_LINK_RULE_*` (`entity-link-rules`): zero
+/// for the reading with no rule.
+pub type zext_link_rule_t = u8;

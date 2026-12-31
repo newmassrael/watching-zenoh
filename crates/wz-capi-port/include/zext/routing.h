@@ -69,13 +69,15 @@ typedef uint8_t zext_get_end_t;
 /* How a get's destination no link reaches is asked (the fallback member of
  * zext_get_options_t): by nobody (0), or of each multicast group whose
  * members include the destination, its replies and final alone taken. Since
- * revision @abi-revision(close-keep-open-refuse-pending). */
-#define ZEXT_GET_FALLBACK_NONE ((uint8_t)0)
-#define ZEXT_GET_FALLBACK_GROUP ((uint8_t)1)
+ * revision @abi-revision(close-keep-open-refuse-pending); their type, which is
+ * not a write's fallback, since revision @abi-revision(constant-types). */
+typedef uint8_t zext_get_fallback_t;
+#define ZEXT_GET_FALLBACK_NONE ((zext_get_fallback_t)0)
+#define ZEXT_GET_FALLBACK_GROUP ((zext_get_fallback_t)1)
 /* As ZEXT_GET_FALLBACK_GROUP, the replies and finals of every member of
  * those groups taken, the destination's among them. Since revision
  * @abi-revision(get-fallback-every-member). */
-#define ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER ((uint8_t)2)
+#define ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER ((zext_get_fallback_t)2)
 
 /* Where a liveliness token stands (zext_liveliness_token_state_t::phase). */
 typedef uint8_t zext_token_phase_t;
@@ -432,7 +434,7 @@ typedef struct zext_get_options_t {
   zext_link_set_t links;
   zext_get_end_fn *ended;
   const z_id_t *destination;
-  uint8_t fallback;
+  zext_get_fallback_t fallback;
   uint8_t reserved[7];
   zext_link_report_t *report;
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -469,7 +471,7 @@ typedef struct zext_liveliness_get_options_t {
 #endif
   zext_get_end_fn *ended;
   const z_id_t *destination;
-  uint8_t fallback;
+  zext_get_fallback_t fallback;
   uint8_t reserved[7];
   zext_link_set_t links;
 } zext_liveliness_get_options_t;
@@ -486,7 +488,7 @@ typedef struct zext_subscriber_options_t {
 #endif
   zext_link_set_t links;
   /* Past the base, since revision @abi-revision(entity-link-rules): */
-  uint8_t link_rule;        /* ZEXT_LINK_RULE_* bits; zero: as before */
+  zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
   uint8_t reserved_rule[7]; /* zero */
 } zext_subscriber_options_t;
 
@@ -498,7 +500,7 @@ typedef struct zext_queryable_options_t {
 #endif
   zext_link_set_t links;
   /* Past the base, since revision @abi-revision(entity-link-rules): */
-  uint8_t link_rule;        /* ZEXT_LINK_RULE_* bits; zero: as before */
+  zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
   uint8_t reserved_rule[7]; /* zero */
 } zext_queryable_options_t;
 
@@ -510,7 +512,7 @@ typedef struct zext_querier_options_t {
 #endif
   zext_link_set_t links;
   /* Past the base, since revision @abi-revision(entity-link-rules): */
-  uint8_t link_rule;        /* ZEXT_LINK_RULE_* bits; zero: as before */
+  zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
   uint8_t reserved_rule[7]; /* zero */
 } zext_querier_options_t;
 
@@ -522,7 +524,7 @@ typedef struct zext_liveliness_token_options_t {
 #endif
   zext_link_set_t links;
   /* Past the base, since revision @abi-revision(every-link): */
-  uint8_t link_rule;        /* ZEXT_LINK_RULE_* bits; zero: as before */
+  zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
   uint8_t reserved_rule[7]; /* zero */
 } zext_liveliness_token_options_t;
 
@@ -777,9 +779,11 @@ zext_liveliness_token_redeclare(const z_loaned_liveliness_token_t *token);
  * and changed in place, in a build with the entity-settings capability. The
  * entity keeps its id, its callback and its key. Stable; off by default. */
 
-/* The bits of zext_entity_settings_t::stated. */
-#define ZEXT_ENTITY_SETTINGS_COMPLETE ((uint32_t)1u << 0)
-#define ZEXT_ENTITY_SETTINGS_ORIGIN ((uint32_t)1u << 1)
+/* The bits of zext_entity_settings_t::stated; their type since revision
+ * @abi-revision(constant-types). */
+typedef uint32_t zext_entity_settings_stated_t;
+#define ZEXT_ENTITY_SETTINGS_COMPLETE ((zext_entity_settings_stated_t)1u << 0)
+#define ZEXT_ENTITY_SETTINGS_ORIGIN ((zext_entity_settings_stated_t)1u << 1)
 
 /* A subscriber's or a queryable's settings. A struct the library writes and
  * reads, under the SIZED STRUCTS rule, since revision
@@ -787,7 +791,8 @@ zext_liveliness_token_redeclare(const z_loaned_liveliness_token_t *token);
  * each; the reserved members are zero. */
 typedef struct zext_entity_settings_t {
   size_t struct_size;     /* set by the program */
-  uint32_t stated;        /* ZEXT_ENTITY_SETTINGS_* of the members it holds */
+  zext_entity_settings_stated_t stated; /* ZEXT_ENTITY_SETTINGS_* of the
+                                           members it holds */
   uint8_t complete;       /* a queryable's: whether it answers for the
                              whole of its key */
   uint8_t allowed_origin; /* a z_locality_t value */

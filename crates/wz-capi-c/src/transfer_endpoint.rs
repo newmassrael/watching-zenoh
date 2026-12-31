@@ -462,10 +462,10 @@ pub type wz_capi_c_transfer_class_t = zext_transfer_class_t;
 pub type wz_capi_c_transfer_to_t = zext_transfer_to_t;
 /// `zext_transfer_put_outcome_t` under this library's name.
 pub type wz_capi_c_transfer_put_outcome_t = zext_transfer_put_outcome_t;
-/// `zext_transfer_event_kind_t` under this library's name.
-pub type wz_capi_c_transfer_event_kind_t = zext_transfer_event_kind_t;
-/// `zext_transfer_end_t` under this library's name.
-pub type wz_capi_c_transfer_end_t = zext_transfer_end_t;
+/// `zext_transfer_endpoint_event_kind_t` under this library's name.
+pub type wz_capi_c_transfer_event_kind_t = zext_transfer_endpoint_event_kind_t;
+/// `zext_transfer_endpoint_end_t` under this library's name.
+pub type wz_capi_c_transfer_end_t = zext_transfer_endpoint_end_t;
 /// `zext_transfer_answer_t` under this library's name.
 pub type wz_capi_c_transfer_answer_t = zext_transfer_answer_t;
 /// `zext_transfer_failure_t` under this library's name.
