@@ -860,6 +860,33 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         Some((one_face(run.at().0), link_sender(run.number())))
     }
 
+    /// The faces whose links may keep a chain of the put of a run that puts, as it is made again
+    /// (`PutStands::stood_on`): none for one of a run that stands for a link, whose chain
+    /// [`Self::chain_left`] says.
+    #[cfg(all(wz_owes_answers, feature = "router"))]
+    pub(super) fn stood_on(&self) -> Option<PutFaces> {
+        match self.link_here() {
+            Some(_) => None,
+            None => self.stands.lock().stood_on(),
+        }
+    }
+
+    /// The router sent the put to the faces `offered`, and nothing took it: for a link alone, it is the
+    /// link's put that went untaken, and one no face was offered is wanted by no peer.
+    #[cfg(all(wz_owes_answers, feature = "router"))]
+    pub(super) fn none_took_of(&self, offered: &PutFaces) {
+        if let Some(run) = self.link_here() {
+            if !run.lacked() {
+                run.misses();
+            }
+            return;
+        }
+        let mut stands = self.stands.lock();
+        if !offered.is_empty() && !stands.lacked() {
+            stands.untaken();
+        }
+    }
+
     /// Whether the link of the run the calling thread is in stands still, by `stands`.
     #[cfg(wz_owes_answers)]
     pub(super) fn link_stands(&self, stands: impl FnOnce(u32, u64) -> bool) -> bool {

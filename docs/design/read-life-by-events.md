@@ -210,7 +210,7 @@ has several producers, the reads of the links joined to one face, and one consum
 holder. A link's read stops while its face owes a Final, so a link never fills it; a group's read
 never stops, so a group's Final past the four is dropped and counted in the word (`DROPS`), and
 the sender settles that count as its congestion's drops (`GroupTx::count_reply_drop`). A
-stream's Request read after the stop goes where a kept Request already goes (`parked::KeptRequests`), no
+stream's Request read after the stop goes where a kept Request already goes (`parked::KeptRecords`), no
 new store.
 
 The room, per face row (`PLACES` = `ROWS`: each `DirectFace` holds one place and one mark), with

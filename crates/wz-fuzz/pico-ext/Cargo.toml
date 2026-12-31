@@ -91,6 +91,7 @@ default = [
     "declaration-refusal-excludes",
     "unheld-token-retraction",
     "declaration-repeats-once",
+    "lost-declarations-asked",
     "sourced-tokens",
     "unknown-retraction-count",
     "config-limits",
@@ -259,6 +260,7 @@ scouting-ext-read-past = ["wz-capi-pico/scouting-ext-read-past"]
 declaration-refusal-excludes = ["wz-capi-pico/declaration-refusal-excludes"]
 unheld-token-retraction = ["wz-capi-pico/unheld-token-retraction"]
 declaration-repeats-once = ["wz-capi-pico/declaration-repeats-once"]
+lost-declarations-asked = ["wz-capi-pico/lost-declarations-asked"]
 sourced-tokens = ["wz-capi-pico/sourced-tokens"]
 unknown-retraction-count = ["wz-capi-pico/unknown-retraction-count"]
 config-limits = ["wz-capi-pico/config-limits"]
@@ -368,6 +370,7 @@ session-counts = ["wz-capi-pico/session-counts"]
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+lost-declarations-asked = "use: A subscriber whose link lost the one message that said the key of a number goes on hearing that key, in place of nothing until the link ends."
 keep-alive-after-send = "upstream: zenoh's link writer sends a KeepAlive an interval after the last batch it wrote (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`)"
 lease-beside-read = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
 datagram-close-tag = "use: A node that dials from a port it chose keeps its new session where the network brings the Close of its last one late."

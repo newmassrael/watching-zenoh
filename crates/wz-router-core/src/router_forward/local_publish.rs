@@ -125,20 +125,30 @@ pub struct OwedPush<F: FaceIo> {
 /// its wait is spent. What the links made of them it tells there, or keeps.
 pub type MakesSends<'a, F> = dyn Fn(Vec<OwedPush<F>>, &mut PublishSends) + 'a;
 
+/// Where a route is about to send a put of the node's own session ([`OwnSends::goes`]).
+#[cfg(feature = "own-put-faces")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnPutTo {
+    /// The face it picked.
+    Face(crate::face::FaceId),
+    /// The node's groups.
+    Groups,
+}
+
 /// Where a put of the node's own session goes and how it is sent, beside its key and options
 /// ([`super::FaceRouter::publish_own`]).
 pub struct OwnSends<'a, F: FaceIo> {
     /// The one node the put is addressed to; `None` for one routed by its key.
     pub to: Option<&'a [u8]>,
-    /// The faces the put goes to alone, for a publisher whose history gates its links; asked with
-    /// the tables read.
-    #[cfg(feature = "link-history-gate")]
-    pub goes: Option<&'a dyn Fn(crate::face::FaceId) -> bool>,
+    /// Whether the put goes where the route would send it, for one that does not go everywhere; asked
+    /// with the tables read.
+    #[cfg(feature = "own-put-faces")]
+    pub goes: Option<&'a dyn Fn(OwnPutTo) -> bool>,
     /// Makes the sends that found no room; `None` where each face's own send waits for it.
     pub make: Option<&'a MakesSends<'a, F>>,
     /// Whether a put that may be dropped is offered to each face as one that may not be is
     /// ([`FaceIo::try_send_own_put`]), and not as the fan-out's shared bytes, which tell its
-    /// publisher nothing of a face: for a publisher whose caller asks what became of each send.
+    /// publisher nothing of a face: for a publisher that is to know what became of each send.
     pub apart: bool,
 }
 

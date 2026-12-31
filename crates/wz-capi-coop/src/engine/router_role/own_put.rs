@@ -11,6 +11,11 @@
 use super::*;
 
 use crate::engine::room_wait::{EachPass, SendWait};
+#[cfg(any(
+    feature = "link-history-gate",
+    all(feature = "replay-cache", wz_owes_answers)
+))]
+use wz_router_core::router_forward::OwnPutTo;
 use wz_router_core::router_forward::{OwedPush, OwnSends, PublishSends};
 use wz_session_core::session_actions::{EgressAsk, Probed, RoomAsk};
 
@@ -52,10 +57,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the session's own legs answer it (`Self::routed_answer`), and refused when the router cannot
     /// build it. A put addressed to one node (`OwnWay::node`) is sent to that node's face alone, where
     /// that node declared its key, and one of a publisher whose history gates its links
-    /// (`OwnWay::gate`) to the faces its gates admit alone. One whose caller
-    /// asks what became of its sends has each face it is sent to noted in that report, as the
-    /// session's own legs note it: its router offers it to each face apart, and makes no send of it,
-    /// as of one that may be dropped where the program drives the session (`Self::program_drives`).
+    /// (`OwnWay::gate`) to the faces its gates admit alone. One made for one link, made again for those
+    /// that had no room, or left to a node that stands for a link goes to the faces it would by the
+    /// session's own legs (`Self::goes_to`), of those the router picks. One whose caller asks what
+    /// became of its sends has each face it is sent to noted in that report, as the session's own legs
+    /// note it: its router offers it to each face apart, and makes no send of it, as of one that may be
+    /// dropped where the program drives the session (`Self::program_drives`).
     pub(in crate::engine) fn route_own_put(
         &self,
         router: &CoopRouter<L, C, Abi>,
@@ -77,9 +84,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let apart = told || reported.is_some();
         #[cfg(not(wz_write_reports))]
         let apart = told;
+        // One of a run that puts what its program held back is to know which link had no room for it,
+        // whether it may be dropped or not.
+        #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+        let comes_back = self.comes_back();
+        #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+        let apart = apart || comes_back;
+        #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+        let stood_on = comes_back.then(|| self.answered.stood_on()).flatten();
+        #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+        let offered = core::cell::Cell::new(DroppedOn::none(0));
         let make = |owed: Vec<OwedPush<CoopFace<L, C, Abi>>>, _: &mut PublishSends| {
+            #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+            if comes_back {
+                let mut faces = offered.get();
+                for push in &owed {
+                    faces.insert(push.face.face().row());
+                }
+                offered.set(faces);
+            }
             let run = self.owed_legs(
-                put,
                 owed,
                 &wait,
                 #[cfg(wz_write_reports)]
@@ -87,22 +111,74 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             failed.set(run.or(failed.get()));
         };
+        // The faces the put goes to, where a run that puts or a node that stands for a link has a say.
+        // Read at the first face the router picks: its tables are held from there to its last, so each
+        // face it picks is up as they are read.
+        #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+        let named = self
+            .answered
+            .asks()
+            .then(core::cell::OnceCell::<DroppedOn>::new);
         // Asked as the router picks each face.
-        #[cfg(feature = "link-history-gate")]
-        let goes = way.gate.map(|gate| {
-            move |face: RouterFaceId| {
-                usize::try_from(face.0).map_or(true, |at| self.gate_admits(gate, at))
+        #[cfg(any(
+            feature = "link-history-gate",
+            all(feature = "replay-cache", wz_owes_answers)
+        ))]
+        let goes = |to: OwnPutTo| {
+            let OwnPutTo::Face(face) = to else {
+                #[cfg(all(feature = "replay-cache", wz_owes_answers, feature = "group"))]
+                if comes_back {
+                    let goes = !self.put_went_before();
+                    let joined = self.routes_groups() && self.groups_joined.load(Ordering::Acquire);
+                    wait.routed(goes && joined);
+                    return goes;
+                }
+                return true;
+            };
+            let Ok(at) = usize::try_from(face.0) else {
+                return true;
+            };
+            #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+            if let Some(named) = &named {
+                let named = named.get_or_init(|| {
+                    let mut faces = self.linked_faces();
+                    self.goes_to(put, &mut faces);
+                    faces
+                });
+                if !named.contains(at) {
+                    return false;
+                }
             }
-        });
+            #[cfg(feature = "link-history-gate")]
+            if let Some(gate) = way.gate {
+                return self.gate_admits(gate, at);
+            }
+            true
+        };
+        #[cfg(any(
+            feature = "link-history-gate",
+            all(feature = "replay-cache", wz_owes_answers)
+        ))]
+        let asks = false;
+        #[cfg(feature = "link-history-gate")]
+        let asks = asks || way.gate.is_some();
+        #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+        let asks = asks || named.is_some();
         let own = OwnSends {
             #[cfg(feature = "publish-target")]
             to: way.node.as_ref().map(SessionZid::as_slice),
             #[cfg(not(feature = "publish-target"))]
             to: None,
-            #[cfg(feature = "link-history-gate")]
-            goes: goes
-                .as_ref()
-                .map(|goes| goes as &dyn Fn(RouterFaceId) -> bool),
+            #[cfg(any(
+                feature = "link-history-gate",
+                all(feature = "replay-cache", wz_owes_answers)
+            ))]
+            goes: asks.then_some(&goes as &dyn Fn(OwnPutTo) -> bool),
+            #[cfg(all(
+                feature = "replay-cache",
+                not(any(feature = "link-history-gate", wz_owes_answers))
+            ))]
+            goes: None,
             make: Some(&make),
             apart,
         };
@@ -125,7 +201,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let answered = self.routed_answer(droppable && !apart, &wait, sends, failed.get());
         // One of a run that puts what its program held back comes again for the faces it lacked.
         #[cfg(all(feature = "replay-cache", wz_owes_answers))]
-        if self.comes_back() {
+        if comes_back {
+            let offered = offered.get();
+            if answered.is_ok() && !wait.took() {
+                self.answered.none_took_of(&offered);
+            }
+            // A link the put stood on whose peer wants it no more goes on with no chain of it.
+            if let Some(mut left) = stood_on {
+                left.narrow(false, |at| !offered.contains(at));
+                if !left.is_empty() {
+                    self.leave_puts(&left, self.answered.sender());
+                }
+            }
             return self.answered.settle(answered);
         }
         #[cfg(wz_peer_puts_go_on)]
@@ -141,13 +228,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn owed_legs(
         &self,
-        put: &PutOn<'_>,
         owed: Vec<OwedPush<CoopFace<L, C, Abi>>>,
         wait: &SendWait,
         #[cfg(wz_write_reports)] report: Option<&link_report::ReportedLegs<'_>>,
     ) -> Option<FanoutError> {
-        #[cfg(not(all(feature = "replay-cache", wz_owes_answers)))]
-        let _ = put;
         let mut legs: Vec<OwedLeg<L, C, Abi>> = owed
             .into_iter()
             .map(|push| OwedLeg {
@@ -157,12 +241,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 admitted: false,
             })
             .collect();
-        #[cfg(all(feature = "replay-cache", wz_owes_answers))]
-        if self.answered.asks() {
-            let mut reached = Self::rows_of(&legs);
-            self.narrow_put(put.left_by(), &mut reached);
-            legs.retain(|leg| reached.contains(leg.face.face().row()));
-        }
         #[cfg(wz_write_reports)]
         if let Some(report) = report {
             if let Some(core) = self.live() {
@@ -223,7 +301,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The rows of the faces `legs` go to.
-    #[cfg(any(wz_write_reports, all(feature = "replay-cache", wz_owes_answers)))]
+    #[cfg(wz_write_reports)]
     fn rows_of(legs: &[OwedLeg<L, C, Abi>]) -> DroppedOn {
         let mut rows = DroppedOn::none(0);
         for leg in legs {
