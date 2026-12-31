@@ -2690,13 +2690,13 @@
 # The same, of a session that asks its peer what it read (`close-confirm`), in a build whose close
 # may. Scope `lane`: its one test ran 129 s, the drawn schedules of a close that waits an answer out
 # (2026-12-31).
-"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:ee8e4c08" = "wz-capi-coop|lane|tests::close_told::a_close_that_asks_its_peer|"
-"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:ee8e4c08 close-tells-peers" = ""
-"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:ee8e4c08 connectivity" = ""
-"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:ee8e4c08 listen" = ""
-"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:ee8e4c08 model" = ""
-"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:ee8e4c08 query" = ""
-"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:ee8e4c08 queryable" = ""
+"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:a5c3ece8" = "wz-capi-coop|lane|tests::close_told::a_close_that_asks_its_peer|"
+"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:a5c3ece8 close-tells-peers" = ""
+"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:a5c3ece8 connectivity" = ""
+"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:a5c3ece8 listen" = ""
+"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:a5c3ece8 model" = ""
+"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:a5c3ece8 query" = ""
+"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:a5c3ece8 queryable" = ""
 
 # The same, on a session over a time base the program moves: a close's wait for the holder of a send
 # place ends as that time passes.
@@ -4092,24 +4092,24 @@
 
 # A declaration that named its key by a number the link lost, in a build whose ingress rules
 # (`interceptors`) judge it once the key is known, and let the ask that follows name no tokens.
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52" = "wz-capi-coop|hook|tests::heard_to_end::after_a_loss::lost_number::|"
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 -default" = ""
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 connectivity" = ""
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 interceptors" = ""
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 interest-answer" = ""
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 keep-alive-after-send" = ""
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 key-matching-listener" = ""
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 liveliness" = ""
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 liveliness-get" = ""
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 lost-declarations-asked" = ""
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 push" = ""
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 query" = ""
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 queryable" = ""
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 remote-declaration-watch" = ""
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 shared-key-ids" = ""
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 std" = ""
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 threads" = ""
-"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 udp-listen" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92" = "wz-capi-coop|hook|tests::heard_to_end::after_a_loss::lost_number::|"
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92 -default" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92 connectivity" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92 interceptors" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92 interest-answer" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92 keep-alive-after-send" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92 key-matching-listener" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92 liveliness" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92 liveliness-get" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92 lost-declarations-asked" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92 push" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92 query" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92 queryable" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92 remote-declaration-watch" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92 shared-key-ids" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92 std" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92 threads" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::818a4a92 udp-listen" = ""
 
 # Two closes that wait for the session's threads asked at once on two threads (`held-close`): one
 # closes it, and the session is marked closing after both, under each schedule the model checker
@@ -7134,10 +7134,10 @@
 
 # What a dialled `udp/` link asks the host for, counted at the host's calls: a build whose sessions
 # choose how many threads read (`concurrent-reads`), dialling a listener of its own.
-"wz-capi-pico:--test-target=wz_capi_pico_dialled_datagram_reads:7b8262b2" = "wz-capi-pico|hook|--test-target=wz_capi_pico_dialled_datagram_reads|"
-"wz-capi-pico:--test-target=wz_capi_pico_dialled_datagram_reads:7b8262b2 concurrent-reads" = ""
-"wz-capi-pico:--test-target=wz_capi_pico_dialled_datagram_reads:7b8262b2 config-policy" = ""
-"wz-capi-pico:--test-target=wz_capi_pico_dialled_datagram_reads:7b8262b2 udp-listen" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_dialled_datagram_reads:5a99ced5" = "wz-capi-pico|hook|--test-target=wz_capi_pico_dialled_datagram_reads|"
+"wz-capi-pico:--test-target=wz_capi_pico_dialled_datagram_reads:5a99ced5 concurrent-reads" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_dialled_datagram_reads:5a99ced5 config-policy" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_dialled_datagram_reads:5a99ced5 udp-listen" = ""
 
 # The target `system`, whose tests' subject is the host itself, whole: its files, its harness and
 # the port it takes, in the build of the leg `link_settings::` below, whose door one file reads, with
@@ -7658,18 +7658,18 @@
 
 # An advanced publisher and subscriber on sessions of the simulated world over a closed key set that
 # states their own key alone (`key-set-closed`), and what a closed peer hears of their parts.
-"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78" = "wz-capi-pico|hook|advanced::tests::closed_set::|"
-"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 advanced" = ""
-"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 app-transport" = ""
-"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 config-drive" = ""
-"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 config-limits" = ""
-"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 config-policy" = ""
-"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 connectivity" = ""
-"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 entity-link-table" = ""
-"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 key-set-closed" = ""
-"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 link-set-reads" = ""
-"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 session-step" = ""
-"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 time-base" = ""
+"wz-capi-pico:advanced::tests::closed_set:::194af306" = "wz-capi-pico|hook|advanced::tests::closed_set::|"
+"wz-capi-pico:advanced::tests::closed_set:::194af306 advanced" = ""
+"wz-capi-pico:advanced::tests::closed_set:::194af306 app-transport" = ""
+"wz-capi-pico:advanced::tests::closed_set:::194af306 config-drive" = ""
+"wz-capi-pico:advanced::tests::closed_set:::194af306 config-limits" = ""
+"wz-capi-pico:advanced::tests::closed_set:::194af306 config-policy" = ""
+"wz-capi-pico:advanced::tests::closed_set:::194af306 connectivity" = ""
+"wz-capi-pico:advanced::tests::closed_set:::194af306 entity-link-table" = ""
+"wz-capi-pico:advanced::tests::closed_set:::194af306 key-set-closed" = ""
+"wz-capi-pico:advanced::tests::closed_set:::194af306 link-set-reads" = ""
+"wz-capi-pico:advanced::tests::closed_set:::194af306 session-step" = ""
+"wz-capi-pico:advanced::tests::closed_set:::194af306 time-base" = ""
 
 # The advanced plane without the node clock its publisher stamps from (`advanced-node-clock`,
 # off in the zenoh-pico preset), on the cooperative engine: the session holds no clock, so a
