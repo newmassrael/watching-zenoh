@@ -31,8 +31,8 @@ struct EntryOfBefore {
 
 // Smaller than the first shape at either width, whichever this is built for.
 const _: () = {
-    assert!(size_of::<TableOfBefore>() == 5 * size_of::<usize>());
-    assert!(<PluginTable as Table>::FIRST_SIZE as usize == 8 * size_of::<usize>());
+    assert!(size_of::<TableOfBefore>() == size_of::<[usize; 5]>());
+    assert!(<PluginTable as Table>::FIRST_SIZE as usize == size_of::<[usize; 8]>());
     assert!(size_of::<TableOfBefore>() < <PluginTable as Table>::FIRST_SIZE as usize);
     assert!(size_of::<EntryOfBefore>() == size_of::<Entry<PluginTable>>());
     assert!(align_of::<EntryOfBefore>() == align_of::<Entry<PluginTable>>());
