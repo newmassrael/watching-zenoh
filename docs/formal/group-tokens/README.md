@@ -27,12 +27,13 @@ others of `docs/formal` are.
 | `GroupMemberKnowledge_live_named*.cfg` | A member that says the number of its life, alone and among lives of the other classes; `_lag` one whose JOIN says a count from before its last change. |
 | `GroupMemberKnowledge.cfg`, `_cut`, `_hidden` | What is never to happen, under a loss, a cut, a life that ends, and a token no ask covers. |
 | `GroupMemberKnowledge_live*.cfg` | What is to happen in the end, one bound opened at a time; one without the fairness, which violates. |
-| `GroupMemberKnowledge_alike.cfg`, `_far.cfg`, `_asks_all_lost.cfg` | Violate: the bounds of what is kept (section 3). |
+| `GroupMemberKnowledge_alike.cfg`, `_far.cfg`, `_asks_all_lost.cfg`, `_unmarked.cfg` | Violate: the bounds of what is kept (section 3). |
 | `GroupMemberKnowledge_at_once.cfg`, `_live_at_once.cfg` | The other value of the setting `token-end-on-link-loss`: what it gives up, and that all else holds. |
 | `GroupAskBeat.tla` | When the asks of one member are made, in ticks, and how soon its copy is right. |
 | `GroupAskBeat_last_*.cfg`, `_sooner.cfg`, `_short_beat.cfg` | Violate: the times are the least that do. |
 | `GroupAskHarm.tla` | The asks, beside a node of zenoh-pico and two that share a list of key numbers, one of which answers nothing. |
 | `GroupAskHarm_number_in_a_list.cfg` | Violates: the promise of the deployment the form of the ask stands on. |
+| `GroupAskAlike.tla` | What an ask costs three nodes of zenoh-pico, two of which number a token alike. |
 | `GroupRowService.tla` | The promise of the store: an ample table that may forget a node in doubt. |
 | `GroupRowStore.tla` | Two rows for three nodes. `Refines` checks it against that promise. |
 | `*_without_*.cfg` | One part taken out each; the tables below. |
@@ -65,9 +66,6 @@ Of one member (`GroupMemberKnowledge`):
 | `AddressHoles` | an address that ends while another stands is a hole, and so is the return of a member that stood at two | the token said by it missing for good (`Returns`) |
 | `NumberKept` | the ids of asks are the session's, not the row's | the Final of an old answer taken for that of a new ask (`NoneCut`) |
 | `MarkNamed` | only a token under the id of the asker's own last ask is the mark (below) | a node that answers an ask of another form with tokens and this one with none, its token told gone (`NoneCut`) |
-| `ShownAsked` | a member without the mark is asked as it says a token | a node of zenoh-pico that never comes to have the mark (`Shown`) |
-| `EachBeat` | at each such token, not at the first of a life alone | the one ask spent on a token that ended ahead of it (`Shown`) |
-| `TokensKeepBeat` | and it does not set the beat back | more asks than a beat has within its lease (`RestsApart`) |
 | `EndsWhereMet` | the end of a token ends it by the address its node was met at last; by another it is asked about | a live token ended by a word of the life before (`NoneCut`) |
 
 Of a member that says in its JOIN the number of its life and the count of its changes:
@@ -90,7 +88,8 @@ some answer an ask with the same bytes, one empty Final: no rule on that answer 
 none here tries. What tells them apart is heard earlier in the same life: the member said a token under
 the id of the asker's own last ask, whose form a node with a list says no token to. With the mark an
 empty Final is whole and ends what is left; without it a Final ends nothing, and the tokens stand until
-the member ends them, says goodbye, is silent for its lease or lives anew.
+the member ends them, says goodbye, is silent for its lease or lives anew. Nothing is asked to come to
+have it: what that would cost is below (`OnlyMissing`).
 
 Of the chart (`GroupMemberAsChart`): the model above is written by hand and the code is generated of the
 chart, so a promise of the one says something of the other only as far as they take the same steps. Each
@@ -124,6 +123,15 @@ Of the asks (`GroupAskHarm`):
 | `AskBack` | a hole and the link come back are asked for | a token missing for good (`ReturnsHarmlessly`) |
 | `OwnTime` | the ask of a member ends by time, whatever the others said | asks without end beside a node that says nothing to one (`Rests`) |
 
+Of the nodes of zenoh-pico that hear them (`GroupAskAlike`). Such a node keeps the tokens of the others
+by their number alone, and each session of it numbers its own from one: a third that hears two of them
+say their tokens opens its transport again and tells the one it held gone. Each ask has both say them.
+
+| Part | What it keeps | Without it TLC is to find |
+|------|---------------|---------------------------|
+| `OnlyMissing` | an ask is made where a word may be missing, and at no token that was heard | a token that stands told gone by a node of zenoh-pico, with nothing lost (`PaidByLoss`) |
+| `AskBack` | one is made there | a token missing for good (`Returns`) |
+
 Of the store (`GroupRowStore`):
 
 | Part | What it keeps | Without it TLC is to find |
@@ -149,11 +157,13 @@ Of the store (`GroupRowStore`):
   ask of a beat came to nothing, stays as it is until a number of it is missing again
   (`_asks_all_lost`). One loss may spoil two asks: the answer it took, and the next, which shows it.
 - **A lost end of a member without the mark.** Its Final is the one a node that hides its tokens gives.
-  A member that knows the second part is told apart by it. One of zenoh-pico is asked about each token
-  it says, which leaves two places: it ends the token ahead of its first answer and that word is lost, or
-  each ask of that beat or its answer is. What is heard then is what a `final` node with a live token
-  gives, so no rule that ends none of those closes it: the token stands until that life ends, and
-  `Buried` says no more than that of it.
+  A member that knows the second part is told apart by it. One of zenoh-pico may end its last token,
+  that word lost, before any ask found it with one. What is heard then is what a `final` node with a
+  live token gives, so no rule that ends none of those closes it: the token stands until that life ends,
+  and `Buried` says no more than that of it (`_unmarked`). An ask at each token of such a node would
+  leave fewer of these, and is not made (`OnlyMissing`).
+- **What an ask costs zenoh-pico.** One made for a word that is missing, or of a node met, does it too:
+  without it the token would be missing for good. `PaidByLoss` counts them against what was lost.
 - **An ask of another form under the same id.** The mark stands on no other node's ask of a form that
   names no key having the id of this asker's last one while its answer is heard.
 - **The number of the ask in a list.** `Harmless` stands on no node of the group holding it.

@@ -34,8 +34,7 @@ GivenEvents ==
                  "Ev_window_2eover"}}
     \cup {Variant("Ev_node_2ejoin", r) : r \in Readings}
     \cup {Variant("Ev_node_2eframe", r) : r \in Readings}
-    \cup {Variant("Ev_word_2etoken", [ours |-> ours, heard |-> heard]) :
-             ours \in BOOLEAN, heard \in BOOLEAN}
+    \cup {Variant("Ev_word_2etoken", [ours |-> ours]) : ours \in BOOLEAN}
     \cup {Variant("Ev_word_2eend", [here |-> here]) : here \in BOOLEAN}
     \cup {Variant("Ev_answer_2eend", e) : e \in Ends}
 

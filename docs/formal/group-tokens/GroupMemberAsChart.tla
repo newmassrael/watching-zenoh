@@ -96,7 +96,7 @@ Values(r, stale, recent) ==
     LET kept(value) == IF r.at = "none" THEN stale ELSE value
     IN [reads |-> stale, adrift |-> kept(r.adrift), named |-> kept(r.named),
         before |-> kept(r.before), proved |-> kept(r.proved), here |-> (r.at = "in"),
-        answers |-> r.answers, wants |-> r.wants, asks |-> r.used + Full - Beat,
+        answers |-> r.answers, asks |-> r.used + Full - Beat,
         last |-> r.last, recent |-> recent, said |-> FALSE, partial |-> FALSE,
         due |-> DueOf(r)]
 
@@ -185,7 +185,7 @@ After(k, event, what) ==
                                 [] m.conf.s_ToAsk -> "to ask"
                                 [] m.conf.s_Waiting -> "waiting"
                                 [] OTHER -> "no way",
-                    !.answers = m.data.answers, !.wants = m.data.wants, !.last = m.data.last,
+                    !.answers = m.data.answers, !.last = m.data.last,
                     !.used = IF m.data.asks = 0 THEN 0 ELSE m.data.asks - (Full - Beat)]
     IN [data |-> m.data,
         row |-> IF at = "none" THEN done
@@ -221,7 +221,7 @@ GoesOn(missing) ==
 \* The word behind a frame. An ask of this asker has an id.
 Word ==
     LET ours == Front.id # 0 /\ Front.id = row.id
-        token(answers) == Chart!Variant("Ev_word_2etoken", [ours |-> answers, heard |-> TRUE])
+        token(answers) == Chart!Variant("Ev_word_2etoken", [ours |-> answers])
         final(again) == Chart!Variant("Ev_answer_2eend", [ours |-> ours, again |-> again,
                                                           rest |-> FALSE, alone |-> FALSE])
     IN CASE Front.kind = "token" -> token(FALSE)

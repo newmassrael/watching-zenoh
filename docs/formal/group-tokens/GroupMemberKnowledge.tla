@@ -32,10 +32,13 @@
 (* of ask, in this life (answers). A Final of a member without that mark   *)
 (* ends nothing, and its tokens end with it. A token under the id of an    *)
 (* ask of another form is no mark, since a node that shares a list of key  *)
-(* numbers says its tokens to one that names no key. So each token heard   *)
-(* of a member without the mark is asked about, while it stands to be      *)
-(* said. A whole answer ends what it left out; no other word of an answer  *)
-(* ends anything.                                                          *)
+(* numbers says its tokens to one that names no key. A whole answer ends   *)
+(* what it left out; no other word of an answer ends anything.             *)
+(*                                                                         *)
+(* An ask is made where a word may be missing, and to learn what a member  *)
+(* does with one it is not: nodes of zenoh-pico pay for each               *)
+(* (GroupAskAlike). So a token of a member without the mark whose end was  *)
+(* lost stands till that life ends (Buried).                               *)
 (*                                                                         *)
 (* An ask is made again by one beat for the member, of Beat asks. A hole   *)
 (* does not set the beat back: a whole answer does, the end of the lease   *)
@@ -115,9 +118,6 @@ CONSTANTS
     LateCancels,    \* a number that follows the one held takes back the end of the lines it doubted
     OlderKept,      \* and not of those a JOIN before that one doubted
     FramesProve,    \* the life a JOIN begins is proved by a frame of it, by no other JOIN
-    ShownAsked,     \* a member that says a token, and none in an answer to an ask yet, is asked
-    EachBeat,       \* at each such token, not at the first of its life alone
-    TokensKeepBeat, \* and it does not set a beat back
     BeatEnds,       \* a member that gives no whole answer is asked no more
     HoleKeepsBeat,  \* a hole does not set the beat back
     LeaseRestarts,  \* the end of the lease a beat began in does
@@ -172,8 +172,6 @@ NoRow == [at |-> "none", state |-> "right", id |-> 0, lines |-> {}, sure |-> {},
           answers |-> FALSE,  \* the mark: this life said a token in an answer, or that it is whole
           last |-> FALSE,     \* that answer ended, and may not be whole
           late |-> FALSE,     \* the member is in the life held before that JOIN
-          wants |-> 0,        \* a token was said since the last Final (1), or since the ask out (2)
-          once |-> FALSE,     \* one was in this life
           named |-> FALSE,    \* the JOINs of the life say its number and the count of its changes
           recent |-> {},      \* the lines said since the last of them
           kept |-> {},        \* history: the recent ones another life found
@@ -228,7 +226,7 @@ Unknown(r, asked) == [r EXCEPT !.at = "in", !.state = IF asked THEN "to ask" ELS
                                !.sure = {}, !.former = r.lines,
                                !.older = IF r.proved THEN r.former ELSE @, !.proved = FALSE,
                                !.answers = FALSE, !.short = FALSE,
-                               !.last = FALSE, !.late = FALSE, !.wants = 0, !.once = FALSE,
+                               !.last = FALSE, !.late = FALSE,
                                !.used = IF LifeBeats THEN 0 ELSE @,
                                !.since = IF LifeBeats THEN 0 ELSE @]
 
@@ -247,16 +245,9 @@ Says(r, i) == [r EXCEPT !.lines = @ \cup {i}, !.sure = @ \cup {i}, !.told = @ \c
                         !.recent = IF r.named THEN @ \cup {i} ELSE @]
 
 \* A Final with no token is what a member says that ended its tokens and what one says that never
-\* says them to an ask. The first is known by a token in an answer, so it is asked while it has one.
-Unmarked(r, i) ==
-    LET said == Says(r, i)
-    IN IF ~ShownAsked \/ r.answers \/ (r.once /\ ~EachBeat) THEN said
-       ELSE [said EXCEPT !.state = IF @ = "waiting" THEN @ ELSE "to ask", !.wants = 1,
-                         !.once = ~EachBeat, !.used = IF TokensKeepBeat THEN @ ELSE 0]
-
+\* says them to an ask. The first is known by a token in an answer.
 SaysIn(r, i, id) ==
-    IF (id # 0 /\ id = r.id) \/ ~MarkNamed THEN Says([r EXCEPT !.answers = TRUE], i)
-    ELSE Unmarked(r, i)
+    Says([r EXCEPT !.answers = @ \/ (id # 0 /\ id = r.id) \/ ~MarkNamed], i)
 
 Ends(r, i) == [r EXCEPT !.lines = @ \ {i}, !.sure = @ \ {i}, !.told = @ \ {i},
                         !.former = @ \ {i}, !.older = @ \ {i}, !.recent = @ \ {i}]
@@ -268,23 +259,20 @@ Whole(r) ==
     LET gone == (IF CoveredOnly THEN r.lines \ Hidden ELSE r.lines) \ r.sure
     IN [r EXCEPT !.lines = @ \ gone, !.told = @ \ gone, !.former = @ \ gone,
                  !.older = @ \ gone, !.state = "right", !.used = 0, !.since = 0,
-                 !.last = FALSE, !.answers = TRUE, !.wants = 0,
+                 !.last = FALSE, !.answers = TRUE,
                  !.kept = @ \ gone]
 
 FinalOfFirst(r, id) ==
     IF ~Counts(r, id) THEN r
     ELSE IF r.answers \/ ~WholeKnown
          THEN Whole(r)
-    ELSE IF r.state = "waiting"
-         THEN [r EXCEPT !.last = TRUE, !.wants = IF @ = 2 THEN 0 ELSE @]
-    ELSE r
+    ELSE IF r.state = "waiting" THEN [r EXCEPT !.last = TRUE] ELSE r
 
 FinalOfSecond(r, id) == IF Counts(r, id) THEN Whole(r) ELSE r
 
 \* The window of the ask is over.
-Over(r) == [r EXCEPT !.last = FALSE, !.wants = IF @ = 0 THEN 0 ELSE 1,
+Over(r) == [r EXCEPT !.last = FALSE,
                      !.state = IF ~BeatEnds \/ (r.used < Beat /\ ~r.last) \/ r.answers
-                                      \/ r.wants # 0
                                THEN "to ask" ELSE "no way"]
 
 \* A JOIN says the number of another life than the one held: that one is over. What was said since
@@ -295,7 +283,7 @@ Other(r) ==
     IN [r EXCEPT !.at = "in", !.state = "to ask", !.lines = stays, !.told = @ \cap stays,
                  !.sure = {}, !.former = {}, !.older = {}, !.proved = TRUE, !.short = FALSE,
                  !.answers = TRUE,
-                 !.last = FALSE, !.late = FALSE, !.wants = 0, !.once = FALSE,
+                 !.last = FALSE, !.late = FALSE,
                  !.recent = {}, !.kept = unsure, !.before = TRUE, !.adrift = FALSE, !.used = 0,
                  !.since = 0]
 
@@ -432,7 +420,7 @@ OtherAsks ==
 
 Front == Head(chan)
 
-Made(r) == CASE Front.kind = "token" -> Unmarked(r, Front.what)
+Made(r) == CASE Front.kind = "token" -> Says(r, Front.what)
              [] Front.kind = "answer" -> SaysIn(r, Front.what, Front.id)
              [] Front.kind = "end" -> Ends(r, Front.what)
              [] Front.kind = "final of first" -> FinalOfFirst(r, Front.id)
@@ -589,7 +577,7 @@ Ask ==
     /\ row.at = "in" /\ row.state = "to ask" /\ row.used < Beat
     /\ LET id == (row.id % Ids) + 1
        IN /\ Takes([row EXCEPT !.state = "waiting", !.id = id, !.sure = {},
-                               !.last = FALSE, !.wants = IF @ = 0 THEN 0 ELSE 2,
+                               !.last = FALSE,
                                !.used = @ + 1, !.since = @ + 1])
           /\ \/ /\ alive /\ link
                 /\ asks' = Append(asks, id)
@@ -616,13 +604,11 @@ WindowOverEarly ==
     /\ Takes(Over(row))
     /\ UNCHANGED <<Life, answer, Path, asks, same, behind, heard>>
 
-\* The lease the beat began in is over: no ask of it is left to make. A token it had none left for
-\* begins another.
+\* The lease the beat began in is over: no ask of it is left to make.
 BeatOver ==
     /\ LeaseRestarts /\ row.used > 0
     /\ row.state \in {"right", "no way"} \/ (row.state = "to ask" /\ row.used >= Beat)
-    /\ Takes([row EXCEPT !.used = 0, !.since = 0, !.wants = 0,
-                         !.state = IF row.wants # 0 THEN "to ask" ELSE @])
+    /\ Takes([row EXCEPT !.used = 0, !.since = 0])
     /\ UNCHANGED <<Life, answer, Path, asks, same, behind, heard, spent>>
 
 \* The lease of a life that may be over ends its lines that no word stood by since. Of a member that
@@ -706,8 +692,9 @@ Buried ==
             THEN up \cup (Hidden \ fresh)
             ELSE Tokens \ fresh))
 
-\* And a node of zenoh-pico comes to be known so, while it has a token an ask covers.
-Shown == <>[](class = "pico" /\ up \ Hidden # {} => row.answers)
+\* It does not hold of a node of zenoh-pico that never said a token in an answer: the end it said of
+\* its last token was lost, and it answers with nothing, as one does that hides its tokens.
+BuriedUnmarked == <>[](alive /\ class = "pico" => row.told \subseteq up \cup (Hidden \ fresh))
 
 \* Nothing is asked for ever, whatever the member says to an ask.
 Rests == <>[](row.at = "in" => row.state \in {"right", "no way"})
