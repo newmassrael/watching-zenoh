@@ -543,6 +543,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/held_puts.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/held_puts/answers.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/held_puts/links.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/held_puts/links/node.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/history_gate.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_group.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_quic.rs` | excluded: test | Test-only file by its name. |
