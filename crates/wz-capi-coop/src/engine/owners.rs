@@ -1346,6 +1346,17 @@ impl HandTurned {
         self.owner.found = 0;
     }
 
+    /// Whether its set holds the face of row `at` by the link the face has now.
+    pub(crate) fn holds(&self, at: usize) -> bool {
+        self.owner.entries.iter().any(|entry| {
+            entry.mine.faces.iter().any(|owned| {
+                owned.at == at
+                    && owned.on.is_some()
+                    && entry.of.reach.held_link(owned) == LinkInSet::Stands
+            })
+        })
+    }
+
     /// One wait on its set, of up to `ms`: whether it found a face ready.
     pub(crate) fn wait(&mut self, ms: u32) -> bool {
         if let Some(set) = self.pool.set(self.owner.me) {

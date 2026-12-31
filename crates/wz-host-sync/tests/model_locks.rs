@@ -758,7 +758,55 @@ mod models {
         });
     }
 
-    /// The fault the two above look for, a holder that lets go past a note left to it, is one the
+    /// A thread that finds the lock held, leaves its holder a note and waits for nothing takes the lock or
+    /// is told in every schedule: the holder that lets go last of those the note was handed to tells it,
+    /// and a lock let go of between the try and the leave is tried again. Two holders, one of which may
+    /// sleep on the other's hold and is handed the note with the lock, to hand on as it lets go. Turned red
+    /// by a leave that notes no holder (`RawLock::leave_held`), or by a waiter that takes a leave with no
+    /// holder for a wake to come.
+    #[test]
+    fn a_try_that_leaves_a_note_takes_the_lock_or_is_told() {
+        use wz_host_sync::in_place::MutexGuard;
+
+        check(|| {
+            let lock = Noted::const_new(wz_host_sync::RawLock::new(), 0);
+            let (took, told) = (AtomicBool::new(false), AtomicBool::new(false));
+            let let_go = |mut held: MutexGuard<'_, u32, wz_host_sync::RawLock>| {
+                while let Err((back, _)) = MutexGuard::unlock_noted(held) {
+                    held = back;
+                    told.store(true, Ordering::Release);
+                }
+            };
+            let hold = || {
+                let (held, notes) = lock.lock_noted();
+                if notes != 0 {
+                    assert!(lock.leave_held(notes), "this thread holds it");
+                }
+                let_go(held);
+            };
+            model::scope(|threads| {
+                threads.spawn(hold);
+                threads.spawn(hold);
+                loop {
+                    if let Some(held) = lock.try_lock() {
+                        took.store(true, Ordering::Relaxed);
+                        let_go(held);
+                        break;
+                    }
+                    if lock.leave_held(1) {
+                        break;
+                    }
+                }
+            });
+            assert!(
+                took.load(Ordering::Relaxed) || told.load(Ordering::Acquire),
+                "waits with no wake to come"
+            );
+            assert_eq!(lock.noted(), 0, "no note left");
+        });
+    }
+
+    /// The fault those above look for, a holder that lets go past a note left to it, is one the
     /// search reaches: the release that finds the note fails, as a lock is never freed or handed
     /// with one in it.
     #[test]

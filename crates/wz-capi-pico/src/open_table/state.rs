@@ -11,10 +11,11 @@ use alloc::vec::Vec;
 #[cfg(any(feature = "config-drive", feature = "key-set-closed"))]
 use super::frame::absent_part;
 use super::frame::{absent, Part, Row, Stated, Table, NO_TABLE};
+use super::taken;
 use super::values::Values;
 use crate::config::{ConfigState, ValueText};
 use crate::config_limits::ZEXT_CONFIG_LIMITS_KEY;
-use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
+use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 use wz_session_core::bounded::push_heap_row;
 
 /// One value of a key, the device's values in their places.
@@ -92,7 +93,7 @@ pub(crate) fn state_config(
         let text = row.text(1);
         (key != ZEXT_CONFIG_LIMITS_KEY).then_some((key, Filled { text, values }))
     });
-    answered(state.insert_each(keys))?;
+    taken(state.insert_each(keys))?;
     let Gathered {
         ids,
         holders,
@@ -110,14 +111,6 @@ pub(crate) fn state_config(
     drop((ids, holders));
     state.policies.judge_stated()?;
     values.all_named()
-}
-
-/// `code` as an answer.
-fn answered(code: ZResult) -> Result<(), ZResult> {
-    match code {
-        Z_OK => Ok(()),
-        refused => Err(refused),
-    }
 }
 
 /// `value` held after the rows of `rows`.
@@ -141,7 +134,7 @@ fn state_row(
     match part {
         Part::Keys => {
             if key_row(row, values)? == ZEXT_CONFIG_LIMITS_KEY {
-                answered(state.insert(ZEXT_CONFIG_LIMITS_KEY, row.text(1)))?;
+                taken(state.insert(ZEXT_CONFIG_LIMITS_KEY, row.text(1)))?;
             }
         }
         Part::KeyIds if cfg!(feature = "shared-key-ids") => {

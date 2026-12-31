@@ -573,6 +573,9 @@ mod behind_a_send {
         let policy = crate::engine::resolve_policy(&config);
         let of_member = crate::engine::resolve_policy(&member_config(Side::Member.id(), GROUP));
         let bridge = Bridge::open(config, policy, of_member, crate::OpenKeyIds::none);
+        // A read of the library's: a send of a session the program steps never waits with the place
+        // held, so that session's step waits for it.
+        bridge.node.driven_by_the_library();
         let heard = hear(&bridge.member, DOWN);
         put_until_heard(
             &bridge.turns,

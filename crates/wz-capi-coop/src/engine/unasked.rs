@@ -20,18 +20,8 @@
 use core::sync::atomic::Ordering;
 
 use wz_session_core::get_legs::{LegColumn, LegOwes};
-use wz_session_core::send_wire_error::SendWireError;
 
 use super::*;
-
-/// Whether a request its link did not take, for `why`, was refused for want of room alone: a send
-/// that waits for none says nothing.
-pub(super) fn wanted_room(why: Option<SendWireError>) -> bool {
-    matches!(
-        why,
-        None | Some(SendWireError::NoRoom | SendWireError::Expired)
-    )
-}
 
 /// The links of the faces `left` had no room for the request of the column's get `get`: it goes on owing
 /// the legs of those the answer names, and waits for their room. Not that of a link whose session is over,
