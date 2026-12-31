@@ -428,6 +428,8 @@ fn every_function_the_view_imports_has_the_core_s_signature() {
     same_fn!(ext_interface::zext_interface_run_in_callback(_, _));
     #[cfg(feature = "call-cause")]
     same_fn!(ext_interface::zext_interface_call(_, _, _));
+    #[cfg(feature = "call-cause")]
+    same_fn!(ext_interface::zext_interface_short_storage(_, _));
     #[cfg(wz_session_facts)]
     same_fn!(ext_interface::zext_interface_session_facts(_, _));
     // A block, so the census named above reads a statement and not a possible public item.

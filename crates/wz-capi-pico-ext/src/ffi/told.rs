@@ -44,6 +44,8 @@ pub(crate) fn aside(call: impl FnOnce() -> ZResult) -> ZResult {
 
 /// `Z_EINVAL`, the answer of a door over `len` bytes of the program's of which it takes `need`, the
 /// two told to the core's record.
+// An import here; in the core's tests the core's own function, which is safe to call.
+#[allow(unused_unsafe)]
 #[cold]
 #[inline(never)]
 pub(crate) fn short_storage(need: usize, len: usize) -> ZResult {
