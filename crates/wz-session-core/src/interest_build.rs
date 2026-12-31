@@ -911,8 +911,7 @@ const fn of_group_ask(id: u64) -> bool {
 /// two such members to one that asked for what stands has the tokens of both under the ids each counts
 /// from one, at which a third opens its transport anew.
 ///
-/// This, [`asks_tokens_again`] and [`says_tokens_unnamed`] are all that says how the ask and its
-/// answer are written and read.
+/// This and [`asks_tokens_again`] are all that says how the ask is written and read.
 #[cfg(feature = "session-multicast")]
 pub const TOKENS_AGAIN: InterestAsk = InterestAsk::tokens(false, true);
 
@@ -925,14 +924,6 @@ pub fn asks_tokens_again(interest: &wz_codecs::interest::InterestView<'_>) -> bo
         && of_group_ask(interest.interest_id)
         && interest_body(&interest.header_c_or_f)
             .is_some_and(|body| body.header & EVERY_KIND == ask.kinds.bits())
-}
-
-/// Whether the tokens said in answer to the ask `id` for `kinds`, the bits of [`InterestKinds`], name
-/// no ask, as those said unasked do: each is one its hearers may hold already, under the id and on the
-/// key it was said by before. The end of the answer names the ask.
-#[cfg(feature = "session-multicast")]
-pub const fn says_tokens_unnamed(id: u64, kinds: u8) -> bool {
-    of_group_ask(id) && kinds == TOKENS_AGAIN.kinds.bits()
 }
 
 /// Whether `interest` asks its receiver to say what it declared and holds: where it asks for what
@@ -1731,8 +1722,7 @@ mod tests {
     }
 
     /// The ask for the tokens a group's members hold is told from every other by its form and its id: it
-    /// asks for no declaration that stands by its flags, and yet for what its reader holds, whose tokens
-    /// name no ask in answer to it. The CONTROLs are the same form under an id of a session's own count,
+    /// asks for no declaration that stands by its flags, and yet for what its reader holds. The CONTROLs are the same form under an id of a session's own count,
     /// or on the ask for what stands, of another kind or of tokens among others, and the end of one:
     /// those that ask for what stands are read so by their flag alone. Turned red by an id not looked at
     /// (`of_group_ask`), or by the kinds read in part (`asks_tokens_again`).
@@ -1749,15 +1739,14 @@ mod tests {
             let wire = asked.wire();
             let mut cursor = sce_forge_runtime::codec::SceCursor::new(&wire);
             let view = wz_codecs::interest::InterestView::decode(&mut cursor).expect("one read");
-            let unnamed = says_tokens_unnamed(id, ask.kinds.bits());
-            (asks_tokens_again(&view), asks_what_stands(&view), unnamed)
+            (asks_tokens_again(&view), asks_what_stands(&view))
         };
         let id = u64::from(GROUP_ASK) | 6;
-        assert_eq!(read(id, TOKENS_AGAIN), (true, true, true));
+        assert_eq!(read(id, TOKENS_AGAIN), (true, true));
         for id in [6, u64::from(GROUP_ASK) << 1, u64::from(GROUP_ASK) << 1 | id] {
-            assert_eq!(read(id, TOKENS_AGAIN), (false, false, false), "{id:#x}");
+            assert_eq!(read(id, TOKENS_AGAIN), (false, false), "{id:#x}");
         }
-        let (again, asks, _) = read(id, InterestAsk::FINAL);
+        let (again, asks) = read(id, InterestAsk::FINAL);
         assert!(!again && !asks, "the end of one");
         for current in [false, true] {
             for kinds in [
@@ -1769,12 +1758,12 @@ mod tests {
                     current,
                     ..TOKENS_AGAIN
                 };
-                assert_eq!(read(id, ask), (false, current, false), "{ask:?}");
+                assert_eq!(read(id, ask), (false, current), "{ask:?}");
             }
         }
         let stands = InterestAsk::tokens(true, false);
-        assert_eq!(read(6, stands), (false, true, false));
-        let (again, asks, _) = read(id, stands);
+        assert_eq!(read(6, stands), (false, true));
+        let (again, asks) = read(id, stands);
         assert!(!again && asks);
     }
 

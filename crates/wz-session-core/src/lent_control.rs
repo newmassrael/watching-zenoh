@@ -811,9 +811,8 @@ pub enum LentDeclaration<'a> {
         token_id: u64,
         /// The held token's key, literal.
         keyexpr: &'a str,
-        /// The interest it answers, `None` for an answer that names none
-        /// (`crate::interest_build::says_tokens_unnamed`).
-        interest_id: Option<u64>,
+        /// The interest it answers.
+        interest_id: u64,
     },
     /// A subscriber declared on `mapping_id` and `suffix`.
     #[cfg(any(feature = "declare-subscriber", feature = "declare-relay"))]
@@ -1037,17 +1036,14 @@ impl LentDeclaration<'_> {
     }
 
     /// The declaration an answer to a member's interest makes, its key named by the list `ids` the
-    /// group's nodes share, and the interest its envelope names
+    /// group's nodes share, and the interest it answers, which its envelope names
     /// ([`WrittenDeclaration::in_interest`]). `None` for a declaration that answers none with a key, and
     /// for a key no entry names for less than its text.
     #[cfg(all(
         feature = "group-key-form",
         any(feature = "liveliness-token", feature = "declare-subscriber")
     ))]
-    pub(crate) fn answer_by(
-        &self,
-        ids: &crate::shared_key_ids::KeyIds,
-    ) -> Option<(Self, Option<u64>)> {
+    pub(crate) fn answer_by(&self, ids: &crate::shared_key_ids::KeyIds) -> Option<(Self, u64)> {
         match *self {
             #[cfg(feature = "declare-subscriber")]
             Self::SubscriberReply {
@@ -1061,7 +1057,7 @@ impl LentDeclaration<'_> {
                     mapping_id: key.mapping_id,
                     suffix: key.suffix,
                 };
-                Some((named, Some(interest_id)))
+                Some((named, interest_id))
             }
             #[cfg(feature = "declare-queryable")]
             Self::QueryableReply {
@@ -1077,7 +1073,7 @@ impl LentDeclaration<'_> {
                     suffix: key.suffix,
                     info: crate::queryable_info::QueryableInfo::local(complete),
                 };
-                Some((named, Some(interest_id)))
+                Some((named, interest_id))
             }
             #[cfg(feature = "liveliness-token")]
             Self::TokenReply {
@@ -1227,7 +1223,7 @@ impl LentDeclaration<'_> {
                 namespace,
                 ..DeclarationFields::envelope(
                     form,
-                    interest_id,
+                    Some(interest_id),
                     wire_const::D_MID_TOKEN | FLAG_DECL_M,
                 )
             },
@@ -1452,7 +1448,7 @@ impl<'d> WrittenDeclaration<'d, '_> {
             ))]
             LentDeclaration::KeyexprReply { .. } => true,
             #[cfg(feature = "liveliness-token")]
-            LentDeclaration::TokenReply { interest_id, .. } => interest_id.is_some(),
+            LentDeclaration::TokenReply { .. } => true,
             _ => false,
         };
         !answers && self.interest.is_none()
@@ -1905,7 +1901,7 @@ mod tests {
         let mut compared = 0usize;
         for token_id in IDS {
             for keyexpr in ["a/b", "x/y/**", "a/very/long/keyexpr/chunk/that/runs/on"] {
-                for interest_id in [None, Some(0), Some(42), Some(1 << 40)] {
+                for interest_id in [0, 42, 1 << 40] {
                     assert_eq!(
                         one_kind(&LentDeclaration::TokenReply {
                             token_id,
@@ -1915,23 +1911,23 @@ mod tests {
                         (
                             peer_in(
                                 DeclareQosExt::Stamped,
-                                interest_id,
+                                Some(interest_id),
                                 fx::decl_token(token_id, 0, Some(keyexpr))
                             ),
                             TOKEN
                         ),
-                        "token reply {token_id} {keyexpr:?} {interest_id:?}"
+                        "token reply {token_id} {keyexpr:?} {interest_id}"
                     );
                     compared += 1;
                 }
             }
         }
-        assert_eq!(compared, IDS.len() * 3 * 4);
+        assert_eq!(compared, IDS.len() * 3 * 3);
         let past = "k".repeat(usize::from(u16::MAX) + 1);
         let reply = LentDeclaration::TokenReply {
             token_id: 1,
             keyexpr: &past,
-            interest_id: Some(2),
+            interest_id: 2,
         };
         assert_eq!(refused(&reply), Some(CodecError::LengthOutOfRange));
     }
@@ -2903,7 +2899,7 @@ mod tests {
                 LentDeclaration::TokenReply {
                     token_id: 3,
                     keyexpr: "demo/t",
-                    interest_id: Some(42),
+                    interest_id: 42,
                 },
                 peer_in(
                     DeclareQosExt::Stamped,
@@ -3449,7 +3445,7 @@ mod tests {
             LentDeclaration::TokenReply {
                 token_id: 4,
                 keyexpr: "a/b",
-                interest_id: Some(3),
+                interest_id: 3,
             },
             LentDeclaration::Keyexpr {
                 mapping_id: declared,

@@ -59,7 +59,9 @@ what it declared alive again as the member is heard (row 2).
    by a member, so none is ended, and none is said again as the session joins again: rule 3 has asked.
    A member that ends no answer to a subscriber's ask in its time is asked by rule 3.
 5. **Beside it, each member is asked to say its own again** (`interest_build::TOKENS_AGAIN`). Only a
-   node of this crate reads that ask, so the end of an answer to it is always whole.
+   node of this crate reads that ask, so the end of an answer to it is always whole. Each token of the
+   answer names the ask, as the answer to rule 3 does, so its loss is no change that rule 10 counts: one
+   ask would have every member's count grow, and each lost answer to it be asked for again.
 6. **A node that begins is asked for by rule 5 alone.** It is met by a JOIN that states that it sent
    nothing, and says its own as it opens, so while no number of its is missing from there on, nothing
    of it is unheard. Nodes of zenoh-pico count their tokens

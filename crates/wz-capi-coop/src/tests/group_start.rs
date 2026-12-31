@@ -27,8 +27,6 @@ use wz_session_core::wire_id::EntityId;
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP, TURN_MS};
-#[cfg(feature = "interest-answer")]
-use super::group_wire::Ask;
 use super::group_wire::{
     asks_what_stands, beacon, beacon_at, hand_in, hand_in_from, walk_datagram,
 };
@@ -168,15 +166,6 @@ fn asks_of(network: &Network, member: u8) -> usize {
 /// How many times `member` asked the group for any of what its members declared and hold.
 fn asks_that_stand_of(network: &Network, member: u8) -> usize {
     asks_like(network, member, |asked| asked.c())
-}
-
-/// How many times `member` asked the group's members to say their tokens again, which each does naming
-/// no ask.
-#[cfg(feature = "interest-answer")]
-fn asks_again_of(network: &Network, member: u8) -> usize {
-    asks_like(network, member, |asked| {
-        Ask::of(asked).is_some_and(|ask| ask.again)
-    })
 }
 
 /// How many of the Interests `member` sent the group are `like` so.
@@ -2078,9 +2067,10 @@ fn a_member_met_again_first_is_asked_for_no_token_ahead_of_one_that_may_leave_fo
 }
 
 /// A session says the tokens it holds twice more of itself each time it joins its group again, the
-/// second time behind a later beacon, beside once for each ask to say them again: a member that let it go meanwhile is told them there again, once,
-/// and asks for none; one that held it, at
-/// the address it had or another, tells its subscriber nothing, which heard them already. It says one
+/// second time behind a later beacon, and what it says in answer to an ask names it
+/// (`docs/group-token-knowledge.md`, rule 5): a member that let it go meanwhile is told them there
+/// again, once, and asks for none; one that held it, at the address it had or another, tells its
+/// subscriber nothing, which heard them already. It says one
 /// declared once it joined no second time. The CONTROLs are its joins, and the token told gone where it
 /// was away past its lease. Turned red by a join that says none (`GroupTx::say_tokens`), by one that
 /// says them where it holds none yet (`Groups::ask_group`), or by a token held that is news again
@@ -2142,8 +2132,7 @@ fn a_session_that_joins_its_group_again_says_its_tokens_twice_more() {
                 _ => &[],
             };
             assert_eq!(*told.lock().unwrap(), expected, "{case}");
-            let again = asks_again_of(&network, 1);
-            assert_eq!(said(&network, 2), 3 + again, "twice more, {case}");
+            assert_eq!(said(&network, 2), 3, "twice more, {case}");
             assert_eq!(standing_tokens_asks(&network), asks, "asked for, {case}");
             for session in &members {
                 SessionDrive::close(&**session);
@@ -2282,8 +2271,8 @@ fn a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone() {
 /// it said its tokens first is said no more and stays told gone, and one it declared since is told there
 /// once. The CONTROL is the token it held throughout, said as it was declared and once each time, and
 /// told once. Turned red by a second time that says what the first did
-/// (`GroupNotes::say_tokens_owed`). Its watcher's asks to say them again, each answered once beside, are
-/// counted apart, all made before the second time. Run under each seed of `SEEDS`.
+/// (`GroupNotes::say_tokens_owed`), or by an answer to its watcher's asks that names none
+/// (`docs/group-token-knowledge.md`, rule 5). Run under each seed of `SEEDS`.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_node_says_again_the_tokens_it_holds_then() {
@@ -2318,13 +2307,11 @@ fn a_node_says_again_the_tokens_it_holds_then() {
                 network.cut(2);
             }
             turns.for_ms(JOIN_MS / 2);
-            let again = asks_again_of(&network, 1);
-            assert_eq!(said(), [2 + again, 2 + again, 0], "the first time, {case}");
+            assert_eq!(said(), [2, 2, 0], "the first time, {case}");
             members[1].undeclare_entity(back.id);
             says(&members[1], SINCE);
             turns.for_ms(12 * JOIN_MS);
-            assert_eq!(asks_again_of(&network, 1), again, "CONTROL: {case}");
-            assert_eq!(said(), [3 + again, 2 + again, 2], "{case}");
+            assert_eq!(said(), [3, 2, 2], "{case}");
             let told = told.each_ref().map(|told| told.lock().unwrap().clone());
             assert_eq!(told, [vec![true], vec![true, false], vec![true]], "{case}");
             for session in &members {
