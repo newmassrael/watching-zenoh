@@ -2264,10 +2264,13 @@ impl<S: MulticastSocket, L: RxBytes> HostGroupReceive<S, L> {
         }
     }
 
-    /// The datagram the half holds, where it lies in the buffer, and who sent it.
-    fn lent(&self) -> Option<(&[u8], SocketAddr)> {
-        let (len, from) = self.held?;
-        Some((self.rx.as_slice().get(..len).unwrap_or_default(), from))
+    // The receive that lends it is a seam of the heap profile alone.
+    wz_runtime_coop::with_heap_link_seams! {
+        /// The datagram the half holds, where it lies in the buffer, and who sent it.
+        fn lent(&self) -> Option<(&[u8], SocketAddr)> {
+            let (len, from) = self.held?;
+            Some((self.rx.as_slice().get(..len).unwrap_or_default(), from))
+        }
     }
 }
 
@@ -2352,14 +2355,17 @@ impl<S: MulticastSocket, L: RxBytes> HostGroupReceive<S, L> {
         })
     }
 
-    /// The datagram the half holds, where it lies in the buffer, and who sent it.
-    fn lent(&self) -> Option<(&[u8], SocketAddr)> {
-        let held = self.held?;
-        let bytes = self
-            .rx
-            .as_slice()
-            .get(held.at..held.at.saturating_add(held.len));
-        Some((bytes.unwrap_or_default(), held.from))
+    // The receive that lends it is a seam of the heap profile alone.
+    wz_runtime_coop::with_heap_link_seams! {
+        /// The datagram the half holds, where it lies in the buffer, and who sent it.
+        fn lent(&self) -> Option<(&[u8], SocketAddr)> {
+            let held = self.held?;
+            let bytes = self
+                .rx
+                .as_slice()
+                .get(held.at..held.at.saturating_add(held.len));
+            Some((bytes.unwrap_or_default(), held.from))
+        }
     }
 }
 

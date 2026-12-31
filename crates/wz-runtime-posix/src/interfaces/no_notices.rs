@@ -9,22 +9,26 @@
 
 use core::ffi::c_int;
 
-use wz_runtime_coop::session_drive::WaitOn;
+wz_runtime_coop::with_heap_link_seams! {
+    use wz_runtime_coop::session_drive::WaitOn;
+}
 
 /// See Linux's.
 pub(crate) enum Notices {}
 
 impl Notices {
-    pub(crate) fn beside(_joined: WaitOn) -> Option<Self> {
-        None
-    }
+    wz_runtime_coop::with_heap_link_seams! {
+        pub(crate) fn beside(_joined: WaitOn) -> Option<Self> {
+            None
+        }
 
-    pub(crate) fn holds(&self, _joined: WaitOn) -> bool {
-        match *self {}
-    }
+        pub(crate) fn holds(&self, _joined: WaitOn) -> bool {
+            match *self {}
+        }
 
-    pub(crate) fn wait_on(&self) -> Option<WaitOn> {
-        match *self {}
+        pub(crate) fn wait_on(&self) -> Option<WaitOn> {
+            match *self {}
+        }
     }
 
     pub(crate) fn wait(&self, _timeout_ms: c_int) -> (bool, bool) {
