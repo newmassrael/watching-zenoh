@@ -720,6 +720,60 @@ first of both. Nothing the library does is changed.
 A change of meaning, approved by the owner's delegate, 2026-12-30: The owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; these words are the choice of the owner's delegate. A program that followed the old text would keep one core busy in a loop it took to be waiting.
 '''
 
+[[revision]]
+revision = 48
+major = 1
+records = ["clients-both-told", "lost-in-part-by-policy-c", "refused-allocations-answered-c", "refused-allocations-of-payloads-answered-c", "refused-allocations-of-texts-answered-c", "reserved-byte-of-a-link-cause-c"]
+summary = '''
+A put, a publisher's put and a delete that may not be dropped (`Z_CONGESTION_CONTROL_BLOCK`), made by a
+session that routes, as one that listens does once a client has dialled it, answer as the same write
+of a session that does not: `Z_EGENERIC` where a standing client's link had no room for the message
+within its wait and another's took it, and where no link had room. Before, they answered 0 whatever
+the links came to, and asked each link for room once: they wait for it now as the other session's do,
+so a client that reads again within the wait is sent the message. Read of a session kept through such a wait (`tx-expiry-keeps-session`); one that
+closes the link instead, the default, answers 0 as before, and so does a write that may be dropped.
+A change of meaning, approved by the owner, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a write answers alike whether its session routes or not, so that a success answered of a value that never left is a defect: the owner approved this change on 2026-12-31.
+
+What `wz_capi_c.h` says of an all-or-none publish that loses a link on its way, the others having it
+whole, names the session's policy: the code is `Z_OK` where the session states nothing, as zenoh-c's put is
+told of no link that failed, and `Z_EGENERIC` in a session that states `refuse` at
+`zext/policies/send-without-link`. It is what a put its only link was lost under is answered. The library
+answered so already; the header said `Z_EGENERIC` of every session. A client that stands and had no room
+within the wait of a message that may not be dropped is told of by `Z_EGENERIC` under both, as before.
+A change of meaning, approved by the owner, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that one policy says what a lost link is told as, whether a write lost one link of several or its only one: the owner approved this change on 2026-12-31.
+
+`wz_capi_c_transfer_endpoint_new_in` and `wz_capi_c_transfer_endpoint_bind` answer
+`WZ_CAPI_C_E_FULL` (-101), with nothing made or declared, when the heap has no room for the endpoint or
+for the binding. Before, a refused allocation there ended the program.
+A change of meaning, approved by the owner, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a heap with no room is answered by its code and does not end the program: the owner approved this change on 2026-12-31.
+
+The `z_bytes_*`, `ze_serialize_*` and `ze_serializer_*` functions, the `z_slice_*` functions, and the
+declarations, queries and verdicts answer a heap with no room for what they make. A payload constructor
+and a slice constructor answer `Z_EINVAL` with the null value, a clone the null value, and a writer or a
+serializer `Z_EIO` with what it holds unchanged. `z_liveliness_declare_subscriber`,
+`z_liveliness_declare_token`, `z_get`, `z_liveliness_get`, `z_declare_queryable`, the
+`ze_*advanced*` declarations and `wz_capi_c_declare_subscriber_offloaded` answer `Z_EUNAVAILABLE`, and
+`z_declare_publisher` and `z_declare_querier` `Z_EGENERIC`, with nothing declared, the closure's drop run
+once and the values moved in let go. The `wz_capi_c_config_*` verdicts answer `Z_EINVAL` with the null
+string or the null verdict, and a refusal whose words have no room its own code without them. Before, a
+refused allocation there ended the program.
+A change of meaning, approved by the owner, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a heap with no room is answered by its code and does not end the program: the owner approved this change on 2026-12-31.
+
+The `z_string_*` and `z_string_array_*` functions, and the others that write an owned string, answer a
+heap with no room for the text: `Z_EINVAL` with the null string from the ones that return a code
+(`WZ_CAPI_C_E_FULL` from `wz_capi_c_config_device_requires` and `wz_capi_c_e2e_sender_wrap`), the
+null string or array from the ones that return nothing, and the unchanged length from the two that add
+to an array. `z_declare_subscriber` answers `Z_EUNAVAILABLE`, nothing declared and the closure's drop
+run once. `wz_capi_c_segment_sender_new`, `_put` and `_split` answer `WZ_CAPI_C_E_FULL` for a sender or
+a piece with no room, and leave a reason with no room untold. Before, a refused allocation there ended
+the program.
+A change of meaning, approved by the owner, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a heap with no room is answered by its code and does not end the program: the owner approved this change on 2026-12-31.
+
+`wz_capi_c_transport_failed` answers `WZ_CAPI_C_E_UNSUPPORTED` for a cause with a reserved byte set. It
+passed over the byte before.
+A change of meaning, approved by the owner, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a set reserved byte tells a program this library lacks what it asked for: the owner approved this change on 2026-12-31.
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]

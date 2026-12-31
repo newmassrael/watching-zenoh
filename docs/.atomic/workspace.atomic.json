@@ -5912,6 +5912,26 @@
         "Where a node that declared nothing stands beside it, a member lost at its lease before our link ended is not asked for its tokens; it says them itself",
         "Where three or more new nodes take rows before a node that was cut comes back, its tokens are not asked for; a get finds them. So it was at c7495f6a393"
       ]
+    },
+    "Round 8555": {
+      "decision_summary": "The check of the Windows DLL that runs on Linux builds none of the C the library links, and tells the linker to\nwrite the DLL with whatever is unresolved. So a call MSVC makes by itself, a 64-bit shift of a 32-bit program,\nhad nothing to define it and the check stayed green; the DLL failed to link only on Windows. This is step 1 of 2.\nIt adds the reader: on Windows, it compiles that C for both widths, reads the objects, and writes the names they\ncall and define, with a digest of the C they were read of. Its check holds each called name to a label of the\nMSVC runtime or an import the build declares. The hole is still open after this step: no table has been read, so\nnothing is held to one. Step 2 brings the table, the check in Layer C0, and a link that refuses a missing name.",
+      "changes_bullets": [
+        "scripts/lib/pico_windows_c_names.py: --read, --check, --selftest; runtime_labels moves there from pico_windows_package.py.",
+        "scripts/lib/pico_upstream_windows_run.py: --run-c-names; bx.toml: the command pico-windows-c-names.",
+        "scripts/run-ci.sh: the leg pico_windows_c_names.selftest; scripts/lib/tool_budgets.toml: its two rows."
+      ],
+      "verification_bullets": [
+        "Selftests exit 0: pico_windows_c_names.py (17 arms, on objects the test makes), pico_windows_package.py, pico_upstream_windows_run.py (128 arms). pico_windows_package.py --check exits 0. The 18 static gates exit 0.",
+        "With a stand-in table made from the runtime's own labels, never committed, and the runtime as it was before its 64-bit shifts: --check is red on __allshl, __allshr and __aullshr of the x86 DLL. With today's runtime it is green. This shows the check works, not what MSVC calls.",
+        "Not run: the reading on Windows, so the reader has met no object MSVC wrote; the leg in run-ci.sh."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Step 2 waits for the table that command writes. pico_windows_c_names.py --check exits 2 until then, and no lane runs it."
+      ]
     }
   },
   "inventory_entries": {
