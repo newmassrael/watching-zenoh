@@ -31,6 +31,7 @@ use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::stream_link::NoDial;
 use wz_runtime_posix::host;
 use wz_session_core::locality::Locality;
+#[cfg(target_os = "linux")]
 use wz_session_core::multicast_params::GroupJoinRule;
 use wz_session_core::policy::{MulticastLoopback, SessionPolicy};
 use wz_session_core::publish_options::PublishOptions;
@@ -124,8 +125,11 @@ fn member_config_of(member: u8, endpoint: &str) -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(member),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(member),
+            ..asks
         })
         .joining(vec![GroupJoin {
             endpoint: endpoint.to_owned(),
@@ -162,8 +166,11 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
         let config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(1),
+                ..asks
             })
             .joining(vec![GroupJoin {
                 endpoint: "udp/224.0.0.1:0#iface=lo".to_owned(),
@@ -267,11 +274,15 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
 fn a_peer_lists_the_group_it_joined_by_the_port_its_socket_was_given() {
     let policy = SessionPolicy::defaults();
     let open = |tune: &dyn Fn(&mut crate::tests::Stated)| {
-        let mut config = client_config().with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(1),
-            ..config
-        });
+        let mut config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(1),
+                ..asks
+            });
         tune(&mut config);
         let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
@@ -336,15 +347,19 @@ fn a_peer_counts_the_group_it_joined_in_its_registry() {
 
     let policy = SessionPolicy::defaults();
     let open = |tune: &dyn Fn(&mut crate::tests::Stated)| {
-        let mut config = client_config().with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(1),
-            stats: Some(crate::SessionStats {
-                filters: Default::default(),
-                registry: true,
-            }),
-            ..config
-        });
+        let mut config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                stats: Some(crate::SessionStats {
+                    filters: Default::default(),
+                    registry: true,
+                }),
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(1),
+                ..asks
+            });
         tune(&mut config);
         let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
@@ -548,9 +563,12 @@ mod counted_when_lost {
         let config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(1),
                 stats,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(1),
+                ..asks
             })
             .under(crate::tests::rejoined_after(usize::from(REJOIN_MS)))
             .joining(vec![GroupJoin {
@@ -2005,9 +2023,12 @@ fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(member),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(member),
+                ..asks
             })
             .joining(
                 endpoints

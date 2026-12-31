@@ -85,10 +85,12 @@ fn main() {
     }
     // Whether a send of a datagram link waits for its socket's room as long as its sender may
     // (`StreamFlow::sent_with_room`): over a host's sockets, which answer a send at once and say
-    // when they have room, and in every build whose groups have links.
+    // when they have room, over a stack that names `sends-wait`, and in every build whose groups
+    // have links.
     println!("cargo:rustc-check-cfg=cfg(wz_sends_wait)");
     if set("CARGO_CFG_UNIX")
         || set("CARGO_CFG_WINDOWS")
+        || set("CARGO_FEATURE_SENDS_WAIT")
         || (heap_waits && set("CARGO_FEATURE_GROUP"))
     {
         println!("cargo:rustc-cfg=wz_sends_wait");
@@ -132,6 +134,18 @@ fn main() {
         println!("cargo:rustc-cfg=wz_link_owes");
     }
     println!("cargo:link_owes={}", u8::from(link_owes));
+    // Whether a link reads what is left of its session's close as a send waits in it
+    // (`wz_session_core::close_time`): where each write ends in its call, on a target with the
+    // atomics the word is written by. A dependent that places links lends the word where the key
+    // `close_time` says so.
+    println!("cargo:rustc-check-cfg=cfg(wz_close_time)");
+    let atomics = std::env::var("CARGO_CFG_TARGET_HAS_ATOMIC").unwrap_or_default();
+    let has = |width: &str| atomics.split(',').any(|had| had == width);
+    let close_time = !set("CARGO_FEATURE_KEEPS_REST") && has("32") && has("ptr");
+    if close_time {
+        println!("cargo:rustc-cfg=wz_close_time");
+    }
+    println!("cargo:close_time={}", u8::from(close_time));
     // Whether a send may wait for room inside its link: where each write ends in its call, and in
     // a session of the dial role's face alone, whose link waits for it
     // (`SessionRuntime::LINKS_WAIT_FOR_ROOM`). Any other session waits with its links let go of.

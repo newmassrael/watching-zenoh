@@ -1,0 +1,819 @@
+{
+  "v": 1,
+  "models": [
+    {
+      "module": "GroupMemberKnowledge",
+      "decision": "how a node of a group knows what the others declare: whether a member stands, whether it is the same life, and whether what it said still holds; a design, of which no build holds the whole; docs/formal/group-tokens/README.md",
+      "parts": {
+        "FrameReturns": "TRUE",
+        "AskNamed": "TRUE",
+        "HoleSpoils": "TRUE",
+        "WholeKnown": "TRUE",
+        "LateCounts": "TRUE",
+        "AsksAgain": "TRUE",
+        "CoveredOnly": "TRUE",
+        "PutAgain": "TRUE",
+        "BackAsks": "TRUE",
+        "ZeroAsked": "TRUE",
+        "LateCancels": "TRUE",
+        "BeatEnds": "TRUE",
+        "HoleKeepsBeat": "TRUE",
+        "LeaseRestarts": "TRUE",
+        "LifeBeats": "TRUE",
+        "LastOutlasts": "TRUE",
+        "AddressHoles": "TRUE",
+        "NumberKept": "TRUE",
+        "OlderKept": "TRUE",
+        "ShownAsked": "TRUE",
+        "EachBeat": "TRUE",
+        "TokensKeepBeat": "TRUE",
+        "MarkNamed": "TRUE",
+        "EndsWhereMet": "TRUE",
+        "CountAsked": "TRUE",
+        "CountInStep": "TRUE",
+        "OtherEnds": "TRUE",
+        "BeforeKept": "TRUE"
+      },
+      "progress": [
+        "Returns",
+        "Buried",
+        "Shown",
+        "Rests"
+      ],
+      "runs": [
+        {
+          "config": "GroupMemberKnowledge.cfg",
+          "expect": "holds",
+          "states": 311151
+        },
+        {
+          "config": "GroupMemberKnowledge_cut.cfg",
+          "expect": "holds",
+          "states": 2068365
+        },
+        {
+          "config": "GroupMemberKnowledge_hidden.cfg",
+          "expect": "holds",
+          "states": 174031
+        },
+        {
+          "config": "GroupMemberKnowledge_live.cfg",
+          "expect": "holds",
+          "states": 30574
+        },
+        {
+          "config": "GroupMemberKnowledge_live_life.cfg",
+          "expect": "holds",
+          "states": 176719
+        },
+        {
+          "config": "GroupMemberKnowledge_live_cut.cfg",
+          "expect": "holds",
+          "states": 279754
+        },
+        {
+          "config": "GroupMemberKnowledge_live_late.cfg",
+          "expect": "holds",
+          "states": 46007
+        },
+        {
+          "config": "GroupMemberKnowledge_live_late_life.cfg",
+          "expect": "holds",
+          "states": 139119
+        },
+        {
+          "config": "GroupMemberKnowledge_live_paths.cfg",
+          "expect": "holds",
+          "states": 34173
+        },
+        {
+          "config": "GroupMemberKnowledge_live_other.cfg",
+          "expect": "holds",
+          "states": 226248
+        },
+        {
+          "config": "GroupMemberKnowledge_live_beat.cfg",
+          "expect": "holds",
+          "states": 24505
+        },
+        {
+          "config": "GroupMemberKnowledge_live_at_once.cfg",
+          "expect": "holds",
+          "states": 28660
+        },
+        {
+          "config": "GroupMemberKnowledge_at_once.cfg",
+          "expect": "violates",
+          "invariant": "NoneRash",
+          "against": "AtLeaseEnd, the default of token-end-on-link-loss: the loss of the asker's own link says nothing of another node",
+          "promise": "kept",
+          "why": "the promise lets a node be doubted at any time, since no node can tell a death from a silence: how soon is the setting's"
+        },
+        {
+          "config": "GroupMemberKnowledge_alike.cfg",
+          "expect": "violates",
+          "property": "Buried",
+          "against": "the first number of a new life does not follow the last one heard: with no number of a life on the wire, the two are told apart by the distance of their numbers alone",
+          "promise": "broken"
+        },
+        {
+          "config": "GroupMemberKnowledge_far.cfg",
+          "expect": "violates",
+          "invariant": "NoneCut",
+          "against": "a life that stands is not read as another: with no number of a life on the wire, the two are told apart by the distance of their numbers alone",
+          "promise": "broken"
+        },
+        {
+          "config": "GroupMemberKnowledge_asks_all_lost.cfg",
+          "expect": "violates",
+          "property": "Returns",
+          "against": "fewer asks come to nothing one after another than a beat has: the asks of a member that never answered end, as they must beside one that says nothing",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_live_without_fairness.cfg",
+          "expect": "violates",
+          "property": "Rests",
+          "against": "the fairness of LiveSpec",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone (its Spec has no fairness): a node that does nothing leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_frame_returns.cfg",
+          "expect": "violates",
+          "property": "Returns",
+          "without": "FrameReturns",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_ask_named.cfg",
+          "expect": "violates",
+          "invariant": "NoneCut",
+          "without": "AskNamed",
+          "promise": "broken"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_hole_spoils.cfg",
+          "expect": "violates",
+          "invariant": "NoneCut",
+          "without": "HoleSpoils",
+          "promise": "broken"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_whole_known.cfg",
+          "expect": "violates",
+          "invariant": "NoneCut",
+          "without": "WholeKnown",
+          "promise": "broken"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_late_counts.cfg",
+          "expect": "violates",
+          "property": "Buried",
+          "without": "LateCounts",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_older_kept.cfg",
+          "expect": "violates",
+          "invariant": "BackAtOnce",
+          "without": "OlderKept",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_asks_again.cfg",
+          "expect": "violates",
+          "property": "Buried",
+          "without": "AsksAgain",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_covered_only.cfg",
+          "expect": "violates",
+          "invariant": "NoneCut",
+          "without": "CoveredOnly",
+          "promise": "broken"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_put_again.cfg",
+          "expect": "violates",
+          "invariant": "BackAtOnce",
+          "without": "PutAgain",
+          "promise": "kept",
+          "why": "the promise says when a token may be told gone and not when it is told again: without the part it is told by the answer, later and to no one that gives none"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_back_asks.cfg",
+          "expect": "violates",
+          "property": "Returns",
+          "without": "BackAsks",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_zero_asked.cfg",
+          "expect": "violates",
+          "property": "Returns",
+          "without": "ZeroAsked",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_late_cancels.cfg",
+          "expect": "violates",
+          "invariant": "NoneCut",
+          "without": "LateCancels",
+          "promise": "broken"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_beat_ends.cfg",
+          "expect": "violates",
+          "property": "Rests",
+          "without": "BeatEnds",
+          "promise": "kept",
+          "why": "the promise says nothing of asks: the part spares the group the asks of a member that answers none"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_hole_keeps_beat.cfg",
+          "expect": "violates",
+          "invariant": "RestsApart",
+          "without": "HoleKeepsBeat",
+          "promise": "kept",
+          "why": "the promise says nothing of asks: the part bounds how many a group that goes on losing is sent"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_lease_restarts.cfg",
+          "expect": "violates",
+          "property": "Returns",
+          "without": "LeaseRestarts",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_life_beats.cfg",
+          "expect": "violates",
+          "property": "Returns",
+          "without": "LifeBeats",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_last_outlasts.cfg",
+          "expect": "violates",
+          "property": "Returns",
+          "without": "LastOutlasts",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_address_holes.cfg",
+          "expect": "violates",
+          "property": "Returns",
+          "without": "AddressHoles",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_number_kept.cfg",
+          "expect": "violates",
+          "invariant": "NoneCut",
+          "without": "NumberKept",
+          "promise": "broken"
+        },
+        {
+          "config": "GroupMemberKnowledge_live_late_end.cfg",
+          "expect": "holds",
+          "states": 96501
+        },
+        {
+          "config": "GroupMemberKnowledge_live_named.cfg",
+          "expect": "holds",
+          "states": 145776
+        },
+        {
+          "config": "GroupMemberKnowledge_live_named_cut.cfg",
+          "expect": "holds",
+          "states": 126257
+        },
+        {
+          "config": "GroupMemberKnowledge_live_named_lives.cfg",
+          "expect": "holds",
+          "states": 70163
+        },
+        {
+          "config": "GroupMemberKnowledge_live_named_mixed.cfg",
+          "expect": "holds",
+          "states": 262128
+        },
+        {
+          "config": "GroupMemberKnowledge_live_named_mixed_late.cfg",
+          "expect": "holds",
+          "states": 181271
+        },
+        {
+          "config": "GroupMemberKnowledge_without_shown_asked.cfg",
+          "expect": "violates",
+          "property": "Shown",
+          "without": "ShownAsked",
+          "promise": "kept",
+          "why": "the promise says nothing of what is known of a member: without the part a token whose end is lost stays told, and the promise is of safety alone"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_each_beat.cfg",
+          "expect": "violates",
+          "property": "Shown",
+          "without": "EachBeat",
+          "promise": "kept",
+          "why": "the promise says nothing of what is known of a member: without the part a token whose end is lost stays told, and the promise is of safety alone"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_tokens_keep_beat.cfg",
+          "expect": "violates",
+          "invariant": "RestsApart",
+          "without": "TokensKeepBeat",
+          "promise": "kept",
+          "why": "the promise says nothing of asks: the part bounds how many a member that goes on saying tokens is sent"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_mark_named.cfg",
+          "expect": "violates",
+          "invariant": "NoneCut",
+          "without": "MarkNamed",
+          "promise": "broken"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_ends_where_met.cfg",
+          "expect": "violates",
+          "invariant": "NoneCut",
+          "without": "EndsWhereMet",
+          "promise": "broken"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_count_asked.cfg",
+          "expect": "violates",
+          "property": "Returns",
+          "without": "CountAsked",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_count_in_step.cfg",
+          "expect": "violates",
+          "property": "Returns",
+          "without": "CountInStep",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_other_ends.cfg",
+          "expect": "violates",
+          "invariant": "NoneOfBefore",
+          "without": "OtherEnds",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_before_kept.cfg",
+          "expect": "violates",
+          "invariant": "NoneCut",
+          "without": "BeforeKept",
+          "promise": "broken"
+        }
+      ],
+      "promise": "Refines",
+      "refines": "GroupTokenService"
+    },
+    {
+      "module": "GroupMemberAsChart",
+      "decision": "how a node of a group knows what the others declare: whether a member stands, whether it is the same life, and whether what it said still holds; a design, of which no build holds the whole; docs/formal/group-tokens/README.md",
+      "parts": {
+        "FrameReturns": "TRUE",
+        "AskNamed": "TRUE",
+        "HoleSpoils": "TRUE",
+        "WholeKnown": "TRUE",
+        "LateCounts": "TRUE",
+        "CoveredOnly": "TRUE",
+        "PutAgain": "TRUE",
+        "BackAsks": "TRUE",
+        "ZeroAsked": "TRUE",
+        "LateCancels": "TRUE",
+        "OlderKept": "TRUE",
+        "BeatEnds": "TRUE",
+        "HoleKeepsBeat": "TRUE",
+        "LifeBeats": "TRUE",
+        "AddressHoles": "TRUE",
+        "NumberKept": "TRUE",
+        "MarkNamed": "TRUE",
+        "EndsWhereMet": "TRUE"
+      },
+      "no_progress": "it states that two descriptions take the same steps, and what comes to pass by those steps is GroupMemberKnowledge's",
+      "runs": [
+        {
+          "config": "GroupMemberAsChart.cfg",
+          "expect": "holds",
+          "states": 79241
+        },
+        {
+          "config": "GroupMemberAsChart_life.cfg",
+          "expect": "holds",
+          "states": 83681
+        },
+        {
+          "config": "GroupMemberAsChart_late.cfg",
+          "expect": "holds",
+          "states": 49451
+        },
+        {
+          "config": "GroupMemberAsChart_paths.cfg",
+          "expect": "holds",
+          "states": 78403
+        },
+        {
+          "config": "GroupMemberAsChart_hidden.cfg",
+          "expect": "holds",
+          "states": 35484
+        },
+        {
+          "config": "GroupMemberAsChart_at_once.cfg",
+          "expect": "holds",
+          "states": 20147
+        },
+        {
+          "config": "GroupMemberAsChart_late_end.cfg",
+          "expect": "holds",
+          "states": 64124
+        },
+        {
+          "config": "GroupMemberAsChart_without_frame_returns.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "FrameReturns"
+        },
+        {
+          "config": "GroupMemberAsChart_without_ask_named.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "AskNamed"
+        },
+        {
+          "config": "GroupMemberAsChart_without_hole_spoils.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "HoleSpoils"
+        },
+        {
+          "config": "GroupMemberAsChart_without_whole_known.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "WholeKnown"
+        },
+        {
+          "config": "GroupMemberAsChart_without_late_counts.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "LateCounts"
+        },
+        {
+          "config": "GroupMemberAsChart_without_covered_only.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "CoveredOnly"
+        },
+        {
+          "config": "GroupMemberAsChart_without_put_again.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "PutAgain"
+        },
+        {
+          "config": "GroupMemberAsChart_without_back_asks.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "BackAsks"
+        },
+        {
+          "config": "GroupMemberAsChart_without_zero_asked.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "ZeroAsked"
+        },
+        {
+          "config": "GroupMemberAsChart_without_late_cancels.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "LateCancels"
+        },
+        {
+          "config": "GroupMemberAsChart_without_older_kept.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "OlderKept"
+        },
+        {
+          "config": "GroupMemberAsChart_without_beat_ends.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "BeatEnds"
+        },
+        {
+          "config": "GroupMemberAsChart_without_hole_keeps_beat.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "HoleKeepsBeat"
+        },
+        {
+          "config": "GroupMemberAsChart_without_life_beats.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "LifeBeats"
+        },
+        {
+          "config": "GroupMemberAsChart_without_address_holes.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "AddressHoles"
+        },
+        {
+          "config": "GroupMemberAsChart_without_number_kept.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "NumberKept"
+        },
+        {
+          "config": "GroupMemberAsChart_without_mark_named.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "MarkNamed"
+        },
+        {
+          "config": "GroupMemberAsChart_without_ends_where_met.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "EndsWhereMet"
+        }
+      ]
+    },
+    {
+      "module": "MemberChart",
+      "decision": "sources/session/proposed/group_member.scxml",
+      "parts": {
+        "EntryOrder": "TRUE"
+      },
+      "promise": "Refines",
+      "refines": "AppendixD",
+      "no_progress": "the chart waits for nothing of its own: each step follows an event of the engine, and what comes to pass by them is GroupMemberKnowledge's",
+      "runs": [
+        {
+          "config": "MemberChart.cfg",
+          "expect": "holds",
+          "states": 1567,
+          "outside": [
+            "ask.due",
+            "final.unsure",
+            "final.whole",
+            "former.back",
+            "former.over",
+            "node.left",
+            "node.missed",
+            "node.same",
+            "node.silent",
+            "node.unknown",
+            "row.taken",
+            "window.last",
+            "window.over",
+            "word.end",
+            "word.token"
+          ]
+        },
+        {
+          "config": "MemberChart_without_entry_order.cfg",
+          "expect": "violates",
+          "invariant": "ParentsEnterFirst",
+          "without": "EntryOrder",
+          "promise": "broken",
+          "outside": [
+            "ask.due",
+            "final.unsure",
+            "final.whole",
+            "former.back",
+            "former.over",
+            "node.left",
+            "node.missed",
+            "node.same",
+            "node.silent",
+            "node.unknown",
+            "row.taken",
+            "window.last",
+            "window.over",
+            "word.end",
+            "word.token"
+          ]
+        },
+        {
+          "config": "MemberChart_below_queue_cutoff.cfg",
+          "expect": "violates",
+          "invariant": "NoOverflow",
+          "against": "a capacity of events of 1, one below the two a member that is back with a number missing raises",
+          "promise": "broken",
+          "outside": [
+            "ask.due",
+            "final.unsure",
+            "final.whole",
+            "former.back",
+            "former.over",
+            "node.left",
+            "node.missed",
+            "node.same",
+            "node.silent",
+            "node.unknown",
+            "row.taken",
+            "window.last",
+            "window.over",
+            "word.end",
+            "word.token"
+          ]
+        }
+      ]
+    },
+    {
+      "module": "AppendixD",
+      "abstract": true,
+      "runs": []
+    },
+    {
+      "module": "GroupTokenService",
+      "decision": "how a node of a group knows what the others declare: whether a member stands, whether it is the same life, and whether what it said still holds; a design, of which no build holds the whole; docs/formal/group-tokens/README.md",
+      "runs": [],
+      "abstract": true
+    },
+    {
+      "module": "GroupAskHarm",
+      "decision": "how a node of a group knows what the others declare: whether a member stands, whether it is the same life, and whether what it said still holds; a design, of which no build holds the whole; docs/formal/group-tokens/README.md",
+      "parts": {
+        "Numbered": "TRUE",
+        "GetNumbered": "TRUE",
+        "Undeclared": "TRUE",
+        "NoReplay": "TRUE",
+        "AskBack": "TRUE",
+        "OwnTime": "TRUE"
+      },
+      "progress": [
+        "ReturnsHarmlessly",
+        "Rests"
+      ],
+      "runs": [
+        {
+          "config": "GroupAskHarm.cfg",
+          "expect": "holds",
+          "states": 5647
+        },
+        {
+          "config": "GroupAskHarm_number_in_a_list.cfg",
+          "expect": "violates",
+          "invariant": "Harmless",
+          "against": "no list of a node of the group holds the number the asker declares: a promise of the deployment, which no node can check of one it has not heard"
+        },
+        {
+          "config": "GroupAskHarm_without_fairness.cfg",
+          "expect": "violates",
+          "property": "Rests",
+          "against": "the fairness of LiveSpec"
+        },
+        {
+          "config": "GroupAskHarm_without_numbered.cfg",
+          "expect": "violates",
+          "invariant": "Harmless",
+          "without": "Numbered"
+        },
+        {
+          "config": "GroupAskHarm_without_get_numbered.cfg",
+          "expect": "violates",
+          "invariant": "Harmless",
+          "without": "GetNumbered"
+        },
+        {
+          "config": "GroupAskHarm_without_undeclared.cfg",
+          "expect": "violates",
+          "invariant": "NothingKept",
+          "without": "Undeclared"
+        },
+        {
+          "config": "GroupAskHarm_without_no_replay.cfg",
+          "expect": "violates",
+          "invariant": "Harmless",
+          "without": "NoReplay"
+        },
+        {
+          "config": "GroupAskHarm_without_ask_back.cfg",
+          "expect": "violates",
+          "property": "ReturnsHarmlessly",
+          "without": "AskBack"
+        },
+        {
+          "config": "GroupAskHarm_without_own_time.cfg",
+          "expect": "violates",
+          "property": "Rests",
+          "without": "OwnTime"
+        }
+      ]
+    },
+    {
+      "module": "GroupAskBeat",
+      "decision": "how a node of a group knows what the others declare: whether a member stands, whether it is the same life, and whether what it said still holds; a design, of which no build holds the whole; docs/formal/group-tokens/README.md",
+      "no_progress": "each step is a tick of time, and what is to happen is stated with the time it may take: InTime",
+      "runs": [
+        {
+          "config": "GroupAskBeat.cfg",
+          "expect": "holds",
+          "states": 509
+        },
+        {
+          "config": "GroupAskBeat_losses.cfg",
+          "expect": "holds",
+          "states": 556
+        },
+        {
+          "config": "GroupAskBeat_mute.cfg",
+          "expect": "holds",
+          "states": 2496
+        },
+        {
+          "config": "GroupAskBeat_last_within_lease.cfg",
+          "expect": "violates",
+          "invariant": "NoneSwallowed",
+          "against": "the last ask of a beat comes a lease and a window after the first: here all of them come within the lease"
+        },
+        {
+          "config": "GroupAskBeat_last_at_lease.cfg",
+          "expect": "violates",
+          "invariant": "NoneSwallowed",
+          "against": "the last ask of a beat comes a lease and a window after the first: here the window is left out"
+        },
+        {
+          "config": "GroupAskBeat_sooner.cfg",
+          "expect": "violates",
+          "invariant": "InTime",
+          "against": "five windows with nothing lost are enough: with four they are not"
+        },
+        {
+          "config": "GroupAskBeat_short_beat.cfg",
+          "expect": "violates",
+          "invariant": "FewAsks",
+          "against": "a beat is no shorter than the lease"
+        }
+      ]
+    },
+    {
+      "module": "GroupRowStore",
+      "decision": "how a node of a group knows what the others declare: whether a member stands, whether it is the same life, and whether what it said still holds; a design, of which no build holds the whole; docs/formal/group-tokens/README.md",
+      "parts": {
+        "Standing": "TRUE",
+        "InOrder": "TRUE",
+        "Drops": "TRUE"
+      },
+      "no_progress": "a row is given, or the node refused, in the step that hears its JOIN, so nothing is left to happen; a refused node asks again by its next JOIN",
+      "runs": [
+        {
+          "config": "GroupRowStore.cfg",
+          "expect": "holds",
+          "states": 541
+        },
+        {
+          "config": "GroupRowStore_without_standing.cfg",
+          "expect": "violates",
+          "property": "StandingKept",
+          "without": "Standing",
+          "promise": "broken"
+        },
+        {
+          "config": "GroupRowStore_without_in_order.cfg",
+          "expect": "violates",
+          "property": "KeptLast",
+          "without": "InOrder",
+          "promise": "kept",
+          "why": "the promise lets a node in doubt be forgotten at any time: the order keeps longest the one whose time to be kept is not over"
+        },
+        {
+          "config": "GroupRowStore_without_drops.cfg",
+          "expect": "violates",
+          "property": "Refines",
+          "without": "Drops",
+          "promise": "broken"
+        }
+      ],
+      "promise": "Refines",
+      "refines": "GroupRowService"
+    },
+    {
+      "module": "GroupRowService",
+      "decision": "how a node of a group knows what the others declare: whether a member stands, whether it is the same life, and whether what it said still holds; a design, of which no build holds the whole; docs/formal/group-tokens/README.md",
+      "runs": [],
+      "abstract": true
+    }
+  ]
+}

@@ -165,6 +165,12 @@ placed-reads = []
 # names. A build without it carries none of a posted write's table entries or paths, and refuses
 # such a stream where its table is made.
 posted-writes = []
+# A send a datagram link's socket had no room for is offered again for as long as its sender may wait
+# (`stream_link`'s `sent_after_room`), the socket holding the sender between two tries
+# (`DatagramSocket::wait_to_send`): what a stack whose sockets answer a send at once and can hold a
+# thread names. A build for a host, and one whose groups have links, waits so without it (the cfg
+# `wz_sends_wait` of build.rs); any other loses such a datagram at the first refusal.
+sends-wait = []
 # R311ih — static scouting mode on the MCU profile. The MCU session
 # runtime reaches the runtime-agnostic core (wz-session-core) the same way
 # the AP runtime (wz-runtime-tokio) does: facade -> runtime -> core. This
@@ -365,13 +371,14 @@ link-expiry = ["session-unicast", "secure-stream"]
 # The fragments of a datagram link paced as the `datagram-fragment-pacing` policy says
 # (`DATAGRAM_FRAGMENT_BURST`, `DATAGRAM_FRAGMENT_GAP_US`): the link keeps a fragment that is
 # not due yet in its ring, behind which every later frame waits, and writes it once its session
-# tells it a time at or past its due (`wz-session-core`'s `fragment-pacing`); a sender waits
+# tells it a time at or past its due (`wz-session-core`'s `fragment-pacing`), again at each tick
+# while its socket has no room for it; a sender waits
 # only while that ring is full, in place by the socket's own measured hold
 # (`udp_link::DatagramSocket::hold_for`). Off by default: a build without it paces nothing and
 # its links carry none of it.
 fragment-pacing = ["session-unicast", "wz-session-core/fragment-pacing"]
 
-# A datagram link keeps the datagram its socket had no room for in its ring, behind which every
+# A datagram link keeps a datagram its socket had no room for as it was handed in its ring, behind which every
 # later frame waits, and offers it again once its session tells it a time (`stream_link::paced`):
 # the queue is the one a link that paces its fragments keeps them in, so the feature brings
 # `fragment-pacing`. A group's link keeps one where its session asks it, and a unicast link over
@@ -895,6 +902,7 @@ reader-never-waits = "use: A link that keeps what its peer has not taken says ho
 link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
 group-interface-auto = "use: A node installed on hosts whose interfaces have other names is given one endpoint for all of them."
 datagram-close-tag = "use: A node that dials from a port it chose keeps its new session where the network brings the Close of its last one late."
+sends-wait = "use: A node on a stack whose sockets answer a send at once has a datagram wait for the stack's next free buffer, in place of losing it at the first refusal."
 call-cause = "use: A program whose datagram the network refused learns the stack's own number for it, though the link stands and tells nothing."
 link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 

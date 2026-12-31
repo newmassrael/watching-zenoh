@@ -20,6 +20,9 @@ use wz_session_core::query_sink::{
     ByValue, QueryAnswer, QueryRef, ReplyError, ReplyFrom, ReplyOut,
 };
 use wz_session_core::reply_sink::ReplyRef;
+use wz_session_core::session_zid::SessionZid;
+
+pub use wz_session_core::session_tables::ShortOf;
 
 use crate::SessionApi;
 
@@ -328,6 +331,8 @@ pub struct ToldState {
 const UNACCEPTED: u8 = 0xfe;
 /// [`ToldState`]: the engine took the get, which has not ended.
 const ACCEPTED: u8 = 0xfd;
+/// [`ToldState`]: the end was told ([`ToldState::tell`]).
+const TOLD: u8 = 0xfc;
 
 impl Default for ToldState {
     fn default() -> Self {
@@ -354,7 +359,7 @@ impl ToldState {
     }
 
     /// `reply` is handed to an owner's get: an error says that its answerer has more to give than it
-    /// did, so the get's answer is not whole ([`GetOutcome::Holed`]).
+    /// did, so the get's answer is not whole ([`GetOutcome::HOLED`]).
     pub fn heard(&self, reply: &ReplyRef<'_>) {
         if reply.kind == wz_session_core::reply_sink::ReplyKind::Err {
             self.erred
@@ -372,32 +377,44 @@ impl ToldState {
     /// The get is refused: the call that asked it answers an error. Sticky: no end noted after
     /// it replaces it.
     pub fn refuse(&self) {
-        self.write(GetOutcome::Refused as u8);
+        self.write(GetOutcome::Refused.code());
     }
 
     /// The get ended `end`, unless it was refused.
     pub fn end(&self, end: GetOutcome) {
-        if self.read() != GetOutcome::Refused as u8 {
-            self.write(end as u8);
+        if self.read() != GetOutcome::Refused.code() {
+            self.write(end.code());
         }
     }
 
     /// The end told at the callback's drop: the end noted, or the refusal; a get taken and let go
     /// of with no end is told closed, as upstream's close lets go of the gets it still holds; one
     /// no engine took, and noted no end of, is refused, as the call that let it go answers an
-    /// error. One that ended answered with an error among its replies is told that
-    /// ([`Self::heard`]).
+    /// error. One that ended with an error among its replies is told that beside what else its answer
+    /// came short of ([`Self::heard`]).
     pub fn told(&self) -> GetOutcome {
         match self.read() {
             UNACCEPTED => GetOutcome::Refused,
             ACCEPTED => GetOutcome::Closed,
             state => match GetOutcome::of(state).unwrap_or(GetOutcome::Closed) {
-                GetOutcome::Answered if self.erred.load(core::sync::atomic::Ordering::Acquire) => {
-                    GetOutcome::Holed
+                end @ (GetOutcome::Answered | GetOutcome::Short(_))
+                    if self.erred.load(core::sync::atomic::Ordering::Acquire) =>
+                {
+                    GetOutcome::Short(end.short().with(ShortOf::HOLED))
                 }
                 end => end,
             },
         }
+    }
+
+    /// The end for who tells it now ([`Self::told`]), once: `None` for each who asks after.
+    pub fn tell(&self) -> Option<GetOutcome> {
+        if self.read() == TOLD {
+            return None;
+        }
+        let end = self.told();
+        self.write(TOLD);
+        Some(end)
     }
 }
 
@@ -417,59 +434,78 @@ pub struct CReplyCallback {
 /// How a get ended, as an engine that keeps it tells the get's callback
 /// ([`ReplyCallback::note_end`]) as it retires the get, before it lets the callback go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 pub enum GetOutcome {
     /// Every leg of it is over with its Final, or it reached nobody.
-    Answered = 0,
-    /// Its deadline passed before its legs were over.
-    TimedOut = 1,
+    Answered,
     /// Its fan's token, or its owner ([`crate::SessionApi::cancel_gets_of`]), cancelled it.
-    Cancelled = 2,
+    Cancelled,
     /// Its session closed under it.
-    Closed = 3,
+    Closed,
     /// The call that asked it answered an error: it was refused, whatever became of a row the
     /// engine had begun for it ([`ReplyCallback::refuse`]).
-    Refused = 4,
-    /// No leg of it is left, and one went without its Final: its link ended or never took the
-    /// request. What it was handed may not be all there is.
-    Cut = 5,
-    /// As [`Self::Cut`], a node not having been asked: its link did not take the request. To an owner
+    Refused,
+    /// It is over, and what it was handed may not be all there is: every thing it came short of. An
+    /// engine that keeps no more than the first of them names that.
+    Short(ShortOf),
+}
+
+impl GetOutcome {
+    /// Its deadline passed before its legs were over.
+    pub const TIMED_OUT: Self = Self::Short(ShortOf::TIMED_OUT);
+    /// No leg of it is left, and one went without its Final: its link ended.
+    pub const CUT: Self = Self::Short(ShortOf::CUT);
+    /// As [`Self::CUT`], a node not having been asked: its link did not take the request. To an owner
     /// that asks again ([`crate::GetsOwner::asks_again`]) a node whose link had no room for it is
-    /// told so once there is some, and is one with room since
-    /// ([`crate::SessionApi::node_after`], [`crate::Comers::Roomed`]).
-    Unasked = 6,
+    /// told so once there is some, among the legs its get ended with ([`LegLeft::Unasked`]).
+    pub const UNASKED: Self = Self::Short(ShortOf::UNASKED);
     /// Every leg of it is over with its Final, and a reply of it was lost before that, or a message of a
     /// node it asked was, on a datagram link or in a group, or, to an owner of gets ([`MadeReply::of_owner`]), a node answered
     /// an error, which a program reads itself: what it was handed may not be all there is, and every
     /// node of it that answers stands yet.
-    Holed = 7,
-    /// As [`Self::Holed`], with a reply handed after what was lost last
+    pub const HOLED: Self = Self::Short(ShortOf::HOLED);
+    /// As [`Self::HOLED`], with a reply handed after what was lost last
     /// (`ReplyRef::after_loss`): nothing was lost past it.
-    HoledEarlier = 8,
-}
+    pub const HOLED_EARLIER: Self = Self::Short(ShortOf::HOLED_EARLIER);
 
-impl GetOutcome {
-    /// The end, one with a hole read as that wherever the hole lies.
-    pub const fn holed(self) -> Self {
-        match self {
-            Self::HoledEarlier => Self::Holed,
-            end => end,
+    /// The end of a get no caller of its stopped, whose answer came short of `short`.
+    pub const fn of_short(short: ShortOf) -> Self {
+        if short.byte() == ShortOf::NONE.byte() {
+            Self::Answered
+        } else {
+            Self::Short(short)
         }
     }
 
-    /// The end `code` names (`end as u8`), if any.
+    /// What its answer came short of: nothing for one that was answered, or stopped.
+    pub const fn short(self) -> ShortOf {
+        match self {
+            Self::Short(short) => short,
+            _ => ShortOf::NONE,
+        }
+    }
+
+    /// The byte the end is kept as, one of its own.
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Answered => 0,
+            Self::Cancelled => 1,
+            Self::Closed => 2,
+            Self::Refused => 3,
+            Self::Short(short) => short.byte(),
+        }
+    }
+
+    /// The end [`Self::code`] made `code` of, if any.
     const fn of(code: u8) -> Option<Self> {
         Some(match code {
             0 => Self::Answered,
-            1 => Self::TimedOut,
-            2 => Self::Cancelled,
-            3 => Self::Closed,
-            4 => Self::Refused,
-            5 => Self::Cut,
-            6 => Self::Unasked,
-            7 => Self::Holed,
-            8 => Self::HoledEarlier,
-            _ => return None,
+            1 => Self::Cancelled,
+            2 => Self::Closed,
+            3 => Self::Refused,
+            _ => match ShortOf::of_byte(code) {
+                Some(short) => Self::Short(short),
+                None => return None,
+            },
         })
     }
 }
@@ -487,8 +523,39 @@ pub struct OwnedReplyCallback {
 }
 
 /// The end of an owner's get ([`ReplyCallback::of_owner`]): the owner's context, the tag the get's
-/// row kept, and how the get ended ([`ToldState::told`]).
-pub type OwnerEnd = unsafe fn(context: *mut core::ffi::c_void, tag: u64, end: GetOutcome);
+/// row kept, how the get ended ([`ToldState::told`]), and the legs it ended with, which the owner
+/// takes one at a time.
+pub type OwnerEnd =
+    unsafe fn(context: *mut core::ffi::c_void, tag: u64, end: GetOutcome, left: LegsLeft<'_>);
+
+/// A node a get ended without the answer of ([`LegsLeft`]), by the leg the get still owed it. The node is
+/// named by an engine that asks a get of one node by name, `None` where it does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LegLeft {
+    /// Its link had no room for the get, and has some since: it was asked nothing.
+    Unasked(Option<SessionZid>),
+    /// Its link had no room for the get to the get's deadline: it was asked nothing.
+    Full(Option<SessionZid>),
+    /// It was asked, and said no Final by the get's deadline.
+    Silent(Option<SessionZid>),
+    /// It is reached no more since the get ended.
+    Gone,
+}
+
+wz_session_core::thin_fn_mut! {
+    /// The legs a get ended with, one a call, `None` once each was told. A leg of no one node's, a group's
+    /// or a router's on others' behalf, names none. Read once: each call says how the
+    /// node stands now.
+    pub struct LegsLeft: FnMut() -> Option<LegLeft>;
+}
+
+impl<'a> LegsLeft<'a> {
+    /// Of a get that ended with none, or whose engine tells none.
+    pub fn none() -> Self {
+        let no_leg: &'a mut [u8; 0] = &mut [];
+        Self::over(no_leg, |_| None)
+    }
+}
 
 // SAFETY: as `SubscriberSink`'s: a raw callback is made only by `ReplyCallback::raw`, and an
 // owner's only by `ReplyCallback::of_owner`, whose callers promise what the marker traits ask of
@@ -566,7 +633,8 @@ impl ReplyCallback {
     }
 
     /// A get of an owner: `call` with `context` for each reply, and `end` with `context`,
-    /// `tag` and how the get ended once, at the get's end, which hands back the tag its row kept. The query it is asked
+    /// `tag`, how the get ended and the legs it ended with once, at the get's end, which hands back the tag its row kept
+    /// ([`Self::tell_end`], else as the callback is let go of). The query it is asked
     /// with states the owner (`QueryAsk::owner`), every get of which is ended at once by
     /// [`crate::SessionApi::cancel_gets_of`].
     ///
@@ -621,6 +689,25 @@ impl ReplyCallback {
     pub fn note_end(&self, end: GetOutcome) {
         if let Some(state) = self.told_state() {
             state.end(end);
+        }
+    }
+
+    /// Tell an owner's get ([`Self::of_owner`]) its end, with the legs it ended with: made by an engine
+    /// that keeps them, once it noted the end and after the get's last call, before it lets the callback
+    /// go, which then tells nothing. Nothing for any other form.
+    pub fn tell_end(&self, left: LegsLeft<'_>) {
+        if let Self::Owned(OwnedReplyCallback {
+            context,
+            tag,
+            end,
+            state,
+            ..
+        }) = self
+        {
+            if let Some(told) = state.tell() {
+                // SAFETY: `Self::of_owner`'s contract: this is its one end, with the tag it kept.
+                unsafe { end(*context, *tag, told, left) };
+            }
         }
     }
 
@@ -688,6 +775,11 @@ pub trait PortReply: wz_session_core::callbacks::GetCallback {
     fn note_end(&self, end: GetOutcome) {
         let _ = end;
     }
+
+    /// Tell an owner's get its end, with the legs it ended with ([`ReplyCallback::tell_end`]).
+    fn tell_end(&self, left: LegsLeft<'_>) {
+        let _ = left;
+    }
 }
 
 impl PortReply for ReplyCallback {
@@ -705,6 +797,10 @@ impl PortReply for ReplyCallback {
 
     fn note_end(&self, end: GetOutcome) {
         ReplyCallback::note_end(self, end);
+    }
+
+    fn tell_end(&self, left: LegsLeft<'_>) {
+        ReplyCallback::tell_end(self, left);
     }
 }
 
@@ -759,16 +855,7 @@ impl Drop for ReplyCallback {
             // SAFETY: the parts are held in no other place and let go of here alone, once, as the
             // callback is; nothing reads them after.
             Self::C(c) => unsafe { ManuallyDrop::drop(c) },
-            Self::Owned(OwnedReplyCallback {
-                context,
-                tag,
-                end,
-                state,
-                ..
-            }) => {
-                // SAFETY: `Self::of_owner`'s contract: this is its one end, with the tag it kept.
-                unsafe { end(*context, *tag, state.told()) };
-            }
+            Self::Owned(_) => self.tell_end(LegsLeft::none()),
             // SAFETY: the count is held in no other place and let go of here alone, once, as the
             // callback is; nothing reads it after.
             Self::Shared(shared) => unsafe { ManuallyDrop::drop(&mut shared.call) },
@@ -779,6 +866,7 @@ impl Drop for ReplyCallback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
     use core::ffi::c_void;
     use core::sync::atomic::{AtomicUsize, Ordering};
     use wz_session_core::sample::QosLevel;
@@ -948,7 +1036,9 @@ mod tests {
             0,
             "an end is told before the drop"
         );
-        counts.calls.store(end as usize + 1, Ordering::SeqCst);
+        counts
+            .calls
+            .store(usize::from(end.code()) + 1, Ordering::SeqCst);
     }
 
     /// A callback made told is handed the end its engine notes, once, as it is let go of and
@@ -962,7 +1052,7 @@ mod tests {
         let callback =
             unsafe { ReplyCallback::raw_told(ignore_reply, context, Some(count_drop), note_told) };
         callback.accept();
-        callback.note_end(GetOutcome::TimedOut);
+        callback.note_end(GetOutcome::TIMED_OUT);
         assert_eq!(
             told.calls.load(Ordering::SeqCst),
             0,
@@ -971,7 +1061,7 @@ mod tests {
         drop(callback);
         assert_eq!(
             told.calls.load(Ordering::SeqCst),
-            GetOutcome::TimedOut as usize + 1
+            usize::from(GetOutcome::TIMED_OUT.code()) + 1
         );
         assert_eq!(told.drops.load(Ordering::SeqCst), 1);
 
@@ -1184,8 +1274,9 @@ mod tests {
         assert_eq!(Arc::strong_count(&held), 1, "the get's closure let go");
 
         unsafe fn no_reply(_context: *mut c_void, _reply: &ReplyRef<'_>) {}
-        unsafe fn ended(owner: *mut c_void, tag: u64, end: GetOutcome) {
-            assert_eq!(end, GetOutcome::Cut, "the end its engine noted");
+        unsafe fn ended(owner: *mut c_void, tag: u64, end: GetOutcome, mut left: LegsLeft<'_>) {
+            assert_eq!(left.call(), None, "let go of with no leg told");
+            assert_eq!(end, GetOutcome::CUT, "the end its engine noted");
             (*(owner as *const Counts))
                 .drops
                 .fetch_add(usize::try_from(tag).unwrap_or(0), Ordering::SeqCst);
@@ -1204,7 +1295,7 @@ mod tests {
         drop(raw);
         assert_eq!(counts.drops.load(Ordering::SeqCst), 1, "the raw drop, once");
         owned.accept();
-        owned.note_end(GetOutcome::Cut);
+        owned.note_end(GetOutcome::CUT);
         drop(owned);
         assert_eq!(
             counts.drops.load(Ordering::SeqCst),
@@ -1213,15 +1304,16 @@ mod tests {
         );
     }
 
-    /// An owner's get handed an error and answered is told that its answer is not whole, and one its
-    /// time, a lost link or its session's close ends is told that. Turned red by an error not noted
-    /// (`ReplyCallback::call`), or by one told over another end (`ToldState::told`).
+    /// An owner's get handed an error is told that its answer is not whole, beside what else it came short
+    /// of, its time or a lost link, and one its session's close ends is told that. Turned red by an error
+    /// not noted (`ReplyCallback::call`), or by one told in place of another end or hidden by one
+    /// (`ToldState::told`).
     #[test]
     fn an_owners_get_handed_an_error_is_told_its_answer_is_not_whole() {
-        unsafe fn told(context: *mut c_void, _tag: u64, end: GetOutcome) {
+        unsafe fn told(context: *mut c_void, _tag: u64, end: GetOutcome, _: LegsLeft<'_>) {
             (*(context as *const Counts))
                 .calls
-                .store(end as usize, Ordering::SeqCst);
+                .store(usize::from(end.code()), Ordering::SeqCst);
         }
         let err = ReplyRef::new(
             7,
@@ -1230,12 +1322,17 @@ mod tests {
             b"no more of it",
         );
         let answered = Some(GetOutcome::Answered);
+        let holed = |end: GetOutcome| GetOutcome::Short(end.short().with(ShortOf::HOLED));
+        let (due, cut) = (GetOutcome::TIMED_OUT, GetOutcome::CUT);
         for (replies, noted, want) in [
             (&[&NO_REPLY][..], answered, GetOutcome::Answered),
-            (&[&NO_REPLY, &err], answered, GetOutcome::Holed),
-            (&[&err, &NO_REPLY], answered, GetOutcome::Holed),
-            (&[&err], Some(GetOutcome::TimedOut), GetOutcome::TimedOut),
-            (&[&err], Some(GetOutcome::Cut), GetOutcome::Cut),
+            (&[&NO_REPLY, &err], answered, GetOutcome::HOLED),
+            (&[&err, &NO_REPLY], answered, GetOutcome::HOLED),
+            (&[&NO_REPLY], Some(due), due),
+            (&[&err], Some(due), holed(due)),
+            (&[&err], Some(cut), holed(cut)),
+            (&[&err], Some(GetOutcome::HOLED_EARLIER), GetOutcome::HOLED),
+            (&[&err], Some(GetOutcome::Cancelled), GetOutcome::Cancelled),
             (&[&err], None, GetOutcome::Closed),
         ] {
             let counts = Counts::default();
@@ -1250,8 +1347,66 @@ mod tests {
                 owned.note_end(end);
             }
             drop(owned);
-            assert_eq!(counts.calls.load(Ordering::SeqCst), want as usize);
+            assert_eq!(
+                counts.calls.load(Ordering::SeqCst),
+                usize::from(want.code())
+            );
         }
+    }
+
+    /// An owner's get told its end is told the legs it ended with, each once, and is told no end again as
+    /// its callback is let go of; a refused one is told that. A program's callback is told nothing so, and
+    /// its own drop tells its end still. Turned red by a drop that tells an end told already
+    /// (`ToldState::tell`), or by one that takes the legs from the end told first.
+    #[test]
+    fn an_owners_get_is_told_its_end_once_with_the_legs_left() {
+        #[derive(Default)]
+        struct Told {
+            ends: Vec<(u64, GetOutcome)>,
+            legs: Vec<LegLeft>,
+        }
+        unsafe fn told(context: *mut c_void, tag: u64, end: GetOutcome, mut left: LegsLeft<'_>) {
+            let told = &mut *context.cast::<Told>();
+            told.ends.push((tag, end));
+            told.legs.extend(core::iter::from_fn(|| left.call()));
+        }
+        let node = SessionZid::new(&[7]).ok();
+        let legs = [LegLeft::Unasked(node), LegLeft::Silent(None), LegLeft::Gone];
+        for refused in [false, true] {
+            let mut said = Told::default();
+            let context = core::ptr::from_mut(&mut said).cast::<c_void>();
+            // SAFETY: `said` outlives the callback, which calls its functions on this thread alone.
+            let owned = unsafe { ReplyCallback::of_owner(ignore_reply, context, 3, told) };
+            owned.accept();
+            if refused {
+                owned.refuse();
+            }
+            owned.note_end(GetOutcome::UNASKED);
+            let mut from = legs.iter().copied();
+            owned.tell_end(LegsLeft::new(&mut || from.next()));
+            drop(owned);
+            let end = if refused {
+                GetOutcome::Refused
+            } else {
+                GetOutcome::UNASKED
+            };
+            assert_eq!(said.ends, [(3, end)]);
+            assert_eq!(said.legs, legs);
+        }
+
+        unsafe fn raw_told(context: *mut c_void, _end: GetOutcome) {
+            (*(context as *const Counts))
+                .calls
+                .fetch_add(1, Ordering::SeqCst);
+        }
+        let counts = Counts::default();
+        let context = &counts as *const Counts as *mut c_void;
+        // SAFETY: `counts` outlives the callback, and its counters may be touched from anywhere.
+        let raw = unsafe { ReplyCallback::raw_told(ignore_reply, context, None, raw_told) };
+        raw.tell_end(LegsLeft::none());
+        assert_eq!(counts.calls.load(Ordering::SeqCst), 0, "a program's");
+        drop(raw);
+        assert_eq!(counts.calls.load(Ordering::SeqCst), 1);
     }
 
     /// An owner's get calls its functions with its context, the one an engine holds a column by;
@@ -1264,7 +1419,7 @@ mod tests {
                 .calls
                 .fetch_add(1, Ordering::SeqCst);
         }
-        unsafe fn no_end(_context: *mut c_void, _tag: u64, _end: GetOutcome) {}
+        unsafe fn no_end(_context: *mut c_void, _tag: u64, _end: GetOutcome, _: LegsLeft<'_>) {}
         let counts = Counts::default();
         let context = &counts as *const Counts as *mut c_void;
         // SAFETY: `counts` outlives the callback, and its counters may be touched from anywhere.

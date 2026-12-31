@@ -14,22 +14,22 @@
 use super::GetsOwner;
 use super::{
     EndedGets, GetFate, GetRow, PendingGetHandle, ReplyCallback, RowCallbacks, SessionTables,
-    ENDED_LEFT,
+    ShortOf, ENDED_LEFT,
 };
 use crate::bounded::Storage;
 use crate::reply_sink::{
     answer_cut_reply, link_full_reply, link_lost_reply, not_linked_reply, reply_lost_reply,
     timeout_reply, ReplyRef,
 };
-use crate::slot_map::Removal;
 use crate::wire_id::RequestId;
 
 /// Who ends gets: what it marks each it takes with. One value for every take of one end, so each
 /// reads its ender as data and calls nothing through a pointer.
 pub trait EndsGets<F: RowCallbacks> {
-    /// Mark a get as `fate` says, under the hold that retires it and before it leaves, so that no
-    /// call of it made after reads it unmarked: the stop this ender wrote, or how the get ended.
-    fn mark(&mut self, callback: &ReplyCallback<F>, fate: GetFate);
+    /// Mark a get as `fate` says, and `short` of what its answer came short of, under the hold that
+    /// retires it and before it leaves, so that no call of it made after reads it unmarked: the stop this
+    /// ender wrote, or how the get ended.
+    fn mark(&mut self, callback: &ReplyCallback<F>, fate: GetFate, short: ShortOf);
 
     /// Whether the session tells a get cut short ([`GetFate::cut_short`]) by an error reply before
     /// its end, its `get-tells-cut-short` policy: read once a take.
@@ -93,6 +93,15 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     pub callback: Option<ReplyCallback<F>>,
     /// Whether a reply is handed with its timestamp, read off the row as it was taken.
     pub expose: bool,
+    /// The legs still owed that were asked, and those of the links that had no room to be, as it was
+    /// taken: what is left of the get, told apart by which rule brings the rest.
+    #[cfg(feature = "reply-loss-marks")]
+    pub asked: F::GetLegs,
+    #[cfg(feature = "reply-loss-marks")]
+    pub unasked: F::GetLegs,
+    /// Which members of its first group it asked and which owe it nothing more ([`Self::owes_member`]).
+    #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+    pub members: super::get_row::MembersAsked,
     /// What it held back, lent whole to hand before that reply and given back after, with no
     /// lock on the tables
     /// ([`HeldLentChain::give_back`](crate::reply_hold::HeldLentChain::give_back)): none of a get
@@ -108,6 +117,38 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
 }
 
 impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
+    /// The get `handle` as a take leaves it that finds nothing of it in the tables but `callback`:
+    /// ended as `end`, told that it was cut short, owed by nobody, and the last the take picks. A
+    /// door of the tests of the crates over this one, which cannot name the parts a build of this
+    /// one has: they follow its own features, and another crate of the build may turn those on.
+    #[cfg(any(test, feature = "test-doors"))]
+    #[doc(hidden)]
+    pub fn left_alone(
+        handle: PendingGetHandle,
+        end: GetFate,
+        expose: bool,
+        callback: ReplyCallback<F>,
+    ) -> Self {
+        Self {
+            handle,
+            end,
+            told: true,
+            callback: Some(callback),
+            expose,
+            #[cfg(feature = "reply-loss-marks")]
+            asked: Default::default(),
+            #[cfg(feature = "reply-loss-marks")]
+            unasked: Default::default(),
+            #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+            members: Default::default(),
+            #[cfg(feature = "storage-profile")]
+            held: crate::reply_hold::HeldLentChain::none(),
+            #[cfg(not(feature = "storage-profile"))]
+            held: core::marker::PhantomData,
+            more: false,
+        }
+    }
+
     /// What the get is handed where it ended short of a Final it was owed, after what it held and
     /// before its end, once: zenoh's timeout reply where its deadline ended it, else the word of what
     /// cut it first, that a link of it ended or did not take its request, that a reply of it was
@@ -119,10 +160,29 @@ impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
             GetFate::TimedOut => timeout_reply(rid),
             GetFate::Unasked => link_full_reply(rid),
             GetFate::Short => reply_lost_reply(rid),
-            GetFate::Holed | GetFate::HoledEarlier => answer_cut_reply(rid),
+            GetFate::Holed => answer_cut_reply(rid),
             GetFate::Unlinked => not_linked_reply(rid),
             _ => link_lost_reply(rid),
         })
+    }
+
+    /// Whether it ended by itself with legs still owed ([`Self::asked`], [`Self::unasked`]).
+    #[cfg(feature = "reply-loss-marks")]
+    pub fn left_legs(&self) -> bool {
+        use crate::get_legs::LegColumn;
+        self.end.hands() && !(self.asked.is_empty() && self.unasked.is_empty())
+    }
+
+    /// Whether `node`, the member of the group at place `at` whose records are handed under the tag
+    /// `sender`, owes the get its Final, by the members that stood as it was taken: `None` where the
+    /// row told that member apart from no other.
+    #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+    pub fn owes_member(&self, at: usize, sender: u64, node: &[u8]) -> Option<bool> {
+        use crate::get_legs::LegColumn;
+        if !self.asked.is_first_group(at) {
+            return None;
+        }
+        self.members.owes(sender, node)
     }
 
     /// Whether a reply is handed with its timestamp, as its row answered it.
@@ -168,7 +228,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if let Some(stop) = picked.stops() {
             row.give_fate(stop);
         }
-        let end = row.fate();
+        #[cfg(feature = "reply-loss-marks")]
+        let (asked, unasked, left) = {
+            use crate::get_legs::LegColumn;
+            let (mut asked, mut unasked) = (*row.owed(), F::GetLegs::default());
+            let left = if row.waits_for_room() && asked.owes_one_of(self.unasked.links()) {
+                row.is_short_of(ShortOf::UNASKED);
+                unasked = asked;
+                asked.take_links(self.unasked.links());
+                unasked.take_links(asked.links());
+                self.unasked.links()
+            } else {
+                &[][..]
+            };
+            (asked, unasked, left)
+        };
+        #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+        let members = row.members_asked();
+        #[cfg(not(feature = "reply-loss-marks"))]
+        let left = &[];
+        Self::count_abandoned(row, &mut self.abandoned, left);
+        let (end, short) = (row.fate(), row.short());
         let expose = row.shows_time();
         let told = end.cut_short() && ender.tells_cut();
         #[cfg(feature = "storage-profile")]
@@ -182,16 +262,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         // The row is let go of here, under the hold, its key the key arena's: only its callback
         // leaves the table, to be handed through and dropped once the session is let go.
-        let callback = match Self::retire_entry(
+        let mut callback = None;
+        Self::retire_entry(
             entry,
-            &mut self.abandoned,
             #[cfg(feature = "storage-profile")]
             self.held.lend(held_lend, &self.keys),
-            |callback| ender.mark(callback, end),
-        )? {
-            Removal::Taken(GetRow { callback, .. }) => Some(callback),
-            Removal::AfterCalls => None,
-        };
+            |callback| ender.mark(callback, end, short),
+            // The key by itself and first: dropped in the row it would keep the whole of that here.
+            |GetRow {
+                 gate, callback: of, ..
+             }| {
+                drop(gate);
+                callback = Some(of);
+            },
+        )?;
         let mut next = *cursor;
         let more = next != usize::MAX && self.next_to_end(picked, &mut next).is_some();
         Some(TakenGet {
@@ -200,6 +284,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             told,
             callback,
             expose,
+            #[cfg(feature = "reply-loss-marks")]
+            asked,
+            #[cfg(feature = "reply-loss-marks")]
+            unasked,
+            #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+            members,
             #[cfg(feature = "storage-profile")]
             held,
             #[cfg(not(feature = "storage-profile"))]

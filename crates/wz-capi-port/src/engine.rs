@@ -24,6 +24,7 @@ use alloc::vec::Vec;
 use core::ops::Deref;
 
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
+use wz_session_core::declare_refusal::Retraction;
 use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkTexts};
 use wz_session_core::link_restriction::{EntityLinks, LinkRestriction, LinkSlot};
 use wz_session_core::locality::Locality;
@@ -71,9 +72,6 @@ pub enum Comers {
     Opening,
     /// Those, and one that comes once the opening is over.
     Later,
-    /// Those reached already whose link had no room for a machine's get and has some since, each
-    /// counted as one more node as it has: none of the two others is one.
-    Roomed,
 }
 
 /// Why [`SessionApi::redeclare`] told no peer anything.
@@ -126,40 +124,6 @@ pub enum ChangeRefusal {
     NotOfKind,
     /// The session had no room for what the change declares to the peers on the entity's behalf.
     NoRoom,
-}
-
-/// What an undeclaration found of the entity it was asked to retract
-/// ([`SessionApi::undeclare_entity`]), which an ABI answers its caller with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Retraction {
-    /// The entity stood, and this undeclaration ended it.
-    Retracted,
-    /// The entity stood and this undeclaration ended it, but the one link of a client's session
-    /// took no retraction of it: refused, ended, or with no room within the wait of a message that
-    /// may not be dropped. Its peer may hold it still, as zenoh-pico's undeclaration whose send
-    /// fails takes the entity out and answers the failure
-    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
-    Unsent,
-    /// A close of the session had ended it: the call returns as one that ended it does, once its
-    /// last call has returned and its callback has been let go of.
-    Closed,
-    /// The session holds no such entity on an open session: one already retracted, or never
-    /// declared.
-    Unknown,
-}
-
-impl Retraction {
-    /// The answer of an undeclaration that ended the entity (`ended`), or found none of it: on a
-    /// session `closed` says is closed, one a close let go of ([`Self::Closed`]).
-    pub fn found(ended: bool, closed: impl FnOnce() -> bool) -> Self {
-        if ended {
-            Self::Retracted
-        } else if closed() {
-            Self::Closed
-        } else {
-            Self::Unknown
-        }
-    }
 }
 
 /// The periodic jobs a session runs ([`crate::Ticker`]). Apart from [`SessionApi`] for the
@@ -439,6 +403,22 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         filter: FilterId,
         sink: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Matching,
     ) -> Result<EntityRow, Refusal>;
+
+    /// Declare the write filter that counts what [`Self::matching_status`] of `plane`, `keyexpr` and
+    /// `locality` reads, and holds no write back: what an entity whose own filter counts otherwise
+    /// declares its matching listeners on ([`Self::declare_filter_matching_listener`]), so its
+    /// holder keeps this one id for all of them. [`Self::undeclare_write_filter`] ends it and them.
+    /// [`Refusal::NotBuilt`] from an engine with no such filter in this build, which is the
+    /// provided answer.
+    fn declare_matching_filter(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        locality: Locality,
+    ) -> Result<FilterId, Refusal> {
+        let _ = (plane, keyexpr, locality);
+        Err(Refusal::NotBuilt)
+    }
 
     /// Stop the matching listener `id` declared on a key ([`Self::declare_matching_listener`]).
     fn undeclare_matching_listener(&self, id: MatchId);
@@ -1156,9 +1136,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// whose open returned before them these are the nodes a declaration made at its return would
     /// have found: a machine that asked the nodes reached as it was declared asks each of these
     /// too, once, and none that comes later. With [`Comers::Later`] a node that comes once the opening
-    /// is over is one of them, for a machine whose get ran out of its time: one may always come. A
-    /// machine whose get a node was not asked by ([`crate::GetOutcome::Unasked`]) asks of
-    /// [`Comers::Roomed`]. Read and noted at one instant. The provided answer is that none comes, for an
+    /// is over is one of them, for a machine whose get ran out of its time: one may always come. Read and
+    /// noted at one instant. The provided answer is that none comes, for an
     /// engine that holds no machine.
     fn node_after(&self, since: u32, of: Comers) -> NextNode {
         let _ = (since, of);
@@ -1169,11 +1148,12 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// (`QueryAsk::owner`), each of its replies handed, while other nodes still owe theirs: what lets a
     /// machine that asked every node hand on what that node's publishers put, however long another says
     /// nothing. A node the session reached since [`Self::nodes_came`] answered `since` was not asked by
-    /// what was asked then, and did not. Where it answers later than this is asked, the machines held as
+    /// what was asked then, and did not; with no `since` one that was asked nothing owes nothing, so the
+    /// answer is whether no get of `owner` waits for that node. Where it answers later than this is asked, the machines held as
     /// columns are told, as of room for a get ([`crate::column::Entry::GetRoom`]). The provided answer is
     /// no, for an engine that does not tell one node's answer from another's: its machine waits for the
     /// get's end.
-    fn node_answered(&self, owner: crate::GetsOwner, node: &[u8], since: u32) -> bool {
+    fn node_answered(&self, owner: crate::GetsOwner, node: &[u8], since: Option<u32>) -> bool {
         let _ = (owner, node, since);
         false
     }
@@ -1210,6 +1190,16 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// it.
     fn may_declare(&self, node: &[u8], since: u64) -> bool {
         let _ = (node, since);
+        false
+    }
+
+    /// Whether one queryable alone of the node `node` answers a get on `keyexpr`, as that node told this
+    /// session: a link reaches it, it ended its initial declarations and tells each queryable by a
+    /// declaration of its own, and one of those meets `keyexpr`. What it answers is then all its
+    /// answer to the get, in the order that queryable gives it. The provided answer is no, for an
+    /// engine that does not know it: its machine takes any node for one of several.
+    fn one_answers(&self, node: &[u8], keyexpr: &str) -> bool {
+        let _ = (node, keyexpr);
         false
     }
 

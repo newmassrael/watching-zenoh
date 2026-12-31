@@ -80,7 +80,7 @@ use super::pinned::GetHand;
 use super::pinned::{FirstPin, Walk};
 #[cfg(feature = "liveliness")]
 use wz_router_core::local_face::HeardTokens;
-use wz_router_core::local_face::{HandOut, LocalFace, MatchAnswer, MatchAnswers};
+use wz_router_core::local_face::{HandOut, Kept, LocalFace, MatchAnswer, MatchAnswers};
 #[cfg(feature = "queryable")]
 use wz_router_core::local_face::{RoutedQuery, RoutedReply, RoutedTo};
 use wz_router_core::router_forward::{LocalFaceEvent, MatchPlane};
@@ -1540,50 +1540,91 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// marks what it came for owed and leaves it to that read, which reads the mark as it lets go
     /// and hands out again.
     fn hand_routed(&self, role: &RouterRole<L, C, Abi>) {
-        role.handing.hand(|| {
-            while let Some((row, sample)) = role.local.next_owed() {
-                self.hand_routed_sample(row, &sample);
-            }
-            #[cfg(feature = "queryable")]
-            while let Some(query) = role.local.next_query() {
-                self.hand_routed_query(role, query);
-            }
-            #[cfg(any(feature = "query", feature = "liveliness"))]
-            while let Some(event) = role.local.next_told() {
-                match event {
-                    #[cfg(feature = "query")]
-                    LocalFaceEvent::Reply {
-                        response,
-                        link_peer,
-                    } => self.hand_routed_reply(role, &response, None, link_peer),
-                    #[cfg(feature = "query")]
-                    LocalFaceEvent::ReplyRead {
-                        response,
-                        payload,
-                        link_peer,
-                    } => self.hand_routed_reply(role, &response, Some(payload), link_peer),
-                    #[cfg(feature = "query")]
-                    LocalFaceEvent::ReplyFinal { request_id } => self.end_routed_leg(request_id),
-                    #[cfg(feature = "liveliness")]
-                    LocalFaceEvent::TokenUp {
-                        id,
-                        keyexpr,
-                        interest,
-                    } => self.hand_routed_token_up(role, id, keyexpr, interest),
-                    #[cfg(feature = "liveliness")]
-                    LocalFaceEvent::TokenDown { id, keyexpr } => {
-                        role.local.tokens().down(id, keyexpr);
-                        self.hand_counted_tokens(role);
-                    }
-                    #[cfg(feature = "liveliness-get")]
-                    LocalFaceEvent::InterestFinal { interest } => {
-                        self.end_routed_tokens_get(role, interest);
-                    }
-                    _ => {}
-                }
-            }
-        });
+        role.handing.hand(|| self.hand_kept(role));
         self.match_in_router(role);
+    }
+
+    /// Hand out all that is kept for the session, by the thread whose turn it is
+    /// (`RouterRole::handing`).
+    fn hand_kept(&self, role: &RouterRole<L, C, Abi>) {
+        while let Some(kept) = role.local.next_kept() {
+            match kept {
+                Kept::Sample(row, sample) => self.hand_routed_sample(row, &sample),
+                #[cfg(feature = "queryable")]
+                Kept::Query(query) => self.hand_routed_query(role, query),
+                #[cfg(any(feature = "query", feature = "liveliness"))]
+                Kept::Told(event) => self.hand_routed_event(role, event),
+                #[cfg(feature = "connectivity")]
+                Kept::Faces(bar) => {
+                    self.deliveries
+                        .within(|| self.faces.hand_out_before(bar, || self.next_face_change()));
+                }
+                // What the build keeps none of.
+                #[cfg(not(all(
+                    feature = "queryable",
+                    any(feature = "query", feature = "liveliness"),
+                    feature = "connectivity"
+                )))]
+                _ => {}
+            }
+        }
+    }
+
+    /// Hand the session `event`, which the router told it of its gets or of the tokens of other
+    /// nodes.
+    #[cfg(any(feature = "query", feature = "liveliness"))]
+    fn hand_routed_event(&self, role: &RouterRole<L, C, Abi>, event: LocalFaceEvent) {
+        match event {
+            #[cfg(feature = "query")]
+            LocalFaceEvent::Reply {
+                response,
+                link_peer,
+            } => self.hand_routed_reply(role, &response, None, link_peer),
+            #[cfg(feature = "query")]
+            LocalFaceEvent::ReplyRead {
+                response,
+                payload,
+                link_peer,
+            } => self.hand_routed_reply(role, &response, Some(payload), link_peer),
+            #[cfg(feature = "query")]
+            LocalFaceEvent::ReplyFinal { request_id } => self.end_routed_leg(request_id),
+            #[cfg(feature = "liveliness")]
+            LocalFaceEvent::TokenUp {
+                id,
+                keyexpr,
+                interest,
+            } => self.hand_routed_token_up(role, id, keyexpr, interest),
+            #[cfg(feature = "liveliness")]
+            LocalFaceEvent::TokenDown { id, keyexpr } => {
+                role.local.tokens().down(id, keyexpr);
+                self.hand_counted_tokens(role);
+            }
+            #[cfg(feature = "liveliness-get")]
+            LocalFaceEvent::InterestFinal { interest } => {
+                self.end_routed_tokens_get(role, interest);
+            }
+            _ => {}
+        }
+    }
+
+    /// Owe the faces' watchers the changes held by now in their place among what the router handed
+    /// the session (`Self::tell_faces`): a face's end after each sample, query and reply that came
+    /// over it, which its read left to the hand-out before it read the end. Handed out `here`, by
+    /// this thread or the one that hands out now, or by the session's reader; a closed session,
+    /// whose reader may be gone, hands out here. Whether the session has a router: one without is
+    /// owed nothing else, and tells its faces itself.
+    #[cfg(feature = "connectivity")]
+    pub(super) fn tell_routed_faces(&self, here: bool) -> bool {
+        let Some(role) = self.router.get() else {
+            return false;
+        };
+        role.local.owe_faces(self.faces.next_held());
+        if here || self.shut() == Some(Shut::Closed) {
+            role.handing.hand(|| self.hand_kept(role));
+        } else {
+            role.owed.rouse();
+        }
+        true
     }
 
     /// Ask the router again, where its answers are owed (`RoutedMatches`), what the other nodes
@@ -2264,6 +2305,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Run `under` as a call the hand-out of what the router handed the session makes, then hand
+    /// out: a test's stand-in for a callback another thread's hand-out is inside of.
+    #[cfg(all(test, feature = "connectivity"))]
+    pub(crate) fn hand_routed_after(&self, under: impl FnOnce()) {
+        let role = self.router.get().expect("the session routes");
+        let mut under = Some(under);
+        role.handing.hand(|| {
+            if let Some(under) = under.take() {
+                under();
+            }
+            self.hand_kept(role);
+        });
+    }
+
     pub(super) fn carry_router(&self, turn: RouterTurn) {
         let Some(role) = self.router.get() else {
             return;
@@ -2595,16 +2650,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(feature = "gossip", feature = "open-plan"))]
     pub(super) fn routed_connectors_told(&self, declares: bool) -> Option<bool> {
         let role = self.router.get()?;
-        let (up, gossips) = self.live().map(|held| {
+        let (up, gossips, pending) = self.live().map(|held| {
             let up: Vec<_> = held.0.connectors_up().collect();
-            (up, held.0.engine.config.gossip.is_some())
+            #[cfg(feature = "gossip")]
+            let pending = held.0.told_pending();
+            #[cfg(not(feature = "gossip"))]
+            let pending = false;
+            (up, held.0.engine.config.gossip.is_some(), pending)
         })?;
         let told = up.iter().all(|&(at, _, ends)| {
             let id = RouterFaceId(at as u64);
             let ended = ends && role.router.initial_declarations_owed(id) == Some(false);
             ended || (!(declares && ends) && (!gossips || role.router.list_told(id)))
         });
-        Some(told && role.router.autoconnects_pending() == 0)
+        Some(told && !pending && role.router.autoconnects_pending() == 0)
     }
 
     /// `facts` of the link of the face at place `place`, its declarations read synced as the

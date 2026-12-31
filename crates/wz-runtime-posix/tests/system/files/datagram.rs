@@ -17,7 +17,7 @@ use wz_runtime_coop::udp_link::dial_socket;
 use wz_runtime_coop::udp_link::SERVICE_WAIT_MS;
 use wz_runtime_coop::udp_link::{bind_refused, DatagramSocket, Received};
 #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
-use wz_runtime_posix::group::MulticastSocket;
+use wz_runtime_posix::group::{Hears, MulticastSocket};
 use wz_runtime_posix::host;
 #[cfg(target_os = "linux")]
 use wz_session_core::policy::UdpInterfaceBind;
@@ -624,16 +624,21 @@ fn a_longer_receive_timeout_is_taken_and_a_datagram_still_ends_the_wait() {
 /// what another socket sent: the member's datagram is the first its receive finds, with nothing
 /// queued behind it. The CONTROL is the same two sends to a socket with no filter, whose first
 /// datagram is the own one. Turned red by a filter the kernel refuses
-/// (`host::UdpSocket::drop_sent_by`), or one that drops the member's datagram too.
+/// (`host::UdpSocket::hear`), or one that drops the member's datagram too.
 #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
 #[test]
 fn the_kernel_drops_what_the_own_socket_sent_and_keeps_a_members() {
-    let own = host::UdpSocket::bind(LOOPBACK).expect("the own socket");
-    let member = host::UdpSocket::bind(LOOPBACK).expect("a member's socket");
-    let mut plain = host::UdpSocket::bind(LOOPBACK).expect("a socket with no filter");
-    let mut filtered = host::UdpSocket::bind(LOOPBACK).expect("a filtered socket");
+    let own = host::UdpSocket::bind(LOOPBACK_V6).expect("the own socket");
+    let member = host::UdpSocket::bind(LOOPBACK_V6).expect("a member's socket");
+    let mut plain = host::UdpSocket::bind(LOOPBACK_V6).expect("a socket with no filter");
+    let mut filtered = host::UdpSocket::bind(LOOPBACK_V6).expect("a filtered socket");
+    let hears = Hears {
+        group: IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x4321)),
+        on: None,
+        own: Some(own.local()),
+    };
     assert!(
-        MulticastSocket::drop_sent_by(&filtered, own.local()),
+        MulticastSocket::hear(&filtered, &hears),
         "the kernel takes the filter"
     );
     for to in [plain.local(), filtered.local()] {

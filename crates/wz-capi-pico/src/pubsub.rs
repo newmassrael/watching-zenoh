@@ -196,7 +196,7 @@ fn code_of_refused(refused: FanoutError) -> ZResult {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
         // A write that some link it was made for did not take among them, whatever the other links
-        // took (`FanoutError::TookInPart`).
+        // took (`FanoutError::is_in_part`).
         _ => Z_ERR_TRANSPORT_TX_FAILED,
     }
 }
@@ -386,6 +386,7 @@ mod publish_code_tests {
             Ok(0),
             Ok(1),
             Err(FanoutError::TookInPart),
+            Err(FanoutError::LostInPart),
             Err(FanoutError::LinkLost),
             Err(FanoutError::HeldConduit),
             Err(FanoutError::NoRoom),
@@ -412,14 +413,17 @@ mod publish_code_tests {
         assert!(numberless.asks().is_none(), "it asks what any put does");
     }
 
-    /// A blocking publication a standing link did not take among those that did answers pico's
-    /// failed send, never `Z_OK`.
+    /// A publication a link did not take among those that did, one that stands or one that was lost,
+    /// answers pico's failed send, never `Z_OK`.
     #[test]
     fn a_publication_a_standing_link_missed_answers_picos_failed_send() {
-        assert_eq!(
-            publish_code(Err(FanoutError::TookInPart)),
-            Z_ERR_TRANSPORT_TX_FAILED
-        );
+        for missed in [FanoutError::TookInPart, FanoutError::LostInPart] {
+            assert_eq!(
+                publish_code(Err(missed)),
+                Z_ERR_TRANSPORT_TX_FAILED,
+                "{missed:?}"
+            );
+        }
     }
 }
 
@@ -6607,7 +6611,8 @@ fn publisher_ask<'k, 's>(
 /// Declare a publisher on `keyexpr` of `session` as its door does ([`crate::door::declare_part`]),
 /// for a composite that keeps it beside what it adds: with `options` (null for zenoh-pico's
 /// defaults) and `encoding`, which its caller took from them, on the links of `links`, the set the
-/// composite took for its own key. Its owner retracts it on the session's engine.
+/// composite took for its own key, `derived` where the composite made the key of its own
+/// (`crate::door::PartsOf::derived`). Its owner retracts it on the session's engine.
 ///
 /// # Safety
 /// `options` is null or valid publisher options whose moved encoding was taken.
@@ -6621,6 +6626,7 @@ pub(crate) unsafe fn declare_publisher_part(
     session: crate::write_filter::PicoSession<'_>,
     keyexpr: &str,
     (options, encoding): (*const z_publisher_options_t, Option<&OwnedEncoding>),
+    derived: bool,
     links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<WriteFilter, ZResult> {
     let mut filter = core::mem::MaybeUninit::uninit();
@@ -6634,7 +6640,11 @@ pub(crate) unsafe fn declare_publisher_part(
             &mut filter,
         )
     }?;
-    crate::door::declare_part(&PUBLISHER_FACTS, session.parts(), keyexpr, None, ask, links)
+    let parts = crate::door::PartsOf {
+        derived,
+        ..session.parts()
+    };
+    crate::door::declare_part(&PUBLISHER_FACTS, parts, keyexpr, None, ask, links)
         .map(WriteFilter::declared)
 }
 

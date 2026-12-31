@@ -46,6 +46,21 @@ use wz_session_core::wire_id::EntityId;
 #[cfg(feature = "liveliness-by-key")]
 use {super::registry::TokenAt, wz_session_core::link_restriction::RowLinks};
 
+/// How far the members of a group are told of that owe a get its Final (`Session::member_left`): the row
+/// to read on from, and how many were named.
+#[cfg(all(feature = "advanced", feature = "query", feature = "group"))]
+#[derive(Default)]
+struct MembersLeft {
+    row: usize,
+    named: u16,
+}
+
+/// The node of a leg, in a build that asks a get of one node by name.
+#[cfg(all(feature = "advanced", feature = "query"))]
+fn named(peer: Option<SessionZid>) -> Option<SessionZid> {
+    peer.filter(|_| cfg!(feature = "get-to-peer"))
+}
+
 /// The keys a history owes its subscriber, each once, with the id of the first token on it.
 #[cfg(feature = "liveliness-by-key")]
 pub(super) type KnownKeys = std::vec::IntoIter<(u64, String)>;
@@ -956,10 +971,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 });
                 left.made()
             }
-            GetHand::Ended(taken) => {
+            GetHand::Ended {
+                taken,
+                #[cfg(feature = "advanced")]
+                nodes,
+            } => {
                 if let Some(callback) = &taken.callback {
-                    self.deliveries
-                        .within(|| get::hand_ended::<Abi>(taken, callback));
+                    self.deliveries.within(|| {
+                        get::hand_ended::<Abi>(taken, callback);
+                        #[cfg(feature = "advanced")]
+                        if taken.left_legs() && callback.reply().owned_context().is_some() {
+                            self.tell_legs(taken, callback, nodes);
+                        }
+                    });
                 }
                 // The callback its row left is dropped here, with no lock held.
                 drop(taken.callback.take());
@@ -968,8 +992,136 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Tell the column whose get `taken` is of its end with the legs left of it, each as it stands as it
+    /// is told: a node whose link had no room for the get, which has some since but where the get's time
+    /// passed first, one that answered nothing, or one reached no more, whose place may be another's that
+    /// came past the `nodes` the session had come to as the get was taken. A group's leg is told of each
+    /// member that owes it (`Self::member_left`); the router's names no node.
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[cold]
+    #[inline(never)]
+    fn tell_legs(&self, taken: &TakenGet<Abi>, callback: &GetLatched<Abi>, nodes: u32) {
+        use wz_capi_port::LegLeft;
+        let mut from = 0;
+        #[cfg(feature = "group")]
+        let mut members = MembersLeft::default();
+        let mut next = || {
+            let (asked, unasked) = (taken.asked.next_owed(from), taken.unasked.next_owed(from));
+            let at = match (asked, unasked) {
+                (Some(asked), Some(unasked)) => asked.min(unasked),
+                (at, None) | (None, at) => at?,
+            };
+            #[cfg(feature = "group")]
+            if at < registry::LEG_PLACES && taken.asked.group_finals(at) != 0 {
+                let (leg, last) = self.member_left(taken, at, nodes, &mut members);
+                if last {
+                    members = MembersLeft::default();
+                    from = at.saturating_add(1);
+                }
+                return Some(leg);
+            }
+            from = at.saturating_add(1);
+            #[cfg(any(feature = "local-queryable", wz_own_snapshot))]
+            if at == registry::LOCAL_PLACE {
+                return Some(LegLeft::Silent(named(Some(self.zid))));
+            }
+            if at >= registry::LEG_PLACES {
+                return Some(LegLeft::Silent(None));
+            }
+            let Some(peer) = self.peer_since(at, nodes) else {
+                return Some(LegLeft::Gone);
+            };
+            #[cfg(wz_asks_again)]
+            if unasked == Some(at) {
+                let roomed = taken.end != GetFate::TimedOut || self.has_room(at);
+                let leg = if roomed {
+                    LegLeft::Unasked
+                } else {
+                    LegLeft::Full
+                };
+                return Some(leg(named(peer)));
+            }
+            Some(LegLeft::Silent(named(peer)))
+        };
+        (callback.reply()).tell_end(wz_capi_port::LegsLeft::new(&mut next));
+    }
+
+    /// The next, past those `told` of, of what the Finals the group at place `at` owed `taken` leave, and
+    /// whether it is the last: each member that owes one, once however many addresses it stands at, then
+    /// once what is owed by none that stands: gone, or not to be told apart from one that answered or
+    /// came past the `nodes` the session had come to as the get was taken.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "group"))]
+    fn member_left(
+        &self,
+        taken: &TakenGet<Abi>,
+        at: usize,
+        nodes: u32,
+        told: &mut MembersLeft,
+    ) -> (wz_capi_port::LegLeft, bool) {
+        use wz_capi_port::LegLeft;
+        let Some(held) = (self.live()).filter(|held| held.0.engine.get_room.nodes_came() == nodes)
+        else {
+            return (LegLeft::Silent(None), true);
+        };
+        let core = &held.0;
+        let groups = groups_of(&core.faces);
+        let group = groups
+            .joins()
+            .find(|group| group.at() == at && !group.has_ended());
+        let owes = |row: usize, zid: &SessionZid| {
+            taken.owes_member(at, group::member_tag(row)?, zid.as_slice())
+        };
+        let mut unclear = false;
+        for (row, member) in group.iter().flat_map(|group| group.members()) {
+            let Some(owes_it) = owes(row, &member.zid) else {
+                unclear = true;
+                continue;
+            };
+            // It says one Final, for every address it stands at (`ControlParts::member_said`), and is told
+            // of at the first.
+            let told_of = !owes_it
+                || row < told.row
+                || (group.iter().flat_map(|group| group.members()))
+                    .any(|(other, of)| other < row && of.zid == member.zid);
+            if !told_of {
+                *told = MembersLeft {
+                    row: row.saturating_add(1),
+                    named: told.named.saturating_add(1),
+                };
+                let last = told.named >= taken.asked.group_finals(at);
+                return (LegLeft::Silent(named(Some(member.zid))), last);
+            }
+        }
+        let rest = if unclear {
+            LegLeft::Silent(None)
+        } else {
+            LegLeft::Gone
+        };
+        (rest, true)
+    }
+
+    /// What the link of the face at place `at` says of its peer, while it is reached still and by the
+    /// link it was as the session had come to reach `nodes` nodes.
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    fn peer_since(&self, at: usize, nodes: u32) -> Option<Option<SessionZid>> {
+        let held = self.live()?;
+        let core = &held.0;
+        let (_, place) = core.faces.placed().find(|(held, _)| *held == at)?;
+        #[cfg(feature = "listen")]
+        let came = place.facts.came(wz_capi_port::Comers::Later);
+        #[cfg(not(feature = "listen"))]
+        let came = core.engine.get_room.nodes_came();
+        // The count wraps, so a node came after another where it is less than half of it on.
+        let after = came.wrapping_sub(nodes);
+        let stood = after == 0 || after > u32::MAX / 2;
+        FaceRec::facts(place)
+            .filter(|_| stood)
+            .map(|facts| facts.peer)
+    }
+
     /// Hand what waited for a call of a get that is over ([`Self::get_call_ended`]): the replies that
-    /// came meanwhile, one in each call and its room given back after each, till none waits, then the
+    /// came meanwhile, one in each call and its room given back after each, till none waits, then what
+    /// a snapshot's issue left of the tokens the session knows (`Self::hand_a_snapshots_tokens`), and the
     /// ends left to follow them. A walk and no call within a call, so replies that keep coming take no
     /// more stack. An owner of the pool is marked blocked meanwhile, so the links it holds are read by
     /// another however long the calls stand; and past `CALLS_US` it leaves the rest owed to the pool
@@ -980,45 +1132,61 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn hand_what_waited(&self) {
         #[cfg(all(wz_leaves_answers, wz_owners))]
         let (mut blocked, began_us) = (None, self.owners_now_us());
-        while let Some(waited) = self.unreleased().and_then(|mut core| {
-            let waited = tables_mut(&mut core.0.app).take_waiting();
-            // Nothing waits: the call or the room is the line's.
-            #[cfg(wz_leaves_answers)]
-            if waited.is_none() {
-                self.tell_line(&mut core.0);
+        loop {
+            while let Some(waited) = self.unreleased().and_then(|mut core| {
+                let waited = tables_mut(&mut core.0.app).take_waiting();
+                // Nothing waits: the call or the room is the line's.
+                #[cfg(wz_leaves_answers)]
+                if waited.is_none() {
+                    self.tell_line(&mut core.0);
+                }
+                #[cfg(all(feature = "advanced", wz_leaves_answers))]
+                if waited.is_none() {
+                    core.0.engine.calls_over();
+                }
+                waited
+            }) {
+                #[cfg(all(wz_leaves_answers, wz_owners))]
+                if blocked.is_none() {
+                    blocked = self.pool().hand_on_here();
+                }
+                let rid = wz_session_core::session_tables::request_of(waited.handle);
+                let left = GetLeft::new(self, Some(GetCall::<Abi>::new(waited.call)));
+                self.deliveries.within(|| {
+                    if let Some(call) = &left.call {
+                        // SAFETY: the tables stand and keep their rows apart from themselves
+                        // (`ROWS_STAY_APART`), and the rows of the chain are lent to this walk alone.
+                        unsafe {
+                            waited
+                                .held
+                                .each(|reply| call.hand(&reply.record(rid).in_its_last_call()))
+                        };
+                    }
+                });
+                // SAFETY: as above, and no row of the chain is read after.
+                unsafe { waited.held.give_back() };
+                #[cfg(wz_leaves_answers)]
+                self.tell_left();
+                // What came meanwhile is this walk's next.
+                if let Some(end) = left.made().map(GetCall::end) {
+                    if !matches!(end, CallEnd::Again) {
+                        self.get_call_ended(end);
+                    }
+                }
+                #[cfg(all(wz_leaves_answers, wz_owners))]
+                if self.owe_waiting(began_us) {
+                    return;
+                }
             }
-            #[cfg(all(feature = "advanced", wz_leaves_answers))]
-            if waited.is_none() {
-                core.0.engine.calls_over();
-            }
-            waited
-        }) {
-            #[cfg(all(wz_leaves_answers, wz_owners))]
-            if blocked.is_none() {
-                blocked = self.pool().hand_on_here();
-            }
-            let rid = wz_session_core::session_tables::request_of(waited.handle);
-            let left = GetLeft::new(self, Some(GetCall::<Abi>::new(waited.call)));
-            self.deliveries.within(|| {
-                if let Some(call) = &left.call {
-                    // SAFETY: the tables stand and keep their rows apart from themselves
-                    // (`ROWS_STAY_APART`), and the rows of the chain are lent to this walk alone.
-                    unsafe {
-                        waited
-                            .held
-                            .each(|reply| call.hand(&reply.record(rid).in_its_last_call()))
-                    };
+            // The tokens an issue left come behind the replies that wait.
+            let handed = self.hand_a_snapshots_tokens(|| {
+                #[cfg(all(wz_leaves_answers, wz_owners))]
+                if blocked.is_none() {
+                    blocked = self.pool().hand_on_here();
                 }
             });
-            // SAFETY: as above, and no row of the chain is read after.
-            unsafe { waited.held.give_back() };
-            #[cfg(wz_leaves_answers)]
-            self.tell_left();
-            // What came meanwhile is this walk's next.
-            if let Some(end) = left.made().map(GetCall::end) {
-                if !matches!(end, CallEnd::Again) {
-                    self.get_call_ended(end);
-                }
+            if !handed {
+                break;
             }
             #[cfg(all(wz_leaves_answers, wz_owners))]
             if self.owe_waiting(began_us) {
@@ -1026,6 +1194,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         self.end_left_gets();
+    }
+
+    /// Hand a snapshot whose issue left some of the tokens the session knows to the end of the call of it
+    /// that ran (`SessionTables::leave_tokens`) those of them (`Self::hand_tokens_left`), `first` run
+    /// before: whether one had any left.
+    #[cfg(feature = "query")]
+    #[inline(always)]
+    fn hand_a_snapshots_tokens(&self, first: impl FnOnce()) -> bool {
+        #[cfg(all(feature = "liveliness-get", wz_leaves_answers))]
+        {
+            let snapshot = (self.live()).and_then(|held| tables(&held.0.app).next_tokens_left());
+            snapshot
+                .map(|snapshot| {
+                    first();
+                    self.hand_tokens_left(snapshot);
+                })
+                .is_some()
+        }
+        #[cfg(not(all(feature = "liveliness-get", wz_leaves_answers)))]
+        {
+            let _ = first;
+            false
+        }
     }
 
     /// Hand `sample` to the subscriber `row`, the record of the row `entity` a call was begun on,
@@ -1187,7 +1378,7 @@ pub(super) enum Walk<#[cfg(wz_walks_records)] 'w, #[cfg(wz_walks_records)] 'r> {
     /// A sample, for the subscribers `fan` reaches.
     #[cfg(wz_hands_samples)]
     Sample(
-        &'w SampleRef<'r>,
+        &'w SampleRef<'w>,
         &'w mut wz_session_core::session_tables::PinnedFanOut<'r>,
     ),
     /// A token's news, for the liveliness subscribers a fan reaches, or, with none, for the rows
@@ -1222,7 +1413,12 @@ pub(super) enum GetHand<'w, 'r, Abi: EngineCallbacks> {
     Reply(&'w ReplyRef<'r>, GetCall<Abi>),
     /// A get an end of gets took out of the tables, handed what it held, then its timeout, where the
     /// taker has its callback in hand.
-    Ended(&'w mut TakenGet<Abi>),
+    Ended {
+        taken: &'w mut TakenGet<Abi>,
+        /// The nodes the session had come to reach as it was taken (`GetRoom::nodes_came`).
+        #[cfg(feature = "advanced")]
+        nodes: u32,
+    },
 }
 
 /// Give back what `news` holds of the key arena of the session `held` is of, the news handed: before a

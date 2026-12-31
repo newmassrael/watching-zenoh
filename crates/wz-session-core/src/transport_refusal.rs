@@ -186,6 +186,9 @@ pub enum Refusal {
     /// Scout left by failed before a node answered. An answer had no socket to come in by, so this
     /// says nothing of the nodes there are.
     ScoutSocketsLost,
+    /// The port listened and its socket broke since. Its endpoint is one this end listens on, and
+    /// the links taken on it stand: the port alone is lost.
+    PortBroke,
     /// The link was lost and the session dials no endpoint again.
     LinkLost,
     /// The endpoint is one to listen on, and this build does not listen.
@@ -314,6 +317,7 @@ impl Refusal {
             Refusal::NoNodeFound => "no_node_found",
             Refusal::ScoutNotSent => "scout_not_sent",
             Refusal::ScoutSocketsLost => "scout_sockets_lost",
+            Refusal::PortBroke => "port_broke",
             Refusal::LinkLost => "link_lost",
             Refusal::ListeningNotBuilt => "listening_not_built",
             Refusal::GroupsNotBuilt => "groups_not_built",
@@ -379,9 +383,10 @@ impl Refusal {
             Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost) => LinkCauseKind::AnswerLost,
             Refusal::HandshakeEnded(HandshakeLoss::SessionHeld) => LinkCauseKind::OldSession,
             Refusal::HandshakeEnded(how) if how.is_refusal() => LinkCauseKind::AnswerRefused,
-            Refusal::ScoutNotSent | Refusal::ScoutSocketsLost | Refusal::GroupLinkDidNotOpen => {
-                LinkCauseKind::NoSocket
-            }
+            Refusal::ScoutNotSent
+            | Refusal::ScoutSocketsLost
+            | Refusal::PortBroke
+            | Refusal::GroupLinkDidNotOpen => LinkCauseKind::NoSocket,
             Refusal::FacesFull => LinkCauseKind::EntityLimit,
             Refusal::SessionClosed => LinkCauseKind::WrongState,
             Refusal::HandshakeEnded(_) | Refusal::LinkLost => LinkCauseKind::Other,
@@ -545,6 +550,7 @@ impl core::fmt::Display for Refusal {
             Refusal::ScoutSocketsLost => {
                 f.write_str("the scouting's sockets failed before a node answered")
             }
+            Refusal::PortBroke => f.write_str("the socket listened on broke"),
             Refusal::LinkLost => f.write_str("the link was lost"),
             Refusal::ListeningNotBuilt => f.write_str("listening is not built"),
             Refusal::GroupsNotBuilt => f.write_str("joining a group is not built"),
@@ -1017,6 +1023,7 @@ mod tests {
             Refusal::NoNodeFound,
             Refusal::ScoutNotSent,
             Refusal::ScoutSocketsLost,
+            Refusal::PortBroke,
             Refusal::LinkLost,
             Refusal::ListeningNotBuilt,
             Refusal::GroupsNotBuilt,
@@ -1211,6 +1218,7 @@ mod tests {
             (Refusal::GroupLinkDidNotOpen, LinkCauseKind::NoSocket),
             (Refusal::ScoutNotSent, LinkCauseKind::NoSocket),
             (Refusal::ScoutSocketsLost, LinkCauseKind::NoSocket),
+            (Refusal::PortBroke, LinkCauseKind::NoSocket),
             (Refusal::FacesFull, LinkCauseKind::EntityLimit),
             (Refusal::SessionClosed, LinkCauseKind::WrongState),
         ] {

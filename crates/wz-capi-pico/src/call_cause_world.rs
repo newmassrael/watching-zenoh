@@ -41,14 +41,19 @@ use crate::pubsub::{
 use crate::pubsub::{z_publisher_loan, z_publisher_put};
 use crate::querier::{z_declare_querier, z_owned_querier_t, z_querier_drop, z_querier_move};
 use crate::query::{
-    z_closure_query, z_closure_query_move, z_declare_queryable, z_loaned_query_t,
-    z_owned_closure_query_t, z_owned_query_t, z_owned_queryable_t, z_query_clone, z_query_drop,
-    z_query_loan, z_query_move, z_query_reply, z_queryable_drop, z_queryable_move,
+    z_closure_query, z_closure_query_move, z_declare_queryable, z_owned_closure_query_t,
+    z_owned_queryable_t, z_queryable_drop, z_queryable_move,
+};
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+use crate::query::{
+    z_loaned_query_t, z_owned_query_t, z_query_clone, z_query_drop, z_query_loan, z_query_move,
+    z_query_reply,
 };
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY,
     Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
 use crate::session::{zp_batch_flush, zp_batch_start};
 use crate::sim_world::{Fault, World};
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
@@ -499,7 +504,7 @@ fn a_write_a_full_link_refuses_tells_the_room_its_slot_and_its_count() {
 ))]
 #[test]
 fn a_peers_put_no_link_had_room_for_answers_as_its_policy_says() {
-    use crate::publication::{zext_send_report_t, ZEXT_SEND_DROPPED, ZEXT_SEND_SENT};
+    use crate::publication::{ZEXT_SEND_DROPPED, ZEXT_SEND_SENT};
     /// More writes than a link of any test build holds unsent.
     const FILL_AT_MOST: usize = 5_000;
     /// How far the world's time moves at each look.
@@ -513,26 +518,7 @@ fn a_peers_put_no_link_had_room_for_answers_as_its_policy_says() {
         let stopped = world.dialling();
         world.turns_to_rest();
         world.stop_reading(&stopped, 0);
-        // SAFETY: an open session of the world's; every value is this frame's until the call takes it.
-        let put = || unsafe {
-            let mut payload: z_owned_bytes_t = zeroed();
-            let bytes = [b'x'; 1000];
-            let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
-            assert_eq!(copied, Z_OK);
-            let mut options: z_put_options_t = zeroed();
-            z_put_options_default(&mut options);
-            options.congestion_control = crate::qos::Z_CONGESTION_CONTROL_DROP;
-            let mut report: zext_send_report_t = zeroed();
-            report.struct_size = size_of::<zext_send_report_t>();
-            let mut stated: zext_put_options_t = zeroed();
-            stated.struct_size = size_of::<zext_put_options_t>();
-            zext_put_options_default(&mut stated);
-            stated.report = &mut report;
-            let zs = z_session_loan(sending.place());
-            let payload = z_bytes_move(&mut payload);
-            let code = zext_put(zs, &key("demo/full"), payload, &options, &stated);
-            (code, report.outcome)
-        };
+        let put = || reported_put(&sending, crate::qos::Z_CONGESTION_CONTROL_DROP);
         let before = fail_for_a_key();
         let mut taken = 0;
         let code = loop {
@@ -558,6 +544,117 @@ fn a_peers_put_no_link_had_room_for_answers_as_its_policy_says() {
         }
         world.read_again();
         world.end([stopped, sending]);
+    }
+}
+
+/// What a put of 1000 bytes on `node` under `congestion` answers, and the outcome its report says.
+#[cfg(all(
+    not(wz_additional_apart),
+    feature = "config-policy",
+    feature = "publication-fallback"
+))]
+fn reported_put(
+    node: &crate::sim_world::Node,
+    congestion: crate::qos::z_congestion_control_t,
+) -> (ZResult, crate::publication::zext_send_outcome_t) {
+    use crate::publication::zext_send_report_t;
+    // SAFETY: an open session of the world's; every value is this frame's until the call takes it.
+    unsafe {
+        let mut payload: z_owned_bytes_t = zeroed();
+        let bytes = [b'x'; 1000];
+        let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+        assert_eq!(copied, Z_OK);
+        let mut options: z_put_options_t = zeroed();
+        z_put_options_default(&mut options);
+        options.congestion_control = congestion;
+        let mut report: zext_send_report_t = zeroed();
+        report.struct_size = size_of::<zext_send_report_t>();
+        let mut stated: zext_put_options_t = zeroed();
+        stated.struct_size = size_of::<zext_put_options_t>();
+        zext_put_options_default(&mut stated);
+        stated.report = &mut report;
+        let zs = z_session_loan(node.place());
+        let payload = z_bytes_move(&mut payload);
+        let code = zext_put(zs, &key("demo/full"), payload, &options, &stated);
+        (code, report.outcome)
+    }
+}
+
+/// A put that may not be dropped, whose one link has no room for it until its wait is spent, under
+/// each value of `tx-expiry-keeps-session`, of a peer and of a client. Off, the link ends for it and
+/// the put answers `Z_OK`, as the policy states, so the report alone tells the program: dropped, and
+/// the next put finds the link gone. On, the put answers the failed send. The CONTROL is that puts
+/// were reported sent before it. Turned red by a report that says sent of a put no link took
+/// (`WriteStatements::sent`), or by a put answered by the other value.
+#[cfg(all(
+    not(wz_additional_apart),
+    feature = "config-policy",
+    feature = "publication-fallback"
+))]
+#[test]
+fn a_blocking_put_its_one_link_never_took_is_reported_dropped_as_the_link_ends_for_it() {
+    use crate::publication::{ZEXT_SEND_DROPPED, ZEXT_SEND_REFUSED, ZEXT_SEND_SENT};
+    /// More writes than a link of any test build holds unsent.
+    const FILL_AT_MOST: usize = 5_000;
+    /// How far the world's time moves at each look.
+    const STEP_MS: u64 = 1;
+    for (keeps, says) in [
+        (c"off", (Z_OK, ZEXT_SEND_DROPPED)),
+        (c"on", (Z_ERR_TRANSPORT_TX_FAILED, ZEXT_SEND_REFUSED)),
+    ] {
+        for client in [false, true] {
+            let case = format!("keeps {keeps:?}, client {client}");
+            let world = World::moving(STEP_MS);
+            let state = || {
+                world.configure_next_open(move |config| {
+                    // SAFETY: the config the open is about to consume, loaned, and C strings.
+                    let told = unsafe {
+                        crate::config_policy::zext_config_set_policy(
+                            config,
+                            c"tx-expiry-keeps-session".as_ptr(),
+                            keeps.as_ptr(),
+                        )
+                    };
+                    assert_eq!(told, Z_OK, "a test build's domain holds both values");
+                });
+            };
+            if !client {
+                state();
+            }
+            let listening = world.listening();
+            if client {
+                state();
+            }
+            let dialling = world.dialling();
+            let (sending, stopped) = if client {
+                (&dialling, &listening)
+            } else {
+                (&listening, &dialling)
+            };
+            world.turns_to_rest();
+            world.stop_reading(stopped, 0);
+            let put = || reported_put(sending, crate::qos::Z_CONGESTION_CONTROL_BLOCK);
+            let mut taken = 0;
+            let ended = loop {
+                let answer = put();
+                if answer != (Z_OK, ZEXT_SEND_SENT) {
+                    break answer;
+                }
+                taken += 1;
+                assert!(taken < FILL_AT_MOST, "{case}: the link fills");
+            };
+            assert_ne!(taken, 0, "CONTROL: {case}: the link takes one");
+            assert_eq!(ended, says, "{case}, after {taken} taken");
+            if keeps == c"off" {
+                let (_, next) = put();
+                assert!(
+                    ![ZEXT_SEND_SENT, ZEXT_SEND_DROPPED].contains(&next),
+                    "{case}: the link ended for the put, and the next one is reported {next}"
+                );
+            }
+            world.read_again();
+            world.end([dialling, listening]);
+        }
     }
 }
 
@@ -939,6 +1036,7 @@ fn a_put_past_what_a_message_carries_tells_its_length() {
 }
 
 /// A call that has a message to send over the one link of its session.
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sends {
     /// The declaration of an entity.
@@ -1181,11 +1279,13 @@ fn a_flush_a_full_link_refuses_tells_the_room() {
 }
 
 /// Keep the query the callback is lent at `context`.
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
 unsafe extern "C" fn keep_query(query: *const z_loaned_query_t, context: *mut c_void) {
     assert_eq!(z_query_clone(&mut *context.cast(), query), Z_OK);
 }
 
 /// What becomes of the link a query came by before the reply to it.
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Query {
     /// The network reset it, its end not read yet.

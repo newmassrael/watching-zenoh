@@ -1623,7 +1623,7 @@ impl RecordOut for Vec<NetworkMessage> {
     )),
     allow(dead_code)
 )]
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct PushRead<'f> {
     /// The record as the codec's view: its key, its body and its chains as the bytes they occupy.
     pub(crate) view: wz_codecs::push::PushView<'f>,
@@ -1642,7 +1642,7 @@ pub(crate) struct PushRead<'f> {
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
 #[cfg_attr(not(feature = "rx-push"), allow(dead_code))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Publication<'a, 'f> {
     /// A Push record.
     Push(&'a PushRead<'f>),
@@ -2012,7 +2012,7 @@ impl<'a, 'f> Publication<'a, 'f> {
 /// of its chains as the read decodes them (the Response's `responder`, `qos` and `ts_stack`, a
 /// Reply's Put's or Del's `attachment` and `source_info`), so the delivery walks no chain again.
 #[cfg(feature = "codec-response")]
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct ResponseRead<'f> {
     /// The record as the codec's view: its key, its body and its chains as the bytes they occupy.
     pub(crate) view: wz_codecs::response::ResponseView<'f>,
@@ -2092,7 +2092,7 @@ impl<'f> ResponseExts<'f> {
 /// of the Request's own chain (`target`, `qos`, `ts_stack`) and of its Query's (`source_info`,
 /// `value`, `attachment`) from the read's one decode, so the dispatch walks no chain again.
 #[cfg(feature = "codec-request")]
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct RequestRead<'f> {
     /// The record as the codec's view: its key, its body and its chains as the bytes they occupy.
     pub(crate) view: wz_codecs::request::RequestView<'f>,
@@ -2117,48 +2117,31 @@ impl<'f> RequestRead<'f> {
     /// suffix the codec holds no text of is not.
     #[inline(always)]
     pub(crate) fn set_key(&mut self, id: crate::wire_id::ExprId, suffix: Option<&'f str>) -> bool {
-        name_key(&mut self.view.keyexpr.body, id, suffix)
+        use sce_forge_runtime::codec::{Maybe, Text};
+        use wz_codecs::wireexpr::WireexprViewVariant;
+        let (text, len) = match suffix {
+            Some(suffix) => {
+                let Ok(text) = Text::try_from(suffix) else {
+                    return false;
+                };
+                (Maybe::some(text), Maybe::some(suffix.len() as u64))
+            }
+            None => (Maybe::none(), Maybe::none()),
+        };
+        match &mut self.view.keyexpr.body {
+            WireexprViewVariant::WireexprLocal(arm) => {
+                arm.id = id;
+                arm.suffix = text;
+                arm.suffix_len = len;
+            }
+            WireexprViewVariant::WireexprNonlocal(arm) => {
+                arm.id = id;
+                arm.suffix = text;
+                arm.suffix_len = len;
+            }
+        }
+        true
     }
-}
-
-/// Name `key`, the key of a record, by `id` and `suffix`, of the space it was sent naming. Whether it
-/// was: a suffix the codec holds no text of is not.
-#[cfg(any(
-    all(feature = "codec-push", feature = "rx-push"),
-    all(feature = "codec-request", feature = "rx-request"),
-    all(feature = "codec-request", wz_asked_requests),
-    all(feature = "codec-response", feature = "rx-response")
-))]
-#[inline(always)]
-pub(crate) fn name_key<'f>(
-    key: &mut wz_codecs::wireexpr::WireexprViewVariant<'f>,
-    id: crate::wire_id::ExprId,
-    suffix: Option<&'f str>,
-) -> bool {
-    use sce_forge_runtime::codec::{Maybe, Text};
-    use wz_codecs::wireexpr::WireexprViewVariant;
-    let (text, len) = match suffix {
-        Some(suffix) => {
-            let Ok(text) = Text::try_from(suffix) else {
-                return false;
-            };
-            (Maybe::some(text), Maybe::some(suffix.len() as u64))
-        }
-        None => (Maybe::none(), Maybe::none()),
-    };
-    match key {
-        WireexprViewVariant::WireexprLocal(arm) => {
-            arm.id = id;
-            arm.suffix = text;
-            arm.suffix_len = len;
-        }
-        WireexprViewVariant::WireexprNonlocal(arm) => {
-            arm.id = id;
-            arm.suffix = text;
-            arm.suffix_len = len;
-        }
-    }
-    true
 }
 
 /// The last attachment entry (of the body's own identity) and the last source-info entry of the
@@ -2382,6 +2365,36 @@ pub(crate) fn answers(header: u8) -> bool {
 pub fn declares(head: &[u8]) -> bool {
     head.first()
         .is_some_and(|header| header & 0x1F == wz_codecs::wire_const::N_MID_DECLARE)
+}
+
+/// The body of the Declare `wire` begins with, behind the Interest it answers and its extensions, which
+/// are stepped over by their headers and not judged: `None` where the bytes end ahead of it. For a
+/// message read whole at another time, asked what kind it is.
+#[cfg(feature = "codec-declare")]
+#[cold]
+#[inline(never)]
+pub(crate) fn declared_body(wire: &[u8]) -> Option<SceCursor<'_>> {
+    use crate::ext_header::{EXT_ENC_MASK, EXT_ENC_Z64, EXT_ENC_ZBUF, EXT_FLAG_Z};
+    use wz_codecs::wire_const::{FLAG_N_DECLARE_I, FLAG_N_Z};
+    let (header, behind) = wire.split_first()?;
+    let mut cursor = SceCursor::new(behind);
+    if header & FLAG_N_DECLARE_I != 0 {
+        cursor.read_vle_u64().ok()?;
+    }
+    let mut extended = header & FLAG_N_Z != 0;
+    while extended {
+        let entry = cursor.peek_u8().ok()?;
+        cursor.advance(1).ok()?;
+        let encoded = entry & EXT_ENC_MASK;
+        if encoded == EXT_ENC_Z64 || encoded == EXT_ENC_ZBUF {
+            let value = cursor.read_vle_u64().ok()?;
+            if encoded == EXT_ENC_ZBUF {
+                cursor.advance(usize::try_from(value).ok()?).ok()?;
+            }
+        }
+        extended = entry & EXT_FLAG_Z != 0;
+    }
+    Some(cursor)
 }
 
 /// Whether a host may leave the network message of the header `header` unread
@@ -5006,6 +5019,20 @@ impl<'k> RecordClass<'k> {
             WalkedRecord::Lent(crate::driver_loop::RecordView::Publication(request)) => {
                 Some(lent_request_class(&request.view))
             }
+            // No walk lends one, as an ask.
+            #[cfg(all(
+                feature = "storage-profile",
+                feature = "codec-push",
+                feature = "rx-push",
+                any(feature = "pubsub-put", feature = "pubsub-delete")
+            ))]
+            WalkedRecord::Lent(crate::driver_loop::RecordView::NamedPush(_)) => None,
+            #[cfg(all(
+                feature = "storage-profile",
+                feature = "codec-response",
+                feature = "rx-response"
+            ))]
+            WalkedRecord::Lent(crate::driver_loop::RecordView::NamedReply(_)) => None,
             #[cfg(all(feature = "codec-response", feature = "rx-response"))]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Response(response)) => {
                 Some(lent_response_class(&response.view))

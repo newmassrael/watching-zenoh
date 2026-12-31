@@ -511,11 +511,11 @@ pub(crate) fn poll_writable(fd: c_int, timeout_us: u64) -> bool {
 /// What `poll` tells of a peer that ended its half of a stream while input lies unread before the
 /// end, on the systems whose `poll` tells it.
 const PEER_ENDED: libc::c_short = {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         libc::POLLRDHUP
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         0
     }
@@ -1198,18 +1198,36 @@ impl PosixUdpSocket {
     /// A socket bound to `at`; `shared` sets `SO_REUSEADDR` and `SO_REUSEPORT` first, which is
     /// what lets a group's receiver bind the port another member on this host already holds.
     fn open(at: SocketAddr, shared: bool) -> Result<Self, PosixNetError> {
+        let this = Self::unbound(at)?;
+        if shared {
+            this.share_address()?;
+            this.share_port()?;
+        }
+        this.bind_at(at)
+    }
+
+    /// A socket of `at`'s family, bound to nothing yet.
+    fn unbound(at: SocketAddr) -> Result<Self, PosixNetError> {
         let fd = open_socket(family_of(&at), libc::SOCK_DGRAM).map_err(PosixNetError::Socket)?;
         // Owned from here, so an early return closes it.
         let this = Self { fd };
         if let Err(e) = set_receive_timeout_ms(fd, SERVICE_WAIT_MS) {
             return Err(PosixNetError::ReceiveTimeout(e));
         }
-        if shared {
-            set_flag(fd, libc::SOL_SOCKET, libc::SO_REUSEADDR).map_err(PosixNetError::ReuseAddr)?;
-            set_flag(fd, libc::SOL_SOCKET, libc::SO_REUSEPORT).map_err(PosixNetError::ReusePort)?;
-        }
-        call_at(fd, at, libc::bind).map_err(PosixNetError::Bind)?;
         Ok(this)
+    }
+
+    fn share_address(&self) -> Result<(), PosixNetError> {
+        set_flag(self.fd, libc::SOL_SOCKET, libc::SO_REUSEADDR).map_err(PosixNetError::ReuseAddr)
+    }
+
+    fn share_port(&self) -> Result<(), PosixNetError> {
+        set_flag(self.fd, libc::SOL_SOCKET, libc::SO_REUSEPORT).map_err(PosixNetError::ReusePort)
+    }
+
+    fn bind_at(self, at: SocketAddr) -> Result<Self, PosixNetError> {
+        call_at(self.fd, at, libc::bind).map_err(PosixNetError::Bind)?;
+        Ok(self)
     }
 
     /// Ask the kernel for a receive buffer of `bytes` bytes, its answer passed over.
@@ -1737,9 +1755,13 @@ wz_runtime_coop::with_heap_link_seams! {
             // This socket's own descriptor is closed as it goes, the kernel holding the socket by
             // `number` from here on.
             loop {
-                #[cfg(any(target_os = "linux", target_os = "android"))]
+                #[cfg(target_os = "linux")]
                 // SAFETY: the caller's; no value of this process but the number's holder is read.
                 let put = unsafe { libc::dup3(self.fd, number, libc::O_CLOEXEC) };
+                // The same call, which `libc` declares no function of for Android.
+                #[cfg(target_os = "android")]
+                // SAFETY: as above.
+                let put = unsafe { libc::syscall(libc::SYS_dup3, self.fd, number, libc::O_CLOEXEC) };
                 #[cfg(not(any(target_os = "linux", target_os = "android")))]
                 // SAFETY: as above.
                 let put = unsafe { libc::dup2(self.fd, number) };
@@ -1766,9 +1788,11 @@ impl Drop for PosixUdpSocket {
 #[cfg(test)]
 mod tests {
     use super::multicast::unicast_link_local;
-    #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
-    use super::multicast::OwnSourceFilter;
+    #[cfg(target_os = "linux")]
+    use super::multicast::GroupFilter;
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::group::{Hears, JoinedOn};
     use wz_runtime_coop::group_transport::GroupInterface;
 
     // A session's wake is a seam of the heap profile alone: a build that unifies the slot profile
@@ -2278,88 +2302,286 @@ mod tests {
         assert_eq!(took, 0, "nothing queued");
     }
 
-    /// A classic socket filter run as the kernel runs one at a UDP socket, on a datagram from
-    /// `port` whose network header is `net`: how much of the datagram it keeps.
-    #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
-    fn run_filter(program: &[libc::sock_filter], port: u16, net: &[u8]) -> u32 {
-        let base = libc::SKF_NET_OFF as u32;
-        let mut a = 0u32;
-        let mut pc = 0usize;
-        while let Some(op) = program.get(pc) {
-            pc += 1;
-            match u32::from(op.code) {
-                c if c == libc::BPF_LD | libc::BPF_H | libc::BPF_ABS => {
-                    assert_eq!(op.k, 0, "the source port opens the UDP header");
-                    a = u32::from(port);
-                }
-                c if c == libc::BPF_LD | libc::BPF_W | libc::BPF_ABS => {
-                    let at = op.k.wrapping_sub(base) as usize;
-                    let word: [u8; 4] = net
-                        .get(at..at + 4)
-                        .expect("a word of the network header")
-                        .try_into()
-                        .expect("four bytes");
-                    a = u32::from_be_bytes(word);
-                }
-                c if c == libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K => {
-                    pc += usize::from(if a == op.k { op.jt } else { op.jf });
-                }
-                c if c == libc::BPF_RET | libc::BPF_K => return op.k,
-                other => panic!("an instruction the filter does not write: {other:#x}"),
-            }
-        }
-        panic!("the program ran past its end")
+    /// A datagram as the kernel shows it to a UDP socket's filter: its source port, its network
+    /// header, the index of the interface it came by, and whether this host made it a copy of one it
+    /// sent.
+    #[cfg(target_os = "linux")]
+    #[derive(Clone)]
+    struct Shown {
+        port: u16,
+        net: std::vec::Vec<u8>,
+        by: u32,
+        looped: bool,
     }
 
-    /// The filter of a group's own send socket drops a datagram from its address and port and keeps
-    /// one from another port or another address, in either family, run as the kernel runs it; an
-    /// own address the source alone does not tell (an IPv6 scope, the unspecified address, port
-    /// zero) has no filter. Turned red by a comparison that jumps to the wrong place, a source
-    /// read at the wrong offset of its header, or a filter made for a scoped or unspecified address
-    /// (`OwnSourceFilter::of`).
+    #[cfg(target_os = "linux")]
+    impl Shown {
+        fn v4(from: ([u8; 4], u16), to: [u8; 4], by: u32, looped: bool) -> Self {
+            let mut net = std::vec![0u8; 20];
+            net[0] = 0x45;
+            net[12..16].copy_from_slice(&from.0);
+            net[16..20].copy_from_slice(&to);
+            Self {
+                port: from.1,
+                net,
+                by,
+                looped,
+            }
+        }
+
+        /// How much of it `filter` keeps, run as the kernel runs it.
+        fn kept_by(&self, filter: &mut GroupFilter) -> u32 {
+            let program = filter.program();
+            let mut a = 0u32;
+            let mut pc = 0usize;
+            while let Some(op) = program.get(pc) {
+                pc += 1;
+                match op.code {
+                    GroupFilter::LOAD_HALF => {
+                        assert_eq!(op.k, 0, "the source port opens the UDP header");
+                        a = u32::from(self.port);
+                    }
+                    GroupFilter::LOAD_WORD if op.k == GroupFilter::CAME_BY => a = self.by,
+                    // A datagram that came by the wire to a group is `PACKET_MULTICAST`.
+                    GroupFilter::LOAD_WORD if op.k == GroupFilter::CAME_AS => {
+                        a = if self.looped { GroupFilter::LOOPED } else { 2 };
+                    }
+                    GroupFilter::LOAD_WORD => {
+                        let at = op.k.wrapping_sub(GroupFilter::NETWORK) as usize;
+                        let word: [u8; 4] = (self.net)
+                            .get(at..at + 4)
+                            .expect("a word of the network header")
+                            .try_into()
+                            .expect("four bytes");
+                        a = u32::from_be_bytes(word);
+                    }
+                    GroupFilter::AND => a &= op.k,
+                    GroupFilter::IF_EQUAL => {
+                        pc += usize::from(if a == op.k { op.jt } else { op.jf });
+                    }
+                    GroupFilter::RETURN => return op.k,
+                    other => panic!("an instruction the filter does not write: {other:#x}"),
+                }
+            }
+            panic!("the program ran past its end")
+        }
+    }
+
+    /// The filter's own numbers are the kernel's. Turned red by one that names another instruction,
+    /// or another fact of a packet.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_group_filter_is_written_in_the_kernels_numbers() {
+        let code = |code: u32| u16::try_from(code).expect("a code");
+        assert_eq!(
+            [
+                GroupFilter::LOAD_HALF,
+                GroupFilter::LOAD_WORD,
+                GroupFilter::AND,
+                GroupFilter::IF_EQUAL,
+                GroupFilter::RETURN,
+            ],
+            [
+                code(libc::BPF_LD | libc::BPF_H | libc::BPF_ABS),
+                code(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS),
+                code(libc::BPF_ALU | libc::BPF_AND | libc::BPF_K),
+                code(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K),
+                code(libc::BPF_RET | libc::BPF_K),
+            ]
+        );
+        assert_eq!(GroupFilter::NETWORK, libc::SKF_NET_OFF as u32);
+        assert_eq!(
+            GroupFilter::CAME_AS,
+            (libc::SKF_AD_OFF + libc::SKF_AD_PKTTYPE) as u32
+        );
+        assert_eq!(
+            GroupFilter::CAME_BY,
+            (libc::SKF_AD_OFF + libc::SKF_AD_IFINDEX) as u32
+        );
+    }
+
+    /// Nodes of one host on one port, the kernel copying each datagram to every socket of the port:
+    /// each hears its own group on its own network, and a node on another interface of that network,
+    /// whose datagram reaches it as the copy its sender's interface looped back. Two cards on two
+    /// networks, one card with two groups, and the two ends of one cable.
+    /// Heard by none: another host's datagram that came by another card though that card's network has
+    /// the same addresses, one sent to an address of the host's own, and one looped back from
+    /// another network. Turned red by a filter that reads no group, no interface or no subnet, or
+    /// that takes another card's datagram for one this host sent.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nodes_of_one_host_on_one_port_hear_their_own_group_on_their_own_network() {
+        const ONE: [u8; 4] = [224, 0, 0, 231];
+        const TWO: [u8; 4] = [224, 0, 0, 232];
+        let link = |group: [u8; 4], index, address: [u8; 4]| {
+            let hears = Hears {
+                group: IpAddr::from(group),
+                on: Some(Ipv4Addr::from(address)),
+                own: None,
+            };
+            let on = JoinedOn {
+                index,
+                address: Ipv4Addr::from(address),
+                prefix: 24,
+            };
+            GroupFilter::of(&hears, Some(on)).expect("a filter")
+        };
+        let hears = |filter: &mut GroupFilter, shown: &Shown| match shown.kept_by(filter) {
+            0 => false,
+            GroupFilter::KEEP => true,
+            cut => panic!("cut to {cut}"),
+        };
+        let wire = |from, to, by| Shown::v4((from, 40_000), to, by, false);
+        let looped = |from, to, by| Shown::v4((from, 40_000), to, by, true);
+
+        // Two cards, each on a network of its own.
+        let (mut near, mut far) = (link(ONE, 2, [10, 9, 0, 1]), link(ONE, 3, [10, 9, 1, 1]));
+        for (shown, by_near, by_far) in [
+            (wire([10, 9, 0, 2], ONE, 2), true, false),
+            (wire([10, 9, 1, 2], ONE, 3), false, true),
+            (looped([10, 9, 0, 1], ONE, 2), true, false),
+            (looped([10, 9, 1, 1], ONE, 3), false, true),
+            (wire([10, 9, 0, 9], ONE, 3), false, true),
+            (wire([10, 9, 0, 2], [10, 9, 0, 1], 2), false, false),
+            (wire([10, 9, 0, 2], TWO, 2), false, false),
+        ] {
+            let heard = (hears(&mut near, &shown), hears(&mut far, &shown));
+            assert_eq!(
+                heard,
+                (by_near, by_far),
+                "by {} of {:?}",
+                shown.by,
+                shown.net
+            );
+        }
+
+        // One card, two groups.
+        let (mut one, mut two) = (link(ONE, 2, [10, 9, 0, 1]), link(TWO, 2, [10, 9, 0, 1]));
+        for (to, by_one, by_two) in [(ONE, true, false), (TWO, false, true)] {
+            for shown in [wire([10, 9, 0, 2], to, 2), looped([10, 9, 0, 1], to, 2)] {
+                let heard = (hears(&mut one, &shown), hears(&mut two, &shown));
+                assert_eq!(heard, (by_one, by_two), "looped {}", shown.looped);
+            }
+        }
+
+        // The two ends of one cable in one host.
+        let (mut end, mut other) = (link(ONE, 2, [10, 9, 8, 1]), link(ONE, 3, [10, 9, 8, 2]));
+        for shown in [looped([10, 9, 8, 1], ONE, 2), looped([10, 9, 8, 2], ONE, 3)] {
+            assert!(hears(&mut end, &shown) && hears(&mut other, &shown));
+        }
+    }
+
+    /// No filter is made that would not say what a link hears: of an IPv4 link whose interface the
+    /// host did not name, or of an IPv6 link with no send socket to drop. Turned red by one that hears
+    /// every interface.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_filter_that_cannot_say_what_a_link_hears_is_not_made() {
+        let group = IpAddr::from([224, 0, 0, 231]);
+        let on = JoinedOn {
+            index: 2,
+            address: Ipv4Addr::new(10, 9, 0, 1),
+            prefix: 24,
+        };
+        let made = |group, on: Option<JoinedOn>| {
+            let hears = Hears {
+                group,
+                on: on.map(|on| on.address),
+                own: None,
+            };
+            GroupFilter::of(&hears, on).is_some()
+        };
+        assert!(made(group, Some(on)), "CONTROL");
+        assert!(!made(group, None), "no interface");
+        let v6 = IpAddr::from(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x4321));
+        assert!(!made(v6, None), "an IPv6 link with nothing to drop");
+    }
+
+    /// The subnet of an address is what its prefix says, from none of its bits to all. Turned red by a
+    /// shift of a whole word.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_subnet_of_an_interface_is_its_prefix() {
+        let mask = |prefix| {
+            JoinedOn {
+                index: 2,
+                address: Ipv4Addr::new(10, 9, 0, 1),
+                prefix,
+            }
+            .mask()
+        };
+        assert_eq!(
+            [mask(0), mask(8), mask(24), mask(32)],
+            [0, 0xff00_0000, 0xffff_ff00, u32::MAX]
+        );
+    }
+
+    /// The filter of a link drops what its own send socket sent, by the address and the port, and
+    /// keeps a datagram from another port or another address, in either family; an own address the
+    /// source alone does not tell (an IPv6 scope, the unspecified address, port zero) is dropped by
+    /// no filter. Turned red by a comparison that jumps to the wrong place, a source read at the
+    /// wrong offset of its header, or a scoped or unspecified address compared
+    /// (`GroupFilter::drops_own`).
     #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
     #[test]
-    fn the_own_source_filter_drops_only_the_own_address_and_port() {
-        let keep = OwnSourceFilter::KEEP;
-        let v4 = |ip: [u8; 4]| {
-            let mut net = [0u8; 20];
-            net[0] = 0x45;
-            net[12..16].copy_from_slice(&ip);
-            net
+    fn the_group_filter_drops_what_the_own_address_and_port_sent() {
+        const GROUP: [u8; 4] = [224, 0, 0, 231];
+        let keep = GroupFilter::KEEP;
+        let v4 = |own| {
+            let hears = Hears {
+                group: IpAddr::from(GROUP),
+                on: Some(Ipv4Addr::new(10, 0, 0, 5)),
+                own: Some(SocketAddr::from(own)),
+            };
+            let on = JoinedOn {
+                index: 2,
+                address: Ipv4Addr::new(10, 0, 0, 5),
+                prefix: 24,
+            };
+            GroupFilter::of(&hears, Some(on)).expect("an IPv4 link's")
         };
-        let own = SocketAddr::from(([10, 0, 0, 5], 40_000));
-        let filter = OwnSourceFilter::of(own).expect("an IPv4 source");
-        let program = filter.program();
-        assert_eq!(program.len(), 6);
-        assert_eq!(
-            run_filter(program, 40_000, &v4([10, 0, 0, 5])),
-            0,
-            "its own"
-        );
-        assert_eq!(
-            run_filter(program, 40_001, &v4([10, 0, 0, 5])),
-            keep,
-            "another port"
-        );
-        assert_eq!(
-            run_filter(program, 40_000, &v4([10, 0, 0, 6])),
-            keep,
-            "another address"
-        );
+        let shown = |ip, port| Shown::v4((ip, port), GROUP, 2, true);
+        let mut filter = v4(([10, 0, 0, 5], 40_000));
+        for (from, kept) in [
+            (([10, 0, 0, 5], 40_000), 0),
+            (([10, 0, 0, 5], 40_001), keep),
+            (([10, 0, 0, 6], 40_000), keep),
+        ] {
+            assert_eq!(shown(from.0, from.1).kept_by(&mut filter), kept, "{from:?}");
+        }
+        for untold in [([0, 0, 0, 0], 40_000), ([10, 0, 0, 5], 0)] {
+            let mut filter = v4(untold);
+            assert_eq!(shown(untold.0, untold.1).kept_by(&mut filter), keep);
+        }
 
-        let v6 = |ip: Ipv6Addr| {
-            let mut net = [0u8; 40];
+        let v6 = |own| {
+            let hears = Hears {
+                group: IpAddr::from(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x4321)),
+                on: None,
+                own: Some(own),
+            };
+            GroupFilter::of(&hears, None)
+        };
+        let shown = |ip: Ipv6Addr, port| {
+            let mut net = std::vec![0u8; 40];
             net[0] = 0x60;
             net[8..24].copy_from_slice(&ip.octets());
-            net
+            Shown {
+                port,
+                net,
+                by: 2,
+                looped: true,
+            }
         };
         let addr = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 5);
         let own = SocketAddr::V6(SocketAddrV6::new(addr, 40_000, 0, 0));
-        let filter = OwnSourceFilter::of(own).expect("an IPv6 source with no scope");
-        let program = filter.program();
-        assert_eq!(program.len(), 12);
-        assert_eq!(run_filter(program, 40_000, &v6(addr)), 0, "its own");
-        assert_eq!(run_filter(program, 40_001, &v6(addr)), keep, "another port");
+        let mut filter = v6(own).expect("an IPv6 source with no scope");
+        assert_eq!(shown(addr, 40_000).kept_by(&mut filter), 0, "its own");
+        assert_eq!(
+            shown(addr, 40_001).kept_by(&mut filter),
+            keep,
+            "another port"
+        );
         // One address for each of the four words the source is compared in.
         for other in [
             Ipv6Addr::new(0x2002, 0xdb8, 0, 0, 0, 0, 0, 5),
@@ -2367,16 +2589,69 @@ mod tests {
             Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 1, 0, 5),
             Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 6),
         ] {
-            assert_eq!(run_filter(program, 40_000, &v6(other)), keep, "{other}");
+            assert_eq!(shown(other, 40_000).kept_by(&mut filter), keep, "{other}");
         }
-
         let scoped = SocketAddrV6::new(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 5), 40_000, 0, 3);
         assert!(
-            OwnSourceFilter::of(SocketAddr::V6(scoped)).is_none(),
+            v6(SocketAddr::V6(scoped)).is_none(),
             "a scoped address is left to the receive"
         );
-        assert!(OwnSourceFilter::of(SocketAddr::from(([0, 0, 0, 0], 40_000))).is_none());
-        assert!(OwnSourceFilter::of(SocketAddr::from(([10, 0, 0, 5], 0))).is_none());
+    }
+
+    /// A link's joined socket never chooses by its memberships while it shares its port by
+    /// `SO_REUSEPORT`, under which the kernel may hand its datagram to another link of the port: one
+    /// whose filter the kernel took has every group handed to it and keeps its own, and one of an
+    /// interface the host does not name chooses and shares by `SO_REUSEADDR` alone, beside a socket
+    /// that sets both as zenoh-pico's does. Turned red by either asked of a socket with the other.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have"
+    )]
+    fn a_links_socket_chooses_by_its_memberships_or_shares_its_port_and_never_both() {
+        let at = SocketAddr::from(([0, 0, 0, 0], 0));
+        let option = |socket: &PosixUdpSocket, level, name| {
+            let mut value: c_int = -1;
+            let mut len = size_of::<c_int>() as libc::socklen_t;
+            // SAFETY: `value` and `len` are live and writable, and `len` is `value`'s size.
+            let read = unsafe {
+                libc::getsockopt(
+                    socket.fd(),
+                    level,
+                    name,
+                    core::ptr::from_mut(&mut value).cast(),
+                    &mut len,
+                )
+            };
+            assert_eq!(read, 0, "the kernel answers");
+            value
+        };
+        let shares = |socket: &PosixUdpSocket| {
+            [
+                option(socket, libc::IPPROTO_IP, libc::IP_MULTICAST_ALL),
+                option(socket, libc::SOL_SOCKET, libc::SO_REUSEPORT),
+                option(socket, libc::SOL_SOCKET, libc::SO_REUSEADDR),
+            ]
+        };
+        let hears = |on| Hears {
+            group: IpAddr::from([224, 0, 0, 231]),
+            on,
+            own: None,
+        };
+        let kept = PosixUdpSocket::bind_hearing(at, &hears(Some(Ipv4Addr::LOCALHOST)))
+            .expect("a socket with a filter");
+        assert_eq!(shares(&kept), [1, 1, 1], "every copy, and its filter");
+        let unnamed = Some(Ipv4Addr::new(192, 0, 2, 66));
+        for on in [None, unnamed] {
+            let beside = PosixUdpSocket::bind_shared(at).expect("a socket as zenoh-pico's");
+            let chosen = PosixUdpSocket::bind_hearing(
+                SocketAddr::from(([0, 0, 0, 0], beside.local().port())),
+                &hears(on),
+            )
+            .expect("bound beside it");
+            assert_eq!(shares(&chosen), [0, 0, 1], "its memberships alone, {on:?}");
+        }
     }
 
     wz_runtime_coop::with_heap_link_seams! {

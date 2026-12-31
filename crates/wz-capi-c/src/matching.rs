@@ -23,18 +23,21 @@
 //! an owned [`z_owned_matching_listener_t`], its undeclare, and the two polls
 //! ([`z_publisher_get_matching_status`] / [`z_querier_get_matching_status`]).
 //!
-//! Retiring the listener when its publisher drops is `MatchingHold`'s `Drop`,
-//! which the publisher state owns — so the two cannot drift, the same discipline
-//! the liveliness token uses for its retraction.
+//! A background listener goes with the write filter it is declared on, the publisher's own or the one
+//! the publisher keeps for its matching (`MatchingFilter`), and an owned one with its handle: each
+//! handle retracts by the one holder of a declaration (`crate::declared::Declared`).
 
 use std::ffi::c_void;
 use std::sync::Arc;
 
 use wz_capi_port::MatchId;
+use wz_host_sync::OnceLock;
 
 use crate::abi::{z_closure_drop_callback_t, z_loaned_publisher_t};
+use crate::declared::{Declared, Row};
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::result::{ZResult, Z_EGENERIC, Z_ENULL, Z_OK};
+use crate::session::Engine;
 
 /// zenoh-c `z_matching_status_t` (`zenoh_commons.h:511-516`) — one `bool`.
 ///
@@ -201,42 +204,44 @@ pub(crate) type CMatchClosure = FfiClosure<z_closure_matching_status_callback_t>
 // mutex across the C call, so `call` is never re-entered on one context, and `drop` runs through
 // the single owner the registry keeps.
 
-/// Retires a background matching listener when its publisher drops.
-///
-/// The retraction lives here rather than in the publisher's own `Drop` body so
-/// that a publisher WITHOUT a listener costs nothing and one WITH a listener
-/// cannot forget — the same reason the liveliness token's retraction is in
-/// `TokenState::drop`.
-pub(crate) struct MatchingHold {
-    /// Held for its drop, which retires the listener.
-    _target: MatchTarget,
+/// The write filter the background matching listeners of one entity are declared on where the
+/// entity's own does not answer its matching ([`MatchSubject::answering_filter`]): one for all of
+/// them, declared with the first and undeclared with the entity, which ends them. The engine keeps
+/// the listeners, every one the entity was given, as zenoh's entity keeps the set of its own
+/// (`zenoh/src/api/publisher.rs` @ `pub(crate) matching_listeners: Arc<Mutex<HashSet<Id>>>,`).
+pub(crate) struct MatchingFilter(OnceLock<Declared<FilterRow>>);
+
+/// A write filter, by its id on the engine.
+#[derive(Clone, Copy)]
+struct FilterRow(wz_capi_port::FilterId);
+
+impl Row for FilterRow {
+    fn retract(self, engine: &Engine) {
+        wz_capi_port::SessionApi::undeclare_write_filter(engine, self.0);
+    }
 }
 
 /// What a matching listener is declared on, and so what retracts it: the listener's id on the
-/// engine of its session, the registry's or a node's, held counted so that the listener can be
-/// ended after the session handle has been let go of.
-struct MatchTarget {
-    engine: crate::session::EngineHold,
-    id: MatchRow,
-}
+/// engine of its session, the registry's or a node's.
+type MatchTarget = Declared<MatchRow>;
 
 /// What names a matching listener on its engine: its id, for one declared on a key, or its row,
 /// for one declared on an entity's write filter, which the engine retracts as an entity's.
+#[derive(Clone, Copy)]
 enum MatchRow {
     Key(MatchId),
     #[cfg(feature = "os-host")]
     Filter(wz_capi_port::EntityRow),
 }
 
-impl Drop for MatchTarget {
-    fn drop(&mut self) {
-        match self.id {
-            MatchRow::Key(id) => self.engine.undeclare_matching_listener(id),
-            #[cfg(feature = "os-host")]
-            MatchRow::Filter(row) => {
-                // A listener's retraction lets go of nothing a holder waits on.
-                let _ = self.engine.undeclare_entity(row);
+impl Row for MatchRow {
+    fn retract(self, engine: &Engine) {
+        match self {
+            MatchRow::Key(id) => {
+                wz_capi_port::SessionApi::undeclare_matching_listener(engine, id);
             }
+            #[cfg(feature = "os-host")]
+            MatchRow::Filter(row) => row.retract(engine),
         }
     }
 }
@@ -268,9 +273,9 @@ impl MatchSubject<'_> {
             let row = self
                 .engine
                 .declare_filter_matching_listener(filter, shared_sink(sink))?;
-            return Ok(MatchTarget {
+            return Ok(Declared {
                 engine: self.engine,
-                id: MatchRow::Filter(row),
+                row: MatchRow::Filter(row),
             });
         }
         let id = self.engine.declare_matching_listener_in(
@@ -279,9 +284,9 @@ impl MatchSubject<'_> {
             shared_sink(sink),
             self.locality,
         )?;
-        Ok(MatchTarget {
+        Ok(Declared {
             engine: self.engine,
-            id: MatchRow::Key(id),
+            row: MatchRow::Key(id),
         })
     }
 
@@ -320,15 +325,57 @@ impl MatchSubject<'_> {
     }
 }
 
-impl MatchingHold {
-    /// A listener of `subject`, held so that it is retired with its entity.
+impl MatchingFilter {
+    /// That of an entity just declared, which has none.
+    pub(crate) const fn new() -> Self {
+        Self(OnceLock::new())
+    }
+
+    /// Declare a listener of `subject`, the entity this is kept by, which goes with the entity.
+    /// `Z_EGENERIC` where the engine refuses it.
     pub(crate) fn listen(
+        &self,
         subject: MatchSubject<'_>,
         sink: Arc<dyn Fn(bool) + Send + Sync>,
-    ) -> Result<Self, wz_capi_port::Refusal> {
-        Ok(Self {
-            _target: subject.listen(sink)?,
-        })
+    ) -> ZResult {
+        let listener = self.of(&subject).and_then(|filter| {
+            subject
+                .engine
+                .declare_filter_matching_listener(filter, shared_sink(sink))
+        });
+        match listener {
+            Ok(_) => Z_OK,
+            Err(_) => Z_EGENERIC,
+        }
+    }
+
+    /// The filter a listener of `subject` is declared on.
+    fn of(
+        &self,
+        subject: &MatchSubject<'_>,
+    ) -> Result<wz_capi_port::FilterId, wz_capi_port::Refusal> {
+        #[cfg(feature = "os-host")]
+        if let Some(filter) = subject.answering_filter() {
+            return Ok(filter);
+        }
+        if let Some(kept) = self.0.get() {
+            return Ok(kept.row.0);
+        }
+        let row = FilterRow(subject.engine.declare_matching_filter(
+            subject.plane,
+            subject.key,
+            subject.locality,
+        )?);
+        // The C side declares through a shared loan, from any thread: one that comes second takes
+        // its own filter, which no listener is on yet, back.
+        let _ = self.0.set(Declared {
+            engine: subject.engine.clone(),
+            row,
+        });
+        self.0
+            .get()
+            .map(|kept| kept.row.0)
+            .ok_or(wz_capi_port::Refusal::Closed)
     }
 }
 
@@ -408,30 +455,14 @@ pub unsafe extern "C" fn z_publisher_declare_background_matching_listener(
         let Some(held) = (unsafe { crate::publisher::publisher_handle(publisher) }) else {
             return Z_ENULL;
         };
-        let sink = matching_sink(cclosure);
-        let Some(Ok(hold)) = held
-            .match_subject()
-            .map(|subject| MatchingHold::listen(subject, sink))
-        else {
+        let Some(subject) = held.match_subject() else {
             return Z_EGENERIC;
         };
-        held.attach_matching(hold);
-        Z_OK
+        held.matching.listen(subject, matching_sink(cclosure))
     })
 }
 
 // --- R311y564: the OWNED matching-listener family ---------------------------
-
-/// Behind a `z_owned_matching_listener_t` handle: the listener's id and the
-/// session that owns the watch.
-///
-/// The retraction lives in this state's `Drop`, so
-/// [`z_matching_listener_drop`] and [`z_undeclare_matching_listener`] take the
-/// identical path and cannot drift — the same discipline
-/// [`MatchingHold`] uses for the background form.
-struct ListenerState {
-    _target: MatchTarget,
-}
 
 /// Owned matching listener (zenoh-c `z_owned_matching_listener_t`) — 24 bytes
 /// at align 8, MEASURED by a C probe against the installed header.
@@ -492,7 +523,7 @@ fn shared_sink(sink: Arc<dyn Fn(bool) + Send + Sync>) -> wz_capi_port::MatchingS
 /// # Safety
 /// `out` must be valid and writable.
 unsafe fn install_listener(out: *mut z_owned_matching_listener_t, target: MatchTarget) {
-    let boxed = Box::into_raw(Box::new(ListenerState { _target: target })) as *mut c_void;
+    let boxed = Box::into_raw(Box::new(target)) as *mut c_void;
     // SAFETY: the caller's contract.
     unsafe {
         *out = z_owned_matching_listener_t {
@@ -594,10 +625,8 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
 /// Declare a BACKGROUND matching listener on an ADVANCED publisher (zenoh-c
 /// `ze_advanced_publisher_declare_background_matching_listener`).
 ///
-/// Declares into a LOCAL owned handle and discards it, the same construction the
-/// background declares elsewhere use — so the listener is retired when the
-/// publisher is, through `MatchingHold`'s `Drop`, and nothing can undeclare it
-/// sooner.
+/// The publisher keeps it, as a plain one keeps its own, and retires it as it goes; nothing can
+/// undeclare it sooner.
 ///
 /// # Safety
 /// `publisher` must be null or a valid loaned advanced publisher; `callback` must
@@ -608,9 +637,17 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_background_matching_liste
     publisher: *const crate::advanced::ze_loaned_advanced_publisher_t,
     callback: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
-    let mut sink = z_owned_matching_listener_t::null_value();
-    // SAFETY: the caller's contract, delegated.
-    unsafe { ze_advanced_publisher_declare_matching_listener(publisher, &mut sink, callback) }
+    guarded(|| {
+        // Consume the moved closure FIRST (consume-on-all-paths).
+        // SAFETY: the caller's contract.
+        let taken = unsafe { CMatchClosure::take(callback) };
+        // SAFETY: as above.
+        let held = unsafe { crate::advanced::adv_pub_matching(publisher) };
+        let (Some(closure), Some((host, matching))) = (taken, held) else {
+            return Z_ENULL;
+        };
+        matching.listen(host.subject(), matching_sink(closure))
+    })
 }
 
 /// Poll an ADVANCED publisher's matching status (zenoh-c
@@ -780,12 +817,8 @@ pub unsafe extern "C" fn z_matching_listener_drop(this_: *mut z_moved_matching_l
         z_matching_listener_drop,
     );
     guard_val((), || {
-        // SAFETY: the caller's contract; a live handle is a leaked `Box<ListenerState>`.
-        unsafe {
-            crate::abi::retire(this_, |v| {
-                drop(Box::from_raw(v.handle as *mut ListenerState))
-            })
-        };
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<MatchTarget>`.
+        unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut MatchTarget))) };
     });
 }
 

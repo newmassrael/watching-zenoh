@@ -33,8 +33,8 @@ use wz_session_core::WhatAmI;
 use crate::arena::{admitted_faces, admitted_handshakes, ArenaRefused};
 use crate::open_source::Counted;
 use crate::{
-    ClockMovesWord, CoopConfig, DialSet, InitialFinal, LeaseBesideRead, OpenPersistence, OpenRetry,
-    PaceRule, Reconnect,
+    ClockMovesWord, CoopConfig, DialSet, InitialFinal, LeaseBesideRead, OpenAsks, OpenPersistence,
+    OpenRetry, PaceRule, Reconnect,
 };
 
 /// This engine, as a plan is read for it: what its build carries, stated from its own features.
@@ -130,7 +130,7 @@ pub struct CoopChoices {
     /// Whether the session's own tokens answer its own liveliness gets
     /// ([`CoopConfig::liveliness_to_self`]).
     pub liveliness_to_self: Option<crate::LivelinessToSelf>,
-    /// The program's word that a clock it moves has moved on ([`CoopConfig::clock_moves`]).
+    /// The program's word that a clock it moves has moved on ([`OpenAsks::clock_moves`]).
     pub clock_moves: Option<ClockMovesWord>,
     /// Whether the session's keep-alives are sent beside the read
     /// ([`CoopConfig::lease_beside_read`]): the ABI's contract, which no document states.
@@ -202,6 +202,9 @@ pub struct PlannedOpen {
     /// plan as it does those texts and hands the open views of
     /// ([`crate::open_source::OpenInput::joining`]).
     pub config: CoopConfig,
+    /// What the open asks of the plan and the engine keeps none of: its input's
+    /// ([`crate::open_source::OpenInput::asks`]).
+    pub asks: OpenAsks,
     /// The snapshot of the session limits the plan resolved (`OpenPlan::session_limits`).
     pub limits: wz_session_core::limits::SessionLimits,
     /// The snapshot of the policies the plan resolved (`OpenPlan::session_policy`).
@@ -454,9 +457,81 @@ impl PlannedOpen {
                 .map(|schedule| redial_wait(schedule.period_init_ms)),
         )
         .filter(|_| redials);
-        let config = CoopConfig {
+        let asks = OpenAsks {
             endpoints: engine_count(&plan.connect),
             dial_set,
+            zid: plan.zid.map(ConfiguredZid::into_wire),
+            owned_address: plan.session.owned_address,
+            clock_moves: choices.clock_moves,
+            // The clock the document's roles stamp with, under the runtime limits the plan resolved;
+            // `UHLC_MAX_DELTA_MS` moves its bound over them, as it moves zenoh's runtime's.
+            #[cfg(feature = "timestamping")]
+            node_clock: Some(crate::NodeClockAsk {
+                enabled: plan.timestamping,
+                limits: wz_node_time::node_clock::NodeClockLimits::of(&plan.runtime_limits),
+                max_delta_ms: None,
+                drop_future_timestamp: plan.drop_future_timestamp,
+            }),
+            // A plan read for a build without it that enabled timestamping was refused by its key.
+            #[cfg(not(feature = "timestamping"))]
+            node_clock: None,
+            // The open takes the process's snapshot, which the plan's statement of it was held to
+            // (`OpenPlan::admit_process_limits`) before the open bound or dialled anything.
+            interfaces: wz_session_core::link::InterfaceBounds::of(
+                &wz_session_core::process_limits::snapshot::take(),
+            ),
+            namespace,
+            // The compression the document's links offer (`transport/unicast/compression/enabled`,
+            // off by default upstream).
+            #[cfg(feature = "transport-compression")]
+            compression: plan
+                .offer
+                .compression
+                .then_some(crate::SessionCompression::Lz4),
+            // A plan read for a build without it that asked for it was refused above.
+            #[cfg(not(feature = "transport-compression"))]
+            compression: None,
+            // The dictionary and the credential the document's `transport/auth/usrpwd` states.
+            #[cfg(feature = "auth-usrpwd")]
+            usrpwd: plan.auth.as_ref().and_then(usrpwd_of),
+            // A plan read for a build without it that stated one of its keys was refused by the key.
+            #[cfg(not(feature = "auth-usrpwd"))]
+            usrpwd: None,
+            // The identity the document's `transport/auth/pubkey` names.
+            #[cfg(feature = "auth-pubkey")]
+            pubkey,
+            // A plan read for a build without it that stated one of its keys was refused by the key.
+            #[cfg(not(feature = "auth-pubkey"))]
+            pubkey: None,
+            // No document key states one: a test's offer is laid over the planned config.
+            handshake_offer: None,
+            // The links to one peer the document's `transport/unicast/max_links` states, `None` for
+            // upstream's one.
+            #[cfg(feature = "transport-multilink")]
+            max_links: crate::SessionMaxLinks::new(plan.max_links),
+            // A plan read for a build without it that asked for more than one was refused above.
+            #[cfg(not(feature = "transport-multilink"))]
+            max_links: None,
+            // The group `scouting/multicast` states, answered on where its `listen` key says so,
+            // which upstream's default says in every role.
+            #[cfg(feature = "scout-answer")]
+            scout_answer: plan
+                .scouting
+                .as_ref()
+                .filter(|scouting| scouting.answers)
+                .map(|scouting| crate::ScoutAnswerAsk {
+                    group: scouting.group,
+                    port: scouting.port,
+                    interface: scouting.interface.clone(),
+                    ttl: scouting.ttl,
+                }),
+            // A build without it answers no Scout, as zenoh-pico's peer answers none.
+            #[cfg(not(feature = "scout-answer"))]
+            scout_answer: None,
+            // A document states no judge of received samples: the ABI that judges names one.
+            sample_judge: None,
+        };
+        let config = CoopConfig {
             persistence: OpenPersistence {
                 connect: if dials_behind {
                     OpenRetry::Behind
@@ -481,8 +556,6 @@ impl PlannedOpen {
                 listen_pace: PaceRule::of(listen.schedule),
             },
             whatami: plan.role,
-            zid: plan.zid.map(ConfiguredZid::into_wire),
-            owned_address: plan.session.owned_address,
             batch_size: plan.batch_size,
             lease_ms: plan.lease_ms,
             keep_alive: plan.keep_alive,
@@ -503,22 +576,6 @@ impl PlannedOpen {
             listen_shares: Default::default(),
             max_faces,
             groups: plan.groups.len(),
-            clock_moves: choices.clock_moves,
-            // The clock the document's roles stamp with, under the runtime limits the plan resolved;
-            // `UHLC_MAX_DELTA_MS` moves its bound over them, as it moves zenoh's runtime's.
-            #[cfg(feature = "timestamping")]
-            node_clock: Some(crate::NodeClockAsk {
-                enabled: plan.timestamping,
-                limits: wz_node_time::node_clock::NodeClockLimits::of(&plan.runtime_limits),
-                max_delta_ms: None,
-                drop_future_timestamp: plan.drop_future_timestamp,
-            }),
-            // A plan read for a build without it that enabled timestamping was refused by its key.
-            #[cfg(not(feature = "timestamping"))]
-            node_clock: None,
-            // The open takes the process's snapshot, which the plan's statement of it was held to
-            // (`OpenPlan::admit_process_limits`) before the open bound or dialled anything.
-            process_rows: wz_session_core::process_limits::snapshot::take(),
             initial_final: choices.initial_final,
             reply_keys: choices.reply_keys,
             wire_dialect: choices.wire_dialect,
@@ -528,7 +585,6 @@ impl PlannedOpen {
             // A session that asks no liveliness get has no current interest of its own.
             #[cfg(not(feature = "liveliness-get"))]
             interest_timeout: None,
-            namespace,
             // The nodes its gossip names are waited for once the session is open, in the one window
             // of its start conditions (`crate::start_window`), and not in its dials.
             #[cfg(feature = "gossip")]
@@ -546,44 +602,13 @@ impl PlannedOpen {
             // `transport/unicast/lowlatency`. A mode the engine does not run is refused at the open
             // with the feature that would run it.
             transport_mode: Some(plan.offer.mode),
-            // The compression the document's links offer (`transport/unicast/compression/enabled`,
-            // off by default upstream).
-            #[cfg(feature = "transport-compression")]
-            compression: plan
-                .offer
-                .compression
-                .then_some(crate::SessionCompression::Lz4),
-            // A plan read for a build without it that asked for it was refused above.
-            #[cfg(not(feature = "transport-compression"))]
-            compression: None,
-            // The dictionary and the credential the document's `transport/auth/usrpwd` states.
-            #[cfg(feature = "auth-usrpwd")]
-            usrpwd: plan.auth.as_ref().and_then(usrpwd_of),
-            // A plan read for a build without it that stated one of its keys was refused by the key.
-            #[cfg(not(feature = "auth-usrpwd"))]
-            usrpwd: None,
             lease_beside_read: choices.lease_beside_read,
-            // The identity the document's `transport/auth/pubkey` names.
-            #[cfg(feature = "auth-pubkey")]
-            pubkey,
-            // A plan read for a build without it that stated one of its keys was refused by the key.
-            #[cfg(not(feature = "auth-pubkey"))]
-            pubkey: None,
             // The region the document names the node by (`region_name`).
             #[cfg(feature = "region-name")]
             region: plan.offer.region.and_then(|region| region.name()),
             // A plan read for a build without it that names one was refused above.
             #[cfg(not(feature = "region-name"))]
             region: None,
-            // No document key states one: a test's offer is laid over the planned config.
-            handshake_offer: None,
-            // The links to one peer the document's `transport/unicast/max_links` states, `None` for
-            // upstream's one.
-            #[cfg(feature = "transport-multilink")]
-            max_links: crate::SessionMaxLinks::new(plan.max_links),
-            // A plan read for a build without it that asked for more than one was refused above.
-            #[cfg(not(feature = "transport-multilink"))]
-            max_links: None,
             traffic_policy,
             // The shared memory `transport/shared_memory/enabled` asks for, on by default upstream,
             // read through the process's reader.
@@ -593,24 +618,6 @@ impl PlannedOpen {
             // without shared memory does.
             #[cfg(not(feature = "transport-shm"))]
             shared_memory: None,
-            // The group `scouting/multicast` states, answered on where its `listen` key says so,
-            // which upstream's default says in every role.
-            #[cfg(feature = "scout-answer")]
-            scout_answer: plan
-                .scouting
-                .as_ref()
-                .filter(|scouting| scouting.answers)
-                .map(|scouting| crate::ScoutAnswerAsk {
-                    group: scouting.group,
-                    port: scouting.port,
-                    interface: scouting.interface.clone(),
-                    ttl: scouting.ttl,
-                }),
-            // A build without it answers no Scout, as zenoh-pico's peer answers none.
-            #[cfg(not(feature = "scout-answer"))]
-            scout_answer: None,
-            // A document states no judge of received samples: the ABI that judges names one.
-            sample_judge: None,
             // Nor a table of peers: the ABI whose program names them hands it.
             peer_slots: None,
             #[cfg(feature = "transport-stats")]
@@ -621,6 +628,7 @@ impl PlannedOpen {
         };
         Ok(Self {
             config,
+            asks,
             limits: plan.session_limits,
             policy: plan.session_policy,
             session: plan.session,
@@ -1491,7 +1499,7 @@ pub(crate) mod tests {
     #[test]
     fn a_nodes_plan_that_states_a_namespace_opens_a_node_under_it() {
         let namespace = |open: &PlannedOpen| {
-            open.config
+            open.asks
                 .namespace
                 .as_ref()
                 .map(|ns| ns.as_str().to_owned())
@@ -1839,8 +1847,8 @@ pub(crate) mod tests {
         let config = &open.config;
         assert_eq!(config.whatami, WhatAmI::Client);
         assert_eq!(dial, ["tcp/127.0.0.1:7447", "tcp/127.0.0.1:7448"]);
-        assert_eq!(config.endpoints.count, 2);
-        assert_eq!(config.dial_set, DialSet::FirstAnswering);
+        assert_eq!(open.asks.endpoints.count, 2);
+        assert_eq!(open.asks.dial_set, DialSet::FirstAnswering);
         assert_eq!(config.persistence.connect, OpenRetry::Once);
         assert!(
             config.persistence.connect_required,
@@ -2307,8 +2315,9 @@ pub(crate) mod tests {
             looking(r#"{ mode: "client", zext: { policies: { "lookup-after-loss": "on" } } }"#);
         #[cfg(feature = "lookup-walk")]
         {
-            let once = once.expect("a plan this engine opens").config;
-            assert_eq!(once.endpoints.count, 0);
+            let once = once.expect("a plan this engine opens");
+            assert_eq!(once.asks.endpoints.count, 0);
+            let once = once.config;
             assert_eq!(once.max_faces, 0, "the walk's link is the dial role's");
             assert_eq!(
                 once.redial_ms, None,
@@ -2510,7 +2519,7 @@ pub(crate) mod tests {
     #[cfg(feature = "transport-compression")]
     #[test]
     fn the_documents_unicast_compression_is_the_sessions() {
-        let compression = |document| opened(document, Some("client"), ROUTER).config.compression;
+        let compression = |document| opened(document, Some("client"), ROUTER).asks.compression;
         assert_eq!(compression(r#"{ mode: "client" }"#), None);
         assert_eq!(
             compression(
@@ -2563,7 +2572,7 @@ pub(crate) mod tests {
     #[cfg(feature = "auth-usrpwd")]
     #[test]
     fn the_documents_usrpwd_credential_is_presented_by_the_sessions_links() {
-        let usrpwd = |document| opened(document, Some("client"), ROUTER).config.usrpwd;
+        let usrpwd = |document| opened(document, Some("client"), ROUTER).asks.usrpwd;
         assert!(usrpwd(r#"{ mode: "client" }"#).is_none());
         let stated = usrpwd(
             r#"{ mode: "client",
@@ -2603,7 +2612,7 @@ pub(crate) mod tests {
         use wz_auth::pubkey::rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
         use wz_auth::pubkey::rsa::RsaPublicKey;
 
-        let pubkey = |document: &str| opened(document, Some("client"), ROUTER).config.pubkey;
+        let pubkey = |document: &str| opened(document, Some("client"), ROUTER).asks.pubkey;
         assert!(pubkey(r#"{ mode: "client" }"#).is_none());
         let private = generate_keypair(512).expect("a 512-bit test key");
         let public = RsaPublicKey::from(&private)
@@ -2653,7 +2662,7 @@ pub(crate) mod tests {
                 choices(),
             )
         };
-        assert!(made(r#"{ mode: "client" }"#).is_ok_and(|open| open.config.compression.is_none()));
+        assert!(made(r#"{ mode: "client" }"#).is_ok_and(|open| open.asks.compression.is_none()));
         assert_eq!(
             made(
                 r#"{ mode: "client", transport: { unicast: { compression: { enabled: true } } } }"#
@@ -2858,7 +2867,7 @@ pub(crate) mod tests {
     fn the_documents_links_to_one_peer_are_the_sessions() {
         let max_links = |document| {
             opened(document, Some("client"), ROUTER)
-                .config
+                .asks
                 .max_links
                 .map(crate::SessionMaxLinks::get)
         };
@@ -2890,7 +2899,7 @@ pub(crate) mod tests {
                 .expect("a document the reader reads"),
                 choices(),
             )
-            .map(|open| open.config.max_links.map(crate::SessionMaxLinks::get))
+            .map(|open| open.asks.max_links.map(crate::SessionMaxLinks::get))
         };
         assert_eq!(
             made(bound),
@@ -2916,7 +2925,7 @@ pub(crate) mod tests {
         };
         assert!(
             made(r#"{ mode: "client", transport: { unicast: { max_links: 1 } } }"#)
-                .is_ok_and(|open| open.config.max_links.is_none())
+                .is_ok_and(|open| open.asks.max_links.is_none())
         );
         assert_eq!(
             made(r#"{ mode: "client", transport: { unicast: { max_links: 2 } } }"#).err(),
@@ -3049,7 +3058,7 @@ pub(crate) mod tests {
             let open = PlannedOpen::of(read.expect("a namespace this build carries"), choices())
                 .expect("a plan this engine opens");
             assert_eq!(
-                open.config.namespace.as_ref().map(|ns| ns.as_str()),
+                open.asks.namespace.as_ref().map(|ns| ns.as_str()),
                 Some("ns/a")
             );
         }
@@ -3060,7 +3069,7 @@ pub(crate) mod tests {
     #[test]
     fn a_document_with_no_namespace_opens_under_none() {
         let open = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
-        assert!(open.config.namespace.is_none());
+        assert!(open.asks.namespace.is_none());
     }
 
     #[cfg(feature = "listen")]
@@ -3078,7 +3087,7 @@ pub(crate) mod tests {
             ],
         );
         assert_eq!(dialling.config.whatami, WhatAmI::Peer);
-        assert_eq!(dialling.config.dial_set, DialSet::Every);
+        assert_eq!(dialling.asks.dial_set, DialSet::Every);
         assert_eq!(dialling.config.max_faces, 2.min(admitted));
 
         let (listening, _, listen) = opened_with_texts(
@@ -3194,7 +3203,7 @@ pub(crate) mod tests {
                 Some("peer"),
                 ROUTER,
             )
-            .config
+            .asks
             .scout_answer
         };
         assert_eq!(
@@ -3238,7 +3247,7 @@ pub(crate) mod tests {
             Some("peer"),
             ROUTER,
         );
-        assert!(open.config.scout_answer.is_none());
+        assert!(open.asks.scout_answer.is_none());
     }
 
     #[cfg(not(feature = "listen"))]
@@ -3473,7 +3482,7 @@ pub(crate) mod tests {
             Some("client"),
             ROUTER,
         )
-        .config
+        .asks
         .node_clock
         .expect("the ask the document makes");
         assert!(
@@ -3488,7 +3497,7 @@ pub(crate) mod tests {
         assert_eq!(ask.max_delta_ms, None);
 
         let unstated = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER)
-            .config
+            .asks
             .node_clock
             .expect("the ask of zenoh's default map");
         assert!(!unstated.enabled.get(WhatAmI::Client));
@@ -3504,7 +3513,7 @@ pub(crate) mod tests {
     fn a_documents_future_timestamp_drop_is_the_clock_ask() {
         let drops = |document: &str| {
             opened(document, Some("client"), ROUTER)
-                .config
+                .asks
                 .node_clock
                 .expect("the ask the document makes")
                 .drop_future_timestamp

@@ -558,9 +558,9 @@ pub unsafe extern "C" fn wz_capi_c_transport_event(
 /// `WZ_CAPI_C_LINK_EVENT_CLOSED` closes it; the bytes the session has not read are still read first.
 ///
 /// `Z_OK`; `Z_ENULL` for a NULL transport or cause; `Z_EINVAL` for a `struct_size` short of the
-/// struct or a kind no `WZ_CAPI_C_LINK_CAUSE_*` names; `WZ_CAPI_C_E_UNSUPPORTED` for a longer
-/// struct with a byte set past this build's; `WZ_CAPI_C_E_LINK_UNKNOWN` for a link the transport
-/// does not hold; `WZ_CAPI_C_E_LINK_CLOSED` for a link already closed and still held, whose cause
+/// struct or a kind no `WZ_CAPI_C_LINK_CAUSE_*` names; `WZ_CAPI_C_E_UNSUPPORTED` for a
+/// reserved byte set, and for a longer struct with a byte set past this build's;
+/// `WZ_CAPI_C_E_LINK_UNKNOWN` for a link the transport does not hold; `WZ_CAPI_C_E_LINK_CLOSED` for a link already closed and still held, whose cause
 /// is not taken.
 ///
 /// # Safety
@@ -582,6 +582,9 @@ pub unsafe extern "C" fn wz_capi_c_transport_failed(
             Ok(cause) => cause,
             Err(code) => return code,
         };
+        if cause.reserved != [0; 3] {
+            return WZ_CAPI_C_E_UNSUPPORTED;
+        }
         let Some(cause) = cause.cause() else {
             return Z_EINVAL;
         };
@@ -996,6 +999,14 @@ mod tests {
                 native: 0,
             };
             assert_eq!(wz_capi_c_transport_failed(loan, 99, &cause(77)), Z_EINVAL);
+            let reserved = wz_capi_c_link_cause_t {
+                reserved: [0, 0, 1],
+                ..cause(WZ_CAPI_C_LINK_CAUSE_RESET)
+            };
+            assert_eq!(
+                wz_capi_c_transport_failed(loan, 99, &reserved),
+                WZ_CAPI_C_E_UNSUPPORTED
+            );
             assert_eq!(
                 wz_capi_c_transport_failed(loan, 99, &cause(WZ_CAPI_C_LINK_CAUSE_RESET)),
                 WZ_CAPI_C_E_LINK_UNKNOWN

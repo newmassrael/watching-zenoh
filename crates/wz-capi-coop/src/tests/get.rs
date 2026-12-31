@@ -1785,7 +1785,12 @@ struct Owner {
 pub(super) unsafe fn owner_reply(_owner: *mut core::ffi::c_void, _reply: &ReplyRef<'_>) {}
 
 /// An owner's get's end: its tag kept on the owner.
-unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64, _end: wz_capi_port::GetOutcome) {
+unsafe fn owner_end(
+    owner: *mut core::ffi::c_void,
+    tag: u64,
+    _end: wz_capi_port::GetOutcome,
+    _: wz_capi_port::LegsLeft<'_>,
+) {
     // SAFETY: the owner is an `Owner` the test leaked.
     unsafe { &*owner.cast::<Owner>() }
         .ended
@@ -2593,9 +2598,12 @@ fn a_third_nodes_value_is_heard_within_a_round_on_one_thread() {
                 sim.config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        dial_set: crate::DialSet::Every,
                         lease_ms: 60_000,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        dial_set: crate::DialSet::Every,
+                        ..asks
                     })
                     .dial(hosts.map(|(at, _)| format!("tcp/{at}"))),
             );
@@ -3554,7 +3562,7 @@ fn a_tokens_get_of_a_build_without_them_is_refused_as_not_built() {
 }
 
 /// What a get whose callback is told its end saw ([`ReplyCallback::raw_told`]): the last end its
-/// engine noted, as `GetOutcome as usize + 1` (`0` for none), how many ends were noted, whether
+/// engine noted, as one past `GetOutcome::code` (`0` for none), how many ends were noted, whether
 /// one came after the callback's drop, and the drops.
 #[derive(Default)]
 pub(super) struct Told {
@@ -3566,10 +3574,11 @@ pub(super) struct Told {
 
 impl Told {
     pub(super) fn end(&self) -> Option<wz_capi_port::GetOutcome> {
-        use wz_capi_port::GetOutcome::{Answered, Cancelled, Closed, Refused, TimedOut};
-        [Answered, TimedOut, Cancelled, Closed, Refused]
+        use wz_capi_port::GetOutcome;
+        use GetOutcome::{Answered, Cancelled, Closed, Refused};
+        [Answered, GetOutcome::TIMED_OUT, Cancelled, Closed, Refused]
             .into_iter()
-            .find(|end| *end as usize + 1 == self.end.load(Ordering::SeqCst))
+            .find(|end| usize::from(end.code()) + 1 == self.end.load(Ordering::SeqCst))
     }
 
     pub(super) fn dropped(&self) -> bool {
@@ -3590,7 +3599,8 @@ unsafe fn told_end(context: *mut core::ffi::c_void, end: wz_capi_port::GetOutcom
     if told.dropped.load(Ordering::SeqCst) != 0 {
         told.after_drop.fetch_add(1, Ordering::SeqCst);
     }
-    told.end.store(end as usize + 1, Ordering::SeqCst);
+    told.end
+        .store(usize::from(end.code()) + 1, Ordering::SeqCst);
     told.ends.fetch_add(1, Ordering::SeqCst);
 }
 
@@ -3735,7 +3745,7 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
         let (issued, timed_out) = ask_told(&engine, "demo/g/silent", &opts, None);
         assert_eq!(issued, Ok(1));
         sim.steps_with_time(&engine, 10, "the deadline", || timed_out.dropped());
-        assert_eq!(timed_out.end(), Some(GetOutcome::TimedOut));
+        assert_eq!(timed_out.end(), Some(GetOutcome::TIMED_OUT));
 
         let token = CancellationToken::new().expect("a token place is free");
         let (issued, cancelled) = ask_told(&engine, "demo/g/silent", &remote_get(), under(&token));

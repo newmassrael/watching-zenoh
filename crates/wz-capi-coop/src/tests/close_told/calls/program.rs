@@ -23,7 +23,7 @@ use super::super::super::sim::{
     Sim, SimStream, SimTcpDial, SimUdpSocket, SESSION_HOST, STAND_IN_AT,
 };
 use super::super::super::{app_links, CatchAll, ROUTER_ZID};
-use super::{scene, told_over, up, Act, Call, Over, STEPS};
+use super::{of_one_link, scene, told_over, up, Act, Call, Over, STEPS};
 
 /// What the program carries a session's one link over: the world's stream or its datagrams.
 enum Wire {
@@ -112,7 +112,7 @@ const QUEUE: usize = 128 * 1024;
 
 /// `act` on the scene of a session over `over`, one of the program's links.
 pub(super) fn on_scene<A: Act>(sim: &Sim, over: Over, act: A) -> A::Out {
-    let config = sim.config();
+    let config = of_one_link(sim);
     let (router, kind) = if matches!(over, Over::ProgramDatagrams) {
         (sim.stand_in(CatchAll::Held), "udp")
     } else {
@@ -187,4 +187,67 @@ fn a_declaration_beside_a_close() {
 #[test]
 fn a_token_beside_a_close() {
     told_what_became_of_it(Call::Token);
+}
+
+#[test]
+fn a_keys_declaration_beside_a_close() {
+    told_what_became_of_it(Call::Key);
+}
+
+#[test]
+fn a_retraction_beside_a_close() {
+    told_what_became_of_it(Call::Retraction);
+}
+
+#[test]
+fn a_queriers_get_beside_a_close() {
+    told_what_became_of_it(Call::QueriersGet);
+}
+
+#[test]
+fn a_queryable_beside_a_close() {
+    told_what_became_of_it(Call::Queryable);
+}
+
+#[test]
+fn a_write_filter_beside_a_close() {
+    told_what_became_of_it(Call::WriteFilter);
+}
+
+#[test]
+fn a_liveliness_subscriber_beside_a_close() {
+    told_what_became_of_it(Call::LivelinessSubscriber);
+}
+
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_matching_listener_beside_a_close() {
+    told_what_became_of_it(Call::MatchingListener);
+}
+
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_get_of_the_tokens_beside_a_close() {
+    told_what_became_of_it(Call::TokensGet);
+}
+
+#[test]
+fn a_redeclaration_beside_a_close() {
+    told_what_became_of_it(Call::Redeclaration);
+}
+
+#[test]
+fn a_redeclaration_of_all_beside_a_close() {
+    told_what_became_of_it(Call::RedeclarationOfAll);
+}
+
+#[cfg(feature = "entity-change")]
+#[test]
+fn a_change_beside_a_close() {
+    told_what_became_of_it(Call::Change);
+}
+
+#[test]
+fn a_keys_release_beside_a_close() {
+    told_what_became_of_it(Call::KeyRelease);
 }

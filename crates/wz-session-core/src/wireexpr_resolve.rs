@@ -380,6 +380,9 @@ struct PeerHalf<'a, P: Storage> {
     /// not hold. Not read otherwise, so an id a peer never declared reads as nothing.
     #[cfg(feature = "static-key-ids")]
     key_table: bool,
+    /// The keys an entity the peer declares is taken on, once its key is resolved
+    /// ([`MappingSpaces::of_declarations`]).
+    declared: crate::key_gate::DeclaredKeys<'a>,
 }
 
 impl<P: Storage> Clone for PeerHalf<'_, P> {
@@ -401,6 +404,7 @@ impl<'a, P: Storage> PeerHalf<'a, P> {
             reads_shared: crate::driver_loop::DictionaryRead::Unread,
             #[cfg(feature = "static-key-ids")]
             key_table: false,
+            declared: crate::key_gate::DeclaredKeys::EVERY,
         }
     }
 
@@ -965,6 +969,23 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
         #[cfg(not(feature = "shared-key-ids"))]
         let this = self;
         this
+    }
+
+    /// This pair as the entity a peer declares is read over it ([`Self::in_declarations`]), taken on
+    /// the keys `declared` admits, which its session's gate holds
+    /// ([`crate::key_gate::KeyGate::declared_keys`]).
+    #[inline(always)]
+    pub fn of_declarations(self, declared: crate::key_gate::DeclaredKeys<'a>) -> Self {
+        let mut this = self.in_declarations();
+        this.0.half.declared = declared;
+        this
+    }
+
+    /// The keys an entity declared over this pair is taken on: every key unless
+    /// [`Self::of_declarations`] said which.
+    #[inline(always)]
+    pub fn declared_keys(&self) -> crate::key_gate::DeclaredKeys<'a> {
+        self.0.half.declared
     }
 
     /// No list of key ids in this build: the pair as it is.
@@ -1645,7 +1666,17 @@ impl<'f> ViewedParts<'f> {
     }
 
     /// The parts of `key`, a key said whole.
-    #[cfg(any(wz_asked_requests, wz_asked_replies))]
+    #[cfg(any(
+        wz_asked_requests,
+        wz_asked_replies,
+        all(
+            feature = "storage-profile",
+            feature = "codec-push",
+            feature = "rx-push",
+            any(feature = "pubsub-put", feature = "pubsub-delete")
+        ),
+        all(feature = "storage-profile", feature = "codec-response"),
+    ))]
     pub(crate) fn whole(key: &'f str) -> Self {
         Self {
             id: 0,

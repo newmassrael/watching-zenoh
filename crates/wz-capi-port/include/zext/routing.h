@@ -69,13 +69,15 @@ typedef uint8_t zext_get_end_t;
 /* How a get's destination no link reaches is asked (the fallback member of
  * zext_get_options_t): by nobody (0), or of each multicast group whose
  * members include the destination, its replies and final alone taken. Since
- * revision @abi-revision(close-keep-open-refuse-pending). */
-#define ZEXT_GET_FALLBACK_NONE ((uint8_t)0)
-#define ZEXT_GET_FALLBACK_GROUP ((uint8_t)1)
+ * revision @abi-revision(close-keep-open-refuse-pending); their type, which is
+ * not a write's fallback, since revision @abi-revision(constant-types). */
+typedef uint8_t zext_get_fallback_t;
+#define ZEXT_GET_FALLBACK_NONE ((zext_get_fallback_t)0)
+#define ZEXT_GET_FALLBACK_GROUP ((zext_get_fallback_t)1)
 /* As ZEXT_GET_FALLBACK_GROUP, the replies and finals of every member of
  * those groups taken, the destination's among them. Since revision
  * @abi-revision(get-fallback-every-member). */
-#define ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER ((uint8_t)2)
+#define ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER ((zext_get_fallback_t)2)
 
 /* Where a liveliness token stands (zext_liveliness_token_state_t::phase). */
 typedef uint8_t zext_token_phase_t;
@@ -432,7 +434,7 @@ typedef struct zext_get_options_t {
   zext_link_set_t links;
   zext_get_end_fn *ended;
   const z_id_t *destination;
-  uint8_t fallback;
+  zext_get_fallback_t fallback;
   uint8_t reserved[7];
   zext_link_report_t *report;
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -469,7 +471,7 @@ typedef struct zext_liveliness_get_options_t {
 #endif
   zext_get_end_fn *ended;
   const z_id_t *destination;
-  uint8_t fallback;
+  zext_get_fallback_t fallback;
   uint8_t reserved[7];
   zext_link_set_t links;
 } zext_liveliness_get_options_t;
@@ -486,7 +488,7 @@ typedef struct zext_subscriber_options_t {
 #endif
   zext_link_set_t links;
   /* Past the base, since revision @abi-revision(entity-link-rules): */
-  uint8_t link_rule;        /* ZEXT_LINK_RULE_* bits; zero: as before */
+  zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
   uint8_t reserved_rule[7]; /* zero */
 } zext_subscriber_options_t;
 
@@ -498,7 +500,7 @@ typedef struct zext_queryable_options_t {
 #endif
   zext_link_set_t links;
   /* Past the base, since revision @abi-revision(entity-link-rules): */
-  uint8_t link_rule;        /* ZEXT_LINK_RULE_* bits; zero: as before */
+  zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
   uint8_t reserved_rule[7]; /* zero */
 } zext_queryable_options_t;
 
@@ -510,7 +512,7 @@ typedef struct zext_querier_options_t {
 #endif
   zext_link_set_t links;
   /* Past the base, since revision @abi-revision(entity-link-rules): */
-  uint8_t link_rule;        /* ZEXT_LINK_RULE_* bits; zero: as before */
+  zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
   uint8_t reserved_rule[7]; /* zero */
 } zext_querier_options_t;
 
@@ -522,7 +524,7 @@ typedef struct zext_liveliness_token_options_t {
 #endif
   zext_link_set_t links;
   /* Past the base, since revision @abi-revision(every-link): */
-  uint8_t link_rule;        /* ZEXT_LINK_RULE_* bits; zero: as before */
+  zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
   uint8_t reserved_rule[7]; /* zero */
 } zext_liveliness_token_options_t;
 
@@ -647,10 +649,21 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_keyexpr(
  * cells in the kind order of the ZEXT_ENTITY_* values, into the members, each
  * an entity's row; and the entity rows, ascending by kind and then key, each
  * declared once. A session whose key-set policy resolves closed takes a
- * peer's message, a key a peer declares, a reply and a local declaration only
- * as the set admits them: a declaration on a key outside the set answers
+ * peer's message, a peer's declaration, a reply and a local declaration only
+ * as the set admits them: a local declaration on a key outside the set answers
  * ZEXT_ERR_KEY_OUTSIDE_SET, one in a role the set does not declare on its key
  * ZEXT_ERR_KEY_ROLE_UNDECLARED. A closed session handed no set takes no key.
+ * A peer's subscriber, queryable or token is taken where its key expression
+ * meets a key of the set, or a key made of one as below. One that meets none
+ * could reach nothing of the session: it takes no room, reaches no publisher
+ * or querier, and is told to no listener.
+ * An advanced publisher or subscriber is admitted by the row of its own key
+ * alone: what the library declares beside it, a cache's queryable, a token or
+ * what a heartbeat is sent and heard on, stands on a key made of that one,
+ * <key>/@adv/..., which holds ids no set can state ahead, and is not asked of
+ * the set. A peer's message on such a key, an advanced publisher's heartbeat,
+ * is taken where <key> is a key of the set, and reaches the subscribers whose
+ * keys match it. A set that states such a key as well means the same.
  * Sized: the whole struct is its base. An entity's row is 4 bytes and stays so.
  * Requires: key-set-closed. Stable. */
 typedef struct zext_key_set_entity_t {
@@ -777,9 +790,11 @@ zext_liveliness_token_redeclare(const z_loaned_liveliness_token_t *token);
  * and changed in place, in a build with the entity-settings capability. The
  * entity keeps its id, its callback and its key. Stable; off by default. */
 
-/* The bits of zext_entity_settings_t::stated. */
-#define ZEXT_ENTITY_SETTINGS_COMPLETE ((uint32_t)1u << 0)
-#define ZEXT_ENTITY_SETTINGS_ORIGIN ((uint32_t)1u << 1)
+/* The bits of zext_entity_settings_t::stated; their type since revision
+ * @abi-revision(constant-types). */
+typedef uint32_t zext_entity_settings_stated_t;
+#define ZEXT_ENTITY_SETTINGS_COMPLETE ((zext_entity_settings_stated_t)1u << 0)
+#define ZEXT_ENTITY_SETTINGS_ORIGIN ((zext_entity_settings_stated_t)1u << 1)
 
 /* A subscriber's or a queryable's settings. A struct the library writes and
  * reads, under the SIZED STRUCTS rule, since revision
@@ -787,7 +802,8 @@ zext_liveliness_token_redeclare(const z_loaned_liveliness_token_t *token);
  * each; the reserved members are zero. */
 typedef struct zext_entity_settings_t {
   size_t struct_size;     /* set by the program */
-  uint32_t stated;        /* ZEXT_ENTITY_SETTINGS_* of the members it holds */
+  zext_entity_settings_stated_t stated; /* ZEXT_ENTITY_SETTINGS_* of the
+                                           members it holds */
   uint8_t complete;       /* a queryable's: whether it answers for the
                              whole of its key */
   uint8_t allowed_origin; /* a z_locality_t value */
@@ -851,10 +867,19 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * rest, whichever is cheaper than the whole key). Two nodes tell each other in
  * the handshake which dictionary they hold, and read and name keys by it where
  * it is the same; a link to a peer that told of another is of the declared
- * form, but over a link that may lose a message, where every key goes whole. A peer that tells of none, another library's or an earlier build's, is
- * read and named to as its endpoint's form says: shared is the deployment's
- * word that the peer holds the dictionary, which stands until the peer declares
- * another key under one of its ids. Such a peer is sent the declaration of an
+ * form, but over a link that may lose a message, where every key goes whole.
+ *
+ * The key-wire form says how the session names what it sends, and nothing of
+ * how it reads. Of a peer that tells of none, another library's or an earlier
+ * build's, an id it did not declare is read in the dictionary under every form,
+ * over a link and in a group, until the peer declares another key under one of
+ * the ids. Where a message of the peer's was lost before it named a key by an
+ * id, as over a datagram's link or in a group one may be, the declaration of the
+ * id may be what was lost: the id is read there only where the deployment says
+ * that the peer holds the dictionary, by shared for its endpoint or among
+ * zext/key-ids/holders, below.
+ *
+ * Under shared such a peer is sent the declaration of an
  * entry once, before the first message that names a key by it, and of no other
  * key: z_declare_keyexpr succeeds, and a key the dictionary does not name goes
  * whole, as one whose entry the link has no room to declare does. Over a link
@@ -867,9 +892,9 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * declared is upstream's form there too: a declaration lost leaves the peer
  * without the key of its id until the link ends.
  *
- * State declared for the endpoint of a peer that numbers its own keys: a
- * declaration of its lost on the way cannot be told from one it did not need
- * to send, and its id would name the dictionary's key. A count of 0 takes back
+ * State declared, the default, for the endpoint of a peer that numbers its own
+ * keys: under shared a declaration of its lost on the way is taken for one it
+ * did not need to send, and its id names the dictionary's key. A count of 0 takes back
  * a dictionary handed before. The config's document may state the same as
  * zext/key-ids (zext_config_apply_document): a dictionary handed here replaces
  * the document's, a form stated for an endpoint here replaces the document's

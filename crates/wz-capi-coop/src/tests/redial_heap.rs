@@ -14,7 +14,8 @@
 //! over the host's links, whose arena reservations are their subject.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use std::backtrace::Backtrace;
+use std::cell::{Cell, RefCell};
 #[cfg(wz_link_pipeline)]
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -53,6 +54,8 @@ thread_local! {
     static GIVEN: Cell<Option<usize>> = const { Cell::new(None) };
     /// The longest block the thread took while it counted.
     static LONGEST: Cell<usize> = const { Cell::new(0) };
+    /// The stack that asked for the allocation [`refused_at`] refused last on the thread.
+    static ASKED_BY: RefCell<Option<Backtrace>> = const { RefCell::new(None) };
 }
 
 #[cfg(wz_link_pipeline)]
@@ -141,13 +144,21 @@ impl Counting {
         if !COUNTING.try_with(Cell::get).unwrap_or(false) {
             return false;
         }
-        GIVEN
+        let refuses = GIVEN
             .try_with(|given| {
                 let left = given.get();
                 given.set(left.and_then(|left| left.checked_sub(1)));
                 left == Some(0)
             })
-            .unwrap_or(false)
+            .unwrap_or(false);
+        if refuses {
+            // Its own allocations are no part of what is counted; its names are read only where a
+            // test tells them ([`TellsTheRefused`]).
+            uncounted(|| {
+                ASKED_BY.with(|asked| *asked.borrow_mut() = Some(Backtrace::force_capture()))
+            });
+        }
+        refuses
     }
 
     /// Whether the heap refuses an allocation of `layout` on this thread now: the one
@@ -335,14 +346,45 @@ pub(crate) fn refusal_owed() -> bool {
 /// a caller that counts `given` up from 0 until it was not reached has met each allocation of
 /// `f` refused alone. One an infallible door asks for ends the test's program.
 #[cfg(any(
-    feature = "link-dispatch",
     feature = "tls-mbedtls",
-    feature = "tls-rustls"
+    feature = "tls-rustls",
+    all(feature = "link-dispatch", any(feature = "open-plan", wz_owners))
 ))]
 pub(crate) fn refused_at(given: usize, f: impl FnOnce()) -> (i64, bool) {
+    ASKED_BY.with(RefCell::take);
+    let _tells = TellsTheRefused(given);
     GIVEN.with(|left| left.set(Some(given)));
     let held = held_after(f);
     (held, GIVEN.with(Cell::take).is_none())
+}
+
+/// Tells, where the test fails inside a [`refused_at`], which allocation was refused and the stack
+/// that asked for it.
+#[cfg(any(
+    feature = "tls-mbedtls",
+    feature = "tls-rustls",
+    all(feature = "link-dispatch", any(feature = "open-plan", wz_owners))
+))]
+struct TellsTheRefused(usize);
+
+#[cfg(any(
+    feature = "tls-mbedtls",
+    feature = "tls-rustls",
+    all(feature = "link-dispatch", any(feature = "open-plan", wz_owners))
+))]
+impl Drop for TellsTheRefused {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            COUNTING.with(|on| on.set(false));
+            match ASKED_BY.with(RefCell::take) {
+                Some(asked) => eprintln!(
+                    "the allocation after {} was refused, asked by\n{asked}",
+                    self.0
+                ),
+                None => eprintln!("the allocation after {} was not reached", self.0),
+            }
+        }
+    }
 }
 
 /// What `f` returns, none of what it allocates refused by a [`refused_at`] around it: what a test
@@ -831,6 +873,7 @@ fn a_watch_of_face_rows_without_the_plane_is_refused_with_nothing_allocated() {
 /// keeps its texts in a form of its own hands an open.
 struct Written {
     config: CoopConfig,
+    asks: crate::OpenAsks,
     dial: &'static [&'static str],
 }
 
@@ -844,7 +887,14 @@ impl OpenSource for Written {
             *row = RowText::of(text);
         }
         let mut config = core::mem::MaybeUninit::uninit();
-        open(OpenInput::of(self.config, &mut config, &limits, rows, &[]))
+        open(OpenInput::of(
+            self.config,
+            self.asks,
+            &mut config,
+            &limits,
+            rows,
+            &[],
+        ))
     }
 }
 
@@ -1025,9 +1075,9 @@ fn open_counted(source: impl OpenSource) -> u64 {
 /// the open after it.
 #[test]
 fn an_open_whose_source_writes_the_texts_allocates_nothing_for_each_endpoint() {
-    let written = |dial: &'static [&'static str]| Written {
-        config: client_config().into_config(),
-        dial,
+    let written = |dial: &'static [&'static str]| {
+        let (config, asks) = client_config().into_parts();
+        Written { config, asks, dial }
     };
     let (one, three) = (written(ONE), written(THREE));
     assert_eq!(

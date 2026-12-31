@@ -520,9 +520,10 @@ zext_internal_channel_reply_check(const zext_owned_channel_reply_t *channel);
 
 /* The numbers zext_object_pool_get_kind reports one pool by: each kind of
  * object the program holds keeps its number in every build (a number between
- * them is a kind whose objects take no slot), and after the kinds comes the
- * payload arena, the last number (ZEXT_OBJECT_POOL_KINDS - 1). Typed as the
- * function's kind parameter, size_t. */
+ * them is a kind whose objects take no slot), and the payload arena keeps 24
+ * in every version. A kind a later version adds takes a number from 25 on:
+ * ZEXT_OBJECT_POOL_KINDS is how many numbers this header knows, and may grow.
+ * Typed as the function's kind parameter, size_t. */
 #define ZEXT_OBJECT_POOL_KIND_SESSION ((size_t)0)
 #define ZEXT_OBJECT_POOL_KIND_SAMPLE ((size_t)6)
 #define ZEXT_OBJECT_POOL_KIND_REPLY ((size_t)7)
@@ -884,7 +885,8 @@ typedef void ZEXT_CALL zext_history_release_fn(void *bytes, void *context);
 
 /* Bytes a program lends a history, and how they come back: a bundle of the
  * advanced options, with no struct_size of its own. 40 bytes on a 64-bit
- * target, 24 on a 32-bit one. */
+ * target, 24 on a 32-bit one, and stays so: it lies inside both options, so a
+ * later member takes reserved bytes or is one of theirs. */
 typedef struct zext_history_storage_t {
   void *bytes; /* the first byte, on ZEXT_HISTORY_STORAGE_ALIGN; NULL: none */
   size_t len;  /* how many bytes */
@@ -973,10 +975,10 @@ ZEXT_API void ZEXT_CALL zext_advanced_publisher_options_default(
  *
  * Z_OK; what ze_declare_advanced_publisher answers; Z_EINVAL for an ext
  * whose struct_size is short of the struct, a storage with no bytes and
- * another member set, an unknown overflow, a reserved byte set, bytes off
+ * another member set, an unknown overflow, bytes off
  * their alignment or too few, or options with no cache, lent bytes or a
  * link_history_ms; ZEXT_ERR_UNSUPPORTED for a longer ext with a member this
- * build lacks, a reserved byte of the gate set, or a gate the library keeps
+ * build lacks, a reserved byte set, or a gate the library keeps
  * none of; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a gate past the
  * session's table of gated publishers. publisher is null on every path that
  * declares nothing. The links that stand at the declaration are not gated;
@@ -1107,10 +1109,10 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  *
  * Z_OK; what ze_declare_advanced_subscriber answers; Z_EINVAL for an ext
  * whose struct_size is short of the struct, a storage with no bytes and
- * another member set, an unknown overflow, a reserved byte set, bytes off
+ * another member set, an unknown overflow, bytes off
  * their alignment or too few, or link_history with options that ask no
  * history; ZEXT_ERR_UNSUPPORTED for a longer ext with a member this build
- * lacks, a reserved byte of the gate set, or link_history in a build without
+ * lacks, a reserved byte set, or link_history in a build without
  * link-history-gate. The callback is consumed on every path, a NULL
  * subscriber's too.
  * Requires: the advanced-lent-storage capability and
@@ -1275,7 +1277,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_scout_in(z_moved_config_t *config,
 #define ZEXT_CONFIG_PLAN_VIOLATIONS ((size_t)10)
 #define ZEXT_LIMIT_ID_BYTES ((size_t)48)
 
-/* A limit that refuses the open of a config. */
+/* A limit that refuses the open of a config. Its size and the two numbers
+ * above are fixed with this header, as a plan holds an array of it: what more
+ * is to be said takes a member at the end of zext_config_plan_t. */
 typedef struct zext_limit_violation_t {
   char limit[ZEXT_LIMIT_ID_BYTES]; /* its id, MAX_FACES or the like, and NUL */
   size_t stated;                   /* what the config states */

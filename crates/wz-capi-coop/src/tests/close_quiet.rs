@@ -73,8 +73,11 @@ fn behind_under(
                 client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(0xa1),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xa1),
+                        ..asks
                     })
                     .listen(vec![format!("tcp/{LISTENS_AT}")]),
             );
@@ -688,8 +691,11 @@ fn a_question_of_the_close_reaches_no_queryable_and_waits_for_none() {
         let listens = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![format!("tcp/{LISTENS_AT}")]);
         let mut policy = crate::engine::resolve_policy(&listens);
@@ -701,8 +707,11 @@ fn a_question_of_the_close_reaches_no_queryable_and_waits_for_none() {
         let dials = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xc1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc1),
+                ..asks
             })
             .dial(vec![format!("tcp/{LISTENS_AT}")]);
         let peer = sim.open_ip_on(PEER_HOST, dials);

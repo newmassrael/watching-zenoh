@@ -125,10 +125,13 @@ fn a_ws_listener_s_read_waits_past_a_look_between_puts() {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 idle_wait_ms: BOUND_MS,
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec!["ws/127.0.0.1:0".to_owned()]),
     ));
@@ -139,9 +142,12 @@ fn a_ws_listener_s_read_waits_past_a_look_between_puts() {
     let client = Stepped::new(open_on(
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xc1),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc1),
+                ..asks
             })
             .dial(vec![endpoint]),
     ));

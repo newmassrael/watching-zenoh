@@ -9,13 +9,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use wz_capi_port::{FilterId, QueryRow, ReadTaskStartRefused, SessionDrive};
+use wz_capi_port::{ReadTaskStartRefused, SessionDrive};
 use wz_host_sync::model::scope;
 use wz_host_sync::{Mutex, Parker};
 use wz_platform::os;
 
 use super::super::super::sim::{in_one_order, SetClock, Sim};
-use super::{on_scene, Act, Call, Over, Scene, Told};
+use super::{on_scene, Act, Call, Names, Over, Scene, Told, CALLS};
 use crate::engine::ReaderBody;
 use crate::{CoopLinks, Session};
 
@@ -59,27 +59,25 @@ impl<L: CoopLinks + 'static> ReadTask<L> {
 fn by_door<L: CoopLinks + 'static>(
     engine: &Session<L, SetClock>,
     call: Call,
-    publisher: FilterId,
-    query: QueryRow,
+    names: Names,
 ) -> Told {
     if engine.life().is_closed() {
         return Told::Closed;
     }
-    call.make(engine, publisher, query)
+    call.make(engine, names)
 }
 
 /// [`by_door`], and where it was told of the close, every call of its thread after it, each told so.
 fn by_door_and_after<L: CoopLinks + 'static>(
     engine: &Session<L, SetClock>,
     call: Call,
-    publisher: FilterId,
-    query: QueryRow,
+    names: Names,
 ) -> Told {
-    let told = by_door(engine, call, publisher, query);
+    let told = by_door(engine, call, names);
     if told == Told::Closed {
-        for after in CALLS {
+        for &after in CALLS {
             assert_eq!(
-                by_door(engine, after, publisher, query),
+                by_door(engine, after, names),
                 Told::Closed,
                 "{after:?} behind {call:?}, which was told of the close"
             );
@@ -100,6 +98,10 @@ enum Stands {
     /// A put of another thread stands after so many steps, the call is made behind it, the close is
     /// called once the call ended or waits, and the put goes on once the close waits too.
     BehindAPut(usize),
+    /// The call stands after so many steps while the close goes on to its mark of the session, goes
+    /// on for so many more, stands again as the close tells the links their end, and goes on once the
+    /// close waits for it.
+    AcrossTheMark(usize, usize),
 }
 
 /// How long a call that stands beside a put does not go on at all: past every wait of the close
@@ -109,6 +111,23 @@ const STILL_NS: u64 = 3_600_000_000_000;
 /// How long a put a call is made behind does not go on: until the close waits, and short of any
 /// bound of its wait.
 const HOLDS_NS: u64 = 10_000_000;
+
+/// The calling thread stands here behind each that goes on or stood before it.
+fn stands_behind() {
+    wz_host_sync::model::stand_back_after(0, 0);
+    wz_host_sync::model::switch_point();
+}
+
+/// Whether `call` calls its program's callback as it is made: a listener told that it matches.
+fn calls_back(call: Call) -> bool {
+    #[cfg(feature = "key-matching-listener")]
+    return matches!(call, Call::MatchingListener);
+    #[cfg(not(feature = "key-matching-listener"))]
+    {
+        let _ = call;
+        false
+    }
+}
 
 /// `call` and a close in the order `stands` names: whether the thread that stands first did, and
 /// whether the close stood, or, behind a put, began before the call was answered.
@@ -126,14 +145,13 @@ impl Act for InOrder {
     type Out = (bool, bool);
 
     fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, over: Over) -> (bool, bool) {
-        use wz_host_sync::model::{stand_back_after, stood_back};
+        use wz_host_sync::model::{stand_back_after, stand_back_again_after, stood_back};
 
         let Self { call, stands } = self;
         let Scene {
             router,
             engine,
-            publisher,
-            query,
+            names,
         } = scene;
         let read = matches!(over, Over::TcpRead).then(|| ReadTask::started(&engine));
         let before = router.seen(|seen| (call.heard(seen), seen.pushes));
@@ -141,10 +159,13 @@ impl Act for InOrder {
         sim.waits_sleep();
         // A call the close goes on past stands until the close waits for it alone.
         let (first, steps, still_ns) = match stands {
-            // A read task reads on through that time, wait after wait.
-            Stands::BesideAPut(steps) if matches!(over, Over::TcpRead) => (call, steps, HOLDS_NS),
+            // A read task reads on through that time, wait after wait, and a close waits as long for
+            // a call of the program's callback.
+            Stands::BesideAPut(steps) if matches!(over, Over::TcpRead) || calls_back(call) => {
+                (call, steps, HOLDS_NS)
+            }
             Stands::BesideAPut(steps) => (call, steps, STILL_NS),
-            Stands::AmidTheClose(steps, _) => (call, steps, 0),
+            Stands::AmidTheClose(steps, _) | Stands::AcrossTheMark(steps, _) => (call, steps, 0),
             Stands::BehindAPut(steps) => (Call::Put, steps, HOLDS_NS),
         };
         let began = AtomicBool::new(false);
@@ -152,18 +173,17 @@ impl Act for InOrder {
             scope(|threads| {
                 let beside = threads.spawn(|| {
                     stand_back_after(steps, still_ns);
-                    let told = by_door_and_after(&engine, first, publisher, query);
+                    if let Stands::AcrossTheMark(_, more) = stands {
+                        stand_back_again_after(more, 0);
+                    }
+                    let told = by_door_and_after(&engine, first, names);
                     (told, stood_back())
                 });
-                let stands_behind = || {
-                    stand_back_after(0, 0);
-                    wz_host_sync::model::switch_point();
-                };
                 let (other, closed) = match stands {
                     Stands::BesideAPut(_) => {
-                        let other = threads.spawn(|| by_door(&engine, Call::Put, publisher, query));
+                        let other = threads.spawn(|| by_door(&engine, Call::Put, names));
                         let other = other.join();
-                        assert_eq!(other, Told::Taken, "CONTROL: the session stands");
+                        assert_ne!(other, Told::Closed, "CONTROL: the session stands");
                         SessionDrive::close(&*engine);
                         (Some(other), stood_back())
                     }
@@ -173,9 +193,15 @@ impl Act for InOrder {
                         SessionDrive::close(&*engine);
                         (None, stood_back())
                     }
+                    Stands::AcrossTheMark(..) => {
+                        (engine.takes.close_marked).set(Box::new(|_| stands_behind()));
+                        stands_behind();
+                        SessionDrive::close(&*engine);
+                        (None, stood_back())
+                    }
                     Stands::BehindAPut(_) => {
                         let other = threads.spawn(|| {
-                            let told = by_door_and_after(&engine, call, publisher, query);
+                            let told = by_door_and_after(&engine, call, names);
                             (told, began.load(Ordering::Relaxed))
                         });
                         stands_behind();
@@ -203,6 +229,7 @@ impl Act for InOrder {
         };
         sim.turns_to_rest();
         let after = router.seen(|seen| (call.heard(seen), seen.pushes));
+        call.judge_room(over, told, put.unwrap_or(Told::Taken));
         let taken = |told| usize::from(told == Told::Taken);
         let puts = put.map_or(0, taken);
         let expected = if matches!(call, Call::Put | Call::Delete | Call::PublishersPut) {
@@ -219,17 +246,6 @@ impl Act for InOrder {
     }
 }
 
-/// The calls whose orders with a close are named here.
-const CALLS: [Call; 7] = [
-    Call::Put,
-    Call::Delete,
-    Call::PublishersPut,
-    Call::Get,
-    Call::Reply,
-    Call::Subscriber,
-    Call::Token,
-];
-
 /// The forms of a session the named orders are walked over.
 const FORMS: &[Over] = &[
     Over::Tcp,
@@ -243,7 +259,7 @@ const FORMS: &[Over] = &[
 /// `walk` of each call over each form.
 fn each_form(walk: impl Fn(Over, Call)) {
     for over in FORMS {
-        CALLS.into_iter().for_each(|call| walk(*over, call));
+        CALLS.iter().for_each(|&call| walk(*over, call));
     }
 }
 
@@ -302,7 +318,7 @@ fn a_call_that_ends_amid_the_close_of_the_programs_datagrams_is_heard_or_told_of
 /// Each call of a session over `over` that goes on to its end amid the close, wherever it stands and
 /// at every `stride`th step of the close.
 fn amid_its_close(over: Over, stride: usize) {
-    for call in CALLS {
+    for &call in CALLS {
         for at in 0.. {
             let mut stood = false;
             for close_at in (at % stride..).step_by(stride) {
@@ -339,4 +355,35 @@ fn a_call_behind_a_put_the_close_overtakes_is_heard_or_told_of_it() {
             "CONTROL: {call:?} over {over:?} waited behind the put"
         );
     });
+}
+
+/// How many steps of a put lie between two at which it stands across the close's mark: fewer than one
+/// hold of its link's place takes.
+const HOLD_STRIDE: usize = 3;
+
+/// The program's links, whose place a put may hold as the close ends them.
+const PROGRAMS: [Over; 2] = [Over::ProgramDatagrams, Over::Program];
+
+/// A put that holds its link's place as the close ends the link is heard or told of the close,
+/// wherever it stands as the close marks the session and wherever as the link ends: what it writes
+/// there waits for the drive thread's step, and the close makes the last. Turned red by an end the
+/// holder of the place writes on its own thread, where the program takes nothing
+/// (`wz_runtime_coop::faces`, `close_held`), in a build whose links keep no batch the program did not
+/// take (`tx-lend-only`).
+#[test]
+fn a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close() {
+    for over in PROGRAMS {
+        let mut stood = 0;
+        // Each of the two is walked a stride at a time, the second from another step for each first.
+        for (nth, at) in (0..).step_by(HOLD_STRIDE).enumerate() {
+            let across = |more| made_in_order(over, Call::Put, Stands::AcrossTheMark(at, more)).0;
+            let steps = (nth % HOLD_STRIDE..).step_by(HOLD_STRIDE);
+            let stands = steps.take_while(|more| across(*more)).count();
+            stood += stands;
+            if stands == 0 && !across(0) {
+                break;
+            }
+        }
+        assert!(stood > 0, "CONTROL: a put over {over:?} stood");
+    }
 }

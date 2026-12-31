@@ -73,10 +73,10 @@ fn link(sim: &Sim, whatami: WhatAmI, value: OpenInitialSn) {
         world_listener_under(sim, SESSION_HOST, |_| {}, |config| under(config, value));
     let _listener = sim.hand(listener);
     let config = client_config()
-        .with(|config| CoopConfig {
+        .with(|config| CoopConfig { whatami, ..config })
+        .asking(|asks| crate::OpenAsks {
             zid: config_zid(0xc1),
-            whatami,
-            ..config
+            ..asks
         })
         .dial(vec![at]);
     let policy = under(&config, value);

@@ -1511,6 +1511,45 @@ fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
     );
 }
 
+/// A message whose link answers its question of room that it is gone is the link's loss, once, and no
+/// frame is: none is built for it, and the link is closed to the next message, which is lost as it is.
+/// Turned red by a push so answered that is counted sent (`SessionLinkActions::answer_push`).
+#[cfg(all(feature = "link-loss-count", feature = "codec-push", wz_emits_bytes))]
+#[test]
+fn a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame() {
+    struct Gone;
+    impl BoxedLinkDriver for Gone {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            panic!("no frame is built for a link that is gone")
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close(&self, _: crate::link::CloseWait) {}
+
+        fn wait_for_room_for(
+            &self,
+            _class: Reliability,
+            _priority: crate::qos::Priority,
+            _wait: crate::link::RoomWait,
+        ) -> crate::link::RoomAnswer {
+            crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone)
+        }
+    }
+
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(Gone);
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+            .expect("the heap has room");
+    actions.enter_established();
+    for lost in [1, 2] {
+        assert!(actions.send_push_literal("a/b", b"x", true).is_err());
+        assert!(!actions.link.tx.transport_available.is_open());
+        assert_eq!(actions.link_messages_lost_at(0), Some(lost));
+        assert_eq!(actions.link_lost_frames_at(0), Some(0));
+    }
+}
+
 /// A link that dropped a write because its writer is gone is closed to the session's data sends, as
 /// every later write would be dropped alike, and one that dropped it for any other cause stays
 /// open, as it may write the next. Handed straight to the seam every frame leaves by, over a link
@@ -10338,7 +10377,7 @@ mod facts_lock {
     /// admitted, from the level the facts hold then, in the admission's one hold: none before,
     /// the level's once an OpenAck is admitted, kept when the facts' level moves after it, and
     /// none again after a reopen. Turned red by a seed that leaves the rule unwritten
-    /// (`seed_rx_sn`), or a reopen that leaves it standing (`reset_for_reopen`).
+    /// (`take_peer_open`), or a reopen that leaves it standing (`reset_for_reopen`).
     #[cfg(all(feature = "codec-open-body", feature = "reassembly"))]
     #[test]
     fn the_fragment_rule_is_written_when_the_open_is_admitted() {
@@ -15222,6 +15261,33 @@ mod unicast_transport {
         }
     }
 
+    /// A write a standing link had no room for is told as that, whatever a stack refused an earlier
+    /// send of the thread for that no one asked the reason of; one the link failed is told what its
+    /// stack said. Turned red by `note_send_failed` telling a write that lacked room the refusal
+    /// the thread keeps.
+    #[cfg(all(feature = "call-cause", feature = "rx-in-place"))]
+    #[test]
+    fn a_write_a_standing_link_had_no_room_for_is_not_told_an_earlier_sends_refusal() {
+        use crate::link::{LinkCause, LinkCauseKind};
+        use crate::write_failure;
+        let (actions, _link) = bundle();
+        let _engine = engine(&actions, OPEN);
+        assert!(actions.sends_open(), "the link stands");
+        let earlier = LinkCause::new(LinkCauseKind::Reset, 104);
+        let told = |otherwise| {
+            write_failure::forget();
+            write_failure::send_refused(earlier);
+            actions.note_send_failed(otherwise);
+            write_failure::take().map(|failure| failure.cause)
+        };
+        assert_eq!(
+            told(LinkCauseKind::SendRoom),
+            Some(LinkCause::new(LinkCauseKind::SendRoom, 0))
+        );
+        assert_eq!(write_failure::refusal(), None, "and none is left");
+        assert_eq!(told(LinkCauseKind::Other), Some(earlier));
+    }
+
     /// A link this end gave up on, a sender having waited out its time for the link's room, is told
     /// as a time that ran out, and the link is told nothing of its peer, which is still there.
     /// Turned red by an end that names no cause (`drive::check_out_of_band`), or by one noted as the
@@ -18606,6 +18672,33 @@ mod room_ask {
         assert!(link.sent().is_empty());
     }
 
+    /// A burst whose frame its link let go for want of room lost what it held: the sends that joined
+    /// it were answered as sent, so no one offers them again, and the burst's end says so to the
+    /// owner that opened it. CONTROL: a burst its link took. Turned red by a frame of messages told as
+    /// sent that is given up as one its sender offers again (`PlaceState::loses_told`).
+    #[cfg(all(wz_unicast_lets_go, feature = "transport-batching"))]
+    #[test]
+    fn a_burst_its_link_let_go_for_room_is_told_lost_to_who_opened_it() {
+        use crate::response_sink::ResponseSink;
+        for lets_go in [false, true] {
+            let link = RoomLink::new(true);
+            let actions = session(&link);
+            assert!(actions.begin_burst(), "CONTROL: this call opened it");
+            for _ in 0..2 {
+                assert_eq!(put(&actions, 8), Some(Ok(())), "joined the burst's frame");
+            }
+            link.untaken.store(lets_go, Ordering::SeqCst);
+            assert_eq!(actions.close_burst(true), lets_go);
+            assert_eq!(
+                link.let_go.load(Ordering::SeqCst),
+                usize::from(lets_go),
+                "CONTROL: one frame"
+            );
+            assert_eq!(link.sent().len(), usize::from(!lets_go));
+            assert!(actions.session_send_available(), "the link takes sends");
+        }
+    }
+
     /// On a session whose owner spent the put's wait, a put its link has no room for asks with no
     /// wait and is the congestion drop a put that waited is: answered `Ok`, nothing left. The
     /// CONTROL is the same put on a session that waits, which asks with its whole wait and ends
@@ -18635,8 +18728,10 @@ mod room_ask {
     /// A put whose wait was spent before its sender offers it a last time (`PushAsk::Spent`) is lost
     /// once on a link with no room for it, and so is one its sender counts
     /// (`PushAsk::SpentUncounted`) but where it may not be dropped and its caller is refused it, the
-    /// session kept. The two are answered alike. Turned red by a refusal the link counts beside its
-    /// sender, or by a drop or an expiry that closes the session counted by neither.
+    /// session kept. The two are answered alike, and so are the put written from its parts and the
+    /// one its session built whole. Turned red by a refusal the link counts beside its sender, by a
+    /// drop or an expiry that closes the session counted by neither, or by an owned Push asked at a
+    /// stage of its own (`SessionLinkActions::send_owned_put`).
     #[cfg(all(
         any(feature = "codec-linkstate", feature = "transport-fragmentation"),
         feature = "link-loss-count",
@@ -18647,24 +18742,33 @@ mod room_ask {
         use crate::qos::CongestionControl;
         use crate::session_actions::{PushAsk, PushParts};
         let sent = |congestion, keeps, ask| {
+            let qos = crate::sample::QosLevel::from_parts(Priority::DEFAULT, congestion, false);
+            let from_parts = {
+                let link = RoomLink::new(false);
+                let actions = session_expiring(&link, keeps);
+                let meta = crate::metadata::PushMetadata {
+                    qos: Some(qos),
+                    ..Default::default()
+                };
+                let parts = PushParts {
+                    kind: crate::sample::SampleKind::Put,
+                    value: crate::byte_run::RunRef::of(b"spent"),
+                    meta: &meta,
+                };
+                let answer = actions.send_put(key(), parts, SEND, ask);
+                assert!(link.sent().is_empty(), "CONTROL: nothing left");
+                (answer, actions.link_messages_lost_at(0))
+            };
             let link = RoomLink::new(false);
             let actions = session_expiring(&link, keeps);
-            let meta = crate::metadata::PushMetadata {
-                qos: Some(crate::sample::QosLevel::from_parts(
-                    Priority::DEFAULT,
-                    congestion,
-                    false,
-                )),
-                ..Default::default()
-            };
-            let parts = PushParts {
-                kind: crate::sample::SampleKind::Put,
-                value: crate::byte_run::RunRef::of(b"spent"),
-                meta: &meta,
-            };
-            let answer = actions.send_put(key(), parts, SEND, ask);
+            let mut push =
+                crate::push_build::build_push_literal("lab/a", b"spent").expect("a push");
+            crate::declare_ext_qos::set_push_qos(&mut push, qos).expect("a QoS");
+            let answer = actions.send_owned_put(&push, SEND, ask);
             assert!(link.sent().is_empty(), "CONTROL: nothing left");
-            (answer, actions.link_messages_lost_at(0))
+            let whole = (Some(answer), actions.link_messages_lost_at(0));
+            assert_eq!(whole, from_parts, "{congestion:?}, keeps {keeps}, {ask:?}");
+            from_parts
         };
         for (congestion, keeps, uncounted) in [
             (CongestionControl::Block, true, 0),
@@ -18677,6 +18781,45 @@ mod room_ask {
                 sent(congestion, keeps, PushAsk::SpentUncounted),
                 (answer, Some(uncounted)),
                 "{congestion:?}, keeps {keeps}"
+            );
+        }
+    }
+
+    /// A put sent as its session's owner names that says its sender counts what it is refused
+    /// (`RoomAsk::SpentUncounted`), as a get's request is, is lost on no link with no room for it, the
+    /// session kept, and is answered as one whose wait was spent; the way named is the one read back.
+    /// The CONTROL is `RoomAsk::Spent`, which the link counts, and a session its expiry closes, which
+    /// counts either. Turned red by a way that forgets who counts (`SessionLinkActions::room_ask`).
+    #[cfg(all(
+        any(feature = "codec-linkstate", feature = "transport-fragmentation"),
+        feature = "link-loss-count",
+        feature = "pubsub-qos"
+    ))]
+    #[test]
+    fn a_put_whose_owner_counts_it_is_left_to_it_past_its_wait() {
+        let block = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        );
+        let sent = |keeps, ask| {
+            let link = RoomLink::new(false);
+            let actions = session_expiring(&link, keeps);
+            actions.set_room_ask(ask);
+            assert_eq!(actions.room_ask(), ask);
+            let answer = actions.send_plain_put_qos(key(), b"spent", Some(block), SEND);
+            assert!(link.sent().is_empty(), "CONTROL: nothing left");
+            assert_eq!(actions.set_room_ask(RoomAsk::Waits), ask);
+            assert_eq!(actions.room_ask(), RoomAsk::Waits);
+            (answer, actions.link_messages_lost_at(0))
+        };
+        for (keeps, uncounted) in [(true, 0), (false, 1)] {
+            let (answer, lost) = sent(keeps, RoomAsk::Spent);
+            assert_eq!(lost, Some(1), "CONTROL: keeps {keeps}");
+            assert_eq!(
+                sent(keeps, RoomAsk::SpentUncounted),
+                (answer, Some(uncounted)),
+                "keeps {keeps}"
             );
         }
     }

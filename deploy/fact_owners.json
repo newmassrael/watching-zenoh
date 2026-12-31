@@ -237,6 +237,7 @@
         "wz-capi-coop::engine::runtime_variable",
         "wz-runtime-coop::session_drive",
         "wz-runtime-coop::pump_rows",
+        "wz-capi-coop::engine::Session.direct",
         "wz-capi-coop::engine::direct::ReaderOwn",
         "wz-capi-coop::engine::direct::Claims",
         "wz-capi-coop::engine::owed::OwesMark.refused",
@@ -259,6 +260,8 @@
       "modules": [
         "wz-runtime-coop::faces::wait::WaitRows",
         "wz-capi-coop::engine::LinkRooms",
+        "wz-capi-coop::engine::HeldLinks",
+        "wz-capi-coop::engine::link_report::ReportedLegs.waits",
         "wz-capi-coop::engine::room_wait",
         "wz-runtime-posix::windows::posted",
         "wz-capi-coop::engine::Line",
@@ -321,6 +324,7 @@
         "wz-runtime-posix::scouting",
         "wz-capi-coop::look_up",
         "wz-capi-coop::scout_answer::ScoutAnswer.own",
+        "wz-runtime-posix::multicast::BesideRow",
         "wz-runtime-posix::multicast::Burst"
       ],
       "basis": {
@@ -1056,6 +1060,7 @@
         "wz-capi-pico::last_timestamp::SessionTime",
         "wz-capi-pico::session::AssembledOpen",
         "wz-capi-pico::session::EngineMaking",
+        "wz-capi-pico::session::EngineRoom",
         "wz-capi-pico::session::OpenRoom",
         "wz-capi-pico::session::OpenStated",
         "wz-capi-pico::session::PicoSessionHandle",
@@ -1176,7 +1181,7 @@
     {"kind": "name", "types": ["wz-capi-pico::advanced_block::Block", "wz-capi-port::payload::Block", "wz-capture::verdict_column::Block", "wz-heap::block::Block", "wz-heap::late_commit::recorded::Block", "wz-session-core::link::lanes::Block"]},
     {"kind": "name", "types": ["wz-capi-port::payload::ByteBuf", "wz-session-core::byte_cells::ByteBuf"]},
     {"kind": "name", "types": ["wz-capi-port::payload::reservation::Reservation", "wz-session-core::delivery_lane::Reservation", "wz-session-core::tx_ring::Reservation"]},
-    {"kind": "name", "types": ["wz-capi-pico::door::Retraction", "wz-capi-port::engine::Retraction", "wz-session-core::multicast_member_scope::Retraction", "wz-session-core::reconnect::Retraction", "wz-session-core::session_tables::Retraction"]},
+    {"kind": "name", "types": ["wz-capi-pico::door::Retraction", "wz-session-core::declare_refusal::Retraction", "wz-session-core::multicast_member_scope::Retraction", "wz-session-core::reconnect::Retraction", "wz-session-core::session_tables::Retraction"]},
     {"kind": "name", "types": ["wz-capi-pico::encoding::HeldEncoding", "wz-capture::field_values::HeldEncoding"]},
     {"kind": "name", "types": ["wz-capture::link::LinkBody", "wz-runtime-coop::link_body::LinkBody"]}
   ],

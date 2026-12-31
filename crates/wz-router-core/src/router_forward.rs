@@ -420,7 +420,7 @@ mod test_session;
 use crate::client_store::ClientTokenStore;
 use crate::declared_rows::{self, DeclaredRows};
 use crate::face::{FaceId, ReservedFace};
-use crate::future_interest::{FutureQablStore, FutureSubStore, InterestOrigin};
+use crate::future_interest::{Asked, FutureQablStore, FutureSubStore, InterestOrigin};
 use crate::hash::RemoteKeyHasher;
 use crate::interceptor::keyexpr::{
     declare_queryable_wireexpr, declare_subscriber_wireexpr, resolve_governed_keyexpr,
@@ -3291,6 +3291,17 @@ where
         out
     }
 }
+
+/// How the store of the later declarations holds an interest of the node's own session, which is
+/// asked of the node's gateways on its own and not from there ([`OwnInterestPlane`]).
+#[cfg(any(
+    feature = "adminspace-introspection-handlers",
+    feature = "routing-token-tables"
+))]
+const OWN_ASKED: Asked = Asked {
+    aggregate: false,
+    keyexprs: true,
+};
 
 /// What an interest of the node's own session asks for, as [`Tables`] keeps it to send to the
 /// routers a PEER node is linked to.
@@ -7590,7 +7601,10 @@ impl<
     /// ([`FaceRouter::refused_declarations`]) and neither held nor passed on, so its withdrawal
     /// finds nothing; and so when a face that numbers its declarations would add an id past as
     /// many to the index of its ids ([`MeshDeclaredIds`]). What the node hosts is written to the
-    /// tables without passing here, and is counted among the rows held.
+    /// tables without passing here, and is counted among the rows held. One the node's closed key set
+    /// does not meet ([`taken_keys::TakenKeys::admits_declared`]) is neither held nor passed on either,
+    /// and no refusal; a row its face holds under that id already moves to the new key, as it would
+    /// to any other, and so ends for the key it left.
     fn admits_declaration(
         &self,
         plane: DeclKind,
@@ -7599,6 +7613,11 @@ impl<
         decl_id: u64,
         declared: &Declared,
     ) -> bool {
+        if !self.taken_keys.admits_declared(&declared.keyexpr())
+            && self.adds_a_declaration(plane, inbound, region, decl_id, declared)
+        {
+            return false;
+        }
         let limit = self.declaration_limit(plane);
         let Some(most) = limit.most() else {
             return true;
@@ -10162,6 +10181,10 @@ impl<
             .is_some_and(|s| peer_whatami_routing(&s.runtime.actions) == WhatAmI::Peer);
         // An aggregate is answered on the interest's own key, which one in every key has none of.
         let aggregate = body.ag() && !body.to() && !from_peer && target.is_some();
+        let asked = Asked {
+            aggregate,
+            keyexprs: body.ke(),
+        };
         let client = self.is_client_face(inbound);
         let peer_hat_face = self.asks_for_declarations(inbound);
         // The stores a future interest of this face is kept in: a client's and a south peer-hat
@@ -10189,14 +10212,14 @@ impl<
         let store_future = future && body.su() && client;
         if store_future {
             let (store, keys) = self.tables.future_subs_mut();
-            store.store_interest(keys, inbound, interest_id, target.clone(), aggregate);
+            store.store_interest(keys, inbound, interest_id, target.clone(), asked);
         }
         // A face of a south region the peer hat serves is told a declaration of another region
         // only when it holds an interest that matches it, so its interest is kept as a client's is
         // ([`asks_for_declarations`](Self::asks_for_declarations)).
         if future && body.su() && peer_hat_face {
             let (store, keys) = self.tables.future_subs_mut();
-            store.store_peer_hat_interest(keys, inbound, interest_id, target.clone(), aggregate);
+            store.store_peer_hat_interest(keys, inbound, interest_id, target.clone(), asked);
         }
         // The QUERYABLE-plane twin (R311y150): store a FUTURE queryable interest so a
         // queryable learned LATER is pushed to this querier (the querier-before-
@@ -10205,11 +10228,11 @@ impl<
         let store_future_qabl = future && body.qu() && client;
         if store_future_qabl {
             let (store, keys) = self.tables.future_qabls_mut();
-            store.store_interest(keys, inbound, interest_id, target.clone(), aggregate);
+            store.store_interest(keys, inbound, interest_id, target.clone(), asked);
         }
         if future && body.qu() && peer_hat_face {
             let (store, keys) = self.tables.future_qabls_mut();
-            store.store_peer_hat_interest(keys, inbound, interest_id, target.clone(), aggregate);
+            store.store_peer_hat_interest(keys, inbound, interest_id, target.clone(), asked);
         }
         // Item 751, step 6 — a MESH face's FUTURE subscriber or queryable interest, kept for
         // the admin `publisher` and `querier` legs and for nothing else: the face is stamped
@@ -10228,7 +10251,7 @@ impl<
                         inbound,
                         interest_id,
                         t.to_owned(),
-                        aggregate,
+                        asked,
                     );
                 }
                 if body.qu() {
@@ -10238,7 +10261,7 @@ impl<
                         inbound,
                         interest_id,
                         t.to_owned(),
-                        aggregate,
+                        asked,
                     );
                 }
             }
@@ -10252,7 +10275,7 @@ impl<
         #[cfg(feature = "routing-token-tables")]
         if store_future_token {
             let (store, keys) = self.tables.future_tokens_mut();
-            store.store_interest(keys, inbound, interest_id, target.clone(), aggregate);
+            store.store_interest(keys, inbound, interest_id, target.clone(), asked);
         }
         // A face of a south region the peer hat serves is told a token of another region only
         // for an interest it holds (`zenoh/src/net/routing/hat/peer/token.rs` @
@@ -10261,10 +10284,11 @@ impl<
         #[cfg(feature = "routing-token-tables")]
         if future && body.to() && peer_hat_face {
             let (store, keys) = self.tables.future_tokens_mut();
-            store.store_peer_hat_interest(keys, inbound, interest_id, target.clone(), aggregate);
+            store.store_peer_hat_interest(keys, inbound, interest_id, target.clone(), asked);
         }
         let ask = FaceAsk {
             kinds: [
+                (body.ke(), InterestKinds::KEYEXPRS),
                 (body.su(), InterestKinds::SUBSCRIBERS),
                 (body.qu(), InterestKinds::QUERYABLES),
                 (body.to(), InterestKinds::TOKENS),
@@ -10453,14 +10477,14 @@ impl<
         let built = match plane {
             OwnInterestPlane::Subscribers => build_interest_propagated(
                 id,
-                InterestKinds::SUBSCRIBERS,
+                InterestKinds::KEYEXPRS | InterestKinds::SUBSCRIBERS,
                 false,
                 true,
                 Some((0, Some(keyexpr))),
             ),
             OwnInterestPlane::Queryables => build_interest_propagated(
                 id,
-                InterestKinds::QUERYABLES,
+                InterestKinds::KEYEXPRS | InterestKinds::QUERYABLES,
                 false,
                 true,
                 Some((0, Some(keyexpr))),
@@ -13740,10 +13764,22 @@ impl<
         #[cfg(feature = "adminspace-introspection-handlers")]
         if queryables {
             let (store, keys) = self.tables.future_qabls_mut();
-            store.store_reporting_only_interest(keys, LOCAL_FACE, id, keyexpr.to_string(), false);
+            store.store_reporting_only_interest(
+                keys,
+                LOCAL_FACE,
+                id,
+                keyexpr.to_string(),
+                OWN_ASKED,
+            );
         } else {
             let (store, keys) = self.tables.future_subs_mut();
-            store.store_reporting_only_interest(keys, LOCAL_FACE, id, keyexpr.to_string(), false);
+            store.store_reporting_only_interest(
+                keys,
+                LOCAL_FACE,
+                id,
+                keyexpr.to_string(),
+                OWN_ASKED,
+            );
         }
         #[cfg(not(feature = "adminspace-introspection-handlers"))]
         let _ = (id, keyexpr, queryables);
@@ -14026,7 +14062,7 @@ impl<
             self.hold_own_interest(interest_id, &target, OwnInterestPlane::Tokens { history });
         }
         let (store, keys) = self.tables.future_tokens_mut();
-        store.store_interest(keys, LOCAL_FACE, interest_id, target.clone(), false);
+        store.store_interest(keys, LOCAL_FACE, interest_id, target.clone(), OWN_ASKED);
         if current {
             self.dump_interest_tokens(
                 LOCAL_FACE,
@@ -23274,6 +23310,126 @@ mod tests {
         ));
         assert_eq!(done.interest_id, Some(7).into());
         assert_eq!(fwd.pending_interests_len(), 0);
+    }
+
+    /// The interests in `key` that `sink` was sent: whether each asks for the key expressions, and
+    /// the kinds it asks for beside them.
+    #[cfg(feature = "routing-interest-pending-gc")]
+    fn keyexprs_asked(sink: &RecordingLinkDriver, key: &str) -> Vec<(bool, u8)> {
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::interest_build::{interest_body, InterestKinds};
+        use wz_session_core::network_message::parse_frame_payload;
+        (0..sink.frame_count())
+            .filter_map(|i| match parse_inbound(&sink.frame_bytes(i)) {
+                Ok(InboundFrame::Frame { payload, .. }) => parse_frame_payload(&payload).ok(),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|message| {
+                let NetworkMessage::Interest(interest) = message else {
+                    return None;
+                };
+                let body = interest_body(&interest.header_c_or_f)?;
+                let named = body.keyexpr.as_option()?;
+                let named = resolve_wireexpr(&named.body, &hashbrown::HashMap::new())?;
+                let kinds = [
+                    (body.su(), InterestKinds::SUBSCRIBERS),
+                    (body.qu(), InterestKinds::QUERYABLES),
+                    (body.to(), InterestKinds::TOKENS),
+                ];
+                let kinds = kinds.iter().filter(|(asked, _)| *asked);
+                let kinds = kinds.fold(0, |all, (_, kind)| all | kind.bits());
+                (named == key).then_some((body.ke(), kinds))
+            })
+            .collect()
+    }
+
+    /// A gateway is asked for the key expressions where the client asked for them and not where it
+    /// did not, whatever the mode: at once, and as it comes up after the client asked. Turned red
+    /// by a copy that asks for them whatever the client asked, and by a store that forgets that it
+    /// did not.
+    #[cfg(feature = "routing-interest-pending-gc")]
+    #[test]
+    fn a_gateway_is_asked_the_key_expressions_as_the_client_asked_them() {
+        use wz_session_core::interest_build::{build_interest_propagated_as, InterestKinds};
+        for keyexprs in [true, false] {
+            let (fwd, sink_gateway, _sink_client) = gateway_and_client();
+            let asks = [
+                (InterestKinds::SUBSCRIBERS, true, true),
+                (InterestKinds::QUERYABLES, false, true),
+                (InterestKinds::TOKENS, true, true),
+                (InterestKinds::TOKENS, true, false),
+            ];
+            for (id, (plane, current, future)) in (4..).zip(asks) {
+                let kinds = match keyexprs {
+                    true => InterestKinds::KEYEXPRS | plane,
+                    false => plane,
+                };
+                let key = Some((0, Some("demo/**")));
+                let ask = build_interest_propagated_as(id, kinds, false, current, future, key)
+                    .expect("a client's interest");
+                forward_one(&fwd, FaceId(1), NetworkMessage::Interest(ask));
+            }
+            let sent = asks.map(|(plane, ..)| (keyexprs, plane.bits()));
+            assert_eq!(keyexprs_asked(&sink_gateway, "demo/**"), sent);
+
+            let (later, sink_later) = face(zid(0xBB), WIRE_ROUTER);
+            fwd.register(FaceId(2), &later);
+            let mut held = keyexprs_asked(&sink_later, "demo/**");
+            held.sort_unstable();
+            let kept = asks.iter().filter(|(.., future)| *future);
+            let mut kept: Vec<_> = kept.map(|(plane, ..)| (keyexprs, plane.bits())).collect();
+            kept.sort_unstable();
+            assert_eq!(
+                held, kept,
+                "what the client holds, asked of a gateway that came up"
+            );
+        }
+    }
+
+    /// A liveliness get of the node's own session asks its gateway for the key expressions where
+    /// the node's policy states that its liveliness interests do (`liveliness-interest-keyexprs`).
+    /// Turned red by a get that asks for them whatever the policy states.
+    #[cfg(all(
+        feature = "routing-interest-pending-gc",
+        feature = "routing-token-tables"
+    ))]
+    #[test]
+    fn the_nodes_own_liveliness_get_asks_in_the_form_its_policy_states() {
+        use wz_session_core::interest_build::InterestKinds;
+        use wz_session_core::policy::{LivelinessInterestKeyexprs, SessionPolicy};
+        let mut read = 0usize;
+        for keyexprs in [
+            LivelinessInterestKeyexprs::Ask,
+            LivelinessInterestKeyexprs::Omit,
+        ] {
+            let mut policy = SessionPolicy::defaults();
+            if policy
+                .select_liveliness_interest_keyexprs(keyexprs)
+                .is_err()
+            {
+                continue;
+            }
+            let fwd = RouterForwarder::for_node(
+                WhatAmI::Peer,
+                zid(0x05),
+                wz_node_time::node_clock::TimestampingEnabled::default(),
+                &policy,
+                &wz_session_core::limits::RuntimeLimits::BUILD,
+            );
+            let (router, sink) = face(zid(0xAA), WIRE_ROUTER);
+            fwd.register(FaceId(0), &router);
+            sink.reset();
+            assert_eq!(fwd.ask_routers_current_tokens(9, "live/**"), 1);
+            let asks = keyexprs == LivelinessInterestKeyexprs::Ask;
+            assert_eq!(
+                keyexprs_asked(&sink, "live/**"),
+                [(asks, InterestKinds::TOKENS.bits())],
+                "{keyexprs:?}"
+            );
+            read += 1;
+        }
+        assert_ne!(read, 0, "the build holds a form");
     }
 
     /// A liveliness get of the node's own session is asked of the peers that owe the end of their

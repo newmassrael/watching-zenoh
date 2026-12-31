@@ -117,23 +117,26 @@ fn answering_in(
     let config = {
         sim.config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xe1),
                 whatami: if peer {
                     wz_session_core::WhatAmI::Peer
                 } else {
                     config.whatami
-                },
-                #[cfg(feature = "listen")]
-                dial_set: if several {
-                    crate::DialSet::Every
-                } else {
-                    config.dial_set
                 },
                 tx_queue: waits(TxQueueConf {
                     expiry_keeps_session: true,
                     ..one_batch_a_lane(config.tx_queue)
                 }),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xe1),
+                #[cfg(feature = "listen")]
+                dial_set: if several {
+                    crate::DialSet::Every
+                } else {
+                    asks.dial_set
+                },
+                ..asks
             })
             .dial(dial.iter().cloned())
     };
@@ -865,6 +868,82 @@ fn a_reply_held_for_a_link_that_ends_is_counted_lost() {
     }
 }
 
+/// The frames a full link did not write as it ended are counted lost once each, whether its peer ended
+/// the stream or reset it, and a reply made behind them, held or refused for want of room, which no frame
+/// took, is a message lost and no frame. CONTROL: the puts alone, which leave the same frames. Turned
+/// red by a link that answers room once a write of it failed (`StreamFlow::room_owed`), for which the
+/// reply's frame is built and then refused.
+#[cfg(all(
+    wz_runtime_link_owes,
+    feature = "listen",
+    feature = "push",
+    feature = "session-counts"
+))]
+#[test]
+fn a_reply_held_for_a_link_that_ends_is_no_frame_lost() {
+    use super::queryable::reply_kept;
+    use super::sim::{leave_stream_beside, Leaves};
+    use wz_capi_port::WireKey;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    /// More puts than the link holds.
+    const FILLS: usize = 4_096;
+
+    /// The frames and the messages lost by a session whose link ends as `leaves` says, full of puts and
+    /// with a reply behind them where `replies`.
+    fn ends(seed: u64, leaves: Leaves, replies: bool) -> (u64, u64) {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let waits = |tx_queue| TxQueueConf {
+            wait_before_close_us: WAIT_US,
+            ..tx_queue
+        };
+        let (engine, _) = answering_as(true, &waits, 0, &sim, &[STAND_IN_AT]);
+        let row = keeps_a_query(&sim, &engine, &router);
+        let counts = || {
+            engine
+                .session_counts()
+                .expect("an open session reads its counts")
+        };
+        assert_eq!(counts().frames_lost, 0, "CONTROL: seed {seed:#x}");
+        sim.withhold_room(STAND_IN_AT);
+        let put = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(CongestionControl::Drop);
+        for _ in 0..FILLS {
+            let _ =
+                engine.publish_on_wire_all("demo/fill", &WireKey::literal(), &[0x5a; 600], &put);
+            if counts().messages_lost != 0 {
+                break;
+            }
+        }
+        assert_ne!(counts().messages_lost, 0, "CONTROL: seed {seed:#x}: full");
+        if replies {
+            // Held, or its maker's to make again: lost with the link either way.
+            let _ = reply_kept(&engine, row, "demo/held/a", &[0x5a; 200]);
+        }
+        leave_stream_beside(STAND_IN_AT, leaves);
+        sim.steps_with_time(&engine, 1, "the link to end", || engine.faces_up() == 0);
+        sim.steps_with_time(&engine, 1, "what it was owed to go", || {
+            !engine.owes_answers()
+        });
+        let ended = counts();
+        (ended.frames_lost, ended.messages_lost)
+    }
+    each_seed(|seed| {
+        let of = |leaves| [false, true].map(|replies| ends(seed, leaves, replies));
+        let (ended, reset) = (of(Leaves::End), of(Leaves::Reset));
+        assert_eq!(
+            ended, reset,
+            "seed {seed:#x}: (frames, messages) by a put, with a reply"
+        );
+        assert_eq!(ended[0].0, ended[1].0, "seed {seed:#x}: {ended:?}");
+        assert!(ended[1].1 > ended[0].1, "seed {seed:#x}: {ended:?}");
+    });
+}
+
 /// The replies held for a link the session dialled, and the Final behind them, are in what that dial
 /// counts lost over its lives, once each, as the link the dial brings up next says: a build that
 /// keeps no totals of the session tells a program of them there. The CONTROLS are that none is counted
@@ -887,7 +966,6 @@ fn a_reply_held_for_a_dialled_link_that_ends_is_lost_in_its_lives() {
         let engine = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xe1),
                     whatami: wz_session_core::WhatAmI::Peer,
                     redial_ms: core::num::NonZeroU64::new(50),
                     tx_queue: TxQueueConf {
@@ -896,6 +974,10 @@ fn a_reply_held_for_a_dialled_link_that_ends_is_lost_in_its_lives() {
                         ..one_batch_a_lane(config.tx_queue)
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xe1),
+                    ..asks
                 })
                 .dial([format!("tcp/{STAND_IN_AT}")]),
         );
@@ -1722,16 +1804,20 @@ fn two_sessions_that_answer_each_other_in_their_callbacks_make_each_others_room(
             sim.reads_for_itself(true);
             let at = std::net::SocketAddr::new(super::sim::SESSION_HOST, 7447);
             let of = |zid, whatami| {
-                super::client_config().with(|config| CoopConfig {
-                    zid: config_zid(zid),
-                    whatami,
-                    tx_queue: TxQueueConf {
-                        wait_before_close_us: WAIT_US,
-                        expiry_keeps_session: true,
-                        ..one_batch_a_lane(config.tx_queue)
-                    },
-                    ..config
-                })
+                super::client_config()
+                    .with(|config| CoopConfig {
+                        whatami,
+                        tx_queue: TxQueueConf {
+                            wait_before_close_us: WAIT_US,
+                            expiry_keeps_session: true,
+                            ..one_batch_a_lane(config.tx_queue)
+                        },
+                        ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(zid),
+                        ..asks
+                    })
             };
             let near_config = of(0xa1, wz_session_core::WhatAmI::Peer);
             let near = sim.open_ip_on(
@@ -2946,4 +3032,83 @@ fn a_reply_on_a_link_a_caches_node_stands_for_waits_for_nothing() {
             SessionDrive::close(&*engine);
         });
     }
+}
+
+/// A read whose link is owed an answer sleeps behind a send that holds the link's place, past the end of
+/// the answer's wait too: that send wakes the read as it lets go, so no read is made at once, or a look at
+/// a time, until it does. On a stack that tells what its peer took the wait ends behind the holder, and
+/// what is owed waits for the place alone; on one that tells nothing the holder keeps the count that says
+/// whether it ended. The CONTROLS are that an answer is owed and left to the holder. Turned red by a wait
+/// that ended due at once beside a holder (`Session::debts_left`), and by one due a look later where the
+/// count could not be read (`DirectFace::mark_owed`). Where a link keeps no batch it had no room for:
+/// each step offers a kept one, which waits for the place and not for what the holder counts.
+#[cfg(all(
+    wz_peer_progress,
+    wz_runtime_link_owes,
+    wz_place_waits,
+    not(wz_dial_alone),
+    feature = "tx-lend-only"
+))]
+#[test]
+fn an_answer_owed_behind_a_held_place_is_looked_at_as_the_holder_leaves() {
+    use wz_capi_port::SessionDrive;
+
+    /// The bytes of a reply, which one batch carries.
+    const REPLY: usize = 100;
+    /// More replies than the link takes and keeps before the session is owed one.
+    const MOST: usize = 2_000;
+    /// The most reads that sleep past the answer's wait and as long again: a few before each sleep, which
+    /// find what the turn before left, and fewer than a look at a time makes.
+    const SLEEPS: usize = 16;
+
+    each_seed(|seed| {
+        for counts in [true, false] {
+            let of = format!("the stack counts {counts}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            if !counts {
+                sim.count_nothing_of_peers();
+            }
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let (engine, _) = answering_with(0, &sim, &[STAND_IN_AT]);
+            let asked: Arc<Mutex<Option<bool>>> = Arc::default();
+            let into = asked.clone();
+            declare(&engine, "demo/short/**", move |engine, query, row| {
+                let mut told = (0..MOST)
+                    .take_while(|_| !engine.face_owes(0))
+                    .map(|_| reply_own(engine, query, row, &[7; REPLY]));
+                *into.lock().unwrap() = Some(told.all(|came| came.is_ok()));
+            });
+            sim.steps_until(&engine, 0, "the router to see each queryable", || {
+                router.seen(|s| s.declares) >= 2
+            });
+            sim.rest(&engine);
+            sim.spend_idle_waits();
+            sim.fill_stack_of(STAND_IN_AT, None);
+            router.send(asks(RID, "demo/short/a"));
+            sim.steps_until(&engine, 0, "the callback to return", || {
+                asked.lock().unwrap().is_some()
+            });
+            assert_eq!(*asked.lock().unwrap(), Some(true), "CONTROL: {of}");
+            assert!(engine.face_owes(0), "CONTROL: nothing owed, {of}");
+            let clock = sim.clock();
+            let from_us = clock.now_us();
+            let mut reads = 0;
+            engine.with_place_held(0, || {
+                while clock.now_us() < from_us + 2 * WAIT_US && reads <= SLEEPS {
+                    let _ = SessionDrive::read(&*engine, false);
+                    reads += 1;
+                }
+                assert!(
+                    engine.face_waits_for_place(0),
+                    "CONTROL: the answer was not left to the holder, {of}"
+                );
+            });
+            assert!(
+                reads <= SLEEPS,
+                "{reads} reads came to {} us of {} beside the holder, {of}",
+                clock.now_us() - from_us,
+                2 * WAIT_US
+            );
+        }
+    });
 }

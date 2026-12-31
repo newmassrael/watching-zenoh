@@ -55,18 +55,21 @@ typedef uint8_t zext_event_kind_t;
  * from 0xFF00 up, so a program keeps its sources below
  * ZEXT_EVENT_SOURCE_LIBRARY and a reader that filters by level keeps 255 to
  * see what the node says about itself. A source is assigned once and never
- * reused; the integers of each are written beside it. */
+ * reused; the integers of each are written beside it. A source, the program's
+ * and the library's, is a zext_event_source_t since revision
+ * @abi-revision(constant-types). */
+typedef uint16_t zext_event_source_t;
 #define ZEXT_EVENT_LEVEL_LIBRARY ((uint8_t)255)
-#define ZEXT_EVENT_SOURCE_LIBRARY ((uint16_t)0xFF00)
+#define ZEXT_EVENT_SOURCE_LIBRARY ((zext_event_source_t)0xFF00)
 /* A supervised checkpoint missed its deadline (a build with the supervision
  * capability too). One integer: the checkpoint's number. */
-#define ZEXT_EVENT_SOURCE_SUPERVISION_EXPIRED ((uint16_t)0xFF00)
+#define ZEXT_EVENT_SOURCE_SUPERVISION_EXPIRED ((zext_event_source_t)0xFF00)
 /* A listener of a tls/ link took a connection and ended it without a stream
  * (a build with the secure channel). Two integers: why, and the
  * channel's own code. This is how a program sees that the arena or the key
  * store had no room for a handshake, which a peer sees only as a closed
  * connection. */
-#define ZEXT_EVENT_SOURCE_TLS_HANDSHAKE_DROPPED ((uint16_t)0xFF01)
+#define ZEXT_EVENT_SOURCE_TLS_HANDSHAKE_DROPPED ((zext_event_source_t)0xFF01)
 #define ZEXT_EVENT_TLS_DROP_STALLED ((uint64_t)0) /* a peer that stalled past
                                                      the accept budget; the
                                                      code is 0 */
@@ -82,7 +85,7 @@ typedef uint8_t zext_event_kind_t;
  * instance-key capability too; see zext_instance_keyer_new). Three integers:
  * why the latest of them was dropped, which key field, and how many were
  * dropped since the last report. */
-#define ZEXT_EVENT_SOURCE_INSTANCE_KEY_DROPPED ((uint16_t)0xFF02)
+#define ZEXT_EVENT_SOURCE_INSTANCE_KEY_DROPPED ((zext_event_source_t)0xFF02)
 #define ZEXT_EVENT_INSTANCE_KEY_UNDECODABLE ((uint64_t)0) /* the payload is not
                                                              a message of the
                                                              schema */
@@ -153,7 +156,8 @@ typedef struct zext_event_t {
   uint8_t level;          /* how serious, in the program's own scale */
   uint8_t arg_count;      /* how many integers the event carries */
   uint8_t reserved;       /* zero */
-  uint16_t source;        /* what said it, in the program's own numbering */
+  zext_event_source_t source; /* what said it: the program's own number, or a
+                                 ZEXT_EVENT_SOURCE_* */
   uint16_t reserved2;     /* zero */
   uint64_t sequence;  /* the event's number in the log; for _LOST, how many are
                          gone */
@@ -175,8 +179,8 @@ typedef struct zext_log_record_t {
                              character */
   uint16_t reserved;      /* zero */
   uint32_t dropped;       /* how many records a full ring dropped before this
-                             one: set on the record a delivery hands on first
-                             when it dropped any, 0 on every other */
+                             one, stopping at the highest: set on the record a
+                             delivery hands on first when it dropped any, 0 on every other */
   const char *module;     /* the part of the library that wrote it,
                              NUL-terminated, one of: "session" (the
                              session's own work), "link" (a link's end and
@@ -334,7 +338,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_clock_get_time(uint64_t *secs,
  * Z_OK; ZEXT_ERR_OVERFLOW when a full log under drop-newest refused the event
  * (it is counted); ZEXT_ERR_NULL for a NULL args with a count;
  * ZEXT_ERR_PROCESS_NOT_OPEN or ZEXT_ERR_PROCESS_RELEASED with no ring. */
-ZEXT_API z_result_t ZEXT_CALL zext_event_emit(uint8_t level, uint16_t source,
+ZEXT_API z_result_t ZEXT_CALL zext_event_emit(uint8_t level,
+                                                zext_event_source_t source,
                                               const uint64_t *args,
                                               size_t arg_count);
 
@@ -357,8 +362,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_event_read(uint64_t *cursor,
  * revision @abi-revision(zext-final-form). */
 ZEXT_API z_result_t ZEXT_CALL zext_event_advance(uint64_t upto);
 
-/* How many events a full log refused under drop-newest; 0 with no ring,
- * which refused nothing. Since revision @abi-revision(zext-final-form). */
+/* How many events a full log refused under drop-newest, stopping at the
+ * highest; 0 with no ring, which refused nothing. Since revision
+ * @abi-revision(zext-final-form). */
 ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
 #endif /* ZEXT_FEATURE_EVENT_RING */
 
@@ -394,7 +400,9 @@ ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
  * @arm(single-threaded)
  *     zp_read and zp_spin_once are such steps too;
  * @arm-end
- *   - at the return of z_open, z_close and z_scout, on the calling thread.
+ *   - at the return of a call that opens or closes a session or scouts, plans a
+ *     config, or reads a document or an open table, whatever it answers, on the
+ *     calling thread.
  * A delivery hands on the records the ring held when it began; a record
  * written from inside write is handed on by the next. write may call any
  * function but the two below, which answer ZEXT_ERR_LOG_REENTERED there; a

@@ -62,7 +62,12 @@ enum Comes {
 
 /// The JOIN of the node, of the lease `lease_ms`, whose next number is `next`.
 fn join(lease_ms: u64, next: u64) -> Vec<u8> {
-    let mut stated = params(NODE);
+    join_of(NODE, lease_ms, next)
+}
+
+/// [`join`] of the node `id`.
+fn join_of(id: u8, lease_ms: u64, next: u64) -> Vec<u8> {
+    let mut stated = params(id);
     stated.lease_ms = lease_ms;
     let mask = wz_session_core::sn::mask_from_res(stated.seq_num_res);
     let conduits = wz_session_core::sn::MulticastTxConduits::new(mask);
@@ -728,8 +733,9 @@ enum Read {
 /// told gone, whichever of the datagrams named it. One it ended by what was lost is told gone once, by
 /// the answer to the session's own ask, a beat of the lease after its last at the latest. An ask made
 /// with none ahead of it for the tokens, as by a member that hears none, is not taken by a session that
-/// is owed some. The CONTROLs are the ask read in its turn, whose answer spares the session its own
-/// where it names all the member said, and what the member declared told. Turned red by an answer to
+/// is owed some, and none is by a build that answers no Interest, which always makes its own. The
+/// CONTROLs are the ask read in its turn, whose answer spares the session its own where it names all the
+/// member said, and what the member declared told. Turned red by an answer to
 /// another's ask that lets go of what it did not say (`MulticastDispatcher::note_answered`), by one that
 /// is taken for none where it said all, or by an ask for less taken for the session's own
 /// (`GroupFace::takes_anothers`).
@@ -871,7 +877,8 @@ fn an_answer_to_anothers_ask_lets_go_of_nothing() {
                 } else {
                     told.is_empty()
                 };
-                let spared = of_all && read == Read::Ahead && !ended;
+                let takes = cfg!(feature = "interest-answer") && of_all;
+                let spared = takes && read == Read::Ahead && !ended;
                 if !right || (again == 0) != spared {
                     wrong.push(format!("{case}: asked {again} times: {told:?}"));
                 }
@@ -939,6 +946,74 @@ fn what_a_member_heard_again_declared_is_there_again_within_a_lease() {
         }
     }
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// A get and a liveliness get of a group end with the one end a node says to each, though the node went
+/// to another address and the lease of the one it left is not over. The CONTROL is another node met
+/// at that address, which says an end of its own. Turned red by a node counted once for each of its
+/// addresses (`MulticastDispatcher::members_met`).
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_get_is_owed_one_end_by_a_node_that_went_to_another_address() {
+    use super::group_start::get;
+    const OTHER: u8 = 13;
+    /// Past the test.
+    const WAITS_MS: u32 = 60_000;
+    let mut opts = wz_session_core::query_options::QueryOptions::get();
+    opts.allowed_destination = wz_session_core::locality::Locality::Remote;
+    opts.timeout_ms = WAITS_MS;
+    for (met, ends_at) in [(NODE, &[NEW_AT][..]), (OTHER, &[NEW_AT, OLD_AT])] {
+        let mut world = Hears::opens_deaf(PICO_LEASE_MS);
+        world.passes(1_500);
+        let hears = |world: &Hears, at, datagram: &[u8]| {
+            hand_in_from(&world.network, 1, at, datagram);
+            world.turns.turn_of(3, 0);
+        };
+        hears(&world, OLD_AT, &join(PICO_LEASE_MS, 0));
+        hears(&world, OLD_AT, &token(0, (1, OLD), None));
+        world.passes_heard(100);
+        let next = u64::from(met == NODE);
+        hears(&world, NEW_AT, &join_of(met, PICO_LEASE_MS, next));
+        world.passes(100);
+        let gets = [
+            get(&world.session, OLD, wz_capi_port::GetOf::Query(opts.ask())),
+            get(&world.session, OLD, wz_capi_port::GetOf::tokens(WAITS_MS)),
+        ];
+        world.passes_heard(3);
+        let mut finals = Vec::new();
+        for (_, datagram) in &world.network.datagrams.lock().unwrap()[world.read..] {
+            walk_datagram(datagram, |message| match message {
+                Some(NetworkMessage::Request(request)) => {
+                    finals.push((true, u64::from(request.rid)))
+                }
+                Some(NetworkMessage::Interest(interest)) => {
+                    finals.extend(Ask::of(&interest).map(|ask| (false, ask.id)));
+                }
+                _ => {}
+            });
+        }
+        for of_query in [true, false] {
+            assert!(finals.iter().any(|end| end.0 == of_query), "CONTROL: asked");
+        }
+        for (nth, &at) in ends_at.iter().enumerate() {
+            let over = gets.each_ref().map(|heard| heard.lock().unwrap().1);
+            assert_eq!(over, [false; 2], "{met}: {nth} ends said");
+            let first = if at == OLD_AT { 1 } else { next };
+            for (sn, &(of_query, id)) in (first..).zip(&finals) {
+                let end = if of_query {
+                    let rid = u32::try_from(id).expect("a Request's id");
+                    let end = wz_session_core::query::response_final_for(rid);
+                    wz_session_core::frame_encode::encode_frame_with_response_final(sn, end, true)
+                } else {
+                    ends(sn, id)
+                };
+                hears(&world, at, &end);
+            }
+        }
+        let over = gets.each_ref().map(|heard| heard.lock().unwrap().1);
+        assert_eq!(over, [true; 2], "{met}: each said its end");
+        SessionDrive::close(&*world.session);
+    }
 }
 
 /// How a node whose word is asked for comes to be met.
@@ -1262,6 +1337,107 @@ mod at_addresses {
                     }
                     SessionDrive::close(&*world.session);
                 }
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    }
+
+    /// What a node said at the address it left comes late whole, its declaration, said unasked or in the
+    /// answer to an ask it had there, and then its retraction: neither ends what it said since at the one it
+    /// was met at last, the node is asked, and its answer tells. The CONTROL is what was declared, told once
+    /// of both addresses. Turned red by a retraction that may be late and ends what lies at its own address
+    /// (`DirectSink::names_none`), where a late declaration moved it.
+    #[test]
+    fn a_life_that_comes_late_whole_ends_nothing_said_since() {
+        let mut wrong = Vec::new();
+        for kind in KINDS {
+            for (id, named) in NAMES {
+                for (holds, asked) in [
+                    (true, None),
+                    (false, None),
+                    (true, Some(1)),
+                    (false, Some(1)),
+                ] {
+                    let case = format!(
+                        "{kind:?} {id}, key named {named}, still held {holds}, in answer to {asked:?}"
+                    );
+                    let mut world = opens(kind);
+                    let mut left = met(&world, OLD_AT, None);
+                    let mut node = met(&world, NEW_AT, Some((id, OLD)));
+                    sends(&world, &mut node, |sn| says(sn, kind, (id, OLD), None));
+                    stands(&mut world, &mut node, kind, 2 * BEAT_MS);
+                    let told = world.takes_told();
+                    assert!(
+                        matches!(&told[..], [(_, Put, key)] if key == OLD),
+                        "CONTROL: {case}: {told:?}"
+                    );
+                    let key = named.then_some(OLD);
+                    sends(&world, &mut left, |sn| says(sn, kind, (id, OLD), asked));
+                    sends(&world, &mut left, |sn| unsays(sn, kind, id, key));
+                    node.holds = node.holds.filter(|_| holds);
+                    let asked = stands(&mut world, &mut node, kind, 3 * BEAT_MS);
+                    let told = world.takes_told();
+                    let right = if holds {
+                        told.is_empty()
+                    } else {
+                        matches!(&told[..], [(_, Delete, key)] if key == OLD)
+                    };
+                    if asked == 0 || !right {
+                        wrong.push(format!("{case}: asked {asked} times: {told:?}"));
+                    }
+                    SessionDrive::close(&*world.session);
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    }
+
+    /// A node that is back within the lease at the address it left says its token there again and takes it
+    /// back, and answers no ask to say its tokens, as zenoh-pico's does: the token is told gone by the next
+    /// JOIN there that goes on, and by none of another address, nor by one ahead of the retraction. The
+    /// CONTROL is the token, told once. Turned red by a retraction that may be late and leaves no note
+    /// (`MulticastDispatcher::note_doubt`), or by one settled by any JOIN (`Standing::settles`).
+    #[test]
+    fn what_a_node_takes_back_where_it_is_back_ends_by_its_next_join_there() {
+        let mut wrong = Vec::new();
+        for (id, named) in NAMES {
+            for back in [true, false] {
+                let case = format!("{id}, key named {named}, back {back}");
+                let world = opens(Kind::Token);
+                let mut first = met(&world, OLD_AT, None);
+                let mut other = met(&world, NEW_AT, None);
+                let said = |sn| says(sn, Kind::Token, (id, OLD), None);
+                sends(&world, &mut other, said);
+                world.hears(&first, &join(LEASE_MS, first.next));
+                sends(&world, &mut first, said);
+                world.hears(&first, &join(LEASE_MS, first.next));
+                world.passes_heard(SOON_MS);
+                let told = world.takes_told();
+                assert!(
+                    matches!(&told[..], [(_, Put, key)] if key == OLD),
+                    "CONTROL: {case}: {told:?}"
+                );
+                let key = named.then_some(OLD);
+                sends(&world, &mut first, |sn| unsays(sn, Kind::Token, id, key));
+                world.hears(&other, &join(LEASE_MS, other.next));
+                world.passes_heard(SOON_MS);
+                let told = world.takes_told();
+                if !told.is_empty() {
+                    wrong.push(format!("{case}: by no word of it there {told:?}"));
+                }
+                let at = if back { &first } else { &other };
+                world.hears(at, &join(LEASE_MS, at.next));
+                world.passes_heard(SOON_MS);
+                let told = world.takes_told();
+                let right = if back {
+                    matches!(&told[..], [(_, Delete, key)] if key == OLD)
+                } else {
+                    told.is_empty()
+                };
+                if !right {
+                    wrong.push(format!("{case}: {told:?}"));
+                }
+                SessionDrive::close(&*world.session);
             }
         }
         assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());

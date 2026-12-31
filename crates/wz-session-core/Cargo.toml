@@ -587,10 +587,11 @@ storage-profile = []
 # where the session's open put them (`row_pool`): in pools every face of a session of many shares,
 # or for a session of one face in spans of each table's own (`peer_tables::PeerPools`). Named by
 # an engine that holds faces besides its dial (`wz-capi-coop`'s `listen` and `group`) or whose
-# session's block is the host's pages (its `host-pages`), where a row nothing took is an address.
-# Off, a build that holds one face in memory of its own (an image's client), those tables are inline
-# at one peer's bound in the face's tables, as the static policy's are, and none of the pools' code
-# is in its text. The
+# session's block is the host's pages (its `host-pages`), where a row nothing took is an address, or
+# that reads which tokens stand on a key (its `liveliness-get` and `liveliness-by-key`): the list of
+# a key's rows names a peer's by its place in the pool. Off, a build that holds one face in memory of
+# its own (an image's client), those tables are inline at one peer's bound in the face's tables, as
+# the static policy's are, and none of the pools' code is in its text. The
 # directory of where those rows lie is the peer tables' (`peer_tables`), so it takes the storage
 # profile they are compiled under.
 peer-row-pools = ["storage-profile"]
@@ -1423,10 +1424,11 @@ replay-cache = ["dep:sce-rust-runtime"]
 history-counts = []
 
 # reply-loss-marks (what a get's replies say of a loss) — each reply says whether a message of a node its
-# get is asked of was lost since the reply before it (`ReplyRef::after_loss`), and the get's end whether
-# one was lost after its last (`GetFate::HoledEarlier`), so a reader that asks again reads which parts of
+# get is asked of was lost since the reply before it (`ReplyRef::after_loss`), and the get's end each
+# thing its answer is short of, whichever came first, with whether one was lost after its last
+# (`GetRow::short`), so a reader that asks again reads which parts of
 # several answers make one whole. The host of an advanced subscriber's history reads it; off, no reply
-# carries the word and a get that lost one ends `Holed`.
+# carries the word and the end names the first alone.
 reply-loss-marks = ["storage-profile"]
 
 # transfer-endpoint (a message larger than a sample, moved by a transfer protocol) — the three

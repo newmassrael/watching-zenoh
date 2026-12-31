@@ -1392,7 +1392,7 @@ pub fn key_text_within<P: Storage>(
 /// `quota`, the session's `MAX_KEYEXPR_BYTES`, as every key is, but on a policy whose rows are their
 /// own bound to what `quota` admits of a peer's key and the policy keeps of one
 /// ([`KeyMaker::peer_key`]).
-#[cfg(feature = "codec-declare")]
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 #[inline]
 pub(crate) fn peer_key_text_within<P: Storage>(
     keys: &P::Keys,
@@ -1465,7 +1465,7 @@ pub struct PeerDeclaration<P: Storage = Profile> {
     pub said: crate::declare::remote::RowSaid,
 }
 
-#[cfg(feature = "peer-row-pools")]
+#[cfg(wz_token_lists)]
 impl PeerDeclaration<crate::bounded::Lent> {
     /// Where the key lies in the row.
     pub(crate) const KEY_AT: usize = core::mem::offset_of!(Self, keyexpr);

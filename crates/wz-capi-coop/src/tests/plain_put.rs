@@ -53,7 +53,7 @@ fn filter_on(engine: &IpEngine, key: &str) -> FilterId {
 /// A write filter on `key` as [`filter_on`]'s, whose entity's writes name the declaration `wire`
 /// names: the filter is declared on that wire, so its row holds the declaration and names the key
 /// by it, as a publisher's is declared on its own declaration (`Session::declare_row`).
-fn filter_named(engine: &impl SessionApi, key: &str, wire: &WireKey) -> FilterId {
+pub(super) fn filter_named(engine: &impl SessionApi, key: &str, wire: &WireKey) -> FilterId {
     engine
         .declare_write_filter(
             FilterPlane::Subscribers,
@@ -1460,13 +1460,13 @@ fn a_namespaced_sessions_bare_puts_are_never_sent_as_prepared() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config().with(|config| {
-            CoopConfig {
+        let engine = sim.open_ip(sim.config().asking(|asks| {
+            crate::OpenAsks {
                 namespace: Some(
                     wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("myns")
                         .expect("a namespace"),
                 ),
-                ..config
+                ..asks
             }
         }));
         let params = PublishOptions::put()

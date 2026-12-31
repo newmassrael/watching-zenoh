@@ -1,0 +1,10 @@
+summary = '''
+A reserved byte a program set is `ZEXT_ERR_UNSUPPORTED` in every struct the library reads, as a byte past
+the struct is. It was `Z_EINVAL` at `zext_open`, `zext_close`, `zext_config_set_peer_slots`,
+`zext_config_set_link_settings`, `zext_config_set_node_settings`, `zext_config_set_path`, `zext_config_group`,
+`zext_declare_advanced_publisher` and `zext_declare_advanced_subscriber`, and `zext_transport_failed`
+passed over it.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a set reserved byte has one answer everywhere, the one that tells a program this library lacks what it asked for: the owner approved this change on 2026-12-31.'''
+approved_by = "the owner, 2026-12-31"

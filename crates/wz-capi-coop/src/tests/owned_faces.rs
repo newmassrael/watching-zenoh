@@ -401,7 +401,7 @@ fn a_reply_waiting_in_the_last_owner_reads_the_other_sessions_links() {
                 config.max_faces = 3;
                 config.idle_wait_ms = BOUND_MS;
                 config.lease_ms = 4 * u64::from(BOUND_MS);
-                config.zid = super::config_zid(0xa8);
+                config.asks.zid = super::config_zid(0xa8);
             },
             |config| reading(config, ConcurrentReads::On),
         );
@@ -469,6 +469,121 @@ fn a_reply_waiting_in_the_last_owner_reads_the_other_sessions_links() {
         });
         let sent: Vec<Vec<u8>> = (0..PUTS).map(|number| vec![number]).collect();
         assert_eq!(*heard.samples.lock().unwrap(), sent, "seed {seed:#x}");
+    });
+}
+
+/// The wait of a reply in the callback of the last owner left sleeps until the room comes, whatever other
+/// sessions the pool has: their links end the sleep as its own do, so what a peer of another session puts
+/// meanwhile is taken off its link as it comes. The CONTROLS are that the wait lasted until the room came
+/// and that the value was heard after the callback alone. Turned red by a wait that looks at the other
+/// sessions every so often (`Session::read_owned_on` naming nothing): a thousand looks for each second of
+/// it.
+#[cfg(wz_reads_on)]
+#[test]
+fn a_reply_waiting_in_the_last_owner_looks_at_no_clock() {
+    use super::get::{ask, remote_get};
+    use super::queryable::{declare, reply_own};
+    use super::sim::unread_from;
+    /// More than a link's batches and the session hold of replies this long.
+    const REPLIES: usize = 48;
+    const LONG: usize = 3_500;
+    const ASKED: &str = "demo/asked/x";
+    const ROOM_US: u64 = 500_000;
+    /// One for each reply at most, and those the other peer's value and the KeepAlives end.
+    const LOOKS: usize = REPLIES + 8;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (answering, asked_at) = listening_team(&sim, 1, ConcurrentReads::On);
+        let (other, other_at) = world_listener_under(
+            &sim,
+            super::listen::host(8),
+            |config| {
+                config.max_faces = 3;
+                config.idle_wait_ms = BOUND_MS;
+                config.lease_ms = 4 * u64::from(BOUND_MS);
+                config.asks.zid = super::config_zid(0xa8);
+            },
+            |config| reading(config, ConcurrentReads::On),
+        );
+        let other = sim.hand_team_beside(other, &answering);
+        let near = world_client(&sim, &asked_at, 3, 0xd3);
+        let far = world_client(&sim, &other_at, 4, 0xd4);
+        sim.turns_until("CONTROL: both faces owned", || {
+            owned(&answering) == 1 && owned(&other) == 1
+        });
+        let heard = Heard::by(&other);
+        let told: Arc<Mutex<Vec<(bool, usize)>>> = Arc::default();
+        let (into, values) = (told.clone(), heard.clone());
+        declare(
+            &answering.engine_hold(),
+            ASKED,
+            move |engine, query, row| {
+                for _ in 0..REPLIES {
+                    let went = reply_own(engine, query, row, &[0x5a; LONG]).is_ok();
+                    into.lock().unwrap().push((went, values.count()));
+                }
+            },
+        );
+        sim.turns_to_rest();
+        let end_of = |last, endpoint: &str| {
+            let at = endpoint.trim_start_matches("tcp/").parse();
+            sim.dialled_from(super::listen::host(last), at.expect("a tcp endpoint"))
+                .expect("CONTROL: the client dialled the session")
+        };
+        let (near_end, far_end) = (end_of(3, &asked_at), end_of(4, &other_at));
+        sim.withhold_room(near_end);
+        let puts = far.holder().clone();
+        sim.beside_withheld_room(move || put(&puts, KEY, b"far"));
+        let from_us = sim.clock().now_us();
+        sim.room_again_at(near_end, from_us + ROOM_US);
+        let looks = || answering.takes.slot_waits_made.load(Ordering::SeqCst);
+        let before = looks();
+        let opts =
+            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
+        let (asked, leg) = ask(&*near, ASKED, &opts, None);
+        asked.expect("the near client's get is sent");
+        sim.turns_until("the callback to return", || {
+            told.lock().unwrap().len() == REPLIES
+        });
+        let (made, took_us) = (looks() - before, sim.clock().now_us() - from_us);
+        assert!(took_us >= ROOM_US, "CONTROL: {took_us} us, seed {seed:#x}");
+        assert!(
+            made <= LOOKS,
+            "{made} looks in {took_us} us, seed {seed:#x}"
+        );
+        assert!(
+            told.lock().unwrap().iter().all(|told| *told == (true, 0)),
+            "seed {seed:#x}"
+        );
+        assert_eq!(unread_from(far_end), 0, "seed {seed:#x}");
+        sim.turns_until("the get to end", || leg.lock().unwrap().ended);
+        sim.turns_until("the far client's value", || heard.count() == 1);
+    });
+}
+
+/// A link whose read slot another thread holds is looked at again in a while, but where that thread is an
+/// owner whose callback waits: the slot is its own until the call returns, and it reads the link on
+/// itself, so the last owner's wait sleeps on the rest. The CONTROLS are the same holder in no call that
+/// waits, and one that is no owner. Turned red by a wait that looks every so often at a link another
+/// waiting owner holds (`Session::held_apart`).
+#[cfg(wz_reads_on)]
+#[test]
+fn a_link_a_waiting_owner_holds_is_left_to_it() {
+    /// The words of an owner's thread and of another's, which no thread here has.
+    const OWNER: usize = 1;
+    const OTHER: usize = 2;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listening_team(&sim, 2, ConcurrentReads::On);
+        let _client = world_client(&sim, &endpoint, 3, 0xd3);
+        sim.turns_until("CONTROL: the face owned", || owned(&listener) == 1);
+        let looks_again = |by| listener.looks_again_at_row_held_by(0, by);
+        assert!(looks_again(OWNER), "CONTROL: held by nobody that waits");
+        listener.pool().marked_as(0, OWNER, || {
+            assert!(!looks_again(OWNER));
+            assert!(looks_again(OTHER), "CONTROL: another thread's");
+        });
+        assert!(looks_again(OWNER), "the call returned");
     });
 }
 
@@ -650,6 +765,226 @@ fn the_seat_makes_no_program_call() {
     });
 }
 
+/// A job on `listener` every `period_ms` that counts its runs, and the count.
+#[cfg(feature = "ticker")]
+fn counting(listener: &TeamSession, period_ms: u64) -> Arc<AtomicUsize> {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let count = runs.clone();
+    listener
+        .start_ticker(
+            period_ms,
+            wz_capi_port::Tick::shared(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                true
+            }),
+        )
+        .expect("the listener runs periodic jobs");
+    runs
+}
+
+/// A periodic job handed to an owner bounds no wait of the seat's while that owner has yet to run
+/// it: the seat waits on for what else comes, however long the host gives the owner no processor.
+/// CONTROL: the job was handed on, did not run while the owner stood, ran once it turned, and came
+/// again a period on with nothing else to end the seat's wait. Turned red by a due that counts the
+/// jobs handed on (`Timing::own_timers_us`), at which each wait of the seat is none, and by a job
+/// put back with the seat not told (`Session::run_due_tickers`), whose next run waits for the end of
+/// a wait bounded without it. Run under each seed of `SEEDS`.
+#[cfg(feature = "ticker")]
+#[test]
+fn a_job_handed_to_an_owner_ends_no_wait_of_the_seat_until_it_ran() {
+    const PERIOD_MS: u64 = 200;
+    /// Turns of the world while the owner stands still.
+    const TURNS: usize = 16;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        let runs = counting(&listener, PERIOD_MS);
+        sim.turns_to_rest();
+        let owner = listener.take_owner();
+        sim.advance_ms(PERIOD_MS + 1);
+        sim.turn();
+        let handed = || listener.takes.calls_owed.load(Ordering::SeqCst);
+        assert_eq!(handed(), 1, "seed {seed:#x}: CONTROL: handed to the owner");
+        let passes = || listener.takes.passes_ended.load(Ordering::SeqCst);
+        let before = passes();
+        for _ in 0..TURNS {
+            sim.turn();
+        }
+        assert_eq!(
+            passes() - before,
+            0,
+            "seed {seed:#x}: passes of the seat while the owner has yet to run the job"
+        );
+        assert_eq!(handed(), 1, "seed {seed:#x}: handed on once");
+        assert_eq!(runs.load(Ordering::SeqCst), 0, "CONTROL: the owner stood");
+        listener.give_owner_back(owner);
+        sim.turns_until("CONTROL: the job ran", || runs.load(Ordering::SeqCst) == 1);
+        sim.turns_to_rest();
+        sim.advance_ms(PERIOD_MS + 1);
+        sim.turns_until("the job's next run", || runs.load(Ordering::SeqCst) == 2);
+    });
+}
+
+/// A job handed to an owner that had not taken it is due again once a stop of the read takes it
+/// back: the program's own read after the stop runs it. CONTROL: handed on, it bounded no wait of
+/// the session's, and the stop did not run it. Turned red by a stop that leaves it handed on
+/// (`Session::take_back_owed`), whose due no read finds. Run under each seed of `SEEDS`.
+#[cfg(feature = "ticker")]
+#[test]
+fn a_job_a_stop_takes_back_is_due_again() {
+    const PERIOD_MS: u64 = 200;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        let runs = counting(&listener, PERIOD_MS);
+        sim.turns_to_rest();
+        let owner = listener.take_owner();
+        sim.advance_ms(PERIOD_MS + 1);
+        sim.turn();
+        assert_eq!(
+            listener.takes.calls_owed.load(Ordering::SeqCst),
+            1,
+            "seed {seed:#x}: CONTROL: handed to the owner"
+        );
+        assert!(
+            u64::from(listener.dues_left_ms()) > PERIOD_MS,
+            "seed {seed:#x}: CONTROL: handed on, it bounds no wait"
+        );
+        listener.end_driver();
+        listener.take_back_from_owners();
+        assert_eq!(listener.dues_left_ms(), 0, "seed {seed:#x}: due again");
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            0,
+            "CONTROL: the stop runs none"
+        );
+        SessionDrive::read(&*listener, false).expect("the session is open");
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "seed {seed:#x}: run by the read after the stop"
+        );
+        listener.give_owner_back(owner);
+    });
+}
+
+/// A job handed on runs once in every order of the owner's turn and the stop that takes it back, and
+/// is due again a period on. CONTROL: some order had the owner run it, and some the read after the
+/// stop. Turned red by a take back that leaves the jobs handed on with no owner to run them
+/// (`Session::take_back_owed`), or by a job's row given to two runners.
+#[cfg(all(feature = "ticker", feature = "model"))]
+#[test]
+fn a_job_taken_back_beside_its_owners_turn_runs_once() {
+    const PERIOD_MS: u64 = 200;
+    let (by_owner, by_read) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (owners, reads) = (by_owner.clone(), by_read.clone());
+    super::sim::every_schedule(move |sim| {
+        let (listener, _endpoint) = listening_team(sim, 1, ConcurrentReads::On);
+        let runs = counting(&listener, PERIOD_MS);
+        sim.turns_to_rest();
+        let mut owner = listener.take_owner();
+        sim.advance_ms(PERIOD_MS + 1);
+        sim.turn();
+        listener.end_driver();
+        let now_us = sim.clock().now_us();
+        wz_host_sync::model::scope(|threads| {
+            let turned = threads.spawn(move || {
+                owner.turn(now_us, &mut Vec::new());
+                owner
+            });
+            listener.take_back_from_owners();
+            listener.give_owner_back(turned.join());
+        });
+        match runs.load(Ordering::SeqCst) {
+            0 => {
+                assert_eq!(listener.dues_left_ms(), 0, "taken back, it is due again");
+                reads.fetch_add(1, Ordering::SeqCst)
+            }
+            _ => owners.fetch_add(1, Ordering::SeqCst),
+        };
+        SessionDrive::read(&*listener, false).expect("the session is open");
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "run once");
+        sim.advance_ms(PERIOD_MS + 1);
+        SessionDrive::read(&*listener, false).expect("the session is open");
+        assert_eq!(runs.load(Ordering::SeqCst), 2, "due again a period on");
+    });
+    assert!(by_owner.load(Ordering::SeqCst) > 0, "CONTROL: by the owner");
+    assert!(by_read.load(Ordering::SeqCst) > 0, "CONTROL: by the read");
+}
+
+/// A job that comes due beside a turn of the owner is handed on and run with the clock standing, in
+/// every order of that turn and the seat's. Turned red by a hand whose wake an owner's turn under way
+/// spends (`OwnerPool::take_owed`). CONTROL: the job was not due before.
+#[cfg(all(feature = "ticker", feature = "model"))]
+#[test]
+fn a_job_handed_on_beside_its_owners_turn_runs_with_the_clock_standing() {
+    const PERIOD_MS: u64 = 200;
+    super::sim::every_schedule(|sim| {
+        let (listener, _endpoint) = listening_team(sim, 1, ConcurrentReads::On);
+        let runs = counting(&listener, PERIOD_MS);
+        sim.turns_to_rest();
+        assert_eq!(runs.load(Ordering::SeqCst), 0, "CONTROL: not due before");
+        let mut owner = listener.take_owner();
+        sim.advance_ms(PERIOD_MS + 1);
+        let now_us = sim.clock().now_us();
+        wz_host_sync::model::scope(|threads| {
+            let turned = threads.spawn(move || {
+                owner.turn(now_us, &mut Vec::new());
+                owner
+            });
+            sim.turn();
+            listener.give_owner_back(turned.join());
+        });
+        sim.turns_until("the job ran", || runs.load(Ordering::SeqCst) == 1);
+    });
+}
+
+/// Of two jobs due at once, one whose run lasts holds up only itself: the seat, told that the other
+/// is due still, hands it to the owner that is free, with the clock standing. CONTROL: the first
+/// ran in the turn of the owner that took both, until the other had run. Turned red by a runner that
+/// takes one of the jobs handed to it and leaves the others handed on, or tells no seat of them
+/// (`Session::run_due_tickers`).
+#[cfg(all(feature = "ticker", feature = "model"))]
+#[test]
+fn a_job_due_beside_one_whose_run_lasts_goes_to_another_owner() {
+    use wz_host_sync::Parker;
+
+    const PERIOD_MS: u64 = 200;
+    super::sim::every_schedule(|sim| {
+        let (listener, _endpoint) = listening_team(sim, 2, ConcurrentReads::On);
+        let (begun, ends) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+        let (runs, until) = (begun.clone(), ends.clone());
+        listener
+            .start_ticker(
+                PERIOD_MS,
+                wz_capi_port::Tick::shared(move || {
+                    runs.unpark();
+                    until.park();
+                    false
+                }),
+            )
+            .expect("the listener runs periodic jobs");
+        let other = counting(&listener, PERIOD_MS);
+        sim.turns_to_rest();
+        let mut first = listener.take_owner();
+        sim.advance_ms(PERIOD_MS + 1);
+        sim.turn();
+        let now_us = sim.clock().now_us();
+        wz_host_sync::model::scope(|threads| {
+            let turned = threads.spawn(move || {
+                first.turn(now_us, &mut Vec::new());
+                first
+            });
+            begun.park();
+            sim.turns_until("the other job ran beside the first", || {
+                other.load(Ordering::SeqCst) == 1
+            });
+            ends.unpark();
+            listener.give_owner_back(turned.join());
+        });
+    });
+}
+
 /// The dialling side's measure of a face that comes up in a turn of the seat (4.6.2 of the
 /// Windows I/O note): a client whose link is lost dials again in a turn of its seat, eight times,
 /// and the peer it reaches puts as soon as its own face is up, so its puts lie behind its OpenAck
@@ -672,11 +1007,14 @@ fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
         let (first, endpoint) = world_listening_on(&sim, SESSION_HOST, steady);
         let config = client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xd1),
                 idle_wait_ms: BOUND_MS,
                 lease_ms: 4 * u64::from(BOUND_MS),
                 redial_ms: core::num::NonZeroU64::new(50),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xd1),
+                ..asks
             })
             .dial(vec![endpoint.clone()]);
         let policy = reading(&config, ConcurrentReads::On);
@@ -709,7 +1047,7 @@ fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
             peer = world_listening_on(&sim, SESSION_HOST, |config| {
                 steady(config);
                 config.set_listen(vec![endpoint.clone()]);
-                config.zid = config_zid(0xa7 + round);
+                config.asks.zid = config_zid(0xa7 + round);
             })
             .0;
             sim.turns_with_time(10, "the listener reached again", || peer.faces_up() == 1);
@@ -764,10 +1102,13 @@ fn an_owner_leaves_what_lies_behind_a_lone_datagram_to_its_sets_wait() {
         });
         let config = client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xd1),
                 idle_wait_ms: BOUND_MS,
                 lease_ms,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xd1),
+                ..asks
             })
             .dial(vec![endpoint]);
         let policy = reading(&config, ConcurrentReads::On);
@@ -934,6 +1275,46 @@ fn a_write_left_owed_on_an_owned_face_wakes_its_owner_and_takes_no_heap() {
         );
         sim.turn();
         assert_eq!(passes(), before + 1, "the wake ended the owner's wait");
+    });
+}
+
+/// An owner that finds the read slot of a face its wait found ready held elsewhere sleeps till the
+/// holder lets go of it, which wakes the owner: the input is heard then, the clock standing. CONTROL:
+/// the owner tried the slot while it was held, and heard nothing. Turned red by a holder that wakes
+/// nobody (`SlotHold`'s drop), whose owner looks again as its own time comes, or by an owner that
+/// leaves no tell (`Session::owners_slot`). Run under each seed of `SEEDS`.
+#[test]
+fn a_slot_let_go_of_wakes_the_owner_that_found_it_held() {
+    /// The one listened row a link is taken into first.
+    const AT: usize = 0;
+    /// The turns the owner is given to find the put.
+    const ENOUGH: usize = 8;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        let heard = Heard::by(&listener);
+        let peer = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("CONTROL: the face owned", || owned(&listener) == 1);
+        sim.turns_to_rest();
+        let mut owner = listener.owner_beside(&sim);
+        let tries = || listener.takes.read_slot_takes.load(Ordering::SeqCst);
+        let before = tries();
+        listener
+            .beside_held_slot(AT, || {
+                put(&peer, KEY, b"held");
+                for _ in 0..ENOUGH {
+                    if tries() != before {
+                        break;
+                    }
+                    let again = owner().expect("the team has an owner");
+                    assert!(!again, "no turn at once while the slot is held ({seed:#x})");
+                }
+            })
+            .expect("the face's row");
+        assert_ne!(tries(), before, "CONTROL: the slot was tried ({seed:#x})");
+        assert_eq!(heard.count(), 0, "CONTROL: held meanwhile ({seed:#x})");
+        sim.turns_until("the put, once the slot was free", || heard.count() == 1);
     });
 }
 
@@ -1108,10 +1489,13 @@ fn a_face_that_waits_for_a_buffer_stays_with_its_owner() {
                 super::listen::host(last),
                 client_config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(id),
                         batch_size: BATCH,
                         lease_ms: 4 * u64::from(BOUND_MS),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(id),
+                        ..asks
                     })
                     .dial(vec![endpoint.clone()]),
             )
@@ -1239,6 +1623,7 @@ mod searches {
     use std::sync::Arc;
 
     use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+    use wz_host_sync::model::unsearched;
     use wz_host_sync::yield_now;
     use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks};
     use wz_session_core::locality::Locality;
@@ -1266,7 +1651,9 @@ mod searches {
 
     /// A link the seat turns between the end of a run and the end of the path's receive task of
     /// that run is not that task's: the stop, once it joined the task, leaves the link owned by
-    /// none, and the receive task of the next run is given it and hands out what comes over it.
+    /// none, and the receive task of the next run is given it and hands out what comes over it. What
+    /// is searched is that overlap, from the run's end to the join: the task's start before it and
+    /// the next run after it are one schedule each.
     /// CONTROL: in some schedule the task still took faces in once the seat had turned the link;
     /// and the next run's task owns it. Turned red by a face given to a task in any run but the
     /// one the task lets go of it in (`Session::give_path`): the row stays marked, and no thread
@@ -1317,7 +1704,7 @@ mod searches {
                 until("the task's body", || {}, || engine.path_reads(0));
                 run
             };
-            let run = begin();
+            let run = unsearched(begin);
             // The two halves of a stop, the seat's turn of the link between them.
             engine.end_reader_run();
             router.send(Command::Push(KEY, b"1"));
@@ -1329,20 +1716,22 @@ mod searches {
             seen.fetch_add(usize::from(engine.path_reads(0)), Ordering::SeqCst);
             engine.join_paths_of(run);
             assert_eq!(engine.rows_of_path_task(0), 0, "owned past its task's end");
-            let run = begin();
-            for n in 2..=3 {
-                router.send(Command::Push(KEY, b"1"));
-                until(
-                    "a put of the next run",
-                    || step(&engine),
-                    || heard.load(Ordering::SeqCst) == n,
-                );
-            }
-            assert_eq!(engine.rows_of_path_task(0), 1, "CONTROL: its own task's");
-            engine.end_reader_run();
-            engine.join_paths_of(run);
-            assert_eq!(engine.rows_of_path_task(0), 0);
-            SessionDrive::close(&*engine);
+            unsearched(|| {
+                let run = begin();
+                for n in 2..=3 {
+                    router.send(Command::Push(KEY, b"1"));
+                    until(
+                        "a put of the next run",
+                        || step(&engine),
+                        || heard.load(Ordering::SeqCst) == n,
+                    );
+                }
+                assert_eq!(engine.rows_of_path_task(0), 1, "CONTROL: its own task's");
+                engine.end_reader_run();
+                engine.join_paths_of(run);
+                assert_eq!(engine.rows_of_path_task(0), 0);
+                SessionDrive::close(&*engine);
+            });
         });
         assert!(
             beside_the_task.load(Ordering::SeqCst) > 0,

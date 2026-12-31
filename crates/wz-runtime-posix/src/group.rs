@@ -9,8 +9,9 @@
 //! one plan, [`GroupSockets::laid`]) and Winsock's (`windows::group::WindowsGroupTransport`). It has the shape zenoh gives a
 //! multicast link (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
 //! `let ucast_sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))`): TWO sockets,
-//! a RECEIVER bound to the wildcard address on the group's port so that it can share the port with
-//! every other member on this host ([`MulticastSocket::bind_shared`]) and joined to the group, and
+//! a RECEIVER on the group's port, which it can share with every other member on this host
+//! ([`MulticastSocket::bind_shared`]), joined to the group and bound to it where the host binds one
+//! (`multicast::Plan::link_bind_addr`) and to the wildcard address elsewhere, and
 //! a SENDER of its own on a port the system picks, so the source a peer sees names this member and
 //! no other, even when two members live on one host. One socket for both, as the Zephyr and lwIP
 //! transports have, would send every member of a host from the group's port.
@@ -23,7 +24,7 @@
 //! socket on this host, where Zephyr's interface holds it.
 
 use core::fmt;
-use core::net::{IpAddr, SocketAddr};
+use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_runtime_coop::group_transport::{GroupInterface, GroupSend, GroupTransport};
 #[cfg(any(windows, test))]
@@ -46,6 +47,42 @@ wz_runtime_coop::with_heap_link_seams! {
     /// The number a host knows a socket by ([`MulticastSocket::number`]): Winsock's handle.
     #[cfg(all(feature = "host-multicast", windows))]
     pub type SocketNumber = windows_sys::Win32::Networking::WinSock::SOCKET;
+}
+
+/// What a group link's joined socket is to hear ([`MulticastSocket::bind_hearing`]): what was sent to
+/// its group and came by the interface it joined it on, or was sent on another interface
+/// of this host that is on the same network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hears {
+    /// The group the socket joins.
+    pub group: IpAddr,
+    /// The address an IPv4 link joins its groups by; `None` for one the host's routing joins, and
+    /// for an IPv6 link.
+    pub on: Option<Ipv4Addr>,
+    /// The link's send socket, whose datagrams are not to be queued; `None` until it is made, and in
+    /// a build whose receive drops them.
+    pub own: Option<SocketAddr>,
+}
+
+/// The interface an IPv4 link joined its groups on, as the host knows it now.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct JoinedOn {
+    pub(crate) index: u32,
+    pub(crate) address: Ipv4Addr,
+    /// The length of the address's prefix.
+    pub(crate) prefix: u8,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl JoinedOn {
+    /// The mask of the address's subnet.
+    pub(crate) const fn mask(self) -> u32 {
+        match u32::MAX.checked_shl(32 - self.prefix as u32) {
+            Some(mask) => mask,
+            None => 0,
+        }
+    }
 }
 
 /// A failed socket call as a log tells it: the call by its name and the code the system left, both
@@ -100,6 +137,21 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     /// A socket bound to `at` that other sockets of this host may bind too, as every member of a
     /// group does.
     fn bind_shared(at: SocketAddr) -> Result<Self, Self::Error>;
+
+    /// [`Self::bind_shared`] of a link's joined socket, which the host is to hand what `hears` says
+    /// and no other group of the port, whatever other socket shares it. Asked before the socket joins
+    /// any group, so none of another's datagrams is read. The provided form asks nothing: the host
+    /// hands a socket no other, or its reader tells its own by each datagram's arrival
+    /// ([`Self::receive_destination`]).
+    fn bind_hearing(at: SocketAddr, hears: &Hears) -> Result<Self, Self::Error> {
+        let _ = hears;
+        Self::bind_shared(at)
+    }
+
+    /// Whether [`Self::bind_hearing`] has the host hand an IPv4 link its own datagrams alone, so that
+    /// its reader judges none.
+    #[cfg(feature = "host-multicast")]
+    const HEARS_ITS_OWN: bool = false;
 
     /// Join `group` on `interface`, the one the system's routing picks for
     /// [`GroupInterface::Routing`].
@@ -164,14 +216,6 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     /// a group's datagrams is read without it. The provided form asks nothing.
     #[cfg(feature = "host-multicast")]
     fn receive_destination(&self) -> Result<(), Self::Error> {
-        Ok(())
-    }
-
-    /// Ask the host to hand this socket the datagrams of its own memberships alone, each a group on
-    /// the interface it was joined on, where the host would hand it a group another socket joined on
-    /// another interface. Asked before the socket joins any group. The provided form asks nothing:
-    /// the host hands a socket no other.
-    fn receive_own_groups(&self) -> Result<(), Self::Error> {
         Ok(())
     }
 
@@ -301,12 +345,13 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     #[cfg(any(feature = "host-multicast", unix))]
     fn set_multicast_loopback(&self, on: bool) -> Result<(), Self::Error>;
 
-    /// Have the kernel drop every datagram whose source is `own` before it is queued on this
-    /// socket: `true` when the kernel took it. The provided form takes none, and a socket that
-    /// does not leaves its receive to drop them.
+    /// Have the host queue on this socket what `hears` says, in the place of what it was bound with
+    /// ([`Self::bind_hearing`]), now that the link's send socket is made (`Hears::own`): `true` when
+    /// the host took it. The provided form takes none, and a socket that does not leaves its
+    /// receive to drop what that socket sent.
     #[cfg(feature = "group-own-source-filter")]
-    fn drop_sent_by(&self, own: SocketAddr) -> bool {
-        let _ = own;
+    fn hear(&self, hears: &Hears) -> bool {
+        let _ = hears;
         false
     }
 
@@ -501,9 +546,15 @@ impl MulticastSocket for PosixUdpSocket {
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn receive_own_groups(&self) -> Result<(), PosixNetError> {
-        PosixUdpSocket::receive_own_groups(self)
+    fn bind_hearing(at: SocketAddr, hears: &Hears) -> Result<Self, PosixNetError> {
+        PosixUdpSocket::bind_hearing(at, hears)
     }
+
+    #[cfg(all(
+        feature = "host-multicast",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    const HEARS_ITS_OWN: bool = true;
 
     fn set_multicast_hops(&self, hops: u8) -> Result<(), PosixNetError> {
         PosixUdpSocket::set_multicast_hops(self, hops)
@@ -623,10 +674,12 @@ impl MulticastSocket for PosixUdpSocket {
         PosixUdpSocket::set_multicast_loopback(self, on)
     }
 
-    // A socket filter, which Linux runs on each datagram before it is queued.
-    #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
-    fn drop_sent_by(&self, own: SocketAddr) -> bool {
-        PosixUdpSocket::drop_sent_by(self, own)
+    #[cfg(all(
+        feature = "group-own-source-filter",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    fn hear(&self, hears: &Hears) -> bool {
+        PosixUdpSocket::hear(self, hears)
     }
 
     #[cfg(feature = "host-multicast")]

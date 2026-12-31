@@ -322,9 +322,9 @@ fn listening_to_own(tune: impl FnOnce(&mut crate::tests::Stated)) -> (Stepped, S
 fn client_to_own(endpoint: &str, id: u8) -> Stepped {
     Stepped::new(open_with_under(
         client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(id),
-                ..config
+                ..asks
             })
             .dial(vec![endpoint.to_owned()]),
         reading_concurrently(),
@@ -336,8 +336,11 @@ fn listener_config(tune: impl FnOnce(&mut crate::tests::Stated)) -> crate::tests
     let mut config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa1),
+            ..asks
         })
         .listen(vec!["tcp/127.0.0.1:0".to_owned()]);
     tune(&mut config);
@@ -386,9 +389,9 @@ fn reached_beside_reads() -> SessionPolicy {
 fn client(endpoint: &str, id: u8) -> Stepped {
     Stepped::new(open_with(
         client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(id),
-                ..config
+                ..asks
             })
             .dial(vec![endpoint.to_owned()]),
     ))
@@ -625,9 +628,12 @@ fn a_client_putting_back_to_back_keeps_its_link_and_every_put_is_heard() {
     let peer = Stepped::new(open_with(
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xc5),
                 lease_ms: LEASE_MS,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc5),
+                ..asks
             })
             .dial(vec![endpoint]),
     ));
@@ -691,9 +697,12 @@ fn gets_past_their_deadline_are_handed_out_by_the_thread_they_were_left_to() {
     let keeper = Stepped::new(open_with(
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xc4),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc4),
+                ..asks
             })
             .dial(vec![endpoint]),
     ));
@@ -748,7 +757,7 @@ fn gets_past_their_deadline_are_handed_out_by_the_thread_they_were_left_to() {
         });
         assert_eq!(
             told.end(),
-            Some(wz_capi_port::GetOutcome::TimedOut),
+            Some(wz_capi_port::GetOutcome::TIMED_OUT),
             "get {n} timed out"
         );
         assert_eq!(told.ends(), 1, "get {n} told its end once");
@@ -789,8 +798,11 @@ fn a_move_made_as_a_read_gathers_its_wait_leaves_the_gets_answered() {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xc3),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc3),
+                ..asks
             })
             .dial(vec![endpoint.clone()]),
     ));
@@ -847,9 +859,12 @@ fn each_hold_leaves_the_sessions_next_due_for_the_read_task() {
     let peer = Stepped::new(open_with(
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xc1),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc1),
+                ..asks
             })
             .dial(vec![endpoint]),
     ));
@@ -1065,9 +1080,12 @@ fn a_udp_listeners_peers_are_each_heard_as_their_puts_arrive() {
         Stepped::new(open_with(
             client_config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(id),
                     lease_ms: 240_000,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(id),
+                    ..asks
                 })
                 .dial(vec![endpoint.clone()]),
         ))
@@ -1119,9 +1137,12 @@ fn a_udp_listener_takes_a_peer_whose_init_a_link_s_read_took_off_its_socket() {
             Stepped::new(open_with(
                 client_config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(id),
                         lease_ms: 240_000,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(id),
+                        ..asks
                     })
                     .dial(vec![endpoint.clone()]),
             ))
@@ -1308,11 +1329,14 @@ fn two_program_threads_read(
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa2),
                 max_faces: 2,
                 idle_wait_ms: BOUND_MS,
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa2),
+                ..asks
             })
             .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
     );
@@ -1522,7 +1546,7 @@ fn the_threads_of_many_sessions_are_their_seats_and_the_pools_width() {
     let mut clients = Vec::new();
     for n in 0..LISTENERS {
         let (listener, endpoint) = listening_to_own(|config| {
-            config.zid = config_zid(0xa1 + n);
+            config.asks.zid = config_zid(0xa1 + n);
             config.lease_ms = 60_000;
         });
         in_pool(&listener, pool);
@@ -1638,10 +1662,13 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa4),
                 max_faces: 2,
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa4),
+                ..asks
             })
             .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
         reading_concurrently(),
@@ -2036,9 +2063,9 @@ fn flooding(listener: &Stepped, endpoint: &str, (count, len): (u32, usize)) -> [
     let peers = [0xc1, 0xc2].map(|id| {
         Stepped::new(open_with(
             client_config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(id),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![endpoint.to_owned()]),
         ))
@@ -2687,9 +2714,9 @@ fn a_third_nodes_value_comes_within_one_call_of_a_flooded_get() {
     two_owners(&listener);
     let third = Arc::new(Stepped::new(open_with(
         client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xc3),
-                ..config
+                ..asks
             })
             .dial(vec![endpoint.to_owned()]),
     )));
@@ -3372,9 +3399,12 @@ fn a_team_that_owns_no_face_opens_a_link_while_another_faces_callback_blocks() {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa5),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa5),
+                ..asks
             })
             .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
         reading_concurrently(),
@@ -3849,10 +3879,11 @@ fn turned_beside<T>(
 /// turned by the test in the order that takes: the first in a callback that stands, the second taking
 /// its other face as stuck and seeing that link end, the seat placing a new client's link in the
 /// row and giving it back to the first, which holds as few faces as the second. The first is turned
-/// once, which reads its share again, and then waits: no turn at a due of the link's hides a socket
-/// its set does not hold. CONTROLs: the rows of each owner at each step, and the put of the client whose
+/// once, which reads its share again, and its set is looked at before it waits: a wait would be ended
+/// by its other face too, and no turn at a due of the link's hides a socket the set does not hold.
+/// CONTROLs: the rows of each owner at each step, and the put of the client whose
 /// callback stands heard. Turned red by an owner that reads its share again by the rows alone (`Owned::follow`):
-/// the new client's Interest lies unread.
+/// what the new client sends lies unread until a due.
 #[cfg(wz_owners)]
 #[test]
 fn a_row_that_comes_back_with_another_link_is_read_by_the_owner_that_held_the_last() {
@@ -3868,9 +3899,9 @@ fn a_row_that_comes_back_with_another_link_is_read_by_the_owner_that_held_the_la
     in_pool(&listener, pool);
     let quiet_client = |id| {
         let mut config = client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(id),
-                ..config
+                ..asks
             })
             .dial(vec![endpoint.clone()]);
         quiet(&mut config);
@@ -3970,10 +4001,8 @@ fn a_row_that_comes_back_with_another_link_is_read_by_the_owner_that_held_the_la
     let mut first = turn.join().expect("the first owner's turn");
     assert_eq!(heard.load(Ordering::SeqCst), 1, "CONTROL: the slow put");
     first.turn();
+    assert!(first.holds(row), "the set holds the row by its new link");
     let filter = asking_on(&new, QUIET);
-    until("the new link's input to end its owner's wait", || {
-        first.wait(1)
-    });
     turned_beside(core::slice::from_mut(&mut first), || {
         until("the new client to know the subscriber", || {
             !new.write_filter_active(filter)
@@ -4304,9 +4333,12 @@ fn a_keep_alive_is_not_written_beside_a_hold_of_its_faces_send_place() {
     let peer = Stepped::new(open_with(
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xc6),
                 lease_ms: LEASE_MS,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc6),
+                ..asks
             })
             .dial(vec![endpoint]),
     ));
@@ -5147,10 +5179,13 @@ fn the_programs_steps_wait_past_a_look_across_reads() {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa2),
                 idle_wait_ms: 1_000,
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa2),
+                ..asks
             })
             .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
     );
@@ -5409,7 +5444,7 @@ fn put_heard(peer: &Engine, heard: &AtomicUsize) {
 #[test]
 fn path_task_reads_its_links_and_no_owner_of_the_pool_does() {
     let (plain, plain_endpoint) = listening_to_own(|config| {
-        config.zid = config_zid(0xa2);
+        config.asks.zid = config_zid(0xa2);
         config.lease_ms = 60_000;
     });
     let (plain_heard, _) = hearing_on_threads(&plain, QUIET);
@@ -5472,7 +5507,7 @@ fn path_task_reads_its_links_and_no_owner_of_the_pool_does() {
 #[test]
 fn path_task_is_delayed_by_no_callback_blocked_outside_its_path() {
     let (other, other_endpoint) = listening_to_own(|config| {
-        config.zid = config_zid(0xb1);
+        config.asks.zid = config_zid(0xb1);
         config.lease_ms = 60_000;
     });
     let (listener, endpoint) = listening_on_a_path(RECEIVE, |config| {
@@ -5573,9 +5608,12 @@ fn path_task_lease_keeps_the_peers_while_the_paths_read_blocks() {
         let peer = Stepped::new(open_with_under(
             client_config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xc1),
                     lease_ms: 60_000,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc1),
+                    ..asks
                 })
                 .dial(vec![endpoint.clone()]),
             reading_concurrently(),
@@ -5671,9 +5709,12 @@ fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
         let peer = Stepped::new(open_with_under(
             client_config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xc2),
                     lease_ms: 60_000,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc2),
+                    ..asks
                 })
                 .dial(vec![endpoint.clone()]),
             reading_concurrently(),
@@ -5801,9 +5842,12 @@ fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_th
     let peer = Stepped::new(open_with_under(
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xc3),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc3),
+                ..asks
             })
             .dial(vec![endpoint.clone()]),
         reading_concurrently(),
@@ -5896,6 +5940,53 @@ fn path_task_names(session: &Engine) -> Vec<&core::ffi::CStr> {
         .collect()
 }
 
+/// The library's thread of each task a path asks names itself by what the task is for, as the
+/// session's read thread does, and keeps no name of the thread that started the session. Turned red by
+/// a path's thread started with no role (`Session::start_task`), which a reader of the process's
+/// threads takes for the program's own.
+#[cfg(all(
+    feature = "link-dispatch",
+    feature = "thread-names",
+    wz_owners,
+    target_os = "linux",
+    target_env = "gnu"
+))]
+#[test]
+fn a_paths_threads_are_named_by_what_they_are_for() {
+    let tasks = wz_session_core::link_settings::PathTasks {
+        receive: true,
+        lease_apart: true,
+        dispatch_bytes: core::num::NonZeroUsize::new(1 << 16),
+        ..wz_session_core::link_settings::PathTasks::NONE
+    };
+    let (listener, _) = listening_on_a_path(tasks, |_| {});
+    for (task, role) in [
+        (c"own", "zext-read-"),
+        (c"own/lease", "zext-lease-"),
+        (c"own/dispatch", "zext-disp-"),
+    ] {
+        let door = path_door(&listener, task);
+        let thread = until("the task to run", || {
+            Some(listener.path_task_thread(door)).filter(|thread| *thread != 0)
+        });
+        let mut name = [0u8; 16];
+        // SAFETY: the task runs until the listener below goes, so its thread stands, and the call
+        // writes at most the buffer's bytes, NUL-ended.
+        let read = unsafe {
+            libc::pthread_getname_np(
+                thread as libc::pthread_t,
+                name.as_mut_ptr().cast(),
+                name.len(),
+            )
+        };
+        assert_eq!(read, 0, "the name of the thread of {task:?}");
+        let name = core::ffi::CStr::from_bytes_until_nul(&name).expect("NUL-ended");
+        let name = name.to_str().expect("a text");
+        assert!(name.starts_with(role), "{task:?} is named {name}");
+    }
+    drop(listener);
+}
+
 /// The door of `session`'s task named `name` ([`Engine::path_task_name`]).
 #[cfg(all(feature = "link-tasks", wz_owners))]
 fn path_door(session: &Engine, name: &core::ffi::CStr) -> usize {
@@ -5920,18 +6011,18 @@ fn path_task_reads_the_dialled_links_it_bundles_one_or_several() {
     let peers: Vec<(Stepped, String)> = (0..4u8)
         .map(|n| {
             listening_to_own(|config| {
-                config.zid = config_zid(0xd1 + n);
+                config.asks.zid = config_zid(0xd1 + n);
                 config.lease_ms = 60_000;
             })
         })
         .collect();
     let endpoints: Vec<String> = peers.iter().map(|(_, at)| at.clone()).collect();
     let config = listener_config(|config| {
-        config.zid = config_zid(0xa3);
+        config.asks.zid = config_zid(0xa3);
         config.lease_ms = 60_000;
         config.set_dial(endpoints.clone());
         // Each endpoint a peer of its own, so every one is dialled and none is an alternative.
-        config.dial_set = crate::DialSet::Every;
+        config.asks.dial_set = crate::DialSet::Every;
     });
     let mut statements = LinkStatements::new();
     statements
@@ -6550,7 +6641,7 @@ fn stated_attributes_are_those_of_every_thread_that_runs_a_callback() {
     let two = here.but(b"wz-two", 7, high, here.stack_mib.max(8) * 3);
     let sessions = [0xa1u8, 0xa2, 0xa3].map(|id| {
         let (listener, endpoint) = listening_to_own(|config| {
-            config.zid = config_zid(id);
+            config.asks.zid = config_zid(id);
             config.lease_ms = 60_000;
         });
         let pool = pool_of(2);
@@ -6635,7 +6726,7 @@ fn stated_attributes_of_a_paths_task_and_the_read_tasks_stand_side_by_side() {
     let read = here.but(b"wz-read", 5, here.cpus, 16);
     let path = here.but(b"wz-path", 7, here.cpus, 24);
     let (other, other_endpoint) = listening_to_own(|config| {
-        config.zid = config_zid(0xb1);
+        config.asks.zid = config_zid(0xb1);
         config.lease_ms = 60_000;
     });
     let (listener, endpoint) = listening_on_a_path(RECEIVE, |config| {
@@ -6722,7 +6813,8 @@ fn stated_attributes_the_host_refuses_refuse_the_start() {
         }),
         ..crate::ThreadAttributes::HOST
     };
-    let host = wz_platform::os::spawn_attributed(None, &stated, || {});
+    static ROLE: wz_platform::os::ThreadRole = wz_platform::os::ThreadRole::new("zext-asked");
+    let host = wz_platform::os::spawn_attributed(&ROLE, &stated, || {});
     SessionDrive::stop_read_task(&*listener).expect("the read task stops");
     listener
         .set_read_task_attributes(stated)

@@ -9,8 +9,8 @@
 # R311y479 raised against a hand-written C program standing in for upstream's
 # examples.
 #
-# It depends on `wz-plugin-abi` and NOTHING ELSE, and that is the load-bearing
-# part: it is a working demonstration that the ABI crate alone is sufficient to
+# It depends on the ABI's two crates and NOTHING ELSE, and that is the load-bearing
+# part: it is a working demonstration that they alone are sufficient to
 # write a plugin. A plugin that needed wz-session-core or wz-runtime-tokio would
 # prove the opposite of what this crate is for.
 
@@ -33,12 +33,13 @@ path = "src/lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
+wz-library-abi = { path = "../wz-library-abi" }
 wz-plugin-abi = { path = "../wz-plugin-abi" }
 
 # R2103 (open-debt item 521) — build.rs gives the cdylib its SONAME. A plugin
 # is dlopen'd rather than linked, so nothing here is at stake for a consumer's
 # DT_NEEDED; it is done anyway because this crate is the EXAMPLE a plugin author
-# copies. A build-dependency, so the "depends on wz-plugin-abi AND NOTHING ELSE"
+# copies. A build-dependency, so the "depends on the ABI's crates AND NOTHING ELSE"
 # claim above — which is about what a plugin must LINK — still holds exactly.
 [build-dependencies]
 wz-cdylib-build = { path = "../wz-cdylib-build" }

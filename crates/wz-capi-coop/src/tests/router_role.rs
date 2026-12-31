@@ -55,8 +55,11 @@ fn hub_config() -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa1),
+            ..asks
         })
         .listen(vec![format!("tcp/{}:0", hub_host())])
 }
@@ -155,9 +158,9 @@ fn client(sim: &Sim, last: u8, id: u8, hub: &str) -> HandedSession {
     sim.open_handed(
         host(last),
         client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(id),
-                ..config
+                ..asks
             })
             .dial(vec![hub.to_owned()]),
     )
@@ -723,13 +726,13 @@ fn the_routers_keys_are_the_sessions_draws_after_its_other_keys() {
     use std::hash::BuildHasher as _;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let config = node_config().with(|config| CoopConfig {
+        let config = node_config().asking(|asks| crate::OpenAsks {
             #[cfg(feature = "routing-namespace")]
             namespace: Some(
                 wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("ns")
                     .expect("a namespace"),
             ),
-            ..config
+            ..asks
         });
         let engine = sim.open_ip_on(hub_host(), config);
         let mut source = sim.entropy_on(hub_host());
@@ -1003,9 +1006,9 @@ fn a_put_crosses_two_router_nodes_one_of_which_dialled_the_other() {
             sim.open_ip_on(
                 far,
                 node_config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(0xa6),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![r1_at.clone()])
                     .listen(vec![format!("tcp/{far}:0")]),
@@ -1084,9 +1087,9 @@ fn a_router_that_joins_is_declared_to_a_window_later_wherever_the_tick_stands() 
                 sim.open_ip_on(
                     far,
                     node_config()
-                        .with(|config| CoopConfig {
+                        .asking(|asks| crate::OpenAsks {
                             zid: config_zid(0xa6),
-                            ..config
+                            ..asks
                         })
                         .dial(vec![r1_at.clone()])
                         .listen(vec![format!("tcp/{far}:0")]),
@@ -1126,17 +1129,21 @@ fn a_router_nodes_link_carries_the_weight_its_node_states() {
     // What R1 reports of its link to R2 and R2 of its link to R1, where R1 states `weight` for R2.
     let reported = |seed: u64, weight: Option<u16>| -> [Option<LinkInfo>; 2] {
         let sim = Sim::new(seed);
-        let stated = node_config().with(|config| CoopConfig {
-            zid: config_zid(NEAR),
-            node: Some(crate::NodeAsk {
-                link_weights: weight
-                    .map(|weight| (zid(FAR), LinkEdgeWeight::from_raw(weight)))
-                    .into_iter()
-                    .collect(),
-                ..node_ask()
-            }),
-            ..config
-        });
+        let stated = node_config()
+            .with(|config| CoopConfig {
+                node: Some(crate::NodeAsk {
+                    link_weights: weight
+                        .map(|weight| (zid(FAR), LinkEdgeWeight::from_raw(weight)))
+                        .into_iter()
+                        .collect(),
+                    ..node_ask()
+                }),
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(NEAR),
+                ..asks
+            });
         let (r1, r1_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), stated));
         let far = host(6);
         let (r2, _) = handed_hub(
@@ -1144,9 +1151,9 @@ fn a_router_nodes_link_carries_the_weight_its_node_states() {
             sim.open_ip_on(
                 far,
                 node_config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(FAR),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![r1_at])
                     .listen(vec![format!("tcp/{far}:0")]),
@@ -1857,19 +1864,19 @@ fn joined_at_the_hub(
         sim,
         sim.open_ip_on(
             hub_host(),
-            hub_config().with(|config| CoopConfig {
+            hub_config().asking(|asks| crate::OpenAsks {
                 max_links: holding(),
-                ..config
+                ..asks
             }),
         ),
     );
     let b = sim.open_handed(
         host(3),
         client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xb2),
                 max_links: holding(),
-                ..config
+                ..asks
             })
             .dial(vec![hub_at.clone()]),
     );
@@ -2757,14 +2764,14 @@ mod routed_queries {
         ] {
             for routed in [false, true] {
                 each_seed(|seed| {
-                    let config = hub_config().with(|config| CoopConfig {
+                    let config = hub_config().asking(|asks| crate::OpenAsks {
                         node_clock: Some(crate::NodeClockAsk {
                             enabled,
                             limits: NodeClockLimits::BUILD,
                             max_delta_ms: None,
                             drop_future_timestamp: false,
                         }),
-                        ..config
+                        ..asks
                     });
                     let mut policy = crate::engine::resolve_policy(&config);
                     if policy.select_reply_auto_timestamp(auto).is_err()
@@ -3774,6 +3781,59 @@ mod routed_queries {
         });
     }
 
+    /// The messages the links of `session` lost.
+    #[cfg(feature = "link-facts")]
+    fn lost_on_links(session: &IpEngine) -> u64 {
+        wz_capi_port::SessionApi::session_link_counts(session).messages_lost_this_life
+    }
+
+    /// What the routing session puts or asks is lost once on C's full link where D's took it, or where
+    /// it may be dropped, and on none where its caller is refused it, whoever sends it to a face: the
+    /// session what the router hands back, or the router itself. The CONTROL is each of them once C
+    /// has room. Turned red by a link that counts what its wait refused before it is known whether
+    /// another took it (`Session::judged_at_its_end`, `Session::count_full_legs`).
+    #[cfg(feature = "link-facts")]
+    #[test]
+    fn what_the_routing_session_sends_is_lost_on_a_full_link_where_another_took_it() {
+        // What C and D both hear, C alone what its link is filled with.
+        const SHARED: &str = "demo/shared";
+        type Sends = fn(&Answerers, CongestionControl) -> bool;
+        let put: Sends =
+            |world, congestion| put_riding(&world.hub, SHARED, &[b'p'; 512], congestion).is_ok();
+        let get: Sends = |world, congestion| {
+            let opts = unconsolidated().with_congestion_control(congestion);
+            world.ask(opts).0.is_ok()
+        };
+        each_seed(|seed| {
+            for (what, send) in [("put", put), ("get", get)] {
+                for (congestion, with_d, loses) in [
+                    (CongestionControl::Block, false, 0),
+                    (CongestionControl::Block, true, 1),
+                    (CongestionControl::Drop, false, 1),
+                    (CongestionControl::Drop, true, 1),
+                ] {
+                    let case = format!("seed {seed:#x}, {what}, {congestion:?}, D there: {with_d}");
+                    let world = Answerers::new(seed, with_d);
+                    for node in &world.nodes {
+                        let _ = hearing(node, SHARED);
+                    }
+                    world.sim.turns_to_rest();
+                    world.fill_unwaited();
+                    let sent = || {
+                        let before = lost_on_links(&world.hub);
+                        let took = send(&world, congestion);
+                        (took, lost_on_links(&world.hub) - before)
+                    };
+                    let (took, lost) = sent();
+                    assert_eq!(lost, loses, "{case}: answered {took}");
+                    world.sim.give_room(world.to_c);
+                    world.sim.turns_to_rest();
+                    assert_eq!(sent(), (true, 0), "CONTROL: {case}: with room");
+                }
+            }
+        });
+    }
+
     /// The report of the routing session's get names each face its router asked by what the face's
     /// link made of it: D's took the request, and C's, full to the end of the wait, dropped it. The
     /// CONTROL is the same get while both have room. Turned red by a request the router sends itself,
@@ -3816,16 +3876,19 @@ mod routed_queries {
 
     /// A get a subscriber's column owns, asked of C by the router while C's link has no room, stands
     /// until the link has some and ends then as one a node was not asked by, C counted as the node
-    /// to ask again, as where the session asks its links itself. Turned red by a face the router
-    /// asked that the issue does not leave unasked (`left_by_router` in `Session::issue_order`: the
-    /// get ends at once).
+    /// to ask again, as where the session asks its links itself; where C's link is lost instead it
+    /// ends as one a link left. Turned red by a face the router asked that the issue does not leave
+    /// unasked (`left_by_router` in `Session::issue_order`: the get ends at once), or by one whose
+    /// link owes the get no leg of its own (`unasked::leave_unasked`: its loss ends nothing).
     #[cfg(wz_asks_again)]
     #[test]
     fn a_columns_get_the_router_asks_stands_until_the_face_it_did_not_ask_has_room() {
-        use crate::tests::unasked::{a_column, ended, of_a_column};
-        use wz_capi_port::{Comers, GetOutcome, NextNode};
+        use crate::tests::unasked::{a_column, ended, left, named, of_a_column};
+        use wz_capi_port::{GetOutcome, LegLeft};
 
-        each_seed(|seed| {
+        let scene = |seed: u64, lost: bool| {
+            let case = format!("seed {seed:#x}, lost {lost}");
+            let tag = seed.wrapping_mul(2) | u64::from(lost);
             let world = Answerers::new(seed, false);
             // The column's get asks a key of its own.
             let node = &world.nodes[0];
@@ -3845,25 +3908,34 @@ mod routed_queries {
             world.sim.turns_to_rest();
             world.fill();
             while put_riding(&world.hub, KEY, b"", CongestionControl::Block).is_ok() {}
-            let since = world.hub.nodes_came();
-            assert_eq!(of_a_column(&world.hub, &column, seed, 600_000), Ok(1));
+            assert_eq!(of_a_column(&world.hub, &column, tag, 600_000), Ok(1));
             for _ in 0..50 {
                 world.sim.turn();
                 world.sim.advance_ms(10);
             }
-            assert_eq!(ended(seed), None, "seed {seed:#x}: it stands");
-            world.sim.give_room(world.to_c);
+            assert_eq!(ended(tag), None, "{case}: it stands");
+            if lost {
+                crate::tests::sim::leave_stream_beside(
+                    world.to_c,
+                    crate::tests::sim::Leaves::Reset,
+                );
+            } else {
+                world.sim.give_room(world.to_c);
+            }
             world
                 .sim
-                .turns_with_time(1, "the get to end", || ended(seed).is_some());
-            assert_eq!(ended(seed), Some(GetOutcome::Unasked));
-            assert!(
-                matches!(
-                    world.hub.node_after(since, Comers::Roomed),
-                    NextNode::Came { node, .. } if node == config_zid(0xc3)
-                ),
-                "seed {seed:#x}: C is to be asked again"
-            );
+                .turns_with_time(1, "the get to end", || ended(tag).is_some());
+            if lost {
+                assert_eq!(ended(tag), Some(GetOutcome::CUT), "{case}");
+                return;
+            }
+            assert_eq!(ended(tag), Some(GetOutcome::UNASKED), "{case}");
+            // C is to be asked again.
+            assert_eq!(left(tag), [LegLeft::Unasked(named(0xc3))], "{case}");
+        };
+        each_seed(|seed| {
+            scene(seed, false);
+            scene(seed, true);
         });
     }
 
@@ -4765,6 +4837,44 @@ mod routed_faces {
         });
     }
 
+    /// A face that puts and goes is told gone after its put was handed to the routing session's
+    /// subscriber, though the read of the face ended while another hand-out ran and handed
+    /// nothing. The hand-out is held (`Session::hand_routed_after`), as a callback another thread
+    /// is inside of holds it, while B puts, closes and is read to its end; the CONTROL is that the
+    /// session holds B's face no more by then. Turned red by a face's end told beside the queue
+    /// the put waits in (`Session::tell_routed_faces`).
+    #[test]
+    fn a_face_that_puts_and_goes_is_told_gone_after_its_put_is_handed() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds B's face");
+            let (at_hub, _) = hearing_from(&hub, KEY, Locality::Any);
+            let told: Arc<Mutex<Vec<(FaceEventKind, usize)>>> = Arc::default();
+            let (into, heard_by_then) = (told.clone(), at_hub.clone());
+            hub.watch_faces(FaceEventSink::of_arc(Arc::new(
+                move |kind: FaceEventKind, _: &FaceSnapshot| {
+                    let handed = heard(&heard_by_then).len();
+                    into.lock().unwrap().push((kind, handed));
+                },
+            )))
+            .expect("an open session watches its faces");
+            sim.turns_to_rest();
+            hub.hand_routed_after(|| {
+                put(&b, KEY, b"last");
+                drop(b);
+                sim.turns_until("the hub to let B's face go", || hub.faces_up() == 0);
+                sim.turns_to_rest();
+                assert!(heard(&at_hub).is_empty(), "CONTROL: the put waits");
+                assert!(told.lock().unwrap().is_empty(), "the end waits behind it");
+            });
+            assert_eq!(heard(&at_hub), [b"last".to_vec()]);
+            assert_eq!(*told.lock().unwrap(), [(FaceEventKind::Down, 1)]);
+        });
+    }
+
     /// A routing session that dials a routing session: each holds the other as a face of its role
     /// (a peer, 1 in wire form) and routes it, which is the link two nodes of a mesh make, and the
     /// hub lets go of the face of the session that closed. Turned red by a router that takes no
@@ -4780,8 +4890,11 @@ mod routed_faces {
                 client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(0xb2),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xb2),
+                        ..asks
                     })
                     .dial(vec![hub_at.clone()]),
             );
@@ -4820,7 +4933,7 @@ mod routed_faces {
 /// The routing session's own buffer of shared memory, put or asked with, as the router sends it to
 /// the faces: the descriptor to a face whose peer negotiated shared memory, which reads the buffer
 /// through it, and the bytes to any other.
-/// A routing node under a namespace (`CoopConfig::namespace`): its router's face for the session
+/// A routing node under a namespace (`OpenAsks::namespace`): its router's face for the session
 /// carries the namespace (`FaceRouter::with_local_namespace`), so what the session sends goes to
 /// the faces under it and what the faces send reaches the session with it taken off, while what
 /// the router forwards between two faces keeps the keys they named. The hub is a router node
@@ -4877,9 +4990,9 @@ mod routed_namespace {
     /// A router node of the world on [`hub_host`] under `namespace`, and B and C dialling it,
     /// once it holds both faces.
     fn hub_under(sim: &Sim, namespace: Option<&str>) -> [HandedSession; 3] {
-        let config = node_config().with(|config| CoopConfig {
+        let config = node_config().asking(|asks| crate::OpenAsks {
             namespace: namespace.map(|ns| OwnedNonWildKeyExpr::new(ns).expect("a namespace")),
-            ..config
+            ..asks
         });
         let (hub, hub_at) = handed_hub(sim, sim.open_ip_on(hub_host(), config));
         let b = client(sim, 3, 0xb2, &hub_at);
@@ -5245,9 +5358,9 @@ mod routed_shared_memory {
     fn hub_with_b_and_c(sim: &Sim, b_offers: bool) -> [HandedSession; 3] {
         let (hub, hub_at) = handed_hub(sim, sim.open_ip_on(hub_host(), offering(hub_config())));
         let at_b = client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(B),
-                ..config
+                ..asks
             })
             .dial(vec![hub_at.clone()]);
         let b = sim.open_handed(host(3), if b_offers { offering(at_b) } else { at_b });
@@ -6204,9 +6317,9 @@ mod node_shared_key_ids {
             sim.open_ip_keyed(
                 host(last),
                 client_config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(id),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![hub.to_owned()]),
                 policy_of(KeyWireForm::Shared),
@@ -6301,8 +6414,11 @@ mod node_shared_key_ids {
                     client_config()
                         .with(|config| CoopConfig {
                             whatami: WhatAmI::Peer,
-                            zid: config_zid(0xb2),
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(0xb2),
+                            ..asks
                         })
                         .listen(vec![format!("tcp/{}:0", host(3))]),
                     policy_of(KeyWireForm::Shared),
@@ -6352,8 +6468,11 @@ mod node_shared_key_ids {
                 client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(0xb2),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xb2),
+                        ..asks
                     })
                     .listen(vec![format!("tcp/{}:0", host(3))]),
                 policy_of(KeyWireForm::Shared),
@@ -6662,10 +6781,13 @@ mod node_autoconnect {
         let config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(id),
                 gossip: Some(crate::GossipAsk::of(gossip)),
                 node: node.then(node_ask),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(id),
+                ..asks
             })
             .dial(
                 dial.map(|endpoint| vec![endpoint.to_owned()])
@@ -6778,7 +6900,6 @@ mod node_autoconnect {
             let config = client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xc3),
                     gossip: Some(crate::GossipAsk::of(dials_nobody())),
                     node: Some(node_ask()),
                     persistence: crate::OpenPersistence {
@@ -6787,6 +6908,10 @@ mod node_autoconnect {
                         ..Default::default()
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc3),
+                    ..asks
                 })
                 .listen(vec![format!("tcp/{at}")]);
             let mut policy = crate::engine::resolve_policy(&config);
@@ -7191,12 +7316,15 @@ fn client_gateway(
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Client,
-                    zid: config_zid(id),
                     node: Some(crate::NodeAsk {
                         south: south.clone(),
                         ..node_ask()
                     }),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(id),
+                    ..asks
                 })
                 .dial(vec![router.to_owned()])
                 .listen(vec![format!("tcp/{at}:0")]),
@@ -7210,8 +7338,11 @@ fn peer_dialling(id: u8, node: &str) -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(id),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(id),
+            ..asks
         })
         .dial(vec![node.to_owned()])
 }
@@ -7359,9 +7490,9 @@ mod two_gateways {
         sim.open_handed(
             host(last),
             node_config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(id),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![north.to_owned()])
                 .listen(vec![format!("tcp/{}", at(last))]),
@@ -7388,16 +7519,19 @@ mod two_gateways {
         let config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xc5),
                 gossip: Some(crate::GossipAsk::of(GossipPolicy::shipped(WhatAmI::Peer))),
                 node: (kind == Peer::Node).then(node_ask),
                 node_at_south: (kind == Peer::NodeAtSouth).then(node_ask),
-                dial_set: crate::DialSet::Every,
                 persistence: crate::OpenPersistence {
                     connect: crate::OpenRetry::For { ms: 10_000 },
                     ..crate::OpenPersistence::default()
                 },
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc5),
+                dial_set: crate::DialSet::Every,
+                ..asks
             })
             .dial([one, two].map(|to| format!("tcp/{}", at(to))).to_vec())
             .listen(vec![format!("tcp/{}:{PEER_PORT}", host(last))]);
@@ -7741,12 +7875,15 @@ mod two_gateways {
                     client_config()
                         .with(|config| CoopConfig {
                             whatami: WhatAmI::Peer,
-                            zid: config_zid(0xc7),
                             gossip: Some(crate::GossipAsk::of(GossipPolicy::shipped(
                                 WhatAmI::Peer,
                             ))),
-                            dial_set: crate::DialSet::Every,
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(0xc7),
+                            dial_set: crate::DialSet::Every,
+                            ..asks
                         })
                         .dial(vec![
                             format!("tcp/{}", at(first)),
@@ -7985,7 +8122,7 @@ mod steps_inside_a_call {
     use wz_host_test_support::seeds::SEEDS;
 
     use super::super::sim::{each_seed, turn_beside, IpEngine, Sim};
-    use super::{client, client_config, config_zid, host, hub, hub_config, hub_host, CoopConfig};
+    use super::{client, client_config, config_zid, host, hub, hub_config, hub_host};
     use crate::EngineHold;
 
     /// A hub's close waits for its links to drain with no lock held: the world steps the clients
@@ -8037,9 +8174,9 @@ mod steps_inside_a_call {
         let client = sim.open_ip_on(
             host(3),
             client_config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xb2),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![at]),
         );

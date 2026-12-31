@@ -624,11 +624,14 @@ impl World {
         let config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa0),
                 max_faces: room + 1,
-                clock_moves,
                 idle_wait_ms,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa0),
+                clock_moves,
+                ..asks
             })
             .under(limits)
             .listen([at]);
@@ -641,11 +644,14 @@ impl World {
         let config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa0),
                 max_faces: peers + 1,
                 idle_wait_ms: READ_MS,
                 node_at_south: Some(super::router_role::node_ask()),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa0),
+                ..asks
             })
             .listen([AT]);
         let mut world = Self::alone(AT, config, policy, true);
@@ -694,10 +700,13 @@ impl World {
             &self.sim,
             client_config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xc1 + peer as u8),
                     redial_ms: core::num::NonZeroU64::new(REDIAL_MS),
-                    clock_moves,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc1 + peer as u8),
+                    clock_moves,
+                    ..asks
                 })
                 .under(self.peer_limits)
                 .dial([self.at]),
@@ -835,6 +844,50 @@ fn a_step_report_is_due_at_once_while_a_links_queue_holds_what_the_next_step_rea
             );
         }
     }
+}
+
+/// A step of no wait returns though its clock stands still and the link holds more than a step takes:
+/// the clock is the program's to move, and it moves it in no step. What the step leaves is reported
+/// due at once, and the steps after it read it. CONTROL: the put behind the batches is heard once
+/// they are read. Turned red by a step that only time ends (`HELD_AT_MOST`).
+#[test]
+fn a_step_of_a_clock_that_stands_still_leaves_what_a_step_does_not_take() {
+    /// Four times the most a step of no wait takes.
+    const KEEP_ALIVES: usize = 4 * 4_096;
+    /// A KeepAlive as a stream carries it, under its length.
+    const KEEP_ALIVE: [u8; 3] = [1, 0, wz_codecs::wire_const::T_MID_KEEP_ALIVE];
+    /// More than the put behind them comes to on the wire.
+    const PUT: usize = 64;
+    const QUEUE: usize = KEEP_ALIVES * KEEP_ALIVE.len() + PUT;
+    let mut limits = client_config().limits;
+    if wz_session_core::caps::APP_LINK_QUEUE_BYTES < QUEUE
+        && limits
+            .select_app_link_queue_bytes(wz_session_core::limit_binding::Quota::at_most(QUEUE))
+            .is_err()
+    {
+        // A build that keeps its own bound of a link's queue holds no more than a step takes.
+        return;
+    }
+    let world = World::new(1, limits, SessionPolicy::defaults(), true);
+    let heard = world.subscribed();
+    let link = {
+        let far = world.net.far.lock().unwrap();
+        let mut of_subject = far.keys().filter(|(of, _)| *of == SUBJECT);
+        of_subject.next().expect("the peer's link").1
+    };
+    world
+        .subject
+        .transport
+        .received(link, &KEEP_ALIVE.repeat(KEEP_ALIVES), None)
+        .expect("the queue holds them");
+    world.peers[0].put(b"behind");
+    assert_eq!(world.subject.step(), 0, "it left input, due at once");
+    assert!(
+        heard.lock().unwrap().is_empty(),
+        "one step read {KEEP_ALIVES} batches and the put behind them"
+    );
+    world.subject.steps_until_not_due("the rest is read");
+    assert_eq!(*heard.lock().unwrap(), *b"b", "CONTROL");
 }
 
 /// What the program's stack receives in the places a session lends is heard whole and in the order
@@ -2577,9 +2630,12 @@ mod two_stacks {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa0),
                 max_faces: faces + 1,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa0),
+                ..asks
             })
             .listen(at.iter().copied())
     }
@@ -2588,9 +2644,9 @@ mod two_stacks {
     fn dialler(sim: &Sim, peer: u8) -> EngineHold<Engine> {
         let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9 + peer));
         let config = client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xd1 + peer),
-                ..config
+                ..asks
             })
             .dial([ON_SOCKETS]);
         open(sim, config, EitherLinks::Left(sockets(sim, host)))
@@ -2826,9 +2882,9 @@ mod two_stacks {
             &net,
             &sim,
             client_config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xc1),
-                    ..config
+                    ..asks
                 })
                 .dial([AT]),
             SessionPolicy::defaults(),

@@ -191,19 +191,26 @@ const _: () = assert!(
     ),
     "the session's tables take their memory at its open"
 );
-// A session that takes faces beside its dial role's, or whose block is the host's pages, lends its
-// faces' sets what their peers write from the pools of its arena, its tables in the region whether its
-// plan is laid out when the build is compiled or at the open, held by name.
+// A session that takes faces beside its dial role's, whose block is the host's pages, or that reads
+// which tokens stand on a key lends its faces' sets what their peers write from the pools of its
+// arena, its tables in the region whether its plan is laid out when the build is compiled or at the
+// open, held by name.
 #[cfg(all(
     test,
-    any(feature = "listen", feature = "group", feature = "host-pages")
+    any(
+        feature = "listen",
+        feature = "group",
+        feature = "host-pages",
+        feature = "liveliness-by-key",
+        wz_own_snapshot
+    )
 ))]
 mod faces_lend_tests {
     use core::any::TypeId;
 
-    /// A build that takes faces beside its dial role's, or whose block is the host's pages, lends its
-    /// faces' sets (`FacePolicy` is the lent policy), whose peers' rows lie in pools
-    /// (`SHARES_ROWS`), and places its tables in the region, whether or not it lays its plan out at
+    /// A build that takes faces beside its dial role's, whose block is the host's pages, or that reads
+    /// which tokens stand on a key lends its faces' sets (`FacePolicy` is the lent policy), whose
+    /// peers' rows lie in pools (`SHARES_ROWS`), and places its tables in the region, whether or not it lays its plan out at
     /// the open. Turned red by a build script that lets `listen`, `group` or `runtime-plan`
     /// choose the lent tables, or by one that keeps what the peer of a host's session writes in the
     /// face's own tables.
@@ -518,8 +525,8 @@ pub use engine::{
     CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive, CoopLinks, DialFrom, DialSet, EndpointAt,
     EndpointRefusal, EngineHold, EngineWeak, GossipAsk, InitialFinal, InterestTimeout,
     KeyWireFormRefused, LeaseBesideRead, Life, LinksAt, LivelinessToSelf, MadeLinks, NodeAsk,
-    NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Prepared,
-    PreparedRules, Reconnect, Refusal, ScoutAnswerAsk, Session, SessionCompression,
+    NodeClockAsk, OpenAsks, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule,
+    Prepared, PreparedRules, Reconnect, Refusal, ScoutAnswerAsk, Session, SessionCompression,
     SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPeerSlots, SessionPubKey,
     SessionRegion, SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy,
     SessionTransport, SessionUsrPwd, Shut, StartRefused, StepReport, Unreached,

@@ -227,21 +227,40 @@ impl<K, V> Sources<K, V> {
         used.saturating_sub(first_of(block)).min(rows_of(block))
     }
 
-    /// The rows that have held a source, in the order of their slots.
-    fn rows(&self) -> impl Iterator<Item = &Row<K, V>> + '_ {
-        let used = self.used;
-        let more = self.more.iter().enumerate();
-        self.own
-            .iter()
-            .take(used)
-            .chain(more.flat_map(move |(block, at)| {
-                let rows = Self::used_in(block, used);
+    /// The rows that have held a source among the table's own, for the first `part`, or of the block
+    /// after it.
+    fn part(&self, part: usize) -> &[Row<K, V>] {
+        let rows = match part.checked_sub(1) {
+            None => self.own.get(..self.used.min(OWN_ROWS)),
+            Some(block) => {
+                let rows = Self::used_in(block, self.used);
+                let at = self.more.get(block).copied().flatten();
                 // SAFETY: a block's rows were made whole as it was taken (`take_block`), and are the
                 // table's while it stands.
-                at.map_or(&[][..], |at| unsafe {
-                    core::slice::from_raw_parts(at.as_ptr(), rows)
-                })
-            }))
+                at.map(|at| unsafe { core::slice::from_raw_parts(at.as_ptr(), rows) })
+            }
+        };
+        rows.unwrap_or(&[])
+    }
+
+    /// The first slot whose row `hit` picks among those that have held a source.
+    // Two plain loops: over an iterator that chains the parts each search is laid out once for each
+    // kind of part, and again for the block it stands in.
+    fn position(&self, hit: impl Fn(&Row<K, V>) -> bool) -> Option<usize> {
+        let (mut first, mut part) = (0, 0);
+        // The parts are filled in their order, so the first that has held no source is past them all.
+        // Not a count of the parts, whose constant length had the search laid out once for each.
+        loop {
+            let rows = self.part(part);
+            if rows.is_empty() {
+                return None;
+            }
+            if let Some(at) = rows.iter().position(&hit) {
+                return Some(first + at);
+            }
+            first += rows.len();
+            part += 1;
+        }
     }
 
     /// The row in `slot`, whose block was taken: none past the table's.
@@ -254,7 +273,7 @@ impl<K, V> Sources<K, V> {
         if place >= rows_of(block) {
             return None;
         }
-        // SAFETY: as `Self::rows`'s, the table borrowed for this alone.
+        // SAFETY: as `Self::part`'s, the table borrowed for this alone.
         Some(unsafe { at.add(place).as_mut() })
     }
 
@@ -356,18 +375,12 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
         unsafe { MaybeUninit::zeroed().assume_init() }
     }
 
-    fn slot_of(&self, key: &K) -> Option<usize> {
-        self.rows()
-            .position(|row| row.source().is_some_and(|(held, _)| held == key))
-    }
-
-    /// The slot of `key`'s row, out of line: the callers that only look (a heartbeat, a late
-    /// publisher, a token's word, a get's end) share this one body of the lookup, as every meeting
-    /// of a source shares [`Self::meet`].
-    #[cfg(feature = "advanced-recovery")]
+    /// The slot of `key`'s row.
+    // Out of line: a meeting of a source and the callers that only look (a heartbeat, a late
+    // publisher, a token's word, a get's end) share this one body of the lookup.
     #[inline(never)]
     fn find(&self, key: &K) -> Option<usize> {
-        self.slot_of(key)
+        self.position(|row| row.source().is_some_and(|(held, _)| held == key))
     }
 
     /// Whether `key` has a row.
@@ -412,10 +425,12 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
     // through this one body; only the value a new source's row holds is made by the caller.
     #[inline(never)]
     fn meet(&mut self, key: &K, room: Room<'_>) -> Option<(usize, bool)> {
-        if let Some(slot) = self.slot_of(key) {
+        if let Some(slot) = self.find(key) {
             return Some((slot, false));
         }
-        if let Some(slot) = self.rows().position(|row| !row.held) {
+        // Where no sweep runs, no row that held a source is let go of.
+        #[cfg(feature = "advanced-retention")]
+        if let Some(slot) = self.position(|row| !row.held) {
             return Some((slot, true));
         }
         let slot = self.used;
@@ -543,7 +558,8 @@ impl<K: PartialEq + Clone, V> core::ops::Index<&K> for Sources<K, V> {
     type Output = V;
 
     fn index(&self, key: &K) -> &V {
-        self.rows()
+        (0..=BLOCKS)
+            .flat_map(|part| self.part(part))
             .find_map(|row| row.source().filter(|(held, _)| *held == key))
             .expect("the source has a row")
             .1
@@ -647,7 +663,7 @@ mod tests {
     }
 
     /// The lookup off a sample's path finds the row a meeting made, and no row for a key never
-    /// met. Turned red by a lookup that reads another table than `slot_of` does.
+    /// met. Turned red by a lookup that reads another table than a meeting does.
     #[cfg(feature = "advanced-recovery")]
     #[test]
     fn a_lookup_off_the_sample_path_finds_the_row_a_meeting_made() {

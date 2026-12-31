@@ -3634,26 +3634,27 @@ layer_b2_regen_diff() {
         echo "$abs_src" >&2
         return 1
     fi
-    # The transport chart's TLA+ modules are the same kind of cache: written by the pinned
-    # sce-codegen from the transport document by the action `formal-transport-models`
+    # The proposed charts' TLA+ modules are the same kind of cache: written by the pinned
+    # sce-codegen from their documents by the action `formal-transport-models`
     # (docs/formal/transport/README.md), never by hand. So they are written again here, as that
     # action writes them, and one that is not what is committed is stale: a document or a pin that
     # moved without its modules.
     if ! bash scripts/formal/regen-transport-models.sh; then
-        echo "Layer B2 FAIL: the transport chart's TLA+ modules could not be written (above)" >&2
+        echo "Layer B2 FAIL: the charts' TLA+ modules could not be written (above)" >&2
         return 1
     fi
     local models_changed models_new
-    models_changed="$(git diff --name-only -- 'docs/formal/transport/TransportChart*.tla' 2>/dev/null)"
-    models_new="$(git ls-files --others --exclude-standard -- 'docs/formal/transport/TransportChart*.tla' 2>/dev/null)"
+    local models=('docs/formal/transport/TransportChart*.tla' 'docs/formal/group-tokens/MemberChart*.tla')
+    models_changed="$(git diff --name-only -- "${models[@]}" 2>/dev/null)"
+    models_new="$(git ls-files --others --exclude-standard -- "${models[@]}" 2>/dev/null)"
     dirty="$(printf '%s\n%s\n' "$models_changed" "$models_new" | sed '/^$/d')"
     if [[ -n "$dirty" ]]; then
-        echo "Layer B2 FAIL: the committed transport chart modules are stale vs regenerated —" >&2
-        echo "  run bx --action formal-transport-models and commit docs/formal/transport:" >&2
+        echo "Layer B2 FAIL: the committed chart modules are stale vs regenerated —" >&2
+        echo "  run bx --action formal-transport-models and commit what it writes:" >&2
         echo "$dirty" >&2
         return 1
     fi
-    echo "Layer B2 pass (committed out/** and transport chart modules == regenerated, no absolute source path)"
+    echo "Layer B2 pass (committed out/** and the charts' modules == regenerated, no absolute source path)"
     return 0
 }
 
@@ -5921,8 +5922,10 @@ layer_c0_test_discipline() {
     # forbids somewhere it requires somewhere else.
     _runci_leg capability_cost_gate.selftest -- python3 scripts/lib/capability_cost_gate.py --selftest
     # A library is the same bytes built in two directories (`--run`, two builds a case, run by
-    # hand or on a schedule): here its reading of a tree's files, of readelf and of a difference.
+    # hand or on a schedule): here its reading of a tree's files, of readelf and of a difference,
+    # and a small library with C built by the packaging rule in two places.
     _runci_leg build_path_independence.selftest -- python3 scripts/lib/build_path_independence.py --selftest
+    _runci_leg build_path_independence --after build_path_independence.selftest -- python3 scripts/lib/build_path_independence.py --check
     # What a build reads, from its own records, and the digest a package is keyed by: its readers of
     # dep-info and of build scripts' declarations, and a build laid out on disk whose digest a
     # document leaves and every read file moves. Layer C1pd holds it to a real build.
@@ -18941,6 +18944,10 @@ layer_c2_cargo_clippy() {
     # an item only they use stands unused in no other form.
     _runci_leg windows-slot-clippy -- \
         _c2_cargo clippy -p wz-runtime-posix --all-features --target x86_64-pc-windows-msvc --all-targets --quiet -- -D warnings
+    # The host's sockets on Android, whose C library the `libc` crate declares less of than Linux's.
+    # Layer C1sp builds them where an NDK is alone; a lint links nothing, so it needs none.
+    _runci_leg android-sockets-clippy -- \
+        _c2_cargo clippy -p wz-runtime-posix --all-features --target aarch64-linux-android --all-targets --quiet -- -D warnings
     _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
         --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
         -- -D warnings
@@ -19345,9 +19352,11 @@ layer_c1bp_plugin_dynamic_loading() {
     }
     _runci_legs_open C1bp || return 1
     _runci_leg build-plugin-example -- _runci_fixture wz-plugin-example
-    # The ABI contract's own gate: the compatibility check is a pure function, so
-    # it is unit-testable exhaustively in a way the e2e cannot be — a mismatched
-    # ABI needs a second plugin built against a different contract.
+    # What every loaded library shares: the entry's gate, a table read by its size, the values that
+    # cross. The gate is a pure function, so it is told each refusal here, which a library built
+    # against another contract would be needed for.
+    _runci_leg test-library-abi -- _runci_guarded_test "C1bp test-library-abi" cargo test -p wz-library-abi --no-fail-fast --quiet
+    # The plugin's own part of the contract.
     _runci_leg test-plugin-abi -- _runci_guarded_test "C1bp test-plugin-abi" cargo test -p wz-plugin-abi --no-fail-fast --quiet
     # The node's plugins manager: the library loader, its ABI gate, the lifecycle
     # and the admin space's record of each plugin. Drives the REAL `.so` built
@@ -20910,8 +20919,11 @@ _layer_g_target() {
     # so session-unicast no longer needs `target_has_atomic = "ptr"` and
     # cross-compiles on ARMv6-M. This IS the no-alloc M0 session reach the
     # prior rounds deferred; M3/M4/M7/M33 + RISC-V IMAC keep building too.
-    if (cd crates && cargo build -p wz-runtime-coop \
-        --target "$t" --features alloc,wz-session-core/alloc,session-unicast --quiet); then
+    # Its features are a row of scripts/lib/lane_forms.toml, which a landing compiles for thumbv6m too.
+    local _coop_unicast _coop_unicast_read=1
+    _runci_form_of _coop_unicast coop-unicast-image alloc || _coop_unicast_read=0
+    if [[ "$_coop_unicast_read" == 1 ]] && (cd crates && cargo build -p wz-runtime-coop \
+        --target "$t" --features "$_coop_unicast" --quiet); then
         echo "  G.10 session-unicast MCU $t OK"
     else
         echo "  G.10 session-unicast MCU $t FAIL" >&2
@@ -21103,15 +21115,18 @@ _layer_g_target() {
     # portable-atomic: G.12 and G.13 name no keepalive, so a read-modify-write on core's
     # atomics there was red only in the image. A resolution that names no feature is a FAIL,
     # as a build of the crate's defaults would not be the image's.
-    # The row of scripts/lib/lane_forms.toml for the triple is what is built, and cargo's resolution
-    # is held to it, so the row cannot say one list while cargo resolves another.
-    local _pico_core _pico_core_resolved _pico_core_read=1
-    _runci_form_of _pico_core pico-image-session-core "$t" || _pico_core_read=0
+    # The image's row of scripts/lib/lane_forms_derived.toml, one for every triple, is what is built,
+    # and cargo's resolution on this one is held to it. A landing compiles that row for thumbv6m
+    # before main takes it (scripts/lib/land_compiles.py); the other triples are read here alone.
+    local _pico_ask _pico_core _pico_core_resolved _pico_core_read=1
+    _runci_form_of _pico_ask image-selection zephyr-capi-pico || _pico_core_read=0
+    _runci_form_of _pico_core image-session-core zephyr-capi-pico || _pico_core_read=0
     _pico_core_resolved="$(cargo tree --manifest-path deploy/zephyr-capi-pico/rust/Cargo.toml \
-        --target "$t" -i wz-session-core --edges normal --depth 0 --format '{f}' \
+        --target "$t" --no-default-features --features "$_pico_ask" \
+        -i wz-session-core --edges normal --depth 0 --format '{f}' \
         --prefix none 2>/dev/null)" || _pico_core_resolved=""
     _pico_core_resolved="${_pico_core_resolved%%$'\n'*}"
-    if [[ "$_pico_core_read" != 1 ]] || ! _runci_form_holds pico-image-session-core "$t" \
+    if [[ "$_pico_core_read" != 1 ]] || ! _runci_form_holds image-session-core zephyr-capi-pico \
         "$_pico_core_resolved" "cargo's resolution of wz-session-core for deploy/zephyr-capi-pico on $t"; then
         echo "  G.18 pico image session core $t FAIL" >&2
         fail=1
@@ -21147,22 +21162,24 @@ _layer_g_target() {
 # item gated on `alloc` that a slot-profile caller names is red here, where only the kit lane's
 # west build (Layer Qzk, a night run on hosted CI) saw it before. The selection is the one the
 # image's CMake gives cargo under the overlays scripts/kit-lane.sh builds it with
-# (deploy/zephyr-admin-node/CMakeLists.txt and wz_axes.cmake). The row of
-# scripts/lib/lane_forms.toml is what is checked, and cargo's resolution is held to it.
+# (deploy/zephyr-admin-node/CMakeLists.txt and wz_axes.cmake), which the set `image-selection` of
+# scripts/lib/lane_forms.toml holds. The image's row of scripts/lib/lane_forms_derived.toml is what is
+# checked, and cargo's resolution is held to it.
 _layer_g_kit_image_core() {
-    local triple=thumbv7em-none-eabi _kit_core _kit_core_resolved _kit_core_read=1
+    local triple=thumbv7em-none-eabi _kit_ask _kit_core _kit_core_resolved _kit_core_read=1
     if ! grep -qxF "$triple" <<<"$(rustup target list --installed 2>/dev/null)"; then
         _runci_skip environment "  G.19 kit image session core SKIP (rustup target not installed; add: rustup target add $triple)"
         return 0
     fi
-    _runci_form_of _kit_core kit-image-session-core zephyr-client-fixed || _kit_core_read=0
+    _runci_form_of _kit_ask image-selection zephyr-client-fixed || _kit_core_read=0
+    _runci_form_of _kit_core image-session-core zephyr-client-fixed || _kit_core_read=0
     _kit_core_resolved="$(cargo tree --manifest-path deploy/zephyr-admin-node/rust/Cargo.toml \
         --target "$triple" --no-default-features \
-        --features fixed-client,net-zephyr-sockets,single-context,initial-sn-compact,mac-cyt4bf,zeth-driver \
+        --features "$_kit_ask" \
         -i wz-session-core --edges normal --depth 0 --format '{f}' \
         --prefix none 2>/dev/null)" || _kit_core_resolved=""
     _kit_core_resolved="${_kit_core_resolved%%$'\n'*}"
-    if [[ "$_kit_core_read" != 1 ]] || ! _runci_form_holds kit-image-session-core \
+    if [[ "$_kit_core_read" != 1 ]] || ! _runci_form_holds image-session-core \
         zephyr-client-fixed "$_kit_core_resolved" \
         "cargo's resolution of wz-session-core for deploy/zephyr-admin-node as zephyr-client-fixed"; then
         echo "  G.19 kit image session core zephyr-client-fixed FAIL" >&2
@@ -23084,10 +23101,11 @@ PY
     # the test makes in a network of its own. With `connectivity`, whose links say which address
     # each member is known by, and `config-policy` and `listen-in-background`, by which a session
     # opens before its group has a device, and `group-interface-auto`, by which one is left to the
-    # host. Serial, for the devices' names.
+    # host, and `log-sink`, by which a host that gives no notices is seen to be said so once.
+    # Serial, for the devices' names.
     wz_test_args wz-capi-pico group_device_returns
     _runci_leg a-pico-c-abi-session-follows-its-group-s-device -- _runci_guarded_test "M a pico C ABI session follows its group's device" \
-        cargo test -p wz-capi-pico --features connectivity,config-policy,group-interface-auto,listen-in-background "${WZ_TEST_ARGS[@]}" \
+        cargo test -p wz-capi-pico --features connectivity,config-policy,group-interface-auto,link-settings,listen-in-background,log-sink "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
     # A scout by a device the host has not, has down, or gives no descriptor to ask by: a link that
     # did not open, its cause in the thread's record (`call-cause`), and not a wrong locator; and one
@@ -28577,15 +28595,12 @@ layer_c1bv_dynamic_volume_loading() {
     # the two ABIs having distinct entry symbols.
     _runci_leg example-volume -- _runci_fixture wz-volume-example
     _runci_leg example-plugin -- _runci_fixture wz-plugin-example
-    # The ABI contract's own gate: the compatibility check is a pure function, so
-    # it is unit-testable exhaustively in a way the e2e cannot be — a mismatched
-    # ABI needs a volume built against a different contract. It checks TWO layout
-    # fingerprints (vtable AND StoredEntry), unlike the plugin ABI, because this
-    # one passes a struct BY POINTER.
+    # The volume's part of the contract; what every loaded library shares is judged in C1bp.
     _runci_leg volume-abi-tests -- _runci_guarded_test "C1bv volume-abi-tests" cargo test -p wz-volume-abi --no-fail-fast --quiet
-    # The host: dlopen, the gate, the mirror rebuild, put/delete/entries across the
-    # boundary, and the out-of-band counters that establish the host really called
-    # THROUGH the vtable. Drives the REAL `.so` built above.
+    # The host's side of any loaded library: opened, judged, begun, ended once.
+    _runci_leg library-host -- _runci_guarded_test "C1bv library-host" cargo test -p wz-library-host --no-fail-fast --quiet
+    # The volume a library runs: its stores, the mirror, what it holds across a restart. Drives the
+    # REAL `.so` built above.
     _runci_leg host --after example-volume,example-plugin -- _runci_guarded_test "C1bv host" \
         cargo test -p wz-storage-volumes \
         --features storage-mgr-dynamic-volume-loading --lib --quiet dynamic_volume::
@@ -28598,7 +28613,7 @@ layer_c1bv_dynamic_volume_loading() {
         --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings
     _runci_leg runtime-tokio-clippy -- _c1bv_cargo clippy -p wz-runtime-tokio --no-default-features \
         --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings
-    _runci_leg volume-abi-clippy -- _c1bv_cargo clippy -p wz-volume-abi -p wz-volume-example --all-targets \
+    _runci_leg volume-abi-clippy -- _c1bv_cargo clippy -p wz-volume-abi -p wz-volume-example -p wz-library-host --all-targets \
         -- -D warnings
     _runci_legs_close
 }
@@ -28673,19 +28688,19 @@ layer_e13_apfull_storage_plane_pico() {
 # ─── Layer E13c — the storage plane on the cooperative engine against a real zenoh-pico ───
 #
 # Layer E13's legs 1 to 4 on the storage host of the zenoh API over the cooperative engine
-# (`--coop-engine --storage-host`), the storage manager a plugin of its node. The demo is built
-# here with what the legs read and no more, `engine-coop` and the filesystem volume legs 2 and 3
-# discriminate on, over the same shared demo path, and each leg asserts that build first.
+# (`--coop-engine --storage-host`), the storage manager a plugin of its node. The demo is the test
+# fixture of the features the legs name, `engine-coop` and the filesystem volume legs 2 and 3
+# discriminate on, and each leg asserts that build first.
 # Leg 5 (the garbage collection flags) stays E13's: the cooperative host takes a storage's
 # collection from its document and refuses the flags by name.
 layer_e13c_storage_plane_coop_pico() {
     _runci_fixture zenoh-pico || return 1
-    _e13c_cargo() {
-        (cd crates && cargo "$@")
+    # The build of the demo this lane's tests name (`wz_ap_demo_binary_with`).
+    _e13c_demo() {
+        WZ_FIXTURE_FEATURES=engine-coop,storage-backend-filesystem _runci_fixture wz-ap-demo
     }
     _runci_legs_open E13c || return 1
-    _runci_leg demo -- _e13c_cargo build -p wz-ap-demo \
-        --features engine-coop,storage-backend-filesystem --quiet
+    _runci_leg demo -- _e13c_demo
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
         _runci_leg pico-cli -- _pico_fixture_lacks "Layer E13c"
     else

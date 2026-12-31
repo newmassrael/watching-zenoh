@@ -6,10 +6,9 @@
 //! makes of it is the session's `multicast-send-hold` policy, which only a build with the hold
 //! can turn on: on, the link keeps the frame and the next put offers it first and waits for the
 //! socket within its own wait; off, the put waits within that wait for the socket to take the
-//! frame, and is a counted drop past it, where zenoh-pico's waits in its socket for good. The
-//! member and its socket are the simulated world's (`tests::world_group`),
-//! so a wait spends the world's clock alone and its length is read to the microsecond, and what
-//! another thread or the network card does while a sender waits runs inside that wait
+//! frame, and is a counted drop past it. The member and its socket are the simulated world's
+//! (`tests::world_group`), so a wait spends the world's clock alone and its length is read to the
+//! microsecond, and what another thread or the network card does while a sender waits runs inside that wait
 //! (`Sim::beside_withheld_room`). Each test runs under every seed, in both forms of the engine's
 //! calls: one a read task steps (`threads`) and one whose own reads do; either way nothing reads
 //! the session until a test does. The replies a program's transport has no room for run over that
@@ -18,13 +17,21 @@
 #[cfg(all(
     feature = "threads",
     feature = "multicast-send-hold",
-    any(not(wz_place_turns), wz_put_marks)
+    any(
+        not(wz_place_turns),
+        wz_put_marks,
+        all(feature = "queryable", feature = "udp-listen")
+    )
 ))]
 use std::cell::Cell;
 #[cfg(all(
     feature = "threads",
     feature = "multicast-send-hold",
-    any(not(wz_place_turns), wz_put_marks)
+    any(
+        not(wz_place_turns),
+        wz_put_marks,
+        all(feature = "queryable", feature = "udp-listen")
+    )
 ))]
 use std::rc::Rc;
 
@@ -65,8 +72,24 @@ mod one_limit;
     )
 ))]
 mod owed;
+#[cfg(all(
+    feature = "link-facts",
+    feature = "listen",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "udp-listen",
+    wz_face_places,
+    wz_peer_progress,
+    not(feature = "multicast-send-hold")
+))]
+mod own_sends;
 #[cfg(all(feature = "app-transport", feature = "push", wz_face_places))]
 mod program_wait;
+#[cfg(feature = "send-wait")]
+mod send_wait;
 #[cfg(all(
     wz_place_turns,
     not(wz_put_marks),
@@ -1137,6 +1160,20 @@ fn open_on_program_socket_under(
     holds: bool,
     select: impl FnOnce(&mut wz_session_core::limits::SessionLimits, &mut SessionPolicy),
 ) -> OnProgramSocket {
+    open_on_program_socket_stating(sim, holds, |_| {}, select)
+}
+
+/// [`open_on_program_socket_under`], its config changed by `state` first.
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "transport-stats", feature = "liveliness")
+))]
+fn open_on_program_socket_stating(
+    sim: &Sim,
+    holds: bool,
+    state: impl FnOnce(&mut crate::tests::Stated),
+    select: impl FnOnce(&mut wz_session_core::limits::SessionLimits, &mut SessionPolicy),
+) -> OnProgramSocket {
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
@@ -1186,6 +1223,7 @@ fn open_on_program_socket_under(
         AppTransport::over_port(AppLinkTable::new(), Filling(Arc::clone(&socket)), None);
     let mut config = member_config(1, GROUP);
     config.groups[0].profile.join_interval_ms = 60_000;
+    state(&mut config);
     let mut policy = crate::engine::resolve_policy(&config);
     #[cfg(feature = "multicast-send-hold")]
     policy
@@ -1318,7 +1356,7 @@ fn a_held_session_asks_the_group_socket_for_room() {
     each_seed(|seed| {
         let (sim, member) = open_holding(seed);
         assert_eq!(
-            member.rooms().within(1_000),
+            member.rooms().within(1_000, &*member),
             Room::Free,
             "CONTROL: a socket with room"
         );
@@ -1326,11 +1364,72 @@ fn a_held_session_asks_the_group_socket_for_room() {
         // The put offers the socket its frame, which it refuses and the driver holds.
         put_with(&sim, &member, CongestionControl::Drop);
         assert!(
-            matches!(member.rooms().within(1_000), Room::Congested(faces) if faces.len() == 1),
+            matches!(member.rooms().within(1_000, &*member), Room::Congested(faces) if faces.len() == 1),
             "the group's socket is the congestion, and the session's only face"
         );
         sim.drain_group(GROUP_AT);
-        assert_eq!(member.rooms().within(1_000), Room::Free);
+        assert_eq!(member.rooms().within(1_000, &*member), Room::Free);
+        SessionDrive::close(&*member);
+    });
+}
+
+/// A group lost while a wait for its room holds its socket is joined again once the wait let go of it,
+/// and not in the wait, however long the session waits there past the join it owes. The CONTROL is the
+/// group lost inside the wait. Turned red by a join placed over the socket the wait still names
+/// (`DirectIo::dial` asking no `LinkHeld::is_free`), or by one given up for good.
+#[cfg(all(
+    wz_held_waits,
+    wz_waits_beside,
+    feature = "multicast-send-hold",
+    feature = "query",
+    feature = "queryable",
+    feature = "udp-listen"
+))]
+#[test]
+fn a_group_lost_in_a_wait_for_its_room_is_joined_again_after_the_wait() {
+    /// EBADF, which ends the socket, as Linux numbers it.
+    const ENDS: i32 = 9;
+    const AGAIN_MS: u64 = 100;
+    const FULL_US: u64 = 50_000;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let member = filling_member_of(
+            &sim,
+            |config| config.limits = crate::tests::rejoined_after(AGAIN_MS as usize),
+            |policy| {
+                policy
+                    .select_multicast_send_hold(MulticastSendHold::On)
+                    .expect("a build carrying multicast-send-hold admits it on");
+            },
+        );
+        sim.fill_group_for(GROUP_AT, FULL_US);
+        // The driver holds this put's frame, which the socket has no room for.
+        put_with(&sim, &member, CongestionControl::Drop);
+        sim.refuse_next_datagram_of(SESSION_HOST, 0, ENDS);
+        let lost = Rc::new(Cell::new(None));
+        sim.beside_withheld_room({
+            let (beside, clock, lost) = (member.clone(), sim.clock(), Rc::clone(&lost));
+            move || {
+                clock.advance_ms(FULL_US / 1_000 + 1);
+                let _ = answer_on(&clock, &beside, CongestionControl::Drop);
+                for _ in 0..4 * AGAIN_MS / 10 {
+                    let _ = SessionDrive::read(&*beside, false);
+                    clock.advance_ms(10);
+                }
+                lost.set(Some(answer_on(&clock, &beside, CongestionControl::Drop).0));
+            }
+        });
+        let _ = member.rooms().within(1_000_000, &*member);
+        assert_eq!(
+            lost.take(),
+            Some(Err(FanoutError::LinkLost)),
+            "the group lost in the wait and joined no more there (seed {seed:#x})"
+        );
+        let _turned = sim.beside(&member);
+        sim.turns_with_time(10, "the group to be joined again", || {
+            answer_on(&sim.clock(), &member, CongestionControl::Drop).0 == Ok(0)
+        });
         SessionDrive::close(&*member);
     });
 }
@@ -1341,9 +1440,9 @@ fn a_held_session_asks_the_group_socket_for_room() {
 /// session as a link's does. The droppable put is made inside the blocking put's wait, which then
 /// waits its whole `wait_before_close`.
 // The session is held by a put of another thread, which only a session of several threads has,
-// waiting behind a held frame, which only the hold makes. A build whose droppable put waits for its
-// turn (`wz_place_turns`) would wait here for the thread it runs on: `turns` runs the two on threads
-// of their own.
+// waiting behind a held frame, which only the hold makes. In a build whose droppable put waits for its
+// turn (`wz_place_turns`) the blocking put holds nothing as it waits, and the droppable one waits
+// behind it: `turns`.
 #[cfg(all(
     feature = "threads",
     feature = "multicast-send-hold",

@@ -301,7 +301,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         out: KeyexprOut<'_>,
     ) -> usize {
         // A lent Request or Response is the queryables' or the pending gets'.
-        let Some(push) = record.push_read() else {
+        let (Some(push), Some(parts)) = (record.push_read(), record.push_key()) else {
             return 0;
         };
         let reliability = Reliability::from_reliable_bool(record.reliable());
@@ -312,7 +312,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
             qos: record.effective_qos(),
         };
-        match self.deliver_lent(keys, subs, cx, push, origin, out) {
+        match self.deliver_lent(keys, subs, cx, (push, &parts), origin, out) {
             Ok(taken) => usize::from(!taken),
             // Each is counted; a build that lends only (`rx-lent-only`) delivers none of them.
             Err(why) => {
@@ -340,7 +340,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         plan: &mut Option<crate::session_tables::Planned>,
     ) -> LentPush<'r> {
         // A lent Request or Response is the queryables' or the pending gets'.
-        let Some(push) = record.push_read() else {
+        let (Some(push), Some(parts)) = (record.push_read(), record.push_key()) else {
             return Ok(None);
         };
         let origin = PushOrigin {
@@ -355,7 +355,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             ..
         } = self;
         let (body, keyexpr) =
-            match Self::read_apart(naming, keys, subs, push, origin.sender, key, plan) {
+            match Self::read_apart(naming, keys, subs, (push, &parts), origin.sender, key, plan) {
                 Ok(Some(read)) => read,
                 Ok(None) => return Ok(None),
                 Err(why) => {
@@ -406,7 +406,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         keys: &Q::Keys,
         subs: &mut L,
         cx: &mut X,
-        push: Publication<'_, '_>,
+        push: (Publication<'_, '_>, &ViewedParts<'_>),
         origin: PushOrigin,
         out: KeyexprOut<'_>,
     ) -> Result<bool, Fallback> {
@@ -458,16 +458,17 @@ impl<Q: Storage> SubscriberPeer<Q> {
         Ok(reached != 0)
     }
 
-    /// The sample of `push`, over the frame and the peer's table (`naming`, lent its set's keys),
-    /// and written into `plan` the delivery plan of its key where the peer declared the key and the Push names it by its id alone; `None` for a Push the
-    /// owned path drops too, or the session's own sample echoed back. A keyexpr that has to be
+    /// The sample of `push` on the key `parts` name, over the frame and the peer's table (`naming`,
+    /// lent its set's keys), and written into `plan` the delivery plan of its key where the peer
+    /// declared the key and the Push names it by its id alone; `None` for a Push the owned path drops
+    /// too, or the session's own sample echoed back. A keyexpr that has to be
     /// composed is composed in `out`, which refuses one past it where its capacity is fixed. Handed
     /// the side's fields alone, so a caller counts a fallback in another.
     fn lend_sample<'s, L: LocalSubscribers>(
         naming: crate::table_view::TableView<'s, PeerNaming<Q>>,
         out: KeyexprOut<'s>,
         subs: &L,
-        push: Publication<'s, '_>,
+        (push, parts): (Publication<'s, '_>, &ViewedParts<'s>),
         origin: PushOrigin,
         plan: &mut Option<crate::session_tables::Planned>,
     ) -> Result<Option<SampleRef<'s>>, Fallback> {
@@ -475,13 +476,12 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let Some(body) = lent_body_of(push)? else {
             return Ok(None);
         };
-        let parts = ViewedParts::of(&push.keyexpr().body);
         // The keyexpr may be the peer table's own literal, so the table stays borrowed through
         // the delivery; the subscriptions are another value (`subs`). Our own space is the table
         // set the sample is delivered to: an `M=0` key is copied out of it into `out` before the
         // delivery writes it.
         let (keyexpr, held, planned) = match resolve_viewed_parts_held_planned(
-            &parts,
+            parts,
             naming.spaces(keys).from_sender(origin.sender),
             subs.own_space().as_ref(),
             out,
@@ -497,8 +497,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
         sample_of(body, keyexpr, held, origin, push, naming.own_zid.held())
     }
 
-    /// What [`Self::lend_in_place_apart`] reads of the Push `push` its peer `sender` sent, before
-    /// its sample: the body, and the key, written into `key` wherever it does not lie in the frame
+    /// What [`Self::lend_in_place_apart`] reads of the Push `push` its peer `sender` sent on the key
+    /// `parts` name, before its sample: the body, and the key, written into `key` wherever it does not lie in the frame
     /// ([`crate::wireexpr_resolve::resolve_viewed_parts_copied`]), so neither borrows the peer's
     /// table; into `plan` the key's plan, where the lookup that found the key found one
     /// ([`resolve_viewed_parts_planned`]).
@@ -507,7 +507,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         naming: &PeerNaming<Q>,
         keys: &Q::Keys,
         subs: &L,
-        push: Publication<'r, 'f>,
+        (push, parts): (Publication<'r, 'f>, &ViewedParts<'r>),
         sender: u64,
         key: KeyexprOut<'r>,
         plan: &mut Option<crate::session_tables::Planned>,
@@ -515,8 +515,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let Some(body) = lent_body_of(push)? else {
             return Ok(None);
         };
-        let parts = ViewedParts::of(&push.keyexpr().body);
-        let keyexpr = Self::key_apart(naming, keys, subs, &parts, sender, key, plan)
+        let keyexpr = Self::key_apart(naming, keys, subs, parts, sender, key, plan)
             .map_err(|KeyexprPastBound| Fallback::KeyexprPastBound)?;
         Ok(keyexpr.map(|keyexpr| (body, keyexpr)))
     }
@@ -860,6 +859,22 @@ mod tests {
         // The same two keys on an open table are both delivered.
         let (lent, owned, _) = put_on("a/c", |push| both_ways(push, "a/c", |_| {}));
         assert_eq!((lent.len(), owned.len()), (1, 1));
+    }
+
+    /// A message on a key the library derives of one of the set, a heartbeat's, reaches the subscriber
+    /// whose key matches its text, on both paths, and not the one on the key it is made of. Turned
+    /// red by a delivery by the number of the key it is made of.
+    #[cfg(feature = "key-set-closed")]
+    #[test]
+    fn a_publishers_own_key_of_a_closed_set_reaches_what_its_text_matches() {
+        use crate::key_catalogue::tests::TABLE;
+        use crate::key_gate::KeyGate;
+        const OWN: &str = "a/b/@adv/pub/2e/7/_";
+        let closed = |r: &mut SubscriberRegistry| r.set_key_gate(KeyGate::closed(&TABLE));
+        for (pattern, reached) in [("a/b/@adv/pub/**", 1), ("a/b", 0), ("a/**", 0)] {
+            let (lent, owned, _) = put_on(OWN, |push| both_ways(push, pattern, closed));
+            assert_eq!((lent.len(), owned.len()), (reached, reached), "{pattern}");
+        }
     }
 
     /// The peer's class, which the session says, is what the allowance is asked about on both paths.

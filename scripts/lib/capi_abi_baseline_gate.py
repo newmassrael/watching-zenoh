@@ -74,7 +74,9 @@ ADDITIONS: a new function, type or macro; an enumerator added to an enum the bas
 open; a member appended to a sized struct (its first member, at offset 0, is struct_size); bytes
 of a reserved member (reserved, reserved_*) given names, the size and every other member as they
 were, which a program built before wrote and read as zero, so a name whose zero means what the bytes
-meant (none, the default) is an addition; the
+meant (none, the default) is an addition; a
+member, a parameter or a return spelled by another typedef of the same arithmetic type (synonyms), as
+a family of constants given a type of its own is, for a typedef names a type and makes none; the
 interface minor (ZEXT_INTERFACE_MINOR) raised, which zext_spi.h moves when a function or a
 field is added (its major moves when one changes meaning or goes, so a change of the major is a
 break); a capability macro (ZEXT_FEATURE_*, Z_FEATURE_*) turned on, from 0 to 1, which a program's
@@ -2028,11 +2030,39 @@ def stamp_against(recorded: Iterable[dict | None], pinned: dict | None
     return adds, breaks
 
 
+TYPEDEF_RE = re.compile(r"typedef (\w+) = ([\w ]+)")
+IDENTIFIER_RE = re.compile(r"\b[A-Za-z_]\w*\b")
+
+
+def synonyms(types: dict[str, str]) -> dict[str, str]:
+    """Each typedef of 'types' that names an arithmetic type, by whatever typedefs lie between, with
+    the arithmetic type it names. A typedef is another name of its type and no type of its own (C11
+    6.7.8), so a program compiled with one name of it calls and lays out alike with another."""
+    beneath = {m.group(1): m.group(2) for m in map(TYPEDEF_RE.fullmatch, types.values()) if m}
+    found = {}
+    for name in beneath:
+        at, seen = name, set()
+        while at in beneath and at not in seen:
+            seen.add(at)
+            at = beneath[at]
+        if types.get(at, "").startswith("base "):
+            found[name] = at
+    return found
+
+
+def spelled_beneath(fact: str, names: dict[str, str]) -> str:
+    """'fact' with each typedef of 'names' (synonyms) spelled as the type it names, but for the names
+    of a struct's members, which are a program's words whatever they are."""
+    return IDENTIFIER_RE.sub(lambda m: m.group(0) if fact[m.end():m.end() + 1] == "@"
+                             else names.get(m.group(0), m.group(0)), fact)
+
+
 def differences(old: dict, new: dict, open_enums: set[str]) -> list[dict]:
     """Each name whose fact differs from old facts to new, kind by kind and name by name: its kind,
     its name, the change (added, removed, changed), whether design section 4 counts it an addition
     or a break, and its fact in 'old' ("a") and in 'new' ("b"), None where it is absent."""
     found = []
+    old_names, new_names = synonyms(old.get("types", {})), synonyms(new.get("types", {}))
     for kind in KINDS:
         o, n = old.get(kind, {}), new.get(kind, {})
         for name in sorted(set(o) | set(n)):
@@ -2042,7 +2072,9 @@ def differences(old: dict, new: dict, open_enums: set[str]) -> list[dict]:
                 change, added = "added", True
             elif o[name] != n[name]:
                 change = "changed"
-                added = (grown(o[name], n[name], name, open_enums)
+                was = spelled_beneath(o[name], old_names) if kind != "macros" else o[name]
+                now = spelled_beneath(n[name], new_names) if kind != "macros" else n[name]
+                added = (was == now or grown(was, now, name, open_enums)
                          or minor_raised(kind, name, o[name], n[name])
                          or capability_turned_on(kind, name, o[name], n[name]))
             else:
@@ -3396,6 +3428,38 @@ def selftest_linkage(header: str) -> list[str]:
         return linkage_in(work, [], sorted(facts["functions"]))
 
 
+def synonym_arms(expect) -> None:
+    """A spelling that moves between typedefs of one arithmetic type."""
+    width = {"unsigned char": "base unsigned char size=1", "unsigned int": "base unsigned int size=4",
+             "uint8_t": "typedef uint8_t = unsigned char", "uint32_t": "typedef uint32_t = unsigned int"}
+
+    def surface(member: str, kind: str = "typedef zext_kind_t = uint8_t", tail: str = "",
+                more: dict | None = None) -> dict:
+        return {"functions": {"zext_put": f"int zext_put({member}, const {member} *)"},
+                "types": {**width, "zext_kind_t": kind, **(more or {}),
+                          "struct zext_o_t": f"struct zext_o_t size={4 + 4 * bool(tail)} "
+                                             f"{{struct_size@0:unsigned int; kind@2:{member}{tail}}}"}}
+
+    plain, named = surface("uint8_t"), surface("zext_kind_t")
+    expect("a member and a parameter given a type of the same width are additions, either way",
+           len(classify(plain, named, set())[0]) == 2 and classify(plain, named, set())[1] == []
+           and classify(named, plain, set())[1] == [])
+    expect("a typedef that names its type by another typedef is an addition, and so is a use of it",
+           classify(plain, surface("zext_kind_t", "typedef zext_kind_t = zext_new_t",
+                                   more={"zext_new_t": "typedef zext_new_t = uint8_t"}), set())[1] == [])
+    expect("a member retyped by width and a typedef moved to another width are breaks",
+           len(classify(plain, surface("uint32_t"), set())[1]) == 2
+           and len(classify(named, surface("zext_kind_t", "typedef zext_kind_t = uint32_t"), set())[1]) == 1)
+    expect("a struct grown at its end while a member takes a name of its type is an addition",
+           classify(plain, surface("zext_kind_t", tail="; more@4:unsigned int"), set())[1] == [])
+    expect("a member of a typedef's name is renamed as any other is, a break",
+           classify({"types": {**width, "struct s": "struct s size=1 {uint8_t@0:uint8_t}"}},
+                    {"types": {**width, "struct s": "struct s size=1 {kind@0:uint8_t}"}}, set())[1] != [])
+    expect("a pointer to nothing in particular and one to a type are two types",
+           classify({"types": {"struct s": "struct s size=8 {at@0:const void *}"}},
+                    {"types": {"struct s": "struct s size=8 {at@0:const z_t *}"}}, set())[1] != [])
+
+
 def kind_arms(expect) -> None:
     """The rules of section Declared changes on classify's lines, which need no compiler."""
     def record(name: str, change: str, adds: tuple = (), retires: tuple = ()) -> dict:
@@ -3605,6 +3669,14 @@ def macro_process_arms(expect, decl: dict) -> None:
         # profiles moved one with no pending record.
         status, said = macros_at("HEAD", root)
         expect(f"--macros: this checkout's arms state what their baselines record: {status} {said[:3]}", status == 0)
+        # A break this checkout has yet to land covers any macro turned off, the one below too: the
+        # commits below start from a tree that declares none.
+        for record in (root / "docs/abi/pending").glob("*.toml"):
+            if re.search(r'^change = "break"$', record.read_text(encoding="utf-8"), re.M):
+                record.unlink()
+        git("add", "-A")
+        git("commit", "-q", "--allow-empty", "-m", "selftest")
+        start = git("rev-parse", "HEAD")
         profile = (root / SELFTEST_TURNING_PROFILE).read_text(encoding="utf-8")
         line = f"CONFIG_{decl['caps'][SELFTEST_TURNED_ON]['kconfig']}=y\n"
         on = commit({SELFTEST_TURNING_PROFILE: profile + line})
@@ -3962,6 +4034,7 @@ def cmd_selftest() -> int:
            and len(document_findings(recorded, 2, 4)) == 1
            and len(document_findings(dict(recorded, frozen=True), 2, 3)) == 1
            and len(document_findings(unrecorded, 1, 3)) == 1)
+    synonym_arms(expect)
     kind_arms(expect)
     turned_on_arms(expect)
     macro_change_arms(expect)

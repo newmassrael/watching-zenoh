@@ -169,7 +169,9 @@
 #[path = "src/dep_statements.rs"]
 mod dep_statements;
 
-use dep_statements::{Refusal, INTEREST_ANSWER, INTEREST_FUTURE, LINK_OWES, STATEMENTS};
+use dep_statements::{
+    Refusal, CLOSE_TIME, INTEREST_ANSWER, INTEREST_FUTURE, LINK_OWES, STATEMENTS,
+};
 
 /// The environment word that withholds the face's locks a host's target would give ([`withheld`]).
 const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
@@ -230,9 +232,12 @@ fn main() {
     }
     println!("cargo:rustc-check-cfg=cfg(wz_one_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_waits)");
+    println!("cargo:rustc-check-cfg=cfg(wz_waits_beside)");
+    println!("cargo:rustc-check-cfg=cfg(wz_rows_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_carries)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_close_waits_place)");
+    println!("cargo:rustc-check-cfg=cfg(wz_close_bounds_sends)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
@@ -297,7 +302,9 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_peer_puts_go_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_lane_finds_lost)");
     println!("cargo:rustc-check-cfg=cfg(wz_waits_find_lost)");
+    println!("cargo:rustc-check-cfg=cfg(wz_legs_said)");
     println!("cargo:rustc-check-cfg=cfg(wz_counts_refused)");
+    println!("cargo:rustc-check-cfg=cfg(wz_judges_later)");
     println!("cargo:rustc-check-cfg=cfg(wz_answers_unsent)");
     println!("cargo:rustc-check-cfg=cfg(wz_reads_out_beside)");
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
@@ -383,7 +390,9 @@ fn main() {
     // A snapshot of a session whose own tokens answer it holds a leg on the session itself, and
     // its place past the faces' in a get's column: where the build tells the session its own
     // tokens (`liveliness-to-self`) and asks snapshots (`liveliness-get`).
-    if set("CARGO_FEATURE_LIVELINESS_TO_SELF") && set("CARGO_FEATURE_LIVELINESS_GET") {
+    let own_snapshot =
+        set("CARGO_FEATURE_LIVELINESS_TO_SELF") && set("CARGO_FEATURE_LIVELINESS_GET");
+    if own_snapshot {
         println!("cargo:rustc-cfg=wz_own_snapshot");
     }
     // A let-go is owed past the session's lock where a row leaves its tables under it with a call
@@ -449,11 +458,14 @@ fn main() {
     }
     // Whether what a peer writes by its own choice lies in pools of the session's arena, held to the
     // bounds its open was given: wherever the faces share them, and where the block is the host's
-    // pages, of which a row nothing took is an address, for the dial role's face alone too. Elsewhere
+    // pages, of which a row nothing took is an address, for the dial role's face alone too. So do they
+    // where a key's list of rows is read, which names a peer's row by its place in the pool: for a
+    // snapshot the session's own tokens answer too and by subscribers told of keys. Elsewhere
     // a session of that face alone holds a few rows of each kind in the face's own tables, each of
     // them memory from the open on.
     println!("cargo:rustc-check-cfg=cfg(wz_peer_pools)");
-    if takes_faces || set("CARGO_FEATURE_HOST_PAGES") {
+    let lists_tokens = own_snapshot || set("CARGO_FEATURE_LIVELINESS_BY_KEY");
+    if takes_faces || set("CARGO_FEATURE_HOST_PAGES") || lists_tokens {
         println!("cargo:rustc-cfg=wz_peer_pools");
     }
     // Whether a row says what it holds (`FaceMarks`): a session of the dial role's face alone has
@@ -522,6 +534,12 @@ fn main() {
         && !set("CARGO_FEATURE_FACE_SEND_PLACES");
     if send_lock {
         println!("cargo:rustc-cfg=wz_send_lock");
+    }
+    // A send that waits in its link holds what the close needs, and another thread's close can take
+    // neither from it: the close says what is left of its time in a word of the session's, which the
+    // links read (`wz_session_core::close_time`). With one thread no close is made beside a send.
+    if threads && stated(CLOSE_TIME) == Some(true) {
+        println!("cargo:rustc-cfg=wz_close_bounds_sends");
     }
     // A close tells the links their end under the session's send lock where the faces share one, so
     // it finds no place held. Where each place is taken with no lock of the session's before it, a
@@ -731,8 +749,8 @@ fn main() {
     // Where a face's send place is held apart from the session's lock (not one place for every
     // face, not the one-lock form's flag, not one thread's one link), a droppable publish that
     // finds the place held waits for its turn on it (`Session::place_in_turn`): a send that waits
-    // for its link's room holds no place, so every holder of a link's lets go once its write is
-    // done. A group's send waits for its socket with the place held, which the turn's own bound ends.
+    // for its link's room, or its group's, holds no place, so every holder lets go once its write is
+    // done.
     let place_turns = pushes && !one_lock && !one_send_place && (threads || takes_faces);
     if place_turns {
         println!("cargo:rustc-cfg=wz_place_turns");
@@ -931,8 +949,17 @@ fn main() {
     let gives_up = pushes
         && set("CARGO_FEATURE_LISTEN")
         && (set("CARGO_FEATURE_ADMISSION_RETRY") || set("CARGO_FEATURE_ATOMIC_TX"));
-    if set("CARGO_FEATURE_LINK_FACTS") && !one_link && (send_waits || gives_up) {
+    let counts_refused = set("CARGO_FEATURE_LINK_FACTS") && !one_link && (send_waits || gives_up);
+    if counts_refused {
         println!("cargo:rustc-cfg=wz_counts_refused");
+    }
+    // A put that goes on past a wait to faces no pass of that wait asked: those a gateway of its
+    // region lets in meanwhile, and those the router sends itself. What the wait's links refused is
+    // judged once these are done.
+    let goes_past =
+        set("CARGO_FEATURE_ROUTER") || (set("CARGO_FEATURE_GOSSIP") && (face_places || send_lock));
+    if counts_refused && pushes && goes_past {
+        println!("cargo:rustc-cfg=wz_judges_later");
     }
     // A put that passes a face again, after a wait for its room or a retry's pause, may find the
     // link it waited on gone, and is then the send that link failed.
@@ -940,6 +967,16 @@ fn main() {
         pushes && !one_link && (send_waits || (send_legs && !dial_alone && many_legs));
     if waits_find_lost {
         println!("cargo:rustc-cfg=wz_waits_find_lost");
+    }
+    // Whether a wait keeps what its passes say of their legs (`SendWait::says`): read where some wait's
+    // say nothing, its links' own sends saying it, and where what no link took is counted for the wait's
+    // message (`Session::count_refused`).
+    let some_unsaid = plans || replies_wait || ((one_lock || send_lock) && behind_waiters);
+    if set("CARGO_FEATURE_LINK_FACTS")
+        && waits_find_lost
+        && ((some_unsaid && !dial_alone) || send_waits)
+    {
+        println!("cargo:rustc-cfg=wz_legs_said");
     }
     // What the session's policy answers of a write no link took is read with no take of its lock.
     if window_waits
@@ -952,8 +989,20 @@ fn main() {
     // A droppable publish that finds the session, or its face's place, held by another send asks
     // the faces for room (`tx-held-wait`): not where one thread runs the one link, whose send no
     // other holds anything from.
-    if set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link {
+    let held_waits = set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link;
+    if held_waits {
         println!("cargo:rustc-cfg=wz_held_waits");
+    }
+    // A send waits for its link's room with nothing of the session held while another thread may take
+    // the link apart: it names the link's socket under a hold of the link (`HeldLinks`).
+    let waits_beside = threads && (window_waits || (pushes && held_waits));
+    if waits_beside {
+        println!("cargo:rustc-cfg=wz_waits_beside");
+    }
+    // A row's last link may be held past its end, by a send that holds its place or by such a wait: the
+    // row takes no link meanwhile, and its dial is left for later.
+    if (threads && !one_lock) || waits_beside {
+        println!("cargo:rustc-cfg=wz_rows_wait");
     }
     // A try of the session's lock that waits for nothing (`Session::try_lock`): a droppable put's
     // take where another send may hold the session and no send lock is tried before it, and in

@@ -162,6 +162,21 @@ impl<P: Storage> PeerTables<P> {
         self.remote.least_unheard(&self.keys, kind, ids)
     }
 
+    /// The least of `ids` a token its node took back by a word that may be late is held under
+    /// ([`crate::declare::remote::RowSaid::in_doubt`]).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn least_in_doubt(&self, ids: core::ops::RangeInclusive<u64>) -> Option<u64> {
+        self.remote.least_in_doubt(&self.keys, ids)
+    }
+
     /// The least of `ids` that is the key of a keyexpr the tables hold.
     #[cfg(all(
         feature = "session-multicast",
@@ -416,6 +431,16 @@ impl<P: Storage> PeerTables<P> {
             queries: &mut self.queries,
         }
     }
+
+    /// Say at which place of its session's table of faces this face lies, before its peer declares
+    /// anything: what a row on a key's list names the face by (`tokens_on`). Nothing in a build whose
+    /// keys keep no list.
+    pub fn set_place(&mut self, at: usize) {
+        #[cfg(wz_token_lists)]
+        self.remote.set_place(at);
+        #[cfg(not(wz_token_lists))]
+        let _ = at;
+    }
 }
 
 #[cfg(feature = "link-sets")]
@@ -426,16 +451,6 @@ impl<P: Storage> PeerTables<P> {
     pub fn set_face_link(&mut self, face: crate::link_restriction::FaceLink) {
         self.subscribers.set_face_link(face);
         self.queries.set_face_link(face);
-    }
-
-    /// Say at which place of its session's table of faces this face lies, before its peer declares
-    /// anything: what a row on a key's list names the face by (`tokens_on`). Nothing in a build whose
-    /// keys keep no list.
-    pub fn set_place(&mut self, at: usize) {
-        #[cfg(feature = "peer-row-pools")]
-        self.remote.set_place(at);
-        #[cfg(not(feature = "peer-row-pools"))]
-        let _ = at;
     }
 }
 
@@ -919,6 +934,7 @@ impl PeerSpaces {
     }
 
     /// Where the keys of the rows the peers' declarations take lie.
+    #[cfg(wz_token_lists)]
     pub(crate) fn declared_keys(&self) -> Option<crate::key_arena::postings::KeysAt> {
         const KEY_AT: usize =
             DeclarationKind::VALUE_AT + crate::id_map::PeerDeclaration::<Lent>::KEY_AT;
@@ -945,7 +961,7 @@ impl PeerSpaces {
 }
 
 /// A row of a liveliness token, as the list of its key names it ([`tokens_on`]).
-#[cfg(feature = "peer-row-pools")]
+#[cfg(wz_token_lists)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenRow {
     /// The session's own, at this place of its table of entities.
@@ -966,31 +982,49 @@ pub enum TokenRow {
 ///
 /// # Safety
 /// No row of the session's tables is written, or let go of, while the rows are read.
-#[cfg(feature = "peer-row-pools")]
-pub unsafe fn tokens_on(
-    keys: &crate::key_arena::LentKeys,
-    key: &str,
-) -> impl Iterator<Item = TokenRow> {
-    use crate::key_arena::postings::PostingKind;
-    let space = crate::row_pool::lent_space::<DeclarationKind>(keys, PeerSlot::Declarations);
-    // SAFETY: the caller's.
-    let rows = keys.space().map(|keys| unsafe { keys.rows_on(key) });
-    rows.into_iter()
-        .flatten()
-        .filter_map(move |(name, posting)| {
+#[cfg(wz_token_lists)]
+pub unsafe fn tokens_on(keys: &crate::key_arena::LentKeys, key: &str) -> TokenRows {
+    TokenRows {
+        space: crate::row_pool::lent_space::<DeclarationKind>(keys, PeerSlot::Declarations),
+        // SAFETY: the caller's.
+        rows: keys.space().map(|keys| unsafe { keys.rows_on(key) }),
+    }
+}
+
+/// The walk of [`tokens_on`]: a type of its own, so whoever asks something of the rows of a key reads
+/// them by one body.
+#[cfg(wz_token_lists)]
+pub struct TokenRows {
+    space: crate::row_pool::RowSpace<DeclarationKind>,
+    rows: Option<crate::key_arena::postings::KeyRows>,
+}
+
+#[cfg(wz_token_lists)]
+impl Iterator for TokenRows {
+    type Item = TokenRow;
+
+    #[inline(never)]
+    fn next(&mut self) -> Option<TokenRow> {
+        use crate::key_arena::postings::PostingKind;
+        for (name, posting) in self.rows.as_mut()? {
             let PostingKind::Token = posting.kind;
-            let (own, at) = name.place()?;
+            let Some((own, at)) = name.place() else {
+                continue;
+            };
             if own {
                 return Some(TokenRow::Own(usize::from(at)));
             }
-            // SAFETY: a list names rows that stand, which the caller keeps as they are.
-            let (id, row) = unsafe { space.at(at) }?;
-            Some(TokenRow::Peer {
-                face: usize::from(posting.face),
-                id,
-                gone: row.said.is_gone(),
-            })
-        })
+            // SAFETY: a list names rows that stand, which the walk's maker keeps as they are.
+            if let Some((id, row)) = unsafe { self.space.at(at) } {
+                return Some(TokenRow::Peer {
+                    face: usize::from(posting.face),
+                    id,
+                    gone: row.said.is_gone(),
+                });
+            }
+        }
+        None
+    }
 }
 
 /// What each pool a session lent its peers' rows in holds now ([`peer_pool_counts`]).
@@ -3145,11 +3179,7 @@ mod lent_tests {
     /// faces declared, took back, numbered anew or lost before, in every order of so many of those, and a
     /// token says alone that it is on its key as one row is. Turned red by a row that does not join its
     /// key's list, leaves it late or takes another along, or is named by another face or id.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "declare-token",
-        feature = "peer-row-pools"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "declare-token", wz_token_lists))]
     #[test]
     fn a_keys_list_names_the_rows_a_walk_of_them_all_finds_on_it() {
         use crate::declare::liveliness_subscriber::TokenNews;
@@ -3278,11 +3308,7 @@ mod lent_tests {
 
     /// The rows of a peer whose tables are let go of whole leave the lists of their keys, which another
     /// face's rows are on still. Turned red by a reset or a drop that leaves a row named.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "declare-token",
-        feature = "peer-row-pools"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "declare-token", wz_token_lists))]
     #[test]
     fn a_peer_let_go_of_whole_leaves_its_keys_lists() {
         use crate::declare::liveliness_subscriber::TokenNews;

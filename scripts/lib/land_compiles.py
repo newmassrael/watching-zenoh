@@ -32,6 +32,17 @@ Only what compiles enters main (owner, 2026-12-26). Of a candidate `BASE`..`TIP`
   leaves off what stands under `cfg(test)`: on 2026-12-28 two items, each compiling by itself, had between them deleted the callers of a
   function only its tests used, and no test of the package was built until a third took it out. What another package's change breaks
   in those tests is read after the landing;
+- the DLL of the library that ships, linked for Windows in each width (`WINDOWS_LINK`, `links_of`), where a file of the table
+  `WINDOWS_FILES` moved. A build here is `cargo check`, which links nothing, and compiles nothing that stands for Windows alone. The
+  packager links it as a package's (`--dll-check-shipped`), on this host; the other profiles, and the arms of a switch, are Layer C1pd's
+  after the landing;
+- the core on a board, in the few builds that stand for the images of them (`BOARDS`, `boards_of`), each where what it compiles
+  moved: the cooperative runtime with a session and an allocator, and the session core as the image of the pico C ABI is built with
+  it, for the target with no compare-and-swap, and the image that links no allocator for the one its machine runs. Every build
+  above is the host's, which has the standard library and every atomic: on 2026-12-29 a landing took that for granted in the
+  session core, and it was read two days later, when the boards' layers were run by hand. The three cost some 60 core-seconds of a
+  landing that moved the core (2026-12-31). The other targets, the kernels' own C and what runs in an emulator are Layers G's and
+  Q's;
 - the package that reads each case of what another says (`READER`), where that other changed: a case more is no error in the
   package that has it, and one in the package that must answer it, which did not change and is asked for by nothing above.
 
@@ -115,6 +126,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import fnmatch
 import hashlib
 import io
 import json
@@ -132,6 +144,7 @@ import lane_graph  # noqa: E402
 import leg_forms  # noqa: E402
 import row_table  # noqa: E402
 import tool_memory  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, GitTree, git  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -180,6 +193,11 @@ ENGINE = ("wz-capi-coop", (("tests", ("link-pipeline",), ("--lib", "--profile", 
 #: The package of the engine asked for after the landing with its default features, the features its library is also asked for with
 #: alone, and what that build is called: one thread, which declares nothing and counts its transports.
 LEAN = ("wz-capi-coop", "lean", ("std", "transport-stats"))
+#: The table of the files that can break the link of the library's DLL for Windows, and the option of the packager that links it here
+#: for a width, with those widths. The links of one machine build in one target directory, whose name keeps two of them apart.
+WINDOWS_FILES = "scripts/lib/windows_link.toml"
+WINDOWS_LINK, WIDTHS = "--dll-check-shipped", ("x64", "x86")
+LINK_TARGET = "target-of-pico-dll-check"
 #: The directory below which a package's generated sources are, in one of its name.
 GENERATED = "out"
 #: The files every package of the workspace is built by.
@@ -207,11 +225,11 @@ def digest(value: object) -> str:
     return hashlib.sha256(json.dumps(value, separators=(",", ":")).encode()).hexdigest()
 
 
-def workspace(tree) -> lane_graph.Workspace:
+def workspace(tree, space: str = SPACE) -> lane_graph.Workspace:
     spaces = lane_graph.workspaces(tree)
-    if SPACE not in spaces:
-        raise ValueError("the repository's own workspace is not read")
-    return spaces[SPACE]
+    if space not in spaces:
+        raise ValueError(f"the workspace of {space} is not read" if space else "the repository's own workspace is not read")
+    return spaces[space]
 
 
 def own(tree, ws: lane_graph.Workspace) -> dict[str, str]:
@@ -237,6 +255,27 @@ def own(tree, ws: lane_graph.Workspace) -> dict[str, str]:
     return {key: digest(sorted(held[key])) if key in held else "" for key in ws.packages}
 
 
+class Board(NamedTuple):
+    """A build for a board."""
+    #: Its workspace, and the package of it that is built.
+    space: str
+    package: str
+    target: str
+    #: The set and the form of the lane forms' tables (`row_table.FORMS_TABLES`) that hold its features; None for the default ones.
+    row: tuple[str, str] | None = None
+    #: Whether those stand beside the package's default ones.
+    default: bool = True
+    #: Cargo's words that say what of the package is compiled, and how.
+    words: tuple[str, ...] = ()
+
+
+#: The builds for a board a landing waits for. The first two are for the target that has least: no compare-and-swap. The third links
+#: no allocator, which no package of the repository's own workspace says by itself.
+BOARDS = (Board(SPACE, "wz-runtime-coop", "thumbv6m-none-eabi", ("coop-unicast-image", "alloc")),
+          Board(SPACE, "wz-session-core", "thumbv6m-none-eabi", ("image-session-core", "zephyr-capi-pico"), default=False),
+          Board("deploy/mcu-noheap-probe", "mcu-noheap-probe", "thumbv7m-none-eabi", words=("--release", "--bin", "mcu-noheap-probe")))
+
+
 class Made(NamedTuple):
     """What a tree makes the workspace's packages of."""
     #: By package, the digest of the files of its own.
@@ -248,8 +287,8 @@ class Made(NamedTuple):
     tested: dict[str, str]
 
 
-def made_of(tree) -> Made:
-    ws = workspace(tree)
+def made_of(tree, space: str = SPACE) -> Made:
+    ws = workspace(tree, space)
     files = own(tree, ws)
     every = [(path, tree.entries[path].oid) for path in EVERY if path in tree.entries]
 
@@ -322,27 +361,38 @@ class Asked(NamedTuple):
     engine: list[leg_forms.Form]
     #: the plain build of the package of `LEAN` and that of its few features, which no range asks for either
     first: list[leg_forms.Form]
+    #: the links of the DLL for Windows (`links_of`), and whether the range asks for them
+    links: list[leg_forms.Form]
+    linked: bool
+    #: the builds of `BOARDS`, those of them the range asks for, and what those of a workspace of their own are made of, by workspace
+    boards: list[leg_forms.Form]
+    boarded: list[leg_forms.Form]
+    apart: dict[str, Made]
 
     def asked(self) -> list[leg_forms.Form]:
         """The builds asked for."""
         ships = self.library[1:]
         return [*(form for key in self.builds for form in (ships if self.forms[key] in ships else [self.forms[key]])), *([self.full, self.less] if self.filled else []),
-                *([self.tested] if self.tested.key in self.changed else [])]
+                *([self.tested] if self.tested.key in self.changed else []), *self.boarded, *(self.links if self.linked else [])]
 
     def names(self) -> list[str]:
         return [form.unit_id() for form in self.asked()]
 
     def every(self) -> dict[str, leg_forms.Form]:
         """The builds of the tree the set can ask for, by unit."""
-        return {form.unit_id(): form for form in (*self.forms.values(), *self.library, self.wide, self.bare, self.full, self.less, self.tested, *self.engine, *self.first)}
+        return {form.unit_id(): form for form in (*self.forms.values(), *self.library, self.wide, self.bare, self.full, self.less, self.tested, *self.engine, *self.first, *self.boards, *self.links)}
 
     def stamp(self, form: leg_forms.Form) -> str:
         """What the build is made of."""
-        return (self.made.tested if form.ask().dev else self.made.whole)[form.key]
+        if form.run:
+            return digest([self.made.whole[form.key], *windows_files(self.tree)])
+        made = self.apart.get(form.root, self.made)
+        return (made.tested if form.ask().dev else made.whole)[form.key]
 
     def line(self, form: leg_forms.Form) -> dict:
         """The line of a bx plan that asks for a build. Its pass is kept: it is of what the unit names."""
-        return {**leg_forms.unit(form, self.tree), "cache": True, "stamp": self.stamp(form), "parallelism": CORES}
+        return {**leg_forms.unit(form, self.tree), "cache": True, "stamp": self.stamp(form), "parallelism": CORES,
+                **({"exclusive": [LINK_TARGET]} if form.run else {})}
 
 
 def wide_of(tree, forms: dict[str, leg_forms.Form]) -> leg_forms.Form:
@@ -385,6 +435,62 @@ def ships_of(tree, forms: dict[str, leg_forms.Form]) -> list[leg_forms.Form]:
     unbuilt = [word for links in UNBUILT for word in ("--config", f"target.{HOST}.{links}.rustc-link-lib=[]")]
     return [dataclasses.replace(form, tokens=("-default", *names), label=profile,
                                 words=("--no-default-features", f"--features={','.join(names)}", *unbuilt)) for profile, names in held.items()]
+
+
+def windows_files(tree, *others) -> list[list[tuple[str, str]]]:
+    """Of `tree` and each of `others`, the files the table of `tree` says can break the DLL's link for Windows (`WINDOWS_FILES`), each with
+    its digest. ValueError for a table that is not read, or a pattern of no file of `tree`: a file renamed away from it would be asked
+    for no more, and nobody told."""
+    doc = read_decl_toml(tree.text(WINDOWS_FILES) or "")
+    groups = doc.get("files")
+    if set(doc) != {"files"} or not isinstance(groups, dict) or not groups or not all(
+            isinstance(held, list) and held and all(isinstance(p, str) for p in held) for held in groups.values()):
+        raise ValueError(f"{WINDOWS_FILES} is not a table of files by their groups")
+    patterns = [p for held in groups.values() for p in held]
+
+    def held_by(of, pattern: str) -> set[tuple[str, str]]:
+        return {(path, entry.oid) for path, entry in of.entries.items()
+                if fnmatch.fnmatchcase(path, pattern) and not ASIDE.intersection(path.split("/"))}
+
+    for pattern in patterns:
+        if not held_by(tree, pattern):
+            raise ValueError(f"{WINDOWS_FILES}: no file is `{pattern}`")
+    return [sorted(set().union(*(held_by(of, pattern) for pattern in patterns))) for of in (tree, *others)]
+
+
+def links_of(tree, forms: dict[str, leg_forms.Form]) -> list[leg_forms.Form]:
+    """The links of the DLL for Windows, one a width; none in a tree whose packager makes none so."""
+    if WINDOWS_LINK not in (tree.text(leg_forms.SHIPPED_PROGRAM) or ""):
+        return []
+    return [dataclasses.replace(of_package(forms, LIBRARY), label=f"windows-{width}",
+                                run=("python3", leg_forms.SHIPPED_PROGRAM, WINDOWS_LINK, width)) for width in WIDTHS]
+
+
+def features_of_board(tree, board: Board) -> str | None:
+    """The features the row of `board` holds in `tree`, "" for a board of none; None where no table there has the row."""
+    if board.row is None:
+        return ""
+    try:
+        return row_table.form([row_table.parse(text) for path in row_table.FORMS_TABLES for text in (tree.text(path),) if text is not None], *board.row)
+    except row_table.Malformed:
+        return None
+
+
+def boards_of(tree) -> list[leg_forms.Form]:
+    """The builds of `BOARDS`."""
+    out = []
+    for board in BOARDS:
+        keys = workspace(tree, board.space).find(board.package)
+        held = features_of_board(tree, board)
+        if len(keys) != 1:
+            raise ValueError(f"{len(keys)} packages of {board.space or 'the repository'} are named {board.package}, which is built for {board.target}")
+        if held is None:
+            raise ValueError(f"no table says the features {board.package} is built with for {board.target} (`forms {' '.join(board.row or ())}`)")
+        out.append(leg_forms.Form(
+            board.space, keys[0], board.package, (*(() if board.default else ("-default",)), *(held.split(",") if held else ())), lint=False, plain=True,
+            label=board.target, words=(*board.words, "--target", board.target, *(() if board.default else ("--no-default-features",)),
+                                       *((f"--features={held}",) if held else ()))))
+    return out
 
 
 def bare_of(forms: dict[str, leg_forms.Form]) -> leg_forms.Form:
@@ -470,20 +576,36 @@ def asked_of(root: Path, base: str, tip: str) -> Asked:
     of_library = [forms[library], *ships]
     forms[library] = ships[0]
     full, filled = full_of(tree, ws, forms), False
+    links, linked = links_of(tree, forms), False
+    boards, boarded = boards_of(tree), []
+    apart = {form.root: made_of(tree, form.root) for form in boards if form.root != SPACE}
     told, reader = (of_package(forms, package).key for package in READER)
     changed: set[str] = set()
     builds: dict[str, frozenset[str]] = {}
     if base:
         old = GitTree(root, base)
-        was, old_ws = made_of(old), workspace(old)
+        was, before = made_of(old), lane_graph.workspaces(old)
+
+        def moved_in(space: str, files: dict[str, str], had: dict[str, str]) -> set[str]:
+            """The packages of the workspace whose files, or what its lock says of them, are others than `old`'s."""
+            here, there = workspace(tree, space).packages, before[space].packages if space in before else {}
+            return {key for key in here if files[key] != had.get(key)
+                    or here[key].checksum != (there[key].checksum if key in there else None)}
+
         changed = {key for key in forms if now.files[key] != was.files.get(key)}
         shipped = frozenset().union(*(compiled(tree, ws, form) for form in ships))
-        moved = {key for key in ws.packages if now.files[key] != was.files.get(key)
-                 or ws.packages[key].checksum != (old_ws.packages[key].checksum if key in old_ws.packages else None)}
+        moved = moved_in(SPACE, now.files, was.files)
         every = any(tree.entries.get(path) != old.entries.get(path) for path in EVERY)
         if every or moved & shipped or shipped_features(old) != shipped_features(tree):
             builds[library] = frozenset(changed & shipped)
         filled = every or bool(moved & compiled(tree, ws, full))
+        moved_by = {SPACE: moved, **{space: moved_in(space, made.files, made_of(old, space).files if space in before else {})
+                                     for space, made in apart.items()}}
+        boarded = [form for board, form in zip(BOARDS, boards) if every or features_of_board(old, board) != features_of_board(tree, board)
+                   or moved_by[form.root] & compiled(tree, workspace(tree, form.root), form)]
+        if links:
+            here, there = windows_files(tree, old)
+            linked = here != there
         left = {key for key in changed if key not in builds
                 and (library not in builds or key not in shipped or has_programs(tree, ws.packages[key]))}
         if told in changed:
@@ -494,7 +616,7 @@ def asked_of(root: Path, base: str, tip: str) -> Asked:
         if beside in changed and not filled:
             builds.setdefault(beside, frozenset({beside}))
     return Asked(changed, builds, forms, now, tree, of_library, wide_of(tree, forms), bare_of(forms), full, less_of(tree, ws, forms), filled, tested_of(forms),
-                 engine_of(tree, ws, forms), lean_of(tree, ws, forms))
+                 engine_of(tree, ws, forms), lean_of(tree, ws, forms), links, linked, boards, boarded, apart)
 
 
 def ahead(root: Path, base: str, tip: str, find: Callable[[], object] = preflight.find_bx,
@@ -552,7 +674,8 @@ def beyond(root: Path, base: str, tip: str, run: Callable[..., leg_forms.Ran] = 
     failed and keeps what each said."""
     began, asked = clock(), asked_of(root, base, tip)
     own = asked.asked()
-    forms = order(root, base, tip, own)
+    # A board's build holds no condition of the host's, so none is taken for compiled by it.
+    forms = order(root, base, tip, [form for form in own if form not in asked.boards])
     now = clock()
     path = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip()) / RECORD
     taken, over = within(forms, record_of(path), now)
@@ -624,7 +747,9 @@ def met_at(root: Path, landing: str, package: str) -> list[str]:
 #: The packages of the selftest's tree, each with those it uses.
 USES = {"engine": (), "app": ("engine",), LIBRARY: ("engine",), WIDE[0]: ("engine",), "other": (), "tool": ("other",), "meet": ("engine", "other"),
         BARE[0]: ("spare",), "spare": (), ENGINE[0]: ("rows",), "rows": (), "witness": (), READER[0]: (), READER[1]: (READER[0],),
-        TESTED[0]: ("other",)}
+        TESTED[0]: ("other",), BOARDS[0].package: (BARE[0],), "cell": ()}
+#: The package of a workspace of its own there, which uses one of the repository's that no other does.
+ALONE = BOARDS[2]
 #: Those only the tests of one use.
 TESTED_BY = {ENGINE[0]: ("witness",)}
 #: The features the package of `ENGINE` has there beside those of every package: one that turns another on, for each a build leaves out,
@@ -634,7 +759,10 @@ STEPPED = "threads = []\nteam = ['threads']\nlead = ['team']\nlink-pipeline = []
 DETAILED = "link-loss-detail = []\nreport = ['link-loss-detail']\n"
 #: What says there which features the library ships with, in two packages: one of its features is on in the first alone, and in no
 #: default build.
-ROWS = f'# The forms.\n\n"forms {SHIPPED}" = "what ships"\n"forms {SHIPPED} package" = "extra,door"\n"forms {SHIPPED} stepped" = "extra"\n'
+ROWS = (f'# The forms.\n\n"forms {BOARDS[1].row[0]}" = "the core of the images"\n"forms {" ".join(BOARDS[1].row)}" = "extra"\n'
+        f'"forms {SHIPPED}" = "what ships"\n"forms {SHIPPED} package" = "extra,door"\n"forms {SHIPPED} stepped" = "extra"\n')
+#: The table a person writes there.
+WRITTEN = f'# The forms.\n\n"forms {BOARDS[0].row[0]}" = "the runtime of the images"\n"forms {" ".join(BOARDS[0].row)}" = "extra"\n'
 #: The sets of features the package of `WIDE` declares there: its default build holds one of the three of its host's.
 SETS = """
 [package.metadata.wz-docs]
@@ -651,7 +779,7 @@ def fixture_tree() -> dict[str, str]:
         f'\n[[package]]\nname = "{name}"\nversion = "0.1.0"\n' + (f"dependencies = {json.dumps(uses)}\n" if uses else "")
         for name, uses in sorted((name, (*uses, *TESTED_BY.get(name, ()))) for name, uses in USES.items()))
     out = {"Cargo.toml": f"[workspace]\nmembers = {json.dumps(sorted(USES))}\n", "Cargo.lock": lock, "rust-toolchain.toml": "",
-           "scripts/lib/shape_runner.py": "", row_table.LANE_FORMS_DERIVED: ROWS, "scripts/run-ci.sh": "", ".github/workflows/ci.yml": "jobs: {}\n"}
+           "scripts/lib/shape_runner.py": "", row_table.LANE_FORMS: WRITTEN, row_table.LANE_FORMS_DERIVED: ROWS, "scripts/run-ci.sh": "", ".github/workflows/ci.yml": "jobs: {}\n"}
     for name, uses in USES.items():
         deps = "".join(f'{use} = {{ path = "../{use}" }}\n' for use in uses)
         if name in TESTED_BY:
@@ -663,6 +791,12 @@ def fixture_tree() -> dict[str, str]:
         out[f"{name}/Cargo.toml"] = (f'[package]\nname = "{name}"\nversion = "0.1.0"\n{sets}\n[features]\ndefault = ["extra"]\nextra = []\n'
                                      f"{more}\n[dependencies]\n{deps}")
         out[f"{name}/src/lib.rs"] = f"//! {name}\n"
+    at = "../" * len(ALONE.space.split("/"))
+    out[f"{ALONE.space}/Cargo.toml"] = (f'[workspace]\n\n[package]\nname = "{ALONE.package}"\nversion = "0.1.0"\n\n'
+                                        f'[dependencies]\ncell = {{ path = "{at}cell" }}\n')
+    out[f"{ALONE.space}/Cargo.lock"] = (f'version = 3\n\n[[package]]\nname = "cell"\nversion = "0.1.0"\n\n[[package]]\nname = "{ALONE.package}"\n'
+                                        'version = "0.1.0"\ndependencies = ["cell"]\n')
+    out[f"{ALONE.space}/src/main.rs"] = "//! alone\n"
     return out
 
 
@@ -769,12 +903,53 @@ def selftest() -> int:
         # enters main, or if a landing waits for the build with none of them.
         core, below = {f"{BARE[0]}/src/lib.rs": "//! new\n"}, {"spare/src/lib.rs": "//! new\n"}
         bare, full, less = "compile:wz-session-core.bare", "compile:wz-session-core.all", "compile:wz-session-core.less-detail"
+        of_core = [f"compile:{board.package}.{board.target}" for board in BOARDS[:2]]
+        alone = f"compile:{ALONE.package}.{ALONE.target}"
         # Red if a landing is not asked for the build without what raises a bound: a type past its own bound there enters main.
         expect("the core is built with every feature, and without what raises a bound, beside its own build",
-               named_by(core) == [f"compile:{BARE[0]}", full, less], named_by(core))
-        expect("so it is where what it is made of changed", named_by(below) == ["compile:spare", full, less], named_by(below))
+               named_by(core) == [f"compile:{BARE[0]}", full, less, *of_core], named_by(core))
+        expect("so it is where what it is made of changed", named_by(below) == ["compile:spare", full, less, *of_core], named_by(below))
+        # Red if a landing is not asked for what a board's image is made of where it moved, or for a board's build of what did not.
+        expect("an image with a workspace of its own is asked for where what it is made of changed", named_by({"cell/src/lib.rs": "//! new\n"})
+               == ["compile:cell", alone], named_by({"cell/src/lib.rs": "//! new\n"}))
+        for what, change in (("a file of its own", {f"{ALONE.space}/src/main.rs": "//! new\n"}),
+                             ("what its own lock says", {f"{ALONE.space}/Cargo.lock": fixture_tree()[f"{ALONE.space}/Cargo.lock"].replace(
+                                 'name = "cell"\nversion = "0.1.0"\n', 'name = "cell"\nversion = "0.1.0"\n\n[[package]]\nname = "far"\nversion = "1.0.0"\n'
+                                 'source = "registry+x"\nchecksum = "aa"\n').replace('["cell"]', '["cell", "far"]'),
+                                 f"{ALONE.space}/Cargo.toml": fixture_tree()[f"{ALONE.space}/Cargo.toml"] + 'far = "1"\n'})):
+            expect(f"so it is for {what}, and no build of the host is", named_by(change) == [alone], (what, named_by(change)))
+        for path, of, name in ((row_table.LANE_FORMS, WRITTEN, of_core[0]), (row_table.LANE_FORMS_DERIVED, ROWS, of_core[1])):
+            row = next(line for line in of.splitlines() if line.endswith('"extra"') and " ".join(BOARDS[of_core.index(name)].row) in line)
+            moved_row = {path: of.replace(row, row.replace('"extra"', '""'))}
+            expect(f"{name} is asked for where its row alone moved", named_by(moved_row) == [name], named_by(moved_row))
+            try:
+                asks(app, {**fixture_tree(), path: of.replace(row, row.replace(BOARDS[of_core.index(name)].row[1], "renamed"))})
+                lost = ""
+            except ValueError as err:
+                lost = str(err)
+            expect("a board's build with no row is an error, and no build of the default features", package_of(name) in lost and "no table says" in lost, lost)
+        fresh = {path: text for path, text in fixture_tree().items() if not path.startswith(ALONE.space)}
+        base = made(fresh)
+        expect("one whose workspace main has not is asked for", alone in asked_of(root, base, made(fixture_tree(), base)).names())
+        try:
+            asks(app, fresh)
+            lost = ""
+        except ValueError as err:
+            lost = str(err)
+        expect("a tree without it is an error, and no smaller question", ALONE.space in lost, lost)
+        expect("a board's build is the package's own for its target, with its row's features and the default ones where it says so",
+               [form.cargo() for form in both.boards] == [
+                   ["check", "--manifest-path", "Cargo.toml", "-p", BOARDS[0].package, "--target", "thumbv6m-none-eabi", "--features=extra"],
+                   ["check", "--manifest-path", "Cargo.toml", "-p", BARE[0], "--target", "thumbv6m-none-eabi", "--no-default-features", "--features=extra"],
+                   ["check", "--manifest-path", f"{ALONE.space}/Cargo.toml", "-p", ALONE.package, "--release", "--bin", ALONE.package,
+                    "--target", "thumbv7m-none-eabi"]], [form.cargo() for form in both.boards])
+        base = made(fixture_tree())
+        was, now = asked_of(root, "", base), asked_of(root, "", made({**fixture_tree(), "cell/src/lib.rs": "//! new\n"}, base))
+        same = [was.stamp(form) == now.stamp(form) for form in was.boards]
+        expect("its stamp says what its own workspace makes it of", same == [True, True, False], same)
+        expect("the set names them among its builds, so a red one is asked for again", {*of_core, alone} <= set(both.every()))
         tests, single = "compile:wz-capi-coop.tests", "compile:wz-capi-coop.one-thread"
-        expect("and where a file every package is built by did", named_by({"rust-toolchain.toml": "# new\n"}) == [*ships, full, less])
+        expect("and where a file every package is built by did", named_by({"rust-toolchain.toml": "# new\n"}) == [*ships, full, less, *of_core, alone])
         default = both.every()[plain]
         expect("the default build of the library is its own targets with its default features",
                default.cargo() == ["check", "--manifest-path", "Cargo.toml", "-p", LIBRARY], default.cargo())
@@ -795,7 +970,7 @@ def selftest() -> int:
                 "Cargo.lock": lock.replace(uses, uses + f', "{BESIDE}"')}
         expect("the engine is built by itself beside the library that compiles it", named_by(stepped, over) == [*ships, f"compile:{BESIDE}"],
                named_by(stepped, over))
-        expect("and not where the core changed too", named_by({**stepped, **core}, over) == [*ships, f"compile:{BARE[0]}", full, less],
+        expect("and not where the core changed too", named_by({**stepped, **core}, over) == [*ships, f"compile:{BARE[0]}", full, less, *of_core],
                named_by({**stepped, **core}, over))
         expect("nor where only what it uses did", named_by({"rows/src/lib.rs": "//! new\n"}, over) == ships, named_by({"rows/src/lib.rs": "//! new\n"}, over))
         # Red if a landing that changed the package is asked for its library alone, or one that changed what it uses for its tests too.
@@ -860,6 +1035,40 @@ def selftest() -> int:
         except ValueError as err:
             lost = str(err)
         expect("a tree with no such package is an error, and no smaller question", BARE[0] in lost, lost)
+        # Red if a landing that can break the DLL's link for Windows does not wait for it, or one that cannot does.
+        table = '[files]\nc = ["csrc/*", "vendor/c"]\nsystem = ["*windows*.rs"]\n'
+        linking = {**fixture_tree(), leg_forms.SHIPPED_PROGRAM: f"# {WINDOWS_LINK}\n", WINDOWS_FILES: table, "csrc/a/b.c": "int a;\n",
+                   "vendor/c": "c\n", "app/src/windows.rs": "//! w\n"}
+        links = [f"compile:{LIBRARY}.windows-{width}" for width in WIDTHS]
+        for what, change in (("a file below a directory of the table", "csrc/a/b.c"), ("a file it names", "vendor/c")):
+            expect(f"{what} asks for the link of each width and no other build", named_by({change: "new\n"}, linking) == links, named_by({change: "new\n"}, linking))
+        expect("a source for Windows asks for them beside its package", named_by({"app/src/windows.rs": "//! new\n"}, linking) == ["compile:app", *links])
+        for what, change in (("a source for every host", "app/src/lib.rs"), ("a test for Windows", "app/tests/windows.rs"), ("the table alone", WINDOWS_FILES)):
+            expect(f"{what} asks for no link", not set(links) & set(named_by({change: table + "# new\n"}, linking)), change)
+        # Red if a file that is taken away moves nothing.
+        base = made(linking)
+        away = asked_of(root, base, made({path: text for path, text in {**linking, "csrc/c.c": "int c;\n"}.items() if path != "csrc/a/b.c"}, base))
+        expect("one taken away asks for them, and one that joins", away.names() == links, away.names())
+        still = asked_of(root, base, made({**{path: text for path, text in linking.items() if path != "app/src/windows.rs"}, "app/src/of_windows.rs": "//! w\n",
+                                           "csrc/a/b.c": "int a;\n"}, base))
+        expect("so does one renamed", set(links) <= set(still.names()), still.names())
+        x64 = away.links[0]
+        line = away.line(x64)
+        expect("a link is made by the packager for its width, no two of them on a machine at once",
+               (line["argv"], line["exclusive"]) == (["python3", leg_forms.SHIPPED_PROGRAM, WINDOWS_LINK, "x64"], [LINK_TARGET]), line)
+        expect("no other build is held apart so", not any("exclusive" in away.line(form) for form in away.every().values() if not form.run))
+        whole = asked_of(root, "", base)
+        expect("its stamp says the files of the table", whole.stamp(whole.links[0]) != away.stamp(x64)
+               and set(links) <= set(whole.every()) and whole.names() == [])
+        expect("a tree whose packager makes no such link is asked for none", both.links == [] and not both.linked)
+        for what, text, word in (("a pattern of no file", table.replace("csrc/*", "gone/*"), "gone/*"), ("no table", None, "not a table"),
+                                 ("a group that holds nothing", table.replace('["vendor/c"]', "[]").replace('"csrc/*", "vendor/c"', ""), "not a table")):
+            try:
+                named_by({"app/src/lib.rs": "//! new\n"}, {path: held for path, held in {**linking, WINDOWS_FILES: text}.items() if held is not None})
+                lost = ""
+            except ValueError as err:
+                lost = str(err)
+            expect(f"{what} is an error, and no smaller question", WINDOWS_FILES in lost and word in lost, lost)
         image = {**fixture_tree(), leg_forms.LAYERS: '[[form]]\nmanifest = "app/Cargo.toml"\ntarget = "thumbv7m-none-eabi"\n',
                  "app/Cargo.toml": fixture_tree()["app/Cargo.toml"] + '\n[lib]\ncrate-type = ["staticlib"]\n'}
         expect("an image of a board is not built for the host", asks(app, image) == {}, asks(app, image))
@@ -895,7 +1104,7 @@ def selftest() -> int:
 
         first, held, tip = met(engine, app, fixture_tree())
         expect("the landing a package met is the one that changed what it is built of", met_at(root, tip, "app") == [held], met_at(root, tip, "app"))
-        expect("a unit names its package, whichever build of it that is", {package_of(name) for name in both.every()} == set(USES))
+        expect("a unit names its package, whichever build of it that is", {package_of(name) for name in both.every()} == {*USES, ALONE.package})
         expect("a commit of the integrator's own after it says the same", met_at(root, made({**laid, "docs/r.txt": "r\n"}, tip), "app") == [held])
         expect("one it is not built of is none", met_at(root, tip, "tool") == [])
         expect("a landing on the main its item was cut from met none, nor does a commit that merges nothing",
@@ -1023,6 +1232,15 @@ def selftest() -> int:
            and "link-pipeline" not in split["tests"], split["tests"])
     expect("and one thread's build with a get its own queryable answers", {"listen", "query", "local-queryable"} <= split["one-thread"]
            and not {"threads", "face-send-places", "read-team"} & split["one-thread"], split["one-thread"])
+    # Red if a board's build of this tree loses what its breaks of 2026-12-29 stood on, or if bx cannot be told what one reads: it is then run
+    # again for a change of any file.
+    boards = boards_of(tree)
+    expect("the builds for a board hold a session, its liveness and an allocator, and the one with none", [
+        {"session-unicast"} <= set(boards[0].features), {"alloc", "no_std", "codec-keep-alive"} <= set(boards[1].features), boards[2].features]
+        == [True, True, ()], [form.features for form in boards])
+    keyed = {form.unit_id(): leg_forms.inputs(form, tree) for form in boards}
+    expect("each says what it reads", all(any(path.startswith("crates/wz-session-core") for path in read) for read in keyed.values())
+           and f"{ALONE.space}/src/main.rs" in {path for path in tree.entries if any(fnmatch.fnmatchcase(path, one) for one in keyed[boards[2].unit_id()])}, keyed)
     # Red if this tree's own packages cannot be asked for, which the hook would say of a candidate, or its library is read as one that
     # compiles none of what it stands on.
     (library,) = ws.find(LIBRARY)
@@ -1039,6 +1257,13 @@ def selftest() -> int:
     linked = {lane_graph.read_toml(text).get("package", {}).get("links") for path in tree.entries if path.endswith("/Cargo.toml")
               for text in (tree.text(path) or "",) if "links" in text}
     expect("each library of C it leaves unbuilt is a package's of the tree", set(UNBUILT) <= linked, linked)
+    # Red if the table loses the C the library links or what defines the names it calls, as on 2026-12-30.
+    (held,) = windows_files(tree)
+    expect("the files that can break the DLL's link hold its C, the runtime's names and the system's calls",
+           {"crates/wz-tls-mbedtls/csrc/wz_tls.c", "vendor/mbedtls", "crates/wz-msvc-runtime/src/symbols.rs", "crates/wz-host-sync/src/windows.rs"}
+           <= {path for path, _ in held})
+    expect("and this tree's packager makes the link of each width", [form.run[-1] for form in links_of(tree, forms_of(tree, ws))] == list(WIDTHS)
+           and f"\nRELEASE_DLL_CHECK_ARCHES = ({', '.join(map(json.dumps, WIDTHS))})\n" in (tree.text(leg_forms.SHIPPED_PROGRAM) or ""))
     expect("and a commit of it asks for nothing against itself", asked_of(ROOT, "HEAD", "HEAD").builds == {})
     print(f"land_compiles selftest: {cases} case(s) passed")
     return EXIT_OK

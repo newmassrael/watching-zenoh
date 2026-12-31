@@ -11,6 +11,8 @@
 //! parents and depths, the key-value pairs, and for every query the nodes that intersect it, are
 //! included by it and include it. The ORDER of an iteration is not part of the contract (the module
 //! documents only that a parent comes before its children), so every iteration is compared as a set.
+//! A node wz alone answers a query with is one upstream misses the inclusion of
+//! (`wz_family_differential::upstream_misses_inclusion`).
 //!
 //! Each of the five children providers a tree can be built on is run on its own seeds, for both
 //! kinds of tree, and a
@@ -20,6 +22,7 @@
 use std::collections::BTreeSet;
 
 use rand::{rngs::StdRng, Rng, SeedableRng};
+use wz_family_differential::upstream_misses_inclusion;
 
 /// The chunks key expressions are made of: plain ones, one that is verbatim, each wildcard, and the
 /// two spellings of a chunk with `$*` inside (no run of them, which upstream's canonizer cannot fold).
@@ -393,17 +396,37 @@ fn weight_of(s: &Scenario) -> (usize, usize) {
     (nodes, related)
 }
 
+/// Take from `wz` the nodes it answers a query with where upstream, whose observation is `up`, misses
+/// the inclusion. Returns how many there were.
+fn drop_what_upstream_misses(up: &Observation, wz: &mut Observation, queries: &[String]) -> usize {
+    let mut missed = 0;
+    for ((up, wz), query) in up.relations.iter().zip(&mut wz.relations).zip(queries) {
+        let [_, up_included, up_including] = up;
+        let [_, included, including] = wz;
+        let before = included.len() + including.len();
+        included.retain(|node| {
+            up_included.contains(node) || !upstream_misses_inclusion(query, &node.0)
+        });
+        including.retain(|node| {
+            up_including.contains(node) || !upstream_misses_inclusion(&node.0, query)
+        });
+        missed += before - included.len() - including.len();
+    }
+    missed
+}
+
 macro_rules! agree {
     ($name:ident, $which:ident, $wild:expr, $seeds:expr) => {
         #[test]
         fn $name() {
-            let (mut nodes, mut related) = (0, 0);
+            let (mut nodes, mut related, mut missed) = (0, 0, 0);
             for seed in $seeds {
                 let i = input(seed, $wild);
-                let (u, w) = (run(up::$which, &i), run(wz::$which, &i));
+                let (u, mut w) = (run(up::$which, &i), run(wz::$which, &i));
                 assert_eq!(u.replaced, w.replaced, "insertions, seed {seed}");
                 assert_eq!(u.removed, w.removed, "removals, seed {seed}");
-                for (stage, (a, b)) in u.observed.iter().zip(&w.observed).enumerate() {
+                for (stage, (a, b)) in u.observed.iter().zip(&mut w.observed).enumerate() {
+                    missed += drop_what_upstream_misses(a, b, &i.queries);
                     assert_eq!(a, b, "observation {stage}, seed {seed}");
                 }
                 let (n, r) = weight_of(&w);
@@ -415,6 +438,8 @@ macro_rules! agree {
             // and real answers to the queries.
             assert!(nodes > 20 * 4 * 30, "{nodes} nodes observed");
             assert!(related > 5000, "{related} related nodes observed");
+            // Of a tree of keys without a wildcard upstream misses nothing.
+            assert_eq!(missed > 0, $wild, "{missed} inclusions upstream misses");
         }
     };
 }

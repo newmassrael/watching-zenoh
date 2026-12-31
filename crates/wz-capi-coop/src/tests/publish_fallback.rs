@@ -224,10 +224,13 @@ fn config(member: u8, listen: &[&str], dial: &[&str], groups: &[&str]) -> crate:
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(member),
             lease_ms: 60_000,
             redial_ms: None,
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(member),
+            ..asks
         })
         .joining(
             groups

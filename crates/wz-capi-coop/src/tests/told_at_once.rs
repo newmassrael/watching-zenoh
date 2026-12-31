@@ -54,7 +54,6 @@ fn dialling(sim: &Sim, keeps: bool) -> (StandIn, super::Stated) {
     let config = sim.config();
     let config = config
         .with(|base| CoopConfig {
-            zid: config_zid(0xbe),
             tx_queue: TxQueueConf {
                 wait_before_close_us: WAIT_US,
                 no_progress_us: None,
@@ -64,6 +63,10 @@ fn dialling(sim: &Sim, keeps: bool) -> (StandIn, super::Stated) {
                 ..base.tx_queue
             },
             ..base
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xbe),
+            ..asks
         })
         .dial(vec![format!("tcp/{STAND_IN_AT}")]);
     (peer, config)
@@ -387,16 +390,36 @@ fn a_full_link_is_waited_for_as_long_as_its_keep_alive_pace_leaves_of_the_lease(
 }
 
 /// A blocking put its link's stream took in part waits no longer than what the lease leaves the
-/// link's KeepAlive, and is answered sent: a peer that reads again four seconds later has the put
-/// whole on the link it had, the rest written by a KeepAlive, which is owed from the end of the tick
-/// the put waited in and tried at each turn. CONTROL: a lease that leaves less than those four
-/// seconds. Turned red by a wait that keeps the lock the session's KeepAlives are sent
+/// link's KeepAlive under its pace, or than the session's `wait_before_close` where that is shorter,
+/// and is answered sent: a peer that reads again after that wait has the put whole on the link it
+/// had, the rest written by a KeepAlive, which is owed from the end of the tick the put waited in and
+/// tried at each turn. Turned red by a wait that keeps the lock the session's KeepAlives are sent
 /// under past the lease's share (`TxPipeline::write_wait_us`), or by a frame begun given up on with
 /// it spent.
 #[cfg(all(wz_in_place, feature = "listen", feature = "push"))]
 #[test]
 fn a_put_its_peer_reads_the_rest_of_after_the_lease_left_no_wait_is_whole_and_its_link_stands() {
-    const READS_AGAIN_US: u64 = 4_000_000;
+    use wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US;
+    for pace in [KeepAlivePace::Tick, KeepAlivePace::AfterLastSend] {
+        if pace == KeepAlivePace::AfterLastSend && !cfg!(feature = "keep-alive-after-send") {
+            continue;
+        }
+        a_put_waits_the_leases_share_and_its_link_stands(
+            pace,
+            KeepAliveConf::new(3)
+                .lease_left_us(10_000, pace)
+                .min(WAIT_BEFORE_CLOSE_US),
+        );
+    }
+}
+
+/// The scene of the test above for a link whose KeepAlives are paced by `pace`, the put waiting
+/// `left_us`.
+#[cfg(all(wz_in_place, feature = "listen", feature = "push"))]
+fn a_put_waits_the_leases_share_and_its_link_stands(pace: KeepAlivePace, left_us: u64) {
+    /// How long past the put's wait the peer reads nothing.
+    const READS_AFTER_US: u64 = 700_000;
+    let reads_again_us = left_us + READS_AFTER_US;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (peer, config) = dialling(&sim, true);
@@ -409,11 +432,11 @@ fn a_put_its_peer_reads_the_rest_of_after_the_lease_left_no_wait_is_whole_and_it
             },
             ..base
         });
-        let left_us = config
-            .keep_alive
-            .lease_left_us(config.lease_ms, KeepAlivePace::Tick);
-        assert!(left_us < READS_AGAIN_US, "CONTROL");
-        let client = sim.open_ip(config);
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_keep_alive_pace(pace)
+            .expect("a pace this build holds");
+        let client = sim.open_ip_under(config, policy);
         sim.rest(&client);
         sim.cut_the_next_write(STAND_IN_AT, 5);
         let since = sim.clock().now_us();
@@ -425,11 +448,11 @@ fn a_put_its_peer_reads_the_rest_of_after_the_lease_left_no_wait_is_whole_and_it
         assert_eq!(
             sim.clock().now_us() - since,
             left_us,
-            "the put waited what the lease leaves (seed {seed:#x})"
+            "the put waited what the lease leaves under {pace:?} (seed {seed:#x})"
         );
         assert_eq!(sim.cut_writes().len(), 1, "CONTROL: a part went first");
-        while sim.clock().now_us() - since < 2 * READS_AGAIN_US {
-            if sim.clock().now_us() - since >= READS_AGAIN_US {
+        while sim.clock().now_us() - since < reads_again_us + 4_000_000 {
+            if sim.clock().now_us() - since >= reads_again_us {
                 sim.give_room(STAND_IN_AT);
             }
             super::sim::speak_beside(STAND_IN_AT);
@@ -693,7 +716,6 @@ fn a_replays_turn_with_no_room_waits_for_it_and_keeps_the_link() {
         let client = sim.open_ip(
             config
                 .with(|base| CoopConfig {
-                    zid: config_zid(0xbf),
                     tx_queue: TxQueueConf {
                         wait_before_close_us: WAIT_US,
                         no_progress_us: None,
@@ -705,6 +727,10 @@ fn a_replays_turn_with_no_room_waits_for_it_and_keeps_the_link() {
                     redial_ms: core::num::NonZeroU64::new(50),
                     open_timeout_ms: 300,
                     ..base
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xbf),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -765,7 +791,6 @@ fn opened_twice(sim: &Sim) -> ([StandIn; 2], EngineHold<IpEngine>) {
         config
             .with(|base| CoopConfig {
                 whatami: wz_session_core::WhatAmI::Peer,
-                zid: config_zid(0xbe),
                 tx_queue: TxQueueConf {
                     wait_before_close_us: WAIT_US,
                     no_progress_us: None,
@@ -775,6 +800,10 @@ fn opened_twice(sim: &Sim) -> ([StandIn; 2], EngineHold<IpEngine>) {
                     ..base.tx_queue
                 },
                 ..base
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xbe),
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
     );

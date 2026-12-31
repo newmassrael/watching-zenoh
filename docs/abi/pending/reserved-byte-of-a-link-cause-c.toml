@@ -1,0 +1,8 @@
+summary = '''
+`wz_capi_c_transport_failed` answers `WZ_CAPI_C_E_UNSUPPORTED` for a cause with a reserved byte set. It
+passed over the byte before.
+'''
+change = "meaning"
+family = "capi-c"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a set reserved byte tells a program this library lacks what it asked for: the owner approved this change on 2026-12-31.'''
+approved_by = "the owner, 2026-12-31"

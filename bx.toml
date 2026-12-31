@@ -1630,12 +1630,13 @@ outputs = ["sources/features/wz-session-core.scxml"]
 rewrites = ["sources/features/wz-session-core.scxml"]
 cache = true
 
-# The transport chart's TLA+ modules (docs/formal/transport), written by the sce-codegen of the SCE
-# revision wz pins (scripts/formal/regen-transport-models.sh). The landing queue writes them on each
-# candidate that moves the document, what it imports or the pin, so a commit carries the source alone:
-# main's six were stale from 2026-12-15 on, since the commit that moved the source had to write them.
+# The TLA+ modules of the proposed charts, the transport's (docs/formal/transport) and a group member's
+# (docs/formal/group-tokens), written by the sce-codegen of the SCE revision wz pins
+# (scripts/formal/regen-transport-models.sh). The landing queue writes them on each
+# candidate that moves a document, what it imports or the pin, so a commit carries the source alone:
+# the transport's were stale on main from 2026-12-15 on, since the commit that moved the source had to write them.
 # What the judge is told of the model beside them (models.json, the configurations) is written by hand.
-# The inputs are the document and the feature model it imports (derive_outputs_gate.py holds them to its
+# The inputs are the documents and the feature model one imports (derive_outputs_gate.py holds them to its
 # imports), the generator as `sce-codegen` makes it, once for the fleet and laid at products/, and what
 # the run reads to name that build and to call it: the pinned SCE with its schemas, the toolchain pin and
 # the scripts it sources. It built the generator itself until 2026-12-26, and took 992 seconds once.
@@ -1663,10 +1664,14 @@ inputs = [
     "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/vendored-oracle.sh",
     "sources/features/wz-session-core.scxml",
+    "sources/session/proposed/group_member.scxml",
     "sources/session/proposed/transport.scxml",
     "vendor/sce/**",
 ]
 outputs = [
+    "docs/formal/group-tokens/MemberChart.tla",
+    "docs/formal/group-tokens/MemberChartAssumptions.tla",
+    "docs/formal/group-tokens/MemberChartFlat.tla",
     "docs/formal/transport/TransportChart.tla",
     "docs/formal/transport/TransportChartAssumptions.tla",
     "docs/formal/transport/TransportChartFlat.tla",
@@ -1675,6 +1680,9 @@ outputs = [
     "docs/formal/transport/TransportChartLeaseCloseFlat.tla",
 ]
 rewrites = [
+    "docs/formal/group-tokens/MemberChart.tla",
+    "docs/formal/group-tokens/MemberChartAssumptions.tla",
+    "docs/formal/group-tokens/MemberChartFlat.tla",
     "docs/formal/transport/TransportChart.tla",
     "docs/formal/transport/TransportChartAssumptions.tla",
     "docs/formal/transport/TransportChartFlat.tla",
@@ -1715,11 +1723,16 @@ inputs = [
     "docs/formal/conn-events/**",
     "docs/formal/deliveries/**",
     "docs/formal/frame-numbers/**",
+    "docs/formal/group-tokens/*.cfg",
+    "docs/formal/group-tokens/*.json",
+    "docs/formal/group-tokens/*.md",
+    "docs/formal/group-tokens/Group*.tla",
     "docs/formal/line-in-order/**",
     "docs/formal/link-tag/**",
     "docs/formal/port-waits/**",
     "docs/formal/receiver-ledger/**",
     "docs/formal/transfer/**",
+    "docs/formal/waiting-reads/**",
     "docs/formal/transport/*.cfg",
     "docs/formal/transport/*.json",
     "docs/formal/transport/*.md",
@@ -1742,6 +1755,9 @@ inputs = [
     "vendor/sce/**",
 ]
 bootstrap = [
+    "docs/formal/group-tokens/MemberChart.tla",
+    "docs/formal/group-tokens/MemberChartAssumptions.tla",
+    "docs/formal/group-tokens/MemberChartFlat.tla",
     "docs/formal/transport/TransportChart.tla",
     "docs/formal/transport/TransportChartAssumptions.tla",
     "docs/formal/transport/TransportChartFlat.tla",
@@ -1808,6 +1824,7 @@ inputs = [
     "scripts/lib/library_profile.py",
     "scripts/lib/no_heap_ratchet_gate.py",
     "scripts/lib/nondefault_feature_legs_gate.py",
+    "scripts/lib/pdb_facts.py",
     "scripts/lib/pe_facts.py",
     "scripts/lib/pico_host_ceiling.py",
     "scripts/lib/pico_windows_c_names.py",
@@ -2195,6 +2212,8 @@ inputs = [
     "deploy/fixtures/manifests/measured/**",
     "deploy/host-slot-node/.cargo/**",
     "deploy/nodes/**",
+    "deploy/zephyr-admin-node/rust/Cargo.toml",
+    "deploy/zephyr-capi-pico/rust/Cargo.toml",
     "vendor/zenoh-pico/**",
     "scripts/lib/abi_register.py",
     "scripts/lib/abi_stamp_gate.py",
@@ -2224,6 +2243,7 @@ inputs = [
     "scripts/lib/nondefault_feature_legs_gate.py",
     "scripts/lib/oracle_pin_gate.py",
     "scripts/lib/oracle_store.py",
+    "scripts/lib/pdb_facts.py",
     "scripts/lib/pe_facts.py",
     "scripts/lib/pico_host_ceiling.py",
     "scripts/lib/pico_windows_c_names.py",
@@ -2259,6 +2279,7 @@ inputs = [
     "scripts/lib/z8_upstream_suite.py",
     "scripts/lib/zenoh_c_archive_arm.py",
     "scripts/lib/zenohd_recipe.py",
+    "scripts/lib/lane_forms.toml",
     "scripts/lib/pico_header_arms.toml",
     "scripts/requirements-kconfig.txt",
 ]
@@ -2677,7 +2698,7 @@ local = "never"
 
 # WHAT A LANDING CHANGES COMPILES (scripts/lib/land_compiles.py): one `cargo check` of the library that ships, with the features it ships with,
 # where what it is built by moved, and one of each package that changed in its default form, and of the session core's library with every feature on and with all but what raises a bound,
-# of the engine that leaves with its unit tests where it changed, and of the engine under the C interface in its default form where it changed and the core did not. The landing waits for these (pre-push gate 1p and `[land.ahead]` below), which hand the units to the plan; an item judged alone is asked for none. Its own plan is of the turn after the landing: the engine under the C interface with its own
+# of the engine that leaves with its unit tests where it changed, of the engine under the C interface in its default form where it changed and the core did not, and of the core for a board, in three builds, where what each is made of moved. The landing waits for these (pre-push gate 1p and `[land.ahead]` below), which hand the units to the plan; an item judged alone is asked for none. Its own plan is of the turn after the landing: the engine under the C interface with its own
 # default features and with few, the interface with every feature a host holds at once and the engine in two builds more, no more often than that plan says, the session core with none, and what stands red. Every other form is
 # `postsubmit-forms`'s. It keeps the band of any run, for the reason `postsubmit-gates` does.
 [checks.land-compiles]
@@ -3210,6 +3231,9 @@ paths  = [
     "deploy/zephyr-capi-pico/rust/Cargo.lock",
     "deploy/zephyr-pico-compare/rust/Cargo.lock",
     "deploy/zephyr-tls-loopback/rust/Cargo.lock",
+    "docs/formal/group-tokens/MemberChart.tla",
+    "docs/formal/group-tokens/MemberChartAssumptions.tla",
+    "docs/formal/group-tokens/MemberChartFlat.tla",
     "docs/formal/transport/TransportChart.tla",
     "docs/formal/transport/TransportChartAssumptions.tla",
     "docs/formal/transport/TransportChartFlat.tla",

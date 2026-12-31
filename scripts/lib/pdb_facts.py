@@ -60,12 +60,16 @@ ledger's selftest that reads a DLL is driven by a PDB whose content is known.
 
 from __future__ import annotations
 
+import io
 import struct
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from typing import BinaryIO
 
 MSF_MAGIC = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0"
 MSF_BLOCK_SIZES = frozenset((512, 1024, 2048, 4096, 8192, 16384, 32768))
+#: The most bytes of a stream `MsfFile.parts` hands on at once.
+MSF_PART = 1 << 20
 NIL_STREAM = 0xFFFFFFFF
 PDB_STREAM = 1
 DBI_STREAM = 3
@@ -340,41 +344,67 @@ def _string_at(table: bytes, offset: int, what: str) -> str:
 # ── the container ──────────────────────────────────────────────────────────────────────────────
 
 
+class MsfFile:
+    """The streams of the MSF 7.00 container in `file`, by index, a nil stream empty. It holds the
+    directory alone and reads a stream's blocks as they are asked for, since a library's symbols can be
+    hundreds of megabytes; a container that is malformed is refused here, before a stream is read."""
+
+    def __init__(self, file: BinaryIO) -> None:
+        self._file = file
+        held = file.seek(0, io.SEEK_END)
+        file.seek(0)
+        head = file.read(len(MSF_MAGIC) + 24)
+        if len(head) < len(MSF_MAGIC) + 24 or head[:len(MSF_MAGIC)] != MSF_MAGIC:
+            raise PdbError("not a PDB: no MSF 7.00 superblock")
+        self._block, _free_map, self._blocks, directory_bytes, _unknown, map_at = struct.unpack_from(
+            "<6I", head, len(MSF_MAGIC))
+        if self._block not in MSF_BLOCK_SIZES:
+            raise PdbError(f"not a PDB: a block size of {self._block} bytes")
+        if self._blocks * self._block > held:
+            raise PdbError(f"the superblock counts {self._blocks} blocks of {self._block} bytes and the file "
+                           f"holds {held} bytes")
+        needed = -(-directory_bytes // self._block)
+        if needed * 4 > self._block:
+            raise PdbError(f"the stream directory of {directory_bytes} bytes needs more than one block "
+                           f"of block indices, which this reader does not follow")
+        indices = struct.unpack_from(f"<{needed}I", self._read(map_at))
+        cur = _Cursor(b"".join(map(self._read, indices))[:directory_bytes], "the stream directory")
+        self._streams: list[tuple[int, tuple[int, ...]]] = []
+        for size in [cur.u32() for _ in range(cur.u32())]:
+            if size == NIL_STREAM:
+                size = 0
+            n = -(-size // self._block)
+            listed = struct.unpack_from(f"<{n}I", cur.take(4 * n))
+            self._held(max(listed, default=0))
+            self._streams.append((size, listed))
+
+    def __len__(self) -> int:
+        return len(self._streams)
+
+    def _held(self, index: int) -> int:
+        if index >= self._blocks:
+            raise PdbError(f"a block index {index} past the {self._blocks} blocks of the file")
+        return index
+
+    def _read(self, index: int) -> bytes:
+        self._file.seek(self._held(index) * self._block)
+        return self._file.read(self._block)
+
+    def parts(self, stream: int) -> Iterator[bytes]:
+        """The bytes of a stream in order, at most `MSF_PART` at a time: a text can lie
+        across two of them."""
+        left, listed = self._streams[stream]
+        step = MSF_PART // self._block
+        for at in range(0, len(listed), step):
+            part = b"".join(map(self._read, listed[at:at + step]))[:left]
+            left -= len(part)
+            yield part
+
+
 def msf_streams(data: bytes) -> list[bytes]:
-    """Every stream of an MSF 7.00 container, by index; a nil stream is empty."""
-    if len(data) < len(MSF_MAGIC) + 24 or data[:len(MSF_MAGIC)] != MSF_MAGIC:
-        raise PdbError("not a PDB: no MSF 7.00 superblock")
-    block, _free_map, blocks, directory_bytes, _unknown, map_at = struct.unpack_from(
-        "<6I", data, len(MSF_MAGIC))
-    if block not in MSF_BLOCK_SIZES:
-        raise PdbError(f"not a PDB: a block size of {block} bytes")
-    if blocks * block > len(data):
-        raise PdbError(f"the superblock counts {blocks} blocks of {block} bytes and the file holds "
-                       f"{len(data)} bytes")
-
-    def block_bytes(index: int) -> bytes:
-        if index >= blocks:
-            raise PdbError(f"a block index {index} past the {blocks} blocks of the file")
-        return data[index * block:(index + 1) * block]
-
-    needed = -(-directory_bytes // block)
-    if needed * 4 > block:
-        raise PdbError(f"the stream directory of {directory_bytes} bytes needs more than one block "
-                       f"of block indices, which this reader does not follow")
-    indices = struct.unpack_from(f"<{needed}I", block_bytes(map_at))
-    directory = b"".join(block_bytes(i) for i in indices)[:directory_bytes]
-    cur = _Cursor(directory, "the stream directory")
-    count = cur.u32()
-    sizes = [cur.u32() for _ in range(count)]
-    streams: list[bytes] = []
-    for size in sizes:
-        if size == NIL_STREAM:
-            streams.append(b"")
-            continue
-        n = -(-size // block)
-        listed = struct.unpack_from(f"<{n}I", cur.take(4 * n))
-        streams.append(b"".join(block_bytes(i) for i in listed)[:size])
-    return streams
+    """Every stream of the MSF 7.00 container `data`, whole (`MsfFile`)."""
+    held = MsfFile(io.BytesIO(data))
+    return [b"".join(held.parts(stream)) for stream in range(len(held))]
 
 
 def _information(stream: bytes) -> tuple[bytes, int, dict[str, int]]:

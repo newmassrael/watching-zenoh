@@ -213,7 +213,8 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * whatever wait is stated: only a build with tx-held-wait, under that policy,
  * has it wait out of its own wait_before_drop. A put so dropped on every link of
  * a session is told to its caller in a client, and in a peer whose peer-drop-told
- * policy is on (ZEXT_SEND_DROPPED, zext/publication.h). At a wait_before_drop of 0 such a
+ * policy is on, and one dropped on a group where no link was there for it in any
+ * peer (ZEXT_SEND_DROPPED, zext/publication.h). At a wait_before_drop of 0 such a
  * message waits for nothing, not for another thread's put that is writing to
  * the same peer either, and may be dropped behind it though the peer has room,
  * as zenoh-pico's is in a client and on a group; a zenoh-pico peer's waits
@@ -232,6 +233,19 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * ends tell their own by a number the dialling one draws; a peer that does not
  * know it, whose policy is off, or that listens with handshake-cookie at fixed
  * or unchecked, passes the number over and is heard as before. A late data message or KeepAlive is not told apart by it.
+ * The close-confirm policy says how the session's close learns that a peer
+ * which dialled in over a stream (tcp/ and the like) has read all it was sent.
+ * "wait", the default, waits for the peer to end the stream: beside a peer that
+ * does not end it by itself, as a zenoh-pico in mode peer does not, the close
+ * waits for its whole limit (LINK_CLOSE_LINGER_US, 10 seconds by default) even
+ * where that peer has read everything. "query" asks the peer: one query on a
+ * key no program is handed goes ahead of the Close, and the close returns as
+ * soon as the peer ended it, which it does in the order it reads, or ended the
+ * stream. Asked is a node in mode peer whose link this session took over a
+ * stream, in a library that takes links and makes gets and has the
+ * close-tells-peers policy on, over a link that is neither compressed nor a
+ * low-latency one and whose request ids are of 32 bits or more. Any other
+ * peer, and one that does not answer, is waited for as under "wait".
  * A name zenoh's config does not have, a value of a form it
  * does not take (null for an object such as connect or scouting among them),
  * a member stated twice, mode "router", more than one locator of
@@ -418,7 +432,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_open_table_from_config(
 #endif
 
 /* Write the table of len bytes at table as text for a person to read, a line for
- * each thing it says: its revision, the digest of the library that made it, its
+ * each thing it says: its table_format, the digest of the library that made it, its
  * flags, then each statement, by the fields it has. A statement this library does
  * not know is told by its number and its length, and one it does not take is said
  * to be refused by it, so the text of a table another library made is had too.
@@ -432,8 +446,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_open_table_from_config(
  * otherwise. table may lie at any address.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL argument; ZEXT_ERR_UNSUPPORTED for a table of a
- * later revision than this library's or whose head says what it does not know;
- * Z_EINVAL for bytes that are no table. The string is null on every refusal.
+ * later table_format than this library reads or whose head says what it does not
+ * know; Z_EINVAL for bytes that are no table. The string is null on every refusal.
  * Since revision @abi-revision(open-table-text).
  * Requires: open-table-tool. Stable. */
 #if defined(ZEXT_FEATURE_OPEN_TABLE_TOOL) && ZEXT_FEATURE_OPEN_TABLE_TOOL == 1

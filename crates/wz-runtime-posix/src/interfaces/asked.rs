@@ -5,26 +5,23 @@
 //! up and holds an address. A few hundred bytes of the caller's stack, nothing from any heap, and no
 //! wait, so a session asks it while it runs; the whole list is `super::each_interface`'s.
 
+#[cfg(target_os = "linux")]
 use core::mem::size_of;
 wz_runtime_coop::with_heap_link_seams! {
-    #[cfg(feature = "host-multicast")]
+    #[cfg(all(target_os = "linux", feature = "host-multicast"))]
     use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    #[cfg(all(target_os = "linux", feature = "host-multicast"))]
+    use super::request::InterfaceRequest;
 }
 
-/// `struct ifreq` as the requests here read it: a name, then what the request is of at the front
-/// of the rest: the index, the flags or an address.
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub(super) struct InterfaceRequest {
-    pub(super) name: [u8; libc::IFNAMSIZ],
-    pub(super) data: [u8; 24],
-}
-
-/// A socket a question opens and closes.
+/// A descriptor of the kernel's that is closed with its holder: a socket a question opens, or what a
+/// group's input is waited on by.
 pub(super) struct Socket(pub(super) libc::c_int);
 
 impl Socket {
     /// A socket of `domain`, `kind` and `protocol`, or `None` when the system gave none.
+    #[cfg(target_os = "linux")]
     pub(super) fn open(
         domain: libc::c_int,
         kind: libc::c_int,
@@ -38,7 +35,7 @@ impl Socket {
     /// The socket `fd` names, or none where the call that made it failed (`fd` below zero). A
     /// socket is made only of a descriptor that was made: one made of a failure and let go of would
     /// close a descriptor no one owns, and leave `errno` naming that close and not the failure.
-    fn of(fd: libc::c_int) -> Option<Self> {
+    pub(super) fn of(fd: libc::c_int) -> Option<Self> {
         if fd < 0 {
             None
         } else {
@@ -47,6 +44,7 @@ impl Socket {
     }
 
     /// Send the kernel `request`, one whole message of the routing socket: whether it took it.
+    #[cfg(target_os = "linux")]
     pub(super) fn asks_kernel(&self, request: &[u8]) -> bool {
         // SAFETY: an all-zero `sockaddr_nl` is the kernel's address but for its family.
         let mut kernel: libc::sockaddr_nl = unsafe { core::mem::zeroed() };
@@ -77,7 +75,7 @@ wz_runtime_coop::with_heap_link_seams! {
 /// Whether the interface of index `index` is up and holds `own`, where one is asked of it; yes where
 /// the system could not be asked, as nothing says it lost either. The interface is asked by `name`,
 /// one of that index, or by the name it has now.
-#[cfg(feature = "host-multicast")]
+#[cfg(all(target_os = "linux", feature = "host-multicast"))]
 pub(super) fn stands(index: u32, name: Option<&[u8]>, own: Option<IpAddr>) -> bool {
     let mut text = [0u8; libc::IF_NAMESIZE];
     let name = match name {
@@ -100,7 +98,7 @@ pub(super) fn stands(index: u32, name: Option<&[u8]>, own: Option<IpAddr>) -> bo
         })
 }
 
-#[cfg(feature = "host-multicast")]
+#[cfg(all(target_os = "linux", feature = "host-multicast"))]
 impl InterfaceRequest {
     /// A request of the interface `name`, of nothing yet; `None` for a name with no room for its
     /// end, which is no interface's.
@@ -118,7 +116,7 @@ impl InterfaceRequest {
 }
 
 /// Whether the interface `request` names is up (`SIOCGIFFLAGS`).
-#[cfg(feature = "host-multicast")]
+#[cfg(all(target_os = "linux", feature = "host-multicast"))]
 fn is_up(mut request: InterfaceRequest) -> bool {
     let Some(asked) = Socket::open(libc::AF_INET, libc::SOCK_DGRAM, 0) else {
         return true;
@@ -133,11 +131,9 @@ fn is_up(mut request: InterfaceRequest) -> bool {
 /// Whether the interface `request` names holds an IPv4 address: `SIOCGIFADDR` handed an address
 /// answers with it where the interface holds it, and with the first it holds otherwise
 /// (`net/ipv4/devinet.c` @ `if (tryaddrmatch) {`).
-#[cfg(feature = "host-multicast")]
+#[cfg(all(target_os = "linux", feature = "host-multicast"))]
 fn holds_v4(mut request: InterfaceRequest, address: Ipv4Addr) -> bool {
-    // `struct sockaddr_in`: the family, the port, the address.
-    request.data[..2].copy_from_slice(&(libc::AF_INET as libc::sa_family_t).to_ne_bytes());
-    request.data[4..8].copy_from_slice(&address.octets());
+    request.ask_of(address);
     let Some(asked) = Socket::open(libc::AF_INET, libc::SOCK_DGRAM, 0) else {
         return true;
     };
@@ -147,10 +143,18 @@ fn holds_v4(mut request: InterfaceRequest, address: Ipv4Addr) -> bool {
     answered && request.data[4..8] == address.octets()
 }
 
+/// The length of the prefix of `address` on the interface of index `index`; `None` where the kernel
+/// does not say.
+#[cfg(all(target_os = "linux", feature = "host-multicast"))]
+pub(super) fn prefix_v4(index: u32, address: Ipv4Addr) -> Option<u8> {
+    let asked = Socket::open(libc::AF_INET, libc::SOCK_DGRAM, 0)?;
+    super::request::prefix_v4(asked.0, index, address)
+}
+
 /// Whether the interface of index `index` holds an IPv6 address: the routing socket asked for that one address of the interface,
 /// which the kernel answers within the send, with it or with an error (`net/ipv6/addrconf.c` @
 /// `ifa = ipv6_get_ifaddr(tgt_net, addr, dev, 1);`).
-#[cfg(feature = "host-multicast")]
+#[cfg(all(target_os = "linux", feature = "host-multicast"))]
 fn holds_v6(index: u32, address: Ipv6Addr) -> bool {
     /// `struct nlmsghdr`, `struct ifaddrmsg`, then the address as one `struct rtattr`.
     const ADDRESS_AT: usize = size_of::<libc::nlmsghdr>() + 8;
@@ -187,7 +191,7 @@ fn holds_v6(index: u32, address: Ipv6Addr) -> bool {
 }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

@@ -461,6 +461,14 @@ impl SocketFault {
         lost_datagram: None,
     };
 
+    /// The session's close ran out of time while a send waited for the stream's room
+    /// (`wz_session_core::close_time`): the link ends as one whose close gave up on its peer.
+    #[cfg(not(feature = "keeps-rest"))]
+    pub const CLOSE_SPENT: Self = Self {
+        lost: Some(LostCause::CloseExpired),
+        lost_datagram: None,
+    };
+
     /// What a link that ends for this failure lost its link for: the cause the socket named, or
     /// the host's unnamed failure where it named none.
     pub fn cause(self) -> LostCause {
@@ -891,14 +899,14 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             expiry_left_ms: no_expiry,
             #[cfg(any(
                 feature = "app-link",
-                feature = "multicast-send-hold",
+                feature = "fragment-pacing",
                 wz_sends_wait,
                 wz_room_promises
             ))]
             wait_writable: datagram_wait_to_send::<S>,
             #[cfg(not(any(
                 feature = "app-link",
-                feature = "multicast-send-hold",
+                feature = "fragment-pacing",
                 wz_sends_wait,
                 wz_room_promises
             )))]
@@ -947,7 +955,7 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
                 not(feature = "session-slot"),
                 any(
                     feature = "app-link",
-                    feature = "multicast-send-hold",
+                    feature = "fragment-pacing",
                     feature = "keeps-rest"
                 )
             ))]
@@ -957,7 +965,7 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
                 not(feature = "session-slot"),
                 not(any(
                     feature = "app-link",
-                    feature = "multicast-send-hold",
+                    feature = "fragment-pacing",
                     feature = "keeps-rest"
                 ))
             ))]
@@ -2529,7 +2537,7 @@ unsafe fn datagram_times_out<S: DatagramSocket>(place: &SocketPlace) -> bool {
 
 #[cfg(any(
     feature = "app-link",
-    feature = "multicast-send-hold",
+    feature = "fragment-pacing",
     wz_sends_wait,
     wz_room_promises
 ))]
@@ -2546,7 +2554,7 @@ unsafe fn datagram_wait_to_send<S: DatagramSocket>(
     not(feature = "session-slot"),
     any(
         feature = "app-link",
-        feature = "multicast-send-hold",
+        feature = "fragment-pacing",
         feature = "keeps-rest"
     )
 ))]
@@ -2737,7 +2745,7 @@ unsafe fn no_expiry(_: &SocketPlace) -> Option<u64> {
 
 #[cfg(not(any(
     feature = "app-link",
-    feature = "multicast-send-hold",
+    feature = "fragment-pacing",
     wz_sends_wait,
     wz_room_promises
 )))]
@@ -2817,7 +2825,7 @@ unsafe fn no_common_name(_: &SocketPlace, _: &mut dyn FnMut(&str)) {}
     not(feature = "session-slot"),
     not(any(
         feature = "app-link",
-        feature = "multicast-send-hold",
+        feature = "fragment-pacing",
         feature = "keeps-rest"
     ))
 ))]

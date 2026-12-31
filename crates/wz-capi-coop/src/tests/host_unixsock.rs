@@ -87,10 +87,13 @@ fn a_unixsock_listener_s_read_waits_past_a_look_between_puts() {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 idle_wait_ms: 2_000,
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![locator.clone()]),
     ));
@@ -112,9 +115,12 @@ fn a_unixsock_listener_s_read_waits_past_a_look_between_puts() {
     let client = Stepped::new(open_on(
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xc1),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc1),
+                ..asks
             })
             .dial(vec![locator]),
     ));

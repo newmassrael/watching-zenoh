@@ -1489,6 +1489,7 @@ mod tests {
                 NONE,
             ),
             ("tls/127.0.0.1:7448#transport=dtls", NONE),
+            ("udp/127.0.0.1:7448", NONE),
             #[cfg(feature = "stream-socket-buffers")]
             ("tls/127.0.0.1:7448#transport=tls;so_rcvbuf=65536", NONE),
             #[cfg(feature = "stream-socket-buffers")]

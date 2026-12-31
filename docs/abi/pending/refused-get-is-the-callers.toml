@@ -1,0 +1,13 @@
+family = "capi-pico"
+summary = '''
+A get that may not be dropped, refused its caller for want of room, is counted in
+`messages_lost_this_life` on no link: it is its caller's still, to ask again or to give up. Where
+another link or a group took it, or it may be dropped, each link that had no room for it counts it
+once. That is the rule of a put and of a delete, which hold it now in a session with a namespace, for
+a payload in shared memory, and in a session that routes, too. Before, each full link counted such a
+get, and such a put, whatever its caller was told, and a get asked where the caller may not wait was
+counted once for each time its link was asked for room.
+'''
+change = "meaning"
+reason = '''the owner approved this change on 2026-12-31. A message refused its caller is lost on no link, whichever call made it.'''
+approved_by = "the owner, 2026-12-31"

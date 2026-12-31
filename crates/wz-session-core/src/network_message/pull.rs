@@ -136,8 +136,8 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
 }
 
 /// Whether the record at the front of `ahead` ends what was asked for and says nothing else: a
-/// ResponseFinal, or a Declare whose body is the final of an Interest's answer. A look alone: one no
-/// read of a session would take, its chains refused, is none, and is refused by that read.
+/// ResponseFinal, or a Declare whose body is the final of an Interest's answer. A look alone, at what
+/// says the kind: whether the record is one a session takes is said by the read behind it.
 #[cfg(any(feature = "session-unicast", wz_group_frames))]
 #[cold]
 pub(crate) fn ends_an_ask(ahead: &[u8]) -> bool {
@@ -145,19 +145,10 @@ pub(crate) fn ends_an_ask(ahead: &[u8]) -> bool {
         #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
         Some(wire_const::N_MID_RESPONSE_FINAL) => true,
         #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
-        Some(wire_const::N_MID_DECLARE) => {
-            use wz_codecs::declare::{DeclareView, DeclareViewVariant};
-            let mut last = false;
-            let read = <DeclareView<'_> as LentView<'_>>::lend(
-                crate::ext_admit::ChainRules::PICO,
-                &mut SceCursor::new(ahead),
-                |view| {
-                    last = matches!(view.body, DeclareViewVariant::CodecZenohDeclFinal(_));
-                    Ok(())
-                },
-            );
-            read.is_ok() && last
-        }
+        Some(wire_const::N_MID_DECLARE) => super::declared_body(ahead).is_some_and(|body| {
+            body.peek_u8()
+                .is_ok_and(|head| head & 0x1F == wire_const::D_MID_FINAL)
+        }),
         _ => false,
     }
 }

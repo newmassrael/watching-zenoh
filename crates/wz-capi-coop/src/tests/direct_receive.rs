@@ -2458,9 +2458,12 @@ fn a_keep_alive_due_in_a_callback_leaves_after_the_run_and_one_unit() {
         let engine = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: super::config_zid(0xd5),
                     lease_ms: LEASE_MS,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: super::config_zid(0xd5),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -2639,9 +2642,9 @@ fn a_run_of_declarations_is_read_under_one_hold() {
         let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: super::config_zid(0xd1),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -2692,9 +2695,9 @@ fn a_run_of_declarations_holds_nothing_past_itself() {
         let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: super::config_zid(0xd3),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -3307,7 +3310,7 @@ fn a_read_that_found_nothing_answers_by_its_links_flow() {
 /// A link that owes its stack a write has its row turned by each step, whatever the step's wait
 /// finds: the room withheld, the wait finds nothing, and the write goes out once there is room.
 /// CONTROL: before the put a step reached no row. Turned red by a pass that ends at its wait with a
-/// write owed (`Session::face_entries` leaving `SiteFacts::owes_write` out).
+/// write owed (`Session::walk_faces` leaving `SiteFacts::owes_write` out).
 #[cfg(all(
     feature = "threads",
     feature = "push",
@@ -3359,7 +3362,7 @@ fn a_step_turns_the_row_of_a_link_that_owes_a_write() {
 /// the next step though its wait finds nothing: no input of the link's own ends that wait, so a
 /// step that ended there would leave the message, or the close, until other input came. CONTROL:
 /// before any is owed a step reaches no row. Turned red by a pass
-/// that ends at its wait with one of them owed (`Session::face_entries` owing nothing to a row whose
+/// that ends at its wait with one of them owed (`Session::walk_faces` owing nothing to a row whose
 /// link waits for a buffer, `Session::seat_wait` quiet where a face's half of the wait is a look, or
 /// `Session::look_unwaited` without `Debts::link_over`).
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -4214,10 +4217,10 @@ fn a_token_alone_is_handed_with_room_to_be_lent_in() {
 /// An Interest a link answers none of (a build without `interest-answer`, or the session's policy
 /// of that name off, the default) is read and handed to nobody, and the declaration behind it is
 /// heard. The CONTROL is the count of the Interests passed, none in a build that counts its records.
-/// Over datagrams, which may lose the declaration of a key, one may ask for that key, so each is
-/// handed. Turned red by a walk that hands one its
-/// link answers nothing of (`DirectSink::passes_interests`), or by a link that answers under the
-/// policy off.
+/// Over datagrams, which may lose the declaration of a key, one may ask for that key, so a build that
+/// asks for what a link lost (`lost-declarations-asked`) hands each. Turned red by a walk that hands
+/// one its link answers nothing of or passes one that may ask for a key
+/// (`DirectSink::passes_interests`), or by a link that answers under the policy off.
 #[cfg(wz_initial_final)]
 #[test]
 fn an_interest_a_link_answers_none_of_is_handed_to_nobody() {
@@ -4239,7 +4242,7 @@ fn an_interest_a_link_answers_none_of_is_handed_to_nobody() {
             (
                 sim.stand_in_announcing(STAND_IN_AT, super::ROUTER_ZID, client, CatchAll::None),
                 sim.config(),
-                (0, 1),
+                super::PASSED_AND_HANDED_LOSSY,
             )
         };
         let engine = sim.open_ip(config);

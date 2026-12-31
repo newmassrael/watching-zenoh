@@ -160,28 +160,32 @@ impl<L: CoopLinks + 'static> Late<L> {
         let told = (!alone).then(|| Rc::new(peer(STAND_IN_AT, ROUTER_ZID)));
         let late = Rc::new(peer(LATE_AT, 0xc9));
         let config = {
-            let config = client_config().with(|config| CoopConfig {
-                zid: config_zid(0xbd),
-                whatami: WhatAmI::Peer,
-                initial_final: InitialFinal::EVERY_PEER_LINK,
-                redial_ms: NonZeroU64::new(50),
-                // A lane holds one batch, as a link of the arena does whatever its queue says, so
-                // a link its peer takes nothing from has no room where it has lanes of its own
-                // (`link-pipeline`) too.
-                tx_queue: TxQueueConf {
-                    sizes: [1; Priority::NUM],
-                    wait_before_drop_us: drop_wait_us,
-                    wait_before_close_us: CLOSE_WAIT_US,
-                    expiry_keeps_session: expiry_keeps,
-                    batching: false,
-                    held_drop,
-                    ..TxQueueConf::pico_of_snapshot(
-                        &SessionPolicy::defaults(),
-                        &wz_session_core::limits::SessionLimits::BUILD,
-                    )
-                },
-                ..config
-            });
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    initial_final: InitialFinal::EVERY_PEER_LINK,
+                    redial_ms: NonZeroU64::new(50),
+                    // A lane holds one batch, as a link of the arena does whatever its queue says, so
+                    // a link its peer takes nothing from has no room where it has lanes of its own
+                    // (`link-pipeline`) too.
+                    tx_queue: TxQueueConf {
+                        sizes: [1; Priority::NUM],
+                        wait_before_drop_us: drop_wait_us,
+                        wait_before_close_us: CLOSE_WAIT_US,
+                        expiry_keeps_session: expiry_keeps,
+                        batching: false,
+                        held_drop,
+                        ..TxQueueConf::pico_of_snapshot(
+                            &SessionPolicy::defaults(),
+                            &wz_session_core::limits::SessionLimits::BUILD,
+                        )
+                    },
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xbd),
+                    ..asks
+                });
             if alone {
                 config.listen(vec![format!("{scheme}/{SESSION_HOST}:0")])
             } else {
@@ -929,8 +933,9 @@ fn a_long_blocking_put_outlasts_turns_further_apart_than_its_own_wait() {
 
 /// A blocking put goes whole behind the end to a peer that takes the declarations slower than they
 /// are told, a write at a time, for longer than the put's own wait in all and less between two. The
-/// CONTROL is that length. Turned red by a wait that goes on from before the last one taken
-/// (`Session::tells_on`).
+/// CONTROL is that length. Turned red by a wait that sees neither the declaration told since it began
+/// (`Session::tells_on`) nor that the peer took it (`PeerProgress::stands_at`): either one alone
+/// begins the wait anew.
 #[test]
 fn a_long_blocking_put_waits_for_a_peer_that_takes_the_declarations_slowly() {
     /// Four turns of the replay: three find no room.
@@ -1019,8 +1024,8 @@ fn a_long_blocking_put_waits_anew_from_a_declaration_a_read_told_beside_it() {
 
 /// So it waits for a client told subscribers it asked nothing of, which take none of the turns the
 /// declarations are paced by (`Itself::Unasked`): each one its link takes is a declaration taken.
-/// The CONTROL is that the wait outlasts the put's own. Turned red by a wait that goes on from before
-/// the last of them taken (`Offer::took_any`), which ends the put amid them.
+/// The CONTROL is that the wait outlasts the put's own. Turned red by a wait that does not see that the
+/// peer took one (`PeerProgress::stands_at`), which ends the put amid them.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_long_blocking_put_waits_for_a_client_that_takes_what_it_asked_nothing_of_slowly() {

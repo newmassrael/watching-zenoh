@@ -61,7 +61,6 @@ fn node_config(listen: &str) -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Router,
-            zid: config_zid(0xa1),
             lease_ms: 60_000,
             node: Some(crate::NodeAsk {
                 south: wz_session_core::region_partition::SouthPartition::Auto,
@@ -73,6 +72,10 @@ fn node_config(listen: &str) -> crate::tests::Stated {
             }),
             ..config
         })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa1),
+            ..asks
+        })
         .listen(vec![listen.to_owned()])
 }
 
@@ -80,9 +83,12 @@ fn node_config(listen: &str) -> crate::tests::Stated {
 fn client_of(id: u8, node: &str) -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
-            zid: config_zid(id),
             lease_ms: 60_000,
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(id),
+            ..asks
         })
         .dial(vec![node.to_owned()])
 }

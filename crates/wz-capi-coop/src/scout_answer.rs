@@ -21,7 +21,7 @@
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+use core::net::{IpAddr, SocketAddr};
 
 use wz_runtime_coop::session_drive::{LinkWait, PortLocator};
 use wz_runtime_coop::udp_link::DatagramSocket;
@@ -39,7 +39,7 @@ type AnswerSocket = wz_runtime_posix::net::PosixUdpSocket;
 #[cfg(windows)]
 type AnswerSocket = wz_runtime_posix::windows::net::WindowsUdpSocket;
 
-/// What a session that answers Scouts asks of its open (`CoopConfig::scout_answer`): the group
+/// What a session that answers Scouts asks of its open (`OpenAsks::scout_answer`): the group
 /// it is found on, as its document's `scouting/multicast` keys state it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScoutAnswerAsk {
@@ -113,23 +113,16 @@ impl ScoutAnswer {
                 walked
             }
         };
-        let sources: Vec<IpAddr> = interfaces.iter().map(|held| held.address).collect();
-        let joins: Vec<Ipv4Addr> = sources
-            .iter()
-            .filter_map(|source| match source {
-                IpAddr::V4(address) => Some(*address),
-                IpAddr::V6(_) => None,
-            })
-            .collect();
         let on = if named.is_some() {
-            AnswerOn::Named(&joins)
+            AnswerOn::Named(&interfaces)
         } else {
-            AnswerOn::Every(&joins)
+            AnswerOn::Every(&interfaces)
         };
         let hops = ask.ttl.and_then(|ttl| u8::try_from(ttl).ok());
         let joined = bind_scout_answer::<AnswerSocket>(ask.group, ask.port, on, hops).ok()?;
-        let (replies, sources) = sources
-            .into_iter()
+        let (replies, sources) = interfaces
+            .iter()
+            .map(|held| held.address)
             .filter_map(|source| {
                 <AnswerSocket as DatagramSocket>::bind(&(), SocketAddr::new(source, 0))
                     .ok()
@@ -268,6 +261,7 @@ pub(crate) fn identity<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::net::Ipv4Addr;
     use wz_runtime_coop::session_drive::{LinkProto, Locator};
 
     const ZID: [u8; 2] = [0x5a, 0x01];

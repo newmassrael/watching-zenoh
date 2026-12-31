@@ -55,11 +55,17 @@ pub fn publish_refusal(why: wz_capi_port::FanoutError, unsent: SendWithoutLink) 
         // zenoh-c's put hands the message to its transports and is told nothing of a link that failed
         // under one, so under `accept`, the value this ABI opens at, a loss the engine still told
         // (a put held back for a run behind an answer) is success, as a congestion drop is.
-        wz_capi_port::FanoutError::LinkLost if unsent.refuses_unlinked() => Z_EGENERIC,
-        wz_capi_port::FanoutError::LinkLost => Z_OK,
-        // A message a link took and another it waited for did not, which had no room for one that may
-        // not be dropped or was lost first: a put that failed for a peer, as one refused for want of
-        // room by every link is.
+        // So is a loss another link's taking of the message stands beside: one policy says what a
+        // lost link is told as, whether one link was lost of one or of several.
+        wz_capi_port::FanoutError::LinkLost | wz_capi_port::FanoutError::LostInPart
+            if unsent.refuses_unlinked() =>
+        {
+            Z_EGENERIC
+        }
+        wz_capi_port::FanoutError::LinkLost | wz_capi_port::FanoutError::LostInPart => Z_OK,
+        // A message a link took and another that stands did not, having no room for one that may not
+        // be dropped: a put that failed for a peer, as one refused for want of room by every link
+        // is, whatever the session says of a lost link.
         wz_capi_port::FanoutError::TookInPart => Z_EGENERIC,
         // Only a publish of a run behind an answer is answered so, which this ABI has none of: one
         // refused for want of room.
@@ -351,11 +357,13 @@ mod tests {
             Z_EUNAVAILABLE,
             "an engine built without the Push does not carry a publish"
         );
-        assert_eq!(
-            publish_refusal(FanoutError::LinkLost, SendWithoutLink::Accept),
-            Z_OK,
-            "a lost link is nothing zenoh-c's put is told of"
-        );
+        for lost in [FanoutError::LinkLost, FanoutError::LostInPart] {
+            assert_eq!(
+                publish_refusal(lost, SendWithoutLink::Accept),
+                Z_OK,
+                "{lost:?}: a lost link is nothing zenoh-c's put is told of"
+            );
+        }
     }
 
     /// A delete is answered as a put refused for the same is, but for a session that closed, which
@@ -370,8 +378,8 @@ mod tests {
     }
 
     /// A put whose link was lost is a failed put to the caller of a session that states
-    /// `send-without-link = refuse`, as one its links took in part is. Turned red by a lost link
-    /// answered success whatever the session states.
+    /// `send-without-link = refuse`, whether another link took the put or none did. Turned red by a
+    /// lost link answered success whatever the session states, or by one told apart from the other.
     #[test]
     fn a_lost_link_is_told_to_a_session_that_refuses_a_write_with_no_link() {
         // A build whose domain leaves `refuse` out has no such session.
@@ -379,10 +387,16 @@ mod tests {
             true => Z_EGENERIC,
             false => Z_OK,
         };
-        assert_eq!(
-            publish_refusal(wz_capi_port::FanoutError::LinkLost, SendWithoutLink::Refuse),
-            told
-        );
+        for lost in [
+            wz_capi_port::FanoutError::LinkLost,
+            wz_capi_port::FanoutError::LostInPart,
+        ] {
+            assert_eq!(
+                publish_refusal(lost, SendWithoutLink::Refuse),
+                told,
+                "{lost:?}"
+            );
+        }
     }
 
     /// The two CHANNEL statuses are positive and distinct from `Z_OK` — the

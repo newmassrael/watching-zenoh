@@ -3,6 +3,7 @@ design = "docs/size/steps/token-postings.md"
 section = "4"
 status = "branch"
 branch = "token-postings-3-1231"
+change = "I361459cf9e1352adaab904fb78a803fc000b1c68"
 families = ["peers", "open-close"]
 cases = ["*"]
 owner = "LC"

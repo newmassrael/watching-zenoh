@@ -1,0 +1,9 @@
+summary = '''
+`zext_segment_put_options_t`'s `timestamp` is a `const z_timestamp_t *`, which its text always said it
+was, in place of a `const void *`. The struct is laid out as it was, and a built program runs as before. A
+C program compiles as before, unless it hands another type of pointer; a C++ one that hands a
+`const void *` states the cast.
+'''
+change = "break"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that the member names the type it points to, so that a compiler refuses a pointer to anything else: the owner approved this change on 2026-12-31.'''
+approved_by = "the owner, 2026-12-31"

@@ -22,6 +22,7 @@ width of Windows: x64 and x86.
     pico_windows_package.py --type-check-release
     pico_windows_package.py --type-check-shipped PLATFORM
     pico_windows_package.py --dll-check-release [--plans DIR]
+    pico_windows_package.py --dll-check-shipped x64|x86
     pico_windows_package.py --dll-repro ID [ID ...] [--arch x64|x86]
     pico_windows_package.py --compare-builds A B
     pico_windows_package.py --check [--notes DIR]
@@ -108,7 +109,8 @@ and holds the DLL and its import library to what `--build` refuses a package's f
 (`linked_findings`): an import of Visual Studio's C runtime, an import of an API set of the C runtime
 by a name the set does not export, a DLL that does not take part in Control Flow Guard
 (`guard_findings`), a mapped path of the build or an
-internal name, a name of the core in its strings, and what tells how the release image is made
+internal name, a directory of the build in its symbols (`shipped_names.symbol_findings`), a name of
+the core in its strings, and what tells how the release image is made
 (`shipped_names.release_image_findings`), and the link's map to naming every function the
 DLL exports (`map_findings`), since `--build` orders its second link by the map's names. With
 `--plans DIR` it holds each host profile's link to the plan `DIR/<ID>.json` as well, as `--build`
@@ -117,15 +119,19 @@ package's headers declare, as the package test does, the headers read by this ho
 (`build_header_doors`), and does the same for each arm of a profile that has one zenoh-pico switch
 at 0 and declares other doors for it (`switch_arm_symbols`), a build no host profile is. The
 native libraries a Linux host cannot compile for Windows (`UNBUILT_LINKS`, Mbed TLS and its C side)
-are stood in for and their symbols left unresolved, so what is read is the DLL less their objects,
-which the Windows package job reads. Layer C1pd runs it. One verdict line each; exit 1 when any
-failed.
+are stood in for by an object with the names the Rust calls and no code (`pico_windows_c_names.stand_in`),
+so any other name nothing defines stops the link, and what is read is the DLL less their objects,
+which the Windows package job reads. What the C itself calls is seen where it is compiled, on Windows.
+Layer C1pd runs it. One verdict line each; exit 1 when any failed.
+
+`--dll-check-shipped x64|x86` is the same check of the profile that ships alone, for one width, with no
+switch arm: what a landing that can break that link waits for (`land_compiles.py`, `WINDOWS_LINK`).
 
 `--dll-repro ID [ID ...] [--arch x64|x86]` builds the link `--dll-check-release` makes of each
 registered profile for each width `--arch` names (both when it names none) twice, each from
-nothing in one target directory of its own (`pico-dll-repro`), and holds the DLL, its import
-library and its symbols of the second build to the first's byte for byte (`dll_repro`). A
-difference is printed with the first offset the bytes differ at and the field it lies in: a PE
+nothing in a target directory of its own (`dll_repro_places`), the two of other names and lengths,
+and holds the DLL, its import library and its symbols of the second build to the first's byte for
+byte (`dll_repro`). A difference is printed with the first offset the bytes differ at and the field it lies in: a PE
 image's header field, data directory, section row, debug directory entry or CodeView record (the
 symbols' GUID and age), a PDB's block. One verdict line a link; exit 1 when any differ.
 
@@ -337,8 +343,8 @@ a finding when it is missing or another (`toolchain_findings`); exit 1 on a find
 finds, and the plan states both, which `size_ceiling.ps1` holds its reference build to.
 
 `--source` prints what this tree is, the one word a package, its plan and its reading are made from
-(`Source`): its commit, whether anything is changed over it, the commit's date and the zenoh-pico it
-pins. A tree with a git is asked; one with none (a build machine is sent the files and no `.git`) is told
+(`Source`): its commit, whether anything is changed over it, the commit's date and the zenoh-pico, the Mbed
+TLS and the TF-PSA-Crypto it pins. A tree with a git is asked; one with none (a build machine is sent the files and no `.git`) is told
 by `WZ_BUILD_SOURCE`, the word the checkout it was sent from prints, and a tree with neither is refused,
 as is a word that names another commit than the git beside it. `--clean` also refuses a tree with a
 change: a size is read of a commit.
@@ -452,9 +458,10 @@ on a finding.
   one rustc makes for each link under a name drawn at random) stands under a token, with the
   environment's linker variables ignored: the symbols record no path of the build, so their GUID,
   which is a digest of them, and the time stamps that follow it are the same for two builds of one
-  commit, wherever each was made. In the objects of Mbed TLS and its C side the packaging rule's
-  directories are named by the same tokens after `cl` wrote them, and a build whose C names one still
-  is refused (`wz_cdylib_build::target_c_names_by_token`), and every crate of it is
+  commit, wherever each was made. `cl` compiles Mbed TLS and its C side with the packaging rule's
+  directories mapped to the same tokens (`wz_cdylib_build::target_c_path_map_flags`), and a build
+  whose C names one still, as that of a `cl` that takes no such option does, is refused
+  (`wz_cdylib_build::target_c_names_by_token`), and every crate of it is
   compiled with the packaging rule of `build_normalization.py`: each source file of the library's
   graph maps to one neutral name, so no path of the build host, no crate and no file name is in a
   packaged file. Each packaged file (every DLL and import library, the headers and the
@@ -522,6 +529,7 @@ import hashlib
 import io
 import itertools
 import json
+import mmap
 import os
 import pathlib
 import posixpath
@@ -533,6 +541,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 import zipfile
 import zlib
 from collections.abc import Callable, Iterator, Mapping
@@ -551,11 +560,13 @@ import instrumentation  # noqa: E402  (what an image shows of a build that is no
 import pe_facts  # noqa: E402  (the one reader of a PE image's section table)
 import capi_library_build  # noqa: E402  (the library's crate and its build command, shared with a pinning repository)
 import run_text  # noqa: E402  (the list a library's code is laid out by)
+import pico_windows_c_names  # noqa: E402  (what stands in the DLL's link for the C no Linux host compiles)
 from pico_windows_c_names import RUNTIME_LABELS as MSVC_RUNTIME_LABELS, runtime_labels  # noqa: E402
 import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
 import abi_register  # noqa: E402  (what each ABI revision says, which no packaged text holds)
 import capi_headers  # noqa: E402  (a header as packaged: its notes' revisions, its arm's text)
 import build_inputs  # noqa: E402  (what a build reads, and the digest a package is keyed by)
+import pdb_facts  # noqa: E402  (the one reader of a PDB's streams)
 import jobs as wz_jobs  # noqa: E402  (the count every pool of the tools takes, from what a run was given)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -862,7 +873,7 @@ RELEASE_DOORS = (
     "proto-text", "publication-fallback", "publication-options", "publication-reached-targets", "publication-targets", "publish-retry", "publisher-metadata", "publisher-settings",
     "query-request-id", "redeclare",
     "remote-declaration-watch", "replay-cache", "resource-snapshot", "segment-sender",
-    "serialize-quota", "session-counts", "session-groups", "session-memory", "session-step", "shared-key-ids", "supervision", "switch-doors", "time-base",
+    "send-wait", "serialize-quota", "session-counts", "session-groups", "session-memory", "session-step", "shared-key-ids", "supervision", "switch-doors", "time-base",
     "tls-mbedtls", "token-state", "transfer-endpoint", "transfer-receiver", "transfer-sender",
     "tx-expiry-run",
     "udp-listen",
@@ -5135,7 +5146,8 @@ def git(*args: str) -> str:
 
 #: What tells a tree with no git the source it was sent from: the word `--source` prints there.
 SOURCE_ENV = "WZ_BUILD_SOURCE"
-SOURCE_RE = re.compile(r"commit=([0-9a-f]{40}),clean=(yes|no),date=([0-9]{1,12}),zenoh-pico=([0-9a-f]{40})")
+SOURCE_RE = re.compile(r"commit=([0-9a-f]{40}),clean=(yes|no),date=([0-9]{1,12}),zenoh-pico=([0-9a-f]{40}),"
+                       r"mbedtls=([0-9a-f]{40}),tf-psa-crypto=([0-9a-f]{40})")
 #: The functions that ask git, each with an answer for a tree that has none; the selftest refuses another.
 GIT_READERS = ("build_reference", "commit_tree", "derivation_drift", "git", "git_source", "pico_pin")
 
@@ -5143,16 +5155,19 @@ GIT_READERS = ("build_reference", "commit_tree", "derivation_drift", "git", "git
 @dataclass(frozen=True)
 class Source:
     """What a build of this tree is made from: the commit, whether no tracked file differs from it,
-    its date in seconds since the epoch, and the zenoh-pico commit it pins."""
+    its date in seconds since the epoch, and the commits it pins of zenoh-pico and of the Mbed TLS and
+    TF-PSA-Crypto it vendors."""
 
     commit: str
     clean: bool
     date: int
     pico: str
+    mbedtls: str
+    tf_psa_crypto: str
 
     def word(self) -> str:
         return (f"commit={self.commit},clean={'yes' if self.clean else 'no'},date={self.date},"
-                f"zenoh-pico={self.pico}")
+                f"zenoh-pico={self.pico},mbedtls={self.mbedtls},tf-psa-crypto={self.tf_psa_crypto}")
 
 
 def stated_source(word: str) -> Source:
@@ -5160,7 +5175,7 @@ def stated_source(word: str) -> Source:
     found = SOURCE_RE.fullmatch(word)
     if found is None:
         raise Refusal(f"{SOURCE_ENV} is `{word}`, not a source as `pico_windows_package.py --source` prints it")
-    return Source(found.group(1), found.group(2) == "yes", int(found.group(3)), found.group(4))
+    return Source(found.group(1), found.group(2) == "yes", int(found.group(3)), *found.group(4, 5, 6))
 
 
 def holds_git(root: pathlib.Path) -> bool:
@@ -5171,7 +5186,8 @@ def holds_git(root: pathlib.Path) -> bool:
 
 def git_source() -> Source:
     return Source(git("rev-parse", "HEAD"), git("status", "--porcelain", "--untracked-files=no") == "",
-                  int(git("show", "-s", "--format=%ct", "HEAD")), git("rev-parse", "HEAD:vendor/zenoh-pico"))
+                  int(git("show", "-s", "--format=%ct", "HEAD")),
+                  *(git("rev-parse", f"HEAD:vendor/{pin}") for pin in ("zenoh-pico", "mbedtls", "tf-psa-crypto")))
 
 
 def tree_source(root: pathlib.Path = ROOT, env: Mapping[str, str] | None = None) -> Source:
@@ -6035,11 +6051,18 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str], shipped
 # The directory under cargo's target directory the DLL checks link in, apart from the builds and the
 # type checks.
 DLL_CHECK_DIR = "pico-dll-check"
-# What a DLL check gives the linker beside the build's own arguments (`LINK_ARGS`): a native library
-# it does not build (`UNBUILT_LINKS`) leaves the symbols of its objects undefined, and the linker
-# writes the DLL with them unresolved. The check reads what the rest of the DLL carries; whether the
-# whole DLL links is the Windows package job's.
-DLL_CHECK_LINK_ARGS = ("-C", "link-arg=/FORCE:UNRESOLVED")
+
+
+def dll_check_stand_in(target: str, target_root: pathlib.Path) -> tuple[pathlib.Path, bytes]:
+    """The object a DLL check hands the linker for the C it does not build (`UNBUILT_LINKS`), and where it stands: it
+    defines what the Rust of the library calls of that C, so the linker refuses every other name nothing defines. It is
+    named by its bytes, since cargo links again for another argument and not for another file."""
+    try:
+        data = pico_windows_c_names.stand_in(target, pico_windows_c_names.declared_names())
+    except pico_windows_c_names.Refusal as err:
+        raise Refusal(str(err)) from err
+    return (target_root / DLL_CHECK_DIR
+            / f"{pico_windows_c_names.CRATE}-{hashlib.sha256(data).hexdigest()[:16]}.obj"), data
 
 
 # The link of a DLL whose bytes name no directory of the build (`wz_cdylib_build::stable_link`): the
@@ -6134,12 +6157,13 @@ def dll_check_commands(features: list[str], patches: list[str], env: dict[str, s
     """The links `--dll-check-release` runs of a profile's one library for `target`: the package's
     links (`release_link_commands`) with the packaging rule's `ship_config`, through the linker
     `stable` as a package's are, in a target directory of its own, with the native libraries of
-    `UNBUILT_LINKS` stood in for (`unbuilt_config`) and `DLL_CHECK_LINK_ARGS`, and the map written
+    `UNBUILT_LINKS` stood in for (`unbuilt_config`, `dll_check_stand_in`), and the map written
     to `link_map` as a package's first link writes it."""
     return release_link_commands(features, {**env, **stable.env()}, target, target_root / DLL_CHECK_DIR,
                                  (ship_config, stable.config(target),
                                   *(unbuilt_config(target, links) for _, links in UNBUILT_LINKS)),
-                                 (*capi_library_build.first_link_args(link_map), *DLL_CHECK_LINK_ARGS), patches=patches)
+                                 (*capi_library_build.first_link_args(link_map),
+                                  "-C", f"link-arg={dll_check_stand_in(target, target_root)[0]}"), patches=patches)
 
 
 def release_image_refusal(features: list[str], where: str, image: bytes, file: str) -> list[str]:
@@ -6160,15 +6184,16 @@ def linked_findings(linked: LinkedLibrary, rule: shipped_names.Rule, own: tuple[
     (`guard_findings`), a mapped path of the build or an internal name (`rule`), a name of the
     core (`shipped_names.core_name_findings`), the package's own words `own` apart, and what tells
     how the DLL is made (`shipped_names.release_image_findings`), since the DLL is a host
-    profile's, which asks for no panic's report formatted. Each finding names its file by its file
-    name."""
+    profile's, which asks for no panic's report formatted; and a directory of the build in its symbols
+    (`shipped_names.symbol_findings`), of which its identity is a digest. Each finding names its file by
+    its file name."""
     image = linked.dll.read_bytes()
     out = [f"{linked.dll.name}: {finding}" for finding in library_findings(image) + guard_findings(image)]
     out += shipped_names.release_image_findings(image, linked.dll.name)
     for path in (linked.dll, linked.implib):
         out += shipped_names.path_findings(path, rule, path.parent)
         out += shipped_names.core_name_findings(path.read_bytes(), path.name, own)
-    return out
+    return out + shipped_names.symbol_findings(linked.pdb, rule)
 
 
 # The widths `--dll-check-release` links the host profiles for: every width a package is made for.
@@ -6273,6 +6298,9 @@ def dll_check_link(plan: dict, features: list[str], target: str, target_root: pa
     made: list[build_inputs.CargoRun] = []
 
     def link(directory: pathlib.Path) -> str:
+        placed, data = dll_check_stand_in(target, target_root)
+        placed.parent.mkdir(parents=True, exist_ok=True)
+        placed.write_bytes(data)
         _, cmd, link_env = dll_check_commands(features, plan["patches"], plan["env"], target, target_root, ship_config,
                                               directory / FIRST_LINK_MAP, stable)[at]
         run_env = {**os.environ, **link_env}
@@ -6284,7 +6312,14 @@ def dll_check_link(plan: dict, features: list[str], target: str, target_root: pa
     return reported_link(report, LIBRARY, f"{where} build"), place, made[-1]
 
 
-def dll_check(profiles: list[str], arches: list[str], plans: pathlib.Path | None = None) -> int:
+def shipped_dll_check(width: str) -> tuple[list[str], list[str]]:
+    """What `--dll-check-shipped` links, as `dll_check` takes it: the profile that ships, for `width`."""
+    if width not in RELEASE_DLL_CHECK_ARCHES:
+        raise Refusal(f"--dll-check-shipped takes one of {', '.join(RELEASE_DLL_CHECK_ARCHES)}, not {width!r}")
+    return [SHIPPED_PROFILE], [width]
+
+
+def dll_check(profiles: list[str], arches: list[str], plans: pathlib.Path | None = None, *, arms: bool = True) -> int:
     """`--dll-check-release`: each link `dll_check_commands` composes of each registered profile
     of `profiles` for each width of `arches`, on any host the target's standard library is
     installed on, the DLL and its import library held to `linked_findings` under the packaging rule
@@ -6298,7 +6333,7 @@ def dll_check(profiles: list[str], arches: list[str], plans: pathlib.Path | None
     of another check, is not linked, and says so; one that does not resolve with no row is a
     failure. Each link has its verdict line, an arm's with the seconds its link took; 1 when any
     failed. With `plans`, each host profile's links are held to its plan there (`<ID>.json`, `ordered_link`) and
-    what it places is said. A link that fails is refused (exit 2). The profile is resolved as `build` resolves it, and an environment
+    what it places is said. Without `arms` no switch arm is linked. A link that fails is refused (exit 2). The profile is resolved as `build` resolves it, and an environment
     that states a limit or a policy is refused as there. Each link of a host profile is a build
     the input digest is held to: one that leaves out a file the link's units or build scripts name
     is a failure of that link (`input_record`)."""
@@ -6365,7 +6400,7 @@ def dll_check(profiles: list[str], arches: list[str], plans: pathlib.Path | None
                     print(f"  pico-dll-check: {finding}", file=sys.stderr)
                 failed += bool(found)
                 say(f"pico-dll-check: {name} {arch} {where}: {'FAIL' if found else 'OK'}")
-        if arch not in SWITCH_ARM_ARCHES:
+        if not arms or arch not in SWITCH_ARM_ARCHES:
             continue
         off = wz_config.header_off_switches(decl, platform)
         for name in profiles:
@@ -6590,14 +6625,12 @@ def zip_field_at(data: bytes, offset: int) -> str:
 def first_difference(a: bytes, b: bytes) -> int | None:
     """The offset of the first byte `a` and `b` differ at, the shorter one's length where it is the
     start of the other; None for the same bytes."""
-    if a == b:
-        return None
     common, step = min(len(a), len(b)), 1 << 16
     for start in range(0, common, step):
         end = min(start + step, common)
         if a[start:end] != b[start:end]:
             return start + next(i for i, (x, y) in enumerate(zip(a[start:end], b[start:end])) if x != y)
-    return common
+    return None if len(a) == len(b) else common
 
 
 # The start of a PDB, the MSF container (`llvm/DebugInfo/MSF/MSFCommon.h`, `Magic`).
@@ -6611,10 +6644,10 @@ def field_at(data: bytes, offset: int) -> str:
         return pe_field_at(data, offset)
     if data[:4] == b"PK\x03\x04":
         return zip_field_at(data, offset)
-    if data.startswith(MSF_MAGIC) and len(data) >= 36:
+    if data[:len(MSF_MAGIC)] == MSF_MAGIC and len(data) >= 36:
         block = int.from_bytes(data[32:36], "little") or 1
         return f"MSF block {offset // block} +{offset % block:#x} of a PDB"
-    if data.startswith(b"!<arch>\n"):
+    if data[:8] == b"!<arch>\n":
         return "an archive's bytes"
     return "bytes of no known layout"
 
@@ -6642,12 +6675,29 @@ def difference_findings(name: str, a: bytes, b: bytes) -> list[str]:
     return out
 
 
+@contextlib.contextmanager
+def file_bytes(path: pathlib.Path) -> Iterator[bytes | mmap.mmap]:
+    """The bytes of a file, mapped and not held: the symbols of two builds are hundreds of megabytes."""
+    with path.open("rb") as file:
+        if not os.fstat(file.fileno()).st_size:
+            yield b""  # which no map is made of
+            return
+        with mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as held:
+            yield held
+
+
+def file_difference_findings(name: str, a: pathlib.Path, b: pathlib.Path) -> list[str]:
+    """`difference_findings` of the files `a` and `b`, which are `name` in their builds."""
+    with file_bytes(a) as one, file_bytes(b) as other:
+        return difference_findings(name, one, other)
+
+
 def compare_builds(a: pathlib.Path, b: pathlib.Path) -> list[str]:
     """`--compare-builds A B`: what two builds' files hold apart, `difference_findings` of each file
     of both: two files, or each file under two directories by its path there, a file under one of
     them only being a finding too. Anything else is refused."""
     if a.is_file() and b.is_file():
-        return difference_findings(a.name, a.read_bytes(), b.read_bytes())
+        return file_difference_findings(a.name, a, b)
     if not (a.is_dir() and b.is_dir()):
         raise Refusal(f"{a} and {b} are not two files or two directories")
     files = [{path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()} for root in (a, b)]
@@ -6656,12 +6706,20 @@ def compare_builds(a: pathlib.Path, b: pathlib.Path) -> list[str]:
         if rel not in files[0] or rel not in files[1]:
             out.append(f"{rel}: under {a if rel in files[0] else b} only")
             continue
-        out += difference_findings(rel, (a / rel).read_bytes(), (b / rel).read_bytes())
+        out += file_difference_findings(rel, a / rel, b / rel)
     return out
 
 
-# The target directory `--dll-repro` builds in, under the workspace's; emptied before each build.
+# The directory `--dll-repro` builds under, in the workspace's target directory.
 DLL_REPRO_DIR = "pico-dll-repro"
+
+
+def dll_repro_places(target_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+    """The two target directories of `--dll-repro`'s builds under `target_dir`: their paths differ in
+    their spelling and in their length, so what follows the directory a build is made in differs
+    between them. Each is given as cargo's own (`CARGO_TARGET_DIR`), as a package's build is moved."""
+    root = target_dir / DLL_REPRO_DIR
+    return root / "one", root / "another-place"
 
 
 def dll_repro_selection(words: list[str]) -> tuple[list[str], list[str]]:
@@ -6675,10 +6733,10 @@ def dll_repro_selection(words: list[str]) -> tuple[list[str], list[str]]:
 
 def dll_repro(profiles: list[str], arches: list[str]) -> int:
     """`--dll-repro`: each link `dll_check_commands` composes of each registered profile of
-    `profiles` for each width of `arches`, built twice from nothing in one target directory
-    (`DLL_REPRO_DIR`, emptied before each build), and the DLL, its import library and its symbols of
-    the second build held to the first's byte for byte (`difference_findings`), on any host the
-    target's standard library is installed on. One verdict line a link; 1 when any differ. The
+    `profiles` for each width of `arches`, built twice from nothing, each build in a target directory of
+    its own (`dll_repro_places`) the packaging rule names by the one token, and the DLL, its import
+    library and its symbols of the second build held to the first's byte for byte
+    (`difference_findings`), on any host the target's standard library is installed on. One verdict line a link; 1 when any differ. The
     profile is resolved as `build` resolves it, and an environment that states a limit or a policy
     is refused as there."""
     stated = stated_in_environment(dict(os.environ))
@@ -6695,20 +6753,22 @@ def dll_repro(profiles: list[str], arches: list[str]) -> int:
         except capi_library_build.Refusal as err:
             raise Refusal(str(err)) from err
         target_root = pathlib.Path(lib_crate.metadata["target_directory"])
-        root = target_root / DLL_REPRO_DIR
-        ship_config, ship_roots, _ = ship_rule(((LIB_CRATE, lib_crate.metadata),), target, root, (LIBRARY,))
-        stable = stable_link(target_root, ship_roots, os.environ)
+        places = []
+        for root in dll_repro_places(target_root):
+            metadata = {**lib_crate.metadata, "target_directory": str(root)}
+            ship_config, ship_roots, _ = ship_rule(((LIB_CRATE, metadata),), target, root, (LIBRARY,))
+            places.append((root, ship_config, stable_link(target_root, ship_roots, os.environ)))
         for name in profiles:
             plan = resolve_build(decl, "--profile", name)
             features = library_features(plan["features"], table)
             for at, (where, _) in enumerate(NOSTD_BUILDS):
                 builds = []
-                for _ in range(2):
+                for root, ship_config, stable in places:
                     shutil.rmtree(root / DLL_CHECK_DIR, ignore_errors=True)
                     linked, _, _ = dll_check_link(plan, features, target, root, ship_config, stable, at, where)
-                    builds.append({path.name: path.read_bytes() for path in (linked.dll, linked.implib, linked.pdb)})
-                found = [line for file in builds[0]
-                         for line in difference_findings(file, builds[0][file], builds[1].get(file, b""))]
+                    builds.append((linked.dll, linked.implib, linked.pdb))
+                found = [line for one, other in zip(*builds)
+                         for line in file_difference_findings(one.name, one, other)]
                 for finding in found:
                     print(f"  pico-dll-repro: {finding}", file=sys.stderr)
                 failed += bool(found)
@@ -6878,6 +6938,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         if told:
             raise Refusal(f"the {where} build's {file} tells how it is made: " + "; ".join(told))
         found = [finding for path in shipped for finding in shipped_names.path_findings(path, ship_check, stage)]
+        found += shipped_names.symbol_findings(linked.pdb, ship_check)
         if found:
             raise Refusal(f"the {where} build's {library} holds what a packaged file must not: " + "; ".join(found))
         if where == "release":
@@ -9169,7 +9230,8 @@ def source_selftest(expect) -> None:
     """The door a build asks for its source by: in a directory with no `.git`, run as a build machine
     runs it, and then in a repository of one commit made there."""
     commit, pico, other = "a1" * 20, "b2" * 20, "c3" * 20
-    stated = Source(commit, True, 1700000000, pico)
+    mbedtls, crypto = "d4" * 20, "e5" * 20
+    stated = Source(commit, True, 1700000000, pico, mbedtls, crypto)
 
     def says(call: Callable[[], object]) -> str:
         try:
@@ -9235,16 +9297,18 @@ def source_selftest(expect) -> None:
                asked("--source", "--clean", **changed)[0] == 2 and asked("--source", **changed)[0] == 0)
 
         fixture("init", "-q")
-        (bare / "vendor" / "zenoh-pico").mkdir(parents=True)
         (bare / "kept").write_text("1\n", encoding="utf-8")
         fixture("add", "kept")
-        fixture("update-index", "--add", "--cacheinfo", f"160000,{pico},vendor/zenoh-pico")
+        for pin, at in (("zenoh-pico", pico), ("mbedtls", mbedtls), ("tf-psa-crypto", crypto)):
+            (bare / "vendor" / pin).mkdir(parents=True)
+            fixture("update-index", "--add", "--cacheinfo", f"160000,{at},vendor/{pin}")
         fixture("commit", "-q", "-m", "one")
         head = fixture("rev-parse", "HEAD")
         read = asked("--source", "--clean")
-        expect(f"a tree with a git is asked: its commit, clean, with the zenoh-pico it pins ({read})",
-               read[0] == 0 and (stated_source(read[1]).commit, stated_source(read[1]).clean,
-                                 stated_source(read[1]).pico) == (head, True, pico))
+        made = stated_source(read[1]) if read[0] == 0 else None
+        expect(f"a tree with a git is asked: its commit, clean, with the three it pins ({read})",
+               made is not None and (made.commit, made.clean, made.pico, made.mbedtls, made.tf_psa_crypto)
+               == (head, True, pico, mbedtls, crypto))
         expect("a word left from another commit is refused beside a git, and the commit's own is not",
                asked("--source", **env)[0] == 2 and asked("--source", **{SOURCE_ENV: read[1]}) == read)
         (bare / "kept").write_text("2\n", encoding="utf-8")
@@ -9401,6 +9465,8 @@ def repro_cases(expect: Callable[[str, bool], None]) -> None:
                len(moved) == 2 and "(local header of pkg/bin/wz.dll: CRC-32)" in moved[0]
                and moved[1].startswith("p.zip!pkg/bin/wz.dll: the bytes differ first at offset 0x88 "
                                        "(COFF header: TimeDateStamp)"))
+        expect("two zips' files differ as their bytes do", compare_builds(zips / "1.zip", zips / "4.zip")
+               == [finding.replace("p.zip", "1.zip") for finding in moved])
         (stage / "extra.txt").write_text("x", encoding="utf-8")
         with_extra = zipped("5.zip")
         expect("the same tree zipped twice holds nothing apart",
@@ -9421,6 +9487,26 @@ def repro_cases(expect: Callable[[str, bool], None]) -> None:
                and found[1] == f"z.txt: under {builds[1]} only")
         expect("a directory held to itself, and a file to itself, are no finding",
                compare_builds(builds[0], builds[0]) == [] and compare_builds(builds[0] / "x.dll", builds[0] / "x.dll") == [])
+        # Red where the two builds' symbols are held to compare them. The files have holes and take no disk.
+        size, pdbs = 64 << 20, [side / "w.pdb" for side in builds]
+        for last, pdb in enumerate(pdbs):
+            with pdb.open("wb") as file:
+                file.write(MSF_MAGIC + (4096).to_bytes(4, "little"))
+                file.seek(size - 1)
+                file.write(bytes([last]))
+        tracemalloc.start()
+        large = file_difference_findings("w.pdb", *pdbs)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        expect(f"symbols of {size >> 20} MiB that differ in their last byte are named by its block, with "
+               f"{peak >> 10} KiB held at the most ({large})",
+               large == [f"w.pdb: the bytes differ first at offset {size - 1:#x} (MSF block {size // 4096 - 1} +0xfff "
+                         f"of a PDB), {size} and {size} bytes"] and peak < size // 16)
+        (builds[0] / "none").write_bytes(b"")
+        expect("a file of no bytes is compared, with itself and with another",
+               compare_builds(builds[0] / "none", builds[0] / "none") == []
+               and compare_builds(builds[0] / "none", builds[1] / "z.txt")
+               == ["none: the bytes differ first at offset 0x0 (bytes of no known layout), 0 and 1 bytes"])
         try:
             compare_builds(builds[0], builds[0] / "x.dll")
             expect("a directory and a file are refused", False)
@@ -12202,9 +12288,18 @@ def selftest() -> int:
         own_words = package_own_words((LIBRARY,), DEFAULT_EXT_HEADER, LIB_CRATE, ())
         linked.implib.write_bytes(b"!<arch>\n" + f"{LIBRARY}.dll\0z_open\0__IMPORT_DESCRIPTOR_{LIBRARY}\0".encode())
         linked.dll.write_bytes(pe_with_tables(system, ["z_open"]) + f"\0{LIBRARY}.pdb\0link\0log\0".encode())
+        linked.pdb.write_bytes(pdb_facts.msf_file([b"_target\\release\\part.o\0"]))
         expect(f"a DLL and an import library that carry the library's own names alone hold nothing "
                f"({linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words)})",
                linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words) == [])
+        # Red where the symbols, of which the DLL's identity is a digest, are not read.
+        named_place = linked_findings(linked, shipped_names.Rule(forbidden=("/w/target",), own=(LIBRARY,)), own_words)
+        linked.pdb.write_bytes(pdb_facts.msf_file([b"/w/target/release/part.o\0"]))
+        expect("a directory of the build in the library's symbols is a finding of them",
+               named_place == [] and [finding.split(": ")[:2] for finding in linked_findings(
+                   linked, shipped_names.Rule(forbidden=("/w/target",), own=(LIBRARY,)), own_words)]
+               == [[linked.pdb.name, "a directory of the build in the symbols"]])
+        linked.pdb.write_bytes(pdb_facts.msf_file([]))
         linked.dll.write_bytes(pe_with_tables(system, ["z_open"]) + b"\0wz::link\0wz::log\0")
         found = [finding.split(": ")[:2] for finding in linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)),
                                                                         own_words)]
@@ -12240,8 +12335,10 @@ def selftest() -> int:
     expect("the DLL check links the one library once for each build",
            [where for where, _, _ in links] == [where for where, _ in NOSTD_BUILDS])
     linked_cmd = {where: (cmd, env) for where, cmd, env in links}
+    x64_stand_in, x64_names = dll_check_stand_in("x86_64-pc-windows-msvc", pathlib.Path("/t"))
+    # Red where the linker is told to write a DLL whose names it did not find.
     expect("the DLL check's link is the package's, the packaging rule's configuration and the stand-ins "
-           "among its configuration, and the unresolved symbols of what it stands in for allowed",
+           "among its configuration, and the object that stands for the C its one input more",
            linked_cmd["release"][0] == capi_library_build.cargo_command(
                ROOT / "Cargo.toml", LIB_CRATE, "x86_64-pc-windows-msvc",
                [capi_library_build.NOSTD_CONFIG, ship,
@@ -12250,24 +12347,38 @@ def selftest() -> int:
                library_args(["os-host", "door"], patches=slot), profile=NOSTD_PROFILE, tool="rustc",
                target_dir=pathlib.Path("/t") / DLL_CHECK_DIR, message_format="json-render-diagnostics",
                rustc_args=(*LINK_ARGS, "-C", f"link-arg=/lldmap:{pathlib.Path('/t/x.map')}", "-C",
-                           "link-arg=/demangle:no", *DLL_CHECK_LINK_ARGS)))
+                           "link-arg=/demangle:no", "-C", f"link-arg={x64_stand_in}"))
+           and not any("FORCE" in word for word in linked_cmd["release"][0]))
+    x86_stand_in, _ = dll_check_stand_in("i686-pc-windows-msvc", pathlib.Path("/t"))
+    expect("the object is one for each width, defines the C the Rust calls and asks for nothing",
+           x86_stand_in != x64_stand_in and x64_stand_in.parent == pathlib.Path("/t") / DLL_CHECK_DIR
+           and pico_windows_c_names.object_symbols(x64_names, 0x8664) == (pico_windows_c_names.declared_names(), set()))
     expect("the DLL check's link carries the profile's environment, the package's debug information and the "
            "packaging rule's argument file the linker reads",
            linked_cmd["release"][1] == {"WZ_LIMIT_X": "3", LINK_ROOTS_ENV: "/t/ship.args", **DEBUG_INFO_ENV})
     # Red where a link of the check takes another build's patches, or none.
     ran: list[list[str]] = []
-    replaced = {"run": lambda cmd, *_: ran.append(cmd) or "", "reported_link": lambda *_: None,
-                "linked_with": lambda link, *_: (link(pathlib.Path("/t/first")), pathlib.Path("/t/first"))}
-    kept_doors = {name: globals()[name] for name in replaced}
-    globals().update(replaced)
-    try:
-        dll_check_link({"patches": slot, "env": {"WZ_LIMIT_X": "3"}}, ["os-host", "door"], "x86_64-pc-windows-msvc",
-                       pathlib.Path("/t"), ship, stable, 0, NOSTD_BUILDS[0][0])
-    finally:
-        globals().update(kept_doors)
-    expect("a link of the DLL check is made with the patches of the build it is of",
-           ran == [dll_check_commands(["os-host", "door"], slot, {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
-                                      pathlib.Path("/t"), ship, pathlib.Path("/t/first") / FIRST_LINK_MAP, stable)[0][1]])
+    placed: list[list[bytes]] = []
+    kept_doors = {name: globals()[name] for name in ("run", "reported_link", "linked_with")}
+    with tempfile.TemporaryDirectory() as tmp:
+        link_root = pathlib.Path(tmp)
+
+        def ran_link(cmd: list[str], *_: object) -> str:
+            ran.append(cmd)
+            placed.append([path.read_bytes() for path in (link_root / DLL_CHECK_DIR).glob("*.obj")])
+            return ""
+
+        globals().update({"run": ran_link, "reported_link": lambda *_: None,
+                          "linked_with": lambda link, *_: (link(link_root / "first"), link_root / "first")})
+        try:
+            dll_check_link({"patches": slot, "env": {"WZ_LIMIT_X": "3"}}, ["os-host", "door"], "x86_64-pc-windows-msvc",
+                           link_root, ship, stable, 0, NOSTD_BUILDS[0][0])
+        finally:
+            globals().update(kept_doors)
+        expect("a link of the DLL check is made with the patches of the build it is of",
+               ran == [dll_check_commands(["os-host", "door"], slot, {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
+                                          link_root, ship, link_root / "first" / FIRST_LINK_MAP, stable)[0][1]])
+        expect("the object that stands for the C is written before the link that reads it", placed == [[x64_names]])
     released = release_link_commands(["os-host"], {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
                                      pathlib.Path("/t/s"), ("a=b",), ("-C", "x"), patches=[])
     expect("the package's link takes the configuration a caller adds after the profile's own, and the "
@@ -12281,6 +12392,13 @@ def selftest() -> int:
     expect("the DLL check links every host profile for every width a package is made for",
            release_dll_checks() == (list(RELEASE_PROFILES), ["x64", "x86"])
            and set(RELEASE_DLL_CHECK_ARCHES) == set(ARCHES) and RELEASE_FORMS == ("single",))
+    try:
+        told = str(shipped_dll_check("arm"))
+    except Refusal as err:
+        told = str(err)
+    expect("a landing's link is the shipped profile's alone, for the width it names, and another word is refused",
+           [shipped_dll_check(width) for width in RELEASE_DLL_CHECK_ARCHES]
+           == [([SHIPPED_PROFILE], ["x64"]), ([SHIPPED_PROFILE], ["x86"])] and "not 'arm'" in told)
     expect("an x86 image (PE32) is read as an x64 one is",
            library_findings(pe_with_tables(system, ["z_open"], pe32=True)) == []
            and pe_imports(pe_with_tables(["bcrypt.dll"], [], pe32=True)) == ["bcrypt.dll"])
@@ -14484,6 +14602,8 @@ def main(argv: list[str]) -> int:
             return type_check([SHIPPED_PROFILE], [], list(RELEASE_FORMS), argv[2])
         if len(argv) in (2, 4) and argv[1] == "--dll-check-release" and argv[2:3] in ([], [PLANS_OPTION]):
             return dll_check(*release_dll_checks(), pathlib.Path(argv[3]).resolve() if len(argv) == 4 else None)
+        if len(argv) == 3 and argv[1] == "--dll-check-shipped":
+            return dll_check(*shipped_dll_check(argv[2]), arms=False)
         if len(argv) >= 3 and argv[1] == "--dll-repro":
             return dll_repro(*dll_repro_selection(argv[2:]))
         if len(argv) == 4 and argv[1] == "--compare-builds":

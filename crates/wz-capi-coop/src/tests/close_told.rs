@@ -41,14 +41,6 @@ use wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US;
 use super::sim::{every_schedule, IpEngine, Sim, STAND_IN_AT};
 use super::{CatchAll, ROUTER_ZID};
 use crate::engine::EngineHold;
-#[cfg(all(
-    wz_face_places,
-    wz_close_waits_place,
-    feature = "query",
-    feature = "queryable",
-    debug_assertions
-))]
-use crate::CoopConfig;
 
 /// What each call beside the close is told, against what the peer heard of it.
 #[cfg(all(
@@ -228,7 +220,7 @@ fn a_session_on_a_given_clock_opens_and_closes_with_no_read_of_the_hosts() {
 }
 
 /// The time a close waited beside holds of the send places of the first `rows` faces, each of which
-/// outlasts it. On a session whose clock stands and that nothing wakes, it is the time its waits ran
+/// outlasts it, on a session that gives a close's holders `wait_us`. On one whose clock stands and that nothing wakes, it is the time its waits ran
 /// out; over the program's time `moves`, which moves on by a quarter of the close's wait each
 /// millisecond of the model's meanwhile, the program saying so, it is the model's. The host's clock
 /// is read for none of it.
@@ -242,6 +234,7 @@ fn a_session_on_a_given_clock_opens_and_closes_with_no_read_of_the_hosts() {
 fn closed_under_holds(
     sim: &Sim,
     rows: usize,
+    wait_us: u64,
     moves: Option<crate::ClockMovesWord>,
 ) -> std::time::Duration {
     let stands = moves.is_none();
@@ -252,9 +245,16 @@ fn closed_under_holds(
     let time = moves.clone();
     let config = sim
         .config()
-        .with(|config| CoopConfig {
-            clock_moves: moves,
+        .with(|config| crate::CoopConfig {
+            tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                wait_before_close_us: wait_us,
+                ..config.tx_queue
+            },
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            clock_moves: moves,
+            ..asks
         })
         .dial(vec![format!("tcp/{STAND_IN_AT}")]);
     let engine = sim.open_ip(config);
@@ -343,7 +343,7 @@ fn closed_under_holds(
 fn a_close_waits_for_a_holder_by_the_sessions_clock_and_not_the_hosts() {
     let bound = std::time::Duration::from_micros(WAIT_BEFORE_CLOSE_US);
     every_schedule(move |sim| {
-        let took = closed_under_holds(sim, 1, Some(sim.program_time()));
+        let took = closed_under_holds(sim, 1, WAIT_BEFORE_CLOSE_US, Some(sim.program_time()));
         assert!(
             took < bound / 2,
             "the session's clock passed the bound, the host's {took:?}"
@@ -366,7 +366,7 @@ fn a_close_waits_for_a_holder_by_the_sessions_clock_and_not_the_hosts() {
 fn a_close_waits_for_a_holder_by_its_own_waits_where_the_sessions_clock_stands() {
     let bound = std::time::Duration::from_micros(WAIT_BEFORE_CLOSE_US);
     every_schedule(move |sim| {
-        let waited = closed_under_holds(sim, 1, None);
+        let waited = closed_under_holds(sim, 1, WAIT_BEFORE_CLOSE_US, None);
         assert_eq!(waited, bound, "the holder was given its time by the waits");
     });
 }
@@ -432,8 +432,27 @@ fn the_let_go_of_a_send_place_ends_the_wait_of_a_close_for_it() {
 fn a_close_gives_the_holders_of_two_places_the_one_time() {
     let bound = std::time::Duration::from_micros(WAIT_BEFORE_CLOSE_US);
     every_schedule(move |sim| {
-        let waited = closed_under_holds(sim, 2, None);
+        let waited = closed_under_holds(sim, 2, WAIT_BEFORE_CLOSE_US, None);
         assert_eq!(waited, bound, "one time for both rows");
+    });
+}
+
+/// The holder of a send place is given no more than what is left of the time the whole close may
+/// take, however long the session lets a holder be waited for. Turned red by a walk that gives the
+/// holders the session's `wait_before_close` anew, which holds the close three times as long.
+#[cfg(all(
+    wz_face_places,
+    wz_close_waits_place,
+    feature = "query",
+    feature = "queryable",
+    debug_assertions
+))]
+#[test]
+fn a_close_gives_the_holder_of_a_place_no_more_than_its_own_time() {
+    const CLOSE_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
+    every_schedule(|sim| {
+        let waited = closed_under_holds(sim, 1, 3 * CLOSE_US, None);
+        assert_eq!(waited, std::time::Duration::from_micros(CLOSE_US));
     });
 }
 

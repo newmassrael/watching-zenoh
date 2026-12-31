@@ -639,7 +639,7 @@ engine: e1 the extension, e2 the transport.
   `pub(crate) async fn del_link(`, then `if is_last {`).
 
 **e1, the extension.** A session whose
-`CoopConfig::max_links` is above one makes its key at the open (`wz_runtime_coop::peer_links`), and
+`OpenAsks::max_links` is above one makes its key at the open (`wz_runtime_coop::peer_links`), and
 each link it dials or takes runs the session core's `MultiLinkDispatch` over `wz-auth`'s method,
 so the peer's key is learned and latched (`SessionLinkActions::multilink_pubkey`). A link whose peer
 offers none runs without it. The open plan carries the document's count (`OpenPlan::max_links`), and
@@ -1104,12 +1104,14 @@ Where (b)'s plugins manager stands: under `plugin-dynamic-loading` a `wz-zenoh` 
 plugins its `plugins` section names from libraries, on either engine, as upstream's runtime loads
 them (`zenoh/src/api/loader.rs` @ `pub(crate) fn load_plugins(`): a plugin's `__path__`, or its
 name looked up in `plugins_loading/search_dirs` when `plugins_loading/enabled` is on, the ABI
-gate of `wz-plugin-abi` at the library's entry, a `__required__` plugin that does not load
+gate of `wz-library-abi` at the library's entry, a `__required__` plugin that does not load
 refusing the open, and each later change below `plugins` retried for every plugin that does not
-run and refused below one that does, as upstream's admin space brings the manager to each change
-it is told of (`crates/wz-zenoh/src/api/loader.rs`, `Libraries::apply`; the change reaches it as
-an observer of the node's configuration). The admin space reports each such plugin beside the ones
-the application starts. The tokio host's library plane, and with it its `--plugin`,
+run, as upstream's admin space brings the manager to each change it is told of
+(`crates/wz-zenoh/src/api/loader.rs`, `Libraries::apply`; the change reaches it as an observer of
+the node's configuration), and put to one that runs before it lands, which takes it, refuses it or
+answers with another document (`crates/wz-zenoh/src/api/library_plugin.rs`,
+`LibraryPlugin::config_check`). The admin space reports each such plugin beside the ones the
+application starts, with what it states of itself. The tokio host's library plane, and with it its `--plugin`,
 `--plugins-loading` and `--plugin-search-dirs`, is gone: the cooperative storage host takes the
 section in `--plugins` and the two `plugins_loading` keys in zenohd's own `--cfg`, and Layer C1bp
 runs its legs against that node.

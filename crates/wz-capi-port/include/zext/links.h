@@ -231,15 +231,17 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * an entity other than a subscriber, and EVERY_LINK with a slot or another
  * rule are Z_EINVAL; both before the session is read. A rule is then admitted
  * as a set is (ZEXT_ERR_NULL, ZEXT_ERR_POLICY_OFF), whatever set it reads. A
- * reserved_rule byte that is not zero is ZEXT_ERR_UNSUPPORTED.
+ * reserved_rule byte that is not zero is ZEXT_ERR_UNSUPPORTED. The bits have a
+ * type of their own since revision @abi-revision(constant-types).
  * Requires: entity-link-rules. Stable. */
-#define ZEXT_LINK_RULE_PATH_AND_PEERS ((uint8_t)1u)
-#define ZEXT_LINK_RULE_REGISTERED_ONLY ((uint8_t)2u)
-#define ZEXT_LINK_RULE_HEAR_ALL ((uint8_t)4u)
+typedef uint8_t zext_link_rule_t;
+#define ZEXT_LINK_RULE_PATH_AND_PEERS ((zext_link_rule_t)1u)
+#define ZEXT_LINK_RULE_REGISTERED_ONLY ((zext_link_rule_t)2u)
+#define ZEXT_LINK_RULE_HEAR_ALL ((zext_link_rule_t)4u)
 /* EVERY_LINK: the entity is on every link, those that come up later and
  * those no slot names among them, whatever set the config's key set names
  * for it. With a slot in links, or with another rule, it is Z_EINVAL. */
-#define ZEXT_LINK_RULE_EVERY_LINK ((uint8_t)8u)
+#define ZEXT_LINK_RULE_EVERY_LINK ((zext_link_rule_t)8u)
 
 /* ================================================ a write filter answered link by link
  *
@@ -418,9 +420,10 @@ zext_config_set_link_sets(z_loaned_config_t *config,
  * its link goes. An answer that names links by slot names the slot of
  * the link, not the node's.
  *
- * A row: zid holds the node's zid in its first zid_len bytes (1 to 16, not all
- * zero), compared as the handshake reads it with the rest zero; slot is below
- * 64; reserved is zero. The rows are borrowed, not copied, as
+ * A row: zid holds the node's zid in the layout of z_id_t, in its first zid_len
+ * bytes (1 to 16, not all zero), compared as the handshake reads it with the
+ * rest zero; slot is below 64; reserved is zero, and a byte of it set is
+ * ZEXT_ERR_UNSUPPORTED. The rows are borrowed, not copied, as
  * zext_config_set_link_sets borrows its sets. A count of 0 takes the table
  * back; a second call replaces the first. Z_OK; ZEXT_ERR_NULL for a NULL config
  * or a NULL rows with a count; Z_EINVAL for a row as above that is not one, and
@@ -474,7 +477,9 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * lease_ms the lease its OpenSyn or OpenAck, or the Join, advertises;
  * keep_alive the keepalives a link sends in one lease. join_interval_ms is
  * how often the session beacons on a group, and max_members how many members
- * it holds there, at most the group's own cap: a group's alone. A program
+ * it holds there, at most the group's own cap (members of
+ * zext_group_options_t, MAX_GROUP_MEMBERS where it states none): a group's
+ * alone. A program
  * built before them hands a struct that ends at initial_sn.
  *
  * Since revision @abi-revision(link-handshake-crossing), a link's alone:
@@ -573,12 +578,13 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * this link while its peer declared no match. SESSION: as the session's
  * write-filter-scope says. ON: held back from this link by what this link's
  * peer declared, once that peer said it told all it holds. OFF: never held back
- * from this link, whatever its peer declared. The entity's matching status is
- * the same under each. A node's statement may state it, over its endpoint's,
- * and a group's; a group is sent every write under each, as no member of it
- * speaks for the others. z_open refuses one stated in a session that routes for
- * other nodes (ZEXT_ERR_CONFIG_INVALID_VALUE), whose routing tables decide
- * where its writes go.
+ * from this link, whatever its peer declared. To replace a subscriber and miss
+ * no value, declare the new one first and undeclare the old one after it. The
+ * entity's matching status is the same under each. A node's statement may state
+ * it, over its endpoint's, and a group's; a group is sent every write under
+ * each, as no member of it speaks for the others. z_open refuses one stated in
+ * a session that routes for other nodes (ZEXT_ERR_CONFIG_INVALID_VALUE), whose
+ * routing tables decide where its writes go.
  *
  * Since the same revision, max_links says how many links taken on this endpoint
  * the session holds at once, 1 to 65535; a peer past them is refused in place
@@ -636,15 +642,16 @@ zext_link_settings_default(zext_link_settings_t *settings);
  * member of an earlier statement survives.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL config, locator or settings; Z_EINVAL for a
- * struct_size under the struct; ZEXT_ERR_UNSUPPORTED for a longer one with a
- * byte set past this library's, for ZEXT_LINK_CARRIER_PROGRAM in a build
+ * struct_size under the struct; ZEXT_ERR_UNSUPPORTED for a reserved byte set,
+ * for a longer one with a byte set past this library's, for
+ * ZEXT_LINK_CARRIER_PROGRAM in a build
  * without the app-transport capability, and for a member from send_ms on in one
  * without link-times, for a write_filter in one without link-write-filter and
  * for a max_links in one without link-capacity; Z_EINVAL for a locator that is
  * empty or not UTF-8, a width, carrier, crossing or write_filter code no
  * constant names, a max_links past 65535, an
  * initial_sn_stated or first_open_stated byte other than false or true, a
- * first_open_ms without it, a reserved byte set, a retry_most_ms with no
+ * first_open_ms without it, a retry_most_ms with no
  * retry_ms, and an origin past the ring of the width the
  * same statement states; ZEXT_ERR_POLICY_OFF for a width the build's
  * sn-resolution domain leaves out, and a crossing its crossing-links domain
@@ -765,12 +772,13 @@ typedef struct zext_path_tasks_t {
  * longer than 32 bytes, not UTF-8, holds a '/' or is "read" (the session's
  * own read task), a count of 0, an endpoint that is empty, not UTF-8, named
  * twice or bundled by another path, a struct_size under either struct, a
- * reserved byte set, a dispatch_bytes without receive, a dispatch_events,
+ * dispatch_bytes without receive, a dispatch_events,
  * dispatch_callbacks or dispatch_overload other than its default without
  * dispatch_bytes, a dispatch_overload no constant names, a dispatch_events
  * past the build's DELIVERY_LANE_EVENTS, and every refusal
  * zext_config_set_link_settings answers for settings; ZEXT_ERR_POLICY_OFF as
- * it answers; ZEXT_ERR_UNSUPPORTED for a dispatch task in a build without
+ * it answers; ZEXT_ERR_UNSUPPORTED for a reserved byte set, for a dispatch task
+ * in a build without
  * link-dispatch, and a receive or a lease task in a build without link-tasks;
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for the path. A
  * refused call leaves the config as it was, the earlier path of the name
@@ -830,8 +838,9 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * struct_size first, and zero is every member's default: the session's
  * loopback, every member MAX_GROUP_MEMBERS admits, and the session's multicast
  * batch (PICO_MULTICAST_BATCH_BYTES). members is 1 to MAX_GROUP_MEMBERS: a
- * Join past it is turned away. batch_bytes is 64 to the session's multicast
- * batch: the batch the group's Join advertises and its sends fill. */
+ * Join past it is turned away. It caps the group for good, and max_members of
+ * the group's link settings holds fewer under it, never more. batch_bytes is
+ * 64 to the session's multicast batch: the batch the group's Join advertises and its sends fill. */
 typedef struct zext_group_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -867,9 +876,10 @@ ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options
  * no group or no interface to join it on ("udp/224.0.0.225:7447" without
  * "#iface=eth0"; "#iface=auto" may leave it to the library, config.h), one past MAX_GROUP_ENDPOINT_LEN, an id outside the
  * name rule, a loopback code no constant names, a member cap past
- * MAX_GROUP_MEMBERS, a batch of 1 to 63 bytes and a reserved byte set;
- * ZEXT_ERR_UNSUPPORTED for a longer struct_size with a byte set past this
- * library's; ZEXT_ERR_CONFIG_FAILED_INSERT when the config holds as many
+ * MAX_GROUP_MEMBERS and a batch of 1 to 63 bytes;
+ * ZEXT_ERR_UNSUPPORTED for a reserved byte set and for a longer struct_size
+ * with a byte set past this library's;
+ * ZEXT_ERR_CONFIG_FAILED_INSERT when the config holds as many
  * rows as the build's MAX_SESSION_GROUPS and id replaces none, or the heap has
  * no room for the row. A refused call leaves
  * the config as it was.
@@ -1039,9 +1049,11 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * dropped for want of room or for another send that waits for that room first,
  * one sent in fragments once, and each piece of a message put in pieces, a
  * network message of its own. A put that may be dropped and that another link
- * took answers as sent, and so does one of a peer that no link took, unless its
- * peer-drop-told policy is on (ZEXT_SEND_DROPPED, zext/publication.h): this
- * count, and the write's own report, tell of a link that did not take it. A put or a delete that may not be dropped, refused its caller for want of
+ * took answers as sent, and so does one of a peer that no link took, where a link
+ * was there for it and its peer-drop-told policy is off (ZEXT_SEND_DROPPED,
+ * zext/publication.h): this count, and the write's own report, tell of a link
+ * that did not take it. A put,
+ * a delete or a get that may not be dropped, refused its caller for want of
  * room, is counted on each link that had none where another link or a group took
  * it, and on none where neither did: it is its caller's still. A reply refused
  * for want of room is counted as its answer ends, or its

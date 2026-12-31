@@ -108,7 +108,7 @@ fn laid_link_places(plan: &ArenaPlan) -> usize {
 }
 
 /// How many receive buffers `plan`'s links hold at most: the row of the pool the arena lends.
-#[cfg(feature = "listen")]
+#[cfg(any(feature = "listen", all(feature = "host-pages", wz_face_spans)))]
 fn link_receive_buffers(plan: &ArenaPlan) -> usize {
     #[cfg(wz_links_lent)]
     {
@@ -609,9 +609,9 @@ fn a_users_extension_widens_the_buffers_of_a_session_that_presents_it() {
     use wz_session_core::handshake_bound::HANDSHAKE_MESSAGE_MAX_BYTES;
 
     let presenting = |user: usize, config: crate::tests::Stated| {
-        config.with(|config| CoopConfig {
+        config.asking(|asks| crate::OpenAsks {
             usrpwd: Some(SessionUsrPwd::default().presenting(vec![b'u'; user], b"secret".to_vec())),
-            ..config
+            ..asks
         })
     };
     let widest = |user: usize| {
@@ -650,18 +650,18 @@ fn a_users_extension_widens_the_buffers_of_a_session_that_presents_it() {
 
     let region = dialer_region(crate::arena::HeldPlaces::NONE);
     assert_eq!(
-        region.admit_credentials(&dialer_client(1)),
+        region.admit_credentials(&dialer_client(1).asks),
         Ok(()),
         "CONTROL: no user"
     );
     assert!(room_for_message(widest(300)) <= usize::from(dialer_client(1).batch_size));
     assert_eq!(
-        region.admit_credentials(&presenting(300, dialer_client(1))),
+        region.admit_credentials(&presenting(300, dialer_client(1)).asks),
         Ok(())
     );
     assert!(room_for_message(widest(900)) > usize::from(dialer_client(1).batch_size));
     assert_eq!(
-        region.admit_credentials(&presenting(900, dialer_client(1))),
+        region.admit_credentials(&presenting(900, dialer_client(1)).asks),
         Err(ArenaRefused::Limit {
             limit: ArenaLimit::ShapeDiffersFromBuild,
             why: UnlentRows::NoCeiling,
@@ -4187,10 +4187,7 @@ fn an_open_refused_at_its_drawn_zid_takes_no_memory() {
         let refused = sim
             .try_open_made_in(
                 Dry,
-                client_config().with(|config| CoopConfig {
-                    zid: None,
-                    ..config
-                }),
+                client_config().asking(|asks| crate::OpenAsks { zid: None, ..asks }),
                 policy,
                 OpenStorage {
                     memory: AnyMemory::of(recorded),
@@ -4248,10 +4245,7 @@ fn an_open_refuses_its_zid_before_its_memory_and_its_texts() {
             sim.try_open_made_in(
                 Dry,
                 client_config()
-                    .with(|config| CoopConfig {
-                        zid: None,
-                        ..config
-                    })
+                    .asking(|asks| crate::OpenAsks { zid: None, ..asks })
                     .dial(vec![long.clone()]),
                 policy,
                 OpenStorage {
@@ -5672,9 +5666,9 @@ fn a_plan_leaves_the_caches_memory_past_its_first_pages_waiting() {
     assert_eq!(waits(1632).1, None);
 }
 
-/// A plan leaves every place of each of the ABI's tables waiting, named by where the table's first
-/// place lies past its links, or by where its places end where they are lent from the last down, and of
-/// the bytes the ABI's row says, and none of a table of no place. Turned red by a table committed whole
+/// A plan leaves every place of each of the ABI's tables waiting, named by where the table's lowest
+/// place lies, past its links or before them where the places are lent from the last down, and of the
+/// bytes the ABI's row says, and none of a table of no place. Turned red by a table committed whole
 /// at the open, by one said to start on its links or to end past them, or by the bytes of a place read
 /// of another row.
 #[cfg(all(feature = "advanced", wz_rows_late))]
@@ -5712,7 +5706,7 @@ fn a_plan_leaves_the_places_of_the_abis_tables_waiting() {
     let first = |at: usize| slots(at + LentByteCells::links_bytes(3), 9_000, 3);
     let (at, tables) = waits(20, 3);
     let second = (at + LentByteCells::links_bytes(3) + 3 * 9_000).next_multiple_of(16);
-    assert_eq!(tables, [first(at), slots(second + 20 * 280, 280, 20)]);
+    assert_eq!(tables, [first(at), slots(second, 280, 20)]);
     let (at, tables) = waits(0, 3);
     assert_eq!(tables, [first(at), None]);
 }

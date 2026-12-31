@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! How a session holds the endpoints it dials (`CoopConfig::dial_set`): as alternatives, the
+//! How a session holds the endpoints it dials (`OpenAsks::dial_set`): as alternatives, the
 //! first that answers its dial role's link, or each as a peer of its own, the others dialled once
 //! as faces beside the dial role's once its link is up (`DialSet::Every`).
 //!
@@ -34,10 +34,10 @@ const SECOND_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0,
 fn both(sim: &Sim, dial_set: DialSet) -> crate::tests::Stated {
     sim.config()
         .with(|config| CoopConfig {
-            dial_set,
             whatami: WhatAmI::Peer,
             ..config
         })
+        .asking(|asks| crate::OpenAsks { dial_set, ..asks })
         .dial(vec![
             format!("udp/{STAND_IN_AT}"),
             format!("udp/{SECOND_AT}"),
@@ -211,10 +211,13 @@ fn an_endpoint_refused_at_once_leaves_its_place_to_the_next() {
         let config = sim
             .config()
             .with(|config| CoopConfig {
-                dial_set: DialSet::Every,
                 whatami: WhatAmI::Peer,
                 max_faces: 1,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                dial_set: DialSet::Every,
+                ..asks
             })
             .dial(vec![
                 format!("udp/{STAND_IN_AT}"),
@@ -246,10 +249,13 @@ fn an_endpoint_given_its_place_once_is_not_dialled_again_when_a_place_comes_free
         let config = sim
             .config()
             .with(|config| CoopConfig {
-                dial_set: DialSet::Every,
                 whatami: WhatAmI::Peer,
                 max_faces: 1,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                dial_set: DialSet::Every,
+                ..asks
             })
             .dial(vec![
                 format!("udp/{STAND_IN_AT}"),
@@ -297,9 +303,12 @@ fn an_endpoint_that_refuses_its_dial_is_passed_over_and_the_open_goes_on() {
     let engine = open_with(
         config(&router)
             .with(|config| CoopConfig {
-                dial_set: DialSet::Every,
                 whatami: WhatAmI::Peer,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                dial_set: DialSet::Every,
+                ..asks
             })
             .dial(vec![
                 format!("tcp/127.0.0.1:{}", refused.port),
@@ -335,13 +344,16 @@ fn an_endpoint_refused_late_holds_the_open_for_two_refusals() {
         let engine = sim.open_dialling(
             sim.config()
                 .with(|config| CoopConfig {
-                    dial_set: DialSet::Every,
                     persistence: OpenPersistence {
                         connect: OpenRetry::For { ms: LATE_RETRY_MS },
                         ..OpenPersistence::default()
                     },
                     whatami: WhatAmI::Peer,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    dial_set: DialSet::Every,
+                    ..asks
                 })
                 .dial(vec![
                     format!("udp/{SECOND_AT}"),
@@ -421,10 +433,13 @@ fn listening_peer(
 ) -> crate::tests::Stated {
     config(router)
         .with(|config| CoopConfig {
-            dial_set: DialSet::Every,
             persistence,
             whatami: WhatAmI::Peer,
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            dial_set: DialSet::Every,
+            ..asks
         })
         .dial(vec![endpoint])
         .listen(vec!["tcp/127.0.0.1:0".to_owned()])
@@ -501,13 +516,16 @@ fn a_required_endpoint_dialled_beside_the_dial_role_that_refuses_fails_the_open(
         open_with_result(
             config(&router)
                 .with(|config| CoopConfig {
-                    dial_set: DialSet::Every,
                     persistence: OpenPersistence {
                         connect_required: true,
                         ..OpenPersistence::default()
                     },
                     whatami: WhatAmI::Peer,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    dial_set: DialSet::Every,
+                    ..asks
                 })
                 .dial(vec![
                     format!("tcp/127.0.0.1:{}", refused.port),
@@ -531,7 +549,6 @@ fn an_endpoint_dialled_beside_is_dialled_again_while_the_retry_lasts() {
     let config = |router: &Router, connect| {
         super::config(router)
             .with(|config| CoopConfig {
-                dial_set: DialSet::Every,
                 persistence: OpenPersistence {
                     connect,
                     connect_required: true,
@@ -540,6 +557,10 @@ fn an_endpoint_dialled_beside_is_dialled_again_while_the_retry_lasts() {
                 whatami: WhatAmI::Peer,
                 open_timeout_ms: 300,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                dial_set: DialSet::Every,
+                ..asks
             })
             .dial(vec![router.endpoint(), format!("udp/127.0.0.1:{late}")])
     };
@@ -666,7 +687,6 @@ impl Lists {
         let config = sim
             .config()
             .with(|config| CoopConfig {
-                dial_set,
                 whatami,
                 open_timeout_ms: 50,
                 persistence: OpenPersistence {
@@ -675,6 +695,7 @@ impl Lists {
                 },
                 ..config
             })
+            .asking(|asks| crate::OpenAsks { dial_set, ..asks })
             .with(stated)
             .dial(to);
         #[cfg_attr(not(feature = "connect-holds-endpoint"), allow(unused_mut))]
@@ -1097,7 +1118,6 @@ fn an_open_that_fails_beside_a_link_waits_for_no_end_of_its_node() {
         let config = sim
             .config()
             .with(|config| CoopConfig {
-                dial_set: DialSet::Every,
                 whatami: WhatAmI::Peer,
                 open_timeout_ms: OPEN_MS,
                 persistence: OpenPersistence {
@@ -1106,6 +1126,10 @@ fn an_open_that_fails_beside_a_link_waits_for_no_end_of_its_node() {
                     ..config.persistence
                 },
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                dial_set: DialSet::Every,
+                ..asks
             })
             .dial(to);
         let (opened, ms) = opened_over_tcp(&sim, config);
@@ -1159,7 +1183,6 @@ fn a_node_behind_endpoints_that_say_nothing_is_linked_within_their_timeouts() {
         let config = sim
             .config()
             .with(|config| CoopConfig {
-                dial_set: DialSet::FirstAnswering,
                 whatami: WhatAmI::Client,
                 wire_dialect: wz_session_core::wire_dialect::WireDialect::Pico,
                 open_timeout_ms: 10_000,
@@ -1168,6 +1191,10 @@ fn a_node_behind_endpoints_that_say_nothing_is_linked_within_their_timeouts() {
                     ..config.persistence
                 },
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                dial_set: DialSet::FirstAnswering,
+                ..asks
             })
             .dial(to);
         let (opened, ms) = opened_over_tcp(&sim, config);
@@ -1215,7 +1242,6 @@ fn a_node_that_listens_after_the_connect_timeout_is_linked_by_a_peer_that_opened
         let config = sim
             .config()
             .with(|config| CoopConfig {
-                dial_set: DialSet::Every,
                 whatami: WhatAmI::Peer,
                 wire_dialect: wz_session_core::wire_dialect::WireDialect::Pico,
                 open_timeout_ms: 10_000,
@@ -1225,6 +1251,10 @@ fn a_node_that_listens_after_the_connect_timeout_is_linked_by_a_peer_that_opened
                     ..config.persistence
                 },
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                dial_set: DialSet::Every,
+                ..asks
             })
             .dial(to);
         let config = if matches!(peer, Peer::Listens | Peer::Requires) {

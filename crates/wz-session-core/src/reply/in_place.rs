@@ -369,7 +369,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         reach: Reach,
     ) -> Result<(), OwedToProjection> {
         let mut room = ReplyRoom::default();
-        if let Some(reply) = lent_reply(response, spaces, &mut room)? {
+        if let Some(reply) = lent_reply(response, None, spaces, &mut room)? {
             self.fire_to(&reply.record(), reach);
         }
         Ok(())
@@ -492,19 +492,26 @@ pub fn lend_response<'r, 'f: 'r, PS: Storage, OS: Storage>(
         return Ok(None);
     }
     match record.response_read() {
-        Some(read) => lent_reply(read, spaces, room),
+        Some(read) => lent_reply(read, record.reply_name(), spaces, room),
         None => Ok(None),
     }
 }
 
-/// [`lend_response`] of the Response read as `response`.
+/// [`lend_response`] of the Response read as `response`, under `name` where its reader holds its key
+/// whole ([`InPlaceRecord::under_key`]).
 fn lent_reply<'r, 'f: 'r, PS: Storage, OS: Storage>(
     response: &ResponseRead<'f>,
+    name: Option<&'f str>,
     spaces: MappingSpaces<'r, PS, OS>,
     room: &'r mut ReplyRoom,
 ) -> LentResponse<'r> {
     match ReplyAsk::of(response) {
-        Ok(Some(ask)) => ask.lent(spaces, room),
+        Ok(Some(mut ask)) => {
+            if let Some(name) = name {
+                ask.key = ViewedParts::whole(name);
+            }
+            ask.lent(spaces, room)
+        }
         Ok(None) => Ok(None),
         Err(OwedToProjection) => not_lent(),
     }
@@ -744,6 +751,48 @@ mod tests {
             ),
             Ok(None)
         ));
+    }
+
+    /// A Response lent by its view under the whole key its reader holds is the reply its gets are
+    /// handed on that key, whatever the key's length, its body the one it came with; and its record
+    /// says that key as its own. Turned red by a lend that reads the key off the view.
+    #[test]
+    fn a_reply_lent_by_its_view_is_lent_under_the_key_its_reader_holds() {
+        let wholes = [8, crate::caps::MAX_KEYEXPR_BYTES + 1, 5_000].map(|len| "k".repeat(len));
+        let sent = ResponseReplyBuilder::new(
+            RID,
+            crate::wire_key::WireKey::from_parts(77, Some("/end")).expect("a key"),
+            b"said",
+        )
+        .build()
+        .expect("build");
+        let wire = sent
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec();
+        let decoded = read_of(&wire);
+        let peer = peer();
+        for whole in &wholes {
+            let mut hands = 0;
+            let named = lent_record(&decoded).under_key(whole, &mut |record| {
+                hands += 1;
+                let parts = record.response_key().expect("a Response has a key");
+                assert_eq!((parts.id, parts.suffix), (0, Some(whole.as_str())));
+                assert_eq!(record.response_id(), Some(RID));
+                let mut room = ReplyRoom::default();
+                let spaces = MappingSpaces::from(&peer);
+                let Ok(Some(reply)) = lend_response(record, spaces, &mut room, false) else {
+                    panic!("a reply on a key said whole is lent");
+                };
+                let (mut registry, log) = recording();
+                assert_eq!(registry.dispatch_borrowed(&reply.record()), 1);
+                let seen = log.lock().expect("not poisoned");
+                assert_eq!(seen[0].keyexpr, *whole);
+                assert_eq!(seen[0].payload, b"said");
+            });
+            assert!(named);
+            assert_eq!(hands, 1);
+        }
     }
 
     /// A Response of a body tag no arm names is handed to no get, by its view and by what it says
