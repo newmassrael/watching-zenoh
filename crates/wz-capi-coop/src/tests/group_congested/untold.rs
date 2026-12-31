@@ -552,6 +552,7 @@ fn a_close_waits_for_the_room_the_programs_stack_makes_for_its_group() {
 #[test]
 fn an_asks_end_the_full_socket_refuses_is_told_within_the_rows_tick() {
     use std::sync::atomic::Ordering::SeqCst;
+    use wz_capi_port::group::GroupDeclarations;
     use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
     use wz_runtime_coop::ClockSource;
     use wz_session_core::app_link_table::ProgramEvent;
@@ -564,7 +565,12 @@ fn an_asks_end_the_full_socket_refuses_is_told_within_the_rows_tick() {
     const STEP_MS: u64 = 10;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (socket, transport, member) = super::open_on_program_socket(&sim, false);
+        // The members are asked what a publisher's filter counts in this dialect alone.
+        let mut config =
+            super::super::group_stack::member_config(1, super::super::group_stack::GROUP);
+        config.groups[0].declarations = GroupDeclarations::Mapped;
+        let (socket, transport, member) =
+            super::open_on_program_socket_of(&sim, false, config, |_, _| {});
         let step = || {
             for _ in 0..8 {
                 SessionDrive::step_once(&*member, 0).expect("the session steps");

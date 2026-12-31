@@ -6861,7 +6861,7 @@ mod alive {
     /// that JOIN, whether or not the number that states says it sent something meanwhile, and is asked for
     /// its tokens till it ends its answer (`docs/group-token-knowledge.md`, rows 2 and 10). Where it took
     /// the token back unheard and holds another, its answer has the first told gone and the second told
-    /// alive (row 7). One of another life begins, and says its own: no token that stands is asked for
+    /// alive (row 7); where the word that took it back was read ahead of that JOIN, it is told no more. One of another life begins, and says its own: no token that stands is asked for
     /// (rule 6). The one it takes back right behind that JOIN is
     /// told gone again. The CONTROLs are the token told alive, then gone. Turned red by a loss's tokens
     /// told again of another life (`DirectSink::name_as_beside`), by ones told again only as the member
@@ -6879,7 +6879,7 @@ mod alive {
             /// It took its token back as it woke, right behind the JOIN it is met by.
             BackBehindTheJoin,
             /// It took its token back ahead of that JOIN: the datagram was dropped on the way, or lies in
-            /// the socket and is read of a member that is let go of.
+            /// the socket and is read of a member that is let go of, whose words are kept for its JOIN.
             BackAndDropped,
             BackAndUnread,
             /// It is another life of the node, which numbers what it sends from the first again.
@@ -6931,8 +6931,9 @@ mod alive {
                 hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
                 turns.for_ms(4 * crate::tests::group_stack::TURN_MS);
                 let goes_on = sent != Sent::AnotherLife;
+                let stands = goes_on && sent != Sent::BackAndUnread;
                 let told = [(Put, SHARED.to_owned())];
-                let told: &[_] = if goes_on { &told } else { &[] };
+                let told: &[_] = if stands { &told } else { &[] };
                 assert_eq!(taken(&heard), told, "with the JOIN, {case}");
                 if sent == Sent::BackBehindTheJoin {
                     hand_in(&network, 1, MEMBER, &back(1));
@@ -6968,8 +6969,8 @@ mod alive {
                 let told = [(Put, OF_TWO.to_owned()), (Delete, SHARED.to_owned())];
                 let told = match sent {
                     Sent::Nothing | Sent::BackBehindTheJoin => &told[..0],
-                    Sent::AnotherLife => &told[..1],
-                    Sent::BackAndDropped | Sent::BackAndUnread => &told[..],
+                    Sent::AnotherLife | Sent::BackAndUnread => &told[..1],
+                    Sent::BackAndDropped => &told[..],
                 };
                 assert_eq!(taken(&heard), told, "by its word, {case}");
 
@@ -7491,8 +7492,8 @@ mod alive {
     /// and each token is told once and never gone, for longer than its lease. The CONTROL is another
     /// member's token on the same key, told for itself. Turned red by a member met at another
     /// address whose token is told for itself (`pinned::said_by_node`), or by its tokens
-    /// asked for as it is met (`NodeDebt::moved`), which would have it open anew again where two
-    /// others' tokens have one id. Run under each seed of `SEEDS`.
+    /// asked for as it begins (`docs/group-token-knowledge.md`, rule 6), which would have it open anew again
+    /// where two others' tokens have one id. Run under each seed of `SEEDS`.
     #[test]
     fn a_member_that_opens_its_transport_anew_has_its_tokens_told_once() {
         use LivelinessSampleKind::Put;
@@ -7506,16 +7507,14 @@ mod alive {
                 .expect("the member joins");
             let (_subscriber, heard) = subscribe(&session, "demo/alive/**", true);
             turns.for_ms(50);
+            let own = token_asks_of(&network, 1);
+            assert_eq!(own.len(), 1, "CONTROL: the subscriber's");
             for nth in 0..7 {
                 opens_anew(&network, MEMBER, nth, &[(4, SHARED)]);
                 turns.for_ms(2_500);
             }
             assert_eq!(taken(&heard), [(Put, SHARED.to_owned())]);
-            assert_eq!(
-                token_asks_of(&network, 1),
-                [] as [u64; 0],
-                "asked for none it says"
-            );
+            assert_eq!(token_asks_of(&network, 1), own, "asked for none it says");
             opens_anew(&network, ANOTHER, 0, &[(4, SHARED)]);
             turns.for_ms(50);
             assert_eq!(taken(&heard), [(Put, SHARED.to_owned())], "CONTROL");
@@ -7607,9 +7606,9 @@ mod alive {
     }
 
     /// What a member did not say again as it opened its transport anew is told gone by a lease after the
-    /// address it said it at ended, and nothing else of it, whether or not it answers what it is asked:
-    /// the group is asked for no token that stands. What it did say again stands until the
-    /// member goes. The CONTROLs are nothing told gone while the address it left is within
+    /// address it said it at ended, and nothing else of it, whether or not it answers what it is asked
+    /// (`docs/group-token-knowledge.md`, row 11): the group is asked for no token that stands, as each thing
+    /// it said since it began was heard (rule 6). What it did say again stands until the member goes. The CONTROLs are nothing told gone while the address it left is within
     /// its lease, and what stands told gone at last. Turned red by what a member declared taken for
     /// said at each of its addresses (`DirectSink::end_former_tokens`), or by what it said at the one it
     /// left told gone with it (`DirectSink::retract_member`). Run under each seed of `SEEDS`.
@@ -7628,6 +7627,8 @@ mod alive {
                     .expect("the member joins");
                 let (_subscriber, heard) = subscribe(&session, "demo/alive/**", true);
                 turns.for_ms(50);
+                let own = token_asks_of(&network, 1);
+                assert_eq!(own.len(), 1, "CONTROL: the subscriber's");
                 opens_anew(&network, MEMBER, 0, &[(4, SHARED), (5, OF_TWO)]);
                 turns.for_ms(JOIN_MS);
                 assert_eq!(
@@ -7655,7 +7656,7 @@ mod alive {
                     turns.for_ms(JOIN_MS);
                 }
                 assert_eq!(taken(&heard), [(Delete, OF_TWO.to_owned())], "{answers}");
-                assert_eq!(token_asks_of(&network, 1), [] as [u64; 0], "{answers}");
+                assert_eq!(token_asks_of(&network, 1), own, "{answers}");
                 turns.for_ms(8 * JOIN_MS);
                 let gone = [(Delete, SHARED.to_owned())];
                 assert_eq!(taken(&heard), gone, "CONTROL: {answers}");
@@ -7827,10 +7828,11 @@ mod alive {
     }
 
     /// The ask of a member heard again is one datagram, which the group may lose: it is asked for
-    /// again at a JOIN of the member's until it answers, and its token is told alive once. The
-    /// CONTROL is the return with nothing told while the member hears nothing. Turned red by a
-    /// return asked for once (`MulticastDispatcher::asks_returned`), or by a repeated answer told
-    /// again. Run under each seed of `SEEDS`.
+    /// again at a JOIN of the member's until it answers, and no more. Its token is told alive once, as
+    /// the member is back in the life it was in, and waits for no answer
+    /// (`docs/group-token-knowledge.md`, rows 2 and 10). The CONTROL is the ask made while the member hears
+    /// nothing. Turned red by a return asked for once (`MulticastDispatcher::asks_returned`), or by an
+    /// answer whose tokens are told again. Run under each seed of `SEEDS`.
     #[test]
     fn a_member_heard_again_that_missed_the_ask_is_asked_again() {
         use LivelinessSampleKind::{Delete, Put};
@@ -7852,15 +7854,15 @@ mod alive {
             turns.for_ms(300);
             let asked = asks_of(&network, 1, true).len();
             assert!(asked > before, "CONTROL: asked for");
-            assert_eq!(taken(&heard), [], "CONTROL: and answered by nobody");
-            network.unheard.lock().unwrap().clear();
-            turns.until("the token of the member asked again", || {
-                !heard.lock().unwrap().is_empty()
+            assert_eq!(taken(&heard), [(Put, OF_TWO.to_owned())], "as it is back");
+            turns.until("the ask made again, unanswered", || {
+                asks_of(&network, 1, true).len() > asked
             });
-            turns.for_ms(200);
+            network.unheard.lock().unwrap().clear();
+            turns.for_ms(3_000);
             let asked = asks_of(&network, 1, true).len();
             turns.for_ms(3_000);
-            assert_eq!(taken(&heard), [(Put, OF_TWO.to_owned())]);
+            assert_eq!(taken(&heard), [], "told once");
             assert_eq!(
                 asks_of(&network, 1, true).len(),
                 asked,

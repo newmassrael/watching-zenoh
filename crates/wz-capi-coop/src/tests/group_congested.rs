@@ -1145,10 +1145,25 @@ fn open_on_program_socket_under(
     holds: bool,
     select: impl FnOnce(&mut wz_session_core::limits::SessionLimits, &mut SessionPolicy),
 ) -> OnProgramSocket {
+    let config = super::group_stack::member_config(1, super::group_stack::GROUP);
+    open_on_program_socket_of(sim, holds, config, select)
+}
+
+/// [`open_on_program_socket_under`], of a member of `config`.
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "transport-stats", feature = "liveliness")
+))]
+fn open_on_program_socket_of(
+    sim: &Sim,
+    holds: bool,
+    mut config: crate::tests::Stated,
+    select: impl FnOnce(&mut wz_session_core::limits::SessionLimits, &mut SessionPolicy),
+) -> OnProgramSocket {
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
-    use super::group_stack::{member_config, GROUP};
+    use super::group_stack::GROUP;
     use crate::tests::app_links;
     use wz_session_core::app_link_table::{
         AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -1192,7 +1207,6 @@ fn open_on_program_socket_under(
     let socket = Arc::<ProgramSocket>::default();
     let transport =
         AppTransport::over_port(AppLinkTable::new(), Filling(Arc::clone(&socket)), None);
-    let mut config = member_config(1, GROUP);
     config.groups[0].profile.join_interval_ms = 60_000;
     let mut policy = crate::engine::resolve_policy(&config);
     #[cfg(feature = "multicast-send-hold")]
