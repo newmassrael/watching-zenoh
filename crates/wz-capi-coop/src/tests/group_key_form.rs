@@ -842,7 +842,7 @@ fn beacon_past(member: u8, list: Option<u64>, sent: [u64; 2]) -> Vec<u8> {
     let mut out = [0; JOIN_MAX_BYTES];
     let len = encode_join_saying(
         &params,
-        &MulticastTxConduits::new(mask),
+        &tx,
         &JoinSays {
             list,
             ..JoinSays::default()
@@ -1140,7 +1140,7 @@ fn heard_unstated(seed: u64, before: Before) -> Vec<(&'static str, String)> {
 /// they say is counted. Turned red by a reading that asks for the form
 /// (`MulticastDispatcher::member_sender`), by one that goes on past the declaration or the loss or ends at
 /// an entity (`PeerList::is_read`), by any key declared read as one that shows no list (`Evidence::of`),
-/// by an ask for anything but the keys (`GroupFace::asks_keyexprs`), by its answer taken for nothing
+/// by an ask for anything but the keys (`MulticastDispatcher::asks_keys`), by its answer taken for nothing
 /// (`PeerList::heard_whole`), or by a member told of more than once (`PeerList::drops_number`).
 #[test]
 fn a_session_that_states_no_form_reads_a_member_by_the_list_it_holds() {

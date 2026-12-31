@@ -1036,27 +1036,16 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         cfg!(wz_hears_lists) && self.key_list.is_some() && slot.list.is_doubted()
     }
 
-    /// Whether those of the member of the tag `sender` do.
-    #[cfg(feature = "group-key-form")]
-    pub fn doubts_numbers(&self, sender: u64) -> bool {
-        let slot = (self.row_tagged(sender)).and_then(|row| self.peers.get(row));
-        slot.is_some_and(|slot| self.doubts(slot))
-    }
-
     /// What the node of the tag `sender` said by the number of a key it is not known to have said was
-    /// dropped, at `now_ms`: it is to be asked where nothing shows whose its numbers are. The log is told,
-    /// once in the member's life, of one that says no list, as nothing it is sent tells its deployment why
-    /// it goes unheard.
+    /// dropped. The log is told, once in the member's life, of one that says no list, as nothing it is sent
+    /// tells its deployment why it goes unheard.
     #[cfg(feature = "group-key-form")]
     #[cold]
-    pub fn number_unread(&self, sender: u64, now_ms: u64) {
+    pub fn number_unread(&self, sender: u64) {
         let Some(slot) = (self.row_tagged(sender)).and_then(|row| self.peers.get(row)) else {
             return;
         };
         let first = slot.list.drops_number();
-        // Where nothing shows whose its numbers are the machine is to be told (row 12), by an event the
-        // chart does not have yet.
-        let _ = (now_ms, self.doubts(slot));
         if let Some(src) = slot.src.filter(|_| first) {
             crate::diag_warn!(
                 "group member {src}: node {} sends by a number it names a key by in this node's list \
@@ -1805,13 +1794,13 @@ mod tests {
         assert_eq!((d.active_peers(), d.members_met()), (2, 1));
         assert_eq!((d.sender_at(0), d.sender_at(1)), (tag, tag));
         // What it names by number at one is no name at the other.
-        let senders = [0, 1].map(|row| d.member_sender(row).expect("kept apart"));
+        let senders = [0, 1].map(|row| d.member_sender(row, true).expect("kept apart"));
         let ids = senders.map(|sender| crate::wire_id::sender_entity_id(sender, 7));
         assert_eq!(ids[0], crate::wire_id::sender_entity_id(tag, 7));
         assert_ne!(ids[0], ids[1]);
         assert_eq!(d.row_tagged(tag), Some(1), "met there last");
         let since = crate::wire_id::MET_ELSEWHERE_SINCE;
-        let from = |row| d.member_sender(row).map(|sender| sender & since != 0);
+        let from = |row| d.member_sender(row, true).map(|sender| sender & since != 0);
         assert_eq!((from(0), from(1)), (Some(true), Some(false)));
 
         let one = d.close_by_src(SRC_B, 1_000).expect("it stood there");

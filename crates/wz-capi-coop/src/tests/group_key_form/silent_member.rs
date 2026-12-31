@@ -246,7 +246,7 @@ impl<'w> Silent<'w> {
 /// kind of those asks or the other, and however many of its answers were lost; its best-effort values from
 /// its next reliable one on, and through any loss after that. Until then each value is counted, for good
 /// where every answer is lost. Turned red by an ask that such a node ends no answer to
-/// (`MulticastDispatcher::asks_keys_ahead`), by a value read ahead of the answer (`PeerList::is_read`),
+/// (`MulticastDispatcher::asks_keys_of_all`), by a value read ahead of the answer (`PeerList::is_read`),
 /// or by one that is neither handed on nor counted.
 #[test]
 fn a_member_that_names_by_the_list_is_heard_past_an_answer_with_no_key() {

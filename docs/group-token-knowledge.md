@@ -27,9 +27,9 @@ What happens, and what is done with the rows of the member it is of.
 | 7 | An answer to the last ask ends, known to be whole | What it was asked for and did not say is told gone |
 | 8 | An answer to the last ask ends, not known to be whole | Nothing is told gone; the ask is over |
 | 9 | An answer to another ask ends | Nothing |
-| 10 | The time to answer is over | The group is asked again, at one, three and nine eighths of the member's lease past the first ask, and then no more till the next hole or the next word of row 12; a member known to answer whole is asked on, as each such time begins anew |
+| 10 | The time to answer is over | The group is asked again, at one, three and nine eighths of the member's lease past the first ask, and then no more till the next hole; a member known to answer whole is asked on, as each such time begins anew |
 | 11 | The time an earlier life had is over | What that life said and this one did not is told gone |
-| 12 | The member names a key by a number of this session's list, and nothing shows that it holds the list | That word is dropped and counted, and the member is to be asked for, its keys ahead of all. By a token declared or taken back so none is confirmed any more, as in row 1; by any other word no row changes |
+| 12 | The member names a key by a number of this session's list, and nothing shows that it holds the list | That word is dropped and counted, and the ask rows 1 to 3 have made of the member is for its keys too. By something declared or taken back so none is confirmed any more, as in row 1; by a value no row changes |
 
 One node may stand at two addresses. The end of one of them is no end of the node: what it declared
 stays, and is asked for as row 1 has it. It is told gone with the last address. Where the node may have

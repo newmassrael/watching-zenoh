@@ -3267,7 +3267,7 @@ impl<
             return GroupAsked::Denied;
         }
         let ask = |message: &OutboundMessage<'_>| push.push(message, room);
-        push.ask_tokens_on((u64::from(id), keyexpr), Beside::default(), &ask)
+        push.ask_tokens_on((u64::from(id), keyexpr), (None, None), &ask)
             .map_or(GroupAsked::Unwritten, GroupAsked::of)
     }
 
@@ -3797,7 +3797,7 @@ impl<
     #[cold]
     pub(super) fn number_unread(&self, sender: u64) {
         if let Some(table) = self.table() {
-            table.number_unread(sender, table.heard_ms(sender));
+            table.number_unread(sender);
         }
     }
 
@@ -7275,19 +7275,13 @@ impl<
         self.asks_table(|table| table.word_end(sender, table.heard_ms(sender)))
     }
 
-    /// The same as it declared something by the number of a key it was not heard to say, a `token` or
-    /// another (`MulticastDispatcher::word_unread`), which is no loss of a member known to name keys by
-    /// another list, nor of one whose numbers go unread but for its tokens: the ask of
-    /// [`Self::number_unread`] is for all but those.
+    /// The same as it declared something by the number of a key it was not heard to say, which is no loss
+    /// of a member known to name keys by another list (`MulticastDispatcher::word_unread`).
     #[cold]
-    pub(super) fn word_unread(&self, sender: u64, token: bool) -> NodeDuties {
-        #[cfg(not(feature = "group-key-form"))]
-        let _ = token;
+    pub(super) fn word_unread(&self, sender: u64) -> NodeDuties {
         self.asks_table(|table| {
             #[cfg(feature = "group-key-form")]
-            if (table.row_tagged(sender)).is_some_and(|row| table.holds_another_list(row))
-                || !token && table.doubts_numbers(sender)
-            {
+            if (table.row_tagged(sender)).is_some_and(|row| table.holds_another_list(row)) {
                 return NodeDuties::NONE;
             }
             table.word_unread(sender, table.heard_ms(sender))
@@ -9025,7 +9019,7 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
                 return true;
             }
             let sent =
-                (push.ask_tokens_on((u64::from(id), key), Beside::default(), send)).map(found_room);
+                (push.ask_tokens_on((u64::from(id), key), (None, None), send)).map(found_room);
             // One that found no room is told again, and is none till then.
             if sent == Some(true) {
                 push.note_heeds(true);
