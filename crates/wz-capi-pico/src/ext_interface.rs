@@ -1639,7 +1639,8 @@ mod tests {
     }
 
     /// The facts say which of the two statements a put may carry the session keeps: a set of links
-    /// where its `entity-link-restriction` is on and the build has the sets, a retry where its
+    /// where its `entity-link-restriction` is on and the build has the doors that state one, whatever
+    /// else turned on the engine's numbering of links and the policy with it, a retry where its
     /// `publisher-admission-retry` is on and the engine carries one out, each by its own policy.
     /// Turned red by a fact read of the other's policy, by one written on for a policy that is off,
     /// or by a retry said to be kept by a build that carries none and has the policy on.
@@ -1659,8 +1660,11 @@ mod tests {
         use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
         use crate::session::z_session_loan;
         use crate::sim_world::World;
+        use wz_session_core::policy::EntityLinkRestriction;
+        use wz_session_core::policy_binding::PolicyValue;
 
         let sets = cfg!(feature = "switch-doors");
+        let policy_of_sets = EntityLinkRestriction::DOMAIN.contains(EntityLinkRestriction::On);
         let retries = cfg!(feature = "publish-retry") && wz_capi_coop::CARRIES_ADMISSION_RETRY;
         let value = |on| if on { c"on" } else { c"off" };
         for (links, retry) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -1676,8 +1680,8 @@ mod tests {
                         zext_config_set_policy(config, policy.as_ptr(), value(on).as_ptr())
                     })
                 };
-                // A build without the sets has no value of their policy to state.
-                let of_links = if sets {
+                // A build whose engine keeps no sets has no value of their policy to state.
+                let of_links = if policy_of_sets {
                     Z_OK
                 } else {
                     Z_ERR_CONFIG_INVALID_VALUE
