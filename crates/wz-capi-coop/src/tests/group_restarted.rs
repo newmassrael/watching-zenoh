@@ -1128,11 +1128,17 @@ fn a_token_declared_as_the_link_was_cut_is_told_beside_a_node_of_a_list() {
             let told = world.takes_told();
             assert!(one(&told, Put), "CONTROL: {case}: {told:?}");
 
+            let joins = world.network.joins_of(1);
             if down {
                 world.network.cut_off(1);
             }
             world.passes(CUT_MS);
             world.network.cut_off.lock().unwrap().clear();
+            let mut waits = 0..30_000;
+            while down && world.network.joins_of(1) == joins {
+                assert!(waits.next().is_some(), "CONTROL: {case}: joined again");
+                world.passes(1);
+            }
             let told = world.takes_told();
             assert!(one(&told, Delete), "CONTROL: {case}: {told:?}");
             // The declaration of its second token, unheard.
@@ -1145,10 +1151,9 @@ fn a_token_declared_as_the_link_was_cut_is_told_beside_a_node_of_a_list() {
                 .find_map(|(_, datagram)| super::group_wire::harms(datagram));
             assert_eq!(harmed, None, "{case}: the node of a list goes on");
             let told = world.takes_told();
-            // The session is back in its group by the node's second JOIN.
             let soon = |key: &str| {
                 let of: Vec<_> = told.iter().filter(|(.., of)| of == key).collect();
-                matches!(of[..], [(at, Put, _)] if *at <= JOIN_MS + SOON_MS)
+                matches!(of[..], [(at, Put, _)] if *at <= SOON_MS)
             };
             if !soon(OLD) || !soon(NEW) {
                 wrong.push(format!("{case}: {told:?}"));
