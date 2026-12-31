@@ -1729,6 +1729,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/member_row.rs` | S1 | |
 | `crates/wz-session-core/src/metadata.rs` | S3 | |
 | `crates/wz-session-core/src/member_life.rs` | S1 | |
+| `crates/wz-session-core/src/member_node.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_dispatch.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_join.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_member_scope.rs` | S1 | |

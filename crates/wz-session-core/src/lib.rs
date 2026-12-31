@@ -3428,6 +3428,10 @@ pub mod multicast_dispatch;
 #[cfg(feature = "session-multicast")]
 mod member_life;
 
+// The machine of a node of that table, and what it has the session do.
+#[cfg(feature = "session-multicast")]
+pub mod member_node;
+
 // What a session asks its group, written by one writer, and the number it asks for tokens by.
 #[cfg(feature = "session-multicast")]
 pub mod group_ask;
