@@ -1602,13 +1602,14 @@ fn a_token_said_behind_the_last_join_ends_with_its_life() {
     });
 }
 
-/// A node that ends without a word and is there again under its zid within its lease, with the token
-/// it held and one more, is told gone at neither, and each token alive once: it says the first by
-/// another id than before. The end of each is told once as it takes it back. Turned red by a token
-/// said by another id read as another of its key (`RemoteDeclPeer::heard_as`). Run under each seed of
-/// `SEEDS`.
+/// A node that ends without a word and starts again under its zid at its address within its lease, with
+/// the token it held and one more, has the first told gone, with the life that held it, and there
+/// again, and the other there, once each: it says the first by another id than before. The end of each
+/// is told once as it takes it back. Turned red by a life left to its lease (`GroupTx::begins`), or by a
+/// token said by another id read as another of its key (`RemoteDeclPeer::heard_as`). Run under each seed
+/// of `SEEDS`.
 #[test]
-fn a_node_that_opens_again_within_its_lease_holds_its_tokens_on() {
+fn a_node_that_opens_again_within_its_lease_has_its_tokens_told_again() {
     const JOIN_MS: u64 = 1_000;
     each_seed(|seed| {
         let turns = Turns::new(seed);
@@ -1634,12 +1635,14 @@ fn a_node_that_opens_again_within_its_lease_holds_its_tokens_on() {
             token.expect("the engine has liveliness").id
         });
         turns.for_ms(6 * JOIN_MS);
-        assert_eq!(of_each(), [[true], [true]], "past its lease");
+        let told_again = [&[true, false, true][..], &[true]];
+        assert_eq!(of_each(), told_again, "past its lease");
         for token in tokens {
             again.undeclare_entity(token);
         }
         turns.for_ms(JOIN_MS);
-        assert_eq!(of_each(), [[true, false], [true, false]], "taken back");
+        let taken_back = [&[true, false, true, false][..], &[true, false]];
+        assert_eq!(of_each(), taken_back, "taken back");
         SessionDrive::close(&*again);
         SessionDrive::close(&*members[1]);
     });
@@ -2749,12 +2752,11 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
                 assert_eq!(*told.lock().unwrap(), expected, "{case}");
                 assert_eq!(*matches.lock().unwrap(), expected, "{case}");
                 // The new address comes before the one it left goes.
-                let changes = if within {
+                let changes = if goes_on {
                     [(true, true), (false, true), (false, false)]
                 } else {
                     [(true, true), (true, false), (true, true)]
                 };
-                let changes = &changes[..if stays { 1 } else { 3 }];
                 assert_eq!(*faces.lock().unwrap(), changes, "{case}");
                 SessionDrive::close(&*node);
                 turns.for_ms(JOIN_MS);

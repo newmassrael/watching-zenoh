@@ -207,8 +207,8 @@ pub(in crate::engine) fn session_rooms<L: CoopLinks>(
     Ok(rooms)
 }
 
-/// Let go of the session's state at `core`, each part once and where it lies, in the order the
-/// state declares its parts: the engine's half, the faces, the application's tables and what the
+/// Let go of the session's state at `core`, each part once and where it lies, in an order of its
+/// own, not the one the state lays its parts in: the engine's half, the faces, the application's tables and what the
 /// faces that went owe, the watches and the delivery, the keys after every table that keeps one
 /// there, the planes, and the held parts last, the arena last of them: the state's cell drops none
 /// of it. The session's hold of its time base goes after every part but the arena.

@@ -839,7 +839,7 @@ impl<'a> DeclQueryableView<'a> {
     /// On a refusal `_out` holds what the reads made of the frame and is not
     /// to be read.
     pub fn read_into_with<H: DeclQueryableHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
-        super::shared_bodies::ShapedView6D89A8982ADBC3D7::read_into_with(cursor, DECL_QUERYABLE_EXTENSIONS_SITE_RULE, &mut _out.header, &mut _out.id, ::sce_forge_runtime::codec::HandedInput::flag(6, 1), &mut _out.keyexpr, &mut _out.extensions, _hook);
+        super::shared_bodies::ShapedView421D8187B09A64FC::read_into_with(cursor, DECL_QUERYABLE_EXTENSIONS_SITE_RULE, &mut _out.header, &mut _out.id, ::sce_forge_runtime::codec::HandedInput::flag(6, 1), &mut _out.keyexpr, &mut _out.extensions, _hook);
     }
 
     /// [`Self::decode_into`] with each chain entry shown to `hook`

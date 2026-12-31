@@ -107,16 +107,21 @@ pub(super) enum Fate {
     /// It is heard after the one sent next.
     #[cfg_attr(
         not(all(
-            feature = "advanced",
             feature = "liveliness",
             feature = "multicast-beside-unicast",
-            feature = "query",
-            feature = "queryable",
-            feature = "ticker"
+            any(
+                all(feature = "push", feature = "session-counts"),
+                all(
+                    feature = "advanced",
+                    feature = "query",
+                    feature = "queryable",
+                    feature = "ticker"
+                )
+            )
         )),
         expect(
             dead_code,
-            reason = "the group of an advanced subscriber's test alone hands any on late"
+            reason = "the groups of an advanced subscriber and of a node's first Close alone hand any on late"
         )
     )]
     Late,

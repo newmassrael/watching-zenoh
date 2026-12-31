@@ -1650,13 +1650,23 @@ fn a_face_waiting_for_a_chain_buffer_is_not_due_at_once_for_what_its_queue_holds
         }
         world.peers[holder].steps_until_not_due("the rest of the holder's message");
         world.subject.steps_until_not_due("the buffer given back");
+        assert!(
+            !world.queued(),
+            "holder {holder}: a report not due at once left what the waiting face was sent unread"
+        );
+        // A put is taken with the end of its message still in its sender's link, for room the
+        // session's queue had none of: the sender's own steps send it.
+        world.peers[waiter].steps_until_not_due("the rest of what the waiting face is sent");
+        world
+            .subject
+            .steps_until_not_due("the rest of the waiting face's message");
         let mut expected: Vec<u8> = (0..sent).collect();
         let heard = heard.lock().unwrap();
         assert!(heard.contains(&0xff), "{holder}'s message is rejoined");
         expected.retain(|of| !heard.contains(of));
         assert!(
             expected.is_empty(),
-            "holder {holder}: a report not due at once left {expected:?} of the waiting face unread"
+            "holder {holder}: {expected:?} of the waiting face came whole and is not handed"
         );
     }
 }

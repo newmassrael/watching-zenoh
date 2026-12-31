@@ -33,13 +33,14 @@ use crate::wire_id::{EntityId, RequestId};
 /// are numbered and named by and its pending gets are rows of.
 pub trait SessionParts {
     /// What the engine keeps of its own beside the session under the same hold: its links and
-    /// what they run on, its config and its policies. The state's first part, dropped first, so a
-    /// link is let go of before the tables and keys its declarations name.
+    /// what they run on, its config and its policies. An engine whose part holds a link lets it go
+    /// before the tables and keys the link's declarations name: it drops the state part by part
+    /// ([`SessionState`]).
     type Engine;
     /// The session's table of its faces: each face's row, what its watchers are still to be told of
     /// it, and the kind of face each place holds ([`crate::face_table::FaceTable`]), the rows its
-    /// link machine reads by the face's place. Dropped after the engine's part and before the
-    /// session's other parts: its rows read the keys the application's half holds.
+    /// link machine reads by the face's place. Dropped before the application's half: its rows read
+    /// the keys that half holds.
     type Faces;
     /// What the application holds: the session's tables, once for the session however many faces
     /// it holds. Dropped after the faces' rows, whose sets read the keys it holds.
@@ -115,17 +116,19 @@ impl<P: SessionParts> SessionState<P> {
 
 /// The session's part of an engine's state: the tables of what it declared and asked, over every
 /// link, between what the engine keeps beside them and what is held only to be dropped after them.
-/// Its fields are dropped in the order they are declared: the engine's part, the faces' table, the
-/// application's half, and the held parts last. Laid out as declared (`repr(C)`), so the engine's
-/// part stays at the start, where its small fields lead.
+/// Laid out as declared (`repr(C)`), by what is read most and not by what is dropped first: the
+/// application's half leads, which nearly every hold of the state reads and an engine that keeps the
+/// tables elsewhere holds as one word, then the engine's part, where its small fields lead. An engine
+/// that needs its parts let go of in another order does not leave the state's drop to the compiler:
+/// it drops each part where it lies, by name.
 #[repr(C)]
 pub struct SessionState<P: SessionParts> {
+    /// What the application holds: the session's tables.
+    pub app: P::App,
     /// What the engine keeps beside the session ([`SessionParts::Engine`]).
     pub engine: P::Engine,
     /// The session's table of its faces ([`SessionParts::Faces`]).
     pub faces: P::Faces,
-    /// What the application holds: the session's tables.
-    pub app: P::App,
     /// What the faces that went still owe the program ([`SessionParts::Departed`]).
     pub departed: P::Departed,
     /// Where a face coming up or going is reported.

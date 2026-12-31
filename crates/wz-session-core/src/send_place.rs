@@ -1630,16 +1630,12 @@ impl PlaceState {
     /// Whether the link failed a batch since the last reading.
     #[inline(always)]
     fn take_lost(&mut self) -> bool {
-        self.lost && self.read_lost()
-    }
-
-    /// The loss that stood, read (`Self::take_lost`).
-    // Out of line: a push whose batch went out writes nothing here.
-    #[cold]
-    #[inline(never)]
-    fn read_lost(&mut self) -> bool {
-        self.lost = false;
-        true
+        // A push whose batch went out writes nothing here.
+        let lost = self.lost;
+        if lost {
+            self.lost = false;
+        }
+        lost
     }
 
     /// The link failed a batch: recorded for the push or the flush that sent it where `io`'s wire
@@ -1850,7 +1846,8 @@ impl PlaceState {
                 false => 0,
             };
         };
-        if offered == PlaceOffer::Sent && self.holds == Holds::Frame {
+        // A build that counts no loss settles a frame that went out in as few steps.
+        if cfg!(wz_place_loss) && offered == PlaceOffer::Sent && self.holds == Holds::Frame {
             self.frame_sent(io);
             return false;
         }

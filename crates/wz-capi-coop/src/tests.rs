@@ -457,21 +457,18 @@ enum Command {
     Say(Box<NetworkMessage>),
     /// Declare queryable `.0` on the key, complete as `.2` says. Declared only: it answers
     /// nothing, which is all a test of what matches needs. Only the builds whose tests watch or
-    /// match a peer's queryables send it: a key's matching listener, the faces' table of a listener
-    /// with local queryables, the names of keys by shared ids, a declaration watch of the queryables.
+    /// match a peer's queryables send it: a key's matching listener, a querier's key told as it first
+    /// matches, the names of keys by shared ids, a declaration watch of the queryables.
     #[cfg(any(
         feature = "key-matching-listener",
         all(
+            feature = "push",
             feature = "listen",
             feature = "query",
             feature = "queryable",
             any(
                 feature = "local-queryable",
-                all(
-                    feature = "shared-key-ids",
-                    feature = "push",
-                    feature = "liveliness-get"
-                )
+                all(feature = "shared-key-ids", feature = "liveliness-get")
             )
         ),
         all(
@@ -574,30 +571,9 @@ enum Command {
     #[cfg(all(feature = "push", feature = "rx-key-plans"))]
     PushAlias(wz_session_core::wire_id::ExprId, &'static [u8]),
     /// Push `.2` naming id `.0` of the router's space with `.1` after it, where there is one. Sent
-    /// only by the tests of keys named by number (`tests::shared_key_ids`, `tests::vouched_peer`,
-    /// `tests::long_keys`, `tests::queryable::line_in_order` and `tests::heard_to_end`), and compiled
-    /// where they are.
-    #[cfg(all(
-        feature = "push",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        any(
-            all(
-                feature = "shared-key-ids",
-                any(
-                    feature = "threads",
-                    all(feature = "declare", feature = "liveliness-get")
-                )
-            ),
-            all(
-                feature = "connectivity",
-                feature = "liveliness",
-                feature = "udp-listen"
-            ),
-            all(feature = "std", feature = "declare", wz_owes_answers)
-        )
-    ))]
+    /// only by the tests of keys named by number, and compiled where the least of them is
+    /// (`tests::dropped`).
+    #[cfg(all(feature = "push", feature = "query"))]
     PushById(
         wz_session_core::wire_id::ExprId,
         Option<&'static str>,
@@ -2664,16 +2640,13 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             #[cfg(any(
                 feature = "key-matching-listener",
                 all(
+                    feature = "push",
                     feature = "listen",
                     feature = "query",
                     feature = "queryable",
                     any(
                         feature = "local-queryable",
-                        all(
-                            feature = "shared-key-ids",
-                            feature = "push",
-                            feature = "liveliness-get"
-                        )
+                        all(feature = "shared-key-ids", feature = "liveliness-get")
                     )
                 ),
                 all(
@@ -3156,27 +3129,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     false,
                 );
             }
-            #[cfg(all(
-                feature = "push",
-                feature = "listen",
-                feature = "query",
-                feature = "queryable",
-                any(
-                    all(
-                        feature = "shared-key-ids",
-                        any(
-                            feature = "threads",
-                            all(feature = "declare", feature = "liveliness-get")
-                        )
-                    ),
-                    all(
-                        feature = "connectivity",
-                        feature = "liveliness",
-                        feature = "udp-listen"
-                    ),
-                    all(feature = "std", feature = "declare", wz_owes_answers)
-                )
-            ))]
+            #[cfg(all(feature = "push", feature = "query"))]
             Command::PushById(id, rest, value) => {
                 let push = wz_session_core::push_build::build_push_aliased(id, rest, value)
                     .expect("a Push naming an id");
@@ -7621,7 +7574,7 @@ impl wz_capi_port::EngineCallbacks for HoldCallbacks {
 /// places, its last, among them: a part may hold a copy of the clock, which reads the program's
 /// time only while a hold of it stands. The config's hold is the only one the test leaves, so the
 /// program's drop runs as the session's watch goes. Turned red by a drop of the state that lets
-/// the watch go with the config, in the engine's half, its first part, by an open that leaves the
+/// the watch go with the config, in the engine's half, dropped first, by an open that leaves the
 /// hold in the config beside the watch, or by a watch kept past the parts
 /// (`open::let_go_state`).
 #[cfg(all(feature = "connectivity", feature = "time-base"))]
@@ -9318,6 +9271,16 @@ mod group_late;
     )
 ))]
 mod group_wire;
+// The one Close a session begins in its group with, in both forms of the engine's calls.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "session-counts"
+))]
+mod group_first_close;
 // What a put no join of the group carries is counted as, in both forms of the engine's calls.
 #[cfg(all(
     feature = "group",

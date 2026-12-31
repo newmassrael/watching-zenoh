@@ -940,10 +940,13 @@ enum Before {
 #[derive(Clone, Copy, Debug)]
 struct Asked {
     id: u64,
-    /// Whether for the key expressions and for the tokens, and whether on every key and not on one it
-    /// names.
+    /// Whether for the key expressions.
     keys: bool,
+    /// Whether for the tokens, as [`silent_member`] reads.
+    #[cfg(feature = "session-counts")]
     tokens: bool,
+    /// Whether on every key and not on one it names, as [`silent_member`] reads.
+    #[cfg(feature = "session-counts")]
     every: bool,
 }
 
@@ -963,7 +966,9 @@ fn asked_for(world: &World) -> Vec<Asked> {
                 asks.push(Asked {
                     id: ask.interest_id,
                     keys: body.ke(),
+                    #[cfg(feature = "session-counts")]
                     tokens: body.to(),
+                    #[cfg(feature = "session-counts")]
                     every: body.keyexpr.as_option().is_none(),
                 });
             }
