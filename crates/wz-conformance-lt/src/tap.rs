@@ -68,7 +68,8 @@ pub struct TappedLink {
 /// for as long.
 pub trait Tap: Send + Sync {
     /// `octets`, empty only for a datagram that holds none, crossed `link` `direction`, `at`
-    /// after the run's logical 0 on the clock the adapter was made on: read just before a write
+    /// after the run's logical 0 on the clock the adapter was made on, and at 0 where the run had not
+    /// started: read just before a write
     /// and just after a read. A message the run receives is timed by the same reading as the read of its last piece, so
     /// the run's instant of it and the tap's are one.
     ///

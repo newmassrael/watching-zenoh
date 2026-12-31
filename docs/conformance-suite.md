@@ -136,6 +136,9 @@ line is the run's head, handed as the run begins:
 {"clock_at_us":"4116","schema":"sce-test-log.v1","suite":"zenoh_conformance","test_case":"tp_open_2","upper_tester":"127.0.0.1:44209"}
 ```
 
+`clock_at_us` is what the caller's clock read at the run's instant 0, which is where the test case
+starts: its links listen by then, and the upper tester was reached.
+
 The others are handed as the run writes them, in their order. `at` is in microseconds of the run, and
 every integer is written as text:
 
@@ -145,7 +148,8 @@ every integer is written as text:
 ```
 
 The kinds between them are `message-sent`, `message-detected` and `message-received` with the decoded
-message, and those of the timers and the components. `octets` beside a line says which reads or writes
+message, and those of the timers and the components. What the implementation sent that no codec reads
+is in the last two as its octets, and the test case judges it. `octets` beside a line says which reads or writes
 of the link held the message, as the tap counts them. No line says that the implementation ended a
 link whose configuration has no adapter control port, nor how it did: the tap is told
 (`crates/wz-conformance-lt/src/tap.rs` @ `fn ended(`).

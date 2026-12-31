@@ -40,8 +40,8 @@
 //!
 //! A dial is given its time on the run's clock ([`adapter::Environment::dial_within`]). A link or
 //! channel that cannot be made is a value that says which it is and why ([`fault::Unopened`]):
-//! returned where the adapter is asked for it, and among the adapter's faults where the run
-//! finds it.
+//! returned where the adapter is asked for it, and the failure the adapter answers the run with
+//! where the run finds it.
 //!
 //! # Splitting a write
 //!
@@ -56,7 +56,7 @@
 //! A `join-next-write` on the control port holds the next message sent on the link until as many as
 //! it names were sent after it, and writes them all as one ([`stream_link::StreamLink::write_joined`]),
 //! so an implementation finds in one read what a component says in several messages. Messages that
-//! still wait as the run ends are a fault.
+//! still wait as the run ends are a failure of the adapter's close.
 //!
 //! # Holding the reading
 //!
@@ -76,21 +76,30 @@
 //! When the implementation ends the link, by the end of its stream or by a reset
 //! ([`stream_link::Closed`]), the run receives a `link-closed` on the link's adapter control
 //! port, made by [`adapter::AdapterControl::link_closed`], at the instant the end was read. A
-//! send on a link that ended, and anything else the adapter cannot carry out, is one of its
-//! faults ([`adapter::LiveAdapter::faults`]) and is no message of any port.
+//! send on it after that was carried to an implementation that had left, which is no failure:
+//! what it crossed as says so ([`tap::Crossed::unsent`]).
+//!
+//! # What the test system fails at
+//!
+//! What the adapter cannot carry out, what the host or a tap fails, and an upper tester that leaves
+//! while the run goes on are the test system's failures, and no message of any port
+//! ([`fault::Fault::failure`]). The adapter answers the run with the first of them, by its class
+//! and in words, which ends the run with no verdict.
 //!
 //! # Cancelling a run
 //!
 //! The adapter's [`cancel::Cancel`] may be given from any thread. It ends what the adapter waits
 //! on, whatever the run's clock says: the wait for an input, a dial, the gap of a split write,
-//! and a read or a write of a link, whose socket it shuts down. A cancelled adapter answers that
-//! nothing more will arrive, so a run on it advances through its timers to its end at once.
+//! and a read or a write of a link, whose socket it shuts down. A cancelled adapter answers each
+//! question at once, that nothing arrived, and carries no send: whoever cancels stops the run too.
 //!
 //! # Giving a clock
 //!
-//! An adapter is made on a [`clock::Clock`]: the time since the run's logical 0, which times
-//! each arrival and answers the run when nothing arrived. [`clock::WallClock`] is the host's; a
-//! test system that keeps a timeline of its own gives that one.
+//! An adapter is made on a [`clock::Clock`], which times each arrival and says when an instant the
+//! run waits for has come. The run's logical 0 is what it reads as the run starts the adapter
+//! ([`clock::RunClock`]): what a stream brought before is an input at 0, and a datagram of before is
+//! of no test case and dropped. [`clock::WallClock`] is the host's; a test system that keeps a
+//! timeline of its own gives that one.
 //!
 //! # Tapping the links
 //!
@@ -99,7 +108,7 @@
 //! port, its ends and the implementation's interface as the PIXIT names it
 //! (`X-TEST-LINK-INTERFACE`). With a tap or without, the adapter keeps which of those reads or
 //! writes each message crossed as ([`adapter::LiveAdapter::crossings`]). A tap that refuses
-//! octets is a fault.
+//! octets is a failure of the test system.
 //!
 //! # Multicast
 //!
