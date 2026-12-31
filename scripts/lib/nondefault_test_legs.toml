@@ -9120,18 +9120,34 @@
 "wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe time-base" = ""
 
 # Each callback that goes on until its session reads closed, by each door that closes the session,
-# over a link and in a group, searched (`model`), over the build of the row above.
-"wz-capi-pico:models::close_awaited:::6c658efe" = "wz-capi-pico|hook|models::close_awaited::|"
-"wz-capi-pico:models::close_awaited:::6c658efe advanced" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe app-transport" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe config-drive" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe liveliness" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe model" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe peer" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe query" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe queryable" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe session-step" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe time-base" = ""
+# searched (`model`): in a group here and over a link below, each in a build another row has too, as
+# the legs of one build run one after another and those of two builds side by side.
+"wz-capi-pico:models::close_awaited::group:::611eb4e2" = "wz-capi-pico|hook|models::close_awaited::group::|"
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 advanced" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 app-transport" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 config-drive" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 config-policy" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 liveliness" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 model" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 peer" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 query" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 queryable" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 replay-cache" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 session-step" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 time-base" = ""
+
+# The other half of the row above, over a link.
+"wz-capi-pico:models::close_awaited::link:::6c658efe" = "wz-capi-pico|hook|models::close_awaited::link::|"
+"wz-capi-pico:models::close_awaited::link:::6c658efe advanced" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe app-transport" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe config-drive" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe liveliness" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe model" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe peer" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe query" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe queryable" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe session-step" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe time-base" = ""
 
 # A replay cache dropped beside the read tasks of its sessions, searched (`model`): the drop waits
 # for the room a link is about to have (`models::dropped_cache::`).
