@@ -9198,29 +9198,22 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
     // `storage-add <name>@<volume_id>:<keyexpr>`, so it is logged.
     #[cfg(all(unix, feature = "storage-mgr-dynamic-volume-loading"))]
     if let Some(dv) = dynamic_volume {
-        use wz_storage_volumes::dynamic_volume::DynamicVolume;
+        use wz_storage_volumes::dynamic_volume::{self, DynamicVolume};
         // The `capability()` call below is the Volume trait's, and it is logged
         // rather than merely read: whether the loaded volume claims Durable is the
         // one thing an operator needs to see before trusting a storage to it.
         use wz::runtime_tokio::storage_volume::Volume;
 
-        // R2436 — PHASE 1: dlopen every path and learn the id each `.so` declares.
-        // Configuration is deliberately NOT applied yet. It cannot be: a config is
-        // bound to a volume BY THAT DECLARED ID (upstream's shape — its `volumes`
-        // field is a name-keyed object, not a positional list), and no id exists
-        // before the library is mapped. A load failure is reported and skipped
-        // exactly as before, so one bad path does not take the volume set down.
-        let mut loaded: Vec<(String, &String, DynamicVolume)> = Vec::with_capacity(dv.paths.len());
+        // Every library is opened first and its declared id read, with no volume of it begun: a
+        // configuration is bound to a volume by that id, as upstream's `volumes` are by their names.
+        // A library that does not open is reported and passed over.
+        let mut loaded = Vec::with_capacity(dv.paths.len());
         for path in &dv.paths {
-            match DynamicVolume::load(path) {
-                Ok(vol) => {
-                    let id = vol.id().to_string();
-                    // Two libraries declaring ONE id is refused, not last-wins.
-                    // `register_volume` documents that re-registering replaces, and
-                    // at the registry layer that is right; at the OPERATOR seam it
-                    // is the silent misfire this round exists to remove — the
-                    // storage would land on whichever `.so` was loaded last, with
-                    // both paths in the log and nothing saying which one won.
+            match dynamic_volume::load(path) {
+                Ok(opened) => {
+                    let id = dynamic_volume::declared_id(&opened).to_owned();
+                    // The registry would replace the first of two volumes by the second, and the
+                    // storages that name them would land on whichever was loaded last.
                     if let Some((_, prior, _)) = loaded.iter().find(|(seen, _, _)| *seen == id) {
                         log::warn!(
                             "wz-ap-demo storage-host: storage volume from {path} declares id \
@@ -9229,7 +9222,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                         );
                         continue;
                     }
-                    loaded.push((id, path, vol));
+                    loaded.push((id, path, opened));
                 }
                 Err(e) => {
                     log::warn!(
@@ -9239,18 +9232,15 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
             }
         }
 
-        // R2436 — PHASE 2: bind each config to its volume by name. A refusal here
-        // is an OPERATOR error (an unknown id, an ambiguous bare config, two
-        // configs for one volume), not a volume's, so it is reported once and NO
-        // volume is registered: applying the configs that did resolve would leave
-        // the node serving a volume set the operator did not describe.
+        // A configuration that binds to no volume, or to more than one, is the operator's error, so
+        // none is registered: the rest would be a volume set nobody described.
         let ids: Vec<String> = loaded.iter().map(|(id, _, _)| id.clone()).collect();
         match crate::args::bind_volume_configs(&ids, &dv.configs) {
             Ok(bound) => {
-                // PHASE 3: configure and register, in argv order.
-                for ((id, path, vol), config) in loaded.into_iter().zip(bound) {
-                    match vol.configure(config.as_deref()) {
-                        Ok(()) => {
+                // Begun and registered in the order they were named.
+                for ((id, path, opened), config) in loaded.into_iter().zip(bound) {
+                    match DynamicVolume::open(opened, config.as_deref()) {
+                        Ok(vol) => {
                             let cap = vol.capability();
                             manager.register_volume(id.clone(), Box::new(vol));
                             log::info!(
@@ -9259,10 +9249,8 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                                  `storage-add <name>@{id}:<keyexpr>`"
                             );
                         }
-                        // A volume that refused its configuration is NOT registered:
-                        // a storage hosted on one would look durable and persist
-                        // nothing. The node keeps serving so an operator can reach
-                        // its admin plane to diagnose exactly this.
+                        // The node keeps serving, so an operator can reach its admin space to find
+                        // this out.
                         Err(e) => log::warn!(
                             "wz-ap-demo storage-host: storage volume '{id}' refused its \
                              configuration: {e} — it is NOT registered"

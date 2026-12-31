@@ -55,6 +55,7 @@ members = [
   "wz-switchboard-schema",
   "wz-workload",
   "wz-tls-pem",
+  "wz-library-abi",
   "wz-plugin-abi",
   "wz-volume-abi",
   "wz-package-face",
@@ -94,12 +95,13 @@ runtime_free = true
 
 [[layer]]
 name = "host"
-about = "A hosted OS's services with no runtime: shared memory, network facts, packet sockets, storage volumes."
+about = "A hosted OS's services with no runtime: shared memory, network facts, packet sockets, loaded libraries, storage volumes."
 members = [
   "wz-shm-host",
   "wz-host-net",
   "wz-host-file",
   "wz-packet-socket",
+  "wz-library-host",
   "wz-storage-filesystem",
   "wz-storage-volumes",
 ]
@@ -367,11 +369,19 @@ on = ["wz-session-mcu"]
 
 [[peer]]
 crate = "wz-storage-volumes"
-on = ["wz-storage-filesystem"]
+on = ["wz-library-host", "wz-storage-filesystem"]
+
+[[peer]]
+crate = "wz-plugin-abi"
+on = ["wz-library-abi"]
 
 [[peer]]
 crate = "wz-tls-record"
 on = ["wz-capture"]
+
+[[peer]]
+crate = "wz-volume-abi"
+on = ["wz-library-abi"]
 
 [[peer]]
 crate = "zenoh"
