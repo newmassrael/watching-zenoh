@@ -192,14 +192,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(mut core) = self.live() else {
             return;
         };
-        let now_ms = core.0.engine.clock.now_us() / 1000;
         for (at, face) in self.direct.slots().enumerate() {
             let Some(face) = face else { continue };
             if ended.contains(at) {
                 core.0.engine.tickers.forget_link(at);
             } else if ready.contains(at) {
                 let after = face.words.beat_turn.load(Ordering::Relaxed);
-                (core.0.engine.tickers).come_due(at, after, now_ms);
+                core.0.engine.tickers.come_due(at, after);
             }
         }
         #[cfg(feature = "threads")]
