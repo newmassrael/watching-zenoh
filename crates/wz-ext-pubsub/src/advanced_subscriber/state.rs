@@ -1159,10 +1159,11 @@ impl SourceState {
     /// ([`Self::asks_hole`]).
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const HISTORY: Marks = Marks(1 << 6);
-    /// The numbers of this sequenced source tell all it put since the history last asked for: it goes on
-    /// from before that, begins with the number a publisher's first sample has, or with one an answer
-    /// brought with nothing lost before it. Where a live one is its first, nothing tells of what was
-    /// before.
+    /// Nothing is before this sequenced source's first sample but what is counted, so its numbers tell all
+    /// that comes short: it begins with the number a publisher's first sample has, or with one an answer
+    /// brought with nothing lost before it, its cache gave all of its answer to a get of its own, or a
+    /// history of it was counted. Where a live one is its first, nothing tells of what was before, however
+    /// often that is asked for.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const TELLS: Marks = Marks(1 << 7);
     /// This sequenced source's periodic job was asked to start, where the machine runs one per
@@ -5839,7 +5840,8 @@ impl State {
     }
 
     /// The numbers of `source` told what the history that came short left out of it, or that it left
-    /// out nothing.
+    /// out nothing: of what was before its first sample once an answer reached that alone
+    /// ([`SourceState::TELLS`]), the one counted for it staying once no get is out that may bring one.
     #[cfg(feature = "engine-host")]
     pub(super) fn numbers_tell(&mut self, source: &SourceKey) {
         if !self.unheard.has(Self::NUMBERED) {

@@ -8514,6 +8514,60 @@ fn a_history_asked_more_than_once_is_counted_by_what_its_answers_brought() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A history asked for again as its publisher's token comes anew, which nobody answers, counts none for what
+/// an earlier one said of what was before the first live sample: that its cache kept nothing, by an answer
+/// that ended whole, or that it was not heard, which is counted already. The CONTROL is the same history
+/// asked first. Turned red by an answered history that says nothing of its source, or by a count that says
+/// none (`SourceState::TELLS`).
+#[test]
+fn a_history_asked_again_counts_nothing_the_one_before_it_told() {
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    for (before, short) in [
+        (None, 1),
+        (Some(GetOutcome::Answered), 0),
+        (Some(GetOutcome::TIMED_OUT), 1),
+    ] {
+        counting_where_silent((64 * 1024, 0), &options, |script, delivered, losses| {
+            let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
+            let comes = |token_id| {
+                script.token_callback(0)(LivelinessSample {
+                    kind: LivelinessSampleKind::Put,
+                    keyexpr: &token,
+                    token_id,
+                });
+            };
+            script.answer_leg(0, 0);
+            if let Some(end) = before {
+                comes(1);
+                assert_eq!(
+                    script.get_count(),
+                    2,
+                    "CONTROL: a get of its own, {before:?}"
+                );
+                script.callback(0)(&sample(4, 4).record());
+                script.calling(1, 0).note_end(end);
+                script.end_leg(1, 0);
+            } else {
+                script.callback(0)(&sample(4, 4).record());
+            }
+            assert!(script.gets_over(), "{before:?}");
+            assert_eq!(*delivered.lock().unwrap(), [4], "CONTROL: {before:?}");
+            comes(2);
+            assert!(!script.gets_over(), "CONTROL: asked again, {before:?}");
+            for now in (1_000..=60_000).step_by(500) {
+                silence_comes(script, now);
+            }
+            assert!(script.gets_over(), "{before:?}");
+            for sn in [5, 6] {
+                script.callback(0)(&sample(sn, sn as u8).record());
+            }
+            assert_eq!(*delivered.lock().unwrap(), [4, 5, 6], "{before:?}");
+            assert_eq!(losses.load(Ordering::SeqCst), short, "{before:?}");
+        });
+    }
+}
+
 /// The history of a publisher that started again, asked of it alone as its token came anew, that no answer
 /// brings whole counts one, whatever a late answer brings of its life before: that answer's numbers tell
 /// nothing of the new life's first samples, nor does the count of the life before. The CONTROLs are the same
