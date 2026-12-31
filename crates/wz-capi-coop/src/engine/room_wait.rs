@@ -3686,7 +3686,11 @@ const HELD_READS: usize = 7;
 #[cfg(wz_holds_reads)]
 struct HeldReads<'s, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
 {
+    /// The session whose groups are held; a build with no group holds nothing of it.
+    #[cfg(feature = "group")]
     of: &'s Session<L, C, Abi>,
+    #[cfg(not(feature = "group"))]
+    of: core::marker::PhantomData<&'s Session<L, C, Abi>>,
     #[cfg(feature = "group")]
     groups: wz_session_core::handed::FaceSlots<{ crate::arena::FACE_SLOT_WORDS }>,
     #[cfg(wz_owners)]
@@ -3703,6 +3707,11 @@ impl<'s, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 {
     /// Nothing yet, for a wait of the session `of`.
     const fn none(of: &'s Session<L, C, Abi>) -> Self {
+        #[cfg(not(feature = "group"))]
+        let of = {
+            let _ = of;
+            core::marker::PhantomData
+        };
         Self {
             of,
             #[cfg(feature = "group")]

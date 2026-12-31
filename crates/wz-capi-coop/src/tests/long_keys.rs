@@ -6,9 +6,10 @@
 //! theirs while the callback runs and given back after it. Each test runs in the simulated world
 //! (`tests::sim`) under each seed of its list, the peer the world's stand-in.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use wz_capi_port::{HeldKey, KeyAsk, ListenerAsk, LivelinessSink, SubscriberSink, WireKey};
+use wz_host_sync::Mutex;
 use wz_session_core::caps::MAX_KEYEXPR_BYTES;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::key_arena::block_bytes;
@@ -107,7 +108,7 @@ fn subscribed(engine: &EngineHold<SimEngine>) -> Read {
                     let held = fill(&within);
                     let again = sample.keyexpr.to_owned();
                     empty(&within, held);
-                    into.lock().unwrap().push((first, again));
+                    into.lock().push((first, again));
                 }),
             ),
         )
@@ -141,14 +142,14 @@ fn a_put_is_heard_under_a_key_of_any_length() {
                 Command::Push(key, b"v"),
             ] {
                 settle(&sim, &router, &engine, push);
-                assert_eq!(*read.lock().unwrap(), [whole(key)], "{len}");
+                assert_eq!(*read.lock(), [whole(key)], "{len}");
                 assert_eq!(engine.key_counts().used, used, "{len}: its room went back");
-                read.lock().unwrap().clear();
+                read.lock().clear();
             }
             settle(&sim, &router, &engine, Command::DeclareKeyexpr(8, key));
             let used = engine.key_counts().used;
             settle(&sim, &router, &engine, Command::PushById(8, None, b"v"));
-            assert_eq!(*read.lock().unwrap(), [whole(key)], "{len}: by its id");
+            assert_eq!(*read.lock(), [whole(key)], "{len}: by its id");
             assert_eq!(engine.key_counts().used, used, "{len}: its room went back");
         }
     });
@@ -169,7 +170,7 @@ fn a_query_is_asked_on_a_key_of_any_length() {
                 let held = fill(engine);
                 let again = query.keyexpr.to_owned();
                 empty(engine, held);
-                into.lock().unwrap().push((first, again));
+                into.lock().push((first, again));
             });
             sim.rest(&engine);
             let key = key_of(len, 'k');
@@ -177,14 +178,14 @@ fn a_query_is_asked_on_a_key_of_any_length() {
             let used = engine.key_counts().used;
             let query = Command::QueryById(1, 7, Some(REST));
             settle(&sim, &router, &engine, query);
-            assert_eq!(*read.lock().unwrap(), [whole(key)], "{len}");
+            assert_eq!(*read.lock(), [whole(key)], "{len}");
             assert_eq!(router.seen(|s| s.answers.clone()), ["final"], "{len}");
             assert_eq!(engine.key_counts().used, used, "{len}: its room went back");
-            read.lock().unwrap().clear();
+            read.lock().clear();
             settle(&sim, &router, &engine, Command::DeclareKeyexpr(8, key));
             let used = engine.key_counts().used;
             settle(&sim, &router, &engine, Command::QueryById(2, 8, None));
-            assert_eq!(*read.lock().unwrap(), [whole(key)], "{len}: by its id");
+            assert_eq!(*read.lock(), [whole(key)], "{len}: by its id");
             assert_eq!(router.seen(|s| s.answers.clone()), ["final"; 2], "{len}");
             assert_eq!(engine.key_counts().used, used, "{len}: its room went back");
         }
@@ -257,7 +258,7 @@ fn told_tokens(
                     let again = sample.keyexpr.to_owned();
                     empty(&within, held);
                     let came = sample.kind == LivelinessSampleKind::Put;
-                    into.lock().unwrap().push((came, first, again));
+                    into.lock().push((came, first, again));
                 }),
             ),
         )
@@ -308,32 +309,32 @@ fn a_token_is_heard_on_a_key_of_any_length() {
                 declared(&sim, &router, &engine, key);
                 let used = engine.key_counts().used;
                 says(&sim, &router, &engine, token(5, key, by_id));
-                assert_eq!(*live.lock().unwrap(), [told_of(true, key)], "{case}");
+                assert_eq!(*live.lock(), [told_of(true, key)], "{case}");
                 let kept = engine.key_counts().used;
                 assert!(kept > used, "{case}: its row keeps the key");
                 let known = told_tokens(&engine, true, |_| ());
                 sim.rest(&engine);
-                assert_eq!(known.lock().unwrap().first(), Some(&told_of(true, key)));
+                assert_eq!(known.lock().first(), Some(&told_of(true, key)));
                 assert_eq!(
                     engine.key_counts().used,
                     kept,
                     "{case}: the walk's went back"
                 );
-                live.lock().unwrap().clear();
-                known.lock().unwrap().clear();
+                live.lock().clear();
+                known.lock().clear();
                 let undeclared = fx::declare_envelope_undecl_token(fx::undecl_token(5));
                 let undeclared = NetworkMessage::Declare(Box::new(fx::stamped(undeclared)));
                 says(&sim, &router, &engine, undeclared);
                 for told in [&live, &known] {
-                    assert_eq!(*told.lock().unwrap(), [told_of(false, key)], "{case}");
+                    assert_eq!(*told.lock(), [told_of(false, key)], "{case}");
                 }
                 assert_eq!(engine.key_counts().used, used, "{case}: all it took");
                 says(&sim, &router, &engine, token(6, key, by_id));
-                live.lock().unwrap().clear();
+                live.lock().clear();
                 router.send(Command::Close);
                 // The link stands closing until its timeout before its peer's tokens go.
                 sim.steps_with_time(&engine, 10, "the token to go with its link", || {
-                    *live.lock().unwrap() == [told_of(false, key)]
+                    *live.lock() == [told_of(false, key)]
                 });
             }
         }
@@ -368,7 +369,7 @@ fn a_liveliness_get_is_answered_on_a_key_of_any_length() {
                         let held = fill(&within);
                         let again = reply.keyexpr.to_owned();
                         empty(&within, held);
-                        into.lock().unwrap().push((first, again));
+                        into.lock().push((first, again));
                     }),
                 );
                 assert_eq!(issued, Ok(1), "one leg: the link's peer");
@@ -381,7 +382,7 @@ fn a_liveliness_get_is_answered_on_a_key_of_any_length() {
                 let end = fx::stamped(fx::declare_envelope_decl_final_with_interest(asked));
                 let end = NetworkMessage::Declare(Box::new(end));
                 says(&sim, &router, &engine, end);
-                assert_eq!(*read.lock().unwrap(), [whole(key)], "{len}, {by_id}");
+                assert_eq!(*read.lock(), [whole(key)], "{len}, {by_id}");
                 let now = engine.key_counts().used;
                 assert_eq!(now, used, "{len}, {by_id}: its room went back");
             }
@@ -404,7 +405,7 @@ fn a_tokens_key_stands_while_its_retraction_is_read_beside_the_callback() {
         sim.rest(&engine);
         let (key, other) = (key_of(3_000, 'k'), key_of(3_000, 'z'));
         says(&sim, &router, &engine, token(5, key, false));
-        assert_eq!(*live.lock().unwrap(), [told_of(true, key)]);
+        assert_eq!(*live.lock(), [told_of(true, key)]);
         let undeclared = fx::declare_envelope_undecl_token(fx::undecl_token(5));
         let undeclared = NetworkMessage::Declare(Box::new(fx::stamped(undeclared)));
         router.send(Command::Say(Box::new(undeclared)));
@@ -415,9 +416,9 @@ fn a_tokens_key_stands_while_its_retraction_is_read_beside_the_callback() {
                 let _ = engine.step_once(0);
             }
         });
-        assert_eq!(known.lock().unwrap().first(), Some(&told_of(true, key)));
+        assert_eq!(known.lock().first(), Some(&told_of(true, key)));
         sim.rest(&engine);
-        assert_eq!(live.lock().unwrap().last(), Some(&told_of(false, key)));
+        assert_eq!(live.lock().last(), Some(&told_of(false, key)));
     });
 }
 
@@ -445,7 +446,7 @@ fn a_key_the_arena_has_no_room_for_is_told_and_counted() {
         let asked = Arc::new(Mutex::new(0));
         let into = asked.clone();
         declare(&engine, "demo/long/**", move |_, _query, _row| {
-            *into.lock().unwrap() += 1;
+            *into.lock() += 1;
         });
         sim.rest(&engine);
         let key = key_of(LEN, 'k');
@@ -465,8 +466,8 @@ fn a_key_the_arena_has_no_room_for_is_told_and_counted() {
             let says = format!("dropped a put, a query or a reply on a key of {LEN} bytes");
             assert!(line.contains(&says), "{told:?}");
         }
-        assert_eq!(*read.lock().unwrap(), [], "no put is heard");
-        assert_eq!(*asked.lock().unwrap(), 0, "no query is asked");
+        assert_eq!(*read.lock(), [], "no put is heard");
+        assert_eq!(*asked.lock(), 0, "no query is asked");
         assert_eq!(router.seen(|s| s.answers.clone()), ["reply", "final"]);
         #[cfg(feature = "session-counts")]
         {
@@ -475,7 +476,7 @@ fn a_key_the_arena_has_no_room_for_is_told_and_counted() {
         }
         assert_eq!(engine.key_counts().used, used, "nothing is kept of them");
         settle(&sim, &router, &engine, Command::Push("demo/long/a", b"v"));
-        assert_eq!(*read.lock().unwrap(), [whole("demo/long/a")], "CONTROL");
+        assert_eq!(*read.lock(), [whole("demo/long/a")], "CONTROL");
     });
 }
 
@@ -523,7 +524,7 @@ fn a_query_on_a_key_the_arena_could_not_keep_is_answered_an_err() {
         let asked = Arc::new(Mutex::new(0));
         let into = asked.clone();
         declare(&engine, "demo/long/**", move |_, _query, _row| {
-            *into.lock().unwrap() += 1;
+            *into.lock() += 1;
         });
         sim.rest(&engine);
         settle(
@@ -550,9 +551,9 @@ fn a_query_on_a_key_the_arena_could_not_keep_is_answered_an_err() {
             #[cfg(feature = "session-counts")]
             assert_eq!(unread() - before, u64::from(rid), "{rest:?}: counted");
         }
-        assert_eq!(*asked.lock().unwrap(), 0, "no query is asked");
+        assert_eq!(*asked.lock(), 0, "no query is asked");
         settle(&sim, &router, &engine, Command::Query(3, "demo/long/a"));
-        assert_eq!(*asked.lock().unwrap(), 1, "CONTROL");
+        assert_eq!(*asked.lock(), 1, "CONTROL");
         assert_eq!(
             router.seen(|s| s.answers.last().copied()),
             Some("final"),
@@ -584,9 +585,7 @@ mod searches {
             let live = told_tokens(&engine, false, |_| ());
             let (key, other) = (key_of(3_000, 'k'), key_of(3_000, 'z'));
             router.send(Command::Say(Box::new(token(5, key, false))));
-            sim.reads_until(&engine, "the token known", || {
-                live.lock().unwrap().len() == 1
-            });
+            sim.reads_until(&engine, "the token known", || live.lock().len() == 1);
             let (reached, goes_on) = (Arc::<Parker>::default(), Arc::<Parker>::default());
             let (reaches, waits) = (reached.clone(), goes_on.clone());
             // The history's call alone stands: the retraction is told to the same subscriber.
@@ -594,7 +593,7 @@ mod searches {
             let read = scope(|threads| {
                 let declaring = threads.spawn(|| {
                     told_tokens(&engine, true, move |_| {
-                        if core::mem::take(&mut *history.lock().unwrap()) {
+                        if core::mem::take(&mut *history.lock()) {
                             reaches.unpark();
                             waits.park();
                         }
@@ -605,14 +604,12 @@ mod searches {
                 let undeclared = NetworkMessage::Declare(Box::new(fx::stamped(undeclared)));
                 router.send(Command::Say(Box::new(undeclared)));
                 router.send(Command::DeclareKeyexpr(9, other));
-                sim.reads_until(&engine, "the retraction read", || {
-                    live.lock().unwrap().len() == 2
-                });
+                sim.reads_until(&engine, "the retraction read", || live.lock().len() == 2);
                 goes_on.unpark();
                 declaring.join()
             });
             // The retraction's call returns first where it is made beside the one that stands.
-            let read = read.lock().unwrap();
+            let read = read.lock();
             assert!(
                 read.contains(&told_of(true, key)),
                 "the key it was called with"

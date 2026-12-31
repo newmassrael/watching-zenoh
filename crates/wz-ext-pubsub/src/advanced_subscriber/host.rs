@@ -3213,43 +3213,49 @@ unsafe fn count_silent<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, no
     // SAFETY: the caller's.
     let asks = !matches!(finish, Finish::Again(_))
         && !unsafe { decide(shared, |state| state.is_watching()) };
-    let own = engine.session_zid();
     let mut routes = false;
     each_peer(&*engine, |peer| {
         routes |= peer.whatami == ROUTER && peer.zid == node;
     });
-    let is_of_it = |source: &SourceKey| {
-        let mut linked = false;
-        if routes {
-            each_peer(&*engine, |peer| {
-                linked |= names_node(source.node(), peer.zid.as_slice());
-            });
-        }
-        let behind = routes && !linked && !names_node(source.node(), own.as_slice());
-        behind || names_node(source.node(), node.as_slice())
-    };
     // SAFETY: the caller's.
-    unsafe { count_of(shared, &engine, asks, is_of_it) };
+    unsafe { count_of(shared, &engine, asks, Some((node, routes))) };
 }
 
-/// The history is counted one that came short of the nodes whose sources `is_theirs` names, by what came
-/// of them alone ([`State::count_owed`]): not where one that came is asked for again and that `waits`.
+/// The history is counted one that came short of a node, by what came of it alone
+/// ([`State::count_owed`]), and not where one that came is asked for again and that `waits`: of the node
+/// `of` names, with every node behind it where it `routes`, which no link of its own reaches, or with
+/// none named, of each that is reached no more, by a link or in a group.
 ///
 /// # Safety
 /// As [`decide`]'s.
+#[cold]
+#[inline(never)]
 unsafe fn count_of<E: SubscriberHost>(
     shared: &Shared<E>,
     engine: &E,
     waits: bool,
-    is_theirs: impl Fn(&SourceKey) -> bool,
+    of: Option<(SessionZid, bool)>,
 ) {
     let own = engine.session_zid();
+    let reached = |source: &SourceKey| {
+        let mut reached = names_node(source.node(), own.as_slice());
+        each_known_node(&**engine, |node| {
+            let zid = match node {
+                KnownNode::Peer(PeerIdentity { zid, .. }) => zid,
+                KnownNode::GroupMember(zid) if of.is_none() => zid,
+                KnownNode::GroupMember(_) => return,
+            };
+            reached |= names_node(source.node(), zid.as_slice());
+        });
+        reached
+    };
     let (mut from, mut came) = (0, CameOf::Nothing);
     // SAFETY: the caller's.
     while let Some((tag, source, again)) =
         unsafe { decide(shared, |state| state.next_come(&mut from, own.as_slice())) }
     {
-        if is_theirs(&source) {
+        let named = of.is_some_and(|(node, _)| names_node(source.node(), node.as_slice()));
+        if named || of.is_none_or(|(_, routes)| routes) && !reached(&source) {
             if again && waits {
                 return;
             }
@@ -3272,17 +3278,8 @@ unsafe fn count_gone<E: SubscriberHost>(shared: &Shared<E>) {
     let Some(engine) = E::upgrade(&shared.engine) else {
         return;
     };
-    let own = engine.session_zid();
-    let went = |source: &SourceKey| {
-        let mut reached = names_node(source.node(), own.as_slice());
-        each_known_node(&*engine, |node| {
-            let (KnownNode::Peer(PeerIdentity { zid, .. }) | KnownNode::GroupMember(zid)) = node;
-            reached |= names_node(source.node(), zid.as_slice());
-        });
-        !reached
-    };
     // SAFETY: the caller's.
-    unsafe { count_of(shared, &engine, false, went) };
+    unsafe { count_of(shared, &engine, false, None) };
 }
 
 /// The get of `finish` ended with its answer whole but for a message of it that may be lost

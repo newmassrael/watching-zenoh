@@ -519,7 +519,10 @@ bash scripts/opcount-ratchet.sh get                        # the pairs the rows 
 ```
 
 `opcount-pair` checks the commit out, builds its library as that tree builds its profile, and reads both libraries in
-one run under the same programs with the instrument at hand; zenoh-pico is not run. Each cell is then judged against
+one run under the same programs with the instrument at hand; zenoh-pico is not run. With
+`PICO_CMP_PACKAGE_PROFILE` or `PICO_CMP_PACKAGE_PROFILE_FILE` both arms are the first link of that profile's package,
+each made by its own tree's scripts; of a library of one thread the pair reads `put` and `put-batched`, the operations
+`op_probe` does without a task that reads the link. Each cell is then judged against
 what that run read of its row's commit. `opcount-ratchet.sh` is one lane: `get`, `send` (the put and the paced loop) or
 `declare` (the declarations and the open). A row written from a pair of another instrument says what that instrument
 read at the commit of the row before it (`reread`), so the higher number of another machine is no raise and a raise

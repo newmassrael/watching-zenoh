@@ -1042,11 +1042,11 @@ mod tests {
     #[cfg(feature = "model")]
     mod schedules {
         use super::*;
-        use std::sync::atomic::AtomicUsize as Seen;
-        use std::sync::{Arc, Mutex};
+        use std::sync::atomic::{AtomicU32 as Written, AtomicUsize as Seen};
+        use std::sync::Arc;
         use wz_host_sync::atomic::AtomicU64;
         use wz_host_sync::model::{check, scope};
-        use wz_host_sync::Mutex as Hold;
+        use wz_host_sync::Mutex;
 
         /// The store of one lane of two chunks, all of them its own.
         const TWO: Shape = Shape {
@@ -1072,8 +1072,10 @@ mod tests {
                     Lanes::<AtomicU64, u32>::over(&mut bytes, TWO, &mut rows, &mut tails)
                         .expect("the floor fits");
                 assert!(lay.open(&lanes, 0));
-                let hold = Hold::new((lay, Vec::new()));
-                let wire = Mutex::new(Vec::new());
+                let hold = Mutex::new((lay, Vec::new()));
+                // Words the search does not see: a lock of its own would order the writers of a lane, which
+                // the lane's turn alone is to do.
+                let (wire, written) = ([const { Written::new(0) }; 4], Seen::new(0));
                 let puts = |of: u32| {
                     let mut others = false;
                     for n in [of, of + 1] {
@@ -1085,7 +1087,8 @@ mod tests {
                         };
                         write_to(fill(laid, n), &mut |wrote| {
                             others |= wrote / 10 != of / 10;
-                            wire.lock().expect("no thread failed").push(wrote);
+                            wire[written.fetch_add(1, Ordering::Relaxed)]
+                                .store(wrote, Ordering::Relaxed);
                         });
                     }
                     others
@@ -1095,7 +1098,8 @@ mod tests {
                     let one = puts(20);
                     one | other.join()
                 });
-                let wire = wire.into_inner().expect("no thread failed");
+                let wire = wire.map(Written::into_inner);
+                let wire = &wire[..written.into_inner()];
                 assert_eq!(wire, hold.lock().1, "each once, in the order laid");
                 counted[usize::from(met)].fetch_add(1, Ordering::Relaxed);
             });
@@ -1139,8 +1143,9 @@ mod interpreted {
     extern crate std;
 
     use core::sync::atomic::AtomicU64;
-    use std::sync::Mutex;
     use std::vec::Vec;
+
+    use wz_host_sync::Mutex;
 
     use super::{LaneRow, LaneTail, Lanes, Refused, Shape};
     use crate::lent_share::Borrows;
@@ -1166,7 +1171,7 @@ mod interpreted {
         let puts = |of: u32| {
             for n in of..of + RECORDS {
                 let mut laid = loop {
-                    let asked = hold.lock().expect("no thread failed").lay(&lanes, 0, 8);
+                    let asked = hold.lock().lay(&lanes, 0, 8);
                     match asked {
                         Ok(laid) => break laid,
                         Err(Refused::Full | Refused::Leaving) => std::thread::yield_now(),
@@ -1179,7 +1184,7 @@ mod interpreted {
                     while let Some(record) = writer.first() {
                         assert_eq!(record.bytes, [*record.head as u8; 8]);
                         record.bytes.fill(0xff);
-                        wrote.lock().expect("no thread failed").push(*record.head);
+                        wrote.lock().push(*record.head);
                         writer.passes();
                     }
                     turn = writer.leaves();
@@ -1190,7 +1195,7 @@ mod interpreted {
             threads.spawn(|| puts(100));
             puts(0);
         });
-        let mut wrote = wrote.into_inner().expect("no thread failed");
+        let mut wrote = wrote.into_inner();
         let of_one: Vec<u32> = wrote.iter().copied().filter(|n| *n < RECORDS).collect();
         assert!(of_one.is_sorted(), "each thread's in its order");
         wrote.sort_unstable();
