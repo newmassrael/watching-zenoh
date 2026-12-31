@@ -7081,6 +7081,13 @@
 "wz-capi-pico:--test-target=it:a33780ce transport-link-ws" = ""
 "wz-capi-pico:--test-target=it:a33780ce unstable-api" = ""
 
+# What a dialled `udp/` link asks the host for, counted at the host's calls: a build whose sessions
+# choose how many threads read (`concurrent-reads`), dialling a listener of its own.
+"wz-capi-pico:--test-target=wz_capi_pico_dialled_datagram_reads:7b8262b2" = "wz-capi-pico|hook|--test-target=wz_capi_pico_dialled_datagram_reads|"
+"wz-capi-pico:--test-target=wz_capi_pico_dialled_datagram_reads:7b8262b2 concurrent-reads" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_dialled_datagram_reads:7b8262b2 config-policy" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_dialled_datagram_reads:7b8262b2 udp-listen" = ""
+
 # The target `system`, whose tests' subject is the host itself, whole: its files, its harness and
 # the port it takes, in the build of the leg `link_settings::` below, whose door one file reads, with
 # `session-memory`: the pages an open writes are counted from where a session says its state ends.
