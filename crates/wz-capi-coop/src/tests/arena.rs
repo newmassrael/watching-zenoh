@@ -262,6 +262,8 @@ fn the_queues_of_the_further_links_stay_the_last_row() {
     );
     let last: Vec<_> = plan.rows().map(|row| row.name).collect();
     let mut queues = vec![crate::arena::ArenaPart::FirstLinkQueue];
+    #[cfg(all(feature = "queryable", wz_rows_apart))]
+    queues.push(crate::arena::ArenaPart::HeldQueries);
     // A build whose session takes no link beside the one it dials has no further link.
     if BESIDE_DIAL != 0 {
         queues.push(crate::arena::ArenaPart::FurtherLinkQueues);
@@ -3484,7 +3486,9 @@ const RX_PARTS: [&str; 2] = ["link receive buffers", "link receive heads"];
 /// same rows, with a set and a link for each of the ten faces it admits and a link for its one
 /// handshake, and its read a wait for each of those faces and for its port: every other row is the
 /// client's, item for item, which is the sum
-/// `docs/c-abi-no-heap-pools.md` (section 9.6) states. The peer listens, so a build without
+/// `docs/c-abi-no-heap-pools.md` (section 9.6) states. The links' buffers lie past the peer's pools and
+/// beside the client's one face's row (`LaidPlan::pools_meet_links`), and are read apart from the
+/// others. The peer listens, so a build without
 /// `listen` refuses its faces.
 #[cfg(all(feature = "listen", not(wz_link_pipeline)))]
 #[test]
@@ -3611,8 +3615,19 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
     let rooms = usize::from(crate::arena::ROWS_BESIDE && cfg!(wz_links_lent));
     assert_eq!(peer.rows().filter(beside).count(), rooms);
     assert_eq!(client.rows().filter(beside).count(), rooms);
-    assert_eq!(of_peer().count(), client.rows().count());
-    for (theirs, ours) in of_peer().zip(client.rows()) {
+    let buffers_last = |rows: Vec<crate::arena::ArenaRow>| {
+        let (buffers, mut others): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| {
+            beside(row) || RX_PARTS.contains(&row.part()) || LINK_PARTS.contains(&row.part())
+        });
+        others.extend(buffers);
+        others
+    };
+    let (of_peer, of_client) = (
+        buffers_last(of_peer().collect()),
+        buffers_last(client.rows().collect()),
+    );
+    assert_eq!(of_peer.len(), of_client.len());
+    for (theirs, ours) in of_peer.into_iter().zip(of_client) {
         assert_eq!(
             (theirs.part(), theirs.basis()),
             (ours.part(), ours.basis()),
@@ -3869,7 +3884,11 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         plan.lay_program_rows(wz_session_core::app_link_table::QueueRows::of(2, 1, queue));
     }
     #[cfg(wz_queues_parted)]
-    plan.lay_program_queues();
+    plan.lay_first_queue();
+    #[cfg(all(feature = "queryable", wz_rows_apart))]
+    plan.lay_held_rows(64);
+    #[cfg(wz_queues_parted)]
+    plan.lay_further_queues();
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     let laid = plan.rows().count();
@@ -5402,13 +5421,18 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
 
 /// What an open writes of the session's rows lies apart from what it does not: the directory of the
 /// peers' pools and their heads in the arena's head, and in the body the ABI's places of the session's
-/// own, the faces' claims and the links' admission rows, then the faces' rows, ahead of the pools' rows. In a build whose pools lie beside one another a session lays its links' receive buffers right past
-/// them, and in another right past its faces' rows. Turned red by a
+/// own, the faces' claims and the links' admission rows, then the faces' rows, ahead of the pools' rows. A session
+/// of many faces whose pools lie beside one another lays its links' receive buffers right past them, and
+/// any other right past its faces' rows, the room it moves them within aside. Turned red by a
 /// plan that lays the pools' rows out in the head, the first face's row past rows the limits size, or a buffer the pools' first slots do not meet.
 #[cfg(wz_face_spans)]
 #[test]
 fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
     use crate::arena::{ArenaPart, ArenaRun};
+    #[cfg(wz_links_lent)]
+    let of_room = |name: &ArenaPart| matches!(name, ArenaPart::LinkBufferRoom);
+    #[cfg(not(wz_links_lent))]
+    let of_room = |_: &ArenaPart| false;
     let faces = crate::arena::admitted_faces(&SessionLimits::defaults()).expect("the build's");
     for max_faces in [0, faces] {
         let config = client_config().with(|config| CoopConfig {
@@ -5419,7 +5443,7 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
         let body: Vec<ArenaPart> = plan
             .rows()
             .map(|row| row.name)
-            .filter(|name| name.in_body())
+            .filter(|name| name.in_body() && !of_room(name))
             .collect();
         let faces = body
             .iter()
@@ -5459,7 +5483,7 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
             assert_eq!(
                 [past(of_pools), past(of_faces)]
                     .map(|next| next == Some(ArenaPart::LinkReceiveBuffers)),
-                if crate::arena::POOLS_MEET_LINKS {
+                if plan.pools_meet_links() {
                     [true, false]
                 } else {
                     [false, true]
