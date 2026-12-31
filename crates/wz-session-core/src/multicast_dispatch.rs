@@ -679,8 +679,9 @@ struct Standing {
     /// The row the debt of the member's node is held in, which it is for as long as the node stands
     /// anywhere, whichever members stand in that row meanwhile ([`MulticastDispatcher::debt_of`]).
     debt: u16,
-    /// [`Self::BESIDE`], [`Self::OVER`], [`Self::LAST`], [`Self::DOUBTS`] and [`Self::SETTLED`], and in a row
-    /// that remembers a member let go of what it showed ([`NodeDebt::shown`]).
+    /// [`Self::BESIDE`], [`Self::OVER`], [`Self::LAST`], [`Self::DOUBTS`], [`Self::SETTLED`] and
+    /// [`Self::WHOLE`], and in a row that remembers a member let go of what it showed
+    /// ([`NodeDebt::shown`]).
     kept: AtomicU8,
 }
 
@@ -706,8 +707,12 @@ impl Standing {
     /// It goes on here since, so that word was of the life it is in, which the host has yet to act on
     /// ([`MulticastDispatcher::next_settled`]).
     const SETTLED: u8 = 1 << 4;
-    /// The words above, which stand under those of what a member showed.
-    const WORDS: u8 = (1 << 5) - 1;
+    /// The node began here, by a JOIN that stated that it had sent nothing, and each thing it said since
+    /// was heard: it says its own tokens as it opens, so none of them is unheard
+    /// ([`MulticastDispatcher::asks_tokens_that_stand`]).
+    const WHOLE: u8 = 1 << 7;
+    /// The words above, which stand beside those of what a member showed ([`NodeDebt::KIND`]).
+    const WORDS: u8 = (1 << 5) - 1 | Self::WHOLE;
 
     /// Of a row no member stands in, which remembers one that showed `shown`, or none and 0.
     const fn left(shown: u8) -> Self {
@@ -752,6 +757,15 @@ impl Standing {
     fn has_no(&self, word: u8) {
         let kept = self.kept.load(Ordering::Relaxed) & !word;
         self.kept.store(kept, Ordering::Relaxed);
+    }
+
+    /// The node begins here by a JOIN that states whether it had sent `nothing` ([`Self::WHOLE`]).
+    fn opens(&self, nothing: bool) {
+        if nothing {
+            self.has(Self::WHOLE);
+        } else {
+            self.has_no(Self::WHOLE);
+        }
     }
 
     fn ends(&self, now_ms: u64, ends_ms: u64) {
@@ -4403,6 +4417,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 if peer.rx.gates().lost_before(sent) {
                     #[cfg(feature = "group-key-form")]
                     self.owes_join.next.misses(&peer.list);
+                    peer.standing.has_no(Standing::WHOLE);
                     debt.lost();
                     if peer.leaps(baseline.sn_res, sent) {
                         debt.leapt();
@@ -4432,6 +4447,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 if began_again {
                     let doubted = peer.back(baseline.sn_res, sent) == 0;
                     debt.began_again(doubted);
+                    peer.standing.opens(sent == 0);
                     #[cfg(feature = "group-key-form")]
                     {
                         peer.list.begins(sent == 0, qos_next_sns.is_some());
@@ -4588,6 +4604,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                         Some((ends_ms, ..)) => Standing::beside(debt, now_ms, ends_ms),
                         None => Standing::first(debt),
                     };
+                    peer.standing.opens(!missed);
                 }
                 if let Some(row) = self.peers.get_mut(usize::from(debt)) {
                     if let Some((_, _, anew)) = stands {
@@ -4968,6 +4985,26 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// the group for this one.
     pub fn asks_tokens_again(&self) -> bool {
         self.peers.iter().any(|peer| peer.debt.says_again())
+    }
+
+    /// Whether that ask is to have one for the tokens that stand beside it: one of those members may have
+    /// said something of its tokens unheard at the address it was met at last. One whose JOIN there
+    /// states that it had sent nothing begins, and says its own as it opens: while each thing it said
+    /// since was heard, none is (`Standing::WHOLE`). Asked for all the same, those of two nodes of zenoh-pico under one id,
+    /// which each counts from one, would have a third open its transport anew
+    /// (`vendor/zenoh-pico/src/session/liveliness.c` @
+    /// `ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;`), and be met as
+    /// one that begins again, without end.
+    pub fn asks_tokens_that_stand(&self) -> bool {
+        let whole = |at| {
+            let peer = self.standing_at(at).filter(|_| self.is_met_last(at));
+            peer.is_some_and(|peer| peer.standing.is(Standing::WHOLE))
+        };
+        self.peers.iter().any(|peer| {
+            let zid = peer.rx.zid().filter(|_| peer.stands());
+            self.debt_of(peer).says_again()
+                && zid.is_some_and(|zid| !self.addresses_of(zid).any(whole))
+        })
     }
 
     /// Whether what the loss of the member at row `row` told gone may be over, as only an answer of its
@@ -5411,17 +5448,18 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
-    /// Whether what the member at row `row` declares unasked it may say in answer to the ask for its
-    /// tokens ([`Self::note_tokens_asked`]), whose answer it has yet to end.
+    /// Whether what the member at row `row` declares unasked it may say in answer to an ask for its
+    /// tokens, whose answer it has yet to end: this session's own ([`Self::note_tokens_asked`]), or, of
+    /// one that returned and still owes what it declares, one made before it was met again, which it
+    /// read all the same.
     pub fn says_tokens_again(&self, row: usize) -> bool {
-        #[cfg(feature = "liveliness-subscriber")]
-        let says = (self.debt_at(row)).is_some_and(|debt| debt.has_word(NodeDebt::ASKED));
-        #[cfg(not(feature = "liveliness-subscriber"))]
-        let says = {
-            let _ = row;
-            false
-        };
-        says
+        self.debt_at(row).is_some_and(|debt| {
+            #[cfg(feature = "liveliness-subscriber")]
+            let asked = debt.has_word(NodeDebt::ASKED);
+            #[cfg(not(feature = "liveliness-subscriber"))]
+            let asked = false;
+            asked || (debt.owed() && debt.returned())
+        })
     }
 
     /// The member at row `row` ended its answer to the last ask ([`Self::note_asked`]): nothing it
@@ -5549,8 +5587,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         {
             return;
         }
-        if let Some(debt) = self.debt_at(row) {
-            debt.unheard();
+        if let Some(peer) = self.standing_at(row) {
+            peer.standing.has_no(Standing::WHOLE);
+            self.debt_of(peer).unheard();
         }
     }
 
@@ -5757,6 +5796,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let verdict = slot.rx.admit_head(head);
         if head.reliable && matches!(verdict, sn::RxAdmit::Gap { .. }) {
             self.debt_of(slot).lost();
+            slot.standing.has_no(Standing::WHOLE);
             #[cfg(feature = "group-key-form")]
             self.owes_join.next.misses(&slot.list);
         }
@@ -9338,6 +9378,64 @@ mod tests {
             assert_eq!(d.may_have_said_at(row), lost, "{case}");
             assert!(d.asks_tokens_again(), "{case}");
         }
+    }
+
+    /// A node that may have said something of its tokens unheard is asked to say its own again, and the
+    /// group for those that stand beside it, but where a JOIN stated that it had sent nothing and each
+    /// frame since was heard: at one address more, or begun again at the one it had. Once one is lost,
+    /// what it said is owed as any member's. Turned red by an ask for the tokens that stand at each node met
+    /// (`MulticastDispatcher::asks_tokens_that_stand`).
+    #[test]
+    fn a_node_that_begins_is_asked_for_no_token_that_stands() {
+        let at = |next| JoinBaseline {
+            next_sn_reliable: next,
+            ..sn0()
+        };
+        for (src, next, stand) in [
+            (SRC_B, 0, false),
+            (SRC_B, 3, true),
+            (SRC_A, 0, false),
+            (SRC_A, 9, true),
+        ] {
+            let case = alloc::format!("at {src}, stating {next}");
+            let mut d = running_dispatcher::<2>(5_000);
+            assert_eq!(d.ingest_join(ZID_A, SRC_A, at(0), 0), JoinOutcome::Admitted);
+            for sent in 0..3 {
+                let judged = d.admit_member_head(SRC_A, frame_head(true, sent), 1);
+                assert_eq!(judged.verdict(), Some(RxAdmit::Accept), "{case}");
+            }
+            d.ingest_join(ZID_A, SRC_A, at(3), 2);
+            assert!(!d.asks_tokens_again(), "CONTROL: heard whole, {case}");
+            d.ingest_join(ZID_A, src, at(next), 3);
+            assert!(d.asks_tokens_again(), "CONTROL: {case}");
+            assert_eq!(d.asks_tokens_that_stand(), stand, "{case}");
+            d.admit_member_head(src, frame_head(true, next), 4);
+            d.ingest_join(ZID_A, src, at(next + 1), 5);
+            assert_eq!(d.asks_tokens_that_stand(), stand, "heard since, {case}");
+            d.ingest_join(ZID_A, src, at(next + 2), 6);
+            assert!(d.asks_tokens_that_stand(), "one of them lost, {case}");
+        }
+    }
+
+    /// What a member that came back says of its tokens unasked may be its answer to an ask made before
+    /// it was met again, which this session did not count it among: it is said again until the answer to
+    /// what it owes ends. The CONTROL is a member met first, whose own are news. Turned red by an ask
+    /// that is known of those alone that stood as it was made
+    /// (`MulticastDispatcher::says_tokens_again`).
+    #[test]
+    fn a_returned_member_says_its_tokens_again_until_its_answer_ends() {
+        let mut d = running_dispatcher::<2>(5_000);
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        assert!(!d.says_tokens_again(0), "CONTROL: met first");
+        assert_eq!(d.sweep(100_000), 1, "its lease ran out");
+        let met = d.ingest_join(ZID_A, SRC_A, sn0(), 100_000);
+        assert_eq!(met, JoinOutcome::Admitted);
+        let row = d.row_of(SRC_A).expect("the member stands");
+        assert!(d.returned_at(row) && d.says_tokens_again(row));
+        d.note_asked(false);
+        assert!(d.says_tokens_again(row), "it has yet to answer");
+        assert!(d.note_answered(row), "CONTROL: the whole of it");
+        assert!(!d.says_tokens_again(row), "its answer is over");
     }
 
     /// A member let go of at its lease is known as it is met again, at whatever row and address,

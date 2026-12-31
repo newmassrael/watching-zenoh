@@ -310,10 +310,20 @@ fn third_reopens(seed: u64, comings: usize, watches: Option<&str>) -> usize {
             turns.turn();
             let mut asked = Vec::new();
             let datagrams = network.datagrams.lock().unwrap().split_off(read);
+            // The keys the datagram declared by number, as an ask of tokens names its own.
+            let mut named = Vec::new();
             for (_, datagram) in &datagrams {
                 walk_datagram(datagram, |message| {
-                    let Some(NetworkMessage::Interest(interest)) = message else {
-                        return;
+                    let interest = match message {
+                        Some(NetworkMessage::Interest(interest)) => interest,
+                        Some(NetworkMessage::Declare(declare)) => {
+                            if let DeclareVariantIn::CodecZenohDeclKexpr(key) = &declare.body {
+                                let (_, suffix) = id_and_suffix(&key.keyexpr.body);
+                                named.push((key.id, suffix.unwrap_or_default().to_owned()));
+                            }
+                            return;
+                        }
+                        _ => return,
                     };
                     let Some(body) = interest_body(&interest.header_c_or_f) else {
                         return;
@@ -322,8 +332,13 @@ fn third_reopens(seed: u64, comings: usize, watches: Option<&str>) -> usize {
                         return;
                     }
                     let key = body.keyexpr.as_option().map(|key| {
-                        let (_, suffix) = id_and_suffix(&key.body);
-                        suffix.unwrap_or_default().to_owned()
+                        let (id, suffix) = id_and_suffix(&key.body);
+                        let by_number = named.iter().rfind(|(number, _)| *number == u64::from(id));
+                        match (suffix, by_number) {
+                            (Some(suffix), _) => suffix.to_owned(),
+                            (None, Some((_, text))) => text.clone(),
+                            (None, None) => String::new(),
+                        }
                     });
                     asked.push((interest.interest_id, body.to(), key));
                 });

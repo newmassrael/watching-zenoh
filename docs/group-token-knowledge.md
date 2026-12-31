@@ -1,0 +1,61 @@
+# What a session knows of its group's tokens
+
+A session of a multicast group keeps a copy of the tokens each member declares. This page says how the
+copy is kept right, what the group is asked for it, and in what form. The tests cite its rows and rules
+by number. The models are in [`docs/formal/group-tokens`](formal/group-tokens/README.md).
+
+A member writes what it declares, and numbers each frame that says so. What it says is a **record** of
+its state, its answer to an ask is a **picture** of it, and this session's rows are a **copy**. Where no
+number of the record is missing the copy goes on from it. Where one is, one picture replaces it.
+
+Each row says two things apart: whether the member **confirmed** the token since the last hole, and
+whether the program **was told** it alive.
+
+## Rows
+
+What happens, and what is done with the rows of the member it is of.
+
+| Row | What happens | What is done |
+|---|---|---|
+| 1 | A hole: a frame, or a JOIN's number, shows that one is missing | None is confirmed any more; the member is to be asked for |
+| 2 | The member is back in the life it was in | What its loss told gone is told alive again, before it answers; the member is to be asked for |
+| 3 | A member is met, or met again, and which life it is in is not known | None is confirmed; what an earlier life said ends as row 11 says; the member is to be asked for |
+| 4 | The time to ask has come | The group is asked, as the rules below say |
+| 5 | The member says a token, in an answer or by itself | It is confirmed, and told alive where it was not |
+| 6 | The member takes a token back | It is told gone, and its row is let go of |
+| 7 | An answer to the last ask ends, known to be whole | What it was asked for and did not say is told gone |
+| 8 | An answer to the last ask ends, not known to be whole | Nothing is told gone; the ask is over |
+| 9 | An answer to another ask ends | Nothing |
+| 10 | The time to answer is over | The group is asked again, further apart each time |
+| 11 | The time an earlier life had is over | What that life said and this one did not is told gone |
+
+One node may stand at two addresses. The end of one of them is no end of the node: what it declared
+stays, and is asked for as row 1 has it. It is told gone with the last address.
+
+## Rules
+
+1. **Harm is the form's.** Every node of the group hears an ask, those not met yet among them, so the
+   form is chosen for all of them and not by who is known to be there.
+2. **Tokens that stand are asked for in one form.** The key is declared under a number no list of keys
+   holds, the Interest names it by that number, and the number is taken back, in one frame
+   (`wz_session_core::group_ask::TokenAsk`). A node that names its keys by a list stops sending for
+   good on an ask that spells its key or names none.
+3. **The group is asked for `**`** as the session joins, where a liveliness subscriber hears it, and
+   where a member may have said something of its tokens unheard (rows 1 to 3). A key with a chunk that
+   begins with `@` is asked for beside it, as no wildcard stands for such a chunk.
+4. **A program asks for its own key.** A liveliness subscriber that wants the history asks once, as it
+   is declared, and so does a get. A subscriber that wants none asks nothing. No ask of tokens is held
+   by a member, so none is ended, and none is said again as the session joins again: rule 3 has asked.
+5. **Beside it, each member is asked to say its own again** (`interest_build::TOKENS_AGAIN`). Only a
+   node of this crate reads that ask, so the end of an answer to it is always whole.
+6. **A node that begins is asked for by rule 5 alone.** It is met by a JOIN that states that it sent
+   nothing, and says its own as it opens, so while no number of its is missing from there on, nothing
+   of it is unheard. Nodes of zenoh-pico count their tokens
+   from one and hold those of others by that number alone, so the answers of two of them to rule 3 have
+   a third open its transport anew. Asked for as it begins, it would do so without end.
+7. **An answer is known to be whole** where it is one to rule 5, or where the member said a token in
+   answer to rule 3 in the life it is in. A node that names its keys by a list ends its answer to rule 3
+   with no token though it holds some, in the same bytes as one that holds none.
+8. **What a member may have taken back unheard stands** until it says so, its answer is whole, or its
+   life ends. No rule keeps both every token that stands and none that was taken back, for a member
+   that never answers whole.
