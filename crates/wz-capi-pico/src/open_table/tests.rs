@@ -668,7 +668,7 @@ mod made {
     use crate::open_table::write::{table_of, write_config};
 
     /// The first word of a head's digest.
-    const DIGEST: usize = 4;
+    const DIGEST: usize = 5;
 
     fn table_from(state: &ConfigState) -> Result<Vec<u32>, ZResult> {
         table_of(state, 0).map(words)
@@ -908,10 +908,11 @@ mod made {
         );
         let table = table_from(config.state()).expect("a config that states no secret");
         let (_, kept) = KEPT[KEPT.len() - 1];
+        let past = DIGEST + OWN_DIGEST.len() / 4;
         assert_eq!(table[..DIGEST], kept[..DIGEST]);
-        assert_eq!(table[FLAGS..], kept[FLAGS..]);
+        assert_eq!(table[past..], kept[past..]);
         assert_eq!(u32::from_le(table[FLAGS]), ZEXT_OPEN_TABLE_ASKS_VALUES);
-        assert_eq!(bytes_of(&table[DIGEST..FLAGS]), OWN_DIGEST);
+        assert_eq!(bytes_of(&table[DIGEST..past]), OWN_DIGEST);
     }
 
     /// A document leaves an endpoint of its lists and its scouting group's address to the device by

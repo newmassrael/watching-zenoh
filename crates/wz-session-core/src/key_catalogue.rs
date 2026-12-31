@@ -705,7 +705,7 @@ pub(crate) mod tests {
     }
 
     /// Each kind is read back from its index and nothing past the last is a kind, and a row is
-    /// laid out as C lays out two `uint8_t`, a `uint16_t` and a `uint32_t`. Turned red by an index that names
+    /// laid out as C lays out a `uint32_t`, a `uint16_t` and two `uint8_t`. Turned red by an index that names
     /// another kind, a byte past 4 read as one, or a row laid out by Rust's own rule.
     #[test]
     fn a_kind_is_read_off_its_index_and_a_row_is_laid_out_as_c_lays_it() {
@@ -718,10 +718,10 @@ pub(crate) mod tests {
         assert_eq!(EntityKind::of_index(u8::MAX), None);
         assert_eq!(core::mem::size_of::<EntityRow>(), 8);
         assert_eq!(core::mem::align_of::<EntityRow>(), 4);
-        assert_eq!(core::mem::offset_of!(EntityRow, kind), 0);
-        assert_eq!(core::mem::offset_of!(EntityRow, reserved), 1);
-        assert_eq!(core::mem::offset_of!(EntityRow, link_set), 2);
-        assert_eq!(core::mem::offset_of!(EntityRow, key), 4);
+        assert_eq!(core::mem::offset_of!(EntityRow, key), 0);
+        assert_eq!(core::mem::offset_of!(EntityRow, link_set), 4);
+        assert_eq!(core::mem::offset_of!(EntityRow, kind), 6);
+        assert_eq!(core::mem::offset_of!(EntityRow, reserved), 7);
         assert_eq!(core::mem::size_of::<EntityId>(), 4);
         assert_eq!(core::mem::size_of::<KeyId>(), 4);
     }
