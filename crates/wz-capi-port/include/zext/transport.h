@@ -641,22 +641,23 @@ zext_internal_transport_check(const zext_owned_transport_t *this_);
  * memory's release, before drop.
  *
  * Requires: app-transport-lend. Since revision
- * @abi-revision(app-transport-lend). Experimental. */
+ * @abi-revision(app-transport-lend). */
 
 /* A place of the session's that the program's stack receives into.
  * struct_size is set by the program and says what lend and commit may read
  * and write. link is the link the bytes are for, written as the one the place
- * was lent on; a program leaves it so, and may write it before a commit: in
- * this version a commit that names any other link is refused. It stays when a
- * commit hands back no place, for the lend that follows drained. A program
- * copies a place as it likes and commits one copy of it. */
+ * was lent on; a program leaves it so: a commit that names any other link is
+ * refused. It stays when a commit hands back no place, for the lend that
+ * follows drained. _transport and _loan are opaque: the library writes them,
+ * and a program neither reads nor changes what they hold. A program copies a
+ * place whole, as it likes, and commits one copy of it. */
 typedef struct zext_receive_place_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   uint8_t *data;      /* where the stack receives; NULL: no place is lent */
   size_t len;         /* the most bytes it may write there */
-  void *_transport;   /* the library's */
+  void *_transport;   /* opaque */
   zext_link_t link;   /* the link the bytes are for */
-  uint64_t _loan;     /* the library's */
+  uint64_t _loan;     /* opaque */
 } zext_receive_place_t;
 
 /* Lend the place the next bytes of link are received into; place names no
@@ -669,7 +670,7 @@ typedef struct zext_receive_place_t {
  * zext_transport_received on the link is refused with Z_EINVAL: its bytes
  * would pass those the stack is receiving.
  * Requires: app-transport-lend. Since revision
- * @abi-revision(app-transport-lend). Experimental. */
+ * @abi-revision(app-transport-lend). */
 #if defined(ZEXT_FEATURE_APP_TRANSPORT_LEND) && ZEXT_FEATURE_APP_TRANSPORT_LEND == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_transport_receive_lend(const zext_loaned_transport_t *transport,
@@ -685,7 +686,7 @@ zext_transport_receive_lend(const zext_loaned_transport_t *transport,
  * closed, and ZEXT_ERR_LINK_UNKNOWN once its close returned. Each of the last
  * four takes nothing, ends the loan and hands back no place.
  * Requires: app-transport-lend. Since revision
- * @abi-revision(app-transport-lend). Experimental. */
+ * @abi-revision(app-transport-lend). */
 ZEXT_API z_result_t ZEXT_CALL
 zext_transport_receive_commit(zext_receive_place_t *place, size_t len);
 #endif /* ZEXT_FEATURE_APP_TRANSPORT_LEND */
