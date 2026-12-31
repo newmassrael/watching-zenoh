@@ -20114,7 +20114,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 super::group::KeptDue::Nothing
             };
             #[cfg(all(test, wz_host_listen_tests))]
-            super::run_debts_hold();
+            super::run_debts_hold(self.debts_of());
             let waits = self.rooms.waits();
             let due_us = pump.due_us(
                 #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
@@ -22896,7 +22896,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.begin_pump_due(face);
         let debts = face.words.owes.word();
         #[cfg(all(test, wz_host_listen_tests))]
-        super::run_debts_hold();
+        super::run_debts_hold(self.debts_of());
         let taken = read.taken().wrapping_sub(before);
         // What the step came to: the link's flow is read only where it took nothing.
         took.and(Took::of_step(taken, walked == Walked::Held, || {
@@ -31903,11 +31903,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }))
     }
 
-    /// Have each face up due and its reader woken, as a cause of its due on another thread does.
+    /// Have the next step of a link or a group of this session run `hold` once, on this thread
+    /// (`super::hold_debts_with`).
     #[cfg(all(test, wz_host_listen_tests))]
-    pub(crate) fn wake_faces_up(&self) {
+    pub(crate) fn hold_debts_with(&self, hold: impl FnOnce() + 'static) {
+        super::hold_debts_with(self.debts_of(), std::boxed::Box::new(hold));
+    }
+
+    /// The session as a hold of its steps names it.
+    #[cfg(all(test, wz_host_listen_tests))]
+    fn debts_of(&self) -> super::DebtsOf {
+        core::ptr::from_ref(self).cast()
+    }
+
+    /// Have each face up and each group's row due and its reader woken, as a cause of its due on
+    /// another thread does. No fact of a group's row says its group is up
+    /// (`DirectFace::tell_facts` tells a link's), so its row is known by its kind.
+    #[cfg(all(test, wz_host_listen_tests))]
+    pub(crate) fn wake_rows_up(&self) {
         for face in self.direct.walked() {
-            if face.site.facts().read().established {
+            let up = face.site.facts().read().established;
+            #[cfg(feature = "group")]
+            let up = up || face.words.read.marks.kind() == RowKind::Group;
+            if up {
                 self.wake_face(face);
             }
         }
