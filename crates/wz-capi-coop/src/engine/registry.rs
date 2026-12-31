@@ -5702,7 +5702,7 @@ mod leg_tests {
     fn a_group_past_the_joined_bound_is_refused_and_the_others_keep_their_counts() {
         let mut owed = GetColumn::NONE;
         let groups = GROUP_WORDS;
-        assert!(groups >= crate::arena::GROUP_FACES, "every group joined");
+        assert!((crate::arena::GROUP_FACES..).contains(&groups), "every group joined");
         for group in 0..groups {
             assert_eq!(
                 owed.owe(group, LegOwes::Members(2)),
