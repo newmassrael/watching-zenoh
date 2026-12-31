@@ -340,12 +340,7 @@ unsafe fn wrong_beside(
     let world = World::moving(STEP_MS);
     crate::redial_world::policies_next_open(
         &world,
-        &[
-            (c"local-subscriber", c"on"),
-            (c"local-queryable", c"on"),
-            // What a put's link had no room for is told apart from what was lost.
-            (c"peer-drop-told", c"on"),
-        ],
+        &[(c"local-subscriber", c"on"), (c"local-queryable", c"on")],
     );
     told_of_drops_next_open(&world);
     let own = world.listening();
