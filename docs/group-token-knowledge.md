@@ -39,7 +39,8 @@ stays, and is asked for as row 1 has it. It is told gone with the last address.
 2. **Tokens that stand are asked for in one form.** The key is declared under a number no list of keys
    holds, the Interest names it by that number, and the number is taken back, in one frame
    (`wz_session_core::group_ask::TokenAsk`). A node that names its keys by a list stops sending for
-   good on an ask that spells its key or names none.
+   good on an ask that spells its key or names none. The tests hold each datagram a session sends its
+   group to this form.
 3. **The group is asked for `**`** as the session joins, where a liveliness subscriber hears it, and
    where a member may have said something of its tokens unheard (rows 1 to 3). A key with a chunk that
    begins with `@` is asked for beside it, as no wildcard stands for such a chunk.
