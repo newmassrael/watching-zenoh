@@ -1889,7 +1889,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_owes_answers)]
             PutBegins::Behind => return FilteredPut::Sent(Err(FanoutError::ComesBack)),
         }
-        make()
+        let put = make();
+        #[cfg(wz_close_bounds_sends)]
+        let put = match put {
+            FilteredPut::Sent(sent) => FilteredPut::Sent(self.told_of_the_close(sent)),
+            put => put,
+        };
+        put
+    }
+
+    /// `sent`, what a put came to, or the session's close where that began and the put reached no
+    /// link: the link it waited in gave up by what was left of the close (`Session::close`), before
+    /// the session's stage may say it closed.
+    #[cfg(wz_close_bounds_sends)]
+    #[inline(always)]
+    fn told_of_the_close(&self, sent: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
+        match sent {
+            Err(FanoutError::LinkLost | FanoutError::Expired) if self.is_closing() => {
+                Err(FanoutError::SessionClosed)
+            }
+            sent => sent,
+        }
     }
 
     /// The put `make` makes, one of a run that puts what its program held back for an answer
@@ -7585,7 +7605,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The kept put says how it rides where each face keeps its own place.
             #[cfg(wz_face_places)]
             let _ = facts;
-            self.put_prepared(
+            let sent = self.put_prepared(
                 filter,
                 payload,
                 own,
@@ -7593,7 +7613,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.drops_put(&PutBy::Bare(facts, WriteOwn::riding(own.levels))),
                 #[cfg(wz_kept_asks)]
                 asked,
-            )
+            );
+            #[cfg(wz_close_bounds_sends)]
+            let sent = sent.map(|sent| self.told_of_the_close(sent));
+            sent
         }
         #[cfg(not(wz_prepared_puts))]
         {

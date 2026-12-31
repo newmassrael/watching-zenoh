@@ -134,6 +134,18 @@ fn main() {
         println!("cargo:rustc-cfg=wz_link_owes");
     }
     println!("cargo:link_owes={}", u8::from(link_owes));
+    // Whether a link reads what is left of its session's close as a send waits in it
+    // (`wz_session_core::close_left`): where each write ends in its call, on a target with the
+    // atomics the word is written by. A dependent that places links lends the word where the key
+    // `close_left` says so.
+    println!("cargo:rustc-check-cfg=cfg(wz_close_left)");
+    let atomics = std::env::var("CARGO_CFG_TARGET_HAS_ATOMIC").unwrap_or_default();
+    let has = |width: &str| atomics.split(',').any(|had| had == width);
+    let close_left = !set("CARGO_FEATURE_KEEPS_REST") && has("32") && has("ptr");
+    if close_left {
+        println!("cargo:rustc-cfg=wz_close_left");
+    }
+    println!("cargo:close_left={}", u8::from(close_left));
     // Whether a send may wait for room inside its link: where each write ends in its call, and in
     // a session of the dial role's face alone, whose link waits for it
     // (`SessionRuntime::LINKS_WAIT_FOR_ROOM`). Any other session waits with its links let go of.

@@ -7507,8 +7507,9 @@ pub(super) const READER_LOOK_US: u64 = 10_000;
 
 /// How long a walk that lets the rows go waits for the threads that hold their send places
 /// (`Session::places_to_close`): the session's `wait_before_close`, the time a close gives its links
-/// to take what they owe, one for every row, from the first place the walk found held. A walk that
-/// finds each place free reads no clock. A row whose place is held past it is passed over with its
+/// to take what they owe, one for every row, from the first place the walk found held, and no longer
+/// than what is left of the close that makes the walk. A walk that finds each place free reads no
+/// clock. A row whose place is held past it is passed over with its
 /// link standing, the close left to the holder, who writes it as it lets go; the row goes with the
 /// next walk that finds its place free, the last of them the session's drop, beside which nobody
 /// holds one.
@@ -7520,20 +7521,34 @@ pub(crate) struct HoldersWait {
     /// Whether the walk waits: not one whose own thread may hold a place or has no time to give.
     #[cfg(wz_close_waits_place)]
     waits: bool,
-    /// The clock of the wait, from the first place found held.
+    /// The clock of the wait, from the first place found held, and the time the holders are given
+    /// then.
     #[cfg(wz_close_waits_place)]
-    begun: Option<wz_runtime_coop::session_drive::CloseClock>,
+    begun: Option<(wz_runtime_coop::session_drive::CloseClock, u64)>,
+    /// When the close that makes the walk is over, on the session's clock.
+    #[cfg(wz_close_waits_place)]
+    over_at_us: u64,
 }
 
 impl HoldersWait {
     /// The wait of a walk that lets the rows go from now on, made by a thread that holds no send
-    /// place of the session.
+    /// place of the session, and of no close.
     pub(crate) const fn new() -> Self {
+        Self::until(
+            #[cfg(wz_close_waits_place)]
+            u64::MAX,
+        )
+    }
+
+    /// [`Self::new`] of a close that is over at `over_at_us` (`Session::close_over_at_us`).
+    pub(crate) const fn until(#[cfg(wz_close_waits_place)] over_at_us: u64) -> Self {
         Self {
             #[cfg(wz_close_waits_place)]
             waits: true,
             #[cfg(wz_close_waits_place)]
             begun: None,
+            #[cfg(wz_close_waits_place)]
+            over_at_us,
         }
     }
 
@@ -7544,18 +7559,23 @@ impl HoldersWait {
             waits: false,
             #[cfg(wz_close_waits_place)]
             begun: None,
+            #[cfg(wz_close_waits_place)]
+            over_at_us: u64::MAX,
         }
     }
 
     /// What is left of the time the holders are given, in microseconds, where `now_us` is the
-    /// session's clock and `bound_us` that time: `None` once it is over. Its caller waits then, and
+    /// session's clock and `bound_us` that time, or what is left of the close where that is less:
+    /// `None` once it is over. Its caller waits then, and
     /// tells how the wait ended ([`Self::waited`]).
     #[cfg(wz_close_waits_place)]
     fn left_us(&mut self, now_us: u64, bound_us: u64) -> Option<u64> {
-        let begun = self
-            .begun
-            .get_or_insert(wz_runtime_coop::session_drive::CloseClock::begun_at(now_us));
-        bound_us
+        let of_the_close_us = self.over_at_us.saturating_sub(now_us);
+        let (begun, given_us) = self.begun.get_or_insert((
+            wz_runtime_coop::session_drive::CloseClock::begun_at(now_us),
+            bound_us.min(of_the_close_us),
+        ));
+        given_us
             .checked_sub(begun.at(now_us))
             .filter(|&left_us| left_us > 0)
     }
@@ -7565,7 +7585,7 @@ impl HoldersWait {
     /// wakes keep the wait for good.
     #[cfg(wz_close_waits_place)]
     fn waited(&mut self, whole_us: Option<u64>) {
-        if let Some(begun) = &mut self.begun {
+        if let Some((begun, _)) = &mut self.begun {
             begun.waited(whole_us.unwrap_or(0));
         }
     }
@@ -12571,6 +12591,7 @@ fn place_group_link<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
     sender: GroupOf<L>,
     params: super::group::JoinParams,
     #[cfg(feature = "threads")] ringer: Option<core::task::Waker>,
+    #[cfg(wz_runtime_close_left)] closes: Option<wz_session_core::close_left::CloseLeftLend>,
     part: impl FnOnce(LinkHandle<C, SinkOf<L>>) -> GroupTxOf<L, C>,
 ) -> Result<LinkHandle<C, SinkOf<L>>, LinkOpenError>
 where
@@ -12618,6 +12639,8 @@ where
             promises: Some(unsafe {
                 wz_session_core::promise_word::PromiseLend::new(&face.words.promises)
             }),
+            #[cfg(wz_runtime_close_left)]
+            close_left: closes,
             session: face.session.place(),
             gate: &face.words.gate.0,
         },
@@ -14248,6 +14271,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let placing = &mut *self.placing;
         #[cfg(feature = "group-interface-auto")]
         let chosen = super::group::GroupInterface::choose_interface(state, row);
+        #[cfg(wz_runtime_close_left)]
+        let closes = self.engine.lent_close_left();
         let joined = state.join_group(
             HeldFace::new(at, id),
             row,
@@ -14262,6 +14287,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     params,
                     #[cfg(feature = "threads")]
                     ringer,
+                    #[cfg(wz_runtime_close_left)]
+                    closes,
                     |actions| {
                         #[cfg(feature = "call-cause")]
                         if let Some(nth) = super::group::NthGroup::at_place(at) {
@@ -19265,6 +19292,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn wait_for_a_holder(&self, face: &DirectFace<L, C, Abi>, wait: &mut HoldersWait) -> bool {
         use wz_runtime_coop::session_drive::{LinkWaits, SessionWake, READ_OUT_TICK_US};
+        let now_us = self.read_out_clock_us();
         #[cfg_attr(not(wz_leaders), allow(unused_mut))]
         let mut held = self.lock_called();
         if !face.site.tell_reader_if_held() {
@@ -19272,7 +19300,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let engine = &held.0.engine;
         let bound_us = engine.config.tx_queue.wait_before_close_us;
-        let Some(left_us) = wait.left_us(engine.clock.now_us(), bound_us) else {
+        let Some(left_us) = wait.left_us(now_us, bound_us) else {
             return false;
         };
         let wake = engine.wake.as_ref().map(SessionWake::on);
@@ -27454,6 +27482,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// What each link of the session reads the time left of its close from, as a send waits in it
+    /// (`Session::close`): none where one thread makes both.
+    #[cfg(wz_runtime_close_left)]
+    fn lent_close_left(&self) -> Option<wz_session_core::close_left::CloseLeftLend> {
+        // SAFETY: the word lies in the engine, which is not moved and stands for as long as any
+        // send on a link its rows hold, each made within a call on the engine.
+        #[cfg(wz_close_bounds_sends)]
+        {
+            Some(unsafe { wz_session_core::close_left::CloseLeftLend::new(&self.close_left) })
+        }
+        #[cfg(not(wz_close_bounds_sends))]
+        {
+            None
+        }
+    }
+
     /// The session of the link `opened`, made as `made` says, on the endpoint `Self::made_on` reads,
     /// built in the place of `row`'s face for it, under the caller's hold of that place where a
     /// send of another thread may hold it, and held by the face's link in its handshake, the row's
@@ -27604,6 +27648,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     promises: Some(unsafe {
                         wz_session_core::promise_word::PromiseLend::new(&face.words.promises)
                     }),
+                    #[cfg(wz_runtime_close_left)]
+                    close_left: self.lent_close_left(),
                     // Every send of the link's session resolves it through the face's gate, which the
                     // drop of the last link retired.
                     gate: &face.words.gate.0,

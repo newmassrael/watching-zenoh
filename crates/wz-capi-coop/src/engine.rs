@@ -3962,6 +3962,11 @@ pub struct Session<
     /// leaves this alone set, the session open ([`Self::begin_closing`]); one that closes it raises
     /// its stage (`standing`) after this.
     closing: AtomicBool,
+    /// What is left of the close of the session, once it began, lent to each link it holds: a send
+    /// that waits in its link, which the close waits behind, gives up once nothing is
+    /// (`wz_session_core::close_left`).
+    #[cfg(wz_close_bounds_sends)]
+    close_left: wz_session_core::close_left::CloseLeft,
     /// Where the session stands once closed, while the peers of its links are read to their ends by
     /// the reads of the program's other sessions (`wz_runtime_coop::reading_out`).
     #[cfg(wz_reads_out_beside)]
@@ -20889,6 +20894,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
             #[cfg(all(feature = "threads", feature = "push", feature = "tx-held-wait"))]
             addr_of_mut!((*at).declares_run).write(AtomicBool::new(false));
+            #[cfg(wz_close_bounds_sends)]
+            addr_of_mut!((*at).close_left).write(wz_session_core::close_left::CloseLeft::new());
             #[cfg(wz_send_lock)]
             addr_of_mut!((*at).send_lock).write(wz_host_sync::in_place::Mutex::new(()));
             #[cfg(wz_send_lock)]
@@ -21213,6 +21220,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "app-transport")]
                     let_go_later: _,
                 closing: _,
+                #[cfg(wz_close_bounds_sends)]
+                    close_left: _,
                 #[cfg(wz_reads_out_beside)]
                     reading_out: _,
                 dial_opened: _,
@@ -32497,6 +32506,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         self.takes.closes_run.fetch_add(1, Ordering::Relaxed);
         self.mark_closed_to_the_program();
+        let given_us = self.close_wait_us();
+        // Told before the close waits for anything a send holds, with nothing of the session taken.
+        #[cfg(wz_close_bounds_sends)]
+        self.close_left.begin(given_us);
+        // The holders of the links' places are waited for in what is left of the same time.
+        #[cfg(wz_close_waits_place)]
+        let over_at_us = self.close_over_at_us(given_us);
         // Whether the close waits for the calls in flight on other threads, as an undeclaration
         // does (`Self::join`): read before any lock, and not from inside a delivery, whose call
         // may be below on this stack.
@@ -32509,9 +32525,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The puts kept for the end of a link's declarations leave while the read task still makes
         // their links' room: their callers were answered as sent.
         #[cfg(wz_keeps_puts)]
-        let left_us = self.end_kept_puts(self.close_wait_us());
+        let left_us = self.end_kept_puts(given_us);
         #[cfg(not(wz_keeps_puts))]
-        let left_us = self.close_wait_us();
+        let left_us = given_us;
         // The read task stops first, so the close is the last thing the session does. A close
         // from inside a call of the session's, whichever thread runs it, stops nothing: a task may
         // be in a call that waits for this one. Each task is told below, once the session is
@@ -32601,7 +32617,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(send);
             #[cfg(feature = "threads")]
             if waits && !self.drops_here() {
-                self.close_again(stopped);
+                self.close_again(
+                    stopped,
+                    direct::HoldersWait::until(
+                        #[cfg(wz_close_waits_place)]
+                        over_at_us,
+                    ),
+                );
             }
             return;
         }
@@ -32665,6 +32687,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "declarations-synced-event"
         ))]
         self.let_go_of_watches(joins);
+        // The sends that waited in their links beside this close had their part of its time.
+        #[cfg(wz_close_bounds_sends)]
+        let _left_us = self.close_left.left_us().unwrap_or(u64::MAX).min(_left_us);
         #[cfg(any(feature = "listen", feature = "group"))]
         let read_us = self.drain_links(_left_us);
         // Its one link's own end drains its close, with the session held: no row beside it keeps a
@@ -32708,7 +32733,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // link. A close from inside a call waits for none, which may be its own thread's.
         #[cfg(feature = "threads")]
         let wait = &mut if waits {
-            direct::HoldersWait::new()
+            direct::HoldersWait::until(
+                #[cfg(wz_close_waits_place)]
+                over_at_us,
+            )
         } else {
             direct::HoldersWait::none()
         };
@@ -32716,7 +32744,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wait = &mut direct::HoldersWait::none();
         // Its one link's own due bounds how long its peer is read out.
         #[cfg(not(any(feature = "listen", feature = "group")))]
-        self.let_go_link(if refused { 0 } else { u64::MAX }, wait);
+        let read_us = u64::MAX;
+        // What the sends that waited in it left of the close's time, and never naught, which would
+        // leave it all of its own.
+        #[cfg(all(wz_close_bounds_sends, not(any(feature = "listen", feature = "group"))))]
+        let read_us = self
+            .close_left
+            .left_us()
+            .map_or(read_us, |left| left.max(1));
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        self.let_go_link(if refused { 0 } else { read_us }, wait);
         #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
         self.let_go_link(if refused { 0 } else { read_us }, wait);
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -32860,13 +32897,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// calls: it returns once the first ended, as if it had let go of the session itself, the rows the
     /// first left to a reader that went since let go of here. A first made inside a callback waited
     /// for no call: this one waits for those that run still, and for what they let go of. `stopped`
-    /// is whether it saw the read task end.
+    /// is whether it saw the read task end, and `wait` its own wait for the holders of the rows.
     #[cfg(feature = "threads")]
-    fn close_again(&self, stopped: bool) {
+    fn close_again(&self, stopped: bool, mut wait: direct::HoldersWait) {
         while !self.standing.ended() {
             sleep_us(direct::READER_LOOK_US);
         }
-        self.let_go_link(u64::MAX, &mut direct::HoldersWait::new());
+        self.let_go_link(u64::MAX, &mut wait);
         // No stage lower is written after the end read above.
         if self.is_over(stopped) {
             self.raise(Standing::OVER);

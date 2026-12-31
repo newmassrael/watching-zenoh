@@ -6798,6 +6798,39 @@ mod tests {
     #[cfg(wz_sends_wait)]
     over_each_place!(room_a_send_does_not_find_spends_its_wait);
 
+    /// A datagram that waits for its socket's room as a close of its session stands waits no longer
+    /// than what is left of the close, which its wait is taken off, and is lost alone; the next one
+    /// waits for nothing. CONTROL: with no close begun it waits as long as its sender may, a look at
+    /// a time. Turned red by a wait made in one turn, or by one that is not taken off the close.
+    #[cfg(all(wz_sends_wait, wz_close_left))]
+    fn a_datagram_waits_no_longer_than_what_is_left_of_the_close<P: LoopPlace>() {
+        use wz_session_core::close_left::{CloseLeft, CloseLeftLend};
+        const LOOK_US: u64 = CloseLeft::LOOK_US;
+        let word = CloseLeft::new();
+        let link = driver::<P>(LoopState::default());
+        // SAFETY: the word is dropped after the link's last send.
+        link.lend_close_left(unsafe { CloseLeftLend::new(&word) });
+        link.looped().refusing.set(Some(Refused::Full));
+        let put = || {
+            let wait_us = 3 * LOOK_US;
+            let answer = link.wait_for_room(Priority::Data, RoomWait::Block { wait_us });
+            assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Free));
+            assert_eq!(
+                link.send_blocking(b"put", Reliability::Reliable),
+                LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
+            );
+            core::mem::take(&mut *link.looped().room_waits.borrow_mut())
+        };
+        assert_eq!(put(), [LOOK_US; 3], "CONTROL: no close began");
+        word.begin(LOOK_US + 5);
+        assert_eq!(put(), [LOOK_US + 5]);
+        assert_eq!(word.left_us(), Some(0));
+        assert_eq!(put(), [0], "nothing is left for the next");
+        assert_eq!(link.lost(), None, "lost alone");
+    }
+    #[cfg(all(wz_sends_wait, wz_close_left))]
+    over_each_place!(a_datagram_waits_no_longer_than_what_is_left_of_the_close);
+
     /// A batch offered to a link whose socket has no room stays its session's where the build's
     /// sessions keep one (`SESSION_KEEPS_REFUSED`): the slot stays lent, and the batch offered again
     /// leaves whole. In another build it is the datagram the link let go, and a sender that may not
