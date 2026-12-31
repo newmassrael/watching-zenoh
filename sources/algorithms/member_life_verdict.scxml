@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  What a number a group's member states says of the life it is in (member_life.scxml): the life
+  heard of it last goes on with nothing of it missed (same), goes on with a number before this one
+  not heard (same_missed), or cannot be told from another life (unknown). There is no variant for
+  another life: the wire carries no number of a life, so that a number does not follow is all that
+  is known.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0"
+       sce:kind="enum"
+       name="member_life_verdict"
+       sce:underlying-type="uint8">
+  <datamodel>
+    <data id="variants">
+      <sce:variant name="same" value="0"/>
+      <sce:variant name="same_missed" value="1"/>
+      <sce:variant name="unknown" value="2"/>
+    </data>
+  </datamodel>
+</scxml>
