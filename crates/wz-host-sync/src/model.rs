@@ -2011,8 +2011,18 @@ pub fn stand_back_after(points: usize, still_ns: u64) {
     });
 }
 
+/// Once the calling thread stood back as it was told to before ([`stand_back_after`]) and passed
+/// `points` more, it stands back once more, as that says.
+pub fn stand_back_again_after(points: usize, still_ns: u64) {
+    let _ = in_run(|run, place| {
+        if let Some(order) = run.order.as_mut() {
+            order.due.push((place, points, still_ns));
+        }
+    });
+}
+
 /// Whether the calling thread passed the points it was to stand back after
-/// ([`stand_back_after`]).
+/// ([`stand_back_after`], [`stand_back_again_after`]).
 pub fn stood_back() -> bool {
     in_run(|run, place| {
         let order = run.order.as_ref();
