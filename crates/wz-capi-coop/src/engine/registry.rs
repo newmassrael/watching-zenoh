@@ -2190,8 +2190,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                     return;
                 }
             }
-            came =
-                app.dispatch_declare_record(delivery, &mut set.peer, asks, declare, &others, taken);
+            came = tell_planes(app, delivery, set, asks, declare, &others, taken);
             if let Answers::Interest(interest, kind, id) = answers {
                 core::hint::cold_path();
                 let link = super::link_sets::face_link(set);
@@ -2550,6 +2549,24 @@ fn answer_of<Abi: EngineCallbacks>(
         return Answers::Nothing;
     }
     Answers::Interest(interest, kind, id)
+}
+
+/// Hand `declare`, of the peer of the face `set` is of, to the declaration planes
+/// (`SlotObserverOf::dispatch_declare_record`). A body of its own: written into the one place that
+/// calls it, the compiler lays it out once for a declaration that answers an Interest and once more for
+/// one that does not.
+#[cfg(feature = "declare")]
+#[inline(never)]
+fn tell_planes<Abi: EngineCallbacks>(
+    app: &mut App<Abi>,
+    delivery: &mut DispatchDelivery<Abi>,
+    set: &mut FaceRow,
+    asks: &mut FaceAsks,
+    declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
+    others: &OtherFaces<'_>,
+    taken: TakenAhead,
+) -> wz_session_core::declare::remote::DeclareCame {
+    app.dispatch_declare_record(delivery, &mut set.peer, asks, declare, others, taken)
 }
 
 /// What the peer of the face `set` is of, one that tells a declaration only where an Interest of the

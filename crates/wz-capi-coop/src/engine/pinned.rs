@@ -1085,8 +1085,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .any(|(other, of)| other < row && of.zid == member.zid);
             if !told_of {
                 *told = MembersLeft {
-                    row: row + 1,
-                    named: told.named + 1,
+                    row: row.saturating_add(1),
+                    named: told.named.saturating_add(1),
                 };
                 let last = told.named >= taken.asked.group_finals(at);
                 return (LegLeft::Silent(named(Some(member.zid))), last);

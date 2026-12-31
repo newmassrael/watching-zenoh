@@ -757,12 +757,6 @@ impl Owned {
         (self.on, self.owed) = (None, true);
     }
 
-    /// Hold the link no more: the socket the set held was closed and another has its number.
-    #[cfg(feature = "group")]
-    pub(crate) fn forget(&mut self) {
-        self.on = None;
-    }
-
     /// The entry the owner's `set` holds the face's link by, that of generation `link`, the set
     /// made to hold it by `entry`, under the key `base` names its row by, where it holds it by none
     /// yet: `None` where the row has no entry or the set refused it, the face then the seat's to

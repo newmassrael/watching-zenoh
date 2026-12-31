@@ -448,7 +448,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// for none of its own: the session's own sends settle them. A socket that cannot hold answers
     /// congestion at once. Behind a frame the socket had no room for, whatever the ring's room, the
     /// sender waits on the socket itself (`DatagramSocket::wait_to_send`), and an answer of room its
-    /// send does not find spends a tick of the wait, as `Self::sent_after_room` counts one.
+    /// send does not find spends a tick of the wait, as `Self::waited_for_room` counts one.
     pub(super) fn wait_paced(&self, peer: &DatagramPeer, wait: RoomWait) -> Option<RoomAnswer> {
         if !peer.paced.keeps() {
             return None;

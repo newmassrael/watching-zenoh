@@ -1511,6 +1511,45 @@ fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
     );
 }
 
+/// A message whose link answers its question of room that it is gone is the link's loss, once, and no
+/// frame is: none is built for it, and the link is closed to the next message, which is lost as it is.
+/// Turned red by a push so answered that is counted sent (`SessionLinkActions::answer_push`).
+#[cfg(all(feature = "link-loss-count", feature = "codec-push", wz_emits_bytes))]
+#[test]
+fn a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame() {
+    struct Gone;
+    impl BoxedLinkDriver for Gone {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            panic!("no frame is built for a link that is gone")
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close(&self, _: crate::link::CloseWait) {}
+
+        fn wait_for_room_for(
+            &self,
+            _class: Reliability,
+            _priority: crate::qos::Priority,
+            _wait: crate::link::RoomWait,
+        ) -> crate::link::RoomAnswer {
+            crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone)
+        }
+    }
+
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(Gone);
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+            .expect("the heap has room");
+    actions.enter_established();
+    for lost in [1, 2] {
+        assert!(actions.send_push_literal("a/b", b"x", true).is_err());
+        assert!(!actions.link.tx.transport_available.is_open());
+        assert_eq!(actions.link_messages_lost_at(0), Some(lost));
+        assert_eq!(actions.link_lost_frames_at(0), Some(0));
+    }
+}
+
 /// A link that dropped a write because its writer is gone is closed to the session's data sends, as
 /// every later write would be dropped alike, and one that dropped it for any other cause stays
 /// open, as it may write the next. Handed straight to the seam every frame leaves by, over a link
@@ -10338,7 +10377,7 @@ mod facts_lock {
     /// admitted, from the level the facts hold then, in the admission's one hold: none before,
     /// the level's once an OpenAck is admitted, kept when the facts' level moves after it, and
     /// none again after a reopen. Turned red by a seed that leaves the rule unwritten
-    /// (`seed_rx_sn`), or a reopen that leaves it standing (`reset_for_reopen`).
+    /// (`take_peer_open`), or a reopen that leaves it standing (`reset_for_reopen`).
     #[cfg(all(feature = "codec-open-body", feature = "reassembly"))]
     #[test]
     fn the_fragment_rule_is_written_when_the_open_is_admitted() {
@@ -15220,6 +15259,33 @@ mod unicast_transport {
                 "{of}"
             );
         }
+    }
+
+    /// A write a standing link had no room for is told as that, whatever a stack refused an earlier
+    /// send of the thread for that no one asked the reason of; one the link failed is told what its
+    /// stack said. Turned red by `note_send_failed` telling a write that lacked room the refusal
+    /// the thread keeps.
+    #[cfg(all(feature = "call-cause", feature = "rx-in-place"))]
+    #[test]
+    fn a_write_a_standing_link_had_no_room_for_is_not_told_an_earlier_sends_refusal() {
+        use crate::link::{LinkCause, LinkCauseKind};
+        use crate::write_failure;
+        let (actions, _link) = bundle();
+        let _engine = engine(&actions, OPEN);
+        assert!(actions.sends_open(), "the link stands");
+        let earlier = LinkCause::new(LinkCauseKind::Reset, 104);
+        let told = |otherwise| {
+            write_failure::forget();
+            write_failure::send_refused(earlier);
+            actions.note_send_failed(otherwise);
+            write_failure::take().map(|failure| failure.cause)
+        };
+        assert_eq!(
+            told(LinkCauseKind::SendRoom),
+            Some(LinkCause::new(LinkCauseKind::SendRoom, 0))
+        );
+        assert_eq!(write_failure::refusal(), None, "and none is left");
+        assert_eq!(told(LinkCauseKind::Other), Some(earlier));
     }
 
     /// A link this end gave up on, a sender having waited out its time for the link's room, is told

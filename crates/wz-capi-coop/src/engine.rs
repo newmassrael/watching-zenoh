@@ -63,6 +63,11 @@ use crate::form::{LinkCount, LockForm, SessionLock, SharedCount, StateLock};
 use crate::image::{ImageState, Taken};
 use crate::RowPolicy;
 use wz_runtime_coop::kept::SharedClaim;
+#[cfg(all(
+    feature = "threads",
+    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+))]
+use wz_runtime_coop::kept::{HeldWake, Shared};
 use wz_session_core::bounded::left_empty;
 #[cfg(any(wz_told_at_once, test))]
 use wz_session_core::bounded::KeyBacking;
@@ -488,6 +493,27 @@ mod held_close;
 // from the pool, and its lease task; and the session's own lease task.
 #[cfg(wz_path_tasks)]
 mod path_tasks;
+/// What the threads a session starts are for, each kind one role whatever starts the thread: the
+/// process numbers the threads of a kind in one count, in the order its sessions start them, so no
+/// two of them bear one name.
+#[cfg(any(
+    feature = "threads",
+    wz_path_tasks,
+    all(feature = "paced-window", feature = "std")
+))]
+mod roles {
+    use wz_platform::os::ThreadRole;
+
+    /// Reads links.
+    #[cfg(any(feature = "threads", wz_path_tasks))]
+    pub(super) static READ: ThreadRole = ThreadRole::new("zext-read");
+    /// Sends keep-alives beside the read.
+    #[cfg(any(wz_path_tasks, all(feature = "paced-window", feature = "std")))]
+    pub(super) static LEASE: ThreadRole = ThreadRole::new("zext-lease");
+    /// Runs the callbacks of what a path's links deliver, beside its read.
+    #[cfg(feature = "link-dispatch")]
+    pub(super) static DISPATCH: ThreadRole = ThreadRole::new("zext-disp");
+}
 #[cfg(feature = "held-close")]
 pub use held_close::{CloseRefusing, CloseWithin, HeldClose, HoldCloseRefused};
 #[cfg(wz_owners)]
@@ -1410,7 +1436,8 @@ enum PortRetry {
     /// A refusal of the network is listened on again behind, at `now_us` on the session's clock
     /// and the pace of the open's persistence, under the session's `listen-in-background` policy:
     /// a port refused after the open, and one the open tries once. Of a port that listened
-    /// (`listened`) any refusal is: its stack lost the socket, and the endpoint stands.
+    /// (`listened`) any refusal is: its stack lost the socket, and the endpoint stands. One that
+    /// broke is so without the policy too, and without end.
     #[cfg(feature = "listen-in-background")]
     Behind { now_us: u64, listened: bool },
     /// The open retried the port in the call (`LinkPlan::listen_retrying`) and the retry is
@@ -2281,12 +2308,8 @@ struct PortWakers {
     feature = "threads",
     any(feature = "quic", all(feature = "listen", feature = "serial-host"))
 ))]
-impl alloc::task::Wake for PortWake {
-    fn wake(self: alloc::sync::Arc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
+impl HeldWake for PortWake {
+    fn wake_held(&self) {
         let wakers = self.0.lock();
         if let Some(seat) = &wakers.seat {
             seat.wake_by_ref();
@@ -2303,28 +2326,29 @@ impl alloc::task::Wake for PortWake {
     feature = "threads",
     any(feature = "quic", all(feature = "listen", feature = "serial-host"))
 ))]
-struct PortWakeOwner(alloc::sync::Arc<PortWake>);
+struct PortWakeOwner(Shared<PortWake>);
 
 #[cfg(all(
     feature = "threads",
     any(feature = "quic", all(feature = "listen", feature = "serial-host"))
 ))]
 impl PortWakeOwner {
-    /// The cell of `wake`'s waker.
+    /// The cell of `wake`'s waker, or `None` where the heap refuses its memory: an open takes it
+    /// where it may still be refused ([`open::reserve_session`]).
     ///
     /// # Safety
     /// The owner is dropped before `wake` (a field of the session's declared before it).
-    unsafe fn of(wake: &impl SessionWake) -> Self {
+    unsafe fn of(wake: &impl SessionWake) -> Option<Self> {
         // SAFETY: the clone is let go of as the owner is dropped, before `wake` (the caller's
         // contract), and is woken only while it is held.
         let waker = unsafe { wake.waker() };
-        Self(alloc::sync::Arc::new(PortWake(
-            wz_host_sync::in_place::Mutex::new(PortWakers {
-                seat: Some(waker),
-                #[cfg(all(wz_owners, feature = "quic"))]
-                owners: None,
-            }),
-        )))
+        let wakers = PortWakers {
+            seat: Some(waker),
+            #[cfg(all(wz_owners, feature = "quic"))]
+            owners: None,
+        };
+        let cell = PortWake(wz_host_sync::in_place::Mutex::new(wakers));
+        Shared::try_boxed(cell).ok().map(Self)
     }
 
     /// Have a port's wake reach the owners of the session's faces through `owners` as well, or
@@ -2337,7 +2361,7 @@ impl PortWakeOwner {
 
     /// A waker of the cell, which any port may keep past the session.
     fn waker(&self) -> core::task::Waker {
-        core::task::Waker::from(alloc::sync::Arc::clone(&self.0))
+        Shared::into_waker(self.0.clone())
     }
 }
 
@@ -3962,6 +3986,11 @@ pub struct Session<
     /// leaves this alone set, the session open ([`Self::begin_closing`]); one that closes it raises
     /// its stage (`standing`) after this.
     closing: AtomicBool,
+    /// What is left of the close of the session, once it began, lent to each link it holds: a send
+    /// that waits in its link, which the close waits behind, gives up once nothing is
+    /// (`wz_session_core::close_time`).
+    #[cfg(wz_close_bounds_sends)]
+    close_time: wz_session_core::close_time::CloseTime,
     /// Where the session stands once closed, while the peers of its links are read to their ends by
     /// the reads of the program's other sessions (`wz_runtime_coop::reading_out`).
     #[cfg(wz_reads_out_beside)]
@@ -14341,6 +14370,13 @@ const PROGRAM_ROW_MOST: usize = 624;
 #[cfg(all(feature = "host-pages", wz_face_spans))]
 const OPEN_PAGES_MOST: usize = 7 + WIDER_STACK as usize;
 
+/// The faces from which the state itself is of more pages than [`OPEN_PAGES_MOST`]: a build of as many
+/// is held to no count of them. Zenoh's own limits are such a build's
+/// (`wz-session-core/limits-zenoh`), and a package that takes the library beside zenoh's C interface has
+/// them.
+#[cfg(all(feature = "host-pages", wz_face_spans))]
+const OPEN_PAGES_FACES: usize = 1000;
+
 /// Whether the build has a stack whose listener is longer than any of zenoh-pico's links': rustls's
 /// (`quic` implies it), a serial line's or a named FIFO's. They share the port's row, the longest of
 /// them its size, so a build of all of them writes the one page more too.
@@ -15178,13 +15214,13 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     #[cfg(feature = "listen")]
     fn settle_ports_alone(&mut self);
 
-    /// How a port refused after the open returned is retried: listened on again behind at the
-    /// pace of the open's persistence under the session's `listen-in-background` policy
-    /// (`PortRetry::Behind`); otherwise let go of and the session judged with nothing ahead,
-    /// as zenoh-pico's accept task ends with its socket (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+    /// How the port `refused` names, refused after the open returned, is retried: listened on again
+    /// behind at the pace of the open's persistence under the session's `listen-in-background` policy,
+    /// and whatever the policy one that listened and broke (`PortRetry::Behind`); otherwise let go of
+    /// and the session judged with nothing ahead, as zenoh-pico's accept task ends with its socket (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
     /// `_z_fut_fn_result_t _zp_unicast_accept_task_fn(void *ctx, _z_executor_t *executor) {`).
     #[cfg(feature = "listen")]
-    fn after_open(&self) -> PortRetry;
+    fn after_open(&self, refused: &TransportRefusal) -> PortRetry;
 
     /// Judge a port refused with `refused`, at the open, its open under way after it, or a listen
     /// again's, retried as `retry` says: under `PortRetry::Behind` a refusal of the network of
@@ -15445,7 +15481,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Err(refused) = listened {
                 let retry = PortRetry::Behind {
                     now_us,
-                    listened: false,
+                    listened: self.engine.transport.links.port_stood(row),
                 };
                 self.port_refused(refused, retry)?;
                 self.settle_ports_alone();
@@ -15464,14 +15500,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "listen")]
-    fn after_open(&self) -> PortRetry {
+    fn after_open(&self, refused: &TransportRefusal) -> PortRetry {
+        // Without the policy only a port that broke is retried, so one retried already is one.
         #[cfg(feature = "listen-in-background")]
-        if self.engine.policy.listen_in_background() {
+        if self.engine.policy.listen_in_background()
+            || matches!(
+                refused,
+                TransportRefusal::Listen(EndpointRefusal {
+                    endpoint: EndpointAt::Listen(row),
+                    why,
+                    ..
+                }) if *why == Refusal::PortBroke || self.engine.transport.links.port_retried(*row)
+            )
+        {
             return PortRetry::Behind {
                 now_us: self.now_us(),
                 listened: true,
             };
         }
+        #[cfg(not(feature = "listen-in-background"))]
+        let _ = refused;
         PortRetry::Spent { ahead: false }
     }
 
@@ -15499,7 +15547,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let ahead = match retry {
             #[cfg(feature = "listen-in-background")]
             PortRetry::Behind { now_us, listened } if listened || why.listened_again() => {
-                let persistence = self.engine.config.persistence;
+                let mut persistence = self.engine.config.persistence;
+                // The open's retry is the time a port has to listen at all, which this one did.
+                if why == Refusal::PortBroke {
+                    persistence.listen = OpenRetry::Endless;
+                }
                 #[cfg(not(feature = "link-times"))]
                 let listen_pace = persistence.listen_pace;
                 if links.port_refused(row, |mut kept| {
@@ -15530,6 +15582,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if Doublings::TELLS {
             let port = self.engine.transport.endpoints.listen_locator(row);
             tell_not_listening(port, why, None);
+        }
+        // The open had this port, and what it requires was met: the links taken on it stand.
+        if why == Refusal::PortBroke {
+            return Ok(());
         }
         self.judge_ports(refused, ahead)
     }
@@ -19169,8 +19225,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// thousand, as this crate's own tests open, keeps a state of more pages than that.
     #[cfg(all(feature = "host-pages", wz_face_spans))]
     pub(crate) const OPEN_PAGES_HELD: () = {
-        // A difference, not an assertion: the compiler states both numbers.
-        let _left = OPEN_PAGES_MOST - Self::OPEN_PAGES;
+        let faces = crate::arena::admitted_faces(&SessionLimits::BUILD);
+        if !matches!(faces, Ok(faces) if faces >= OPEN_PAGES_FACES) {
+            // A difference, not an assertion: the compiler states both numbers.
+            let _left = OPEN_PAGES_MOST - Self::OPEN_PAGES;
+        }
     };
 
     /// What an open of this engine lays out beside the rows its limits size (`lay_out_open`): what
@@ -20000,17 +20059,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_leaders)]
         let entropy =
             unsafe { SessionEntropy::<SharedCount>::placed_drawn_beside(entropy, entropy_at) };
-        // SAFETY: the owner is a field of the session's state declared before its wake
-        // (`EngineHalf::port_wake`), and a local declared after it until it is written there.
-        #[cfg(all(
-            feature = "threads",
-            any(feature = "quic", all(feature = "listen", feature = "serial-host"))
-        ))]
-        let port_wake = unsafe {
-            // The reserve kept the wake where the engine keeps it, for its life.
-            let wake = (*at).engine.wake.as_ref();
-            wake.map(|wake| PortWakeOwner::of(wake))
-        };
         // SAFETY: `at` is the place of the state beside the lock, valid for writes of a state that
         // stays there, and so is each field below, written once, here, and read by nothing before the
         // build (`Self::build_over`).
@@ -20034,11 +20082,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*transport).peer_links).write(peer_links);
             #[cfg(wz_runtime_transport_shm)]
             addr_of_mut!((*transport).shm).write(shm);
-            #[cfg(all(
-                feature = "threads",
-                any(feature = "quic", all(feature = "listen", feature = "serial-host"))
-            ))]
-            addr_of_mut!((*at).engine.port_wake).write(port_wake);
             #[cfg(feature = "scout-answer")]
             addr_of_mut!((*at).engine.scout_answer).write(scout_answer);
             #[cfg(feature = "routing-namespace")]
@@ -21075,6 +21118,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
             #[cfg(all(feature = "threads", feature = "push", feature = "tx-held-wait"))]
             addr_of_mut!((*at).declares_run).write(AtomicBool::new(false));
+            #[cfg(wz_close_bounds_sends)]
+            addr_of_mut!((*at).close_time).write(wz_session_core::close_time::CloseTime::new());
             #[cfg(wz_send_lock)]
             addr_of_mut!((*at).send_lock).write(wz_host_sync::in_place::Mutex::new(()));
             #[cfg(wz_send_lock)]
@@ -21399,6 +21444,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "app-transport")]
                     let_go_later: _,
                 closing: _,
+                #[cfg(wz_close_bounds_sends)]
+                    close_time: _,
                 #[cfg(wz_reads_out_beside)]
                     reading_out: _,
                 dial_opened: _,
@@ -22675,7 +22722,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The messages the session's links lost, read off its books, which stand past its close where the
     /// session answers no count. Read under the lock, uncounted as a take.
-    #[cfg(all(test, feature = "std", feature = "link-facts"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "link-facts",
+        any(
+            all(feature = "push", wz_runtime_link_owes),
+            all(
+                feature = "listen",
+                feature = "push",
+                feature = "query",
+                feature = "queryable"
+            ),
+            all(
+                feature = "app-transport",
+                feature = "group",
+                feature = "liveliness",
+                not(wz_told_at_once)
+            )
+        )
+    ))]
     pub(crate) fn messages_lost_on_the_books(&self) -> u64 {
         let held = self.lock();
         held.0.engine.transport.links.messages_lost(&held.0.faces)
@@ -24024,7 +24090,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     #[inline(never)]
     fn tell_decl_watches(&self) {
-        self.deliveries.within(|| {
+        self.deliveries.within_apart(|| {
             while self.decl_watches.owes() {
                 let handed_back = match self.decl_watches.next_call() {
                     Some(call) => call.hand(),
@@ -24662,7 +24728,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(not(feature = "queryable"))]
                 let owed_first = || false;
                 if asks_room
-                    && self.passes_over_owing(at, again, owed_first, || {
+                    && self.passes_over_owing(at, again, fan.droppable, owed_first, || {
                         actions.keeps_chain_for(sender)
                     })
                 {
@@ -24978,7 +25044,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether the request of `query` may be dropped for want of room.
-    #[cfg(wz_request_waits)]
+    #[cfg(all(wz_request_waits, any(feature = "push", wz_counts_refused)))]
     fn drops_request(&self, query: &QueryAsk<'_>) -> bool {
         #[cfg(feature = "push")]
         {
@@ -25146,7 +25212,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if !direct::SessionRow::reached_by(face, to, at) {
                         return None;
                     }
-                    if self.passes_over(at, again, || actions.keeps_chain_for(sender)) {
+                    if self.passes_over(at, again, false, || actions.keeps_chain_for(sender)) {
                         return Some(LegFate::NoRoom);
                     }
                     let kept = again.and_then(|_| actions.kept_chain_sent(sender));
@@ -25286,7 +25352,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     continue;
                 };
                 let keeps_chain = || keeps_chain_through(&wire, tx, sender);
-                if self.passes_over(at, again, keeps_chain) {
+                if self.passes_over(at, again, false, keeps_chain) {
                     if let Some(no_room) = fan.no_room.as_deref_mut() {
                         no_room.insert(at);
                     }
@@ -25449,7 +25515,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if ended_walk {
                 self.call_get(hand);
             } else {
-                self.deliveries.within(|| self.call_get(hand));
+                self.deliveries.within_apart(|| self.call_get(hand));
             }
             // What it held is given back where it lies, with no lock taken for it: the next hold
             // that holds a reply fills its rows.
@@ -25615,7 +25681,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // The program's drop runs with no lock held and as a delivery, as every callback does: a
         // cancel it makes of its own get, or an undeclaration after the close, waits for nothing.
-        self.deliveries.within(|| drop(row));
+        self.deliveries.within_apart(|| drop(row));
         #[cfg(feature = "threads")]
         self.deliveries.tell_let_go();
     }
@@ -26724,7 +26790,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         match by {
             LetGoBy::Undeclaration => self.deliveries.dropping(|| drop(gone)),
-            LetGoBy::Close => self.deliveries.within(|| drop(gone)),
+            LetGoBy::Close => self.deliveries.within_apart(|| drop(gone)),
         }
         // With one thread nothing waits for a call.
         #[cfg(not(feature = "threads"))]
@@ -32890,6 +32956,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         self.takes.closes_run.fetch_add(1, Ordering::Relaxed);
         self.mark_closed_to_the_program();
+        let given_us = self.close_wait_us();
+        // Told before the close waits for anything a send holds, with nothing of the session taken.
+        #[cfg(wz_close_bounds_sends)]
+        self.close_time.begin(given_us);
+        // The holders of the links' places are waited for in what is left of the same time.
+        #[cfg(wz_close_waits_place)]
+        let over_at_us = self.close_over_at_us(given_us);
         // Whether the close waits for the calls in flight on other threads, as an undeclaration
         // does (`Self::join`): read before any lock, and not from inside a delivery, whose call
         // may be below on this stack.
@@ -32902,9 +32975,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The puts kept for the end of a link's declarations leave while the read task still makes
         // their links' room: their callers were answered as sent.
         #[cfg(wz_keeps_puts)]
-        let left_us = self.end_kept_puts(self.close_wait_us());
+        let left_us = self.end_kept_puts(given_us);
         #[cfg(not(wz_keeps_puts))]
-        let left_us = self.close_wait_us();
+        let left_us = given_us;
         // The read task stops first, so the close is the last thing the session does. A close
         // from inside a call of the session's, whichever thread runs it, stops nothing: a task may
         // be in a call that waits for this one. Each task is told below, once the session is
@@ -32994,7 +33067,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(send);
             #[cfg(feature = "threads")]
             if waits && !self.drops_here() {
-                self.close_again(stopped);
+                self.close_again(
+                    stopped,
+                    direct::HoldersWait::until(
+                        #[cfg(wz_close_waits_place)]
+                        over_at_us,
+                    ),
+                );
             }
             return;
         }
@@ -33058,6 +33137,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "declarations-synced-event"
         ))]
         self.let_go_of_watches(joins);
+        // The sends that waited in their links beside this close had their part of its time.
+        #[cfg(wz_close_bounds_sends)]
+        let _left_us = self.close_time.left_us().unwrap_or(u64::MAX).min(_left_us);
         #[cfg(any(feature = "listen", feature = "group"))]
         let read_us = self.drain_links(_left_us);
         // Its one link's own end drains its close, with the session held: no row beside it keeps a
@@ -33101,7 +33183,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // link. A close from inside a call waits for none, which may be its own thread's.
         #[cfg(feature = "threads")]
         let wait = &mut if waits {
-            direct::HoldersWait::new()
+            direct::HoldersWait::until(
+                #[cfg(wz_close_waits_place)]
+                over_at_us,
+            )
         } else {
             direct::HoldersWait::none()
         };
@@ -33109,7 +33194,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wait = &mut direct::HoldersWait::none();
         // Its one link's own due bounds how long its peer is read out.
         #[cfg(not(any(feature = "listen", feature = "group")))]
-        self.let_go_link(if refused { 0 } else { u64::MAX }, wait);
+        let read_us = u64::MAX;
+        // What the sends that waited in it left of the close's time, and never naught, which would
+        // leave it all of its own.
+        #[cfg(all(wz_close_bounds_sends, not(any(feature = "listen", feature = "group"))))]
+        let read_us = self
+            .close_time
+            .left_us()
+            .map_or(read_us, |left| left.max(1));
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        self.let_go_link(if refused { 0 } else { read_us }, wait);
         #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
         self.let_go_link(if refused { 0 } else { read_us }, wait);
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -33253,13 +33347,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// calls: it returns once the first ended, as if it had let go of the session itself, the rows the
     /// first left to a reader that went since let go of here. A first made inside a callback waited
     /// for no call: this one waits for those that run still, and for what they let go of. `stopped`
-    /// is whether it saw the read task end.
+    /// is whether it saw the read task end, and `wait` its own wait for the holders of the rows.
     #[cfg(feature = "threads")]
-    fn close_again(&self, stopped: bool) {
+    fn close_again(&self, stopped: bool, mut wait: direct::HoldersWait) {
         while !self.standing.ended() {
             sleep_us(direct::READER_LOOK_US);
         }
-        self.let_go_link(u64::MAX, &mut direct::HoldersWait::new());
+        self.let_go_link(u64::MAX, &mut wait);
         // No stage lower is written after the end read above.
         if self.is_over(stopped) {
             self.raise(Standing::OVER);
@@ -33325,9 +33419,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// span current where the task is started, as the session's work does wherever it crosses.
     #[cfg(feature = "threads")]
     pub fn start_read_task(&self) -> Result<(), ReadTaskStartRefused> {
-        // Every session's read threads are one role: the process numbers them in the order the
-        // sessions start them.
-        static READ_TASK: os::ThreadRole = os::ThreadRole::new("zext-read");
         #[cfg(feature = "task-attributes")]
         let attributes = *lock(&self.read_attributes);
         #[cfg(feature = "task-attributes")]
@@ -33341,16 +33432,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let run = move || caller.in_scope(|| body.run());
             #[cfg(all(feature = "task-attributes", not(feature = "task-deadlines")))]
             {
-                os::spawn_attributed(Some(&READ_TASK), &attributes, run).map_err(start_refusal)
+                os::spawn_attributed(&roles::READ, &attributes, run).map_err(start_refusal)
             }
             #[cfg(feature = "task-deadlines")]
             {
-                os::spawn_attributed_by(Some(&READ_TASK), &attributes, start_by, run)
+                os::spawn_attributed_by(&roles::READ, &attributes, start_by, run)
                     .map_err(start_refusal)
             }
             #[cfg(not(feature = "task-attributes"))]
             {
-                os::spawn_as(&READ_TASK, run).map_err(start_refusal)
+                os::spawn_as(&roles::READ, run).map_err(start_refusal)
             }
         });
         if started == Err(ReadTaskStartRefused::NoThread) {
@@ -36533,7 +36624,7 @@ mod port_wake_tests {
 
     /// A port's wake ends the wait of the seat and, once the session gave them, of the owners of
     /// its faces, and neither once the session takes it back: a port may keep its waker past the
-    /// session. Turned red by a wake that leaves the owners out (`PortWake::wake_by_ref`), whose
+    /// session. Turned red by a wake that leaves the owners out (`PortWake::wake_held`), whose
     /// link then waits for its socket's next input, or by one that keeps what it was given
     /// (`PortWakeOwner::wake_owners_with`, the owner's drop).
     #[test]
@@ -36545,12 +36636,12 @@ mod port_wake_tests {
                 owners.0.load(Ordering::SeqCst),
             )
         };
-        let held = PortWakeOwner(Arc::new(PortWake(wz_host_sync::in_place::Mutex::new(
-            PortWakers {
-                seat: Some(seat.clone().into()),
-                owners: None,
-            },
-        ))));
+        let wake = wz_runtime_coop::session_drive::StackWake {
+            on: WaitOn::Wake(0),
+            waker: seat.clone().into(),
+        };
+        // SAFETY: the owner is let go of before `wake`, below.
+        let held = unsafe { PortWakeOwner::of(&wake) }.expect("the heap has room for the cell");
         let port = held.waker();
         port.wake_by_ref();
         assert_eq!(woken(), (1, 0), "CONTROL: the seat alone before the owners");
@@ -36564,6 +36655,7 @@ mod port_wake_tests {
         drop(held);
         port.wake_by_ref();
         assert_eq!(woken(), (3, 1), "a wake after the session reaches nothing");
+        drop(wake);
         assert_eq!(Arc::strong_count(&seat), 1, "the seat's waker let go of");
     }
 }

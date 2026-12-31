@@ -894,7 +894,9 @@ fn doubled_values_are_handed_once(sim: &Sim, engine: &IpEngine, seed: u64, reads
                 sim.reads_until(engine, "the peer's link", linked);
             }
             #[cfg(all(wz_owners, feature = "driven-reader", feature = "std"))]
-            Reads::Team => sim.turns_until("the peer's link", linked),
+            // A source an owner's read took off the port's socket waits in the port's book, on which
+            // no wait ends: the seat asks the port for it a look later, on the session's clock.
+            Reads::Team => sim.turns_with_time(1, "the peer's link", linked),
         }
         let taken: Arc<Mutex<Vec<u8>>> = Arc::default();
         let into = Arc::clone(&taken);
