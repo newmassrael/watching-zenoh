@@ -3771,6 +3771,7 @@
 "wz-capi-coop:tests::group_congested::own_sends:::c0f35218" = "wz-capi-coop|hook|tests::group_congested::own_sends::|"
 "wz-capi-coop:tests::group_congested::own_sends:::c0f35218 -default" = ""
 "wz-capi-coop:tests::group_congested::own_sends:::c0f35218 app-transport" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 connectivity" = ""
 "wz-capi-coop:tests::group_congested::own_sends:::c0f35218 engine-rows" = ""
 "wz-capi-coop:tests::group_congested::own_sends:::c0f35218 face-send-places" = ""
 "wz-capi-coop:tests::group_congested::own_sends:::c0f35218 group" = ""

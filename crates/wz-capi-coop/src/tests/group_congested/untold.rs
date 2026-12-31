@@ -353,7 +353,9 @@ mod held {
 /// told it by the first step after the program says the socket has room, the clock standing, and its
 /// row asks for no look of the socket before that. The CONTROLs are the token told as it was declared,
 /// and nothing taken while the socket is full. Turned red by a row that is due again on its tick
-/// while the socket has no room, or whose wait leaves the room out (`GroupPump::due_us`).
+/// while the socket has no room, or whose wait leaves the room out (`GroupPump::due_us`), or by a
+/// refused JOIN that has the row due at once each time a telling takes it ahead (`GroupTx::join_met`),
+/// whose reads look at the clock without rest.
 #[cfg(feature = "app-transport")]
 #[test]
 fn a_telling_the_full_socket_refuses_again_is_told_at_its_room() {
@@ -361,17 +363,16 @@ fn a_telling_the_full_socket_refuses_again_is_told_at_its_room() {
     use wz_capi_port::{ListenerAsk, SessionDrive, WireKey};
     use wz_runtime_coop::ClockSource;
     use wz_session_core::app_link_table::ProgramEvent;
-    #[cfg(feature = "push")]
-    use wz_session_core::{
-        locality::Locality, publish_options::PublishOptions, qos::CongestionControl,
-    };
 
     use super::{each_seed, Sim};
 
     /// The token told with room, and the one declared while there is none.
     const KEYS: [&str; 2] = ["demo/untold/standing", "demo/untold/refused"];
-    // What the full socket refuses first: the telling, or a put ahead of it.
-    for put_first in [false, true] {
+    // The interval of the group's JOINs (`super::open_on_program_socket`).
+    const JOIN_MS: u64 = 60_000;
+    // What the full socket refuses first: the telling, or the group's own JOIN, which each send after
+    // it takes ahead of itself.
+    for join_first in [false, true] {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let (socket, transport, member) = super::open_on_program_socket(&sim, false);
@@ -406,20 +407,8 @@ fn a_telling_the_full_socket_refuses_again_is_told_at_its_room() {
             };
             assert!(!due_on_tick(), "a row owed nothing");
             socket.full.store(true, SeqCst);
-            #[cfg(feature = "push")]
-            if put_first {
-                let refused = member.publish_on_wire_all(
-                    KEYS[0],
-                    &WireKey::literal(),
-                    b"refused",
-                    &PublishOptions::put()
-                        .with_locality(Locality::Remote)
-                        .with_congestion_control(CongestionControl::Drop),
-                );
-                assert!(
-                    refused.is_err(),
-                    "CONTROL: the put finds no room: {refused:?}"
-                );
+            if join_first {
+                sim.advance_ms(JOIN_MS);
                 step();
             }
             declare(KEYS[1]);
@@ -427,7 +416,7 @@ fn a_telling_the_full_socket_refuses_again_is_told_at_its_room() {
             assert_eq!(told(), [1, 0], "CONTROL: the full socket takes nothing");
             assert!(
                 !due_on_tick(),
-                "the row waits for the room, a put first: {put_first}"
+                "the row waits for the room, a JOIN first: {join_first}"
             );
             socket.full.store(false, SeqCst);
             let link = socket.link.lock().unwrap().expect("the group was joined");
