@@ -716,12 +716,12 @@ unsafe fn put_told(node: &Node, says: &CStr, told: &mut Told) -> u8 {
     feature = "publication-fallback"
 ))]
 fn each_put_on_a_group_is_heard_or_told_dropped() {
+    let _program = crate::programs::admit_sessions(3);
     use wz_capi_pico::publication::{ZEXT_SEND_DROPPED, ZEXT_SEND_SENT};
     /// More puts than an end of any test build holds unsent.
     const FILL_AT_MOST: usize = 5_000;
     const SAID: &CStr = c"a put whose reports are read";
 
-    let _program = crate::programs::admit_sessions(3);
     for beside in [false, true] {
         let world = World::new();
         let streams = Streams::new();

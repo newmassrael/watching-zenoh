@@ -7247,6 +7247,12 @@
 "wz-capi-pico:--test=log_sink:def9481e session-step" = ""
 "wz-capi-pico:--test=log_sink:def9481e time-base" = ""
 "wz-capi-pico:--test=log_sink:def9481e tls-mbedtls" = ""
+
+# The pools released beside the log a sink is set on (`tests/log_sink_pools.rs`), a process of its
+# own, which `Cargo.toml` requires the two features for.
+"wz-capi-pico:--test=log_sink_pools:4fb2af48" = "wz-capi-pico|hook|--test=log_sink_pools|"
+"wz-capi-pico:--test=log_sink_pools:4fb2af48 log-sink" = ""
+"wz-capi-pico:--test=log_sink_pools:4fb2af48 object-pool" = ""
 "wz-capi-pico:--test=memory_provider_doors:7d06827f" = "wz-capi-pico|hook|--test=memory_provider_doors|"
 "wz-capi-pico:--test=memory_provider_doors:7d06827f memory-provider" = ""
 "wz-capi-pico:--test=memory_provider_doors:7d06827f object-pool" = ""
