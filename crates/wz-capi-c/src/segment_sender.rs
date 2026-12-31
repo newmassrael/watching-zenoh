@@ -571,7 +571,7 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_split(
 /// # Safety
 /// `this_` null or a valid loaned sender; `out` null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_segment_sender_next(
+pub unsafe extern "C" fn wz_capi_c_segment_sender_get_next(
     this_: *const wz_capi_c_loaned_segment_sender_t,
     out: *mut u64,
 ) -> bool {
@@ -599,7 +599,7 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_next(
 /// # Safety
 /// `this_` null or a valid loaned sender.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_segment_sender_set(
+pub unsafe extern "C" fn wz_capi_c_segment_sender_set_next(
     this_: *const wz_capi_c_loaned_segment_sender_t,
     value: u64,
 ) -> ZResult {
@@ -820,7 +820,7 @@ mod tests {
             let taken = each_refused(code, |refusal| {
                 // SAFETY: the sender stands for the test, and the message for the call.
                 unsafe {
-                    assert_eq!(wz_capi_c_segment_sender_set(sender, 1), Z_OK);
+                    assert_eq!(wz_capi_c_segment_sender_set_next(sender, 1), Z_OK);
                     wz_capi_c_segment_sender_split(
                         sender,
                         b"abcd".as_ptr(),

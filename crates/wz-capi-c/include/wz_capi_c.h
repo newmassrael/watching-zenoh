@@ -199,7 +199,7 @@ const char *wz_capi_c_layout_name(size_t index);
  * neither. Walking the list tells none of them apart.
  *
  * To classify a key -- which is what a tool reading somebody's config
- * document is doing -- ASK wz_capi_c_config_disposition. Use the list
+ * document is doing -- ASK wz_capi_c_config_get_disposition. Use the list
  * when you want the set wz NAMES, for instance to diff two builds'
  * surfaces; use the predicate when you have a key and want the answer.
  *
@@ -214,12 +214,12 @@ const char *wz_capi_c_layout_name(size_t index);
  * without is not counted: the traffic policy's keys in a build without
  * `interceptors`, transport/link/tls in one with no tls/ or quic/ link,
  * gateway/south in one without `router-node`. For such a key
- * wz_capi_c_config_disposition answers WZ_CAPI_C_CONFIG_NOT_IN_BUILD.
+ * wz_capi_c_config_get_disposition answers WZ_CAPI_C_CONFIG_NOT_IN_BUILD.
  * Nor is a key this library's sessions read and do not act on:
  * `plugins` in every build, routing/interests/timeout in one with
  * neither `liveliness-get` nor `router-node`, and
  * routing/router/linkstate/transport_weights in one without
- * `router-node`. For such a key wz_capi_c_config_disposition answers
+ * `router-node`. For such a key wz_capi_c_config_get_disposition answers
  * WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED. Since revision
  * @abi-revision(config-not-in-build). */
 size_t wz_capi_c_config_honoured_count(void);
@@ -228,7 +228,7 @@ size_t wz_capi_c_config_honoured_count(void);
  * NULL rather than trusting the count. */
 const char *wz_capi_c_config_honoured(size_t index);
 
-/* The four answers wz_capi_c_config_disposition writes. The numbers
+/* The four answers wz_capi_c_config_get_disposition writes. The numbers
  * are ABI; the fourth moved WZ_CAPI_C_ABI_REVISION to 15.
  *
  * HONOURED             writing this key changes what this build does.
@@ -267,8 +267,8 @@ typedef uint8_t wz_capi_c_config_disposition_t;
  * not UTF-8. `*out` is set to WZ_CAPI_C_CONFIG_UNKNOWN before anything
  * else, so a caller that ignores the return reads "no statement" rather
  * than whatever was on its stack. */
-z_result_t wz_capi_c_config_disposition(const char *path,
-                                        wz_capi_c_config_disposition_t *out);
+z_result_t wz_capi_c_config_get_disposition(const char *path,
+                                            wz_capi_c_config_disposition_t *out);
 
 /* ------------------------------------------------------------------ *
  * Emitting and judging a config.
@@ -279,7 +279,7 @@ z_result_t wz_capi_c_config_disposition(const char *path,
  *
  * In builds with the `config-verdict` feature, which is off by default,
  * as zenoh-c has no such functions: these functions, the rows functions
- * and wz_capi_c_config_device_requires below. A build without it
+ * and wz_capi_c_config_get_device_requires below. A build without it
  * exports none of them.
  * ------------------------------------------------------------------ */
 
@@ -323,8 +323,8 @@ z_result_t wz_capi_c_config_to_json5(const z_loaned_config_t *config,
  *
  * Z_OK with the object, or the code z_open would refuse the config with,
  * the string then naming the refusal and its keys. */
-z_result_t wz_capi_c_config_device_requires(const z_loaned_config_t *config,
-                                            z_owned_string_t *out_requirement);
+z_result_t wz_capi_c_config_get_device_requires(const z_loaned_config_t *config,
+                                                z_owned_string_t *out_requirement);
 
 /* ------------------------------------------------------------------ *
  * What a config, or a set of them, cannot work for. Revision
@@ -340,7 +340,7 @@ z_result_t wz_capi_c_config_device_requires(const z_loaned_config_t *config,
  * node a peer, a listen collision at every node claiming the address.
  * So the table is FLAT: one ROW per (finding, place), the finding's own
  * columns repeated. Walk the rows for places; group them by
- * wz_capi_c_config_verdict_row_finding for defects. A verdict of no row
+ * wz_capi_c_config_verdict_get_row_finding for defects. A verdict of no row
  * is a clean one ON A Z_OK RETURN, and only there.
  *
  * COLUMNS. variant and message are on every row. The other three are on
@@ -444,34 +444,34 @@ z_result_t wz_capi_c_config_validate_topology(
     wz_capi_c_owned_config_verdict_t *out);
 
 /* How many rows the verdict has; 0 for a NULL verdict. */
-size_t wz_capi_c_config_verdict_len(const wz_capi_c_loaned_config_verdict_t *this_);
+size_t wz_capi_c_config_verdict_get_row_count(const wz_capi_c_loaned_config_verdict_t *this_);
 /* How many findings: the count of defects. 0 for a NULL verdict. */
-size_t wz_capi_c_config_verdict_finding_count(
+size_t wz_capi_c_config_verdict_get_finding_count(
     const wz_capi_c_loaned_config_verdict_t *this_);
 /* Which finding row `index` belongs to, counted from 0 in reporting
  * order. Rows of one finding are adjacent and share it. Z_ENULL for a
  * NULL verdict or `out`, Z_EINVAL for an index past the end. */
-z_result_t wz_capi_c_config_verdict_row_finding(
+z_result_t wz_capi_c_config_verdict_get_row_finding(
     const wz_capi_c_loaned_config_verdict_t *this_, size_t index, size_t *out);
 
 /* The variant name and the prose, on every row. Z_ENULL / Z_EINVAL as
  * above, with an empty view. */
-z_result_t wz_capi_c_config_verdict_row_variant(
+z_result_t wz_capi_c_config_verdict_get_row_variant(
     const wz_capi_c_loaned_config_verdict_t *this_, size_t index,
     z_view_string_t *out);
-z_result_t wz_capi_c_config_verdict_row_message(
+z_result_t wz_capi_c_config_verdict_get_row_message(
     const wz_capi_c_loaned_config_verdict_t *this_, size_t index,
     z_view_string_t *out);
 
 /* The columns a row may lack: false, with an empty view, when this row
  * has no value (or the verdict or index is not valid). */
-bool wz_capi_c_config_verdict_row_node(
+bool wz_capi_c_config_verdict_get_row_node(
     const wz_capi_c_loaned_config_verdict_t *this_, size_t index,
     z_view_string_t *out);
-bool wz_capi_c_config_verdict_row_key(
+bool wz_capi_c_config_verdict_get_row_key(
     const wz_capi_c_loaned_config_verdict_t *this_, size_t index,
     z_view_string_t *out);
-bool wz_capi_c_config_verdict_row_endpoint(
+bool wz_capi_c_config_verdict_get_row_endpoint(
     const wz_capi_c_loaned_config_verdict_t *this_, size_t index,
     z_view_string_t *out);
 
@@ -609,10 +609,10 @@ bool wz_capi_c_internal_config_verdict_check(
  * MEMORY. Both outputs are yours and are written on every path that can
  * write them, a gravestone first. Z_ENULL when either is NULL, with the
  * other left as a gravestone. */
-z_result_t wz_capi_c_config_acl_verdicts(const z_loaned_config_t *config,
-                                         const char *questions_json,
-                                         z_owned_string_t *out_answers,
-                                         wz_capi_c_owned_config_verdict_t *out_refusals);
+z_result_t wz_capi_c_config_get_acl_verdicts(const z_loaned_config_t *config,
+                                             const char *questions_json,
+                                             z_owned_string_t *out_answers,
+                                             wz_capi_c_owned_config_verdict_t *out_refusals);
 
 /* ------------------------------------------------------------------ *
  * Link schemes: what this build carries, and what stock zenoh does.
@@ -676,7 +676,7 @@ const char *wz_capi_c_config_zenoh_link_scheme(size_t index);
  *
  * REFUSALS ARE DOCUMENTS. As for every document function in the dissect
  * library, a text this library was handed and refused is a successful
- * diagnosis: wz_capi_c_e2e_sender_wrap returns Z_OK and writes the
+ * diagnosis: wz_capi_c_e2e_sender_protect returns Z_OK and writes the
  * e2e_wrap document, with "ok":false, the reason and the place. The
  * return value says whether the call was well formed; the document says
  * whether a frame was built, and its "frame" is the frame as lowercase
@@ -721,20 +721,20 @@ z_result_t wz_capi_c_e2e_sender_new(wz_capi_c_owned_e2e_sender_t *this_,
  * return. Z_ENULL for a null argument, Z_EINVAL for text that is not
  * UTF-8, WZ_CAPI_C_E_FULL when the heap has no room for the document,
  * whose frame then used its counter value. */
-z_result_t wz_capi_c_e2e_sender_wrap(
+z_result_t wz_capi_c_e2e_sender_protect(
     const wz_capi_c_loaned_e2e_sender_t *this_, const char *values_json,
     const uint8_t *payload, size_t payload_len, z_owned_string_t *out);
 
 /* The value the next frame carries. false, and nothing written, when
  * the largest value was sent and the sender does not wrap, or when an
  * argument is null. */
-bool wz_capi_c_e2e_sender_next(const wz_capi_c_loaned_e2e_sender_t *this_,
-                               uint64_t *out);
+bool wz_capi_c_e2e_sender_get_next(const wz_capi_c_loaned_e2e_sender_t *this_,
+                                   uint64_t *out);
 
 /* Make `value` the one the next frame carries. A value past the counter
  * field's width is accepted here and refused by the frame, as a start
  * value is. Z_ENULL for a null or empty handle. */
-z_result_t wz_capi_c_e2e_sender_set(
+z_result_t wz_capi_c_e2e_sender_set_next(
     const wz_capi_c_loaned_e2e_sender_t *this_, uint64_t value);
 
 const wz_capi_c_loaned_e2e_sender_t *wz_capi_c_e2e_sender_loan(
@@ -876,13 +876,13 @@ z_result_t wz_capi_c_segment_sender_split(
 /* The number the next message carries. false, and nothing written, when
  * the largest was sent and the sender does not restart, or when an
  * argument is null. */
-bool wz_capi_c_segment_sender_next(
+bool wz_capi_c_segment_sender_get_next(
     const wz_capi_c_loaned_segment_sender_t *this_, uint64_t *out);
 
 /* Make `value` the number the next message carries. A value past the
  * transfer field's width is refused by the next message, as a first
  * number is. Z_ENULL for a null or empty handle. */
-z_result_t wz_capi_c_segment_sender_set(
+z_result_t wz_capi_c_segment_sender_set_next(
     const wz_capi_c_loaned_segment_sender_t *this_, uint64_t value);
 
 const wz_capi_c_loaned_segment_sender_t *wz_capi_c_segment_sender_loan(
@@ -916,8 +916,8 @@ bool wz_capi_c_internal_segment_sender_check(
  * which is this build's answer (a peer still drops a message past its own
  * transport/link/rx/max_message_size). Z_ENULL for a null or closed
  * `session` or a null `out`. */
-z_result_t wz_capi_c_session_max_message_bytes(const z_loaned_session_t *session,
-                                               size_t *out);
+z_result_t wz_capi_c_session_get_max_message_bytes(const z_loaned_session_t *session,
+                                                   size_t *out);
 
 /* ------------------------------------------------------------------ *
  * A timestamp stated by a publisher's write (revision
@@ -1065,13 +1065,13 @@ z_result_t wz_capi_c_member_new(wz_capi_c_owned_member_t *this_,
                                 wz_capi_c_member_options_t *options);
 
 /* The member's id. */
-z_result_t wz_capi_c_member_id(const wz_capi_c_loaned_member_t *this_,
-                               z_view_string_t *out);
+z_result_t wz_capi_c_member_get_id(const wz_capi_c_loaned_member_t *this_,
+                                   z_view_string_t *out);
 /* The member's info; false, with an empty view, when it has none. */
-bool wz_capi_c_member_info(const wz_capi_c_loaned_member_t *this_,
-                           z_view_string_t *out);
-uint64_t wz_capi_c_member_lease_ms(const wz_capi_c_loaned_member_t *this_);
-wz_capi_c_member_liveliness_t wz_capi_c_member_liveliness(
+bool wz_capi_c_member_get_info(const wz_capi_c_loaned_member_t *this_,
+                               z_view_string_t *out);
+uint64_t wz_capi_c_member_get_lease_ms(const wz_capi_c_loaned_member_t *this_);
+wz_capi_c_member_liveliness_t wz_capi_c_member_get_liveliness(
     const wz_capi_c_loaned_member_t *this_);
 float wz_capi_c_member_refresh_ratio(const wz_capi_c_loaned_member_t *this_);
 
@@ -1112,14 +1112,14 @@ void wz_capi_c_closure_group_event_call(
 void wz_capi_c_closure_group_event_drop(wz_capi_c_moved_closure_group_event_t *this_);
 
 /* Which kind of event this is. */
-wz_capi_c_group_event_kind_t wz_capi_c_group_event_kind(
+wz_capi_c_group_event_kind_t wz_capi_c_group_event_get_kind(
     const wz_capi_c_loaned_group_event_t *this_);
 /* The id of the member the event is about, for every kind. */
-z_result_t wz_capi_c_group_event_member_id(const wz_capi_c_loaned_group_event_t *this_,
-                                           z_view_string_t *out);
+z_result_t wz_capi_c_group_event_get_member_id(const wz_capi_c_loaned_group_event_t *this_,
+                                               z_view_string_t *out);
 /* The joining member of a JOIN, valid for the callback; NULL for the
  * other kinds, for which upstream carries only an id. */
-const wz_capi_c_loaned_member_t *wz_capi_c_group_event_member(
+const wz_capi_c_loaned_member_t *wz_capi_c_group_event_get_member(
     const wz_capi_c_loaned_group_event_t *this_);
 
 /* Join the group. `member` is consumed on every path; `this_` holds a
@@ -1130,19 +1130,19 @@ z_result_t wz_capi_c_group_join(wz_capi_c_owned_group_t *this_,
                                 const z_loaned_keyexpr_t *group,
                                 wz_capi_c_moved_member_t *member);
 /* The group's id, and the id of the member that joined it here. */
-z_result_t wz_capi_c_group_group_id(const wz_capi_c_loaned_group_t *this_,
-                                    z_view_string_t *out);
-z_result_t wz_capi_c_group_local_member_id(const wz_capi_c_loaned_group_t *this_,
-                                           z_view_string_t *out);
+z_result_t wz_capi_c_group_get_id(const wz_capi_c_loaned_group_t *this_,
+                                  z_view_string_t *out);
+z_result_t wz_capi_c_group_get_local_member_id(const wz_capi_c_loaned_group_t *this_,
+                                               z_view_string_t *out);
 /* How many members the view holds, this one included. */
-size_t wz_capi_c_group_size(const wz_capi_c_loaned_group_t *this_);
+size_t wz_capi_c_group_get_size(const wz_capi_c_loaned_group_t *this_);
 /* The view: `callback` once per member, ordered by id and this
  * member included, on the calling thread; then it is dropped. */
-z_result_t wz_capi_c_group_view(const wz_capi_c_loaned_group_t *this_,
-                                wz_capi_c_moved_closure_member_t *callback);
+z_result_t wz_capi_c_group_get_view(const wz_capi_c_loaned_group_t *this_,
+                                    wz_capi_c_moved_closure_member_t *callback);
 /* The leader: the member with the greatest id, as an owned copy. */
-z_result_t wz_capi_c_group_leader(const wz_capi_c_loaned_group_t *this_,
-                                  wz_capi_c_owned_member_t *out);
+z_result_t wz_capi_c_group_get_leader(const wz_capi_c_loaned_group_t *this_,
+                                      wz_capi_c_owned_member_t *out);
 /* Subscribe to the group: later events go to `callback`. Last-wins, as
  * upstream's is; the replaced closure is dropped before this returns. */
 z_result_t wz_capi_c_group_subscribe(const wz_capi_c_loaned_group_t *this_,
@@ -1317,10 +1317,10 @@ z_result_t wz_capi_c_event_read(uint64_t *cursor, wz_capi_c_event_t *out, uint64
                                 size_t args_capacity);
 /* Every event before sequence number `upto` has been read and may be
  * overwritten. Only forward. */
-z_result_t wz_capi_c_event_release(uint64_t upto);
+z_result_t wz_capi_c_event_advance(uint64_t upto);
 /* Events a full log refused under drop-newest; 0 under overwrite-oldest,
  * and 0 with no log open, which refused nothing. */
-uint32_t wz_capi_c_event_dropped(void);
+uint32_t wz_capi_c_event_get_dropped(void);
 
 /* ---- The supervisor (feature supervision) -------------------------- *
  *
@@ -1383,9 +1383,9 @@ z_result_t wz_capi_c_supervision_stop(uint8_t checkpoint);
 z_result_t wz_capi_c_supervision_check(void);
 /* Whether at least one checkpoint is supervised and every supervised one is
  * armed. */
-bool wz_capi_c_supervision_healthy(void);
+bool wz_capi_c_supervision_get_healthy(void);
 /* The state of the checkpoint, one of the five above. */
-wz_capi_c_supervision_state_t wz_capi_c_supervision_state(uint8_t checkpoint);
+wz_capi_c_supervision_state_t wz_capi_c_supervision_get_state(uint8_t checkpoint);
 
 /* ---- The resource snapshot (feature resource-snapshot) ------------- *
  *
@@ -1450,10 +1450,10 @@ z_result_t wz_capi_c_snapshot_poll(const z_loaned_session_t *session);
  * A record states its own size and bucket count in its header (bytes 2 to
  * 4), and may carry fewer buckets than the build's; a reader reads the
  * count from there. */
-size_t wz_capi_c_snapshot_size(void);
+size_t wz_capi_c_snapshot_get_size(void);
 /* Copy the latest snapshot into `out` (`capacity` bytes) and its length
  * into `*length`. Z_EGENERIC before the first snapshot, WZ_CAPI_C_E_FULL
- * when `capacity` is less than wz_capi_c_snapshot_size, Z_ENULL for a
+ * when `capacity` is less than wz_capi_c_snapshot_get_size, Z_ENULL for a
  * NULL `out` or `length`. */
 z_result_t wz_capi_c_snapshot_read(uint8_t *out, size_t capacity, size_t *length);
 
@@ -1683,13 +1683,13 @@ z_result_t wz_capi_c_identity_make(const char *certificate,
 
 /* What a subscriber or a queryable declaration states: 16 bytes on every
  * target. */
-typedef struct wz_capi_c_entity_ext_t {
+typedef struct wz_capi_c_entity_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
   uint64_t link_mask;
-} wz_capi_c_entity_ext_t;
+} wz_capi_c_entity_options_t;
 
 /* What a put, a delete or a publisher declaration states. `attempts` zero
  * states no retry; `all_or_none` non-zero states the all-or-none form: the
@@ -1701,7 +1701,7 @@ typedef struct wz_capi_c_entity_ext_t {
  * is Z_OK, as zenoh-c's put is told of no link that failed, and Z_EGENERIC in a
  * session that states "refuse" at zext/policies/send-without-link. One lost with
  * a short publish still in its stack is not told. 32 bytes on every target. */
-typedef struct wz_capi_c_publish_ext_t {
+typedef struct wz_capi_c_publish_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
@@ -1711,13 +1711,13 @@ typedef struct wz_capi_c_publish_ext_t {
   uint32_t delay_ms;
   bool all_or_none;
   uint8_t reserved[7]; /* zero */
-} wz_capi_c_publish_ext_t;
+} wz_capi_c_publish_options_t;
 
 /* What a get or a querier declaration states. `has_target`
  * addresses the query to the node whose identity `target` holds, as
  * z_info_zid reports it for a session; `target` is read only then. 40 bytes on
  * every target. */
-typedef struct wz_capi_c_query_ext_t {
+typedef struct wz_capi_c_query_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
@@ -1726,58 +1726,58 @@ typedef struct wz_capi_c_query_ext_t {
   bool has_target;
   z_id_t target;
   uint8_t reserved[7]; /* zero */
-} wz_capi_c_query_ext_t;
+} wz_capi_c_query_options_t;
 
 /* Write the statement of nothing: no link restriction, no retry, no
  * all-or-none form, no target; no further than struct_size. NULL is no
  * write. */
-void wz_capi_c_entity_ext_default(wz_capi_c_entity_ext_t *this_);
-void wz_capi_c_publish_ext_default(wz_capi_c_publish_ext_t *this_);
-void wz_capi_c_query_ext_default(wz_capi_c_query_ext_t *this_);
+void wz_capi_c_entity_options_default(wz_capi_c_entity_options_t *this_);
+void wz_capi_c_publish_options_default(wz_capi_c_publish_options_t *this_);
+void wz_capi_c_query_options_default(wz_capi_c_query_options_t *this_);
 
 /* z_put, z_delete and z_declare_publisher with a statement (`ext`, NULL
  * for none). Every put and delete on a declared publisher is made as the
  * declaration stated. */
-z_result_t wz_capi_c_put_ext(const z_loaned_session_t *session,
-                             const z_loaned_keyexpr_t *key_expr,
-                             z_moved_bytes_t *payload, z_put_options_t *options,
-                             const wz_capi_c_publish_ext_t *ext);
-z_result_t wz_capi_c_delete_ext(const z_loaned_session_t *session,
-                                const z_loaned_keyexpr_t *key_expr,
-                                z_delete_options_t *options,
-                                const wz_capi_c_publish_ext_t *ext);
-z_result_t wz_capi_c_declare_publisher_ext(const z_loaned_session_t *session,
-                                           z_owned_publisher_t *publisher,
-                                           const z_loaned_keyexpr_t *key_expr,
-                                           z_publisher_options_t *options,
-                                           const wz_capi_c_publish_ext_t *ext);
+z_result_t wz_capi_c_put(const z_loaned_session_t *session,
+                         const z_loaned_keyexpr_t *key_expr,
+                         z_moved_bytes_t *payload, z_put_options_t *options,
+                         const wz_capi_c_publish_options_t *ext);
+z_result_t wz_capi_c_delete(const z_loaned_session_t *session,
+                            const z_loaned_keyexpr_t *key_expr,
+                            z_delete_options_t *options,
+                            const wz_capi_c_publish_options_t *ext);
+z_result_t wz_capi_c_declare_publisher(const z_loaned_session_t *session,
+                                       z_owned_publisher_t *publisher,
+                                       const z_loaned_keyexpr_t *key_expr,
+                                       z_publisher_options_t *options,
+                                       const wz_capi_c_publish_options_t *ext);
 
 /* z_get and z_declare_querier with a statement (`ext`, NULL for none).
  * Every get on a declared querier is asked as the declaration stated. */
-z_result_t wz_capi_c_get_ext(const z_loaned_session_t *session,
-                             const z_loaned_keyexpr_t *key_expr,
-                             const char *parameters,
-                             z_moved_closure_reply_t *callback,
-                             z_get_options_t *options,
-                             const wz_capi_c_query_ext_t *ext);
-z_result_t wz_capi_c_declare_querier_ext(const z_loaned_session_t *session,
-                                         z_owned_querier_t *querier,
-                                         const z_loaned_keyexpr_t *key_expr,
-                                         z_querier_options_t *options,
-                                         const wz_capi_c_query_ext_t *ext);
+z_result_t wz_capi_c_get(const z_loaned_session_t *session,
+                         const z_loaned_keyexpr_t *key_expr,
+                         const char *parameters,
+                         z_moved_closure_reply_t *callback,
+                         z_get_options_t *options,
+                         const wz_capi_c_query_options_t *ext);
+z_result_t wz_capi_c_declare_querier(const z_loaned_session_t *session,
+                                     z_owned_querier_t *querier,
+                                     const z_loaned_keyexpr_t *key_expr,
+                                     z_querier_options_t *options,
+                                     const wz_capi_c_query_options_t *ext);
 
 /* z_declare_subscriber and z_declare_queryable limited to the links `ext`
  * names (NULL for no limit): the entity is declared to the nodes behind
  * those links only, and a link that comes up later is declared to only if
  * its slot is named. */
-z_result_t wz_capi_c_declare_subscriber_ext(
+z_result_t wz_capi_c_declare_subscriber(
     const z_loaned_session_t *session, z_owned_subscriber_t *subscriber,
     const z_loaned_keyexpr_t *key_expr, z_moved_closure_sample_t *callback,
-    z_subscriber_options_t *options, const wz_capi_c_entity_ext_t *ext);
-z_result_t wz_capi_c_declare_queryable_ext(
+    z_subscriber_options_t *options, const wz_capi_c_entity_options_t *ext);
+z_result_t wz_capi_c_declare_queryable(
     const z_loaned_session_t *session, z_owned_queryable_t *queryable,
     const z_loaned_keyexpr_t *key_expr, z_moved_closure_query_t *callback,
-    z_queryable_options_t *options, const wz_capi_c_entity_ext_t *ext);
+    z_queryable_options_t *options, const wz_capi_c_entity_options_t *ext);
 
 /* Revision @abi-revision(liveliness-entity-links):
  * z_liveliness_declare_token and z_liveliness_declare_subscriber limited to the links `ext` names (NULL
@@ -1785,22 +1785,22 @@ z_result_t wz_capi_c_declare_queryable_ext(
  * behind those links only, and a multicast group, which no slot names, is
  * not told of it; a liveliness subscriber on the session itself hears it
  * whatever the restriction says. */
-z_result_t wz_capi_c_liveliness_declare_token_ext(
+z_result_t wz_capi_c_liveliness_declare_token(
     const z_loaned_session_t *session, z_owned_liveliness_token_t *token,
     const z_loaned_keyexpr_t *key_expr,
     const z_liveliness_token_options_t *options,
-    const wz_capi_c_entity_ext_t *ext);
-z_result_t wz_capi_c_liveliness_declare_subscriber_ext(
+    const wz_capi_c_entity_options_t *ext);
+z_result_t wz_capi_c_liveliness_declare_subscriber(
     const z_loaned_session_t *session, z_owned_subscriber_t *subscriber,
     const z_loaned_keyexpr_t *key_expr, z_moved_closure_sample_t *callback,
     z_liveliness_subscriber_options_t *options,
-    const wz_capi_c_entity_ext_t *ext);
+    const wz_capi_c_entity_options_t *ext);
 
 #if defined(Z_FEATURE_UNSTABLE_API)
 /* Revision @abi-revision(c-publisher-link-history):
  * What ze_declare_advanced_publisher states beside its options, sized by
- * the program: set struct_size to sizeof(wz_capi_c_advanced_publisher_ext_t)
- * and every other byte to 0, which states nothing.
+ * the program: set struct_size to its sizeof and every other byte to 0,
+ * which states nothing.
  *
  * link_history_ms above 0 gates each link that comes up after the
  * declaration on the publisher's cache (the `link-history-gate`
@@ -1808,13 +1808,13 @@ z_result_t wz_capi_c_liveliness_declare_subscriber_ext(
  * puts until the cache's queryable has returned from a query that came
  * over it, or that many milliseconds have passed since it came up. The
  * links that stand at the declaration are not gated. */
-typedef struct wz_capi_c_advanced_publisher_ext_t {
+typedef struct wz_capi_c_advanced_publisher_options_t {
   size_t struct_size;
   uint32_t link_history_ms;
 #if SIZE_MAX > 0xFFFFFFFFu
   uint8_t reserved[4]; /* zero */
 #endif
-} wz_capi_c_advanced_publisher_ext_t;
+} wz_capi_c_advanced_publisher_options_t;
 
 /* ze_declare_advanced_publisher with a statement (`ext`, NULL for none).
  * Every code ze_declare_advanced_publisher answers; Z_EINVAL for an `ext`
@@ -1825,10 +1825,10 @@ typedef struct wz_capi_c_advanced_publisher_ext_t {
  * keep; Z_EUNAVAILABLE for a gate past the session's table of gated
  * publishers. A refused declaration leaves
  * `publisher` in its gravestone state. */
-z_result_t wz_capi_c_declare_advanced_publisher_ext(
+z_result_t wz_capi_c_declare_advanced_publisher(
     const z_loaned_session_t *session, ze_owned_advanced_publisher_t *publisher,
     const z_loaned_keyexpr_t *key_expr, ze_advanced_publisher_options_t *options,
-    const wz_capi_c_advanced_publisher_ext_t *ext);
+    const wz_capi_c_advanced_publisher_options_t *ext);
 #endif
 
 /* ------------------------------------------------------------------ *
@@ -1884,7 +1884,7 @@ typedef struct wz_capi_c_offload_options_t {
 /* A snapshot of an offloaded subscriber's lane. The dropped counts are
  * the samples lost to the lane, refused or taken out, by how they were
  * sent. 96 bytes on every target. */
-typedef struct wz_capi_c_offload_stats_t {
+typedef struct wz_capi_c_offload_counts_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
@@ -1901,7 +1901,7 @@ typedef struct wz_capi_c_offload_stats_t {
   uint64_t dropped_best_effort;
   wz_capi_c_overload_t overload;
   uint8_t reserved[7];
-} wz_capi_c_offload_stats_t;
+} wz_capi_c_offload_counts_t;
 
 /* Write WZ_CAPI_C_OVERLOAD_REJECT, no further than struct_size. NULL is no
  * write. */
@@ -1918,19 +1918,19 @@ z_result_t wz_capi_c_declare_subscriber_offloaded(
 /* Write a snapshot of the lane of `subscriber`. Z_ENULL for a NULL
  * argument, Z_EINVAL for a subscriber not declared offloaded or a
  * struct_size short of the base; `out` is not written on either. */
-z_result_t wz_capi_c_subscriber_offload_stats(
-    const z_loaned_subscriber_t *subscriber, wz_capi_c_offload_stats_t *out);
+z_result_t wz_capi_c_subscriber_get_offload_counts(
+    const z_loaned_subscriber_t *subscriber, wz_capi_c_offload_counts_t *out);
 
 /* Revision @abi-revision(liveliness-get-links): z_liveliness_get limited to
  * the links `ext` names (NULL for no limit), in a build with `liveliness-get` as well. The snapshot
  * is asked of the nodes behind those links only, and a multicast group,
  * which no slot names, is not asked; the session's own tokens are behind
  * no link and answer it whatever the restriction says. */
-z_result_t wz_capi_c_liveliness_get_ext(const z_loaned_session_t *session,
-                                        const z_loaned_keyexpr_t *key_expr,
-                                        z_moved_closure_reply_t *callback,
-                                        z_liveliness_get_options_t *options,
-                                        const wz_capi_c_entity_ext_t *ext);
+z_result_t wz_capi_c_liveliness_get(const z_loaned_session_t *session,
+                                    const z_loaned_keyexpr_t *key_expr,
+                                    z_moved_closure_reply_t *callback,
+                                    z_liveliness_get_options_t *options,
+                                    const wz_capi_c_entity_options_t *ext);
 
 /* ------------------------------------------------------------------ *
  * Revision @abi-revision(time-base): A TIME BASE THE PROGRAM SUPPLIES.
@@ -2007,7 +2007,7 @@ z_result_t wz_capi_c_time_base_new_in(wz_capi_c_owned_time_base_t *this_,
  * second call replaces the first. The config holds a reference of its
  * own. Z_OK; Z_ENULL for a NULL config, a NULL time base or a
  * gravestone. */
-z_result_t wz_capi_c_config_time_base(
+z_result_t wz_capi_c_config_set_time_base(
     z_loaned_config_t *config, const wz_capi_c_loaned_time_base_t *time_base);
 
 /* The program's time has moved on: every wait of a session on time_base
@@ -2050,7 +2050,7 @@ bool wz_capi_c_internal_time_base_check(
  * hand in bytes while z_open is still running the handshake of a dial.
  * STORAGE OF THE PROGRAM'S, at the head of this file, says where it may
  * lie, what holds it beside the program and when the storage is free: a
- * config (wz_capi_c_config_transport) and a session hold a transport, and
+ * config (wz_capi_c_config_set_transport) and a session hold a transport, and
  * nothing else does. The table's drop(context), when it is not NULL, runs
  * once, after the last call of open, send and close, when the last of them
  * let go.
@@ -2224,7 +2224,7 @@ z_result_t wz_capi_c_transport_new_in(wz_capi_c_owned_transport_t *this_,
 
 /* The session opened from config opens its links over transport. The
  * config holds a reference. */
-z_result_t wz_capi_c_config_transport(
+z_result_t wz_capi_c_config_set_transport(
     z_loaned_config_t *config,
     const wz_capi_c_loaned_transport_t *transport);
 
@@ -2267,8 +2267,8 @@ typedef uint8_t wz_capi_c_drive_t;
 
 /* The session opened from config is driven as drive says. Z_EINVAL for
  * a value that is neither. */
-z_result_t wz_capi_c_config_drive(z_loaned_config_t *config,
-                                  wz_capi_c_drive_t drive);
+z_result_t wz_capi_c_config_set_drive(z_loaned_config_t *config,
+                                      wz_capi_c_drive_t drive);
 
 /* What a step did and left: when the session is next due, in
  * milliseconds of its clock (UINT32_MAX with nothing due), the datagrams

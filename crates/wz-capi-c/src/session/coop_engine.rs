@@ -392,7 +392,7 @@ type HostLinks = host::WithQuic<PipeLinks>;
 #[cfg(not(feature = "transport_quic"))]
 type HostLinks = PipeLinks;
 
-/// The program's transport as a session's links (`wz_capi_c_config_transport`), counted as the
+/// The program's transport as a session's links (`wz_capi_c_config_set_transport`), counted as the
 /// engine's sessions count a link's parts.
 #[cfg(feature = "app-transport")]
 type AppLinks = wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount, Place, host::Entropy>;
@@ -411,7 +411,7 @@ type Links = HostLinks;
 pub(crate) type Engine = Session<Links, SessionClock>;
 
 /// The clock every timer of a session reads: the host's, or the time base its config names
-/// (`wz_capi_c_config_time_base`), which moves only when the program's time does.
+/// (`wz_capi_c_config_set_time_base`), which moves only when the program's time does.
 type SessionClock = wz_capi_coop::session_time::SessionClock<host::Clock>;
 
 /// A count of the session's engine: what an entity declared on the session holds, so the engine
@@ -449,7 +449,7 @@ pub(crate) struct SessionHandle {
     /// dropped after it, closes the session. `None` for a session whose read sends them.
     lease: Option<LeaseTask>,
     drive: CoopDrive<Links, SessionClock>,
-    /// The drive thread of a session the application drives (`wz_capi_c_config_drive`), `None`
+    /// The drive thread of a session the application drives (`wz_capi_c_config_set_drive`), `None`
     /// for one its read task drives. After the drive, so the transport's binding is let go of once
     /// the session is closed.
     #[cfg(feature = "config-drive")]

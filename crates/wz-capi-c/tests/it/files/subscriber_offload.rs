@@ -34,10 +34,10 @@ use wz_capi_c::bytes::{z_bytes_copy_from_buf, z_bytes_len};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 use wz_capi_c::offload::{
-    wz_capi_c_declare_subscriber_offloaded, wz_capi_c_offload_options_default,
-    wz_capi_c_offload_options_t, wz_capi_c_offload_stats_t, wz_capi_c_subscriber_offload_stats,
-    WZ_CAPI_C_OVERLOAD_BLOCK, WZ_CAPI_C_OVERLOAD_BUILD, WZ_CAPI_C_OVERLOAD_KEEP_LATEST,
-    WZ_CAPI_C_OVERLOAD_REJECT,
+    wz_capi_c_declare_subscriber_offloaded, wz_capi_c_offload_counts_t,
+    wz_capi_c_offload_options_default, wz_capi_c_offload_options_t,
+    wz_capi_c_subscriber_get_offload_counts, WZ_CAPI_C_OVERLOAD_BLOCK, WZ_CAPI_C_OVERLOAD_BUILD,
+    WZ_CAPI_C_OVERLOAD_KEEP_LATEST, WZ_CAPI_C_OVERLOAD_REJECT,
 };
 use wz_capi_c::put::z_put;
 use wz_capi_c::result::{ZResult, WZ_CAPI_C_E_UNSUPPORTED, Z_EINVAL, Z_EUNAVAILABLE, Z_OK};
@@ -258,10 +258,10 @@ unsafe fn put_n(session: &z_owned_session_t, key: &str, n: usize) {
     );
 }
 
-unsafe fn stats_of(sub: &z_owned_subscriber_t) -> wz_capi_c_offload_stats_t {
-    let mut out = wz_capi_c_offload_stats_t::default();
+unsafe fn stats_of(sub: &z_owned_subscriber_t) -> wz_capi_c_offload_counts_t {
+    let mut out = wz_capi_c_offload_counts_t::default();
     assert_eq!(
-        wz_capi_c_subscriber_offload_stats(z_subscriber_loan(sub), &mut out),
+        wz_capi_c_subscriber_get_offload_counts(z_subscriber_loan(sub), &mut out),
         Z_OK
     );
     out
@@ -530,26 +530,27 @@ fn the_statement_and_the_snapshot_are_the_programs_size() {
     // SAFETY: the session is live.
     let (rc, sub) = unsafe { declare_stated(&session, KEY, new_ctx(false), Some(whole)) };
     assert_eq!(rc, Z_OK);
-    let untouched = wz_capi_c_offload_stats_t {
+    let untouched = wz_capi_c_offload_counts_t {
         struct_size: whole.struct_size,
         queued_events: 77,
         ..Default::default()
     };
     let mut out = untouched;
     // SAFETY: the subscriber is live, and `out` holds more bytes than its `struct_size`.
-    let rc = unsafe { wz_capi_c_subscriber_offload_stats(z_subscriber_loan(&sub), &mut out) };
+    let rc = unsafe { wz_capi_c_subscriber_get_offload_counts(z_subscriber_loan(&sub), &mut out) };
     assert_eq!((rc, out), (Z_EINVAL, untouched), "short of the base");
     // The program's struct has a field after this build's.
-    let mut longer = [wz_capi_c_offload_stats_t::default(), untouched];
+    let mut longer = [wz_capi_c_offload_counts_t::default(), untouched];
     longer[0].struct_size += 8;
     let after = longer[1];
     // SAFETY: the subscriber is live, and the array holds the bytes its first struct declares.
-    let rc =
-        unsafe { wz_capi_c_subscriber_offload_stats(z_subscriber_loan(&sub), longer.as_mut_ptr()) };
+    let rc = unsafe {
+        wz_capi_c_subscriber_get_offload_counts(z_subscriber_loan(&sub), longer.as_mut_ptr())
+    };
     assert_eq!(rc, Z_OK);
     assert_eq!(
         longer[0].struct_size,
-        core::mem::size_of::<wz_capi_c_offload_stats_t>(),
+        core::mem::size_of::<wz_capi_c_offload_counts_t>(),
         "the bytes written"
     );
     assert_eq!(longer[1], after, "the program's bytes are its own");
@@ -569,12 +570,12 @@ fn a_plain_subscriber_has_no_lane_to_read() {
     let ctx = new_ctx(false);
     // SAFETY: the session is live.
     let sub = unsafe { declare_plain(&session, "wz/offload/plain", ctx) };
-    let mut out = wz_capi_c_offload_stats_t {
+    let mut out = wz_capi_c_offload_counts_t {
         queued_events: 77,
         ..Default::default()
     };
     // SAFETY: the subscriber is live.
-    let rc = unsafe { wz_capi_c_subscriber_offload_stats(z_subscriber_loan(&sub), &mut out) };
+    let rc = unsafe { wz_capi_c_subscriber_get_offload_counts(z_subscriber_loan(&sub), &mut out) };
     assert_eq!(rc, Z_EINVAL);
     assert_eq!(out.queued_events, 77);
     // SAFETY: the subscriber and the session are live and owned here.

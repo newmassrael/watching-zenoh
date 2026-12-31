@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `wz_capi_c_transport_*` and `wz_capi_c_config_transport`: a transport the program supplies. A
+//! `wz_capi_c_transport_*` and `wz_capi_c_config_set_transport`: a transport the program supplies. A
 //! program with a network stack of its own gives the session that stack in place of the system's
 //! sockets: a `send` the session calls with bytes, and calls the program makes when bytes arrive
 //! or a link changes state.
@@ -21,7 +21,7 @@
 //! makes name it. Not the config: a config that dials makes `z_open` wait for the handshake, whose
 //! bytes the program hands in through `wz_capi_c_transport_received` from its own thread WHILE
 //! `z_open` runs, so the program needs the object before the session exists and apart from the
-//! config, which `z_open` consumes. `wz_capi_c_config_transport` gives a config a reference to
+//! config, which `z_open` consumes. `wz_capi_c_config_set_transport` gives a config a reference to
 //! it; the session opened from that config holds one for as long as it has a link; the program's
 //! own goes when it drops it. The program's `drop(context)` runs once, when the last of them goes.
 //! The transport lies in storage the program gives, which is the program's again once the last of
@@ -370,7 +370,7 @@ pub unsafe extern "C" fn wz_capi_c_transport_new_in(
 /// # Safety
 /// `config` is null or a loaned config; `transport` is null or a loan of a live transport.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_transport(
+pub unsafe extern "C" fn wz_capi_c_config_set_transport(
     config: *mut z_loaned_config_t,
     transport: *const wz_capi_c_loaned_transport_t,
 ) -> ZResult {
@@ -864,7 +864,7 @@ mod tests {
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             assert_eq!(
-                wz_capi_c_config_transport(
+                wz_capi_c_config_set_transport(
                     z_config_loan_mut(&mut config),
                     wz_capi_c_transport_loan(&made)
                 ),

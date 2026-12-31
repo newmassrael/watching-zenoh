@@ -96,21 +96,21 @@ static void check_layout(void) {
     CHECK(offsetof(wz_capi_c_offload_options_t, overload) == 8, "options overload");
     CHECK(offsetof(wz_capi_c_offload_options_t, reserved) == 9, "options reserved");
 
-    CHECK(sizeof(wz_capi_c_offload_stats_t) == 96, "stats size %zu",
-          sizeof(wz_capi_c_offload_stats_t));
-    CHECK(offsetof(wz_capi_c_offload_stats_t, queued_events) == 8, "queued_events");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, event_capacity) == 16, "event_capacity");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, pending_bytes) == 24, "pending_bytes");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, byte_capacity) == 32, "byte_capacity");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, refused_events_full) == 40, "refused_events_full");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, refused_bytes_full) == 48, "refused_bytes_full");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, refused_stopping) == 56, "refused_stopping");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, evicted) == 64, "evicted");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, dropped_reliable) == 72, "dropped_reliable");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, dropped_best_effort) == 80, "dropped_best_effort");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, overload) == 88, "overload");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, struct_size) == 0, "struct_size");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, reserved) == 89, "reserved");
+    CHECK(sizeof(wz_capi_c_offload_counts_t) == 96, "stats size %zu",
+          sizeof(wz_capi_c_offload_counts_t));
+    CHECK(offsetof(wz_capi_c_offload_counts_t, queued_events) == 8, "queued_events");
+    CHECK(offsetof(wz_capi_c_offload_counts_t, event_capacity) == 16, "event_capacity");
+    CHECK(offsetof(wz_capi_c_offload_counts_t, pending_bytes) == 24, "pending_bytes");
+    CHECK(offsetof(wz_capi_c_offload_counts_t, byte_capacity) == 32, "byte_capacity");
+    CHECK(offsetof(wz_capi_c_offload_counts_t, refused_events_full) == 40, "refused_events_full");
+    CHECK(offsetof(wz_capi_c_offload_counts_t, refused_bytes_full) == 48, "refused_bytes_full");
+    CHECK(offsetof(wz_capi_c_offload_counts_t, refused_stopping) == 56, "refused_stopping");
+    CHECK(offsetof(wz_capi_c_offload_counts_t, evicted) == 64, "evicted");
+    CHECK(offsetof(wz_capi_c_offload_counts_t, dropped_reliable) == 72, "dropped_reliable");
+    CHECK(offsetof(wz_capi_c_offload_counts_t, dropped_best_effort) == 80, "dropped_best_effort");
+    CHECK(offsetof(wz_capi_c_offload_counts_t, overload) == 88, "overload");
+    CHECK(offsetof(wz_capi_c_offload_counts_t, struct_size) == 0, "struct_size");
+    CHECK(offsetof(wz_capi_c_offload_counts_t, reserved) == 89, "reserved");
 }
 
 static void check_values(void) {
@@ -143,11 +143,11 @@ static void check_null_refusals(void) {
           "declare on no session");
     CHECK(!z_internal_subscriber_check(&subscriber), "a subscriber left behind");
 
-    wz_capi_c_offload_stats_t stats;
+    wz_capi_c_offload_counts_t stats;
     memset(&stats, 0xa5, sizeof stats);
     stats.struct_size = sizeof stats;
-    wz_capi_c_offload_stats_t untouched = stats;
-    CHECK(wz_capi_c_subscriber_offload_stats(NULL, &stats) == Z_ENULL, "stats of no subscriber");
+    wz_capi_c_offload_counts_t untouched = stats;
+    CHECK(wz_capi_c_subscriber_get_offload_counts(NULL, &stats) == Z_ENULL, "stats of no subscriber");
     CHECK(memcmp(&stats, &untouched, sizeof stats) == 0, "stats written on a refusal");
 }
 
@@ -200,13 +200,13 @@ static void check_session(void) {
                   "the offloaded callback ran on the putting thread");
         }
 
-        wz_capi_c_offload_stats_t stats;
+        wz_capi_c_offload_counts_t stats;
         memset(&stats, 0xa5, sizeof stats);
         stats.struct_size = sizeof stats - 1;
-        CHECK(wz_capi_c_subscriber_offload_stats(z_loan(subscriber), &stats) == Z_EINVAL,
+        CHECK(wz_capi_c_subscriber_get_offload_counts(z_loan(subscriber), &stats) == Z_EINVAL,
               "stats into a struct short of the base");
         stats.struct_size = sizeof stats;
-        CHECK(wz_capi_c_subscriber_offload_stats(z_loan(subscriber), &stats) == Z_OK, "stats");
+        CHECK(wz_capi_c_subscriber_get_offload_counts(z_loan(subscriber), &stats) == Z_OK, "stats");
         CHECK(stats.struct_size == sizeof stats, "the bytes written");
         CHECK(stats.overload == WZ_CAPI_C_OVERLOAD_REJECT, "stats overload %d", stats.overload);
         CHECK(stats.event_capacity >= 1, "event capacity");
@@ -214,7 +214,7 @@ static void check_session(void) {
         CHECK(stats.refused_events_full == 0, "a refusal with room to spare");
         CHECK(stats.dropped_reliable == 0 && stats.dropped_best_effort == 0, "a loss");
 
-        CHECK(wz_capi_c_subscriber_offload_stats(z_loan(subscriber), NULL) == Z_ENULL,
+        CHECK(wz_capi_c_subscriber_get_offload_counts(z_loan(subscriber), NULL) == Z_ENULL,
               "stats into nothing");
 
         z_drop(z_move(subscriber));
@@ -277,8 +277,8 @@ static void check_session(void) {
     rc = declare(loaned, &by_build, "wz/c/offload/build", &asked, &build);
     CHECK(rc == Z_OK || rc == Z_EUNAVAILABLE, "the build's policy answered %d", rc);
     if (rc == Z_OK) {
-        wz_capi_c_offload_stats_t stats = {.struct_size = sizeof stats};
-        CHECK(wz_capi_c_subscriber_offload_stats(z_loan(by_build), &stats) == Z_OK, "stats");
+        wz_capi_c_offload_counts_t stats = {.struct_size = sizeof stats};
+        CHECK(wz_capi_c_subscriber_get_offload_counts(z_loan(by_build), &stats) == Z_OK, "stats");
         CHECK(stats.overload != WZ_CAPI_C_OVERLOAD_BLOCK, "a lane that blocks");
         z_drop(z_move(by_build));
     } else {
@@ -298,11 +298,11 @@ static void check_session(void) {
     CHECK(z_declare_subscriber(loaned, &plain, z_loan(plain_key), z_move(plain_callback), NULL) ==
               Z_OK,
           "plain declare");
-    wz_capi_c_offload_stats_t stats;
+    wz_capi_c_offload_counts_t stats;
     memset(&stats, 0xa5, sizeof stats);
     stats.struct_size = sizeof stats;
-    wz_capi_c_offload_stats_t untouched = stats;
-    CHECK(wz_capi_c_subscriber_offload_stats(z_loan(plain), &stats) == Z_EINVAL,
+    wz_capi_c_offload_counts_t untouched = stats;
+    CHECK(wz_capi_c_subscriber_get_offload_counts(z_loan(plain), &stats) == Z_EINVAL,
           "stats of a plain subscriber");
     CHECK(memcmp(&stats, &untouched, sizeof stats) == 0, "stats written for a plain subscriber");
     z_drop(z_move(plain));

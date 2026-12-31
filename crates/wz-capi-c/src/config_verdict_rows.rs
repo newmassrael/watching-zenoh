@@ -474,7 +474,7 @@ unsafe fn topology_findings(
 /// # Safety
 /// `this_` null or a valid loaned verdict.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_verdict_len(
+pub unsafe extern "C" fn wz_capi_c_config_verdict_get_row_count(
     this_: *const wz_capi_c_loaned_config_verdict_t,
 ) -> usize {
     guard_val(0, || {
@@ -489,7 +489,7 @@ pub unsafe extern "C" fn wz_capi_c_config_verdict_len(
 /// # Safety
 /// `this_` null or a valid loaned verdict.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_verdict_finding_count(
+pub unsafe extern "C" fn wz_capi_c_config_verdict_get_finding_count(
     this_: *const wz_capi_c_loaned_config_verdict_t,
 ) -> usize {
     guard_val(0, || {
@@ -507,7 +507,7 @@ pub unsafe extern "C" fn wz_capi_c_config_verdict_finding_count(
 /// # Safety
 /// `this_` null or a valid loaned verdict; `out` null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_verdict_row_finding(
+pub unsafe extern "C" fn wz_capi_c_config_verdict_get_row_finding(
     this_: *const wz_capi_c_loaned_config_verdict_t,
     index: usize,
     out: *mut usize,
@@ -530,7 +530,7 @@ pub unsafe extern "C" fn wz_capi_c_config_verdict_row_finding(
 }
 
 /// A column every row has, as a view. `Z_ENULL` / `Z_EINVAL` as for
-/// `wz_capi_c_config_verdict_row_finding`, and an empty view with them.
+/// `wz_capi_c_config_verdict_get_row_finding`, and an empty view with them.
 ///
 /// # Safety
 /// `this_` null or a valid loaned verdict; `out` null or writable.
@@ -585,9 +585,9 @@ unsafe fn optional_view(
 /// The finding's variant name — the stable half, the one to branch on.
 ///
 /// # Safety
-/// As `wz_capi_c_config_verdict_row_finding`, with `out` a `z_view_string_t`.
+/// As `wz_capi_c_config_verdict_get_row_finding`, with `out` a `z_view_string_t`.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_verdict_row_variant(
+pub unsafe extern "C" fn wz_capi_c_config_verdict_get_row_variant(
     this_: *const wz_capi_c_loaned_config_verdict_t,
     index: usize,
     out: *mut z_view_string_t,
@@ -600,9 +600,9 @@ pub unsafe extern "C" fn wz_capi_c_config_verdict_row_variant(
 /// release.
 ///
 /// # Safety
-/// As `wz_capi_c_config_verdict_row_variant`.
+/// As `wz_capi_c_config_verdict_get_row_variant`.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_verdict_row_message(
+pub unsafe extern "C" fn wz_capi_c_config_verdict_get_row_message(
     this_: *const wz_capi_c_loaned_config_verdict_t,
     index: usize,
     out: *mut z_view_string_t,
@@ -616,9 +616,9 @@ pub unsafe extern "C" fn wz_capi_c_config_verdict_row_message(
 /// own, or a declaration typed at argv.
 ///
 /// # Safety
-/// As `wz_capi_c_config_verdict_row_variant`.
+/// As `wz_capi_c_config_verdict_get_row_variant`.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_verdict_row_node(
+pub unsafe extern "C" fn wz_capi_c_config_verdict_get_row_node(
     this_: *const wz_capi_c_loaned_config_verdict_t,
     index: usize,
     out: *mut z_view_string_t,
@@ -632,9 +632,9 @@ pub unsafe extern "C" fn wz_capi_c_config_verdict_row_node(
 /// not JSON5, or the finding is about an endpoint declared at argv.
 ///
 /// # Safety
-/// As `wz_capi_c_config_verdict_row_variant`.
+/// As `wz_capi_c_config_verdict_get_row_variant`.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_verdict_row_key(
+pub unsafe extern "C" fn wz_capi_c_config_verdict_get_row_key(
     this_: *const wz_capi_c_loaned_config_verdict_t,
     index: usize,
     out: *mut z_view_string_t,
@@ -647,9 +647,9 @@ pub unsafe extern "C" fn wz_capi_c_config_verdict_row_key(
 /// when it is not about one.
 ///
 /// # Safety
-/// As `wz_capi_c_config_verdict_row_variant`.
+/// As `wz_capi_c_config_verdict_get_row_variant`.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_verdict_row_endpoint(
+pub unsafe extern "C" fn wz_capi_c_config_verdict_get_row_endpoint(
     this_: *const wz_capi_c_loaned_config_verdict_t,
     index: usize,
     out: *mut z_view_string_t,
@@ -839,23 +839,23 @@ pub(crate) mod tests {
         // SAFETY: a live owned verdict.
         let loaned = unsafe { wz_capi_c_config_verdict_loan(verdict) };
         // SAFETY: as above.
-        let len = unsafe { wz_capi_c_config_verdict_len(loaned) };
+        let len = unsafe { wz_capi_c_config_verdict_get_row_count(loaned) };
         (0..len)
             .map(|index| {
                 // SAFETY: `index` is below the length the same verdict reported.
                 unsafe {
                     let mut finding = 0usize;
                     assert_eq!(
-                        wz_capi_c_config_verdict_row_finding(loaned, index, &mut finding),
+                        wz_capi_c_config_verdict_get_row_finding(loaned, index, &mut finding),
                         Z_OK
                     );
                     let (mut variant, mut message) = (empty_view(), empty_view());
                     assert_eq!(
-                        wz_capi_c_config_verdict_row_variant(loaned, index, &mut variant),
+                        wz_capi_c_config_verdict_get_row_variant(loaned, index, &mut variant),
                         Z_OK
                     );
                     assert_eq!(
-                        wz_capi_c_config_verdict_row_message(loaned, index, &mut message),
+                        wz_capi_c_config_verdict_get_row_message(loaned, index, &mut message),
                         Z_OK
                     );
                     let optional = |door: unsafe extern "C" fn(
@@ -875,9 +875,9 @@ pub(crate) mod tests {
                         finding,
                         variant: text_of(&variant),
                         message: text_of(&message),
-                        node: optional(wz_capi_c_config_verdict_row_node),
-                        key: optional(wz_capi_c_config_verdict_row_key),
-                        endpoint: optional(wz_capi_c_config_verdict_row_endpoint),
+                        node: optional(wz_capi_c_config_verdict_get_row_node),
+                        key: optional(wz_capi_c_config_verdict_get_row_key),
+                        endpoint: optional(wz_capi_c_config_verdict_get_row_endpoint),
                     }
                 }
             })
@@ -1095,7 +1095,8 @@ pub(crate) mod tests {
             let cfg = config_of(&entries);
             let mut out = null_verdict();
             let rc = wz_capi_c_config_validate(z_config_loan(&cfg), &mut out);
-            let count = wz_capi_c_config_verdict_finding_count(wz_capi_c_config_verdict_loan(&out));
+            let count =
+                wz_capi_c_config_verdict_get_finding_count(wz_capi_c_config_verdict_loan(&out));
             drop_verdict(&mut out);
             (count, rc == Z_OK)
         };
@@ -1453,46 +1454,50 @@ pub(crate) mod tests {
                 Z_OK
             );
             let loaned = wz_capi_c_config_verdict_loan(&out);
-            let len = wz_capi_c_config_verdict_len(loaned);
+            let len = wz_capi_c_config_verdict_get_row_count(loaned);
             assert_eq!(len, 3);
 
             let mut view = empty_view();
             let mut n = 0usize;
             assert_eq!(
-                wz_capi_c_config_verdict_row_variant(loaned, len, &mut view),
+                wz_capi_c_config_verdict_get_row_variant(loaned, len, &mut view),
                 Z_EINVAL
             );
             assert_eq!(text_of(&view), "");
             assert_eq!(
-                wz_capi_c_config_verdict_row_message(loaned, len, &mut view),
+                wz_capi_c_config_verdict_get_row_message(loaned, len, &mut view),
                 Z_EINVAL
             );
             assert_eq!(
-                wz_capi_c_config_verdict_row_finding(loaned, len, &mut n),
+                wz_capi_c_config_verdict_get_row_finding(loaned, len, &mut n),
                 Z_EINVAL
             );
-            assert!(!wz_capi_c_config_verdict_row_node(loaned, len, &mut view));
-            assert!(!wz_capi_c_config_verdict_row_key(loaned, len, &mut view));
-            assert!(!wz_capi_c_config_verdict_row_endpoint(
+            assert!(!wz_capi_c_config_verdict_get_row_node(
+                loaned, len, &mut view
+            ));
+            assert!(!wz_capi_c_config_verdict_get_row_key(
+                loaned, len, &mut view
+            ));
+            assert!(!wz_capi_c_config_verdict_get_row_endpoint(
                 loaned, len, &mut view
             ));
             assert_eq!(text_of(&view), "");
 
             // Null everywhere.
             let none = std::ptr::null();
-            assert_eq!(wz_capi_c_config_verdict_len(none), 0);
-            assert_eq!(wz_capi_c_config_verdict_finding_count(none), 0);
+            assert_eq!(wz_capi_c_config_verdict_get_row_count(none), 0);
+            assert_eq!(wz_capi_c_config_verdict_get_finding_count(none), 0);
             assert_eq!(
-                wz_capi_c_config_verdict_row_variant(none, 0, &mut view),
+                wz_capi_c_config_verdict_get_row_variant(none, 0, &mut view),
                 Z_ENULL
             );
             assert_eq!(
-                wz_capi_c_config_verdict_row_finding(none, 0, &mut n),
+                wz_capi_c_config_verdict_get_row_finding(none, 0, &mut n),
                 Z_ENULL
             );
-            assert!(!wz_capi_c_config_verdict_row_key(none, 0, &mut view));
+            assert!(!wz_capi_c_config_verdict_get_row_key(none, 0, &mut view));
             assert_eq!(
-                wz_capi_c_config_verdict_row_variant(loaned, 0, std::ptr::null_mut()),
+                wz_capi_c_config_verdict_get_row_variant(loaned, 0, std::ptr::null_mut()),
                 Z_ENULL
             );
 

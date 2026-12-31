@@ -15,10 +15,11 @@ use wz_capi_c::abi::{
     z_loaned_config_t, z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t,
 };
 use wz_capi_c::app_transport::{
-    wz_capi_c_config_transport, wz_capi_c_link_kind_t, wz_capi_c_link_result_t, wz_capi_c_link_t,
-    wz_capi_c_owned_transport_t, wz_capi_c_transport_drop, wz_capi_c_transport_loan,
-    wz_capi_c_transport_move, wz_capi_c_transport_new_in, wz_capi_c_transport_storage_size,
-    wz_capi_c_transport_t, WZ_CAPI_C_LINK_CLOSED, WZ_CAPI_C_LINK_OK,
+    wz_capi_c_config_set_transport, wz_capi_c_link_kind_t, wz_capi_c_link_result_t,
+    wz_capi_c_link_t, wz_capi_c_owned_transport_t, wz_capi_c_transport_drop,
+    wz_capi_c_transport_loan, wz_capi_c_transport_move, wz_capi_c_transport_new_in,
+    wz_capi_c_transport_storage_size, wz_capi_c_transport_t, WZ_CAPI_C_LINK_CLOSED,
+    WZ_CAPI_C_LINK_OK,
 };
 use wz_capi_c::config::{
     z_config_clone, z_config_default, z_config_drop, z_config_loan, z_config_loan_mut,
@@ -27,7 +28,7 @@ use wz_capi_c::config::{
 use wz_capi_c::result::{ZResult, Z_OK};
 use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan_mut};
 use wz_capi_c::time_base::{
-    wz_capi_c_config_time_base, wz_capi_c_owned_time_base_t, wz_capi_c_time_base_drop,
+    wz_capi_c_config_set_time_base, wz_capi_c_owned_time_base_t, wz_capi_c_time_base_drop,
     wz_capi_c_time_base_loan, wz_capi_c_time_base_move, wz_capi_c_time_base_new_in,
     wz_capi_c_time_base_storage_size, wz_capi_c_time_base_t,
 };
@@ -146,7 +147,7 @@ impl Supplied {
         let mut config = stating("listen/endpoints", locator);
         // SAFETY: a config of this frame and a live handle.
         let given = unsafe {
-            wz_capi_c_config_time_base(
+            wz_capi_c_config_set_time_base(
                 z_config_loan_mut(&mut config),
                 wz_capi_c_time_base_loan(&self.time_base),
             )
@@ -160,7 +161,7 @@ impl Supplied {
         let mut config = self.config_on_the_host(locator);
         // SAFETY: a config of this frame and a live handle.
         let given = unsafe {
-            wz_capi_c_config_transport(
+            wz_capi_c_config_set_transport(
                 z_config_loan_mut(&mut config),
                 wz_capi_c_transport_loan(&self.transport),
             )

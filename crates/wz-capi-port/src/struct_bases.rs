@@ -30,9 +30,9 @@ macro_rules! struct_bases {
 }
 
 struct_bases! {
-    wz_capi_c_advanced_publisher_ext_t: 16, 8;
+    wz_capi_c_advanced_publisher_options_t: 16, 8;
     wz_capi_c_datagram_meta_t: 32, 16;
-    wz_capi_c_entity_ext_t: 16, 16;
+    wz_capi_c_entity_options_t: 16, 16;
     wz_capi_c_event_t: 32, 32;
     wz_capi_c_identity_t: 64, 48;
     wz_capi_c_lifecycle_read_t: 96, 80;
@@ -40,9 +40,9 @@ struct_bases! {
     wz_capi_c_link_cause_t: 16, 12;
     wz_capi_c_member_options_t: 40, 32;
     wz_capi_c_offload_options_t: 16, 8;
-    wz_capi_c_offload_stats_t: 96, 96;
-    wz_capi_c_publish_ext_t: 32, 32;
-    wz_capi_c_query_ext_t: 40, 40;
+    wz_capi_c_offload_counts_t: 96, 96;
+    wz_capi_c_publish_options_t: 32, 32;
+    wz_capi_c_query_options_t: 40, 40;
     wz_capi_c_segment_put_options_t: 16, 8;
     wz_capi_c_segment_result_t: 32, 24;
     wz_capi_c_session_step_report_t: 24, 20;

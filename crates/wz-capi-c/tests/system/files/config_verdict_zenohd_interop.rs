@@ -30,9 +30,10 @@ use wz_capi_c::config::{
 };
 use wz_capi_c::config_verdict::wz_capi_c_config_to_json5;
 use wz_capi_c::config_verdict_rows::{
-    wz_capi_c_config_validate, wz_capi_c_config_verdict_drop, wz_capi_c_config_verdict_len,
-    wz_capi_c_config_verdict_loan, wz_capi_c_config_verdict_row_message,
-    wz_capi_c_moved_config_verdict_t, wz_capi_c_owned_config_verdict_t,
+    wz_capi_c_config_validate, wz_capi_c_config_verdict_drop,
+    wz_capi_c_config_verdict_get_row_count, wz_capi_c_config_verdict_get_row_message,
+    wz_capi_c_config_verdict_loan, wz_capi_c_moved_config_verdict_t,
+    wz_capi_c_owned_config_verdict_t,
 };
 use wz_capi_c::result::{ZResult, Z_OK};
 use wz_capi_c::string::{
@@ -108,11 +109,11 @@ fn judged(entries: &Entries) -> (ZResult, Vec<String>) {
         let loaned = wz_capi_c_config_verdict_loan(&verdict);
         let message = |index| {
             let mut view: z_view_string_t = std::mem::zeroed();
-            let read = wz_capi_c_config_verdict_row_message(loaned, index, &mut view);
+            let read = wz_capi_c_config_verdict_get_row_message(loaned, index, &mut view);
             assert_eq!(read, Z_OK, "row {index}");
             text_of(z_view_string_loan(&view))
         };
-        let messages = (0..wz_capi_c_config_verdict_len(loaned))
+        let messages = (0..wz_capi_c_config_verdict_get_row_count(loaned))
             .map(message)
             .collect();
         wz_capi_c_config_verdict_drop(

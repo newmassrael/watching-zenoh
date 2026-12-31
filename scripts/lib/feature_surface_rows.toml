@@ -425,7 +425,7 @@
 "off_axis wz-capi-c advanced" = ""
 
 # `app-transport` the same: it gates `pub mod app_transport`, whose public items are the
-# `wz_capi_c_transport_*` doors, `wz_capi_c_config_transport` and the structs, constants and
+# `wz_capi_c_transport_*` doors, `wz_capi_c_config_set_transport` and the structs, constants and
 # function types they take, declared in `wz_capi_c.h`; off by default, as upstream opens its links
 # on the system's sockets.
 "off_axis wz-capi-c app-transport" = ""
@@ -437,10 +437,10 @@
 "off_axis wz-capi-c clock-source" = ""
 
 # `config-verdict` gates `pub mod config_verdict`, `pub mod config_verdict_rows`, `pub mod
-# acl_verdict` and `wz_capi_c_config_device_requires`, wz's own config verdict doors declared in
+# acl_verdict` and `wz_capi_c_config_get_device_requires`, wz's own config verdict doors declared in
 # `wz_capi_c.h`; off by default, as zenoh-c has no such doors.
 # `config-drive` the same: it gates `pub mod drive_mode`, whose public items are
-# `wz_capi_c_config_drive` and the drive constants, declared in `wz_capi_c.h`; off by default, as
+# `wz_capi_c_config_set_drive` and the drive constants, declared in `wz_capi_c.h`; off by default, as
 # upstream's runtime drives every session.
 "off_axis wz-capi-c config-drive" = ""
 "off_axis wz-capi-c config-surface" = ""
@@ -480,13 +480,13 @@
 "off_axis wz-capi-c supervision" = ""
 
 # `switch-doors` the same: it gates `pub mod switch_doors`, whose public items are the
-# ten `wz_capi_c_*_ext` doors (the liveliness get's with `liveliness-get` too), the three
+# ten doors of `switch_doors` (the liveliness get's with `liveliness-get` too), the three
 # `_default` functions and the three statement structs, declared in `wz_capi_c.h`; off by
 # default, as upstream has no such statements.
 "off_axis wz-capi-c switch-doors" = ""
 
 # `time-base` the same: it gates `pub mod time_base`, whose public items are the
-# `wz_capi_c_time_base_*` doors, `wz_capi_c_config_time_base` and the structs and function
+# `wz_capi_c_time_base_*` doors, `wz_capi_c_config_set_time_base` and the structs and function
 # types they take, declared in `wz_capi_c.h`; off by default, as upstream times its sessions
 # by the system's clock alone.
 "off_axis wz-capi-c time-base" = ""

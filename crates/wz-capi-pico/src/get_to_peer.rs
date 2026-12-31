@@ -18,7 +18,7 @@
 //!
 //! The policy is the session's, as its open resolved it, and off unless the build states it
 //! (`WZ_POLICY_TARGETED_QUERY`). Off, the door refuses with `ZEXT_ERR_POLICY_OFF` and sends
-//! nothing, as the zenoh-c ABI's `wz_capi_c_get_ext` refuses a target; an id of no bytes is
+//! nothing, as the zenoh-c ABI's `wz_capi_c_get` refuses a target; an id of no bytes is
 //! `Z_EINVAL`. On, both engines ask the one link: the tokio engine's fan and the cooperative
 //! engine's walk of its faces, whose `get-to-peer` this feature selects; an engine that cannot
 //! address a get to one node answers `ZEXT_ERR_UNSUPPORTED` and asks no link. The callback and the

@@ -9,7 +9,7 @@
 //! feeds it on every pass. It calls `wz_capi_c_supervision_check` on its own cadence, which finds
 //! the checkpoints whose deadline has passed and runs the program's callback once for each. The
 //! supervisor is healthy only while every checkpoint that is supervised has been fed in time, so
-//! a node that feeds a hardware watchdog feeds it from `wz_capi_c_supervision_healthy` and from
+//! a node that feeds a hardware watchdog feeds it from `wz_capi_c_supervision_get_healthy` and from
 //! nowhere else.
 //!
 //! The library holds no thread and no timer: `check` is the program's to call, from its main loop
@@ -53,7 +53,7 @@ pub const WZ_CAPI_C_SUPERVISION_EXPIRING: wz_capi_c_supervision_state_t =
     supervisor::STATE_EXPIRING;
 /// A checkpoint whose callback has run.
 pub const WZ_CAPI_C_SUPERVISION_EXPIRED: wz_capi_c_supervision_state_t = supervisor::STATE_EXPIRED;
-/// What `wz_capi_c_supervision_state` answers for a checkpoint there is none of.
+/// What `wz_capi_c_supervision_get_state` answers for a checkpoint there is none of.
 pub const WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT: wz_capi_c_supervision_state_t =
     supervisor::STATE_NO_SUCH_CHECKPOINT;
 
@@ -136,14 +136,14 @@ pub extern "C" fn wz_capi_c_supervision_check() -> ZResult {
 /// Whether the node is healthy: at least one checkpoint is supervised and every supervised one is
 /// armed. A node that feeds a hardware watchdog feeds it when this is true.
 #[no_mangle]
-pub extern "C" fn wz_capi_c_supervision_healthy() -> bool {
+pub extern "C" fn wz_capi_c_supervision_get_healthy() -> bool {
     supervisor::healthy()
 }
 
 /// The state of `checkpoint`: `WZ_CAPI_C_SUPERVISION_DISARMED`, `_ARMED`, `_EXPIRING` or
 /// `_EXPIRED`, or `WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT`.
 #[no_mangle]
-pub extern "C" fn wz_capi_c_supervision_state(checkpoint: u8) -> wz_capi_c_supervision_state_t {
+pub extern "C" fn wz_capi_c_supervision_get_state(checkpoint: u8) -> wz_capi_c_supervision_state_t {
     supervisor::state(checkpoint)
 }
 
@@ -239,7 +239,7 @@ mod tests {
             assert_eq!(wz_capi_c_supervision_feed(255), Z_EINVAL);
             assert_eq!(wz_capi_c_supervision_stop(255), Z_EINVAL);
             assert_eq!(
-                wz_capi_c_supervision_state(255),
+                wz_capi_c_supervision_get_state(255),
                 WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT
             );
         });
@@ -249,12 +249,15 @@ mod tests {
     fn a_started_checkpoint_is_armed_and_stopped_by_the_program() {
         on_the_models_clock(|| {
             assert_eq!(wz_capi_c_supervision_start(0, 60_000), Z_OK);
-            assert_eq!(wz_capi_c_supervision_state(0), WZ_CAPI_C_SUPERVISION_ARMED);
-            assert!(wz_capi_c_supervision_healthy());
+            assert_eq!(
+                wz_capi_c_supervision_get_state(0),
+                WZ_CAPI_C_SUPERVISION_ARMED
+            );
+            assert!(wz_capi_c_supervision_get_healthy());
             assert_eq!(wz_capi_c_supervision_feed(0), Z_OK);
             assert_eq!(wz_capi_c_supervision_stop(0), Z_OK);
             assert_eq!(
-                wz_capi_c_supervision_state(0),
+                wz_capi_c_supervision_get_state(0),
                 WZ_CAPI_C_SUPERVISION_DISARMED
             );
         });
@@ -281,7 +284,7 @@ mod tests {
                 "the callback runs once for an expiry, however often the program checks"
             );
             assert_eq!(told.checkpoint.load(Ordering::SeqCst), 1);
-            assert!(!wz_capi_c_supervision_healthy());
+            assert!(!wz_capi_c_supervision_get_healthy());
             assert_eq!(wz_capi_c_supervision_stop(1), Z_OK);
             clear();
             assert_eq!(told.counts(), (1, 1));

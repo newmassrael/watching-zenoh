@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `wz_capi_c_time_base_*` and `wz_capi_c_config_time_base`: a time base the program supplies,
+//! `wz_capi_c_time_base_*` and `wz_capi_c_config_set_time_base`: a time base the program supplies,
 //! which the timers of a session opened from a config naming it run on in place of the system's
 //! monotonic clock.
 //!
@@ -182,7 +182,7 @@ pub unsafe extern "C" fn wz_capi_c_time_base_new_in(
 /// # Safety
 /// `config` is null or a loaned config; `time_base` is null or a loan of a live time base.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_time_base(
+pub unsafe extern "C" fn wz_capi_c_config_set_time_base(
     config: *mut z_loaned_config_t,
     time_base: *const wz_capi_c_loaned_time_base_t,
 ) -> ZResult {
@@ -383,7 +383,7 @@ mod tests {
             let mut config: z_owned_config_t = std::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             assert_eq!(
-                wz_capi_c_config_time_base(
+                wz_capi_c_config_set_time_base(
                     z_config_loan_mut(&mut config),
                     wz_capi_c_time_base_loan(&time_base)
                 ),
@@ -479,7 +479,7 @@ mod tests {
             let mut config: z_owned_config_t = std::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             assert_eq!(
-                wz_capi_c_config_time_base(
+                wz_capi_c_config_set_time_base(
                     z_config_loan_mut(&mut config),
                     wz_capi_c_time_base_loan(&time_base)
                 ),

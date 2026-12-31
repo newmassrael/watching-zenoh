@@ -83,15 +83,15 @@ unsafe extern "C" fn tell(event: *const wz_capi_c_loaned_group_event_t, context:
     // SAFETY: the context is a leaked `Told` of the test's; the event is the door's, live for the
     // call, and so is what it lends.
     let (kind, id, lease, told) = unsafe {
-        let kind = match wz_capi_c_group_event_kind(event) {
+        let kind = match wz_capi_c_group_event_get_kind(event) {
             WZ_CAPI_C_GROUP_EVENT_KIND_JOIN => "join",
             WZ_CAPI_C_GROUP_EVENT_KIND_LEAVE => "leave",
             WZ_CAPI_C_GROUP_EVENT_KIND_LEASE_EXPIRED => "expired",
             _ => "leader",
         };
-        let id = id_by(|view| wz_capi_c_group_event_member_id(event, view));
-        let member = wz_capi_c_group_event_member(event);
-        let lease = (!member.is_null()).then(|| wz_capi_c_member_lease_ms(member));
+        let id = id_by(|view| wz_capi_c_group_event_get_member_id(event, view));
+        let member = wz_capi_c_group_event_get_member(event);
+        let lease = (!member.is_null()).then(|| wz_capi_c_member_get_lease_ms(member));
         (kind, id, lease, &*context.cast::<Told>())
     };
     let lease = lease.map_or(String::new(), |lease| format!(" for {lease}"));
@@ -138,7 +138,8 @@ impl Joined {
         unsafe extern "C" fn push(member: *const wz_capi_c_loaned_member_t, ids: *mut c_void) {
             // SAFETY: the context is the list below, lent for the call; the member is the door's.
             unsafe {
-                (*ids.cast::<Vec<String>>()).push(id_by(|view| wz_capi_c_member_id(member, view)));
+                (*ids.cast::<Vec<String>>())
+                    .push(id_by(|view| wz_capi_c_member_get_id(member, view)));
             }
         }
         let mut ids: Vec<String> = Vec::new();
@@ -152,14 +153,14 @@ impl Joined {
                 (&mut ids as *mut Vec<String>).cast(),
             );
             assert_eq!(
-                wz_capi_c_group_view(
+                wz_capi_c_group_get_view(
                     self.loan(),
                     (&mut closure as *mut wz_capi_c_owned_closure_member_t)
                         .cast::<wz_capi_c_moved_closure_member_t>(),
                 ),
                 Z_OK
             );
-            assert_eq!(wz_capi_c_group_size(self.loan()), ids.len());
+            assert_eq!(wz_capi_c_group_get_size(self.loan()), ids.len());
         }
         ids
     }
@@ -169,8 +170,8 @@ impl Joined {
         // SAFETY: the leader is a local the door fills in, dropped here once read.
         unsafe {
             let mut leader: wz_capi_c_owned_member_t = std::mem::zeroed();
-            assert_eq!(wz_capi_c_group_leader(self.loan(), &mut leader), Z_OK);
-            let id = id_by(|view| wz_capi_c_member_id(wz_capi_c_member_loan(&leader), view));
+            assert_eq!(wz_capi_c_group_get_leader(self.loan(), &mut leader), Z_OK);
+            let id = id_by(|view| wz_capi_c_member_get_id(wz_capi_c_member_loan(&leader), view));
             wz_capi_c_member_drop(
                 (&mut leader as *mut wz_capi_c_owned_member_t).cast::<wz_capi_c_moved_member_t>(),
             );
@@ -234,12 +235,9 @@ fn two_sessions_of_one_group_see_each_other_come_and_go() {
         assert_eq!(a.view(), ["a"], "alone");
         // SAFETY: a group of the test's, live for the calls.
         unsafe {
+            assert_eq!(id_by(|view| wz_capi_c_group_get_id(a.loan(), view)), GROUP);
             assert_eq!(
-                id_by(|view| wz_capi_c_group_group_id(a.loan(), view)),
-                GROUP
-            );
-            assert_eq!(
-                id_by(|view| wz_capi_c_group_local_member_id(a.loan(), view)),
+                id_by(|view| wz_capi_c_group_get_local_member_id(a.loan(), view)),
                 "a"
             );
         }

@@ -167,8 +167,8 @@ fn hold(door: &str, rc: ZResult, verdict: &mut wz_capi_c_owned_config_verdict_t)
     );
     // SAFETY: `verdict` was written by the door (a verdict or the gravestone).
     let loaned = unsafe { wz_capi_c_config_verdict_loan(verdict) };
-    let len = unsafe { wz_capi_c_config_verdict_len(loaned) };
-    let findings = unsafe { wz_capi_c_config_verdict_finding_count(loaned) };
+    let len = unsafe { wz_capi_c_config_verdict_get_row_count(loaned) };
+    let findings = unsafe { wz_capi_c_config_verdict_get_finding_count(loaned) };
     assert_eq!(
         len == 0,
         findings == 0,
@@ -185,7 +185,7 @@ fn hold(door: &str, rc: ZResult, verdict: &mut wz_capi_c_owned_config_verdict_t)
     let mut previous: Option<usize> = None;
     for index in 0..len {
         let mut finding = usize::MAX;
-        let rc = unsafe { wz_capi_c_config_verdict_row_finding(loaned, index, &mut finding) };
+        let rc = unsafe { wz_capi_c_config_verdict_get_row_finding(loaned, index, &mut finding) };
         assert_eq!(rc, Z_OK, "{door}: row {index} of {len} has no finding");
         match previous {
             None => assert_eq!(finding, 0, "{door}: the first row is of finding {finding}"),
@@ -197,20 +197,20 @@ fn hold(door: &str, rc: ZResult, verdict: &mut wz_capi_c_owned_config_verdict_t)
         previous = Some(finding);
 
         let (mut variant, mut message) = (empty_view(), empty_view());
-        let rc = unsafe { wz_capi_c_config_verdict_row_variant(loaned, index, &mut variant) };
+        let rc = unsafe { wz_capi_c_config_verdict_get_row_variant(loaned, index, &mut variant) };
         assert_eq!(rc, Z_OK, "{door}: row {index} has no variant");
         assert!(
             !text_of(door, &variant).is_empty(),
             "{door}: row {index} has an empty variant"
         );
-        let rc = unsafe { wz_capi_c_config_verdict_row_message(loaned, index, &mut message) };
+        let rc = unsafe { wz_capi_c_config_verdict_get_row_message(loaned, index, &mut message) };
         assert_eq!(rc, Z_OK, "{door}: row {index} has no message");
         text_of(door, &message);
 
         for column in [
-            wz_capi_c_config_verdict_row_node,
-            wz_capi_c_config_verdict_row_key,
-            wz_capi_c_config_verdict_row_endpoint,
+            wz_capi_c_config_verdict_get_row_node,
+            wz_capi_c_config_verdict_get_row_key,
+            wz_capi_c_config_verdict_get_row_endpoint,
         ] {
             let mut view = empty_view();
             if unsafe { column(loaned, index, &mut view) } {
@@ -229,13 +229,13 @@ fn hold(door: &str, rc: ZResult, verdict: &mut wz_capi_c_owned_config_verdict_t)
 
     // One past the end is refused by every reader.
     let mut finding = 0usize;
-    let rc = unsafe { wz_capi_c_config_verdict_row_finding(loaned, len, &mut finding) };
+    let rc = unsafe { wz_capi_c_config_verdict_get_row_finding(loaned, len, &mut finding) };
     assert!(
         matches!(rc, Z_EINVAL | Z_ENULL),
         "{door}: row {len} of {len} answered {rc}"
     );
     let mut view = empty_view();
-    let rc = unsafe { wz_capi_c_config_verdict_row_variant(loaned, len, &mut view) };
+    let rc = unsafe { wz_capi_c_config_verdict_get_row_variant(loaned, len, &mut view) };
     assert!(
         matches!(rc, Z_EINVAL | Z_ENULL),
         "{door}: variant of row {len} of {len} answered {rc}"

@@ -109,7 +109,7 @@ fuzz_target!(|data: &[u8]| {
     let mut out = empty_text();
     // SAFETY: a gravestone slot is a valid, empty loan; `out` is writable.
     let rc = unsafe {
-        wz_capi_c_e2e_sender_wrap(
+        wz_capi_c_e2e_sender_protect(
             wz_capi_c_e2e_sender_loan(&sender),
             values.as_ptr(),
             payload.as_ptr(),
@@ -129,7 +129,7 @@ fuzz_target!(|data: &[u8]| {
     );
     let mut next = 0u64;
     assert!(
-        !unsafe { wz_capi_c_e2e_sender_next(wz_capi_c_e2e_sender_loan(&sender), &mut next) },
+        !unsafe { wz_capi_c_e2e_sender_get_next(wz_capi_c_e2e_sender_loan(&sender), &mut next) },
         "e2e_sender_next: a dropped sender gave a value"
     );
 });
@@ -155,7 +155,7 @@ fn one_frame(
     // `given` is readable for `payload.len()` bytes when it is not null, and
     // `out` is writable.
     let rc = unsafe {
-        wz_capi_c_e2e_sender_wrap(
+        wz_capi_c_e2e_sender_protect(
             wz_capi_c_e2e_sender_loan(sender),
             values.as_ptr(),
             given,
@@ -235,13 +235,13 @@ fn one_frame(
 fn next_of(sender: &wz_capi_c_owned_e2e_sender_t) -> Option<u64> {
     let mut value = 0u64;
     // SAFETY: a live owned sender and a writable value.
-    unsafe { wz_capi_c_e2e_sender_next(wz_capi_c_e2e_sender_loan(sender), &mut value) }
+    unsafe { wz_capi_c_e2e_sender_get_next(wz_capi_c_e2e_sender_loan(sender), &mut value) }
         .then_some(value)
 }
 
 fn r_set(sender: &wz_capi_c_owned_e2e_sender_t, value: u64) -> ZResult {
     // SAFETY: an owned sender slot, live or its gravestone.
-    unsafe { wz_capi_c_e2e_sender_set(wz_capi_c_e2e_sender_loan(sender), value) }
+    unsafe { wz_capi_c_e2e_sender_set_next(wz_capi_c_e2e_sender_loan(sender), value) }
 }
 
 fn empty_sender() -> wz_capi_c_owned_e2e_sender_t {
