@@ -14164,8 +14164,29 @@ const PROGRAM_ROW_MOST: usize = 624;
 /// the page that holds the front of the face's row, and the two the later rows meet in
 /// ([`ArenaPlan::place_on_pages`]). Counted from the block's start, as pages past the arena's own
 /// first move with the bytes of the state: a smaller one would count one more of them.
+///
+/// Seven in every build of zenoh-pico's links and `ws/` ones over Mbed TLS, whatever else it has. A
+/// listener lies by value in its port's row and a stack's own part in the engine's state, both ahead
+/// of the face's row: each stack of [`WIDER_STACK`] makes them pass one page's end more.
 #[cfg(all(feature = "host-pages", wz_face_spans))]
-const OPEN_PAGES_MOST: usize = 7;
+const OPEN_PAGES_MOST: usize = 7 + WIDER_STACK as usize;
+
+/// Whether the build has a stack whose listener is longer than any of zenoh-pico's links': rustls's
+/// (`quic` implies it), a serial line's or a named FIFO's. They share the port's row, the longest of
+/// them its size, so a build of all of them writes the one page more too.
+#[cfg(all(feature = "host-pages", wz_face_spans))]
+const WIDER_STACK: bool = cfg!(any(
+    feature = "tls-rustls",
+    feature = "serial-host",
+    all(
+        feature = "unixpipe-host",
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos"
+        )
+    )
+));
 
 /// The batch those links advertise.
 #[cfg(all(feature = "host-pages", wz_face_spans))]
