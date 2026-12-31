@@ -1113,14 +1113,15 @@ fn a_key_expression_declaration_names_its_row() {
 }
 
 /// The session a hold of these tests is given back to: it counts the holds that reach it, each the
-/// last of its declaration, which the tables let go of.
+/// last of its declaration, which the tables let go of, and answers each as a link that took no
+/// retraction does, an answer a hold makes of itself for none.
 #[derive(Default)]
 pub(super) struct GivenBack(core::sync::atomic::AtomicUsize);
 
 impl KeyHolds for GivenBack {
     fn release_keyexpr(&self, _: KeyexprHandle) -> crate::declare_refusal::Retraction {
         self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        crate::declare_refusal::Retraction::Retracted
+        crate::declare_refusal::Retraction::Unsent
     }
 
     fn declared_prefix(&self, _: KeyexprHandle, _: &str) -> Option<(ExprId, usize)> {
@@ -1181,8 +1182,13 @@ fn a_hold_kept_across_the_tables_writes<P: crate::bounded::Storage>(
     let held = unsafe { SessionTables::<Calls, P>::row_held(first.at) };
     assert_eq!(held.key(), "demo/held", "the key read at the row's address");
     let session = GivenBack::default();
-    copy.release(&session);
-    hold.release(&session);
+    for held in [copy, hold] {
+        assert_eq!(
+            held.release(&session),
+            crate::declare_refusal::Retraction::Retracted,
+            "a hold that is not the last leaves nothing untold"
+        );
+    }
     assert_eq!(
         session.0.load(core::sync::atomic::Ordering::Relaxed),
         0,

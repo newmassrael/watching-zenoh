@@ -2809,7 +2809,7 @@ mod tests {
             row: wz_session_core::session_tables::KeyexprHandle,
         ) -> Retraction {
             self.released.push(row);
-            Retraction::Retracted
+            Retraction::Unsent
         }
 
         // The double counts holds and keeps no tables, so no row declares a key.
@@ -2839,7 +2839,7 @@ mod tests {
     ///
     /// A `from_parts` that names another row or address, or an id where it names no count, reds
     /// the first assertion; an `outlived_its_session` that gives a hold back reds `released`
-    /// before the last.
+    /// before the last; a `release` that answers of itself reds the answer read.
     #[test]
     fn a_hold_that_names_no_count_reaches_none_and_goes_back_to_its_session() {
         let session = CountedHolds::default();
@@ -2862,7 +2862,11 @@ mod tests {
             session.released.read().is_empty(),
             "the naming gave no hold back"
         );
-        named.release(&session);
+        assert_eq!(
+            named.release(&session),
+            Retraction::Unsent,
+            "the hold answers what its session did"
+        );
         assert_eq!(
             session.released.read(),
             [ROW_BITS],
