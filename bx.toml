@@ -1715,6 +1715,7 @@ inputs = [
     "docs/formal/conn-events/**",
     "docs/formal/deliveries/**",
     "docs/formal/frame-numbers/**",
+    "docs/formal/group-tokens/**",
     "docs/formal/line-in-order/**",
     "docs/formal/link-tag/**",
     "docs/formal/port-waits/**",
