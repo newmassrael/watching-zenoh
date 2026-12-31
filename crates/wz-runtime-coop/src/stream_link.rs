@@ -13787,7 +13787,7 @@ mod tests {
                     queue(&link, &batch(&numbered(one)));
                     looks.push(link.read_ahead(by));
                 }
-                assert!(!store.units.borrow().is_empty(), "CONTROL: past the buffer");
+                assert!(store.units() != 0, "CONTROL: past the buffer");
                 assert_eq!(link.pipe().pieces.borrow().is_empty(), whole, "CONTROL");
                 assert_eq!(looks.iter().all(|look| *look == Some(true)), whole);
                 assert_eq!(looks.last(), Some(&Some(whole)));
@@ -13823,7 +13823,7 @@ mod tests {
             }
             link.pipe().ends.set(true);
             assert_eq!(link.read_ahead(ReadBy::Reader(&store)), None);
-            assert!(!store.units.borrow().is_empty(), "CONTROL: past the buffer");
+            assert!(store.units() != 0, "CONTROL: past the buffer");
             link.unit_over(unit, AfterUnit::Passed);
             for one in 0..SENT {
                 assert!(link.take_back(&store));
