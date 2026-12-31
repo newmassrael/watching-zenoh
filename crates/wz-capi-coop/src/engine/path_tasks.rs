@@ -1343,15 +1343,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-// Read by the listening host's tests alone (`tests::listen_host`), built where they are.
+// Read by the tests of the host's threads alone (`tests::listen_host`, `tests::host_group`),
+// built where they are.
 #[cfg(all(
     test,
-    feature = "std",
     wz_owners,
     feature = "link-tasks",
-    feature = "listen",
-    feature = "query",
-    feature = "queryable"
+    any(wz_host_listen_tests, wz_host_group_path_tests)
 ))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
