@@ -2179,19 +2179,19 @@ typedef struct wz_capi_c_datagram_meta_t {
   const char *iface;
 } wz_capi_c_datagram_meta_t;
 
-typedef uint8_t wz_capi_c_link_cause_kind_t;
-#define WZ_CAPI_C_LINK_CAUSE_UNSTATED ((wz_capi_c_link_cause_kind_t)0)
-#define WZ_CAPI_C_LINK_CAUSE_REFUSED ((wz_capi_c_link_cause_kind_t)1)
-#define WZ_CAPI_C_LINK_CAUSE_RESET ((wz_capi_c_link_cause_kind_t)2)
-#define WZ_CAPI_C_LINK_CAUSE_TIMEOUT ((wz_capi_c_link_cause_kind_t)3)
-#define WZ_CAPI_C_LINK_CAUSE_UNREACHABLE ((wz_capi_c_link_cause_kind_t)4)
-#define WZ_CAPI_C_LINK_CAUSE_CLOSED_BY_PEER ((wz_capi_c_link_cause_kind_t)5)
-#define WZ_CAPI_C_LINK_CAUSE_NAME_NOT_FOUND ((wz_capi_c_link_cause_kind_t)11) /* the host name stands for no
+typedef uint8_t wz_capi_c_cause_kind_t;
+#define WZ_CAPI_C_LINK_CAUSE_UNSTATED ((wz_capi_c_cause_kind_t)0)
+#define WZ_CAPI_C_LINK_CAUSE_REFUSED ((wz_capi_c_cause_kind_t)1)
+#define WZ_CAPI_C_LINK_CAUSE_RESET ((wz_capi_c_cause_kind_t)2)
+#define WZ_CAPI_C_LINK_CAUSE_TIMEOUT ((wz_capi_c_cause_kind_t)3)
+#define WZ_CAPI_C_LINK_CAUSE_UNREACHABLE ((wz_capi_c_cause_kind_t)4)
+#define WZ_CAPI_C_LINK_CAUSE_CLOSED_BY_PEER ((wz_capi_c_cause_kind_t)5)
+#define WZ_CAPI_C_LINK_CAUSE_NAME_NOT_FOUND ((wz_capi_c_cause_kind_t)11) /* the host name stands for no
                                                   address */
-#define WZ_CAPI_C_LINK_CAUSE_SECURE ((wz_capi_c_link_cause_kind_t)12) /* the secure channel was not agreed */
-#define WZ_CAPI_C_LINK_CAUSE_NO_SOCKET ((wz_capi_c_link_cause_kind_t)17) /* the host gave no socket, port or
+#define WZ_CAPI_C_LINK_CAUSE_SECURE ((wz_capi_c_cause_kind_t)12) /* the secure channel was not agreed */
+#define WZ_CAPI_C_LINK_CAUSE_NO_SOCKET ((wz_capi_c_cause_kind_t)17) /* the host gave no socket, port or
                                              memory for it */
-#define WZ_CAPI_C_LINK_CAUSE_OTHER ((wz_capi_c_link_cause_kind_t)255)
+#define WZ_CAPI_C_LINK_CAUSE_OTHER ((wz_capi_c_cause_kind_t)255)
 
 /* Why a link went (wz_capi_c_transport_closed): a kind, and the stack's
  * own number (errno, a Winsock code), 0 for none. reserved is 0; a byte of it
@@ -2199,7 +2199,7 @@ typedef uint8_t wz_capi_c_link_cause_kind_t;
 typedef struct wz_capi_c_link_cause_t {
   size_t struct_size;
   int32_t native;
-  wz_capi_c_link_cause_kind_t kind;
+  wz_capi_c_cause_kind_t kind;
   uint8_t reserved[3];
 } wz_capi_c_link_cause_t;
 
@@ -2410,47 +2410,47 @@ typedef uint8_t wz_capi_c_transfer_put_outcome_t;
 #define WZ_CAPI_C_TRANSFER_PUT_LATER ((wz_capi_c_transfer_put_outcome_t)2)
 
 /* What an event tells (wz_capi_c_transfer_endpoint_event_t's kind). */
-typedef uint8_t wz_capi_c_transfer_event_kind_t;
+typedef uint8_t wz_capi_c_transfer_endpoint_event_kind_t;
 /* no event: what a function that found none leaves */
-#define WZ_CAPI_C_TRANSFER_EVENT_NONE ((wz_capi_c_transfer_event_kind_t)0)
+#define WZ_CAPI_C_TRANSFER_EVENT_NONE ((wz_capi_c_transfer_endpoint_event_kind_t)0)
 /* a message was received whole: whole and whole_len, until given back; asks
  * says whether the program is to keep or reject it first with
  * wz_capi_c_transfer_endpoint_judge, told so where the options' judges is set */
-#define WZ_CAPI_C_TRANSFER_EVENT_RECEIVED ((wz_capi_c_transfer_event_kind_t)1)
+#define WZ_CAPI_C_TRANSFER_EVENT_RECEIVED ((wz_capi_c_transfer_endpoint_event_kind_t)1)
 /* a message being received never became whole: failure says why */
-#define WZ_CAPI_C_TRANSFER_EVENT_FAILED ((wz_capi_c_transfer_event_kind_t)2)
+#define WZ_CAPI_C_TRANSFER_EVENT_FAILED ((wz_capi_c_transfer_endpoint_event_kind_t)2)
 /* a message sent is over for one of its receivers: end says how */
-#define WZ_CAPI_C_TRANSFER_EVENT_RECEIVER_ENDED ((wz_capi_c_transfer_event_kind_t)3)
+#define WZ_CAPI_C_TRANSFER_EVENT_RECEIVER_ENDED ((wz_capi_c_transfer_endpoint_event_kind_t)3)
 /* a message sent is over for every receiver: its bytes are the program's */
-#define WZ_CAPI_C_TRANSFER_EVENT_OVER ((wz_capi_c_transfer_event_kind_t)4)
+#define WZ_CAPI_C_TRANSFER_EVENT_OVER ((wz_capi_c_transfer_endpoint_event_kind_t)4)
 /* a transfer is offered and holds place: asks says whether the program is to
  * take or refuse it with wz_capi_c_transfer_endpoint_admit. Told where the
  * options' decides is set. */
-#define WZ_CAPI_C_TRANSFER_EVENT_OFFERED ((wz_capi_c_transfer_event_kind_t)5)
+#define WZ_CAPI_C_TRANSFER_EVENT_OFFERED ((wz_capi_c_transfer_endpoint_event_kind_t)5)
 
 /* How a receiver of a message sent came out. */
-typedef uint8_t wz_capi_c_transfer_end_t;
+typedef uint8_t wz_capi_c_transfer_endpoint_end_t;
 /* it said it has the message */
-#define WZ_CAPI_C_TRANSFER_END_RELEASED ((wz_capi_c_transfer_end_t)0)
+#define WZ_CAPI_C_TRANSFER_END_RELEASED ((wz_capi_c_transfer_endpoint_end_t)0)
 /* every piece was sent, and the protocol has nothing it says to that: the
  * session took them for the links it has, a multicast group's among them,
  * and what a group was given says nothing of who has it */
-#define WZ_CAPI_C_TRANSFER_END_SENT ((wz_capi_c_transfer_end_t)1)
+#define WZ_CAPI_C_TRANSFER_END_SENT ((wz_capi_c_transfer_endpoint_end_t)1)
 /* every piece was sent, and it never said it has the message */
-#define WZ_CAPI_C_TRANSFER_END_UNCONFIRMED ((wz_capi_c_transfer_end_t)2)
+#define WZ_CAPI_C_TRANSFER_END_UNCONFIRMED ((wz_capi_c_transfer_endpoint_end_t)2)
 /* it refused the message: the offer of it, or the message once every piece
  * was sent (its answer to the end was not that it has it) */
-#define WZ_CAPI_C_TRANSFER_END_REFUSED ((wz_capi_c_transfer_end_t)3)
+#define WZ_CAPI_C_TRANSFER_END_REFUSED ((wz_capi_c_transfer_endpoint_end_t)3)
 /* it never answered the offer */
-#define WZ_CAPI_C_TRANSFER_END_UNANSWERED ((wz_capi_c_transfer_end_t)4)
+#define WZ_CAPI_C_TRANSFER_END_UNANSWERED ((wz_capi_c_transfer_endpoint_end_t)4)
 /* it gave the transfer up */
-#define WZ_CAPI_C_TRANSFER_END_ABORTED ((wz_capi_c_transfer_end_t)5)
+#define WZ_CAPI_C_TRANSFER_END_ABORTED ((wz_capi_c_transfer_endpoint_end_t)5)
 /* no link reaches it */
-#define WZ_CAPI_C_TRANSFER_END_GONE ((wz_capi_c_transfer_end_t)6)
+#define WZ_CAPI_C_TRANSFER_END_GONE ((wz_capi_c_transfer_endpoint_end_t)6)
 /* the program gave the message up, or a number of it outgrew its place */
-#define WZ_CAPI_C_TRANSFER_END_CANCELLED ((wz_capi_c_transfer_end_t)7)
+#define WZ_CAPI_C_TRANSFER_END_CANCELLED ((wz_capi_c_transfer_endpoint_end_t)7)
 /* nothing it was owed could be put for as long as the endpoint allows */
-#define WZ_CAPI_C_TRANSFER_END_STALLED ((wz_capi_c_transfer_end_t)8)
+#define WZ_CAPI_C_TRANSFER_END_STALLED ((wz_capi_c_transfer_endpoint_end_t)8)
 
 /* What a receiver answered an offer, or the end of a transfer, by the
  * protocol's word for it (wz_capi_c_transfer_endpoint_event_t's answer). */
@@ -2678,8 +2678,8 @@ typedef struct wz_capi_c_transfer_endpoint_event_t {
   uint32_t message;  /* the message sent, by the number its send gave it */
   uint32_t place;    /* the place a message received whole lies in */
   wz_capi_c_transfer_has_t has; /* WZ_CAPI_C_TRANSFER_HAS_* of the numbers said */
-  wz_capi_c_transfer_event_kind_t kind; /* WZ_CAPI_C_TRANSFER_EVENT_* */
-  wz_capi_c_transfer_end_t end;         /* for _RECEIVER_ENDED */
+  wz_capi_c_transfer_endpoint_event_kind_t kind; /* WZ_CAPI_C_TRANSFER_EVENT_* */
+  wz_capi_c_transfer_endpoint_end_t end;         /* for _RECEIVER_ENDED */
   wz_capi_c_transfer_failure_t failure; /* for _FAILED */
   wz_capi_c_transfer_answer_t answer; /* for _RECEIVER_ENDED, the receiver's
                                     answer to the offer: a refused one's

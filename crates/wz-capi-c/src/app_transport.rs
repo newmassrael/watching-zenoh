@@ -152,29 +152,29 @@ crate::sized_in::sized_in!(unsafe wz_capi_c_datagram_meta_t);
 
 /// The kind of a link's cause (`WZ_CAPI_C_LINK_CAUSE_*`), the numbers of the one table every engine
 /// reads a socket's failure through (`wz_session_core::link::LinkCauseKind`).
-pub type wz_capi_c_link_cause_kind_t = u8;
+pub type wz_capi_c_cause_kind_t = u8;
 /// No cause told.
-pub const WZ_CAPI_C_LINK_CAUSE_UNSTATED: wz_capi_c_link_cause_kind_t = 0;
+pub const WZ_CAPI_C_LINK_CAUSE_UNSTATED: wz_capi_c_cause_kind_t = 0;
 /// The far end refused the connection.
-pub const WZ_CAPI_C_LINK_CAUSE_REFUSED: wz_capi_c_link_cause_kind_t = 1;
+pub const WZ_CAPI_C_LINK_CAUSE_REFUSED: wz_capi_c_cause_kind_t = 1;
 /// The connection was reset or aborted.
-pub const WZ_CAPI_C_LINK_CAUSE_RESET: wz_capi_c_link_cause_kind_t = 2;
+pub const WZ_CAPI_C_LINK_CAUSE_RESET: wz_capi_c_cause_kind_t = 2;
 /// The link timed out.
-pub const WZ_CAPI_C_LINK_CAUSE_TIMEOUT: wz_capi_c_link_cause_kind_t = 3;
+pub const WZ_CAPI_C_LINK_CAUSE_TIMEOUT: wz_capi_c_cause_kind_t = 3;
 /// The network or the host was not reachable.
-pub const WZ_CAPI_C_LINK_CAUSE_UNREACHABLE: wz_capi_c_link_cause_kind_t = 4;
+pub const WZ_CAPI_C_LINK_CAUSE_UNREACHABLE: wz_capi_c_cause_kind_t = 4;
 /// The peer ended the link in order.
-pub const WZ_CAPI_C_LINK_CAUSE_CLOSED_BY_PEER: wz_capi_c_link_cause_kind_t = 5;
+pub const WZ_CAPI_C_LINK_CAUSE_CLOSED_BY_PEER: wz_capi_c_cause_kind_t = 5;
 /// The host name stands for no address, or the build has no resolver.
-pub const WZ_CAPI_C_LINK_CAUSE_NAME_NOT_FOUND: wz_capi_c_link_cause_kind_t = 11;
+pub const WZ_CAPI_C_LINK_CAUSE_NAME_NOT_FOUND: wz_capi_c_cause_kind_t = 11;
 /// The secure channel was not agreed: a certificate, a name or a key one side did not take. Or it
 /// failed on a link that stood, its peer's certificate running out among such ends.
-pub const WZ_CAPI_C_LINK_CAUSE_SECURE: wz_capi_c_link_cause_kind_t = 12;
+pub const WZ_CAPI_C_LINK_CAUSE_SECURE: wz_capi_c_cause_kind_t = 12;
 /// The host gave no socket, port or memory for the link, or another socket holds its port, or the
 /// link of a group joined did not open.
-pub const WZ_CAPI_C_LINK_CAUSE_NO_SOCKET: wz_capi_c_link_cause_kind_t = 17;
+pub const WZ_CAPI_C_LINK_CAUSE_NO_SOCKET: wz_capi_c_cause_kind_t = 17;
 /// Another failure; its number says which.
-pub const WZ_CAPI_C_LINK_CAUSE_OTHER: wz_capi_c_link_cause_kind_t = 255;
+pub const WZ_CAPI_C_LINK_CAUSE_OTHER: wz_capi_c_cause_kind_t = 255;
 
 /// Why a link went, as the program states it of a link it ends (`wz_capi_c_transport_closed`),
 /// sized by the program (`crate::sized_in`). 16 bytes on a 64-bit target, 12 on a 32-bit one.
@@ -186,7 +186,7 @@ pub struct wz_capi_c_link_cause_t {
     /// The stack's own number (`errno`, a Winsock code, the program's own); 0 for none.
     pub native: i32,
     /// A `WZ_CAPI_C_LINK_CAUSE_*` kind.
-    pub kind: wz_capi_c_link_cause_kind_t,
+    pub kind: wz_capi_c_cause_kind_t,
     /// Zero.
     pub reserved: [u8; 3],
 }
