@@ -22351,12 +22351,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         // SAFETY: the hand was made of the link's records the row holds.
-        unsafe { Self::end_left(read, left) };
+        unsafe { Self::end_left(read, left, pass.walked_by()) };
         ends
     }
 
-    /// The end of the hand of the record `left` names (`Self::hand_left`): what the walk that goes on
-    /// finds behind it.
+    /// The end of the hand of the record `left` names (`Self::hand_left`): what the walk that goes on,
+    /// told of its reader as `by` says, finds behind it.
     ///
     /// # Safety
     ///
@@ -22365,7 +22365,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // none of the program's callbacks.
     #[cfg(feature = "queryable")]
     #[inline(never)]
-    unsafe fn end_left(read: &mut RowRead<L, C, Abi>, left: &mut WalkStop) {
+    unsafe fn end_left(read: &mut RowRead<L, C, Abi>, left: &mut WalkStop, by: WalkedBy) {
         // SAFETY: the row holds its link's records, by the caller, exactly while the pump is written
         // in its place.
         let pump = unsafe { LinkRx::link_mut(&mut read.rx_mut().held) };
@@ -22373,7 +22373,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .unit
             .filter(|_| left.at.ends_with_its_input() && pump.is_established());
         if let Some(unit) = held {
-            match pump.ends_with(unit, pass.walked_by()) {
+            match pump.ends_with(unit, by) {
                 Ok(more) => left.over = Some(more),
                 Err(rest) => {
                     (left.unit, left.unread) = rest.unit();
