@@ -24003,13 +24003,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the change is handed out. The producer of a change tells it itself; one thread tells at a
     /// time (`FacePlane::hand_out`), so a change held while another thread tells is told by that
     /// thread, in the order the face table made the changes.
+    ///
+    /// A session its router speaks for tells them in their place among what the router handed it
+    /// (`Self::tell_routed_faces`).
     #[cfg(feature = "connectivity")]
     #[inline(never)]
     fn tell_faces(&self) {
         if self.faces.owed() {
+            #[cfg(feature = "router")]
+            if self.tell_routed_faces(true) {
+                return;
+            }
             self.deliveries
                 .within(|| self.faces.hand_out(|| self.next_face_change()));
         }
+    }
+
+    /// [`Self::tell_faces`] on a thread of the program's, at the end of a history it asked for:
+    /// what else a session its router speaks for is owed is left to the session's reader, so a
+    /// declaration of a face listener calls no subscriber.
+    #[cfg(feature = "connectivity")]
+    fn tell_faces_after_history(&self) {
+        #[cfg(feature = "router")]
+        if self.faces.owed() && self.tell_routed_faces(false) {
+            return;
+        }
+        self.tell_faces();
     }
 
     /// See the build that watches the faces: one without holds no change to tell.
@@ -34130,7 +34149,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "connectivity")]
     pub fn end_face_history(&self) {
         self.faces.end_history();
-        self.tell_faces();
+        self.tell_faces_after_history();
     }
 
     /// The session's [`SessionApi::watch_faces`].
@@ -34186,7 +34205,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 sink.tell(FaceEventKind::Up, face);
             }
             drop(history);
-            self.tell_faces();
+            self.tell_faces_after_history();
         }
         // A refused sink is let go of here, with no lock held.
         watched.map_err(|_| Declined::TableFull)

@@ -4792,6 +4792,44 @@ mod routed_faces {
         });
     }
 
+    /// A face that puts and goes is told gone after its put was handed to the routing session's
+    /// subscriber, though the read of the face ended while another hand-out ran and handed
+    /// nothing. The hand-out is held (`Session::hand_routed_after`), as a callback another thread
+    /// is inside of holds it, while B puts, closes and is read to its end; the CONTROL is that the
+    /// session holds B's face no more by then. Turned red by a face's end told beside the queue
+    /// the put waits in (`Session::tell_routed_faces`).
+    #[test]
+    fn a_face_that_puts_and_goes_is_told_gone_after_its_put_is_handed() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds B's face");
+            let (at_hub, _) = hearing_from(&hub, KEY, Locality::Any);
+            let told: Arc<Mutex<Vec<(FaceEventKind, usize)>>> = Arc::default();
+            let (into, heard_by_then) = (told.clone(), at_hub.clone());
+            hub.watch_faces(FaceEventSink::of_arc(Arc::new(
+                move |kind: FaceEventKind, _: &FaceSnapshot| {
+                    let handed = heard(&heard_by_then).len();
+                    into.lock().unwrap().push((kind, handed));
+                },
+            )))
+            .expect("an open session watches its faces");
+            sim.turns_to_rest();
+            hub.hand_routed_after(|| {
+                put(&b, KEY, b"last");
+                drop(b);
+                sim.turns_until("the hub to let B's face go", || hub.faces_up() == 0);
+                sim.turns_to_rest();
+                assert!(heard(&at_hub).is_empty(), "CONTROL: the put waits");
+                assert!(told.lock().unwrap().is_empty(), "the end waits behind it");
+            });
+            assert_eq!(heard(&at_hub), [b"last".to_vec()]);
+            assert_eq!(*told.lock().unwrap(), [(FaceEventKind::Down, 1)]);
+        });
+    }
+
     /// A routing session that dials a routing session: each holds the other as a face of its role
     /// (a peer, 1 in wire form) and routes it, which is the link two nodes of a mesh make, and the
     /// hub lets go of the face of the session that closed. Turned red by a router that takes no
