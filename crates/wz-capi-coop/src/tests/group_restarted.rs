@@ -730,7 +730,7 @@ impl Deaf {
             Self::For(ms) => (asks.into_iter().find(|at| *at >= ms), ms),
             Self::FirstAsk => (Some(asks[1]), 0),
         };
-        let later = Some(behind + lease_ms * 3 / 4).filter(|_| answers);
+        let later = answers.then_some(behind + lease_ms * 3 / 4);
         Some(first.or(later)? + SOON_MS)
     }
 
