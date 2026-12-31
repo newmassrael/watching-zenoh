@@ -660,10 +660,11 @@ fn a_get_of_a_driven_session_is_told_of_a_peer_whose_link_is_full() {
 }
 
 /// A droppable put is one loss of each full link, of the transport's drops and of the link's lost
-/// messages, whether it waited for room or, made in a callback, waited for none. The CONTROL is the
-/// put of a session its program drives, which drops nothing for room: refused, its caller's still,
-/// it is lost on no link. Turned red by a send that waits for no room and counts its drop once for
-/// the put, on no link, or both ways.
+/// messages, whether it waited for room or, made in a callback, waited for none. One of a session its
+/// program drives is a loss of each full link too, and one drop of the session's, as no link was sent
+/// it: answered as sent where the other link took it, and refused where none did. Turned red by a
+/// send that waits for no room and counts its drop once for the put, on no link, or both ways, or by
+/// a refused put its session counts as no drop (`Session::count_unsent_drop`).
 #[cfg(all(
     feature = "app-transport",
     feature = "link-facts",
@@ -710,9 +711,16 @@ fn a_droppable_put_is_a_loss_of_each_full_link_whether_it_waited_or_not() {
 
             world.engine.driven_by_program();
             let before = counts(&world.engine);
-            let refused = put(&world.engine);
-            assert!(refused.is_err(), "CONTROL: {case}: refused to its caller");
-            assert_eq!(counts(&world.engine).0, before.0, "CONTROL: {case}: driven");
+            let driven = put(&world.engine);
+            let after = counts(&world.engine);
+            let by_program = (after.0 - before.0, after.1 - before.1);
+            let answer = if stalled.len() < world.peers.len() {
+                Ok(0)
+            } else {
+                Err(FanoutError::HeldConduit)
+            };
+            assert_eq!(driven, answer, "{case}: driven");
+            assert_eq!(by_program, (full.0, 1), "{case}: driven");
         }
     });
 }
