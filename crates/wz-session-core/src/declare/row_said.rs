@@ -198,6 +198,14 @@ impl Marks {
         matches!(self.life, Life::Former | Life::Before)
     }
 
+    /// Its node may have said it in the life before the one held, which it was not heard to say it in.
+    #[cfg(feature = "session-multicast")]
+    pub const FORMER: Self = Self {
+        word: Word::Unsure,
+        life: Life::Former,
+        untold: false,
+    };
+
     /// Its node says it: the member of a group (`member`) in the life held, since its last JOIN.
     pub const fn said(member: bool) -> Self {
         Self {

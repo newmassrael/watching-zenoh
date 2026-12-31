@@ -320,6 +320,9 @@ pub struct TokenNews {
     /// The last it had handed out as the token came ([`Self::came_after`]).
     #[cfg(wz_keeps_unmet)]
     came: crate::wire_id::EntityId,
+    /// Whether the life before its node's may have said it ([`Self::said_before`]).
+    #[cfg(feature = "session-multicast")]
+    former: bool,
     /// Whether a row stands to hear it ([`Self::heard`]).
     heard: bool,
     /// Which of the rows it reaches are told ([`Self::audience`]).
@@ -343,6 +346,8 @@ impl Default for TokenNews {
             given: 0,
             #[cfg(wz_keeps_unmet)]
             came: crate::wire_id::EntityId::MAX,
+            #[cfg(feature = "session-multicast")]
+            former: false,
             heard: true,
             to: super::remote::Audience::EVERY,
             answers: false,
@@ -402,6 +407,25 @@ impl TokenNews {
     #[cfg(wz_keeps_unmet)]
     pub fn came(&self) -> crate::wire_id::EntityId {
         self.came
+    }
+
+    /// Whether the life its node was in before may have said the token, as one of a group's node may have
+    /// where it was not met last: a line of it that stands is sure no more than it was, and a new one
+    /// ends as those of that life do ([`super::remote::Marks::FORMER`]). Said as [`Self::read_after`] is;
+    /// unsaid, the life the node is in said it.
+    #[cfg(feature = "session-multicast")]
+    pub fn said_before(&mut self, former: bool) {
+        self.former = former;
+    }
+
+    /// What of the token's declaration was said here.
+    #[cfg(feature = "codec-declare")]
+    fn word(&self) -> TokenWord {
+        TokenWord {
+            given: self.given,
+            #[cfg(feature = "session-multicast")]
+            former: self.former,
+        }
     }
 
     /// Whether a liveliness subscriber stands to hear the token, said under the hold the token is
@@ -584,6 +608,29 @@ type TokenTold<'t> = dyn FnMut(
         super::remote::Audience,
     ) -> bool
     + 't;
+
+/// What of a token's declaration no word of it says.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+#[derive(Clone, Copy)]
+struct TokenWord {
+    /// The last entity id handed out as it was read.
+    given: crate::wire_id::EntityId,
+    /// Whether the life before its node's may have said it ([`TokenNews::said_before`]).
+    #[cfg(feature = "session-multicast")]
+    former: bool,
+}
+
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+impl TokenWord {
+    /// One of the life its node is in, read after `given`.
+    const fn after(given: crate::wire_id::EntityId) -> Self {
+        Self {
+            given,
+            #[cfg(feature = "session-multicast")]
+            former: false,
+        }
+    }
+}
 
 /// Per-subscriber slot. Private to this module; consumers interact
 /// through [`LivelinessSubscriberRegistry::register`] /
@@ -1157,8 +1204,28 @@ impl<P: Storage> RemoteTokens<P> {
         link: FaceLink,
         news: &mut TokenNews,
     ) -> bool {
+        let given = news.given;
+        self.turn(keys, id, there, given, &mut |kind, key, held, id, to| {
+            (news.toward(to)).write(kind, key, held, id, false, link)
+        })
+    }
+
+    /// The same, after `given`, the last entity id handed out, by `told`, whose answer this is.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    fn turn(
+        &mut self,
+        keys: &P::Keys,
+        id: u64,
+        there: bool,
+        given: crate::wire_id::EntityId,
+        told: &mut TokenTold<'_>,
+    ) -> bool {
         let said = self.tokens(keys).find(id).map(|row| row.said);
-        let Some((now, to)) = said.and_then(|said| said.told(news.given, there)) else {
+        let Some((now, to)) = said.and_then(|said| said.told(given, there)) else {
             return false;
         };
         self.0.say(keys, TOKEN, id, now);
@@ -1169,7 +1236,7 @@ impl<P: Storage> RemoteTokens<P> {
         };
         self.tokens(keys).find(id).is_some_and(|row| {
             let held = crate::bounded::KeyBacking::held(&row.keyexpr);
-            (news.toward(to)).write(kind, row.keyexpr.as_ref(), held, id, false, link)
+            told(kind, row.keyexpr.as_ref(), held, id, to)
         })
     }
 }
@@ -2243,7 +2310,7 @@ impl<P: Storage> RemoteTokens<P> {
             keys,
             body,
             peer_keyexpr_table,
-            BEFORE_EVERY_ROW,
+            TokenWord::after(BEFORE_EVERY_ROW),
             &mut |kind, key, held, id, _| tell_reached(subs, cx, kind, key, held, id, from) > 0,
         );
     }
@@ -2282,7 +2349,7 @@ impl<P: Storage> RemoteTokens<P> {
             keys,
             body,
             peer_keyexpr_table.into(),
-            BEFORE_EVERY_ROW,
+            TokenWord::after(BEFORE_EVERY_ROW),
             (&mut composed).into(),
             &mut |kind, key, held, id, _| tell_reached(subs, cx, kind, key, held, id, from) > 0,
         );
@@ -2432,7 +2499,7 @@ impl<P: Storage> RemoteTokens<P> {
             keys,
             body,
             peer_keyexpr_table.into(),
-            news.given,
+            news.word(),
             composed,
             &mut |kind, key, held, id, to| {
                 (news.toward(to)).write(kind, key, held, id, historical, link)
@@ -2459,7 +2526,7 @@ impl<P: Storage> RemoteTokens<P> {
             keys,
             body,
             peer_keyexpr_table.into(),
-            news.given,
+            news.word(),
             &mut |kind, key, held, id, to| {
                 (news.toward(to)).write(kind, key, held, id, historical, link)
             },
@@ -2482,7 +2549,7 @@ impl<P: Storage> RemoteTokens<P> {
         keys: &P::Keys,
         body: &DeclareVariant<'_>,
         peer_keyexpr_table: MappingSpaces<'_, PS, OS>,
-        given: crate::wire_id::EntityId,
+        word: TokenWord,
         composed: KeyexprOut<'_>,
         told: &mut TokenTold<'_>,
     ) -> DeclareCame {
@@ -2494,10 +2561,10 @@ impl<P: Storage> RemoteTokens<P> {
                 if crate::caps::PEER_KEYS_RUN_LONGER && resolved.is_err() {
                     let named = crate::wireexpr_resolve::ViewedParts::of(&decl.keyexpr.body);
                     let named = named.named(&peer_keyexpr_table);
-                    return self.declared_long(keys, id, named, given, told);
+                    return self.declared_long(keys, id, named, word, told);
                 }
                 let resolved = self.0.resolved(keys, TOKEN, resolved);
-                self.told_declared(keys, id, resolved, given, told)
+                self.told_declared(keys, id, resolved, word, told)
             }
             DeclareVariant::CodecZenohUndeclToken(undecl) => {
                 // The key the undeclaration names is the entry its view kept.
@@ -2522,7 +2589,7 @@ impl<P: Storage> RemoteTokens<P> {
         keys: &P::Keys,
         body: &DeclareOwnedVariant,
         peer_keyexpr_table: MappingSpaces<'_, PS, OS>,
-        given: crate::wire_id::EntityId,
+        word: TokenWord,
         told: &mut TokenTold<'_>,
     ) -> bool {
         match body {
@@ -2540,7 +2607,7 @@ impl<P: Storage> RemoteTokens<P> {
                     ),
                 );
                 let id = peer_keyexpr_table.sourced(decl.id);
-                self.told_declared(keys, id, resolved, given, told).moved()
+                self.told_declared(keys, id, resolved, word, told).moved()
             }
             DeclareOwnedVariant::CodecZenohUndeclToken(undecl) => self.told_undeclared(
                 keys,
@@ -2565,7 +2632,7 @@ impl<P: Storage> RemoteTokens<P> {
         keys: &P::Keys,
         id: u64,
         named: Option<(&str, &str)>,
-        given: crate::wire_id::EntityId,
+        word: TokenWord,
         told: &mut TokenTold<'_>,
     ) -> DeclareCame {
         let long = named.and_then(|(base, rest)| keys.joined(base, rest));
@@ -2577,7 +2644,7 @@ impl<P: Storage> RemoteTokens<P> {
                 .ok_or(crate::wireexpr_resolve::KeyexprPastBound)
                 .map(Some),
         );
-        let came = self.told_declared(keys, id, resolved, given, told);
+        let came = self.told_declared(keys, id, resolved, word, told);
         if let Some(long) = long {
             keys.give_back(long);
         }
@@ -2585,8 +2652,8 @@ impl<P: Storage> RemoteTokens<P> {
     }
 
     /// Bind the token declared under `id` on `resolved`, the key its wire expression resolved
-    /// to, or what its declaration came to when it did not (`RemoteDeclPeer::resolved`), after
-    /// `given`, the last entity id handed out, which its row keeps, and hand `told` its gain of the
+    /// to, or what its declaration came to when it did not (`RemoteDeclPeer::resolved`), by `word`,
+    /// whose last entity id handed out its row keeps, and hand `told` its gain of the
     /// key: `told`'s answer, nothing for a repeat or a miss, which tell nothing, and refused for one
     /// the rows refused. Generic in no space of the frame, so every reading of a token binds it by
     /// one body.
@@ -2596,9 +2663,10 @@ impl<P: Storage> RemoteTokens<P> {
         keys: &P::Keys,
         id: u64,
         resolved: Result<&str, DeclareCame>,
-        given: crate::wire_id::EntityId,
+        word: TokenWord,
         told: &mut TokenTold<'_>,
     ) -> DeclareCame {
+        let given = word.given;
         // S9a — a token the table has no room for, or none under the quota its creator stated
         // (or whose keyexpr is longer than a row's text, or whose key finds no room), is REFUSED
         // and counted, and is not announced to the subscribers: what they are told is what the
@@ -2623,7 +2691,16 @@ impl<P: Storage> RemoteTokens<P> {
         let member = crate::wire_id::entity_sender(id) != 0;
         let said = super::remote::RowSaid::token(given);
         #[cfg(feature = "session-multicast")]
-        let said = said.marked(TOKEN, super::remote::Marks::said(member));
+        let (id, marks) = if word.former && member {
+            match self.held_former(keys, id, resolved, given, told) {
+                Ok(id) => (id, super::remote::Marks::FORMER),
+                Err(came) => return came,
+            }
+        } else {
+            (id, super::remote::Marks::said(member))
+        };
+        #[cfg(feature = "session-multicast")]
+        let said = said.marked(TOKEN, marks);
         let mut placed = DeclareCame::NOTHING;
         let bound = loop {
             match self.0.bind(keys, TOKEN, id, resolved, said) {
@@ -2674,7 +2751,7 @@ impl<P: Storage> RemoteTokens<P> {
             .row
             .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr));
         #[cfg(feature = "session-multicast")]
-        if member && !held.is_some_and(crate::key_arena::KeyRef::said_by_one) {
+        if member && !word.former && !held.is_some_and(crate::key_arena::KeyRef::said_by_one) {
             let before = self.0.takes_former(keys, id, resolved);
             if before.is_some() {
                 return placed
@@ -2699,6 +2776,38 @@ impl<P: Storage> RemoteTokens<P> {
                 id,
                 Audience::EVERY,
             ))
+    }
+
+    /// The id the token `id` of a group's member on `resolved` is held under, a new one, where the life
+    /// before may have said it: under no name of the one the member is in. Or what its declaration came
+    /// to: a line of the member's that stands on the key is as sure as it was, and is told there after
+    /// `given`, the last entity id handed out, where it was told gone.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn held_former(
+        &mut self,
+        keys: &P::Keys,
+        id: u64,
+        resolved: &str,
+        given: crate::wire_id::EntityId,
+        told: &mut TokenTold<'_>,
+    ) -> Result<u64, DeclareCame> {
+        let member = crate::wire_id::entity_sender(id);
+        if let Some(stands) = self.0.token_on(keys, member, resolved) {
+            return Err(DeclareCame::moving(
+                self.turn(keys, stands, true, given, told),
+            ));
+        }
+        self.0.free_nameless(keys, TOKEN, id).ok_or_else(|| {
+            self.0.count_refused(keys, TOKEN);
+            self.0.miss(TOKEN);
+            DeclareCame::REFUSED
+        })
     }
 
     /// The token of the row `id` of a group's member is said again after `given`, the last entity id
@@ -4680,6 +4789,80 @@ mod tests {
             let another = says(&mut peers, 2);
             assert_eq!(another, (DeclareCame::MOVED, every), "CONTROL: {id}");
         }
+    }
+
+    /// A token the life before its node's may have said stands beside those of the life the node is in: a new
+    /// one is told to every one and ends as that life does, under no name its node says by, and one that
+    /// stands is as sure as it was and is no news, one told gone but told there. As the node says it in the
+    /// life it is in, it is news to those alone that came since. The CONTROLs are what
+    /// the node says by the id the former token came by, and its end by it. Turned red by such a
+    /// token held as one of the life the node is in (`RemoteTokens::told_declared`) and by one that
+    /// changes a line that stands (`RemoteTokens::held_former`).
+    #[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
+    #[test]
+    fn a_token_the_life_before_may_have_said_ends_with_it_and_makes_none_unsure() {
+        use crate::multicast_member_scope::MemberRows;
+        use crate::wire_id::sender_entity_id;
+        let aliases: HashMap<u64, String> = HashMap::new();
+        let every = super::super::remote::Audience::EVERY;
+        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
+        let mut room = KeyexprRow::new_static();
+        let mut news = TokenNews::default();
+        let mut says = |peers: &mut crate::peer_tables::PeerTables<_>, id, key, former, given| {
+            let owned =
+                declare_envelope_decl_token(decl_token(sender_entity_id(1, id), 0, Some(key)));
+            let wire = owned.try_as_borrowed().expect("a view").encode_to_vec();
+            let declare = wz_codecs::declare::DeclareView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+            )
+            .expect("it decodes");
+            news.said_before(former);
+            news.read_after(given);
+            let came = peers.views_mut().remote.into_tokens().take_token_view(
+                &declare.body,
+                &aliases,
+                false,
+                (&mut room).into(),
+                &mut news,
+            );
+            (came.moved(), news.to)
+        };
+        let count = |peers: &mut crate::peer_tables::PeerTables<_>| {
+            peers.views_mut().remote.into_tokens().shared().count()
+        };
+        let former = |peers: &crate::peer_tables::PeerTables<_>| {
+            MemberRows::former_of(1).next_in(peers).is_some()
+        };
+
+        assert!(says(&mut peers, 4, "t/sure", false, 1).0);
+        assert!(!says(&mut peers, 9, "t/sure", true, 2).0, "it stands");
+        assert_eq!(count(&mut peers), 1, "in the one row it has");
+        assert!(!former(&peers), "as sure as it was");
+
+        assert_eq!(says(&mut peers, 4, "t/old", true, 3), (true, every));
+        assert_eq!(count(&mut peers), 2);
+        assert!(former(&peers), "of the life before");
+        assert!(!says(&mut peers, 4, "t/old", true, 4).0, "a repeat");
+        assert!(
+            !says(&mut peers, 4, "t/sure", false, 4).0,
+            "CONTROL: by its id"
+        );
+
+        let since = super::super::remote::Audience::since(3);
+        assert_eq!(says(&mut peers, 5, "t/old", false, 5), (true, since));
+        assert!(!former(&peers), "said in the life the node is in");
+        assert_eq!(count(&mut peers), 2);
+
+        let mut gone = TokenNews::default();
+        let turns = |peers: &mut crate::peer_tables::PeerTables<_>, gone: &mut TokenNews| {
+            let mut tokens = peers.views_mut().remote.into_tokens();
+            tokens.take_turned((1, false), gone, None)
+        };
+        let told = turns(&mut peers, &mut gone);
+        assert_eq!(told, Some((sender_entity_id(1, 4), true)), "CONTROL");
+        assert_eq!(says(&mut peers, 9, "t/sure", true, 6), (true, every));
+        assert!(!says(&mut peers, 9, "t/sure", true, 7).0, "told there once");
+        assert_eq!(count(&mut peers), 2);
     }
 
     /// A token's row keeps the last entity id handed out as it was bound, and a walk of what a

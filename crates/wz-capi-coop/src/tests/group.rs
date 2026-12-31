@@ -7116,6 +7116,11 @@ mod alive {
                 let to_say_again = again_asks_of(&network, 1);
                 assert_eq!(to_say_again.is_empty(), !misses, "{case}");
                 assert_eq!(taken(&heard), [], "till it answers, {case}");
+                if misses {
+                    turns.until("the ask it answers", || {
+                        token_asks_of(&network, 1).len() > asked.len()
+                    });
+                }
                 let all = *all_asked_of(&network, 1).last().expect("the ask");
                 let holds: &[_] = if misses { &[(5, OF_TWO)] } else { &[] };
                 let mut after = answer_all(&network, MEMBER, all, false, next.into(), holds);
@@ -7258,6 +7263,11 @@ mod alive {
                 hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
                 let goes_on = lost != Lost::PastALeaseAndAnew;
                 let misses = lost == Lost::PastALeaseAndAGap;
+                // A key said by a number of no key heard is a word unread, which asks as a loss does.
+                let unread = matches!(
+                    other,
+                    Other::HoldsByNumber | Other::Numbers | Other::TookItBack
+                );
                 if misses {
                     turns.until("the ask for its tokens", || {
                         token_asks_of(&network, 1).len() > before
@@ -7282,9 +7292,13 @@ mod alive {
                     hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
                 }
                 let rest = asks_of(&network, 1, true).len();
-                assert_eq!(rest > asked, misses, "for the rest, {case}");
+                assert_eq!(rest > asked, misses || unread, "for the rest, {case}");
                 let of_tokens = token_asks_of(&network, 1).len();
-                assert_eq!(of_tokens > before, misses, "for its tokens, {case}");
+                assert_eq!(
+                    of_tokens > before,
+                    misses || unread,
+                    "for its tokens, {case}"
+                );
                 if misses {
                     let ask = *token_asks_of(&network, 1).last().expect("one ask at least");
                     answer(&network, MEMBER, ask, next.into(), &[(4, SHARED)]);
@@ -8257,8 +8271,7 @@ mod alive {
             turns.until("the token of the member asked again", || {
                 !heard.lock().unwrap().is_empty()
             });
-            network.unheard.lock().unwrap().clear();
-            turns.for_ms(3_000);
+            turns.for_ms(200);
             let asked = asks_of(&network, 1, true).len();
             turns.for_ms(3_000);
             assert_eq!(taken(&heard), [(Put, MEANWHILE.to_owned())]);

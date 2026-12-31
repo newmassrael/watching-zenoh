@@ -1850,6 +1850,9 @@ enum NodeSaid {
     /// It is, a token that may have stood before the session.
     #[cfg(feature = "liveliness")]
     Old,
+    /// It is, a token the life before the one its node is in may have said.
+    #[cfg(feature = "liveliness")]
+    Former,
     /// It ends nothing: the life the node is in may not have said it.
     Spent,
 }
@@ -3247,7 +3250,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             Some((DeclKind::Token, _, false)) => {
                 let held = super::group::lock_held(core);
                 let word = group.notes.word_token(held, (sender, named));
-                if word.duties.has(Duty::StandOld) || word.duties.has(Duty::StandFormer) {
+                if word.duties.has(Duty::StandFormer) {
+                    NodeSaid::Former
+                } else if word.duties.has(Duty::StandOld) {
                     NodeSaid::Old
                 } else if word.duties.has(Duty::StandLine) {
                     NodeSaid::Taken
@@ -4845,7 +4850,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let named = declare.view().interest_id.as_option().copied();
                 let held = super::group::lock_held(&core.0);
                 room.ours = named.is_some_and(|id| group.notes.answers_ask(held, id).is_some());
-                room.is_new = said == NodeSaid::Taken;
+                room.is_new = said != NodeSaid::Old;
+                room.news.said_before(said == NodeSaid::Former);
                 let member = wz_session_core::wire_id::sender_tag(declare.sender());
                 let place = core.0.faces.get(self.records.face.at());
                 room.returned =

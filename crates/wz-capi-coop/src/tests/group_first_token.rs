@@ -379,8 +379,8 @@ fn lost_and_back(
 }
 
 /// A token is asked about by none as its node says it, whether something hears it or not, nor as another
-/// takes its place: a node whose words were all heard is known whole. The CONTROL is a node there before
-/// the session heard it, which may hold one said before. Turned red by an ask for a word that was heard
+/// takes its place: a node whose words were all heard is known whole. The CONTROL is a node heard
+/// from a later number on, which may hold one said before. Turned red by an ask for a word that was heard
 /// (`MulticastDispatcher::word_token`).
 #[test]
 fn a_token_heard_as_its_node_says_it_is_asked_about_by_none() {
@@ -401,7 +401,7 @@ fn a_token_heard_as_its_node_says_it_is_asked_about_by_none() {
             let asked = group.asked();
             assert_eq!(
                 !asked.is_empty(),
-                asks && hears == Some(true),
+                asks && hears.is_some(),
                 "{asked:?}, {case}"
             );
             for node in nodes {

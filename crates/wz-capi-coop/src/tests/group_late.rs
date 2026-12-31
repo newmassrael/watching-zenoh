@@ -462,12 +462,16 @@ fn members_that_stood_before_the_session_are_told_nothing_twice() {
                 let Some(NetworkMessage::Declare(declare)) = message else {
                     return;
                 };
-                if matches!(
-                    declare.body,
-                    DeclareVariantIn::CodecZenohDeclSubscriber(_)
-                        | DeclareVariantIn::CodecZenohDeclQueryable(_)
-                        | DeclareVariantIn::CodecZenohDeclToken(_)
-                ) {
+                // Its own answer to its own ask of the group is one member's answer more.
+                let unasked = declare.interest_id.as_option().is_none();
+                if unasked
+                    && matches!(
+                        declare.body,
+                        DeclareVariantIn::CodecZenohDeclSubscriber(_)
+                            | DeclareVariantIn::CodecZenohDeclQueryable(_)
+                            | DeclareVariantIn::CodecZenohDeclToken(_)
+                    )
+                {
                     told.push(());
                 }
             });
@@ -704,17 +708,18 @@ mod behind_a_put {
     }
 
     /// What the group hears, and in which order, is the same whether a put held the group's place as a
-    /// member was met or none did: the JOIN that answers the member, the answer to its ask, the token,
-    /// and this session's own ask of a member that was lost and met again, all ahead of the program's
-    /// next value, which is put as the place is let go of. Turned red by a send that passes over what
-    /// the read left (`Session::pay_what_the_read_left`).
+    /// member was met or none did: the JOIN that answers the member, the answer to its ask and the token,
+    /// all ahead of the program's next value, which is put as the place is let go of. This session's own
+    /// ask of a member that was lost and met again, something of it unheard, has a time of its own behind
+    /// that JOIN, and is made either way. Turned red by a send that passes over what the read left
+    /// (`Session::pay_what_the_read_left`).
     #[test]
     fn what_a_read_left_behind_a_put_goes_ahead_of_the_next_value() {
         let kinds = entities() | InterestKinds::TOKENS;
         each_seed(|seed| {
             for returns in [false, true] {
                 // The session's own beacon falls where it falls.
-                let [free, held] = [false, true].map(|held| {
+                let [(free, asked), (held, asked_behind)] = [false, true].map(|held| {
                     let scene = Scene::standing(seed);
                     scene.declares_a_token();
                     if returns {
@@ -733,9 +738,12 @@ mod behind_a_put {
                     scene.turned(held);
                     scene.puts();
                     let mut said = said(&scene.network, since);
+                    said.retain(|said| *said != Said::Ask);
                     said.dedup_by(|next, last| (*next, *last) == (Said::Join, Said::Join));
+                    scene.turns.for_ms(SETTLED_MS);
+                    let asked = self::said(&scene.network, since).contains(&Said::Ask);
                     SessionDrive::close(&*scene.session);
-                    said
+                    (said, asked)
                 });
                 let answers = [Of::Subscriber, Of::Queryable, Of::Token];
                 for of in answers {
@@ -744,7 +752,7 @@ mod behind_a_put {
                         "CONTROL: {free:?}"
                     );
                 }
-                assert_eq!(free.contains(&Said::Ask), returns, "CONTROL: {free:?}");
+                assert_eq!([asked, asked_behind], [returns; 2], "seed {seed:#x}");
                 assert_eq!(free.last(), Some(&Said::Put), "CONTROL: {free:?}");
                 assert_eq!(held, free, "returns: {returns}, seed {seed:#x}");
             }
