@@ -191,17 +191,6 @@ impl<T: Copy> FilterAsk<T> {
     }
 }
 
-/// What an Interest the session asked the groups asked for, which says whether a group was asked
-/// it, and so whether the group is owed its end.
-#[cfg(feature = "group")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Asked {
-    /// A write filter's ask of the members' declarations.
-    Filter,
-    /// A liveliness subscriber's ask of the members' tokens.
-    Liveliness,
-}
-
 /// What a group is told of an entity retracted, read off the facts its row handed as it went: the
 /// traffic it took, its key whole, the form the peers were told that key by, and what its
 /// declaration said of it, which goes ahead of its end.
@@ -285,16 +274,17 @@ pub enum Change<T, K> {
     /// The key expression declaration of this mapping id is retracted.
     KeyexprGone(ExprId),
     /// The Interest of this id ends: on the links where they were asked it (`links`), and on the
-    /// groups where it asked them for what `groups` names.
+    /// groups where a write filter asked them it (`groups`): what a group is asked of tokens is what
+    /// stands alone, which has no end to tell.
     InterestEnds {
         /// Its id.
         id: u64,
         /// Whether the links were asked it.
         #[cfg(feature = "group")]
         links: bool,
-        /// What the groups were asked by it.
+        /// Whether the groups were.
         #[cfg(feature = "group")]
-        groups: Option<Asked>,
+        groups: bool,
     },
     /// A subscriber, a queryable or a token is retracted, its kind as data, with the declaration
     /// and the rest of the key its retraction names (`names`), for an entity whose declaration
@@ -514,7 +504,7 @@ impl<T, K> Change<T, K> {
     pub fn tells_groups(&self) -> bool {
         match self {
             Self::Filter { groups, .. } => groups.is_some(),
-            Self::InterestEnds { groups, .. } => groups.is_some(),
+            Self::InterestEnds { groups, .. } => *groups,
             Self::EntityGone { groups, .. } => groups.is_some(),
             Self::Unnamed => false,
             _ => true,

@@ -175,7 +175,7 @@ impl<'t> OwedAs<'t> for Change<&'t str, NamedKey<'t>> {
             #[cfg(feature = "group")]
             links: true,
             #[cfg(feature = "group")]
-            groups: None,
+            groups: false,
         }
     }
 }

@@ -1496,6 +1496,14 @@ fn a_retained_key_expression_is_retracted_by_its_last_holder() {
     assert!(tables.keyexprs().is_empty());
 }
 
+/// The last id a key the session declares may take: one short of the number its groups are asked for
+/// tokens by, in a build of groups.
+const LAST_OWN: ExprId = if cfg!(feature = "session-multicast") {
+    ExprId::MAX - 1
+} else {
+    ExprId::MAX
+};
+
 /// Ids minted from the last wrap past it to 1, and skip one a row still holds. Turned red by a
 /// mint that refuses past the last id, or one that hands out an id a row holds.
 #[test]
@@ -1503,8 +1511,8 @@ fn key_expression_ids_minted_from_the_last_wrap_and_skip_one_still_declared() {
     let mut tables = of_build::<Calls>();
     let one = tables.declare_keyexpr("a").unwrap();
     assert_eq!(one.id, 1);
-    tables.expr_ids_from(ExprId::MAX);
-    assert_eq!(tables.declare_keyexpr("b").unwrap().id, ExprId::MAX);
+    tables.expr_ids_from(LAST_OWN);
+    assert_eq!(tables.declare_keyexpr("b").unwrap().id, LAST_OWN);
     assert_eq!(
         tables.declare_keyexpr("c").unwrap().id,
         2,
@@ -1525,10 +1533,10 @@ fn a_key_expression_ids_rows_are_searched_only_once_ids_are_minted_again() {
     assert_eq!(id, 1);
     let (second, id) = declares("b");
     assert_eq!((second, id), (first, 2), "however many rows there are");
-    tables.expr_ids_from(ExprId::MAX);
+    tables.expr_ids_from(LAST_OWN);
     let mut declares =
         |key: &str| crate::slot_map::finds::of(|| tables.declare_keyexpr(key).expect("room").id);
-    assert_eq!(declares("c"), (first, ExprId::MAX), "the last id is new");
+    assert_eq!(declares("c"), (first, LAST_OWN), "the last id is new");
     // 1 and 2 are still declared: three ids are looked for.
     assert_eq!(declares("d"), (first + 3, 3));
     assert_eq!(declares("e"), (first + 1, 4), "every id from here on");
@@ -1556,13 +1564,13 @@ fn a_key_of_the_dictionary_is_declared_under_its_id_and_no_other_is() {
         "a declaration apart is not the dictionary's: its id is held"
     );
     assert_eq!(declare("lab/x", false), Ok((4, true)));
-    tables.expr_ids_from(ExprId::MAX);
+    tables.expr_ids_from(LAST_OWN);
     let mut declare = |key: &str| {
         tables
             .declare_keyexpr_where(key, false)
             .map(|declared| declared.id)
     };
-    assert_eq!(declare("lab/y"), Ok(ExprId::MAX));
+    assert_eq!(declare("lab/y"), Ok(LAST_OWN));
     assert_eq!(
         declare("lab/z"),
         Ok(5),
@@ -1583,6 +1591,38 @@ fn a_key_of_the_dictionary_is_declared_under_its_id_and_no_other_is() {
     let mut tables = of_build::<Calls>();
     let none = tables.declare_keyexpr("lab/top");
     assert_eq!(none.map(|declared| declared.id), Ok(1), "CONTROL");
+}
+
+/// The number a session asks its groups for tokens by is the largest no list holds, and no key it
+/// declares takes it or one past it, however far the count went. Turned red by a key declared under it,
+/// which each ask would take back from the members (`OwnIds`).
+#[cfg(feature = "session-multicast")]
+#[test]
+fn the_number_a_group_is_asked_by_is_no_keys() {
+    let mut tables = of_build::<Calls>();
+    let asks = |tables: &Tables| tables.group_ask_number().map(core::num::NonZero::get);
+    assert_eq!(asks(&tables), Some(ExprId::MAX));
+    tables.expr_ids_from(ExprId::MAX);
+    assert_eq!(tables.declare_keyexpr("lab/a").map(|key| key.id), Ok(1));
+
+    #[cfg(feature = "shared-key-ids")]
+    {
+        let last = ExprId::MAX;
+        let entries = [
+            (last, "lab/top"),
+            (last - 1, "lab/next"),
+            (last - 3, "lab/low"),
+        ];
+        let ids = crate::shared_key_ids::KeyIds::new(entries).expect("valid");
+        let mut tables = of_build::<Calls>();
+        tables.hold_shared_key_ids(Some(ids));
+        assert_eq!(asks(&tables), Some(last - 2));
+        tables.expr_ids_from(last - 4);
+        let mut declare = |key: &str| tables.declare_keyexpr(key).map(|key| key.id);
+        assert_eq!(declare("lab/a"), Ok(last - 4));
+        assert_eq!(declare("lab/b"), Ok(1), "past what the group is asked by");
+        assert_eq!(declare("lab/top"), Ok(last), "the list's own");
+    }
 }
 
 /// Under `at-first-match` a key the dictionary names is made as `at-declare` makes it, in as many
@@ -7669,6 +7709,45 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
         )),
         "another generation of the row is no get"
     );
+}
+
+/// A snapshot asked of a group on a wider key than its own takes the tokens its own key meets and no
+/// other; one that ended is narrowed no more. The CONTROL is the token outside its key, taken before.
+/// Turned red by a snapshot handed what the wider key brings
+/// (`SessionTables::admit_answers_only_on`).
+#[cfg(all(
+    feature = "liveliness-get",
+    feature = "storage-profile",
+    feature = "session-multicast"
+))]
+#[test]
+fn a_snapshot_asked_on_a_wider_key_takes_its_own_keys_tokens() {
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let mut tables = keys_open(latched_tables());
+    let ask = PendingGetAsk {
+        kind: GetKind::Snapshot,
+        accept: ReplyAcceptance::Any,
+        mode: ConsolidationMode::None,
+        deadline: 10,
+    };
+    let snapshot = tables.begin_get(ask, latched(5)).unwrap().handle;
+    assert!(tables.owe_leg(snapshot, ASKED_AT, crate::get_legs::LegOwes::Final));
+    let takes = |tables: &mut LatchedTables, key: &str| {
+        let reply = ReplyRef::new(0, key, ReplyKind::Put, &[]);
+        match tables.admit_reply(snapshot, GetKind::Snapshot, ASKED_AT, &reply) {
+            ReplyAdmitted::Passed(Some(call)) => {
+                assert!(!ended(call), "the snapshot still stands");
+                true
+            }
+            _ => false,
+        }
+    };
+    assert!(takes(&mut tables, "lab/two"), "CONTROL");
+    assert!(tables.admit_answers_only_on(snapshot, "lab/one/*"));
+    assert!(takes(&mut tables, "lab/one/a"));
+    assert!(!takes(&mut tables, "lab/two"));
+    assert!(tables.time_out_get(snapshot));
+    assert!(!tables.admit_answers_only_on(snapshot, "lab/two"), "over");
 }
 
 /// A request is answered by a face that still owes a standing query its Final, and by no other:

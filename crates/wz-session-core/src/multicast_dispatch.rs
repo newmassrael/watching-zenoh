@@ -3415,7 +3415,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             return false;
         };
         let facts = crate::judged::JudgedFacts::of_record(record);
-        let shown = Evidence::of(&facts, list.entries()).filter(|_| facts.reliable());
+        let numbered = record
+            .lent_declare()
+            .and_then(crate::driver_loop::LentDeclare::numbered_text);
+        let shown = Evidence::of(&facts, numbered, list.entries()).filter(|_| facts.reliable());
         let before = slot.list.shown();
         if let Some(evidence) = shown.filter(|_| slot.list.said() == Said::Silent) {
             slot.list.hears(evidence);

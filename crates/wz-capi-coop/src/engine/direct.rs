@@ -1702,11 +1702,12 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     // Of its 32 bits, the high half of the ids of the member's rows: a link's sink, which lies in the
     // frame every record is handed under, has room for this too.
     answered: u32,
-    /// The id of the ask heard last for the members' tokens on every key
-    /// (`wz_session_core::interest_build::TOKENS_AGAIN`), which one of the rest may follow
-    /// (`super::Groups::hear_ask`): 0 for none.
+    /// The id of the ask heard last a member made for the tokens of all, the ones that stand or those
+    /// each says again (`super::group::GroupFace::ask_every_token`), which one for the rest may follow
+    /// (`super::Groups::hear_ask`), 0 for none; and whether the ones that stand were asked for by it or
+    /// by the one right ahead of it.
     #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
-    heard: core::cell::Cell<u64>,
+    heard: core::cell::Cell<(wz_session_core::wire_id::InterestId, bool)>,
     /// Whether the engine's router holds the group (`Session::routes_groups`): its members'
     /// Pushes are the router's to route, not the session's to hand.
     #[cfg(feature = "router")]
@@ -1902,7 +1903,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 id_held: core::cell::Cell::new(false),
                 answered: 0,
                 #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
-                heard: core::cell::Cell::new(0),
+                heard: core::cell::Cell::new((0, false)),
                 #[cfg(feature = "router")]
                 routes: engine.routes_groups(),
                 #[cfg(feature = "router")]
@@ -3913,31 +3914,30 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let current = record
             .interest()
             .is_some_and(wz_session_core::interest_build::asks_what_stands);
-        // Whether the member asks for the tokens too is known from the ask it made last.
+        // Whether the member asks for the tokens too is known from the asks it made last.
         #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
-        let again = {
+        let (stand, again) = {
             let asked = record.interest();
-            let again = asked.filter(|asked| {
-                wz_session_core::interest_build::asks_tokens_again(asked)
-                    && wz_session_core::interest_build::asked_that_stand(asked)
-                        .is_some_and(|(_, every)| every)
-            });
             let heard = self.group.as_ref().map(|group| &group.heard);
-            let last = heard.map_or(0, core::cell::Cell::get);
-            if let Some((heard, asked)) = heard.zip(again) {
-                heard.set(asked.interest_id);
+            let (last, stood) = heard.map_or((0, false), core::cell::Cell::get);
+            let follows = last != 0
+                && asked.is_some_and(|asked| asked.interest_id == u64::from(last).wrapping_add(1));
+            if let Some((heard, (id, stand))) =
+                heard.zip(asked.and_then(wz_session_core::interest_build::group_tokens_asked))
+            {
+                heard.set((id, stand || follows && stood));
             }
-            last != 0 && asked.is_some_and(|asked| asked.interest_id == last.wrapping_add(1))
+            (follows && stood, follows)
         };
         #[cfg(all(feature = "interest-answer", not(feature = "liveliness")))]
-        let again = false;
+        let (stand, again) = (false, false);
         #[cfg(feature = "interest-answer")]
         let in_every_key = record.interest().filter(|_| KEEPS_ASKS).and_then(|asked| {
             let kinds = wz_session_core::interest_build::asked_that_stand(asked);
             let tokens = wz_session_core::interest_build::InterestKinds::TOKENS.bits();
             let (kinds, _) = kinds.filter(|(_, every)| *every && asked.c())?;
             let asker = wz_session_core::multicast_dispatch::group_asker(asked.interest_id);
-            asker.map(|_| (asked.interest_id, kinds & tokens != 0))
+            asker.map(|_| (asked.interest_id, stand || kinds & tokens != 0))
         });
         joins |= awaits && !KEEPS_ASKS;
         #[cfg(feature = "threads")]

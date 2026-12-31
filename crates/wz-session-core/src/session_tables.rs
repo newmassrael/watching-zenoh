@@ -5202,21 +5202,30 @@ trait KeyIdRule<F: RowCallbacks, P: Storage> {
 /// of the dictionary the dictionary's own id for it, which names that key in this session's space
 /// too, and any other key none of the dictionary's. So an id alone says whether a declaration was of
 /// a key of the dictionary, which is what a link of the `shared` form sends no retraction by
-/// (`LinkKeys::withholds_retraction`).
+/// (`LinkKeys::withholds_retraction`). In a build of groups none takes the number the session asks its
+/// groups for tokens by (`SessionTables::group_ask_number`), which each ask declares and takes back.
 struct OwnIds;
 
 impl<F: RowCallbacks, P: Storage> KeyIdRule<F, P> for OwnIds {
-    #[cfg(feature = "shared-key-ids")]
     fn next_from(&self, tables: &SessionTables<F, P>, from: ExprId) -> Option<ExprId> {
-        match tables.shared_key_ids() {
-            Some(ids) => ids.next_free_id(from),
-            None => Some(from),
+        #[cfg(feature = "shared-key-ids")]
+        let next = match tables.shared_key_ids() {
+            Some(ids) => ids.next_free_id(from)?,
+            None => from,
+        };
+        #[cfg(not(feature = "shared-key-ids"))]
+        let next = from;
+        // Every number past that one is of a list.
+        #[cfg(feature = "session-multicast")]
+        if tables
+            .group_ask_number()
+            .is_some_and(|asks| next >= asks.get())
+        {
+            return None;
         }
-    }
-
-    #[cfg(not(feature = "shared-key-ids"))]
-    fn next_from(&self, _tables: &SessionTables<F, P>, from: ExprId) -> Option<ExprId> {
-        Some(from)
+        #[cfg(not(any(feature = "shared-key-ids", feature = "session-multicast")))]
+        let _ = tables;
+        Some(next)
     }
 
     #[cfg(feature = "shared-key-ids")]
@@ -6272,6 +6281,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "shared-key-ids")]
     pub fn shared_key_ids(&self) -> Option<&crate::shared_key_ids::KeyIds> {
         self.shared_key_ids.as_ref()
+    }
+
+    /// The number the session asks its groups for tokens by ([`crate::group_ask::ask_number`]), which no
+    /// key it declares takes.
+    #[cfg(feature = "session-multicast")]
+    pub fn group_ask_number(&self) -> Option<core::num::NonZero<ExprId>> {
+        #[cfg(feature = "shared-key-ids")]
+        let reserves = |id| self.shared_key_ids().is_some_and(|ids| ids.reserves(id));
+        #[cfg(not(feature = "shared-key-ids"))]
+        let reserves = |_| false;
+        crate::group_ask::ask_number(reserves)
     }
 
     /// Hold whether every peer that stands holds the shared key ids as well, so a declaration of a
@@ -9876,6 +9896,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         match self.kept_pending_get_mut(handle) {
             Some(row) if row.fate() == GetFate::Standing => {
                 row.answerer = Some(node);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Take, for the snapshot `handle` names, only the tokens on a key `key` meets: one asked of a group
+    /// on a wider key than its own (`crate::group_ask::widened`). Whether it stood to be narrowed, and
+    /// there was room for the key.
+    #[cfg(all(feature = "liveliness-get", feature = "session-multicast"))]
+    #[cold]
+    pub fn admit_answers_only_on(&mut self, handle: PendingGetHandle, key: &str) -> bool {
+        let Ok(kept) = KeyMaker::key(&self.keys, key) else {
+            return false;
+        };
+        match self.kept_pending_get_mut(handle) {
+            Some(row) if row.fate() == GetFate::Standing => {
+                row.gate = Some(kept);
                 true
             }
             _ => false,
