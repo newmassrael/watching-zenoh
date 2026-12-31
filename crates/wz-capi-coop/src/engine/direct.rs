@@ -3208,6 +3208,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let named = said.interest_id.as_option().copied();
         if let Some(id) = ended_interest(said) {
             let held = super::group::lock_held(core);
+            #[cfg(feature = "group-key-form")]
+            group.notes.keys_told(held, sender, id);
             #[cfg(feature = "liveliness")]
             let of_subscriber = (tables(&core.app).liveliness_subscribers().iter())
                 .any(|(_, row)| u64::from(row.id()) == id && row.history())
@@ -4575,7 +4577,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "group")]
         if came.names_unknown_number() {
             cold_path();
-            self.word_unread(declare.sender());
+            self.word_unread(declare);
         }
         if came.names_unknown_number() {
             cold_path();
@@ -4704,13 +4706,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         DeclareCame::moving(moved)
     }
 
-    /// The member tagged `sender` declared something by the number of a key it was not heard to say, which
+    /// The member `declare` is of declared something by the number of a key it was not heard to say, which
     /// its machine is told. Under the session's lock.
     #[cfg(feature = "group")]
     #[cold]
-    fn word_unread(&self, sender: u64) {
+    fn word_unread(&self, declare: LentDeclare<'_, '_, '_>) {
         if let Some(group) = &self.group {
-            group.put_off(group.notes.word_unread(sender));
+            let token = DeclKind::named_by(&declare.view().body) == Some(DeclKind::Token);
+            group.put_off(group.notes.word_unread(declare.sender(), token));
         }
     }
 
@@ -26768,8 +26771,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.engine.unread_key_dropped = core.engine.unread_key_dropped.saturating_add(1);
         }
         super::dropped::count(core);
-        // A group's member is asked by the group's own notes (`GroupNotes::note_unread`).
+        // A group's member is asked by the group's own notes (`GroupNotes::number_unread`).
         if tag != 0 {
+            #[cfg(feature = "group-key-form")]
+            if let Some(group) = super::group_at(&core.faces, face.at()) {
+                group.number_unread(tag);
+            }
             return;
         }
         if let Some(number) = number.filter(|_| wz_session_core::dropped::DroppedLog::WRITES) {

@@ -669,9 +669,12 @@ pub enum Rides {
     /// A body that lays out three: a group's ask for the tokens on a key (`group_ask::TokenAsk`).
     #[cfg(feature = "link-loss-count")]
     Three = 3 << 1,
-    /// One of four: that ask with the one for tokens said again beside it.
+    /// One of four: that ask with the one for tokens said again beside it, or the one for the keys.
     #[cfg(feature = "link-loss-count")]
     Four = 4 << 1,
+    /// One of five: that ask with both.
+    #[cfg(feature = "link-loss-count")]
+    Five = 5 << 1,
 }
 
 impl Rides {
@@ -8137,7 +8140,12 @@ mod tests {
         }
         #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
         {
-            for (rides, messages) in [(Rides::Pair, 2), (Rides::Three, 3), (Rides::Four, 4)] {
+            for (rides, messages) in [
+                (Rides::Pair, 2),
+                (Rides::Three, 3),
+                (Rides::Four, 4),
+                (Rides::Five, 5),
+            ] {
                 assert_eq!(rides.messages(), messages);
                 #[cfg(feature = "transport-batching")]
                 assert!(!rides.is_held());
