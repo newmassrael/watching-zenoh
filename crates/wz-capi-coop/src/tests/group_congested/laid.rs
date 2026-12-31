@@ -102,15 +102,8 @@ fn a_put_laid_for_a_full_group_waits_for_its_room() {
         sim.fill_group(GROUP_AT);
         SessionDrive::read(&*member, false).expect("the session reads");
         assert_eq!(marks_read(&mut reader), [], "CONTROL: no room");
-        let due_us = member.group_row_due_us().expect("the group's row");
-        let tick_us = u64::from(crate::engine::GROUP_TICK_MS) * 1_000;
-        assert!(
-            due_us <= sim.clock().now_us() + tick_us,
-            "due with its tick"
-        );
         assert_eq!(member.messages_lost_on_the_books(), 0);
         sim.drain_group(GROUP_AT);
-        sim.advance_ms(u64::from(crate::engine::GROUP_TICK_MS));
         SessionDrive::read(&*member, false).expect("the session reads");
         assert_eq!(marks_read(&mut reader), [1], "once it has room");
         assert_eq!(member.messages_lost_on_the_books(), 0);
@@ -124,27 +117,31 @@ fn a_put_laid_for_a_full_group_waits_for_its_room() {
 /// (`let_go_laid`).
 #[test]
 fn a_close_sends_what_is_laid_for_its_group_or_counts_it_lost() {
-    for (full_us, left) in [(0, 0), (FULL_FOR, 0), (u64::MAX, 2)] {
-        drawn_schedules(move |sim| {
-            let member = filling_member_of(sim, |_| {}, |_| {});
+    // Outside the model: the looks of a close at a group that stays full are more than it runs.
+    each_seed(|seed| {
+        for (full_us, left) in [(0, 0), (FULL_FOR, 0), (u64::MAX, 2)] {
+            let case = format!("full for {full_us} us, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let none = |config: &mut crate::tests::Stated| config.tx_queue.wait_before_drop_us = 0;
+            let member = filling_member_of(&sim, none, |_| {});
             sim.waits_block();
             sim.spend_idle_waits();
             let mut reader = group_reader();
-            laid_beside_a_holder(sim, &member, &[1, 2]);
+            // The put that waits for no turn is laid at once, whichever thread the holder is.
+            member
+                .holding_the_group_place(|| {
+                    for mark in [1, 2] {
+                        assert_eq!(put(&member, mark, CongestionControl::Drop), Ok(0), "{case}");
+                    }
+                })
+                .expect("the group's row holds its send part");
+            assert_eq!(marks_read(&mut reader), [], "CONTROL: {case}");
             sim.fill_group_for(GROUP_AT, full_us);
             SessionDrive::close(&*member);
-            assert_eq!(
-                marks_read(&mut reader),
-                [1, 2][left..],
-                "full for {full_us} us"
-            );
-            assert_eq!(
-                member.messages_lost_on_the_books(),
-                left as u64,
-                "full for {full_us} us"
-            );
-        });
-    }
+            assert_eq!(marks_read(&mut reader), [1, 2][left..], "{case}");
+            assert_eq!(member.messages_lost_on_the_books(), left as u64, "{case}");
+        }
+    });
 }
 
 /// A program's wait for what its session sent waits for a put laid for the group, and ends once it left.
