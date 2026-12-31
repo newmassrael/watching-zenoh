@@ -29068,8 +29068,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(wz_leaves_answers)]
                 &mut None,
             );
+            let call = replies::admitted_call(&mut held, admitted);
             drop(held);
-            if let Some(call) = admitted.call() {
+            if let Some(call) = call {
                 self.call_get(pinned::GetHand::Reply(&reply, call));
             }
             #[cfg(all(test, feature = "std"))]

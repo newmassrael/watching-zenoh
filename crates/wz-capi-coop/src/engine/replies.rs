@@ -323,18 +323,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             tables_mut(&mut core.app).answer_by_own_tokens(get, walk.own_past());
             let reply = token_reply(u64::from(interest_id), walk.key());
-            let call = core
-                .hand()
-                .admit_known_token(
-                    get,
-                    walk.at(),
-                    &reply,
-                    #[cfg(wz_leaves_answers)]
-                    &mut place,
-                )
-                .call();
+            let admitted = core.hand().admit_known_token(
+                get,
+                walk.at(),
+                &reply,
+                #[cfg(wz_leaves_answers)]
+                &mut place,
+            );
+            let call = admitted_call(&mut held, admitted);
             #[cfg(wz_leaves_answers)]
-            self.let_go_unplaced(core, &mut place);
+            self.let_go_unplaced(&mut held.0, &mut place);
             drop(held);
             #[cfg(not(wz_leaves_answers))]
             if let Some(call) = call {
@@ -357,11 +355,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// The call the get's row began for an answer of a peer's it `admitted` under `held`: none for one it
-/// lost for want of room to wait in, which is counted among those let go of. The log is told of it,
+/// The call the get's row began for an answer it `admitted` under `held`, a peer's or a token the
+/// session knows: none for one it lost for want of room to wait in, which is counted among those let go of. The log is told of it,
 /// with the limit, where it found none (`HeldReplies::queue`).
 #[inline(always)]
-fn admitted_call<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+pub(super) fn admitted_call<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
     held: &mut LiveCore<'_, L, C, Abi>,
     admitted: wz_session_core::session_tables::ReplyAdmitted<GetCall<Abi>>,
 ) -> Option<GetCall<Abi>> {
