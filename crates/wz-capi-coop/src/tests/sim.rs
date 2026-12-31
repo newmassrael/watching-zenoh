@@ -783,6 +783,19 @@ struct NetState {
     /// How many of what a wait named were closed before it ended, whose names a host gives to what
     /// its programs open next ([`names_closed`]).
     names_closed: usize,
+    /// How often the sockets that send to a group were asked for room by a wait that waits for none.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "multicast-beside-unicast",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        wz_face_places,
+        wz_peer_progress
+    ))]
+    group_room_looks: usize,
     /// The bytes the next datagram that carries them is to carry others in the place of, beside
     /// those (`Sim::rewrite_next`).
     #[cfg(feature = "query")]
@@ -2240,6 +2253,16 @@ impl Net {
             let full = on.iter().filter_map(|&on| state.end_full_for_us(on)).min();
             #[cfg(not(feature = "push"))]
             let full = None;
+            #[cfg(feature = "group")]
+            let full = on
+                .iter()
+                .filter_map(|on| match on {
+                    WaitOn::Socket(id) => Some(state.group_full_for_us(*id)),
+                    _ => None,
+                })
+                .filter(|&left_us| left_us != u64::MAX)
+                .chain(full)
+                .min();
             state
                 .rooms_at
                 .iter()
@@ -3378,6 +3401,23 @@ impl LinkWaits for SimWaits {
                     state.room_asked_at_once
                 );
                 return true;
+            }
+        }
+        #[cfg(all(
+            feature = "app-transport",
+            feature = "multicast-beside-unicast",
+            feature = "listen",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            wz_face_places,
+            wz_peer_progress
+        ))]
+        if let WaitOn::Socket(id) = on {
+            let mut state = self.net.state();
+            if timeout_us == 0 && state.senders.contains_key(&id) {
+                state.group_room_looks += 1;
             }
         }
         let room = {
@@ -7982,6 +8022,23 @@ impl Sim {
     #[cfg(feature = "group")]
     pub(super) fn drain_group(&self, group: SocketAddr) {
         self.net.state().full_groups.remove(&group);
+    }
+
+    /// How often the sockets that send to a group were asked for room by a wait that waits for none,
+    /// since the simulation began.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "multicast-beside-unicast",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        wz_face_places,
+        wz_peer_progress
+    ))]
+    pub(super) fn group_room_looks(&self) -> usize {
+        self.net.state().group_room_looks
     }
 
     /// The datagrams the sockets that send to `group` took since the simulation began.

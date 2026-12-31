@@ -6199,6 +6199,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
+/// How a sleep of a send that waits for its links' room ended (`LinkRooms::sleep`).
+#[cfg(wz_behind_waiters)]
+struct Slept {
+    /// The table's count of rings by then.
+    rings: u32,
+    /// Whether it was rung, the session closed or what it named was found ready, rather than its bound
+    /// come.
+    moved: bool,
+}
+
 /// The waits of the session's stack (`W`, [`SessionLinks::waits`]), and what each face that is
 /// up names for a wait for its room, kept outside the engine's state so that a publish that finds the
 /// session held asks them with nothing of it held, and a read waits with them with nothing of it
@@ -6849,9 +6859,19 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
     }
 
     /// Sleep, `bound_us` at most, until rung or until what `on` names (`LinkRooms::sleep`), and not
-    /// at all where rung since before the last pass.
-    pub(crate) fn sleep(&mut self, on: &mut NamedWaits, bound_us: u64) {
-        self.seen = Some(self.rooms.sleep(self.seen, on, bound_us));
+    /// at all where rung since before the last pass: whether either ended it, or its bound alone.
+    pub(crate) fn sleep(&mut self, on: &mut NamedWaits, bound_us: u64) -> bool {
+        let slept = self.rooms.sleep(self.seen, on, bound_us);
+        self.seen = Some(slept.rings);
+        slept.moved
+    }
+
+    /// Hold `passed` again as the faces the last pass passed over, for a sleep that no pass follows.
+    #[cfg(feature = "group")]
+    pub(crate) fn passed_again(&self, passed: DroppedOn) {
+        if let Some(again) = &self.again {
+            again.line.passed.set(passed);
+        }
     }
 
     /// Its wait spent or ended: counted out of the line of every face it waits on at once, so the
@@ -7101,6 +7121,22 @@ impl<W: LinkWaits> LinkRooms<W> {
         &self.waits
     }
 
+    /// Whether a send waits for the room of the link of the face at place `at`: the one at the front of
+    /// its line is woken by it, and rings the rest.
+    #[cfg(feature = "group")]
+    pub(crate) fn is_waited_on(&self, at: usize) -> bool {
+        #[cfg(wz_behind_waiters)]
+        {
+            self.lined.load(Ordering::Acquire)
+                && self.line_at(at, |line| line.counts()).unwrap_or(false)
+        }
+        #[cfg(not(wz_behind_waiters))]
+        {
+            let _ = at;
+            false
+        }
+    }
+
     /// What a wait for room on the link of the face at place `at` waits on, where it names one.
     #[cfg(feature = "group")]
     pub(crate) fn room_of(&self, at: usize) -> Option<WaitOn> {
@@ -7204,7 +7240,8 @@ impl<W: LinkWaits> LinkRooms<W> {
         any(
             feature = "queryable",
             wz_runtime_link_owes,
-            all(test, feature = "model", any(feature = "listen", feature = "group"))
+            feature = "group",
+            all(test, feature = "model", feature = "listen")
         )
     ))]
     pub(crate) fn ring(&self) {
@@ -7248,17 +7285,22 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// session stands and the table's count of rings is still `seen`, `None` for a sleep that read
     /// none. With nothing of the session held, and once: the caller looks again at what it waits for
     /// and on the session's clock. The count as the sleep ended, which the caller read before that
-    /// look.
+    /// look, and whether something but the bound ended it.
     ///
     /// Where `on` names nothing the send sleeps on the lock's own wait. One that names a link's room or
     /// input sleeps in the stack's, beside the bell; a stack that has none bounds it at a look.
     #[cfg(wz_behind_waiters)]
     #[inline(never)]
-    fn sleep(&self, seen: Option<u32>, on: &mut NamedWaits, bound_us: u64) -> u32 {
+    fn sleep(&self, seen: Option<u32>, on: &mut NamedWaits, bound_us: u64) -> Slept {
         let mut rooms = lock(&self.rooms);
         let rings = rooms.rings;
+        // What `rooms` came to since.
+        let slept = |rooms: &RoomTable| Slept {
+            rings: rooms.rings,
+            moved: rooms.closed || rooms.rings != rings,
+        };
         if bound_us == 0 || rooms.closed || seen.is_some_and(|seen| seen != rings) {
-            return rings;
+            return Slept { rings, moved: true };
         }
         if on.is_empty() {
             #[cfg(all(test, feature = "std"))]
@@ -7266,19 +7308,19 @@ impl<W: LinkWaits> LinkRooms<W> {
                 drop(rooms);
                 let look_us = bound_us.min(wz_runtime_coop::session_drive::LOOK_US);
                 if crate::tests::passes_in_the_world(look_us) {
-                    return lock(&self.rooms).rings;
+                    return slept(&lock(&self.rooms));
                 }
                 self.sleep_us.store(bound_us, Ordering::Relaxed);
                 rooms = lock(&self.rooms);
                 if rooms.closed || rooms.rings != rings {
-                    return rooms.rings;
+                    return slept(&rooms);
                 }
             }
             rooms.asleep = rooms.asleep.saturating_add(1);
             let ms = u64::from(wz_runtime_coop::session_drive::wait_ms(bound_us));
             (rooms, _) = self.rung.wait_timeout_ms(rooms, ms);
             rooms.asleep = rooms.asleep.saturating_sub(1);
-            return rooms.rings;
+            return slept(&rooms);
         }
         rooms.in_stack = rooms.in_stack.saturating_add(1);
         drop(rooms);
@@ -7292,19 +7334,21 @@ impl<W: LinkWaits> LinkRooms<W> {
         } else {
             bound_us.min(wz_runtime_coop::session_drive::LOOK_US)
         };
-        self.waits.wait(on, bound_us);
+        let found = self.waits.wait_ready(on, bound_us) != 0;
         let mut rooms = lock(&self.rooms);
         rooms.in_stack = rooms.in_stack.saturating_sub(1);
         if rooms.rings != rings {
             rooms.unrung = rooms.unrung.saturating_sub(1);
         }
-        let (rings, unrung) = (rooms.rings, rooms.unrung);
+        let mut slept = slept(&rooms);
+        slept.moved |= found;
+        let unrung = rooms.unrung;
         drop(rooms);
         // Taken by this wait, whether it was rung for it or not.
         if unrung != 0 {
             self.ring_bell();
         }
-        rings
+        slept
     }
 
     /// Sleep a look at most, or until rung: a send's wait for a slot or a buffer nothing names a
@@ -17583,14 +17627,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .joins()
                 .filter(move |group| !lent.holds(group.at())),
         );
-        // A full group's room, where another handle than its input's names it.
+        // A full group's room, where another handle than its input's names it and no send waits for it.
         #[cfg(feature = "group")]
         let others = {
             let rooms = &self.engine.rooms;
             others.chain(
                 (groups_of(&self.faces).joins())
                     .filter(move |group| !lent.holds(group.at()) && group.waits_apart_for_room())
-                    .filter_map(move |group| rooms.room_of(group.at()).map(LinkWait::room)),
+                    .map(GroupFace::at)
+                    .filter(move |&at| !rooms.is_waited_on(at))
+                    .filter_map(move |at| Some(LinkWait::room(rooms.room_of(at)?).of_face(at))),
             )
         };
         #[cfg(not(feature = "group"))]

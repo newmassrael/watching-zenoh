@@ -22,6 +22,10 @@
 //!   would cover is not in the set unless it is declared itself (decision D4).
 //! * A message on a key the library derives of an advanced publisher's or subscriber's, `K/@adv/...`,
 //!   is judged by `K` ([`KeyCatalogue::key_of_message`]), as the ids in it cannot be stated ahead.
+//! * What a peer declares is a pattern and takes a place where it meets a key of the set, or what an
+//!   advanced entity declares beside one ([`DeclaredKeys::admits`]). One that meets none could reach
+//!   nothing of the image: it takes no place, and is no refusal, as nothing of the image's is
+//!   missed by it.
 //! * A pattern is a key of the set when it is declared, so declaring a subscriber on `a/**` is
 //!   admitted by the text `a/**` and not by what it would match.
 //! * The gate owns no table and no memory beyond its counters; the catalogue is borrowed, and the
@@ -33,7 +37,8 @@
 //! peer, before a subscriber is looked up ([`crate::pubsub::SubscriberTable::set_key_gate`]). It
 //! starts as [`KeyGate::of_build`], which the `key-set` policy decides. Selectors a peer asks with
 //! (a query's, an interest's) are patterns and not data keys: they are not looked up here, and
-//! nothing refuses them.
+//! nothing refuses them. What a peer declares is asked of [`KeyGate::declared_keys`] where its key is
+//! resolved, before the peer's rows take it.
 
 // The types a gate numbers with are re-exported here so that a caller names them through
 // `key_gate` alone, which is the one path both builds of the gate have (the build without the
@@ -96,6 +101,23 @@ pub enum Admitted {
     Key(KeyId),
     /// The gate is closed and the key is one the library derives of this one of the set. It has no number of its own: what it reaches is matched by its text.
     DerivedOf(KeyId),
+}
+
+/// The keys an entity a peer declares is taken on: every key of an open gate, and of a closed one
+/// those that meet its set ([`KeyCatalogue::is_met_by`]). Carried beside the spaces a declaration's
+/// key is read in ([`crate::wireexpr_resolve::MappingSpaces::of_declarations`]).
+#[derive(Debug, Clone, Copy)]
+pub struct DeclaredKeys<'a>(Option<&'a KeyCatalogue<'a>>);
+
+impl DeclaredKeys<'_> {
+    /// Every key: what an open gate takes.
+    pub const EVERY: Self = Self(None);
+
+    /// Whether an entity a peer declares on `declared` takes a place.
+    #[inline(always)]
+    pub fn admits(self, declared: &str) -> bool {
+        self.0.is_none_or(|set| set.is_met_by(declared))
+    }
 }
 
 /// How many keys a gate refused, by reason.
@@ -268,6 +290,11 @@ impl<'a> KeyGate<'a> {
     pub fn entity_of(&self, text: &str, kind: EntityKind) -> Option<EntityId> {
         let catalogue = self.catalogue?;
         catalogue.find_entity(kind, catalogue.find_exact(text)?)
+    }
+
+    /// The keys the gate takes a peer's declarations on.
+    pub const fn declared_keys(&self) -> DeclaredKeys<'a> {
+        DeclaredKeys(self.catalogue)
     }
 
     /// The table a closed gate holds, `None` for an open one.

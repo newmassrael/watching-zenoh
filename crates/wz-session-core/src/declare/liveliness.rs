@@ -209,7 +209,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
     }
 
     /// R311gb (Track 2) — `all(codec-declare, alloc)`-gated wire dispatch;
-    /// funnels through the no-heap fire SSOT.
+    /// funnels through the no-heap fire SSOT. A token on a key the session's closed key set does
+    /// not meet is told to no listener, as the rows take none of it
+    /// ([`crate::key_gate::DeclaredKeys::admits`]).
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub fn dispatch_declare<'a, PS: Storage, OS: Storage>(
         &mut self,
@@ -220,8 +222,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
         match body {
             DeclareOwnedVariant::CodecZenohDeclToken(decl) => {
                 let resolved = match resolve_wireexpr_in(&decl.keyexpr.body, peer_keyexpr_table) {
-                    Some(s) => s,
-                    None => return,
+                    Some(s) if peer_keyexpr_table.declared_keys().admits(&s) => s,
+                    _ => return,
                 };
                 let view = BorrowedDecl {
                     id: decl.id,
@@ -258,8 +260,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
                     peer_keyexpr_table,
                     (&mut composed).into(),
                 ) {
-                    Ok(Some(s)) => s,
-                    Ok(None) => return,
+                    Ok(Some(s)) if peer_keyexpr_table.declared_keys().admits(s) => s,
+                    Ok(_) => return,
                     Err(_) => {
                         self.oversize = self.oversize.saturating_add(1);
                         return;
