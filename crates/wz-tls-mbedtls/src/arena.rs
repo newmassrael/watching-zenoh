@@ -450,6 +450,75 @@ mod tests {
         assert_eq!(waiting(base, PAGES), 0, "the whole block is reached");
     }
 
+    /// The pages an arena over addresses holds go by what is taken of it and not by how many addresses
+    /// it lies in: a host's block reserved longer for the same sessions commits not one page more, at
+    /// its lay, as sessions take their buffers and as one takes those another gave back. Among the
+    /// lengths is one whose allocator keeps a class more (180 sessions). Turned red by a lay or a take
+    /// that commits by the block's length.
+    #[cfg(feature = "host-lock")]
+    #[test]
+    fn a_longer_block_of_addresses_holds_no_more_pages() {
+        use std::collections::BTreeSet;
+
+        /// What a session takes: a buffer for each way, and what it keeps beside them.
+        const SESSION: [usize; 4] = [16_717, 16_717, 3_000, 400];
+        /// What a handshake takes beside its session and gives back.
+        const HANDSHAKE: usize = 9_000;
+        const HELD: usize = 64;
+
+        std::thread_local! {
+            /// The pages the door below was asked, by address.
+            static ASKED: core::cell::RefCell<BTreeSet<usize>> =
+                const { core::cell::RefCell::new(BTreeSet::new()) };
+        }
+        /// A door over memory that is zero already, which counts each page once.
+        unsafe fn counting(at: NonNull<u8>, bytes: usize) -> bool {
+            let first = at.as_ptr() as usize;
+            ASKED.with_borrow_mut(|asked| asked.extend((first..first + bytes).step_by(PAGE)));
+            true
+        }
+
+        /// The pages held of a block of `bytes` bytes: at its lay, and as each session is made.
+        fn held_of(bytes: usize) -> std::vec::Vec<usize> {
+            ASKED.with_borrow_mut(BTreeSet::clear);
+            let layout = std::alloc::Layout::from_size_align(bytes + PAGE, 16).expect("a layout");
+            // SAFETY: a layout of some bytes, for the program.
+            let block = NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) }).expect("memory");
+            // SAFETY: the first page's start lies in the page asked beside the block.
+            let base = unsafe { block.add(block.as_ptr().align_offset(PAGE)) };
+            // SAFETY: `bytes` zero bytes from a page, which nothing else reaches.
+            let head = unsafe { lay_reserved(base, bytes, counting) }.expect("room");
+            let count = || ASKED.with_borrow(BTreeSet::len);
+            let mut pages = std::vec![count()];
+            let mut sessions = std::vec::Vec::new();
+            // Half the sessions end as many more begin, each in what one before it gave back.
+            for made in 0..HELD + HELD / 2 {
+                if made >= HELD {
+                    let ended: [*mut u8; 4] = sessions.remove(made - HELD);
+                    for place in ended {
+                        free(head, place);
+                    }
+                }
+                let session = SESSION.map(|size| calloc(head, 1, size));
+                let handshake = calloc(head, 1, HANDSHAKE);
+                assert!(!handshake.is_null() && session.iter().all(|place| !place.is_null()));
+                free(head, handshake);
+                sessions.push(session);
+                pages.push(count());
+            }
+            pages
+        }
+
+        for sessions in [105, 180, 201, 2001] {
+            let shorter = held_of(sessions * (40 << 10));
+            let longer = held_of(sessions * (48 << 10) + (64 << 10));
+            assert_eq!(longer, shorter, "a block for {sessions} sessions");
+            let took = HELD * SESSION.iter().sum::<usize>() / PAGE;
+            let most = shorter.last().copied().expect("a count");
+            assert!(most < took + took / 4, "{most} pages of {took} taken");
+        }
+    }
+
     /// A take whose pages the system has not to give is null and counted as nothing, and the next
     /// is answered once it has; a lay with no page for its head lays nothing. Turned red by a take
     /// that hands out bytes not committed, or by a refusal that lasts.

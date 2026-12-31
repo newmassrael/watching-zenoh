@@ -17,10 +17,10 @@
 //!
 //! # Storage
 //!
-//! The table is the program's: an array of `zext_stream_slot_t`, and under the build's
-//! `e2e-supervision-notify = last-value` a byte area of one cell per slot for the last payload.
-//! The supervisor writes both when it is made and owns them until it is dropped; the program
-//! neither reads nor frees them in between.
+//! The table lies in memory of the program's, as many bytes as `zext_stream_supervisor_storage_size`
+//! answers: one row per stream and, under the build's `e2e-supervision-notify = last-value`, one
+//! cell per row for the last payload. The supervisor writes it when it is made and owns it until it is
+//! dropped; the program neither reads nor frees it in between.
 //!
 //! # Time
 //!
@@ -43,6 +43,7 @@
 //! nothing there (`task_slot`); the payload a loss hands back is valid only during the call.
 
 use alloc::boxed::Box;
+use core::alloc::Layout;
 use core::ffi::c_void;
 #[cfg(feature = "multi-thread")]
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -67,25 +68,13 @@ use crate::closures::{
     zext_owned_closure_stream_loss_t,
 };
 use crate::door_reads::{Clock, TimeBaseLoan};
-use crate::ffi::{guard_val, guarded};
+use crate::ffi::{guard_val, guarded, size_into};
+use crate::lent::Lent;
 #[cfg(feature = "multi-thread")]
 use crate::result::Z_ERR_GENERIC;
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
-
-/// One row of the program's stream table: five 32-bit words the supervisor owns.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct zext_stream_slot_t {
-    _opaque: [u32; 5],
-}
-
-// The C header sizes the table by this type, and the supervisor writes `StreamSlot` into it.
-const _: () = assert!(
-    core::mem::size_of::<zext_stream_slot_t>() == core::mem::size_of::<StreamSlot>()
-        && core::mem::align_of::<zext_stream_slot_t>() == core::mem::align_of::<StreamSlot>()
-);
 
 /// One loss, as the callback reads it: 40 bytes on a 64-bit target, 24 on a 32-bit one. Sized by
 /// its first field: `struct_size` states the bytes the library filled, and a later build appends
@@ -376,11 +365,39 @@ fn resolve_policy() -> SessionPolicy {
     SessionPolicy::defaults()
 }
 
-/// Whether a supervisor this build makes keeps each stream's last payload (`last-value`), so that
-/// its maker lends it an area of values.
-#[cfg(feature = "config-e2e")]
-pub(crate) fn keeps_values() -> bool {
-    matches!(resolve_policy().e2e_supervision_notify(), Notify::LastValue)
+/// What a supervisor of `slot_count` streams lays in the program's storage under `notify`: a row per
+/// stream and, under `last-value`, a cell of `value_cell` bytes behind them for each. `None` for a
+/// size past what an object may take, `Z_EINVAL` for a count or a cell no supervisor is made with.
+fn table_of(
+    slot_count: usize,
+    value_cell: usize,
+    notify: Notify,
+) -> Result<Option<Table>, ZResult> {
+    // Both are numbers of 32 bits in the table.
+    let counts = |number: usize| number != 0 && u32::try_from(number).is_ok();
+    let cell = match notify {
+        Notify::StatusOnly => 0,
+        Notify::LastValue if counts(value_cell) => value_cell,
+        Notify::LastValue => return Err(Z_EINVAL),
+    };
+    if !counts(slot_count) {
+        return Err(Z_EINVAL);
+    }
+    let laid = || {
+        let values = slot_count.checked_mul(cell)?;
+        let rows = Layout::array::<StreamSlot>(slot_count).ok()?;
+        let (whole, _) = rows.extend(Layout::array::<u8>(values).ok()?).ok()?;
+        Some(Table { values, whole })
+    };
+    Ok(laid())
+}
+
+/// The table [`table_of`] answers.
+struct Table {
+    /// The bytes of its cells.
+    values: usize,
+    /// The whole of it.
+    whole: Layout,
 }
 
 /// Poll the supervisor at its clock's time and tell the callback each loss. Returns how many.
@@ -425,32 +442,55 @@ fn create_code(refusal: CreateRefused) -> ZResult {
     }
 }
 
-/// Make a supervisor of no stream yet over the program's storage: `slot_count` rows at `slots`,
-/// and, under the build's `last-value` policy, `slot_count` cells of `value_cell` bytes at
-/// `values` (under `status-only` `values` is not read and may be null). It judges nothing until
-/// `start_delay_ms` after its first poll, and the condition holds until the program says
+/// How many bytes of storage a supervisor of `slot_count` streams takes, wherever the storage begins,
+/// written to `out`, which is 0 on every error: its rows and, under the build's `last-value`,
+/// `slot_count` cells of `value_cell` bytes (not read under `status-only`).
+///
+/// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`; `Z_EINVAL` for a `slot_count` of 0 or past
+/// 2^32 - 1, and under `last-value` for such a `value_cell`; `Z_ERR_SYSTEM_OUT_OF_MEMORY` for a size
+/// past what an object may take.
+///
+/// # Safety
+/// `out` is null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn zext_stream_supervisor_storage_size(
+    slot_count: usize,
+    value_cell: usize,
+    out: *mut usize,
+) -> ZResult {
+    guarded(|| {
+        let notify = resolve_policy().e2e_supervision_notify();
+        let table = table_of(slot_count, value_cell, notify);
+        size_into(
+            out,
+            table.map(|table| table.map(|table| Lent::told(table.whole))),
+        )
+    })
+}
+
+/// Make a supervisor of no stream yet, for `slot_count` streams, in the `len` bytes at `storage`: its
+/// rows and, under the build's `last-value` policy, a cell of `value_cell` bytes for each. It judges
+/// nothing until `start_delay_ms` after its first poll, and the condition holds until the program says
 /// otherwise. It reads the time of `time_base`, which it holds until it is dropped, or the
 /// library's monotonic clock when `time_base` is null.
 ///
 /// `this_` holds the gravestone on every error. Returns `Z_ERR_NULL` for a null `this_` or
-/// `slots`, a null `values` under `last-value`, or the gravestone of a time base;
-/// `ZEXT_ERR_UNSUPPORTED` for a time base in a build without the time base's doors; `Z_EINVAL`
-/// for a `slot_count` of 0 or past 2^32 - 1, a value area whose length overflows, a start delay
-/// past 2147483647, or under `last-value` a `value_cell` of 0 or past 2^32 - 1; `Z_ERR_OVERFLOW`
-/// for a `slot_count` past the streams the process's `E2E_SUPERVISED_STREAMS` lends one
-/// supervisor; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the supervisor; `Z_OK`
-/// otherwise.
+/// `storage`, or the gravestone of a time base; `ZEXT_ERR_UNSUPPORTED` for a time base in a build
+/// without the time base's doors; `Z_EINVAL` for a `slot_count` or a `value_cell`
+/// `zext_stream_supervisor_storage_size` refuses, a `len` short of what it answers, or a start delay
+/// past 2147483647; `Z_ERR_OVERFLOW` for a `slot_count` past the streams the process's
+/// `E2E_SUPERVISED_STREAMS` lends one supervisor; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no
+/// room for the supervisor; `Z_OK` otherwise.
 ///
 /// # Safety
-/// `this_` is writable; `slots` is writable for `slot_count` rows and `values`, under
-/// `last-value`, for `slot_count * value_cell` bytes, both left to the supervisor until it is
-/// dropped; `time_base` is null or a loan of a live time base.
+/// `this_` is writable; `storage` is null or writable for `len` bytes, left to the supervisor until
+/// it is dropped; `time_base` is null or a loan of a live time base.
 #[no_mangle]
-pub unsafe extern "C" fn zext_stream_supervisor_new(
+pub unsafe extern "C" fn zext_stream_supervisor_new_in(
     this_: *mut zext_owned_stream_supervisor_t,
-    slots: *mut zext_stream_slot_t,
+    storage: *mut c_void,
+    len: usize,
     slot_count: usize,
-    values: *mut u8,
     value_cell: usize,
     start_delay_ms: u32,
     time_base: TimeBaseLoan,
@@ -460,12 +500,14 @@ pub unsafe extern "C" fn zext_stream_supervisor_new(
             return Z_ERR_NULL;
         }
         *this_ = zext_owned_stream_supervisor_t::null_value();
-        if slots.is_null() {
+        let Some(mut storage) = Lent::new(storage, len) else {
             return Z_ERR_NULL;
-        }
-        if slot_count == 0 || u32::try_from(slot_count).is_err() {
-            return Z_EINVAL;
-        }
+        };
+        let notify = resolve_policy().e2e_supervision_notify();
+        let table = match table_of(slot_count, value_cell, notify) {
+            Ok(table) => table,
+            Err(code) => return code,
+        };
         let clock = match Clock::of(time_base) {
             Ok(clock) => clock,
             Err(code) => return code,
@@ -474,25 +516,16 @@ pub unsafe extern "C" fn zext_stream_supervisor_new(
             Ok(facts) => facts.e2e_supervised_streams,
             Err(code) => return code,
         };
-        let notify = resolve_policy().e2e_supervision_notify();
-        let value_area: &'static mut [u8] = match notify {
-            Notify::StatusOnly => &mut [],
-            Notify::LastValue => {
-                if values.is_null() {
-                    return Z_ERR_NULL;
-                }
-                let Some(len) = slot_count.checked_mul(value_cell) else {
-                    return Z_EINVAL;
-                };
-                core::ptr::write_bytes(values, 0, len);
-                core::slice::from_raw_parts_mut(values, len)
-            }
+        // A size past what an object may take is more than any storage has.
+        let need = (table.as_ref()).map_or(usize::MAX, |table| Lent::told(table.whole));
+        let parts = || {
+            let table = table.filter(|table| storage.lay(table.whole).is_some())?;
+            let rows = storage.carve(slot_count, || StreamSlot::EMPTY)?;
+            Some((rows, storage.carve(table.values, || 0u8)?))
         };
-        let rows = slots.cast::<StreamSlot>();
-        for row in 0..slot_count {
-            rows.add(row).write(StreamSlot::EMPTY);
-        }
-        let table: &'static mut [StreamSlot] = core::slice::from_raw_parts_mut(rows, slot_count);
+        let Some((table, value_area)) = parts() else {
+            return crate::ffi::short_storage(need, len);
+        };
         let supervisor = match StreamSupervisor::new(
             table,
             value_area,
@@ -998,6 +1031,42 @@ mod tests {
     use super::*;
     #[cfg(feature = "multi-thread")]
     use alloc::sync::Arc;
+    use wz_host_test_support::program_storage::ProgramStorage;
+
+    /// As much storage as a supervisor of `slots` streams and cells of `cell` bytes takes, from an odd
+    /// address on.
+    fn storage(slots: usize, cell: usize) -> ProgramStorage {
+        let mut bytes = 0;
+        // SAFETY: a writable count.
+        let code = unsafe { zext_stream_supervisor_storage_size(slots, cell, &mut bytes) };
+        assert_eq!(code, Z_OK);
+        ProgramStorage::holding(bytes, 1)
+    }
+
+    /// The storage told is the rows, 20 bytes each on an alignment of 4, and under `last-value` their
+    /// cells, with what the alignment may skip; a count or a cell of 0 or past 32 bits is none, and a
+    /// size past the address space is no size. Turned red by a cell counted under `status-only` or
+    /// left out under `last-value`, or a number the table cannot hold taken.
+    #[test]
+    fn a_table_is_its_rows_and_the_cells_the_policy_keeps() {
+        let told = |slots, cell, notify| {
+            table_of(slots, cell, notify)
+                .map(|table| table.map(|table| (table.values, Lent::told(table.whole))))
+        };
+        assert_eq!(told(3, 8, Notify::StatusOnly), Ok(Some((0, 63))));
+        assert_eq!(told(3, 0, Notify::StatusOnly), Ok(Some((0, 63))));
+        assert_eq!(told(3, 8, Notify::LastValue), Ok(Some((24, 87))));
+        assert_eq!(told(3, 0, Notify::LastValue), Err(Z_EINVAL));
+        assert_eq!(told(0, 8, Notify::StatusOnly), Err(Z_EINVAL));
+        #[cfg(target_pointer_width = "64")]
+        {
+            let past = u32::MAX as usize + 1;
+            assert_eq!(told(past, 8, Notify::StatusOnly), Err(Z_EINVAL));
+            assert_eq!(told(3, past, Notify::LastValue), Err(Z_EINVAL));
+        }
+        let most = u32::MAX as usize;
+        assert_eq!(told(most, most, Notify::LastValue), Ok(None));
+    }
 
     /// The polling task runs on a thread of `wz-host-sync`'s, in a build with `std` as without
     /// it: the body reads itself as the task's thread, and the caller does not. Turned red by a
@@ -1043,18 +1112,17 @@ mod tests {
     #[cfg(feature = "multi-thread")]
     #[test]
     fn a_start_of_the_task_answers_each_allocation_it_is_refused() {
-        let mut slots = [zext_stream_slot_t { _opaque: [0; 5] }; 1];
-        let mut values = [0u8; 8];
+        let storage = storage(1, 8);
         let mut owned = zext_owned_stream_supervisor_t::null_value();
         // SAFETY: the storage and the supervisor outlive every use of them here.
         let handle = unsafe {
             assert_eq!(
-                zext_stream_supervisor_new(
+                zext_stream_supervisor_new_in(
                     &mut owned,
-                    slots.as_mut_ptr(),
-                    slots.len(),
-                    values.as_mut_ptr(),
-                    values.len(),
+                    storage.at(),
+                    storage.bytes(),
+                    1,
+                    8,
                     0,
                     core::ptr::null(),
                 ),
@@ -1092,18 +1160,17 @@ mod tests {
     #[cfg(feature = "multi-thread")]
     #[test]
     fn a_holder_of_the_state_is_refused_the_stop_of_the_task() {
-        let mut slots = [zext_stream_slot_t { _opaque: [0; 5] }; 1];
-        let mut values = [0u8; 8];
+        let storage = storage(1, 8);
         let mut owned = zext_owned_stream_supervisor_t::null_value();
         // SAFETY: the storage and the supervisor outlive every use of them here.
         let handle = unsafe {
             assert_eq!(
-                zext_stream_supervisor_new(
+                zext_stream_supervisor_new_in(
                     &mut owned,
-                    slots.as_mut_ptr(),
-                    slots.len(),
-                    values.as_mut_ptr(),
-                    values.len(),
+                    storage.at(),
+                    storage.bytes(),
+                    1,
+                    8,
                     0,
                     core::ptr::null(),
                 ),
@@ -1194,15 +1261,13 @@ mod tests {
         );
     }
 
-    /// A row's size is the header's, and a loss is sized by its first field, a `size_t`, its last
+    /// A loss is sized by its first field, a `size_t`, its last
     /// field ending the struct, so a field a later build appends lies past every byte this build
     /// fills. Turned red by a field put before `struct_size`, or a `struct_size` narrower than
     /// a word.
     #[test]
-    fn a_slot_has_the_layout_the_header_declares() {
+    fn a_loss_has_the_layout_the_header_declares() {
         use core::mem::{offset_of, size_of};
-        assert_eq!(size_of::<zext_stream_slot_t>(), 20);
-        assert_eq!(core::mem::align_of::<zext_stream_slot_t>(), 4);
         let word = size_of::<usize>();
         assert_eq!(offset_of!(zext_stream_loss_t, struct_size), 0);
         assert_eq!(offset_of!(zext_stream_loss_t, stream), word);
@@ -1219,44 +1284,18 @@ mod tests {
     #[test]
     fn a_null_supervisor_and_null_storage_are_refused_by_name() {
         unsafe {
-            let mut slots = [zext_stream_slot_t { _opaque: [0; 5] }; 1];
-            assert_eq!(
-                zext_stream_supervisor_new(
-                    core::ptr::null_mut(),
-                    slots.as_mut_ptr(),
-                    1,
-                    core::ptr::null_mut(),
-                    0,
-                    0,
-                    core::ptr::null(),
-                ),
-                Z_ERR_NULL
-            );
+            let storage = storage(1, 8);
+            let made = |this_, at, len, slots| {
+                zext_stream_supervisor_new_in(this_, at, len, slots, 8, 0, core::ptr::null())
+            };
             let mut owned = zext_owned_stream_supervisor_t::null_value();
-            assert_eq!(
-                zext_stream_supervisor_new(
-                    &mut owned,
-                    core::ptr::null_mut(),
-                    1,
-                    core::ptr::null_mut(),
-                    0,
-                    0,
-                    core::ptr::null(),
-                ),
-                Z_ERR_NULL
-            );
-            assert_eq!(
-                zext_stream_supervisor_new(
-                    &mut owned,
-                    slots.as_mut_ptr(),
-                    0,
-                    core::ptr::null_mut(),
-                    0,
-                    0,
-                    core::ptr::null(),
-                ),
-                Z_EINVAL
-            );
+            let (at, len) = (storage.at(), storage.bytes());
+            assert_eq!(made(core::ptr::null_mut(), at, len, 1), Z_ERR_NULL);
+            assert_eq!(made(&mut owned, core::ptr::null_mut(), len, 1), Z_ERR_NULL);
+            assert_eq!(made(&mut owned, at, len, 0), Z_EINVAL);
+            assert_eq!(made(&mut owned, at, len - 1, 1), Z_EINVAL);
+            assert_eq!(made(&mut owned, at, len, 2), Z_EINVAL);
+            assert!(storage.is_untouched(), "a refused call writes nothing");
             assert!(!zext_internal_stream_supervisor_check(&owned));
             let loaned = zext_stream_supervisor_loan(&owned);
             assert_eq!(
@@ -1325,20 +1364,16 @@ mod tests {
         closure
     }
 
-    /// A supervisor of two rows on the library's clock, over `storage`.
-    fn made(
-        slots: &mut [zext_stream_slot_t; 2],
-        values: &mut [u8; 16],
-        time_base: TimeBaseLoan,
-    ) -> zext_owned_stream_supervisor_t {
+    /// A supervisor of two streams on `time_base`, in `storage`.
+    fn made(storage: &ProgramStorage, time_base: TimeBaseLoan) -> zext_owned_stream_supervisor_t {
         let mut owned = zext_owned_stream_supervisor_t::null_value();
         // SAFETY: storage the test keeps for the supervisor's life.
         let code = unsafe {
-            zext_stream_supervisor_new(
+            zext_stream_supervisor_new_in(
                 &mut owned,
-                slots.as_mut_ptr(),
-                slots.len(),
-                values.as_mut_ptr(),
+                storage.at(),
+                storage.bytes(),
+                2,
                 8,
                 0,
                 time_base,
@@ -1355,8 +1390,7 @@ mod tests {
     #[test]
     fn the_loss_closure_is_taken_on_every_path_and_dropped_once() {
         let (first, second, third) = (Tally::default(), Tally::default(), Tally::default());
-        let mut slots = [zext_stream_slot_t { _opaque: [0; 5] }; 2];
-        let mut values = [0u8; 16];
+        let storage = storage(2, 8);
         unsafe {
             let mut refused = closure_of(&first);
             assert_eq!(
@@ -1369,7 +1403,7 @@ mod tests {
             assert_eq!(first.read(), (0, 1), "a refusal drops the closure");
             assert!(!zext_internal_closure_stream_loss_check(&refused));
 
-            let mut owned = made(&mut slots, &mut values, core::ptr::null());
+            let mut owned = made(&storage, core::ptr::null());
             let this = zext_stream_supervisor_loan_mut(&mut owned);
             assert_eq!(
                 this.cast_const(),
@@ -1421,7 +1455,6 @@ mod tests {
             zext_time_base_new_in, zext_time_base_storage_size, zext_time_base_t,
         };
         use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
-        use wz_host_test_support::program_storage::ProgramStorage;
 
         struct Program {
             now_ns: AtomicU64,
@@ -1449,16 +1482,15 @@ mod tests {
             drop: Some(dropped),
         };
         let tally = Tally::default();
-        let mut slots = [zext_stream_slot_t { _opaque: [0; 5] }; 2];
-        let mut values = [0u8; 16];
+        let storage = storage(2, 8);
         unsafe {
-            let storage = ProgramStorage::leaked(zext_time_base_storage_size);
+            let hold = ProgramStorage::leaked(zext_time_base_storage_size);
             let mut time_base: zext_owned_time_base_t = core::mem::zeroed();
             assert_eq!(
-                zext_time_base_new_in(&mut time_base, storage.at(), storage.bytes(), &calls),
+                zext_time_base_new_in(&mut time_base, hold.at(), hold.bytes(), &calls),
                 Z_OK
             );
-            let mut owned = made(&mut slots, &mut values, zext_time_base_loan(&time_base));
+            let mut owned = made(&storage, zext_time_base_loan(&time_base));
             zext_time_base_drop(zext_time_base_move(&mut time_base));
             assert_eq!(program.dropped.load(SeqCst), 0, "the supervisor holds it");
             let this = zext_stream_supervisor_loan_mut(&mut owned);
@@ -1503,8 +1535,7 @@ mod tests {
     #[cfg(not(feature = "time-base"))]
     #[test]
     fn a_time_base_in_a_build_without_one_is_refused() {
-        let mut slots = [zext_stream_slot_t { _opaque: [0; 5] }; 2];
-        let mut values = [0u8; 16];
+        let storage = storage(2, 8);
         let mut owned = zext_owned_stream_supervisor_t::null_value();
         let foreign: TimeBaseLoan = core::ptr::NonNull::<u8>::dangling()
             .as_ptr()
@@ -1512,11 +1543,11 @@ mod tests {
             .cast();
         // SAFETY: storage the test keeps; the pointer is refused before it is read.
         let code = unsafe {
-            zext_stream_supervisor_new(
+            zext_stream_supervisor_new_in(
                 &mut owned,
-                slots.as_mut_ptr(),
-                slots.len(),
-                values.as_mut_ptr(),
+                storage.at(),
+                storage.bytes(),
+                2,
                 8,
                 0,
                 foreign,

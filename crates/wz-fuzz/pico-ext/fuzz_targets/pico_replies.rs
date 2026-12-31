@@ -65,6 +65,7 @@ use wz_fuzz_pico_ext::contract::reply_link_peer;
 use wz_fuzz_pico_ext::far_end::{far_zid, FarEnd};
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
 use wz_host_test_support::fed_input::units;
+use wz_host_test_support::program_storage::ProgramStorage;
 use wz_session_wire_fixtures::FIXTURE_LISTENER_ZID;
 
 /// The keys a get is asked on.
@@ -401,8 +402,7 @@ fn get_to_peer(far: &FarEnd, asked: &Asked, a: &mut Reader) {
 struct Replay {
     owned: zext_owned_replay_subscriber_t,
     seen: Box<ReplaySeen>,
-    _slots: Vec<zext_replay_publisher_slot_t>,
-    _held: Vec<u8>,
+    _storage: ProgramStorage,
 }
 
 /// What a replay subscriber handed the program.
@@ -513,27 +513,13 @@ fn replay_new(far: &FarEnd, a: &mut Reader) -> Option<Replay> {
     let progress_ms = u32::from(a.u16());
     let round_ms = u32::from(a.u16());
     let max_in_flight = usize::from(a.u8() % 4);
-    let mut slots: Vec<zext_replay_publisher_slot_t> = (0..slot_count)
-        .map(|_| unsafe { core::mem::zeroed() })
-        .collect();
-    let mut held = vec![0u8; cells * (4 + held_cell)];
     let seen = Box::new(ReplaySeen::default());
     let mut options: zext_replay_subscriber_options_t = unsafe { core::mem::zeroed() };
     options.struct_size = core::mem::size_of::<zext_replay_subscriber_options_t>();
     // SAFETY: `options` is writable for its size.
     unsafe { zext_replay_subscriber_options_default(&mut options) };
-    options.slots = if slots.is_empty() {
-        core::ptr::null_mut()
-    } else {
-        slots.as_mut_ptr()
-    };
     options.slot_count = slot_count;
-    options.held = if held.is_empty() {
-        core::ptr::null_mut()
-    } else {
-        held.as_mut_ptr()
-    };
-    options.held_len = held.len();
+    options.held_count = cells;
     options.held_cell = held_cell;
     options.depth = depth;
     options.max_in_flight = max_in_flight;
@@ -541,6 +527,14 @@ fn replay_new(far: &FarEnd, a: &mut Reader) -> Option<Replay> {
     options.round_ms = round_ms;
     // The replay's deadlines are read on the time the far end's session is timed by.
     options.time_base = far.time_base().cast();
+    let mut size = 0;
+    // SAFETY: both are this frame's.
+    let sized = unsafe { zext_replay_subscriber_storage_size(&options, &mut size) };
+    stated("replay_subscriber_storage_size", sized, &[Z_OK, Z_EINVAL]);
+    // At most a byte fewer than was asked, which is refused.
+    let short = usize::from(a.u8() % 8 == 0);
+    let storage = ProgramStorage::holding(size.saturating_sub(short), usize::from(a.u8() % 16));
+    let (at, len) = (storage.at(), storage.bytes());
     let key = view(REPLAY_KEY);
     let mut rx = receiver();
     let mut callback = zext_owned_closure_replay_sample_t {
@@ -562,8 +556,10 @@ fn replay_new(far: &FarEnd, a: &mut Reader) -> Option<Replay> {
     // SAFETY: a live session; the storage is kept in the `Replay` until the subscriber is
     // dropped; the receiver is moved in; `seen` outlives the subscriber.
     let rc = unsafe {
-        zext_replay_subscriber_new(
+        zext_replay_subscriber_new_in(
             &mut owned,
+            at,
+            len,
             far.session(),
             z_view_keyexpr_loan(&key),
             REPLAY_SUFFIX.as_ptr(),
@@ -596,10 +592,10 @@ fn replay_new(far: &FarEnd, a: &mut Reader) -> Option<Replay> {
         rc == Z_OK,
         "replay_subscriber_new answered {rc} and holds a subscriber: {holds}"
     );
-    if slot_count == 0 || depth == 0 || progress_ms == 0 || round_ms == 0 {
+    if len < size || slot_count == 0 || depth == 0 || progress_ms == 0 || round_ms == 0 {
         assert_ne!(
             rc, Z_OK,
-            "replay_subscriber_new with no table, or a depth or a deadline of 0"
+            "replay_subscriber_new with no publisher, storage too short, or a depth or a deadline of 0"
         );
     }
     if rc != Z_OK {
@@ -613,8 +609,7 @@ fn replay_new(far: &FarEnd, a: &mut Reader) -> Option<Replay> {
     Some(Replay {
         owned,
         seen,
-        _slots: slots,
-        _held: held,
+        _storage: storage,
     })
 }
 

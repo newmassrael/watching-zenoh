@@ -18,10 +18,14 @@ pub type SizeCall = unsafe extern "C" fn(out: *mut usize) -> i8;
 /// What every byte is before the door writes it, as memory a program took from its heap may be.
 const SET: u8 = 0xA5;
 
+/// What every door answers storage short of its object with: `Z_EINVAL`.
+const SHORT: i8 = -75;
+
 /// The alignment of the memory the storage lies in, past what a heap gives on every host.
 const LINE: usize = 16;
 
 /// Storage of the program's for one object at a time.
+#[derive(Debug)]
 pub struct ProgramStorage {
     memory: NonNull<u8>,
     /// How far into the memory the storage starts.
@@ -45,9 +49,14 @@ impl ProgramStorage {
 
     /// As much as `size` answers, starting `from` bytes past an address on 16.
     pub fn starting(size: SizeCall, from: usize) -> Self {
-        let bytes = asked(size);
+        Self::holding(asked(size), from)
+    }
+
+    /// `bytes` bytes, as many as a size call of more arguments answered, starting `from` bytes past an
+    /// address on 16.
+    pub fn holding(bytes: usize, from: usize) -> Self {
         let layout = layout(from + bytes);
-        // SAFETY: the layout holds a byte at least.
+        // SAFETY: the layout holds a byte at least (`layout`).
         let memory = unsafe { alloc(layout) };
         let memory = NonNull::new(memory).unwrap_or_else(|| handle_alloc_error(layout));
         Self::set(memory, from, bytes, false)
@@ -58,10 +67,15 @@ impl ProgramStorage {
         Box::leak(Box::new(Self::of(size)))
     }
 
-    /// [`Self::of`] in pages of its own, which [`Self::take_back`] closes: a read or a write of the
-    /// storage after it ends the test process. Memory of the heap where the host's pages are not
-    /// closed here, whose bytes are written over alone.
+    /// [`Self::of`] in pages of its own ([`Self::closed_from`]).
     pub fn closed_when_taken_back(size: SizeCall) -> Self {
+        Self::closed_from(size, 1)
+    }
+
+    /// [`Self::starting`] in pages of its own, which [`Self::take_back`] closes: a read or a write of
+    /// the storage after it ends the test process. Memory of the heap where the host's pages are not
+    /// closed here, whose bytes are written over alone.
+    pub fn closed_from(size: SizeCall, from: usize) -> Self {
         #[cfg(all(unix, not(miri)))]
         {
             let bytes = asked(size);
@@ -69,7 +83,7 @@ impl ProgramStorage {
             let memory = unsafe {
                 libc::mmap(
                     std::ptr::null_mut(),
-                    1 + bytes,
+                    from + bytes,
                     libc::PROT_READ | libc::PROT_WRITE,
                     libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
                     -1,
@@ -78,10 +92,10 @@ impl ProgramStorage {
             };
             assert_ne!(memory, libc::MAP_FAILED, "the host maps a page");
             let memory = NonNull::new(memory.cast()).expect("a mapping is not at null");
-            Self::set(memory, 1, bytes, true)
+            Self::set(memory, from, bytes, true)
         }
         #[cfg(not(all(unix, not(miri))))]
-        Self::of(size)
+        Self::starting(size, from)
     }
 
     fn set(memory: NonNull<u8>, from: usize, bytes: usize, pages: bool) -> Self {
@@ -266,22 +280,26 @@ impl LentStorage {
 
 /// Lay an object with `lay`, which lets go of one it made before it answers, in storage that starts
 /// at each address of a line of 16: as many bytes as `size` answers are taken from every one of
-/// them, and a byte fewer refused with `short` from every one, the storage untouched.
+/// them, whose pages are closed once `lay` answered, and a byte fewer refused with [`SHORT`] from every
+/// one, the storage untouched.
 ///
 /// # Safety
 /// `lay` keeps nothing in the storage past its return.
+#[track_caller]
 pub unsafe fn lies_in_what_it_was_told(
     size: SizeCall,
-    short: i8,
     mut lay: impl FnMut(*mut c_void, usize) -> i8,
 ) {
     for from in 0..LINE {
         let storage = ProgramStorage::starting(size, from);
-        assert_eq!(lay(storage.at(), storage.bytes() - 1), short, "from {from}");
+        assert_eq!(lay(storage.at(), storage.bytes() - 1), SHORT, "from {from}");
         // SAFETY: the caller's: a refused call made nothing.
         let untouched = unsafe { storage.is_untouched() };
         assert!(untouched, "a refused call writes nothing, from {from}");
+        let storage = ProgramStorage::closed_from(size, from);
         assert_eq!(lay(storage.at(), storage.bytes()), 0, "from {from}");
+        // SAFETY: the caller's: what was laid was let go of.
+        unsafe { storage.take_back() };
     }
 }
 
@@ -297,8 +315,9 @@ fn asked(size: SizeCall) -> usize {
     bytes
 }
 
+/// The layout of `bytes` bytes, of one where there is none, as a heap gives no block of none.
 fn layout(bytes: usize) -> Layout {
-    Layout::from_size_align(bytes, LINE).expect("a storage's layout")
+    Layout::from_size_align(bytes.max(1), LINE).expect("a storage's layout")
 }
 
 #[cfg(test)]
@@ -330,6 +349,7 @@ mod tests {
             }
         }
         assert_eq!(ProgramStorage::of(twenty).at() as usize % 2, 1);
+        assert_eq!(ProgramStorage::holding(0, 3).bytes(), 0);
         // SAFETY: nothing lies in it.
         unsafe { ProgramStorage::closed_when_taken_back(twenty).take_back() };
     }

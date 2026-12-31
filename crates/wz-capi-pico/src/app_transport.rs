@@ -232,7 +232,7 @@ pub(crate) unsafe fn transport_of<'a>(
 #[no_mangle]
 pub unsafe extern "C" fn zext_transport_storage_size(out: *mut usize) -> ZResult {
     // SAFETY: the caller's.
-    guarded(|| unsafe { size_into(out, Some(Lent::told(TransportHold::LAYOUT))) })
+    guarded(|| unsafe { size_into(out, Ok(Some(Lent::told(TransportHold::LAYOUT)))) })
 }
 
 /// A transport over the program's calls in `transport`, which is copied no further than its
@@ -241,9 +241,10 @@ pub unsafe extern "C" fn zext_transport_storage_size(out: *mut usize) -> ZResult
 ///
 /// Z_OK; Z_ERR_NULL for a NULL `this_`, `storage` or `transport`, or a NULL `open`, `send` or
 /// `close`;
-/// Z_EINVAL for a `struct_size` short of `close`, a `datagram_facts` bit no
-/// `ZEXT_DATAGRAM_FACT_*` names, or a `len` short of what `zext_transport_storage_size` says;
-/// ZEXT_ERR_UNSUPPORTED for a `reserved` that is not 0, or for a `struct_size` past this build's
+/// Z_EINVAL for a `struct_size` short of `close`, or a `len` short of what
+/// `zext_transport_storage_size` says;
+/// ZEXT_ERR_UNSUPPORTED for a `datagram_facts` bit no `ZEXT_DATAGRAM_FACT_*` names, for a
+/// `reserved` that is not 0, or for a `struct_size` past this build's
 /// table with a call set this build does not have.
 ///
 /// # Safety
@@ -277,11 +278,11 @@ pub unsafe extern "C" fn zext_transport_new_in(
             return crate::result::ZEXT_ERR_UNSUPPORTED;
         }
         let Some(facts) = DatagramFacts::from_bits(calls.datagram_facts) else {
-            return Z_EINVAL;
+            return crate::result::ZEXT_ERR_UNSUPPORTED;
         };
         // Judged before the calls are taken, whose drop is the program's.
         let Some(at) = Lent::lay_in(storage, len, TransportHold::LAYOUT) else {
-            return Z_EINVAL;
+            return crate::ffi::short_storage(Lent::told(TransportHold::LAYOUT), len);
         };
         let calls =
             PortCalls::of_program(calls.context, open, send, close, calls.drained, calls.drop);
@@ -676,8 +677,9 @@ const GROUPS_CARRIED: bool = cfg!(feature = "multicast-transport");
 mod tests {
     use super::*;
     use crate::result::ZEXT_ERR_UNSUPPORTED;
+    use crate::short_storage::lies_in_what_it_was_told;
     use core::sync::atomic::{AtomicUsize, Ordering};
-    use wz_host_test_support::program_storage::{lies_in_what_it_was_told, ProgramStorage};
+    use wz_host_test_support::program_storage::ProgramStorage;
     use wz_session_core::app_link_table::ProgramEvent;
 
     unsafe extern "C" fn refuse_open(
@@ -821,7 +823,7 @@ mod tests {
             }
         };
         // SAFETY: `lay` dropped the one hold of the transport it made.
-        unsafe { lies_in_what_it_was_told(zext_transport_storage_size, Z_EINVAL, lay) };
+        unsafe { lies_in_what_it_was_told(zext_transport_storage_size, lay) };
         assert_ne!(taken, 0, "CONTROL: a transport was made");
         // SAFETY: a null count is refused.
         assert_eq!(
@@ -1177,7 +1179,11 @@ mod tests {
             unsafe { zext_transport_drop(zext_transport_move(&mut this)) };
         }
         let (code, this) = transport_stating(4);
-        assert_eq!(code, Z_EINVAL, "a fact this build does not read");
+        assert_eq!(
+            code,
+            crate::result::ZEXT_ERR_UNSUPPORTED,
+            "a fact this build does not read"
+        );
         // SAFETY: `this` is a slot the door wrote.
         assert!(!unsafe { zext_internal_transport_check(&this) });
     }

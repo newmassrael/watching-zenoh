@@ -957,7 +957,8 @@ mod made {
     }
 
     /// The door writes a slice of the table's bytes with the flag it is handed, and none for what it
-    /// refuses. Turned red by a flag of the config's own taken from the program.
+    /// refuses. Turned red by a flag of the config's own taken from the program, or one this library
+    /// does not name answered as one it does.
     #[test]
     fn the_maker_answers_with_the_bytes_or_with_none() {
         let mut config = Config::new();
@@ -970,6 +971,7 @@ mod made {
             for (config, flags, code) in [
                 (core::ptr::null(), 0, Z_ERR_NULL),
                 (at.cast_const(), ZEXT_OPEN_TABLE_ASKS_VALUES, Z_EINVAL),
+                (at.cast_const(), 1 << 31, ZEXT_ERR_UNSUPPORTED),
             ] {
                 assert_eq!(zext_open_table_from_config(&mut slice, config, flags), code);
                 assert!(!crate::bytes::z_internal_slice_check(&slice));

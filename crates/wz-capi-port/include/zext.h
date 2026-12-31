@@ -65,6 +65,14 @@
  * refused: give storage again only once it is free. The handle is the
  * object's address, so moving the handle moves nothing in the storage.
  *
+ * Storage shorter than the object takes is refused with Z_EINVAL, here and by
+ * every function that lays something in memory of the program's; nothing is
+ * written there. ZEXT_ERR_SYSTEM_OUT_OF_MEMORY says that the library's own
+ * memory has no room: the system's, or the memory the program provided for the
+ * library to take its own from (zext_memory_provide). zext_call_get_cause tells
+ * a refusal of the first kind as ZEXT_CAUSE_SHORT_STORAGE, with how many bytes
+ * the storage lacks. Since revision @abi-revision(short-storage-answers).
+ *
  * The storage is free, to release or to give again, once the program's own
  * handle went with zext_time_base_drop, zext_entropy_drop or
  * zext_transport_drop and nothing else holds the object, whether its table
@@ -79,10 +87,15 @@
  *                      session's. z_close is not enough, nor is any answer
  *                      of zext_close
  *   what else is named at the object, by the text of its WHO OWNS WHAT.
+ *
+ * An object lent to a call, as a session is to z_put, stands until that call
+ * has returned: the program does not drop it before, not in a callback the
+ * call runs either.
  * @arm(multi-threaded)
- * A session dropped inside a callback that a thread of the library's runs
- * holds the object until that thread has left the session. The table's drop
- * tells it, on that thread, and nothing does where the drop is NULL.
+ * A callback that a thread of the library's runs may drop it. A session
+ * dropped in one holds what it was given until that thread has left the
+ * session. The table's drop tells it, on that thread, and nothing does where
+ * the drop is NULL.
  * @arm-end
  * @arm(single-threaded)
  * A session dropped while another session of the program is open may stand,
@@ -99,6 +112,14 @@
  * storage to another zext_*_new_in. It calls no other function of the library,
  * and the program holds no lock it takes around a call that may let go last.
  * A zext_*_new_in that was refused does not call it.
+ *
+ * A stream supervisor, a replay publisher, a replay subscriber, an instance
+ * keyer and a message payload keep what grows with their shape in storage of
+ * the program's too, and the rest in the library's memory. The storage may
+ * start at any address and hold anything; as many bytes as the object's
+ * zext_*_storage_size answers hold it, and fewer are refused with Z_EINVAL. It
+ * is free once the object's zext_*_drop has returned, and at once where the
+ * call that was to make the object was refused.
  *
  * An options struct's *_default writes the library's defaults no further than
  * struct_size, leaving struct_size and the program's bytes past the library's

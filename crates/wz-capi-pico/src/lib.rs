@@ -759,6 +759,7 @@ mod last_timestamp;
 #[cfg(any(
     feature = "advanced-lent-storage",
     feature = "app-transport",
+    feature = "e2e-supervision",
     feature = "entropy-source",
     feature = "memory-provider",
     feature = "object-pool-region",
@@ -769,6 +770,7 @@ mod last_timestamp;
     all(
         not(wz_additional_apart),
         any(
+            feature = "instance-key",
             feature = "message-payload",
             feature = "replay-cache",
             feature = "transfer-receiver"
@@ -856,7 +858,10 @@ pub mod liveliness;
 pub mod locality;
 pub mod matching;
 mod object;
-// What an open is for: the session it opens, or the plan of one.
+// What an open of a config takes, asked of the open's own path for the doors that answer it.
+#[cfg(wz_open_measured)]
+mod open_measure;
+// What an open is for: the session it opens, or the measure of one.
 mod open_purpose;
 #[cfg(feature = "peer-slots")]
 pub mod peer_slots;
@@ -1176,6 +1181,10 @@ mod link_lease_world;
     feature = "query"
 ))]
 mod send_failure_world;
+// The storage of a door as short by a byte, for the tests of the doors that lay an object in one.
+#[cfg(test)]
+#[path = "../tests/support/short_storage.rs"]
+mod short_storage;
 // Why a call of a session of the simulated world failed: a limit, a state, a key, a link lost.
 #[cfg(all(
     test,

@@ -605,8 +605,7 @@ static void on_replay(const zext_replay_sample_t *sample, void *context) {
     }
 }
 
-static zext_replay_publisher_slot_t replay_slots[4];
-static uint8_t *held_store;
+static void *replay_storage;
 
 /* A replay subscriber of keyexpr judging by the receiver, which it takes: the ask role's,
  * and, with record_live, the receiver of pieces, which is the one wz door that joins them. */
@@ -619,27 +618,27 @@ static int make_replay_subscriber(const z_loaned_session_t *session, const z_loa
         segment_profile = read_file("segment-profile.json");
         if (segment_profile == NULL) return refused("segment-profile.json", _Z_ERR_GENERIC, NULL);
     }
-    size_t held_cell = (size_t)param_u64("frame_max", 65536);
-    size_t held_len = 8 * (4 + held_cell);
-    held_store = malloc(held_len);
-    if (held_store == NULL) return refused("held store", _Z_ERR_GENERIC, NULL);
     zext_replay_subscriber_options_t options = {.struct_size = sizeof(zext_replay_subscriber_options_t)};
     zext_replay_subscriber_options_default(&options);
-    options.slots = replay_slots;
-    options.slot_count = sizeof replay_slots / sizeof replay_slots[0];
-    options.held = held_store;
-    options.held_len = held_len;
-    options.held_cell = held_cell;
+    options.slot_count = 4;
+    options.held_count = 8;
+    options.held_cell = (size_t)param_u64("frame_max", 65536);
     options.depth = (size_t)param_u64("depth", 1);
     options.progress_ms = 3000;
     options.round_ms = 20000;
     options.segment_profile = segment_profile;
     record_live = live;
+    size_t replay_len = 0;
+    z_result_t rc = zext_replay_subscriber_storage_size(&options, &replay_len);
+    if (rc != Z_OK) return refused("replay subscriber's storage", rc, NULL);
+    replay_storage = malloc(replay_len);
+    if (replay_storage == NULL) return refused("replay subscriber's storage", _Z_ERR_GENERIC, NULL);
     zext_owned_closure_replay_sample_t on_samples;
-    z_result_t rc = zext_closure_replay_sample(&on_samples, on_replay, NULL, NULL);
+    rc = zext_closure_replay_sample(&on_samples, on_replay, NULL, NULL);
     if (rc != Z_OK) return refused("replay closure", rc, NULL);
-    rc = zext_replay_subscriber_new(subscriber, session, keyexpr, suffix, zext_e2e_receiver_move(&receiver),
-                                    zext_closure_replay_sample_move(&on_samples), &options);
+    rc = zext_replay_subscriber_new_in(subscriber, replay_storage, replay_len, session, keyexpr, suffix,
+                                       zext_e2e_receiver_move(&receiver),
+                                       zext_closure_replay_sample_move(&on_samples), &options);
     free(segment_profile);
     if (rc != Z_OK) return refused("replay subscriber", rc, NULL);
     return 0;
@@ -806,8 +805,8 @@ static int role_serve(const z_loaned_session_t *session, const char *key) {
     }
     zext_owned_replay_publisher_t cache;
     z_owned_string_t reason;
-    rc = zext_replay_publisher_new(&cache, session, z_publisher_loan(&publisher), storage, storage_len, &shape,
-                                     &reason);
+    rc = zext_replay_publisher_new_in(&cache, storage, storage_len, session, z_publisher_loan(&publisher), &shape,
+                                      &reason);
     if (rc != Z_OK) {
         z_undeclare_publisher(z_publisher_move(&publisher));
         return refused("replay publisher", rc, &reason);

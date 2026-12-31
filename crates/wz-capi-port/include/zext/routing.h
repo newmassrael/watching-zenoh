@@ -424,8 +424,10 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * @abi-revision(get-link-report): the base of the struct ends where
  * link_report begins, so a program built before it states none.
  *
- * Another fallback, a fallback without a destination or a reserved byte not
- * zero (reserved_link_report's included) is ZEXT_ERR_UNSUPPORTED. */
+ * A fallback without a destination, one a library without get-to-peer is asked,
+ * or a reserved byte not zero (reserved_link_report's included) is
+ * ZEXT_ERR_UNSUPPORTED; a fallback that is no ZEXT_GET_FALLBACK_* value is
+ * Z_EINVAL, since revision @abi-revision(unnamed-values-answers). */
 typedef struct zext_get_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -457,7 +459,9 @@ typedef struct zext_get_options_t {
  * tables, so there it is ZEXT_ERR_UNSUPPORTED. Since revision
  * @abi-revision(liveliness-get-to-a-node).
  *
- * fallback: any but 0 is ZEXT_ERR_UNSUPPORTED. It is for a get asked of a
+ * fallback: a ZEXT_GET_FALLBACK_* value but 0 is ZEXT_ERR_UNSUPPORTED, and any
+ * other number Z_EINVAL, since revision
+ * @abi-revision(unnamed-values-answers). It is for a get asked of a
  * multicast group, and no liveliness get is.
  *
  * links (switch-doors): the links the snapshot's Interest is sent on, as a

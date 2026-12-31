@@ -221,6 +221,7 @@ pub mod message_catalog;
 // it, since this library links no Rust crate of the core. Which of its parts a build uses is its
 // doors' choice, as the panic guard's.
 #[cfg(any(
+    feature = "instance-key",
     feature = "message-payload",
     feature = "replay-cache",
     feature = "transfer-receiver"

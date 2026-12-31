@@ -473,9 +473,10 @@ typedef uint8_t zext_group_entries_t;
  * past_capacity, the sends that found no room left. Nothing is allocated. A
  * struct the library reads and writes, under the SIZED STRUCTS rule; its base
  * ends where group_entries begins, so a program built before it notes each
- * group once. Z_EINVAL for a NULL entries with a capacity;
- * ZEXT_ERR_UNSUPPORTED for a reserved_size, or a reserved_group_entries byte,
- * not zero, and for a group_entries this library does not name. Since revision
+ * group once. Z_EINVAL for a NULL entries with a capacity, and, since revision
+ * @abi-revision(unnamed-values-answers), for a group_entries that is no
+ * ZEXT_GROUP_ENTRIES_* value; ZEXT_ERR_UNSUPPORTED for a reserved_size, or a
+ * reserved_group_entries byte, not zero. Since revision
  * @abi-revision(get-link-report). */
 typedef struct zext_link_report_t {
   size_t struct_size; /* set by the program */
@@ -702,10 +703,11 @@ typedef struct zext_publisher_options_t {
  * ZEXT_WRITE_FALLBACK_GROUP sends a write to a node no established link
  * reaches to the one group that holds it, as above; with no group holding it
  * the write is sent nothing, ZEXT_SEND_NO_ROUTE and Z_OK; a fallback with no
- * destination, or another value, is ZEXT_ERR_UNSUPPORTED, and so is one on a
- * publisher's write, which states no destination. destination_by (a put's): a
- * value other than ZEXT_DESTINATION_BY_PROGRAM with no destination, or one not
- * named above, is ZEXT_ERR_UNSUPPORTED. link_report
+ * destination is ZEXT_ERR_UNSUPPORTED, and so is one on a publisher's write,
+ * which states no destination. destination_by (a put's):
+ * ZEXT_DESTINATION_BY_LIBRARY with no destination is ZEXT_ERR_UNSUPPORTED. A
+ * fallback, a destination_by or a targets_mode of a value not named above is
+ * Z_EINVAL, since revision @abi-revision(unnamed-values-answers). link_report
  * (publication-fallback): what became of each send of the write, link by
  * link, in the get's report (zext_link_report_t): one entry for the link that
  * took a write to one node, or for the group it fell back to, by its slot and
@@ -720,8 +722,7 @@ typedef struct zext_publisher_options_t {
  * to no multicast group; a node none reaches is passed over, and where none of
  * them is reached, or targets names none, the write is sent nothing, a retry
  * not begun, ZEXT_SEND_NO_ROUTE and Z_OK. Its refusals are a set's but the two
- * a list allows, no id and an id it repeats; another value is
- * ZEXT_ERR_UNSUPPORTED. It may state a retry and a link_report together, and
+ * a list allows, no id and an id it repeats. It may state a retry and a link_report together, and
  * a library that cannot say what became of each send apart refuses it with
  * ZEXT_ERR_UNSUPPORTED, nothing sent. The write to a set begins once the link
  * of every node of it has room for the write, or for as much of it as the

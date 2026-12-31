@@ -1,0 +1,10 @@
+summary = '''
+A number that no constant of its type names is `Z_EINVAL` in every value a program states, and
+`ZEXT_ERR_UNSUPPORTED` says that the library knows what was asked and lacks it, or knows no such bit. It was
+`ZEXT_ERR_UNSUPPORTED` for `fallback`, `destination_by` and `targets_mode` of a write's options, `fallback` of
+`zext_get`'s and `zext_liveliness_get`'s and `group_entries` of a link report. A bit of `datagram_facts` that no
+`ZEXT_DATAGRAM_FACT_*` names is `ZEXT_ERR_UNSUPPORTED` from `zext_transport_new_in`, where it was `Z_EINVAL`.
+'''
+change = "meaning"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

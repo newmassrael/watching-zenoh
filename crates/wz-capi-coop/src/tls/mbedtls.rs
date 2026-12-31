@@ -55,9 +55,23 @@ use super::{HostChannel, HostTlsError, PemFault};
 /// has room for about 114 of them, both ends of a session in one process counting as two.
 pub const HOST_ARENA: usize = 4 << 20;
 
-/// What the library's own block keeps for each session: more than a held one takes, for the
-/// handshakes beside them and the blocks' rounding.
-const SESSION_ROOM: usize = 40 << 10;
+/// What an arena keeps for each session: what one takes while its handshake verifies a chain, held by
+/// `wz-tls-mbedtls/tests/chain_trust.rs`, and the heads and rounding of its blocks, so that the
+/// sessions of an arena may all be in their handshake at once.
+const SESSION_ROOM: usize = 48 << 10;
+
+/// What an arena keeps beside its sessions: the library's start, and the certificates and keys the
+/// configs of a program state.
+const START_ROOM: usize = 64 << 10;
+
+/// The bytes of an arena that holds `sessions` sessions at once, wherever it starts, and the material
+/// they are made of ([`START_ROOM`]); `None` past the address space.
+pub const fn arena_for(sessions: usize) -> Option<usize> {
+    match sessions.checked_mul(SESSION_ROOM) {
+        Some(bytes) => bytes.checked_add(START_ROOM),
+        None => None,
+    }
+}
 
 /// The bytes of the library's own block on a host, where the program placed no memory: room for a
 /// session on each link a session of this build admits at once, its dial's among them (`MAX_FACES`,
@@ -73,15 +87,12 @@ pub const HOST_ROOM: usize = {
     let links = caps::MAX_FACES
         .saturating_add(caps::MAX_ACCEPT_PENDING)
         .saturating_add(1);
-    let bytes = links.saturating_mul(SESSION_ROOM);
     // No more than an address space of 32 bits has beside a program, whatever a build states.
     const MOST: usize = 1 << 30;
-    if bytes > MOST {
-        MOST
-    } else if bytes < HOST_ARENA {
-        HOST_ARENA
-    } else {
-        bytes
+    match arena_for(links) {
+        Some(bytes) if bytes < HOST_ARENA => HOST_ARENA,
+        Some(bytes) if bytes <= MOST => bytes,
+        _ => MOST,
     }
 };
 

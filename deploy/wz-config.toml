@@ -2333,7 +2333,7 @@ os_needs = ["filesystem", "wall-clock"]
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["link-tls"]
-help = "The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_place, zext_tls_memory_release, wz-own doors)."
+help = "The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_storage_size, zext_tls_memory_place, zext_tls_memory_release, wz-own doors)."
 
 # A `tls/` endpoint whose link is made of a pre-shared key in place of certificates,
 # stated on the endpoint alone; a wz extension, off by default. It asks the operating system for
@@ -2802,7 +2802,7 @@ implies = ["unstable-api"]
 # `proto_file`), so alone it builds nothing: a configuration that asks for it with neither is
 # refused, and its size is read over each of them.
 rides_on_any = ["message-payload", "instance-key"]
-help = "The message payload and instance key doors that read a schema from .proto text at run time (zext_payload_schema_new, zext_instance_keyer_new, wz-own doors); without it a schema is read only from the FileDescriptorSet protoc compiled."
+help = "The message payload and instance key doors that read a schema from .proto text at run time (zext_payload_schema_new, zext_instance_keyer_new_in, wz-own doors); without it a schema is read only from the FileDescriptorSet protoc compiled."
 
 [[capability]]
 id = "app-transport"
@@ -8653,7 +8653,7 @@ storage = "quota"
 scope = "runtime"
 binding_heap = "open"
 binding_fixed = "open"
-# `zext_stream_supervisor_new` makes a reception supervisor with the rows the process's runtime
+# `zext_stream_supervisor_new_in` makes a reception supervisor with the rows the process's runtime
 # limits lend it (the snapshot of wz-session-core's process_limits, ProcessRows), under the build's
 # value.
 read = "snapshot"
@@ -9051,7 +9051,7 @@ scope = "runtime"
 binding_heap = "open"
 binding_fixed = "build"
 # The keyer is no entity of a session: the doors that make one
-# (`zext_instance_keyer_from_descriptor_set`, `zext_instance_keyer_new`) and the catalog read a
+# (`zext_instance_keyer_from_descriptor_set`, `zext_instance_keyer_new_in`) and the catalog read a
 # description with no session, so they read what the process's runtime limits lend a keyer (the
 # snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
 read = "snapshot"
@@ -9091,7 +9091,7 @@ scope = "runtime"
 binding_heap = "open"
 binding_fixed = "build"
 # The keyer is no entity of a session: the doors that make one
-# (`zext_instance_keyer_from_descriptor_set`, `zext_instance_keyer_new`) and the catalog read a
+# (`zext_instance_keyer_from_descriptor_set`, `zext_instance_keyer_new_in`) and the catalog read a
 # description with no session, so they read what the process's runtime limits lend a keyer (the
 # snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
 read = "snapshot"

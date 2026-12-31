@@ -21,7 +21,7 @@ use wz_session_core::write_failure::{self, WriteFailure};
 use crate::link_cause::zext_cause_kind_t;
 use crate::result::{
     ZResult, ZEXT_ERR_CLOSE_PENDING, ZEXT_ERR_SESSION_CLOSING, ZEXT_ERR_SESSION_NOT_STARTED,
-    Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED,
+    Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED,
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::sized::Out;
@@ -273,6 +273,16 @@ pub(crate) fn because(code: ZResult, why: Why) -> ZResult {
     code
 }
 
+/// `Z_EINVAL`, the answer of an export over `len` bytes of the program's of which it takes `need`: told
+/// as storage that many bytes short.
+#[cold]
+#[inline(never)]
+pub(crate) fn short_storage(need: usize, len: usize) -> ZResult {
+    let mut why = Why::of(LinkCauseKind::ShortStorage);
+    why.native = i32::try_from(need.saturating_sub(len)).unwrap_or(i32::MAX);
+    because(Z_EINVAL, why)
+}
+
 /// What an export that answers nothing came to: the reason noted of a refusal of it is no later
 /// call's.
 #[inline(always)]
@@ -423,7 +433,7 @@ pub(crate) unsafe fn let_go_at_unload() {
 mod tests {
     use super::*;
     use crate::ffi::{guarded, InCallback};
-    use crate::result::{Z_EINVAL, Z_ERR_NULL};
+    use crate::result::Z_ERR_NULL;
     use crate::sized::a_short_struct_is_refused_untouched;
     use wz_session_core::write_failure::in_callback;
 
@@ -462,6 +472,21 @@ mod tests {
             guarded(|| Z_ERR_TRANSPORT_TX_FAILED);
             assert_eq!(serial(Z_ERR_TRANSPORT_TX_FAILED), 3);
             assert_eq!(last().why, Why::of(LinkCauseKind::Other));
+        });
+    }
+
+    /// Storage a byte short is told as that, and storage short of more bytes than the number holds as the
+    /// most it does. Turned red by the bytes told being the storage's or the object's, or by a number
+    /// that wraps.
+    #[test]
+    fn short_storage_is_told_with_how_many_bytes_it_lacks() {
+        in_callback(|| {
+            for (need, len, told) in [(64, 63, 1), (64, 0, 64), (usize::MAX, 0, i32::MAX)] {
+                assert_eq!(guarded(|| short_storage(need, len)), Z_EINVAL);
+                let why = last().why;
+                assert_eq!(why.kind, LinkCauseKind::ShortStorage);
+                assert_eq!(why.native, told, "{len} bytes of {need}");
+            }
         });
     }
 

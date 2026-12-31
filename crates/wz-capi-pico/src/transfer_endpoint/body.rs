@@ -33,7 +33,8 @@ use wz_session_core::byte_cells::zeroed_bytes;
 use wz_session_core::try_sentence;
 
 use super::codes::{
-    ZResult, FULL, INVALID, NOT_FOUND, NO_MEMORY, NULL, OK, REFUSED, UNSUPPORTED, WIRE,
+    short_storage, ZResult, FULL, INVALID, NOT_FOUND, NO_MEMORY, NULL, OK, REFUSED, UNSUPPORTED,
+    WIRE,
 };
 use super::{
     adopt_in, behind, bytes_arg, clear_refusal, guarded, locked, read_in, tell_refusal, utf8_arg,
@@ -833,7 +834,7 @@ pub(super) unsafe fn new_in(
             return NULL;
         }
         if len < need {
-            return INVALID;
+            return short_storage(need, len);
         }
         let Some(text) = utf8_arg(protocol_json) else {
             return INVALID;

@@ -285,6 +285,8 @@ mod tests {
         z_owned_closure_hello_t, z_scout, Z_CONFIG_MULTICAST_LOCATOR_KEY,
         Z_CONFIG_SCOUTING_TIMEOUT_KEY,
     };
+    #[cfg(feature = "scout-storage")]
+    use crate::short_storage::lies_in_what_it_was_told;
     use crate::time_base::zext_config_set_time_base;
     use crate::world_time::WorldTime;
     use crate::{
@@ -558,40 +560,33 @@ mod tests {
             }),
             #[cfg(feature = "scout-storage")]
             Door::Lent => {
-                let need = storage_size(&config);
-                let mut storage = vec![Aligned([0; 16]); need.div_ceil(16)];
-                scout_in(config, &mut storage, need, on_zid)
+                let storage = ProgramStorage::of(storage_size);
+                scout_in(config, storage.at(), storage.bytes(), on_zid)
             }
         }
     }
 
-    /// Storage a test lends a scout's window, aligned as the window asks.
+    /// The bytes `zext_scout_storage_size` answers for a scout of a config that states nothing.
     #[cfg(feature = "scout-storage")]
-    #[repr(C, align(16))]
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    struct Aligned([u8; 16]);
-
-    /// The bytes `zext_scout_storage_size` answers for a scout of `config`.
-    #[cfg(feature = "scout-storage")]
-    fn storage_size(config: &z_owned_config_t) -> usize {
-        let mut need = 0usize;
-        // SAFETY: a live config, and a place of this frame.
-        let sized = unsafe {
-            crate::scout::zext_scout_storage_size(crate::z_config_loan(config), &mut need)
-        };
-        assert_eq!(sized, Z_OK);
-        need
+    unsafe extern "C" fn storage_size(out: *mut usize) -> ZResult {
+        // SAFETY: a config of this frame, let go of once, and the caller's `out`.
+        unsafe {
+            let mut config: z_owned_config_t = core::mem::zeroed();
+            assert_eq!(z_config_default(&mut config), Z_OK);
+            let sized = crate::scout::zext_scout_storage_size(crate::z_config_loan(&config), out);
+            crate::z_config_drop(z_config_move(&mut config));
+            sized
+        }
     }
 
-    /// Scout with `config` through `zext_scout_in` over the first `len` bytes of `storage`.
+    /// Scout with `config` through `zext_scout_in` over the `len` bytes at `storage`.
     #[cfg(feature = "scout-storage")]
     fn scout_in(
         mut config: z_owned_config_t,
-        storage: &mut [Aligned],
+        storage: *mut c_void,
         len: usize,
         on_zid: OnZid<'_>,
     ) -> ZResult {
-        assert!(len <= core::mem::size_of_val(storage));
         // SAFETY: live values the scout consumes, and `len` bytes of the test's nothing else reaches
         // during the call.
         telling(on_zid, |closure| unsafe {
@@ -599,7 +594,7 @@ mod tests {
                 z_config_move(&mut config),
                 z_closure_hello_move(closure),
                 core::ptr::null(),
-                storage.as_mut_ptr().cast(),
+                storage,
                 len,
             )
         })
@@ -834,11 +829,10 @@ mod tests {
         }
     }
 
-    /// A scout through `zext_scout_in` finds the node `z_scout` finds (the CONTROL), writes nothing
-    /// outside the bytes `zext_scout_storage_size` answered, and holds nothing once it returns: the
-    /// same storage zeroed and scouted again finds the same node. Turned red by a window laid past
-    /// the size the door answers, or one that keeps what it needs anywhere but the storage it is
-    /// lent.
+    /// A scout through `zext_scout_in` finds the node `z_scout` finds (the CONTROL) in the bytes
+    /// `zext_scout_storage_size` answered, wherever they start, and reaches none of them once it
+    /// returned; of a byte fewer it asks nobody. Turned red by a window that asks an alignment, is
+    /// laid past the size the door answers, or is read after the call.
     #[cfg(feature = "scout-storage")]
     #[test]
     fn a_scout_in_lent_storage_finds_what_z_scout_finds_and_holds_nothing_after() {
@@ -849,31 +843,15 @@ mod tests {
         let keep: OnZid<'_> = &|zid| found.borrow_mut().push(zid);
         assert_eq!(scout(Door::Own, &time, BUDGET_MS, keep), Z_OK);
         assert_eq!(found.take(), [id(&NODE)], "CONTROL: z_scout found the node");
-        let need = {
-            let mut config = scouting(&time, BUDGET_MS);
-            let need = storage_size(&config);
-            // SAFETY: the config is live and let go of once.
-            unsafe { crate::z_config_drop(z_config_move(&mut config)) };
-            need
-        };
-        assert!(need > 0);
-        const PAST: Aligned = Aligned([0xA5; 16]);
-        let held = need.div_ceil(16);
-        let mut around = vec![PAST; held + 2];
-        for round in 0..2 {
-            let storage = &mut around[1..];
-            let scouted = scout_in(scouting(&time, BUDGET_MS), storage, need, keep);
-            assert_eq!(scouted, Z_OK, "round {round}");
-            assert_eq!(found.take(), [id(&NODE)], "round {round}");
-            let past = storage[held - 1].0[(need - 1) % 16 + 1..].iter();
-            assert!(
-                past.chain(&storage[held].0).all(|byte| *byte == 0xA5),
-                "round {round}: nothing past the size answered is written"
-            );
-            storage[..held].fill(Aligned([0; 16]));
-            storage[held - 1].0[(need - 1) % 16 + 1..].fill(0xA5);
-            assert_eq!(around[0], PAST, "round {round}: nor anything before them");
+        // SAFETY: the scout holds nothing past its return.
+        unsafe {
+            lies_in_what_it_was_told(storage_size, |storage, len| {
+                let scouted = scout_in(scouting(&time, BUDGET_MS), storage, len, keep);
+                let expected: &[_] = if scouted == Z_OK { &[id(&NODE)] } else { &[] };
+                assert_eq!(found.take(), expected, "{len} bytes at {storage:?}");
+                scouted
+            });
         }
-        assert_eq!(group.scouts(), 3, "each scout sent a Scout of its own");
+        assert_eq!(group.scouts(), 1 + 16, "a refused scout sent none");
     }
 }

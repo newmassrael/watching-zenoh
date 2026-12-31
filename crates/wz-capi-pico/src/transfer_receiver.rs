@@ -843,8 +843,8 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
         let Some(need) = per_stream.checked_mul(shape.streams) else {
             return Z_EINVAL;
         };
-        if storage.fits(1, need).is_err() {
-            return Z_EINVAL;
+        if len < need {
+            return crate::ffi::short_storage(need, len);
         }
         let clock = match Clock::of(time_base) {
             Ok(clock) => clock,

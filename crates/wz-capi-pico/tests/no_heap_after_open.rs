@@ -1554,11 +1554,13 @@ impl Keyed {
         assert_eq!(
             zext_instance_keyer_from_descriptor_set(
                 &mut keyer,
+                std::ptr::null_mut(),
+                0,
                 INSTANCE_SET.as_ptr(),
                 INSTANCE_SET.len(),
                 INSTANCE_DESCRIPTION.as_ptr(),
                 std::ptr::null(),
-                std::ptr::null_mut(),
+                std::ptr::null_mut()
             ),
             Z_OK,
             "a keyer of the synthetic schema is made"
@@ -1752,26 +1754,26 @@ impl MessagePayload {
     ) -> wz_capi_pico::message_payload::zext_owned_message_payload_t {
         use wz_capi_pico::message_catalog::zext_message_catalog_loan;
         use wz_capi_pico::message_payload::{
-            zext_message_payload_new, zext_message_payload_options_t, zext_owned_message_payload_t,
-            zext_payload_schema_loan,
+            zext_message_payload_new_in, zext_message_payload_options_t,
+            zext_owned_message_payload_t, zext_payload_schema_loan,
         };
         let options = zext_message_payload_options_t {
             struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
-            storage: storage.as_mut_ptr(),
-            storage_len: storage.len(),
             fields: PAYLOAD_FIELDS,
             bytes: PAYLOAD_BYTES,
         };
         let mut payload: zext_owned_message_payload_t = std::mem::zeroed();
         assert_eq!(
-            zext_message_payload_new(
+            zext_message_payload_new_in(
                 &mut payload,
+                storage.as_mut_ptr().cast(),
+                storage.len(),
                 zext_message_catalog_loan(catalog),
                 0,
                 zext_payload_schema_loan(schema),
                 c"syn.noheap.Pose".as_ptr(),
                 &options,
-                std::ptr::null_mut(),
+                std::ptr::null_mut()
             ),
             Z_OK,
             "a payload of the catalog's first message is made"
@@ -1852,9 +1854,8 @@ const SUPERVISED_CELL: usize = 16;
 #[cfg(feature = "e2e-supervision")]
 struct Supervision {
     supervisor: wz_capi_pico::stream_supervision::zext_owned_stream_supervisor_t,
-    /// The table and the value cells, which the supervisor owns until it is dropped.
-    slots: Vec<wz_capi_pico::stream_supervision::zext_stream_slot_t>,
-    values: Vec<u8>,
+    /// Where it lies, the supervisor's until it is dropped.
+    storage: Vec<u8>,
     stream: u32,
 }
 
@@ -1862,21 +1863,25 @@ struct Supervision {
 impl Supervision {
     unsafe fn new() -> Self {
         use wz_capi_pico::stream_supervision::{
-            zext_stream_slot_t, zext_stream_supervisor_add, zext_stream_supervisor_loan_mut,
-            zext_stream_supervisor_new,
+            zext_stream_supervisor_add, zext_stream_supervisor_loan_mut,
+            zext_stream_supervisor_new_in, zext_stream_supervisor_storage_size,
         };
+        let mut len = 0;
+        assert_eq!(
+            zext_stream_supervisor_storage_size(SUPERVISED_STREAMS, SUPERVISED_CELL, &mut len),
+            Z_OK
+        );
         let mut supervision = Self {
             supervisor: std::mem::zeroed(),
-            slots: vec![std::mem::zeroed::<zext_stream_slot_t>(); SUPERVISED_STREAMS],
-            values: vec![0u8; SUPERVISED_STREAMS * SUPERVISED_CELL],
+            storage: vec![0u8; len],
             stream: 0,
         };
         assert_eq!(
-            zext_stream_supervisor_new(
+            zext_stream_supervisor_new_in(
                 &mut supervision.supervisor,
-                supervision.slots.as_mut_ptr(),
-                supervision.slots.len(),
-                supervision.values.as_mut_ptr(),
+                supervision.storage.as_mut_ptr().cast(),
+                supervision.storage.len(),
+                SUPERVISED_STREAMS,
                 SUPERVISED_CELL,
                 0,
                 std::ptr::null(),
@@ -1928,8 +1933,7 @@ impl Supervision {
             zext_stream_supervisor_drop, zext_stream_supervisor_move,
         };
         zext_stream_supervisor_drop(zext_stream_supervisor_move(&mut self.supervisor));
-        drop(self.slots);
-        drop(self.values);
+        drop(self.storage);
     }
 }
 
@@ -1947,7 +1951,7 @@ struct Replay {
 impl Replay {
     unsafe fn new(pair: &Pair) -> Self {
         use wz_capi_pico::replay_publisher::{
-            zext_replay_publisher_new, zext_replay_publisher_storage_size, zext_replay_shape_t,
+            zext_replay_publisher_new_in, zext_replay_publisher_storage_size, zext_replay_shape_t,
         };
         let ke = view(DATA_KEY);
         let mut publisher: z_owned_publisher_t = std::mem::zeroed();
@@ -1981,14 +1985,14 @@ impl Replay {
             time_ms: 0,
         };
         assert_eq!(
-            zext_replay_publisher_new(
+            zext_replay_publisher_new_in(
                 &mut replay.cache,
+                replay.storage.as_mut_ptr().cast(),
+                replay.storage.len(),
                 z_session_loan(pair.dialler()),
                 wz_capi_pico::z_publisher_loan(&replay.publisher),
-                replay.storage.as_mut_ptr(),
-                replay.storage.len(),
                 &shape,
-                std::ptr::null_mut(),
+                std::ptr::null_mut()
             ),
             Z_OK,
             "the replay cache is made"
@@ -8606,7 +8610,7 @@ unsafe fn region_bytes() -> usize {
         .map(|side| {
             assert_eq!(
                 pipe_pair::open_answer(side, in_the_short_region),
-                wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+                wz_capi_pico::result::Z_EINVAL,
                 "the {side:?} session's arena asks more than a short region holds"
             );
             let mut state = zext_session_region_state_t {

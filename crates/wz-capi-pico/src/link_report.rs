@@ -78,9 +78,9 @@ impl core::fmt::Debug for ReportOut {
 #[cfg(feature = "link-report")]
 impl ReportOut {
     /// The program's report at `at`, of a get or a write, read under the size rule: its codes,
-    /// `ZEXT_ERR_UNSUPPORTED` for a reserved byte set or a way of noting groups this library does
-    /// not name, and `Z_EINVAL` for a NULL array with room, with nothing written. One taken counts
-    /// nothing yet.
+    /// `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, and `Z_EINVAL` for a value that names no way of
+    /// noting groups and for a NULL array with room, with nothing written. One taken counts nothing
+    /// yet.
     ///
     /// # Safety
     /// `at` points at a report of its `struct_size`, and its `entries` at `capacity` entries,
@@ -98,7 +98,7 @@ impl ReportOut {
         let by_member = match read.group_entries {
             ZEXT_GROUP_ENTRIES_ONCE => false,
             ZEXT_GROUP_ENTRIES_PER_MEMBER => true,
-            _ => return Err(crate::result::ZEXT_ERR_UNSUPPORTED),
+            _ => return Err(crate::result::Z_EINVAL),
         };
         if read.entries.is_null() && read.capacity != 0 {
             return Err(crate::result::Z_EINVAL);
@@ -588,8 +588,8 @@ mod tests {
 
     /// A report says how it notes a group: once where it states nothing, a program's built before
     /// the member among them, whose struct ends where the member begins, and once for each member
-    /// where it states so. A way this library does not name, and a reserved byte past it, are
-    /// refused. Turned red by a report whose base takes the member in (the short struct refused),
+    /// where it states so. A value that names no way is `Z_EINVAL`, and a reserved byte past it
+    /// `ZEXT_ERR_UNSUPPORTED`. Turned red by a report whose base takes the member in (the short struct refused),
     /// a member read as another, or an unnamed way taken.
     #[test]
     fn a_report_says_whether_a_group_is_noted_once_for_each_member() {

@@ -55,6 +55,38 @@ where
     body()
 }
 
+/// Write a storage's `size` to `out` (rule E4), 0 on every error: `Z_OK`; `Z_ERR_NULL` for a null
+/// `out`; the code of a storage that has none; `Z_ERR_SYSTEM_OUT_OF_MEMORY` for no size, a size past
+/// the address space.
+///
+/// # Safety
+/// `out` is null or writable.
+// Which library names it is its doors' choice.
+#[allow(dead_code)]
+pub(crate) unsafe fn size_into(out: *mut usize, size: Result<Option<usize>, ZResult>) -> ZResult {
+    if out.is_null() {
+        return crate::result::Z_ERR_NULL;
+    }
+    let (value, code) = match size {
+        Ok(Some(size)) => (size, crate::result::Z_OK),
+        Ok(None) => (0, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
+        Err(code) => (0, code),
+    };
+    // SAFETY: the caller's.
+    unsafe { out.write(value) };
+    code
+}
+
+/// `Z_EINVAL`, the answer of an export over `len` bytes of the program's of which it takes `need`. The
+/// core's library tells the two to the thread's record of why a call failed, where it keeps one.
+// Which library names it is its doors' choice.
+#[allow(dead_code)]
+#[inline(always)]
+pub(crate) fn short_storage(need: usize, len: usize) -> ZResult {
+    let _ = (need, len);
+    crate::result::Z_EINVAL
+}
+
 /// A raw C pointer the caller has asserted is safe to move across threads.
 ///
 /// Used for a subscriber callback's `context`: pico's contract is that the
@@ -98,5 +130,25 @@ mod tests {
         assert_eq!(runs, 2);
         assert_eq!(guarded(|| crate::result::Z_OK), crate::result::Z_OK);
         assert_eq!(guarded(|| 3), 3);
+    }
+
+    /// A size call answers the size, or 0 with the code of why there is none, and names a null
+    /// `out` before either. Turned red by a refusal that leaves what `out` held, or a null written.
+    #[test]
+    fn a_size_is_written_and_none_is_zero_with_its_code() {
+        use crate::result::{Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
+        for (size, code, written) in [
+            (Ok(Some(7)), Z_OK, 7),
+            (Ok(None), Z_ERR_SYSTEM_OUT_OF_MEMORY, 0),
+            (Err(Z_EINVAL), Z_EINVAL, 0),
+        ] {
+            let mut out = usize::MAX;
+            // SAFETY: a writable count, or null.
+            unsafe {
+                assert_eq!(size_into(&mut out, size), code);
+                assert_eq!(size_into(core::ptr::null_mut(), size), Z_ERR_NULL);
+            }
+            assert_eq!(out, written);
+        }
     }
 }

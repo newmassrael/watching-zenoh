@@ -4799,12 +4799,12 @@ mod models {
                 assert_eq!(zext_replay_publisher_storage_size(&shape, &mut size), Z_OK);
                 storage.resize(size, 0);
                 let mut cache: zext_owned_replay_publisher_t = std::mem::zeroed();
-                let made = zext_replay_publisher_new(
+                let made = zext_replay_publisher_new_in(
                     &mut cache,
+                    storage.as_mut_ptr().cast(),
+                    storage.len(),
                     z_session_loan(session),
                     z_publisher_loan(publisher),
-                    storage.as_mut_ptr(),
-                    storage.len(),
                     &shape,
                     std::ptr::null_mut(),
                 );

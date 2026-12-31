@@ -369,7 +369,7 @@ zext_config_apply_file(z_loaned_config_t *config, const char *path);
  * revision @abi-revision(zext-final-form).
  *
  * ORDER. The process's first such machine takes the limits: the first call
- * of a zext_supervision_* function, zext_stream_supervisor_new,
+ * of a zext_supervision_* function, zext_stream_supervisor_new_in,
  * zext_message_catalog_new, zext_e2e_receiver_new or a function that makes an
  * instance keyer, and, with the event-ring or the clock-source capability,
  * the process's first object (z_config_default or any other), which lays the
@@ -403,7 +403,8 @@ zext_runtime_limits_apply_document(const char *json5);
  * config is lent and stays as it was. flags is 0 or ZEXT_OPEN_TABLE_BOUND: what
  * the table asks is the config's to say.
  *
- * Z_OK; ZEXT_ERR_NULL for a NULL argument; Z_EINVAL for a flag it does not take;
+ * Z_OK; ZEXT_ERR_NULL for a NULL argument; Z_EINVAL for a flag only a table's own
+ * head holds; ZEXT_ERR_UNSUPPORTED for a bit no ZEXT_OPEN_TABLE_* names;
  * ZEXT_ERR_CONFIG_INVALID_VALUE for a config that states a secret, the log naming
  * its key and never its value; the code z_open refuses the config with. What only
  * the device brings is judged at the open alone: the whole of a config that names
