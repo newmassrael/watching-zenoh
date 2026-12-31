@@ -329,8 +329,9 @@ mod searches {
     fn a_droppable_put_never_stands_in_line_where_its_queue_drops_at_once() {
         /// What the put waits at most, so that one that waits ends its run.
         const WAIT_US: u64 = 5_000;
+        let mut waited = Vec::new();
         for drop in [HeldPublishDrop::HeldFaces, HeldPublishDrop::EveryFace] {
-            let (mut sent, mut dropped, mut waited) = (0, 0, Vec::new());
+            let (mut sent, mut dropped) = (0, 0);
             for points in 0.. {
                 let (stood, heard, held, behind) = in_one_order(move |sim| {
                     let world = Linked::up_under(sim, 1, drop, |queue| {
@@ -361,19 +362,18 @@ mod searches {
                 sent += heard;
                 dropped += 1 - heard;
                 if behind != 0 {
-                    waited.push((points, held));
+                    waited.push((drop, points, held));
                 }
             }
             assert!(
                 sent > 0 && dropped > 0,
                 "CONTROL: {sent} sent, {dropped} dropped"
             );
-            assert!(
-                waited.is_empty(),
-                "{drop:?}: stood in line where it stood back after (points, places found held): \
-                 {waited:?}"
-            );
         }
+        assert!(
+            waited.is_empty(),
+            "stood in line where it stood back after (points, places found held): {waited:?}"
+        );
     }
 
     /// A droppable put beside a send that finds one of two links full and waits there for its room is
