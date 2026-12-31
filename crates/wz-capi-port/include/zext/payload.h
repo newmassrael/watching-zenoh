@@ -372,18 +372,14 @@ ZEXT_API bool ZEXT_CALL
 zext_internal_payload_schema_check(const zext_owned_payload_schema_t *this_);
 #endif
 
-/* How a payload is made: storage_len bytes at storage (NULL when the size is
- * 0), at least what zext_message_payload_storage_size gives, the
- * program's and untouched until the payload is dropped. */
+/* How a payload is made: how much its storage holds. */
 typedef struct zext_message_payload_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-  uint8_t *storage;
-  size_t storage_len;
   size_t fields; /* values held at once */
   size_t bytes;  /* bytes of strings, bytes and kept fields held at once */
 } zext_message_payload_options_t;
 
-/* No storage, no value and no byte. */
+/* No value and no byte. */
 #if defined(ZEXT_FEATURE_MESSAGE_PAYLOAD) && ZEXT_FEATURE_MESSAGE_PAYLOAD == 1
 ZEXT_API void ZEXT_CALL
 zext_message_payload_options_default(zext_message_payload_options_t *this_);
@@ -397,16 +393,18 @@ ZEXT_API z_result_t ZEXT_CALL zext_message_payload_storage_size(size_t fields,
                                                                 size_t *out);
 
 /* An empty payload of message index of catalog, of the message type named
- * message in schema, keeping its values in the storage options gives. Z_OK;
- * Z_EINVAL for a message the catalog has not;
- * ZEXT_ERR_CONFIG_INVALID_VALUE for a name the schema has no message of, a
- * storage shorter than zext_message_payload_storage_size gives or a size
- * that overflows, refusal saying why; Z_EINVAL for a name that is not UTF-8;
- * ZEXT_ERR_NULL for a NULL argument or a NULL storage of a size;
- * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for the payload. this_
- * holds the null state on every error. */
-ZEXT_API z_result_t ZEXT_CALL zext_message_payload_new(
-    zext_owned_message_payload_t *this_,
+ * message in schema, keeping its values in the len bytes at storage, which may
+ * start at any address and hold anything, and are the program's again once the
+ * payload is dropped; storage may be NULL where the size is 0. options says how
+ * much it holds. Z_OK; Z_EINVAL for a message the catalog has not, a name that
+ * is not UTF-8, or a len short of what zext_message_payload_storage_size
+ * answers for options; ZEXT_ERR_CONFIG_INVALID_VALUE for a name the schema has
+ * no message of, refusal saying why; ZEXT_ERR_NULL for a NULL argument or a
+ * NULL storage of a size; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no
+ * room for the payload. this_ holds the null state on every error.
+ * Since revision @abi-revision(payload-storage-first). */
+ZEXT_API z_result_t ZEXT_CALL zext_message_payload_new_in(
+    zext_owned_message_payload_t *this_, void *storage, size_t len,
     const zext_loaned_message_catalog_t *catalog, size_t index,
     const zext_loaned_payload_schema_t *schema, const char *message,
     const zext_message_payload_options_t *options, z_owned_string_t *refusal);
@@ -597,8 +595,8 @@ typedef void (ZEXT_CALL *zext_pfn_message_payload_options_default_t)(
     zext_message_payload_options_t *this_);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_storage_size_t)(
     size_t fields, size_t bytes, size_t *out);
-typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_new_t)(
-    zext_owned_message_payload_t *this_,
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_new_in_t)(
+    zext_owned_message_payload_t *this_, void *storage, size_t len,
     const zext_loaned_message_catalog_t *catalog, size_t index,
     const zext_loaned_payload_schema_t *schema, const char *message,
     const zext_message_payload_options_t *options, z_owned_string_t *refusal);

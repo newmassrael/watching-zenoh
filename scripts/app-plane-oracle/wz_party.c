@@ -806,8 +806,8 @@ static int role_serve(const z_loaned_session_t *session, const char *key) {
     }
     zext_owned_replay_publisher_t cache;
     z_owned_string_t reason;
-    rc = zext_replay_publisher_new(&cache, session, z_publisher_loan(&publisher), storage, storage_len, &shape,
-                                     &reason);
+    rc = zext_replay_publisher_new_in(&cache, storage, storage_len, session, z_publisher_loan(&publisher), &shape,
+                                      &reason);
     if (rc != Z_OK) {
         z_undeclare_publisher(z_publisher_move(&publisher));
         return refused("replay publisher", rc, &reason);

@@ -49,7 +49,7 @@ use wz_capi_pico::e2e_receiver::{
 use wz_capi_pico::e2e_verdict::{ZEXT_E2E_FIRST, ZEXT_E2E_OK};
 use wz_capi_pico::replay_publisher::*;
 use wz_capi_pico::replay_subscriber::*;
-use wz_capi_pico::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE};
+use wz_capi_pico::result::Z_EINVAL;
 use wz_capi_pico::{
     z_config_default, z_declare_publisher, z_owned_config_t, z_owned_publisher_t, z_publisher_loan,
     z_publisher_move, z_session_loan, z_undeclare_publisher, z_view_keyexpr_from_str,
@@ -202,14 +202,14 @@ impl Peer {
         let mut storage = vec![0u8; size];
         let mut cache: zext_owned_replay_publisher_t = std::mem::zeroed();
         assert_eq!(
-            zext_replay_publisher_new(
+            zext_replay_publisher_new_in(
                 &mut cache,
+                storage.as_mut_ptr().cast(),
+                storage.len(),
                 z_session_loan(&*session),
                 z_publisher_loan(&publisher),
-                storage.as_mut_ptr(),
-                storage.len(),
                 &shape,
-                std::ptr::null_mut(),
+                std::ptr::null_mut()
             ),
             Z_OK
         );
@@ -627,16 +627,16 @@ fn the_publisher_doors_refuse_by_name() {
         let mut short = vec![0u8; size - 1];
         let mut refused: zext_owned_replay_publisher_t = std::mem::zeroed();
         assert_eq!(
-            zext_replay_publisher_new(
+            zext_replay_publisher_new_in(
                 &mut refused,
+                short.as_mut_ptr().cast(),
+                short.len(),
                 z_session_loan(&*peer.session),
                 z_publisher_loan(&peer.publisher),
-                short.as_mut_ptr(),
-                short.len(),
                 &shape,
-                std::ptr::null_mut(),
+                std::ptr::null_mut()
             ),
-            Z_ERR_CONFIG_INVALID_VALUE
+            Z_EINVAL
         );
         assert!(!zext_internal_replay_publisher_check(&refused));
 

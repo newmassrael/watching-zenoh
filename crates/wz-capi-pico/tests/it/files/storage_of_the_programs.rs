@@ -36,7 +36,11 @@ use wz_capi_pico::entropy::{
     zext_config_set_entropy, zext_entropy_drop, zext_entropy_loan, zext_entropy_move,
     zext_entropy_new_in, zext_entropy_storage_size, zext_entropy_t, zext_owned_entropy_t,
 };
-#[cfg(any(feature = "advanced-lent-storage", feature = "e2e-supervision"))]
+#[cfg(any(
+    feature = "advanced-lent-storage",
+    feature = "e2e-supervision",
+    feature = "replay-cache"
+))]
 use wz_capi_pico::result::Z_EINVAL;
 use wz_capi_pico::time_base::{
     zext_config_set_time_base, zext_loaned_time_base_t, zext_owned_time_base_t,
@@ -970,6 +974,76 @@ fn a_historys_bytes_start_anywhere_and_are_free_from_their_release() {
             assert_eq!(releases.load(Ordering::SeqCst), 1, "answered {declared}");
             declared
         });
+    }
+    drop_session(session);
+}
+
+/// A replay cache starts at any address, keeps its frames there, and gives the program's bytes back at
+/// its drop. Turned red by a cache that reads its storage after its drop or writes past it, or one
+/// that takes a byte fewer than it said.
+#[cfg(feature = "replay-cache")]
+#[test]
+fn a_replay_caches_bytes_start_anywhere_and_are_free_after_its_drop() {
+    use wz_capi_pico::replay_publisher::{
+        zext_owned_replay_publisher_t, zext_replay_publisher_drop, zext_replay_publisher_loan,
+        zext_replay_publisher_move, zext_replay_publisher_new_in, zext_replay_publisher_record,
+        zext_replay_publisher_storage_size, zext_replay_shape_t,
+    };
+    use wz_capi_pico::{
+        z_declare_publisher, z_owned_publisher_t, z_publisher_loan, z_publisher_move,
+        z_session_loan, z_undeclare_publisher, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+        z_view_keyexpr_t,
+    };
+    use wz_host_test_support::program_storage::lies_in_what_it_was_told;
+    const SHAPE: zext_replay_shape_t = zext_replay_shape_t {
+        struct_size: core::mem::size_of::<zext_replay_shape_t>(),
+        frame_max: 5,
+        depth: 2,
+        instances: 1,
+    };
+    unsafe extern "C" fn cached(out: *mut usize) -> ZResult {
+        // SAFETY: the storage's own count.
+        unsafe { zext_replay_publisher_storage_size(&SHAPE, out) }
+    }
+    let _program = crate::programs::admit();
+    let supplied = Supplied::new(true);
+    let session = supplied.session();
+    // SAFETY: a live session, values of this frame, and a cache dropped before each call answers.
+    unsafe {
+        let mut key: z_view_keyexpr_t = core::mem::zeroed();
+        let named = z_view_keyexpr_from_str(&mut key, c"demo/storage/cache".as_ptr());
+        assert_eq!(named, Z_OK);
+        let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+        let on = z_session_loan(&session);
+        let key = z_view_keyexpr_loan(&key);
+        let declared = z_declare_publisher(on, &mut publisher, key, core::ptr::null());
+        assert_eq!(declared, Z_OK);
+        lies_in_what_it_was_told(cached, Z_EINVAL, |bytes, len| {
+            let mut cache: zext_owned_replay_publisher_t = core::mem::zeroed();
+            let made = zext_replay_publisher_new_in(
+                &mut cache,
+                bytes,
+                len,
+                on,
+                z_publisher_loan(&publisher),
+                &SHAPE,
+                core::ptr::null_mut(),
+            );
+            if made != Z_OK {
+                return made;
+            }
+            for at in 0..3 {
+                let loan = zext_replay_publisher_loan(&cache);
+                let recorded = zext_replay_publisher_record(loan, 0, at, b"frame".as_ptr(), 5);
+                assert_eq!(recorded, Z_OK);
+            }
+            zext_replay_publisher_drop(zext_replay_publisher_move(&mut cache));
+            made
+        });
+        assert_eq!(
+            z_undeclare_publisher(z_publisher_move(&mut publisher)),
+            Z_OK
+        );
     }
     drop_session(session);
 }

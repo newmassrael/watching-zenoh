@@ -250,14 +250,13 @@ int main(int argc, char **argv) {
     zext_internal_replay_publisher_null(&cache);
     if (storage != NULL) {
         zext_owned_replay_publisher_t short_cache;
-        rc = zext_replay_publisher_new(&short_cache, z_session_loan(&pub_session), z_publisher_loan(&publisher),
-                                         storage, storage_len - 1, &shape, &refusal);
-        CHECK(rc == _Z_ERR_CONFIG_INVALID_VALUE, "a cache over storage one byte short was not refused (rc %d)",
-              (int)rc);
-        CHECK(drop_refusal(&refusal), "the refused cache wrote no refusal");
+        rc = zext_replay_publisher_new_in(&short_cache, storage, storage_len - 1, z_session_loan(&pub_session),
+                                          z_publisher_loan(&publisher), &shape, &refusal);
+        CHECK(rc == Z_EINVAL, "a cache over storage one byte short was not refused (rc %d)", (int)rc);
+        CHECK(!drop_refusal(&refusal), "the code says it, and no refusal is written");
         zext_replay_publisher_drop(zext_replay_publisher_move(&short_cache));
-        rc = zext_replay_publisher_new(&cache, z_session_loan(&pub_session), z_publisher_loan(&publisher), storage,
-                                         storage_len, &shape, &refusal);
+        rc = zext_replay_publisher_new_in(&cache, storage, storage_len, z_session_loan(&pub_session),
+                                          z_publisher_loan(&publisher), &shape, &refusal);
         drop_refusal(&refusal);
         CHECK(rc == Z_OK, "the cache was refused (rc %d)", (int)rc);
     }

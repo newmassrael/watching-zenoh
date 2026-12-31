@@ -19,6 +19,7 @@ const SET: u8 = 0xA5;
 const LINE: usize = 16;
 
 /// Storage of the program's for one object at a time.
+#[derive(Debug)]
 pub struct ProgramStorage {
     memory: NonNull<u8>,
     /// How far into the memory the storage starts.

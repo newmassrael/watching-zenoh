@@ -21,7 +21,7 @@
 //!
 //! # Storage, session and publisher
 //!
-//! The rings are the program's byte area, `zext_replay_publisher_storage_size` long, which the
+//! The rings are the program's storage, as long as `zext_replay_publisher_storage_size` answers, which the
 //! cache writes when it is made and owns until it is dropped. Past the rings the same area holds
 //! what the answers under way need, so an answer allocates nothing: the frames the rings gave up
 //! before an answer sent them, the room its next frame is copied into, and the one the held sends
@@ -107,7 +107,7 @@ use crate::ext_interface::{
     ZEXT_AFTER_ANSWER_OVER, ZEXT_AFTER_ANSWER_OVER_SHORT, ZEXT_AFTER_ANSWER_PUTS,
     ZEXT_AFTER_ANSWER_ROOM,
 };
-use crate::ffi::{guard_val, guarded};
+use crate::ffi::{guard_val, guarded, size_into};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::piece_put::PiecePuts;
@@ -802,17 +802,16 @@ fn shape_of(shape: &zext_replay_shape_t) -> Shape {
     }
 }
 
-/// The text of a refusal to make a cache.
-fn create_text(refusal: CreateRefused) -> &'static CStr {
-    match refusal {
+/// The text of a refusal to make a cache of a shape; `None` for storage short of it, which its own
+/// code says.
+fn create_text(refusal: CreateRefused) -> Option<&'static CStr> {
+    Some(match refusal {
         CreateRefused::DepthOutOfRange => c"depth: 1 to the session's REPLAY_DEPTH_MAX",
         CreateRefused::NoInstance => c"instances: at least 1",
         CreateRefused::FrameMaxOutOfRange => c"frame_max: at least 1 and below 2^32 - 1",
         CreateRefused::TooLarge => c"the shape's storage does not fit the address space",
-        CreateRefused::StorageShort => {
-            c"storage: shorter than zext_replay_publisher_storage_size gives"
-        }
-    }
+        CreateRefused::StorageShort => return None,
+    })
 }
 
 /// The code of a refusal to record.
@@ -1388,7 +1387,7 @@ impl Shared {
 
     /// Another share of the state.
     fn share(&self) -> Counted<Self> {
-        // SAFETY: the node's context is the place of the state (`zext_replay_publisher_new`), which
+        // SAFETY: the node's context is the place of the state (`zext_replay_publisher_new_in`), which
         // nothing writes after; and whoever borrows the state holds a share of it.
         unsafe {
             let state = (*self.after.get()).context.cast::<Self>();
@@ -1798,52 +1797,42 @@ pub unsafe extern "C" fn zext_replay_publisher_storage_size(
     out: *mut usize,
 ) -> ZResult {
     guarded(|| {
-        if out.is_null() {
-            return Z_ERR_NULL;
-        }
-        *out = 0;
-        let shape = match crate::sized_in::read_in(shape) {
-            Ok(shape) => shape_of(&shape),
-            Err(code) => return code,
-        };
-        if shape.depth == 0 || shape.instances == 0 || shape.frame_max == 0 {
-            return Z_EINVAL;
-        }
-        match storage_bytes_of(&shape) {
-            Some(bytes) => {
-                *out = bytes;
-                Z_OK
+        let size = crate::sized_in::read_in(shape).and_then(|shape| {
+            let shape = shape_of(&shape);
+            if shape.depth == 0 || shape.instances == 0 || shape.frame_max == 0 {
+                return Err(Z_EINVAL);
             }
-            None => Z_ERR_SYSTEM_OUT_OF_MEMORY,
-        }
+            Ok(storage_bytes_of(&shape))
+        });
+        size_into(out, size)
     })
 }
 
-/// A replay cache of `shape` over the program's `storage`, made on `session` (whose policies and
+/// A replay cache of `shape` in the `len` bytes at `storage`, made on `session` (whose policies and
 /// `REPLAY_DEPTH_MAX` it reads, once) and putting the message on `publisher`. It records and
 /// answers nothing until the program records a frame and serves.
 ///
 /// `this_` holds the gravestone on every error. `refusal` may be null; when it is not, it holds the
-/// gravestone on success and the reason on `_Z_ERR_CONFIG_INVALID_VALUE`.
+/// reason on `_Z_ERR_CONFIG_INVALID_VALUE` and the gravestone otherwise.
 ///
 /// Returns `Z_ERR_NULL` for a null `this_`, session, publisher, shape or storage;
 /// `Z_ERR_SESSION_CLOSED` for a closed session; `_Z_ERR_CONFIG_INVALID_VALUE` for a shape out of
-/// range (a depth past the session's `REPLAY_DEPTH_MAX` among them) or storage shorter than
-/// `zext_replay_publisher_storage_size`; `ZEXT_ERR_UNSUPPORTED` for a session whose replay
-/// policy has a value this door does not know (a core of a later extension interface);
+/// range (a depth past the session's `REPLAY_DEPTH_MAX` among them); `Z_EINVAL` for a `len` short of
+/// what `zext_replay_publisher_storage_size` answers; `ZEXT_ERR_UNSUPPORTED` for a session whose
+/// replay policy has a value this door does not know (a core of a later extension interface);
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the cache; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is writable; `session` and `publisher` are null or loans of this library, kept until
-/// the cache is dropped; `storage` is writable for `storage_len` bytes, left to the cache until it
+/// the cache is dropped; `storage` is null or writable for `len` bytes, left to the cache until it
 /// is dropped; `shape` is null or valid; `refusal` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_replay_publisher_new(
+pub unsafe extern "C" fn zext_replay_publisher_new_in(
     this_: *mut zext_owned_replay_publisher_t,
+    storage: *mut c_void,
+    len: usize,
     session: *const z_loaned_session_t,
     publisher: *const z_loaned_publisher_t,
-    storage: *mut u8,
-    storage_len: usize,
     shape: *const zext_replay_shape_t,
     refusal: *mut z_owned_string_t,
 ) -> ZResult {
@@ -1856,7 +1845,7 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
         if publisher.is_null() || shape.is_null() {
             return Z_ERR_NULL;
         }
-        let Some(mut storage) = Lent::new(storage.cast(), storage_len) else {
+        let Some(mut storage) = Lent::new(storage, len) else {
             return Z_ERR_NULL;
         };
         let facts = match session_facts(session) {
@@ -1877,7 +1866,7 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
         // The cache's part, and the rooms of two frames behind it.
         let mut parts = || {
             let links = beside_of(&shape)?.links;
-            let total = storage_bytes_of(&shape).filter(|&total| total <= storage_len)?;
+            let total = storage_bytes_of(&shape).filter(|&total| total <= len)?;
             let rooms = shape.frame_max.checked_mul(2)?;
             let cache = storage.split(total.checked_sub(rooms)?)?;
             let answer = storage.split(shape.frame_max)?;
@@ -1892,18 +1881,18 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
                 ReplayPublisher::new(cache, shape, depth_max, policy.serve_holds_sends)
                     .map(|cache| (links, cache, answer, release))
             }
-            // Storage short of what the shape takes, or a shape whose size overflows:
-            // the reason is the one the cache gives over no storage, which names a fault of the
-            // shape first and writes nothing.
-            _ => match ReplayPublisher::new(&mut [], shape, depth_max, policy.serve_holds_sends) {
-                Err(why) => Err(why),
-                Ok(_) => Err(CreateRefused::StorageShort),
-            },
+            // Storage short of what the shape takes, or a shape whose size overflows: what the cache
+            // says over no storage, which names a fault of the shape first and writes nothing.
+            None => ReplayPublisher::new(&mut [], shape, depth_max, policy.serve_holds_sends)
+                .and(Err(CreateRefused::StorageShort)),
         };
         let (links, cache, answer, release) = match made {
             Ok(made) => made,
             Err(why) => {
-                tell_refusal(refusal, create_text(why));
+                let Some(text) = create_text(why) else {
+                    return Z_EINVAL;
+                };
+                tell_refusal(refusal, text);
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
@@ -2753,14 +2742,14 @@ mod tests {
                 let mut storage = alloc::vec![0u8; size];
                 let mut cache = zext_owned_replay_publisher_t::null_value();
                 assert_eq!(
-                    zext_replay_publisher_new(
+                    zext_replay_publisher_new_in(
                         &mut cache,
+                        storage.as_mut_ptr().cast(),
+                        storage.len(),
                         loan,
                         z_publisher_loan(&publisher),
-                        storage.as_mut_ptr(),
-                        storage.len(),
                         &shape,
-                        core::ptr::null_mut(),
+                        core::ptr::null_mut()
                     ),
                     Z_OK
                 );
@@ -2971,12 +2960,12 @@ mod tests {
                 let mut storage = alloc::vec![0u8; size];
                 let mut cache = zext_owned_replay_publisher_t::null_value();
                 let mut make = |cache: &mut zext_owned_replay_publisher_t| {
-                    zext_replay_publisher_new(
+                    zext_replay_publisher_new_in(
                         cache,
+                        storage.as_mut_ptr().cast(),
+                        storage.len(),
                         z_session_loan(served.session.place()),
                         z_publisher_loan(&served.publisher),
-                        storage.as_mut_ptr(),
-                        storage.len(),
                         &shape,
                         core::ptr::null_mut(),
                     )
@@ -3343,12 +3332,12 @@ mod tests {
                 assert_eq!(sized, Z_OK);
                 let mut storage = alloc::vec![0u8; size];
                 let mut cache = zext_owned_replay_publisher_t::null_value();
-                let made = zext_replay_publisher_new(
+                let made = zext_replay_publisher_new_in(
                     &mut cache,
+                    storage.as_mut_ptr().cast(),
+                    storage.len(),
                     session,
                     z_publisher_loan(&publisher),
-                    storage.as_mut_ptr(),
-                    storage.len(),
                     &shape,
                     core::ptr::null_mut(),
                 );
@@ -3935,14 +3924,14 @@ mod tests {
                 handle: core::ptr::addr_of_mut!(stale).cast::<c_void>(),
             };
             assert_eq!(
-                zext_replay_publisher_new(
+                zext_replay_publisher_new_in(
                     &mut this,
-                    core::ptr::null(),
-                    core::ptr::null(),
-                    storage.as_mut_ptr(),
+                    storage.as_mut_ptr().cast(),
                     storage.len(),
+                    core::ptr::null(),
+                    core::ptr::null(),
                     &shape,
-                    core::ptr::null_mut(),
+                    core::ptr::null_mut()
                 ),
                 Z_ERR_NULL
             );

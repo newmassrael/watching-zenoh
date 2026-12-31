@@ -863,6 +863,7 @@ mod additional {
     #[test]
     fn a_full_heap_does_not_refuse_the_doors_of_a_payload() {
         use crate::{message_catalog::*, message_payload::*};
+        use wz_host_test_support::program_storage::ProgramStorage;
         let set = compiled::set();
         let null = core::ptr::null_mut();
         // SAFETY: every pointer is null, a C string or a local of this frame that outlives what is
@@ -873,17 +874,19 @@ mod additional {
             let read =
                 zext_payload_schema_from_descriptor_set(&mut schema, set.as_ptr(), set.len(), null);
             assert_eq!(read, Z_OK);
-            let mut storage = [0u64; 64];
+            let mut len = 0;
+            assert_eq!(zext_message_payload_storage_size(4, 32, &mut len), Z_OK);
+            let storage = ProgramStorage::holding(len, 1);
             let options = zext_message_payload_options_t {
-                storage: storage.as_mut_ptr().cast::<u8>(),
-                storage_len: core::mem::size_of_val(&storage),
                 fields: 4,
                 bytes: 32,
                 ..zext_message_payload_options_t::default()
             };
             let make = |this: &mut zext_owned_message_payload_t, message: &CStr| {
-                zext_message_payload_new(
+                zext_message_payload_new_in(
                     this,
+                    storage.at(),
+                    storage.bytes(),
                     zext_message_catalog_loan(&catalog),
                     0,
                     zext_payload_schema_loan(&schema),

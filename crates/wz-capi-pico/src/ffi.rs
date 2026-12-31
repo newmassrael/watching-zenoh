@@ -31,7 +31,11 @@ pub(crate) use boundary::{catch, guard_val, SendPtr};
     feature = "app-transport",
     feature = "e2e-supervision",
     feature = "entropy-source",
-    feature = "time-base"
+    feature = "time-base",
+    all(
+        not(wz_additional_apart),
+        any(feature = "message-payload", feature = "replay-cache")
+    )
 ))]
 pub(crate) use boundary::size_into;
 

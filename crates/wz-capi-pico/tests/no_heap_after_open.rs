@@ -1752,26 +1752,26 @@ impl MessagePayload {
     ) -> wz_capi_pico::message_payload::zext_owned_message_payload_t {
         use wz_capi_pico::message_catalog::zext_message_catalog_loan;
         use wz_capi_pico::message_payload::{
-            zext_message_payload_new, zext_message_payload_options_t, zext_owned_message_payload_t,
-            zext_payload_schema_loan,
+            zext_message_payload_new_in, zext_message_payload_options_t,
+            zext_owned_message_payload_t, zext_payload_schema_loan,
         };
         let options = zext_message_payload_options_t {
             struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
-            storage: storage.as_mut_ptr(),
-            storage_len: storage.len(),
             fields: PAYLOAD_FIELDS,
             bytes: PAYLOAD_BYTES,
         };
         let mut payload: zext_owned_message_payload_t = std::mem::zeroed();
         assert_eq!(
-            zext_message_payload_new(
+            zext_message_payload_new_in(
                 &mut payload,
+                storage.as_mut_ptr().cast(),
+                storage.len(),
                 zext_message_catalog_loan(catalog),
                 0,
                 zext_payload_schema_loan(schema),
                 c"syn.noheap.Pose".as_ptr(),
                 &options,
-                std::ptr::null_mut(),
+                std::ptr::null_mut()
             ),
             Z_OK,
             "a payload of the catalog's first message is made"
@@ -1949,7 +1949,7 @@ struct Replay {
 impl Replay {
     unsafe fn new(pair: &Pair) -> Self {
         use wz_capi_pico::replay_publisher::{
-            zext_replay_publisher_new, zext_replay_publisher_storage_size, zext_replay_shape_t,
+            zext_replay_publisher_new_in, zext_replay_publisher_storage_size, zext_replay_shape_t,
         };
         let ke = view(DATA_KEY);
         let mut publisher: z_owned_publisher_t = std::mem::zeroed();
@@ -1983,14 +1983,14 @@ impl Replay {
             time_ms: 0,
         };
         assert_eq!(
-            zext_replay_publisher_new(
+            zext_replay_publisher_new_in(
                 &mut replay.cache,
+                replay.storage.as_mut_ptr().cast(),
+                replay.storage.len(),
                 z_session_loan(pair.dialler()),
                 wz_capi_pico::z_publisher_loan(&replay.publisher),
-                replay.storage.as_mut_ptr(),
-                replay.storage.len(),
                 &shape,
-                std::ptr::null_mut(),
+                std::ptr::null_mut()
             ),
             Z_OK,
             "the replay cache is made"

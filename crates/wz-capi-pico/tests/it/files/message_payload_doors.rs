@@ -16,7 +16,7 @@
 
 #![cfg(feature = "message-payload")]
 
-use std::ffi::{CStr, CString};
+use std::ffi::{c_void, CStr, CString};
 use std::ops::{Deref, DerefMut};
 
 use wz_app_frame::message_payload::Refusal;
@@ -33,6 +33,7 @@ use wz_capi_pico::{
     z_internal_string_check, z_owned_string_t, z_string_data, z_string_drop, z_string_len,
     z_string_loan, z_string_move,
 };
+use wz_host_test_support::program_storage::{lies_in_what_it_was_told, ProgramStorage};
 
 /// What a call refused for `why` tells: the rule, by the sentence it has of its own, with the path
 /// and the values of the call left out.
@@ -118,7 +119,7 @@ const BYTES: usize = 256;
 #[derive(Debug)]
 struct Made {
     payload: Owned,
-    _storage: Vec<u8>,
+    _storage: ProgramStorage,
 }
 
 impl Deref for Made {
@@ -241,22 +242,23 @@ fn payload_holding(
     fields: usize,
     bytes: usize,
 ) -> Result<Made, (ZResult, String)> {
-    let mut storage = vec![0u8; storage_size(fields, bytes).expect("a storage size")];
+    let storage = ProgramStorage::holding(storage_size(fields, bytes).expect("a storage size"), 1);
     let options = zext_message_payload_options_t {
         struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
-        storage: storage.as_mut_ptr(),
-        storage_len: storage.len(),
         fields,
         bytes,
     };
-    made_with(catalog, index, schema, message, &options).map(|payload| Made {
+    let lent = (storage.at(), storage.bytes());
+    made_with(lent, catalog, index, schema, message, &options).map(|payload| Made {
         payload,
         _storage: storage,
     })
 }
 
-/// The payload `zext_message_payload_new` makes under `options`, or the code and the reason.
+/// The payload `zext_message_payload_new_in` makes in the storage `lent` under `options`, or the code
+/// and the reason.
 fn made_with(
+    lent: (*mut c_void, usize),
     catalog: &zext_owned_message_catalog_t,
     index: usize,
     schema: &zext_owned_payload_schema_t,
@@ -267,8 +269,10 @@ fn made_with(
     unsafe {
         let mut this: Owned = std::mem::zeroed();
         let mut refusal: z_owned_string_t = std::mem::zeroed();
-        let rc = zext_message_payload_new(
+        let rc = zext_message_payload_new_in(
             &mut this,
+            lent.0,
+            lent.1,
             zext_message_catalog_loan(catalog),
             index,
             zext_payload_schema_loan(schema),
@@ -511,8 +515,10 @@ fn a_schema_or_a_payload_that_cannot_be_made_is_refused_by_code() {
     unsafe {
         let mut this: Owned = std::mem::zeroed();
         assert_eq!(
-            zext_message_payload_new(
+            zext_message_payload_new_in(
                 &mut this,
+                std::ptr::null_mut(),
+                0,
                 zext_message_catalog_loan(&c),
                 POSE,
                 std::ptr::null(),
@@ -846,33 +852,59 @@ fn a_payload_holds_what_its_storage_was_sized_for_and_refuses_past_it() {
         Z_ERR_NULL
     );
 
-    // The storage short of its size, and no options at all, are refused with the gravestone.
-    let size = storage_size(2, 8).unwrap();
-    let mut short = vec![0u8; size - 1];
+    // As much storage as its size holds the payload wherever it starts, and is the program's again
+    // from the payload's drop; a byte fewer is refused, by the code alone.
+    unsafe extern "C" fn two_and_eight(out: *mut usize) -> ZResult {
+        // SAFETY: the storage's own count.
+        unsafe { zext_message_payload_storage_size(2, 8, out) }
+    }
     let options = zext_message_payload_options_t {
         struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
-        storage: short.as_mut_ptr(),
-        storage_len: short.len(),
         fields: 2,
         bytes: 8,
     };
-    let (rc, why) = made_with(&c, POSE, &s, "syn.door.Pose", &options).expect_err("refused");
-    assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-    assert!(
-        why.contains("storage"),
-        "the sentence names the storage: {why}"
-    );
-    let (rc, _) = made_with(&c, POSE, &s, "syn.door.Pose", std::ptr::null()).expect_err("refused");
-    assert_eq!(rc, Z_ERR_NULL, "no options");
-    let no_storage = zext_message_payload_options_t {
-        struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
-        storage: std::ptr::null_mut(),
-        storage_len: size,
-        fields: 2,
-        bytes: 8,
+    let holds = |at, len| {
+        let made = made_with((at, len), &c, POSE, &s, "syn.door.Pose", &options);
+        let mut payload = match made {
+            Ok(payload) => payload,
+            Err((rc, why)) => {
+                assert_eq!(why, "", "the code says it");
+                return rc;
+            }
+        };
+        assert_eq!(set_uint(&mut payload, "serial", 150), Z_OK);
+        assert_eq!(set_string(&mut payload, "label", "12345678"), Z_OK);
+        assert_eq!(encoded(&payload).len(), 3 + 2 + 8);
+        drop_payload(&mut payload);
+        Z_OK
     };
-    let (rc, _) = made_with(&c, POSE, &s, "syn.door.Pose", &no_storage).expect_err("refused");
-    assert_eq!(rc, Z_ERR_NULL, "a null storage of a size");
+    // SAFETY: the payload is dropped before each call answers.
+    unsafe { lies_in_what_it_was_told(two_and_eight, Z_EINVAL, holds) };
+
+    let size = storage_size(2, 8).unwrap();
+    let storage = ProgramStorage::holding(size, 1);
+    let (at, none) = (storage.at(), std::ptr::null_mut());
+    let refused = |lent, options| {
+        made_with(lent, &c, POSE, &s, "syn.door.Pose", options)
+            .expect_err("refused")
+            .0
+    };
+    assert_eq!(refused((at, size), std::ptr::null()), Z_ERR_NULL);
+    assert_eq!(refused((none, size), &options), Z_ERR_NULL);
+    let past = zext_message_payload_options_t {
+        fields: usize::MAX,
+        ..options
+    };
+    assert_eq!(refused((at, size), &past), Z_EINVAL, "more than any has");
+    let nothing = zext_message_payload_options_t {
+        fields: 0,
+        bytes: 0,
+        ..options
+    };
+    let mut empty = made_with((none, 0), &c, POSE, &s, "syn.door.Pose", &nothing)
+        .expect("a payload of nothing takes no storage");
+    assert_eq!(set_uint(&mut empty, "serial", 1), Z_ERR_OVERFLOW);
+    drop_payload(&mut empty);
 
     // One slot: the second value is refused and the first is as it was.
     let mut one = payload_holding(&c, POSE, &s, "syn.door.Pose", 1, 0).expect("made");

@@ -231,18 +231,18 @@ int main(void) {
     zext_owned_replay_publisher_t cache;
     zext_internal_replay_publisher_null(&cache);
     if (storage != NULL) {
-        /* Refused by name: storage one byte short of what the shape needs. */
+        /* Refused: storage one byte short of what the shape needs. */
         zext_owned_replay_publisher_t short_cache;
-        rc = zext_replay_publisher_new(&short_cache, z_session_loan(&pub_session), z_publisher_loan(&publisher),
-                                         storage, storage_len - 1, &shape, &refusal);
-        show_refusal("zext_replay_publisher_new", &refusal);
-        CHECK(rc == _Z_ERR_CONFIG_INVALID_VALUE && !zext_internal_replay_publisher_check(&short_cache),
+        rc = zext_replay_publisher_new_in(&short_cache, storage, storage_len - 1, z_session_loan(&pub_session),
+                                          z_publisher_loan(&publisher), &shape, &refusal);
+        show_refusal("zext_replay_publisher_new_in", &refusal);
+        CHECK(rc == Z_EINVAL && !zext_internal_replay_publisher_check(&short_cache),
               "a cache over storage one byte short was not refused (rc %d)", (int)rc);
         zext_replay_publisher_drop(zext_replay_publisher_move(&short_cache));
 
-        rc = zext_replay_publisher_new(&cache, z_session_loan(&pub_session), z_publisher_loan(&publisher), storage,
-                                         storage_len, &shape, &refusal);
-        show_refusal("zext_replay_publisher_new", &refusal);
+        rc = zext_replay_publisher_new_in(&cache, storage, storage_len, z_session_loan(&pub_session),
+                                          z_publisher_loan(&publisher), &shape, &refusal);
+        show_refusal("zext_replay_publisher_new_in", &refusal);
         CHECK(rc == Z_OK, "the cache was refused (rc %d)", (int)rc);
     }
 

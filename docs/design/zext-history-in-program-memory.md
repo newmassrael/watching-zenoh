@@ -13,7 +13,7 @@ zext conventions (`docs/design/zext-conventions.md`); their declarations are `ze
 A program that keeps the history of a publisher in memory of its own, sized for that publisher, could
 not get from wz the four things such a history is:
 
-1. **Program-owned storage.** The program-owned replay cache (`zext_replay_publisher_new`) keeps
+1. **Program-owned storage.** The program-owned replay cache (`zext_replay_publisher_new_in`) keeps
    frames over the program's bytes, but it evicts the oldest and cannot refuse a new sample when full,
    and it keeps frames, not samples: no timestamp, source info, encoding, attachment or kind.
 2. **Reply QoS beside program storage.** The advanced publisher's cache answers zenoh's cache queries

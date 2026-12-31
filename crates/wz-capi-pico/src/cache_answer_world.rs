@@ -35,7 +35,7 @@ use crate::query::{
 };
 use crate::replay_publisher::{
     zext_owned_replay_publisher_t, zext_replay_publisher_drop, zext_replay_publisher_loan,
-    zext_replay_publisher_move, zext_replay_publisher_new, zext_replay_publisher_record,
+    zext_replay_publisher_move, zext_replay_publisher_new_in, zext_replay_publisher_record,
     zext_replay_publisher_serve, zext_replay_publisher_storage_size, zext_replay_shape_t,
 };
 use crate::result::{Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
@@ -181,12 +181,12 @@ unsafe fn replay(world: &World, serving: &Node) -> Cache {
     assert_eq!(sized, Z_OK);
     let mut storage = vec![0u8; size];
     let mut cache: zext_owned_replay_publisher_t = core::mem::zeroed();
-    let made = zext_replay_publisher_new(
+    let made = zext_replay_publisher_new_in(
         &mut cache,
+        storage.as_mut_ptr().cast(),
+        storage.len(),
         session,
         z_publisher_loan(&publisher),
-        storage.as_mut_ptr(),
-        storage.len(),
         &shape,
         core::ptr::null_mut(),
     );

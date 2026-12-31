@@ -59,7 +59,7 @@ use wz_session_core::kept::Shared;
 
 use crate::abi::z_owned_string_t;
 use crate::e2e::{adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg};
-use crate::ffi::{guard_val, guarded};
+use crate::ffi::{guard_val, guarded, size_into};
 use crate::message_catalog::{
     zext_loaned_message_catalog_t, zext_message_catalog_get_entry, zext_message_entry_t,
 };
@@ -111,18 +111,12 @@ pub struct zext_moved_message_payload_t {
     pub(crate) _this: zext_owned_message_payload_t,
 }
 
-/// How a payload is made: the storage it keeps its values in, the program's.
+/// How a payload is made: what the storage it is given holds.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_message_payload_options_t {
     /// The bytes of the struct the program was compiled with (`crate::sized_options`).
     pub struct_size: usize,
-    /// `storage_len` bytes the payload keeps its values in, at least what
-    /// `zext_message_payload_storage_size` gives for `fields` and `bytes`. The PROGRAM's, and it
-    /// must stay valid and untouched until the payload is dropped. May be null when that size is 0.
-    pub storage: *mut u8,
-    /// How many bytes `storage` has.
-    pub storage_len: usize,
     /// How many values the payload holds at once: each value, each element of a repeated field,
     /// each message field that holds others, and each field kept as the wire wrote it (one the
     /// schema does not know, a map's entry) takes one.
@@ -135,8 +129,6 @@ impl Default for zext_message_payload_options_t {
     fn default() -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
-            storage: core::ptr::null_mut(),
-            storage_len: 0,
             fields: 0,
             bytes: 0,
         }
@@ -168,45 +160,26 @@ struct ProgramStore {
     bytes: &'static mut [u8],
 }
 
-/// Why the program's storage makes no payload.
-enum StoreRefused {
-    /// Null storage for a store that takes some.
-    Null,
-    /// The text of a refusal of the shape or the storage.
-    Invalid(&'static CStr),
-}
-
 impl ProgramStore {
     /// The store of `fields` slots and `bytes` bytes laid in the program's `storage`, every slot
-    /// free and every byte zero.
-    fn lay(
-        storage: Option<Lent<'static>>,
-        fields: usize,
-        bytes: usize,
-    ) -> Result<Self, StoreRefused> {
-        let need = storage_size(fields, bytes).ok_or(StoreRefused::Invalid(
-            c"fields and bytes: their storage does not fit the address space",
-        ))?;
-        if need == 0 {
+    /// free and every byte zero. `Z_ERR_NULL` for no storage where the store takes some, `Z_EINVAL`
+    /// for fewer bytes than it takes.
+    fn lay(storage: Option<Lent<'static>>, fields: usize, bytes: usize) -> Result<Self, ZResult> {
+        let need = storage_size(fields, bytes);
+        if need == Some(0) {
             return Ok(Self {
                 entries: &mut [],
                 bytes: &mut [],
             });
         }
-        let mut storage = storage.ok_or(StoreRefused::Null)?;
-        if storage.fits(1, need).is_err() {
-            return Err(StoreRefused::Invalid(
-                c"storage: shorter than zext_message_payload_storage_size gives",
-            ));
-        }
-        // The padding, the slots and the bytes lie within `need` bytes, which the storage holds:
-        // the size counts the most padding an alignment takes.
-        let slots = storage.carve(fields, Entry::default);
-        let (Some(entries), Some(bytes)) = (slots, storage.carve(bytes, || 0)) else {
-            return Err(StoreRefused::Invalid(
-                c"storage: no slot can be aligned in it",
-            ));
-        };
+        let mut storage = storage.ok_or(Z_ERR_NULL)?;
+        // A size past the address space is more than any storage has.
+        need.filter(|&need| storage.fits(1, need).is_ok())
+            .ok_or(Z_EINVAL)?;
+        // The padding, the slots and the bytes lie within the size, which counts the most padding an
+        // alignment takes.
+        let entries = storage.carve(fields, Entry::default).ok_or(Z_EINVAL)?;
+        let bytes = storage.carve(bytes, || 0).ok_or(Z_EINVAL)?;
         Ok(Self { entries, bytes })
     }
 }
@@ -543,7 +516,7 @@ pub unsafe extern "C" fn zext_internal_payload_schema_check(
 /// The defaults [`zext_message_payload_options_default`] writes.
 const PAYLOAD_DEFAULTS: Defaults = defaults!(sized zext_message_payload_options_t);
 
-/// Fill in the default payload options: a storage of no value and no byte.
+/// Fill in the default payload options: no value and no byte.
 ///
 /// # Safety
 /// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
@@ -570,46 +543,36 @@ pub unsafe extern "C" fn zext_message_payload_storage_size(
     bytes: usize,
     out: *mut usize,
 ) -> ZResult {
-    guarded(|| {
-        if out.is_null() {
-            return Z_ERR_NULL;
-        }
-        match storage_size(fields, bytes) {
-            Some(size) => {
-                *out = size;
-                Z_OK
-            }
-            None => {
-                *out = 0;
-                Z_ERR_SYSTEM_OUT_OF_MEMORY
-            }
-        }
-    })
+    guarded(|| size_into(out, Ok(storage_size(fields, bytes))))
 }
 
 /// An empty payload of message `index` of `catalog`, of the message type `message` of `schema`
-/// (its full name, package included), keeping its values in the storage `options` gives, written
-/// to `this_`. The payload keeps the message's key expression and holds the schema.
+/// (its full name, package included), keeping its values in the `len` bytes at `storage`, as many at
+/// once as `options` says, written to `this_`. The payload keeps the message's key expression and holds
+/// the schema.
 ///
-/// `this_` holds the gravestone on every error. `refusal` may be null; when it is not, it holds the
-/// gravestone on success and, on `_Z_ERR_CONFIG_INVALID_VALUE`, why: `message` names no message of
-/// the schema, or the storage is shorter than its size.
+/// `this_` holds the gravestone on every error. `refusal` may be null; when it is not, it holds why on
+/// `_Z_ERR_CONFIG_INVALID_VALUE`, that `message` names no message of the schema, and the gravestone
+/// otherwise.
 ///
-/// Returns `Z_OK`; `Z_EINVAL` for a message the catalog does not have; `Z_EINVAL` for a name
-/// that is not UTF-8; `_Z_ERR_CONFIG_INVALID_VALUE` for a name the schema has no message of, a
-/// storage shorter than `zext_message_payload_storage_size` gives, or a size that overflows;
+/// Returns `Z_OK`; `Z_EINVAL` for a message the catalog does not have, a name that is not UTF-8 or a
+/// `len` short of what `zext_message_payload_storage_size` answers for `options`;
+/// `_Z_ERR_CONFIG_INVALID_VALUE` for a name the schema has no message of;
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the payload; `Z_ERR_NULL` for a
-/// null `this_`, `catalog`, `schema`, `message` or `options`, a null storage of a size, or a
-/// gravestone.
+/// null `this_`, `catalog`, `schema`, `message` or `options`, a null `storage` where the size is not 0,
+/// or a gravestone.
 ///
 /// # Safety
-/// `this_` is null or writable; `catalog` is null or a loaned catalog; `schema` is null or a loaned
-/// schema; `message` is null or a C string; `options` is null or readable, its `storage` null or
-/// writable for `storage_len` bytes until the payload is dropped and touched by nothing else
-/// meanwhile; `refusal` is null or writable.
+/// `this_` is null or writable; `storage` is null or writable for `len` bytes until the payload is
+/// dropped and touched by nothing else meanwhile; `catalog` is null or a loaned catalog; `schema` is
+/// null or a loaned schema; `message` is null or a C string; `options` is null or readable; `refusal`
+/// is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_message_payload_new(
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn zext_message_payload_new_in(
     this_: *mut zext_owned_message_payload_t,
+    storage: *mut c_void,
+    len: usize,
     catalog: *const zext_loaned_message_catalog_t,
     index: usize,
     schema: *const zext_loaned_payload_schema_t,
@@ -651,17 +614,10 @@ pub unsafe extern "C" fn zext_message_payload_new(
             Ok(options) => options,
             Err(code) => return code,
         };
-        let store = match ProgramStore::lay(
-            Lent::new(options.storage.cast(), options.storage_len),
-            options.fields,
-            options.bytes,
-        ) {
+        let lent = Lent::new(storage, len);
+        let store = match ProgramStore::lay(lent, options.fields, options.bytes) {
             Ok(store) => store,
-            Err(StoreRefused::Null) => return Z_ERR_NULL,
-            Err(StoreRefused::Invalid(why)) => {
-                tell_refusal(refusal, why);
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
+            Err(code) => return code,
         };
         let held = Held {
             payload: Payload::over(schema, message, Narrowing::Type, store),

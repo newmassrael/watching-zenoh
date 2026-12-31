@@ -250,16 +250,19 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_replay_publisher_storage_size(const zext_replay_shape_t *shape,
                                    size_t *out);
 
-/* A cache of shape over storage, on session (whose policies and
- * REPLAY_DEPTH_MAX it reads once), putting the message on publisher. this_
- * holds the null state on every error; refusal may be NULL. Z_OK; ZEXT_ERR_NULL
- * for a NULL argument; ZEXT_ERR_SESSION_CLOSED; ZEXT_ERR_CONFIG_INVALID_VALUE (-89)
- * for a shape out of range (a depth past the session's REPLAY_DEPTH_MAX among
- * them) or storage too short, refusal saying why;
- * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for the cache. */
-ZEXT_API z_result_t ZEXT_CALL zext_replay_publisher_new(
-    zext_owned_replay_publisher_t *this_, const z_loaned_session_t *session,
-    const z_loaned_publisher_t *publisher, uint8_t *storage, size_t storage_len,
+/* A cache of shape in the len bytes at storage, which may start at any address
+ * and hold anything, and are the program's again once the cache is dropped; on
+ * session (whose policies and REPLAY_DEPTH_MAX it reads once), putting the
+ * message on publisher. this_ holds the null state on every error; refusal may
+ * be NULL. Z_OK; ZEXT_ERR_NULL for a NULL argument; ZEXT_ERR_SESSION_CLOSED;
+ * ZEXT_ERR_CONFIG_INVALID_VALUE (-89) for a shape out of range (a depth past
+ * the session's REPLAY_DEPTH_MAX among them), refusal saying why; Z_EINVAL for a
+ * len short of what zext_replay_publisher_storage_size answers;
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for the cache.
+ * Since revision @abi-revision(replay-publisher-storage-first). */
+ZEXT_API z_result_t ZEXT_CALL zext_replay_publisher_new_in(
+    zext_owned_replay_publisher_t *this_, void *storage, size_t len,
+    const z_loaned_session_t *session, const z_loaned_publisher_t *publisher,
     const zext_replay_shape_t *shape, z_owned_string_t *refusal);
 
 /* Record a frame sent at time_ms on instance, without putting it. Z_OK;
@@ -493,9 +496,9 @@ ZEXT_API bool ZEXT_CALL zext_internal_replay_subscriber_check(
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_storage_size_t)(
     const zext_replay_shape_t *shape, size_t *out);
-typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_new_t)(
-    zext_owned_replay_publisher_t *this_, const z_loaned_session_t *session,
-    const z_loaned_publisher_t *publisher, uint8_t *storage, size_t storage_len,
+typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_new_in_t)(
+    zext_owned_replay_publisher_t *this_, void *storage, size_t len,
+    const z_loaned_session_t *session, const z_loaned_publisher_t *publisher,
     const zext_replay_shape_t *shape, z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_record_t)(
     const zext_loaned_replay_publisher_t *this_, size_t instance,

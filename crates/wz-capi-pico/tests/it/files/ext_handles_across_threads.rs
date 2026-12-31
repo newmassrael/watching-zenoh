@@ -558,14 +558,14 @@ fn a_catalog_and_a_schema_are_read_by_threads_at_once() {
                     let mut storage = vec![0u8; size];
                     let options = zext_message_payload_options_t {
                         struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
-                        storage: storage.as_mut_ptr(),
-                        storage_len: storage.len(),
                         fields,
                         bytes,
                     };
                     let mut payload: zext_owned_message_payload_t = std::mem::zeroed();
-                    let rc = zext_message_payload_new(
+                    let rc = zext_message_payload_new_in(
                         &mut payload,
+                        storage.as_mut_ptr().cast(),
+                        storage.len(),
                         catalog,
                         thread % 2,
                         schema,
