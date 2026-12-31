@@ -960,7 +960,7 @@ enum Shown {
     Tokens,
     /// With the end alone, whatever it holds.
     EndAlone,
-    /// So, where another member's ask in another form was answered with each it holds.
+    /// So, right behind its answer to another member's ask of another form, with each it holds.
     EndAloneInThisForm,
     Nothing,
 }
@@ -976,6 +976,7 @@ enum Shown {
 /// or by a token of any answer read as one of the group's last ask (`GroupNotes::note_said_in_answer`).
 #[test]
 fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {
+    use wz_session_core::multicast_dispatch::group_ask_id;
     const OTHER_AT: &str = "udp/198.51.100.9:40009";
     const OTHER: u8 = 13;
     /// The nodes of `stand`, each by its id, go on for `ms` and answer what they are asked: how many
@@ -986,6 +987,7 @@ fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {
         lease_ms: u64,
         ms: u64,
     ) -> usize {
+        let anothers = group_ask_id(&params(OTHER).zid, 7).into();
         let mut asked = 0;
         for ms in 0..ms {
             for (id, _, node) in stand.iter() {
@@ -999,6 +1001,12 @@ fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {
             for ask in world.takes_asked().into_iter().filter(|ask| !ask.again) {
                 asked += usize::from(ask.tokens);
                 for (_, shown, node) in stand.iter_mut() {
+                    if ask.tokens && *shown == Shown::EndAloneInThisForm {
+                        let held = node.holds.expect("one");
+                        world.hears(node, &token(node.next, held, Some(anothers)));
+                        world.hears(node, &ends(node.next + 1, anothers));
+                        node.next += 2;
+                    }
                     let held = (node.holds).filter(|_| ask.tokens && *shown == Shown::Tokens);
                     if let Some(held) = held {
                         world.hears(node, &token(node.next, held, ask.named()));
@@ -1034,16 +1042,6 @@ fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {
                 world.hears(node, &join_of(id, lease_ms, 0));
                 world.hears(node, &token(0, node.holds.expect("one"), None));
                 node.next = 1;
-            }
-            if shown == Shown::EndAloneInThisForm {
-                let asked =
-                    wz_session_core::multicast_dispatch::group_ask_id(&params(OTHER).zid, 7);
-                world.hears(
-                    &node,
-                    &token(1, node.holds.expect("one"), Some(asked.into())),
-                );
-                world.hears(&node, &ends(2, asked.into()));
-                node.next = 3;
             }
             let goes = |world: &mut Hears, node: &mut Node, other: Option<&mut Node>, ms| {
                 let mut stand = vec![(NODE, shown, node)];
