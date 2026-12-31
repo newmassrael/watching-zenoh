@@ -94,6 +94,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(mut held) = self.engine.live() else {
             return;
         };
+        // The puts kept for the group's face stand on what its members declared.
+        let mut its = MemberRows::of(member);
+        if held.0.hand().next_member_row(face, &mut its).is_none() {
+            return;
+        }
         held.0.hand().control().turn_member(face, (member, there));
         self.engine.end_held(held);
         #[cfg(feature = "liveliness")]

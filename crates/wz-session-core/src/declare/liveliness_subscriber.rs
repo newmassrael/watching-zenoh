@@ -2620,7 +2620,7 @@ impl<P: Storage> RemoteTokens<P> {
         // One of a group's member, which counts its ids anew where it starts again at its address, its
         // transport with no end this node hears.
         #[cfg(feature = "session-multicast")]
-        let member = crate::wire_id::entity_sender(id) != 0 && !super::remote::names_none(id);
+        let member = crate::wire_id::entity_sender(id) != 0;
         let said = super::remote::RowSaid::token(given);
         #[cfg(feature = "session-multicast")]
         let said = said.marked(TOKEN, super::remote::Marks::said(member));
@@ -2649,10 +2649,15 @@ impl<P: Storage> RemoteTokens<P> {
                 .row
                 .is_some_and(|row| row.keyexpr.as_ref() != resolved)
             {
-                // A `0` counts nothing: of two keys said by it the one a build holds by it stands.
+                // A `0` counts nothing: of two keys said by it the one a build holds by it stands,
+                // which this word says nothing of.
                 #[cfg(feature = "session-multicast")]
                 if member {
-                    return DeclareCame::ID_HELD;
+                    if !super::remote::names_none(id) {
+                        return DeclareCame::ID_HELD;
+                    }
+                    tell_other_key();
+                    return DeclareCame::NOTHING;
                 }
                 tell_other_key();
             }
@@ -4645,6 +4650,54 @@ mod tests {
 
         assert_eq!(goes!(1), Some((id(1), true)));
         assert!(tokens.shared().holds_let_go(1), "CONTROL: its row stands");
+    }
+
+    /// A token the node of a group says again in the life it goes on in is that token, by an id and by its key
+    /// alone: it is told to nobody anew, and is of the life before no more. The CONTROL is another node's
+    /// on the key, which is news. Turned red by one said under a `0` read as another
+    /// (`RemoteTokens::told_declared`).
+    #[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
+    #[test]
+    fn a_token_a_node_says_again_past_a_doubt_is_no_news_by_its_key_either() {
+        use crate::multicast_member_scope::MemberRows;
+        use crate::wire_id::sender_entity_id;
+        let aliases: HashMap<u64, String> = HashMap::new();
+        for id in [4, 0] {
+            let mut peers =
+                crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
+            let mut room = KeyexprRow::new_static();
+            let mut news = TokenNews::default();
+            let mut says = |peers: &mut crate::peer_tables::PeerTables<_>, member: u64| {
+                let id = sender_entity_id(member, id);
+                let owned = declare_envelope_decl_token(decl_token(id, 0, Some("t/1")));
+                let wire = owned.try_as_borrowed().expect("a view").encode_to_vec();
+                let declare = wz_codecs::declare::DeclareView::decode(
+                    &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+                )
+                .expect("it decodes");
+                peers.views_mut().remote.into_tokens().take_token_view(
+                    &declare.body,
+                    &aliases,
+                    false,
+                    (&mut room).into(),
+                    &mut news,
+                )
+            };
+            assert_eq!(says(&mut peers, 1), DeclareCame::MOVED, "{id}");
+            peers.views_mut().remote.doubt_life(1, 0);
+            let former = |peers: &crate::peer_tables::PeerTables<_>| {
+                MemberRows::former_of(1).next_in(peers).is_some()
+            };
+            assert!(former(&peers), "CONTROL: of the life before, {id}");
+            assert_eq!(says(&mut peers, 1), DeclareCame::NOTHING, "{id}");
+            assert!(!former(&peers), "{id}");
+            assert_eq!(
+                peers.views_mut().remote.into_tokens().shared().count(),
+                1,
+                "{id}"
+            );
+            assert_eq!(says(&mut peers, 2), DeclareCame::MOVED, "CONTROL: {id}");
+        }
     }
 
     /// The tokens a lost link held are each told gone once, the lowest first, and those of a group's

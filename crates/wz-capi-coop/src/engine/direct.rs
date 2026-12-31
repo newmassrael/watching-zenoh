@@ -1788,9 +1788,9 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     /// (`DirectSink::declare_renumbered`).
     #[cfg(feature = "liveliness")]
     id_held: core::cell::Cell<bool>,
-    /// What the ends of the answers its node gave have the lines of it do, once the frame being read is
-    /// (`DirectSink::end_answers`): of one node, as a datagram is.
-    ended: NodeDuties,
+    /// What the ends of the answers its node gave, and a word of it not read, have the lines of it do,
+    /// once the frame being read is (`DirectSink::end_answers`): of one node, as a datagram is.
+    ended: core::cell::Cell<NodeDuties>,
     /// Whether a sweep among them takes the tokens on every key, and not those the group was asked for
     /// alone (`AnswerEnd::again`).
     #[cfg(feature = "liveliness")]
@@ -1807,6 +1807,17 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     /// or one declared something (`Session::tell_group_members`, once the step is made).
     #[cfg(feature = "router")]
     moved: bool,
+}
+
+#[cfg(feature = "group")]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> GroupHold<L, C, Abi> {
+    /// Have what `said` has its node's lines do done once the frame being read is
+    /// (`DirectSink::end_answers`).
+    fn put_off(&self, said: NodeDuties) {
+        let mut ended = self.ended.get();
+        ended.also(said);
+        self.ended.set(ended);
+    }
 }
 
 /// What is done with a Declare a node of a group sent, by what its machine says of it
@@ -1994,7 +2005,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 given: wz_session_core::wire_id::EntityId::MAX,
                 #[cfg(feature = "liveliness")]
                 id_held: core::cell::Cell::new(false),
-                ended: NodeDuties::NONE,
+                ended: core::cell::Cell::new(NodeDuties::NONE),
                 #[cfg(feature = "liveliness")]
                 every: false,
                 #[cfg(feature = "router")]
@@ -3171,8 +3182,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(not(feature = "liveliness"))]
             let of_subscriber = None;
             if let Some(end) = of_subscriber.or_else(|| group.notes.answers_ask(held, id)) {
-                let ended = group.notes.answer_end(sender, end);
-                group.ended.also(ended);
+                group.put_off(group.notes.answer_end(sender, end));
                 #[cfg(feature = "liveliness")]
                 {
                     group.every |= end.again;
@@ -3182,10 +3192,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
         match named_entity(said) {
             Some((_, _, true)) => {
-                let word = group.notes.word_end(sender).duties;
-                if word.has(Duty::EndLine) {
+                let word = group.notes.word_end(sender);
+                if word.duties.has(Duty::EndLine) {
                     NodeSaid::Taken
                 } else {
+                    group.put_off(word);
                     NodeSaid::Spent
                 }
             }
@@ -3203,18 +3214,20 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
-    /// Do for the lines of the node whose frame was just read what the ends of its answers in it had its
-    /// machine say (`GroupHold::ended`): past the frame, as a line let go of is handed as a record is.
+    /// Do for the lines of the node whose frame was just read what the ends of its answers and its words
+    /// not read in it had its machine say (`GroupHold::ended`): past the frame, as a line let go of is
+    /// handed as a record is.
     #[cfg(feature = "group")]
     #[inline(always)]
     fn end_answers(&mut self) {
         let Some(group) = &mut self.group else {
             return;
         };
-        if group.ended.duties.is_none() {
+        let ended = group.ended.get();
+        if ended.duties.is_none() {
             return;
         }
-        let ended = core::mem::replace(&mut group.ended, NodeDuties::NONE);
+        group.ended.set(NodeDuties::NONE);
         #[cfg(feature = "liveliness")]
         let every = core::mem::take(&mut group.every);
         #[cfg(not(feature = "liveliness"))]
@@ -4598,8 +4611,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cold]
     fn word_unread(&self, sender: u64) {
         if let Some(group) = &self.group {
-            // A line it leaves unsure is marked as the ask it is due leaves (`Self::member_lines`).
-            let _ = group.notes.word_unread(sender);
+            group.put_off(group.notes.word_unread(sender));
         }
     }
 
