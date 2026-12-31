@@ -37,21 +37,28 @@ typedef uint8_t zext_replay_dispatch_t;
 /* the queue gave up its oldest */
 #define ZEXT_REPLAY_DEFERRED_OVERWROTE ((zext_replay_dispatch_t)4)
 
-/* Where a publisher's cache or a subscriber's round stands
- * (zext_replay_publisher_get_phase, zext_replay_subscriber_get_phase). */
+/* The one name the two types below had until revision
+ * @abi-revision(constant-types), kept for the programs that write it. */
 typedef uint8_t zext_replay_phase_t;
-#define ZEXT_REPLAY_SERVING_IDLE ((zext_replay_phase_t)0)
-#define ZEXT_REPLAY_SERVING_ANSWERING ((zext_replay_phase_t)1)
-#define ZEXT_REPLAY_SERVING_RELEASING ((zext_replay_phase_t)2)
+
+/* Where a publisher's cache stands (zext_replay_publisher_get_phase). */
+typedef uint8_t zext_replay_serving_phase_t;
+#define ZEXT_REPLAY_SERVING_IDLE ((zext_replay_serving_phase_t)0)
+#define ZEXT_REPLAY_SERVING_ANSWERING ((zext_replay_serving_phase_t)1)
+#define ZEXT_REPLAY_SERVING_RELEASING ((zext_replay_serving_phase_t)2)
 /* a NULL or dropped publisher */
-#define ZEXT_REPLAY_NO_CACHE ((zext_replay_phase_t)255)
-#define ZEXT_REPLAY_ROUND_IDLE ((zext_replay_phase_t)0)
-#define ZEXT_REPLAY_ROUND_ASKING ((zext_replay_phase_t)1)
-#define ZEXT_REPLAY_ROUND_ANSWERING ((zext_replay_phase_t)2)
-#define ZEXT_REPLAY_ROUND_ABANDONED ((zext_replay_phase_t)3)
-#define ZEXT_REPLAY_ROUND_LIVE ((zext_replay_phase_t)4)
+#define ZEXT_REPLAY_NO_CACHE ((zext_replay_serving_phase_t)255)
+
+/* Where a subscriber's round stands (zext_replay_subscriber_get_phase): its
+ * numbers mean nothing of a publisher's cache. */
+typedef uint8_t zext_replay_round_phase_t;
+#define ZEXT_REPLAY_ROUND_IDLE ((zext_replay_round_phase_t)0)
+#define ZEXT_REPLAY_ROUND_ASKING ((zext_replay_round_phase_t)1)
+#define ZEXT_REPLAY_ROUND_ANSWERING ((zext_replay_round_phase_t)2)
+#define ZEXT_REPLAY_ROUND_ABANDONED ((zext_replay_round_phase_t)3)
+#define ZEXT_REPLAY_ROUND_LIVE ((zext_replay_round_phase_t)4)
 /* a NULL or dropped subscriber */
-#define ZEXT_REPLAY_NO_SUBSCRIBER ((zext_replay_phase_t)255)
+#define ZEXT_REPLAY_NO_SUBSCRIBER ((zext_replay_round_phase_t)255)
 
 /* How a session answers a replay query: its replay-reply-shape policy. */
 typedef uint8_t zext_replay_shape_kind_t;
@@ -296,7 +303,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_replay_publisher_serve(
     const zext_replay_serve_options_t *options, z_owned_string_t *refusal);
 
 /* ZEXT_REPLAY_SERVING_*, or ZEXT_REPLAY_NO_CACHE. */
-ZEXT_API zext_replay_phase_t ZEXT_CALL
+ZEXT_API zext_replay_serving_phase_t ZEXT_CALL
 zext_replay_publisher_get_phase(const zext_loaned_replay_publisher_t *this_);
 ZEXT_API z_result_t ZEXT_CALL
 zext_replay_publisher_get_counts(const zext_loaned_replay_publisher_t *this_,
@@ -319,8 +326,9 @@ ZEXT_API bool ZEXT_CALL zext_internal_replay_publisher_check(
     const zext_owned_replay_publisher_t *this_);
 #endif /* ZEXT_FEATURE_REPLAY_CACHE */
 
-/* One row of a subscriber's table of publishers. Its size is fixed with this
- * header, as zext_stream_slot_t's is. */
+/* One row of a subscriber's table of publishers, 32 bytes, and stays so: the
+ * program lays the rows out in an array, so a library that needs more per row
+ * takes a new type, as for zext_stream_slot_t. */
 typedef struct zext_replay_publisher_slot_t {
   uint64_t _opaque[4];
 } zext_replay_publisher_slot_t;
@@ -342,7 +350,8 @@ typedef struct zext_replay_sample_t {
                                    has */
   uint8_t zid_len;              /* the replying publisher; 0 when live */
   uint8_t reserved;
-  uint8_t zid[16];
+  uint8_t zid[16];              /* its zenoh id in the layout of z_id_t, zero
+                                   past zid_len */
   uint32_t reserved_tail; /* zero */
 } zext_replay_sample_t;
 
@@ -461,7 +470,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_replay_subscriber_new(
 ZEXT_API z_result_t ZEXT_CALL
 zext_replay_subscriber_poll(const zext_loaned_replay_subscriber_t *this_);
 /* ZEXT_REPLAY_ROUND_*, or ZEXT_REPLAY_NO_SUBSCRIBER. */
-ZEXT_API zext_replay_phase_t ZEXT_CALL
+ZEXT_API zext_replay_round_phase_t ZEXT_CALL
 zext_replay_subscriber_get_phase(const zext_loaned_replay_subscriber_t *this_);
 ZEXT_API z_result_t ZEXT_CALL
 zext_replay_subscriber_get_counts(const zext_loaned_replay_subscriber_t *this_,
@@ -501,7 +510,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_serve_t)(
     const zext_loaned_replay_publisher_t *this_,
     const z_loaned_keyexpr_t *keyexpr, const char *suffix,
     const zext_replay_serve_options_t *options, z_owned_string_t *refusal);
-typedef zext_replay_phase_t (ZEXT_CALL *zext_pfn_replay_publisher_get_phase_t)(
+typedef zext_replay_serving_phase_t (
+    ZEXT_CALL *zext_pfn_replay_publisher_get_phase_t)(
     const zext_loaned_replay_publisher_t *this_);
 typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_get_counts_t)(
     const zext_loaned_replay_publisher_t *this_,
@@ -528,7 +538,7 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_replay_subscriber_new_t)(
     const zext_replay_subscriber_options_t *options);
 typedef z_result_t (ZEXT_CALL *zext_pfn_replay_subscriber_poll_t)(
     const zext_loaned_replay_subscriber_t *this_);
-typedef zext_replay_phase_t (
+typedef zext_replay_round_phase_t (
     ZEXT_CALL *zext_pfn_replay_subscriber_get_phase_t)(
     const zext_loaned_replay_subscriber_t *this_);
 typedef z_result_t (ZEXT_CALL *zext_pfn_replay_subscriber_get_counts_t)(

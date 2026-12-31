@@ -196,7 +196,7 @@ fn code_of_refused(refused: FanoutError) -> ZResult {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
         // A write that some link it was made for did not take among them, whatever the other links
-        // took (`FanoutError::TookInPart`).
+        // took (`FanoutError::is_in_part`).
         _ => Z_ERR_TRANSPORT_TX_FAILED,
     }
 }
@@ -386,6 +386,7 @@ mod publish_code_tests {
             Ok(0),
             Ok(1),
             Err(FanoutError::TookInPart),
+            Err(FanoutError::LostInPart),
             Err(FanoutError::LinkLost),
             Err(FanoutError::HeldConduit),
             Err(FanoutError::NoRoom),
@@ -412,14 +413,17 @@ mod publish_code_tests {
         assert!(numberless.asks().is_none(), "it asks what any put does");
     }
 
-    /// A blocking publication a standing link did not take among those that did answers pico's
-    /// failed send, never `Z_OK`.
+    /// A publication a link did not take among those that did, one that stands or one that was lost,
+    /// answers pico's failed send, never `Z_OK`.
     #[test]
     fn a_publication_a_standing_link_missed_answers_picos_failed_send() {
-        assert_eq!(
-            publish_code(Err(FanoutError::TookInPart)),
-            Z_ERR_TRANSPORT_TX_FAILED
-        );
+        for missed in [FanoutError::TookInPart, FanoutError::LostInPart] {
+            assert_eq!(
+                publish_code(Err(missed)),
+                Z_ERR_TRANSPORT_TX_FAILED,
+                "{missed:?}"
+            );
+        }
     }
 }
 

@@ -20,14 +20,18 @@ use crate::pubsub::{publisher_on, z_loaned_publisher_t, z_source_info_t};
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
 use crate::sized::{Out, SizedOut};
 
+/// The bits of [`zext_publisher_metadata_t::stated`] and of a capacity's `metadata`
+/// (`ZEXT_METADATA_*`).
+pub type zext_metadata_stated_t = u32;
+
 /// The `encoding` member is stated.
-pub const ZEXT_METADATA_ENCODING: u32 = 1;
+pub const ZEXT_METADATA_ENCODING: zext_metadata_stated_t = 1;
 
 /// The `attachment` and `attachment_len` members are stated.
-pub const ZEXT_METADATA_ATTACHMENT: u32 = 1 << 1;
+pub const ZEXT_METADATA_ATTACHMENT: zext_metadata_stated_t = 1 << 1;
 
 /// The `source_info` member is stated.
-pub const ZEXT_METADATA_SOURCE_INFO: u32 = 1 << 2;
+pub const ZEXT_METADATA_SOURCE_INFO: zext_metadata_stated_t = 1 << 2;
 
 /// Every bit of `stated` this library has a member for.
 const METADATA_KNOWN: u32 =
@@ -45,7 +49,7 @@ pub struct zext_publisher_metadata_t {
     pub struct_size: usize,
     /// The `ZEXT_METADATA_*` bits of the members that are stated: those held as read, those to
     /// change as handed to the change.
-    pub stated: u32,
+    pub stated: zext_metadata_stated_t,
     /// Zero.
     pub reserved: u32,
     /// The encoding of a put that states none; null for none, which leaves the one the publisher
@@ -94,7 +98,7 @@ pub struct zext_publisher_capacity_t {
     pub struct_size: usize,
     /// The `ZEXT_METADATA_*` bits of the members a change may state: every one but the attachment
     /// of a publisher with no room for one.
-    pub metadata: u32,
+    pub metadata: zext_metadata_stated_t,
     /// The most bytes of the schema of the encoding it is changed to.
     pub schema_capacity: u32,
     /// The most bytes of its attachment.

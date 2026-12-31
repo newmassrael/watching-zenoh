@@ -37,11 +37,13 @@ pub struct zext_link_outcome_t {
     pub node: crate::zid::z_id_t,
 }
 
+/// How a report notes a group's send (`ZEXT_GROUP_ENTRIES_*`).
+pub type zext_group_entries_t = u8;
 /// How a report notes a group's send: once, by the group's slot alone.
-pub const ZEXT_GROUP_ENTRIES_ONCE: u8 = 0;
+pub const ZEXT_GROUP_ENTRIES_ONCE: zext_group_entries_t = 0;
 /// How a report notes a group's send: once for each member the group's table holds as the send is
 /// decided, by the member's id, and once by the slot alone for a group that holds none.
-pub const ZEXT_GROUP_ENTRIES_PER_MEMBER: u8 = 1;
+pub const ZEXT_GROUP_ENTRIES_PER_MEMBER: zext_group_entries_t = 1;
 
 /// The program's report of a get's sends. `entries` and `capacity` are the program's; `count`
 /// and `past_capacity` are written by the door, on every path it read the report on.
@@ -60,7 +62,7 @@ pub struct zext_link_report_t {
     pub past_capacity: usize,
     /// How a group's send is noted: `ZEXT_GROUP_ENTRIES_ONCE`, a program's built before the
     /// member, or `ZEXT_GROUP_ENTRIES_PER_MEMBER`.
-    pub group_entries: u8,
+    pub group_entries: zext_group_entries_t,
     /// Zero.
     pub reserved_group_entries: [u8; 7],
 }

@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: newmassrael <newmassrael@gmail.com>
+Date: Thu, 31 Dec 2026 17:13:21 +0900
+Subject: [PATCH] net: context: Wait for a packet no longer than the send may
+
+context_sendto() allocates the packet of a datagram with a wait of its
+own, PKT_WAIT_TIME, whatever wait the caller states: a sendto() with
+ZSOCK_MSG_DONTWAIT, on a non-blocking socket or with a SO_SNDTIMEO below
+a second holds its thread for up to a second while the TX packets or
+their buffers are all taken. The caller asked to be told ENOBUFS at once, and a thread
+that serves several sockets serves none of them meanwhile.
+
+Allocate the packet within the shorter of the two: the caller's wait and
+PKT_WAIT_TIME. A send that waits without bound, or for longer than a
+second, allocates as it did.
+
+Applies-to: daad7c59b8ebd8db8d08c2749802ac74f971eb2a
+Upstream: not fixed on main at 30fb4cf908fd (2026-12-31)
+---
+ subsys/net/ip/net_context.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/subsys/net/ip/net_context.c b/subsys/net/ip/net_context.c
+index ced25d10aea..4cc22d171fe 100644
+--- a/subsys/net/ip/net_context.c
++++ b/subsys/net/ip/net_context.c
+@@ -2748,7 +2748,16 @@ static int context_sendto(struct net_context *context,
+ 		goto skip_alloc;
+ 	}
+ 
+-	pkt = context_alloc_pkt(context, family, len, PKT_WAIT_TIME);
++	/* A send that may not wait, or not for so long, waits no longer for
++	 * its packet than it may in all.
++	 */
++	if (sys_timepoint_cmp(sys_timepoint_calc(timeout),
++			      sys_timepoint_calc(PKT_WAIT_TIME)) < 0) {
++		pkt = context_alloc_pkt(context, family, len, timeout);
++	} else {
++		pkt = context_alloc_pkt(context, family, len, PKT_WAIT_TIME);
++	}
++
+ 	if (!pkt) {
+ 		NET_ERR("Failed to allocate net_pkt");
+ 		return -ENOBUFS;

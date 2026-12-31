@@ -36,10 +36,16 @@ extern "C" {
  * product version: <name>-<major>.dll on Windows, the SONAME
  * lib<name>.so.<major> elsewhere; a Windows package that gives one names the DLL by it instead
  * (<name>-<major>.dll, before 1.0 <name>-0_<minor>.dll), and this major
- * stays the check of compatibility. It moves only when a function or a
- * struct changes in a way a program built against the previous major
- * cannot survive, and a library of a new major is a new file, which can be
- * installed beside the old one. Within one major the functions a build of
+ * stays the check of compatibility. A library of a new major is a new file,
+ * which can be installed beside the old one. What moves it is a function or a
+ * constant that goes, a constant of another value, a parameter or a return of
+ * another type, and a struct whose members move or whose size changes, but for
+ * a member added at the end of a struct with a struct_size: a struct with none
+ * keeps its size. A default of the library, what it does where the program
+ * states nothing, is not moved within a major either. Before 1.0 the name of a
+ * Windows package's file moves with every minor of the product whether or not
+ * this major does, so a program finds a new file there with the same major,
+ * which runs it as the old one did. Within one major the functions a build of
  * a capability exports never shrink: a function, once exported, stays
  * exported by every later revision's build of that capability.
  *

@@ -1601,7 +1601,9 @@ typedef struct wz_capi_c_entity_ext_t {
  * not. Once begun it goes on to its end on every link, however long that takes.
  * Where a link it waits for is lost on the way, the others have the publish
  * whole and the node at that link's end may have received none of it: the code
- * is Z_EGENERIC. One lost with a short publish still in its stack is not told. */
+ * is Z_OK, as zenoh-c's put is told of no link that failed, and Z_EGENERIC in a
+ * session that states "refuse" at zext/policies/send-without-link. One lost with
+ * a short publish still in its stack is not told. */
 typedef struct wz_capi_c_publish_ext_t {
   uint64_t link_mask;
   uint32_t attempts;
@@ -2065,7 +2067,8 @@ typedef uint8_t wz_capi_c_link_cause_kind_t;
 #define WZ_CAPI_C_LINK_CAUSE_OTHER 255
 
 /* Why a link went (wz_capi_c_transport_failed): a kind, and the stack's
- * own number (errno, a Winsock code), 0 for none. reserved is 0. */
+ * own number (errno, a Winsock code), 0 for none. reserved is 0; a byte of it
+ * set is WZ_CAPI_C_E_UNSUPPORTED. */
 typedef struct wz_capi_c_link_cause_t {
   size_t struct_size;
   wz_capi_c_link_cause_kind_t kind;
