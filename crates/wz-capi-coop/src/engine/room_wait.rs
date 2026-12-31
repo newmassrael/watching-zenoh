@@ -3709,7 +3709,9 @@ impl<'s, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// Hold what `of` names until this goes: whether it is held. A link of the wait's own session is
     /// `HeldLinks`' to hold.
     fn hold(&mut self, of: super::direct::ReadOf<'_>) -> bool {
-        use super::direct::{ReadIn, ReadOf};
+        #[cfg(feature = "group")]
+        use super::direct::ReadIn;
+        use super::direct::ReadOf;
         match of {
             #[cfg(feature = "group")]
             ReadOf::Own(ReadIn::Group(at)) => {
