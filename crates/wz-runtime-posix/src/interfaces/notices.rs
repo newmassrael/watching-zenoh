@@ -8,7 +8,6 @@
 
 use core::ffi::c_int;
 use core::mem::size_of;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use wz_runtime_coop::session_drive::WaitOn;
 
@@ -27,17 +26,16 @@ pub(crate) struct Notices {
 }
 
 impl Notices {
+    /// Whether the wait for them is one beside the joined socket's own ([`Self::wait`]).
+    pub(crate) const WAITED_FOR: bool = true;
+
     /// The notices of this host beside the group's joined socket `joined`; `None` where the host
     /// gives none, which the log says once in the process: such a group asks for its interface at its
     /// beacons and its refused sends alone.
     pub(crate) fn beside(joined: WaitOn) -> Option<Self> {
-        static REFUSED: AtomicBool = AtomicBool::new(false);
         let notices = Self::taken().filter(|notices| notices.holds(joined));
-        if notices.is_none() && !REFUSED.swap(true, Ordering::Relaxed) {
-            wz_session_core::diag_warn!(
-                "the host gives no notice of its interfaces: a group whose interface is made again \
-                 is joined again at its next beacon"
-            );
+        if notices.is_none() {
+            super::no_notices_given();
         }
         notices
     }
@@ -97,7 +95,7 @@ impl Notices {
     /// Wait for at most `timeout_ms` for input of the joined socket or a notice, which is taken:
     /// whether a notice came, and whether input did. Neither where the time ran out or a signal cut
     /// the wait short.
-    pub(crate) fn wait(&self, timeout_ms: c_int) -> (bool, bool) {
+    pub(crate) fn wait(&mut self, timeout_ms: c_int) -> (bool, bool) {
         let mut events = [libc::epoll_event { events: 0, u64: 0 }; 2];
         // SAFETY: the instance this holds and a live array of the two events asked for; the timeout
         // bounds the wait.
@@ -117,7 +115,7 @@ impl Notices {
     }
 
     /// Take every notice that came: whether one did, or was lost for want of room.
-    pub(crate) fn came(&self) -> bool {
+    pub(crate) fn came(&mut self) -> bool {
         let mut came = false;
         loop {
             let mut head = 0u8;

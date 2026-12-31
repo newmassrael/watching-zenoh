@@ -68,6 +68,8 @@ wz_runtime_coop::with_heap_link_seams! {
     // it.
     #[cfg(feature = "alloc")]
     mod posted;
+    #[cfg(all(feature = "alloc", feature = "host-multicast"))]
+    pub(crate) use posted::AddressNotices;
     /// What a socket keeps for its session's waits.
     #[cfg(feature = "alloc")]
     pub(crate) type Standing = posted::Posted;
