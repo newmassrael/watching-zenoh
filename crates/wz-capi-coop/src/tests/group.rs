@@ -5072,9 +5072,8 @@ mod asked {
                     network.unheard.lock().unwrap().clear();
                     SessionDrive::close(&*third);
                 }
-                turns.until("the get to end with the staying member's Final", || {
-                    seen.lock().unwrap().ended
-                });
+                let end = format!("the get to end with the staying member's Final: {run}");
+                turns.until(&end, || seen.lock().unwrap().ended);
                 assert_eq!(first.group_member_zids(), [vec![2u8; 4]], "{run}");
                 let answers = usize::from(kind == 0);
                 assert_eq!(seen.lock().unwrap().replies.len(), answers, "{run}");
@@ -5114,6 +5113,7 @@ mod asked {
             turns.for_ms(100);
             let mut opts = QueryOptions::get();
             opts.allowed_destination = Locality::Remote;
+            opts.consolidation = Some(wz_session_core::query_mode::ConsolidationMode::None);
             opts.timeout_ms = 60_000;
             let ask = || {
                 let (issued, seen) = ask_with(&first, "demo/group/ask", &opts, None);
