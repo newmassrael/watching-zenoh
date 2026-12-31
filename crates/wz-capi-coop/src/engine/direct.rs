@@ -27033,7 +27033,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The faces of the session's whose links are up, no group's.
-    #[cfg(all(feature = "push", wz_owes_answers, feature = "replay-cache"))]
+    #[cfg(all(
+        feature = "push",
+        wz_owes_answers,
+        any(feature = "replay-cache", all(wz_beats_wait, feature = "router"))
+    ))]
     #[cold]
     #[inline(never)]
     pub(super) fn linked_faces(&self) -> super::answered::PutFaces {

@@ -88,6 +88,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .is_some_and(|core| self.beat_goes_to(&core.0, &mut reached))
     }
 
+    /// The faces up that `put` goes to where a periodic job's run makes it and passes any over, asked
+    /// with nothing of the session held and of its router; none where it goes wherever it reaches.
+    #[cfg(feature = "router")]
+    pub(in crate::engine) fn beat_faces(&self, put: &PutOn<'_>) -> Option<DroppedOn> {
+        if !self.may_be_a_jobs(put) {
+            return None;
+        }
+        let mut faces = self.linked_faces();
+        self.live()
+            .is_some_and(|core| self.beat_goes_to(&core.0, &mut faces))
+            .then_some(faces)
+    }
+
     /// What `put`, which came to `made`, is answered: that it found no room, where its job's run
     /// passed a link over, whoever else took it.
     #[inline(always)]
