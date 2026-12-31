@@ -8,6 +8,7 @@
 //! datagrams the full socket was offered are counted.
 
 use wz_capi_port::{ListenerAsk, PeerLists, SessionApi, SubscriberSink};
+use wz_session_core::multicast_params::GroupJoinRule;
 use wz_session_core::policy::KeepAlivePace;
 use wz_session_core::wire_const::T_MID_JOIN;
 
@@ -45,6 +46,9 @@ fn members(sim: &Sim, pace: KeepAlivePace) -> [EngineHold<MemberEngine>; 2] {
                 config.groups[0].profile.join_interval_ms = JOIN_MS;
             },
             |policy| {
+                policy
+                    .select_group_join_rule(GroupJoinRule::Pico)
+                    .expect("a group that keeps itself alive between its JOINs");
                 let _ = policy.select_keep_alive_pace(pace);
             },
         )
@@ -122,12 +126,11 @@ fn a_full_group_is_waited_for_by_what_its_session_owes_it() {
                 assert_eq!(sent, Err(told), "CONTROL: {of}");
                 let steps = steps_for(&sim, &own, FULL_MS);
                 let offered = sim.refused_of_group(GROUP_AT) - refused;
-                assert!(
-                    steps < STEPS,
-                    "the reads wait for nothing, {offered} offers: {of}"
-                );
-                assert!(offered <= OFFERS, "{offered} offers to a full socket: {of}");
-                assert_eq!(lost(&own) - counted, 1, "the put and nothing else: {of}");
+                let lost = lost(&own) - counted;
+                let of = format!("{steps} steps, {offered} offers, {lost} lost, {of}");
+                assert!(steps < STEPS, "the reads wait for nothing: {of}");
+                assert!(offered <= OFFERS, "offered again and again: {of}");
+                assert_eq!(lost, 1, "the put and nothing else: {of}");
                 assert_eq!(read_all(&mut hears), Vec::<Vec<u8>>::new(), "CONTROL: {of}");
 
                 sim.drain_group(GROUP_AT);
