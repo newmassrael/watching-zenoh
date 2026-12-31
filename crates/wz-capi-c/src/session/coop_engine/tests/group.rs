@@ -343,7 +343,7 @@ fn a_members_options_are_the_programs_size() {
         let mut stated = [
             wz_capi_c_member_options_t {
                 struct_size: whole.struct_size + past,
-                reserved,
+                reserved: [reserved, 0, 0, 0, 0, 0, 0],
                 ..Default::default()
             },
             wz_capi_c_member_options_t {

@@ -765,7 +765,7 @@ mod tests {
     /// this build's struct whatever the program's size, or that splits before it reads the size.
     #[test]
     fn the_options_and_the_result_are_the_programs_size() {
-        unsafe extern "C" fn count(context: *mut c_void, _: *const u8, _: usize) -> ZResult {
+        unsafe extern "C" fn count(_: *const u8, _: usize, context: *mut c_void) -> ZResult {
             // SAFETY: the test's own counter, live for the call.
             unsafe { *context.cast::<usize>() += 1 };
             Z_OK
@@ -804,7 +804,7 @@ mod tests {
         let_go(this);
     }
 
-    unsafe extern "C" fn refuse_piece(_: *mut c_void, _: *const u8, _: usize) -> ZResult {
+    unsafe extern "C" fn refuse_piece(_: *const u8, _: usize, _: *mut c_void) -> ZResult {
         Z_ENULL
     }
 

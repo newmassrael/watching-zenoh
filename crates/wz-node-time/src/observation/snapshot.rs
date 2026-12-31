@@ -434,7 +434,7 @@ mod tests {
     fn a_source_is_dropped_as_it_leaves_its_place() {
         let mut told = [(); 3].map(|()| Told::answering(whole()));
         let [first, second, unread] = &mut told;
-        let read = Some(answer);
+        let read = Some(answer as SourceFn);
         let drops = |told: &Told| told.drops;
         // SAFETY: the contexts are the test's locals, dropped before it returns, and no other test
         // of this crate polls.

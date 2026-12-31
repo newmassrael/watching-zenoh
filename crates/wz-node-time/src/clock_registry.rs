@@ -699,7 +699,7 @@ mod tests {
         let registry = leaked(1);
         let clock = Scripted::at(9);
         // SAFETY: the read touches only the leaked context's atomics.
-        let source = || unsafe { Closure::new(read_scripted, None, clock.context()) };
+        let source = || unsafe { Closure::new(read_scripted as ReadFn, None, clock.context()) };
         let id = registry.register(source()).expect("room");
         assert!(registry.register(source()).is_err());
         assert_eq!(
@@ -788,7 +788,7 @@ mod tests {
             // SAFETY: the read touches only the leaked context and its registry.
             let source = unsafe {
                 Closure::new(
-                    move_to_the_end,
+                    move_to_the_end as ReadFn,
                     None,
                     (this as *const Moves).cast_mut().cast(),
                 )
