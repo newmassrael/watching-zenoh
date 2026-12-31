@@ -105,7 +105,8 @@ use wz_session_core::session_tables::told::Owed;
     wz_transmit_hold,
     wz_keeps_between,
     wz_peer_progress,
-    wz_owes_answers
+    wz_owes_answers,
+    feature = "app-transport"
 ))]
 use row_site::hold_written;
 #[cfg(any(wz_face_places, wz_send_lock))]
@@ -23550,21 +23551,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// value, a get, a declaration or a reply, each in the batch the row's send place holds
     /// (`SessionLinkActions::step_writes`). The place is waited for: no send of a session its
     /// program steps waits under it, and one passed over here would leave the messages before it to
-    /// a later step than the next.
+    /// a later step than the next. It is taken as every writer of the link takes it
+    /// (`hold_written`), so a link that joined another row's face is written under that face's too.
     #[cfg(feature = "app-transport")]
     #[cold]
     #[inline(never)]
     fn write_left(&self, face: &DirectFace<L, C, Abi>) {
-        let turn = self.place_turn();
-        let mut send = face
-            .site
-            .hold_send_under(turn.key().waiting(Waiter::OwnStep));
-        match send.as_mut().and_then(|send| send.tx()).map(|tx| &tx.part) {
-            Some(RowTx::Link(session)) => session.actions.step_writes(),
-            #[cfg(feature = "group")]
-            Some(RowTx::Group(group)) => group.step_writes(),
-            None => {}
-        }
+        let _turn = self.place_turn();
+        let Lend::Lent(send) = hold_written(face, Some(Waiter::OwnStep)) else {
+            return;
+        };
+        #[cfg(feature = "group")]
+        let send = {
+            let mut send = send;
+            if let Some(group) = send.tx().and_then(|tx| tx.group()) {
+                return group.step_writes();
+            }
+            send
+        };
+        send.write_left();
     }
 
     /// Serve what `face` owes before its input is read, its word `debts` read once by the walk
