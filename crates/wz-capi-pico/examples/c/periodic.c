@@ -12,8 +12,10 @@
  *               program's calls;
  *   declare     the subscriber hands its samples to a ring channel, which the program pulls
  *               from its own thread, so no callback of the program runs on the library's;
- *   each cycle  zp_batch_start, the cycle's puts, zp_batch_flush: the cycle's samples
- *               leave together at the flush; then z_ring_handler_sample_try_recv until
+ *   start       zp_batch_start, once: the window stays open until the program stops it, and
+ *               a start on an open window answers _Z_ERR_GENERIC;
+ *   each cycle  the cycle's puts, zp_batch_flush: the cycle's samples leave together at the
+ *               flush; then z_ring_handler_sample_try_recv until
  *               Z_CHANNEL_NODATA; then wait for the cycle's deadline, an absolute
  *               z_clock_t reading, with z_condvar_wait_until;
  *   end         zp_batch_stop, the undeclare, z_close.
@@ -100,11 +102,12 @@ int main(void) {
     int late_cycles = 0;
     z_clock_t started = z_clock_now();
     z_clock_t deadline = started;
+    /* One window for every cycle: a flush sends what it holds and leaves it open. */
+    CHECK(zp_batch_start(s) == Z_OK, "zp_batch_start");
     for (int cycle = 0; cycle < CYCLES; cycle++) {
         z_clock_advance_ms(&deadline, PERIOD_MS);
 
         /* Send what the cycle produced, as one batch. */
-        CHECK(zp_batch_start(s) == Z_OK, "cycle %d: zp_batch_start", cycle);
         char text[32];
         snprintf(text, sizeof text, "tick-%d", cycle);
         ex_put(s, "example/periodic/tick", text, NULL);

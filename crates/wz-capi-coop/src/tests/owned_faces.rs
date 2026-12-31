@@ -7,7 +7,7 @@
 //! them made a call and what ended a wait are the world's and not a host scheduler's. The order of
 //! a seat and an owner on two threads is searched in `tests::listen`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -469,6 +469,110 @@ fn a_reply_waiting_in_the_last_owner_reads_the_other_sessions_links() {
         });
         let sent: Vec<Vec<u8>> = (0..PUTS).map(|number| vec![number]).collect();
         assert_eq!(*heard.samples.lock().unwrap(), sent, "seed {seed:#x}");
+    });
+}
+
+/// The socket of another session of the pool, which a reply that waits in the callback of the last owner
+/// left sleeps on, is closed by no end of its link meanwhile: it goes as the wait lets go of it. The owner
+/// that holds the other session's face waited in a callback too, which returns first: it reads the face,
+/// whose peer left, and ends it. The CONTROLS are that the reply waited still as the face went down. Turned
+/// red by a wait that names that socket and holds nothing of it (`Session::read_on_by`), or by a hold that
+/// outlasts the wait (`owners::Reach::let_go_read`).
+#[cfg(wz_reads_on)]
+#[test]
+fn another_sessions_socket_a_waiting_reply_sleeps_on_is_open_until_the_wait_ends() {
+    use super::get::{ask, remote_get};
+    use super::queryable::{declare, reply_own};
+    use super::sim::{leave_stream_beside, names_closed, streams_at, Leaves};
+    /// More than a link's batches and the session hold of replies this long.
+    const REPLIES: usize = 48;
+    const LONG: usize = 3_500;
+    const ASKED: &str = "demo/asked/x";
+    /// The word of a thread of the second owner's, which no thread here has.
+    const OWNER: usize = 1;
+    /// More turns than the owner takes to read a link's end.
+    const TURNS: usize = 8;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (answering, asked_at) = listening_team(&sim, 2, ConcurrentReads::On);
+        let at_other = super::listen::host(8);
+        let (other, other_at) = world_listener_under(
+            &sim,
+            at_other,
+            |config| {
+                config.max_faces = 3;
+                config.idle_wait_ms = BOUND_MS;
+                config.lease_ms = 4 * u64::from(BOUND_MS);
+                config.asks.zid = super::config_zid(0xa8);
+            },
+            |config| reading(config, ConcurrentReads::On),
+        );
+        let other = sim.hand_team_beside(other, &answering);
+        let near = world_client(&sim, &asked_at, 3, 0xd3);
+        let _far = world_client(&sim, &other_at, 4, 0xd4);
+        sim.turns_until("CONTROL: both faces owned", || {
+            owned(&answering) == 1 && owned(&other) == 1
+        });
+        let told: Arc<AtomicUsize> = Arc::default();
+        let into = told.clone();
+        declare(
+            &answering.engine_hold(),
+            ASKED,
+            move |engine, query, row| {
+                for _ in 0..REPLIES {
+                    let _ = reply_own(engine, query, row, &[0x5a; LONG]);
+                    into.fetch_add(1, Ordering::SeqCst);
+                }
+            },
+        );
+        sim.turns_to_rest();
+        let end_of = |last, endpoint: &str| {
+            let at = endpoint.trim_start_matches("tcp/").parse();
+            sim.dialled_from(super::listen::host(last), at.expect("a tcp endpoint"))
+                .expect("CONTROL: the client dialled the session")
+        };
+        let (near_end, far_end) = (end_of(3, &asked_at), end_of(4, &other_at));
+        sim.withhold_room(near_end);
+        let member = other.owner_of_row(0).expect("CONTROL: the face is owned");
+        assert_ne!(
+            answering.owner_of_row(0),
+            Some(member),
+            "CONTROL: by another"
+        );
+        let owner = Rc::new(RefCell::new(other.take_owner_at(member)));
+        let found = Rc::new(Cell::new(None));
+        let (finds, inside) = (found.clone(), told.clone());
+        let (turned, ends, clock) = (owner.clone(), other.engine_hold(), sim.clock());
+        sim.beside_withheld_room(move || {
+            leave_stream_beside(far_end, Leaves::Reset);
+            ends.pool().call_returned(member);
+            turned
+                .borrow_mut()
+                .turn_beside_until(&clock, TURNS, || ends.faces_up() == 0);
+            finds.set(Some((
+                ends.faces_up() == 0 && inside.load(Ordering::SeqCst) < REPLIES,
+                streams_at(at_other),
+            )));
+            room_again(near_end);
+        });
+        let opts =
+            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
+        answering.pool().marked_as(member, OWNER, || {
+            let (asked, _leg) = ask(&*near, ASKED, &opts, None);
+            asked.expect("the near client's get is sent");
+            sim.turns_until("the callback to return", || {
+                told.load(Ordering::SeqCst) == REPLIES
+            });
+        });
+        let owner = Rc::into_inner(owner).expect("what was set beside the wait ran");
+        other.give_owner_back(owner.into_inner());
+        assert_eq!(names_closed(), 0, "a name closed in a wait, seed {seed:#x}");
+        assert_eq!(
+            found.get(),
+            Some((true, 1)),
+            "the face down with the callback under way, and its socket open, seed {seed:#x}"
+        );
+        assert_eq!(streams_at(at_other), 0, "seed {seed:#x}");
     });
 }
 

@@ -9979,8 +9979,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(wz_reads_on)]
-    fn read_on(&self, next: direct::NextReads<'_>) {
+    fn read_on(&self, next: direct::RowReads<'_>) {
         self.read_owned_on(next);
+    }
+
+    #[cfg(wz_holds_reads)]
+    fn hold_read(&self, of: direct::ReadIn) -> bool {
+        Session::hold_read(self, of)
+    }
+
+    #[cfg(wz_holds_reads)]
+    fn let_go_read(&self, of: direct::ReadIn) {
+        Session::let_go_read(self, of);
     }
 
     #[cfg(all(wz_reads_on, wz_behind_waiters))]
@@ -12450,6 +12460,16 @@ pub struct BatchStepped {
     pub written: bool,
 }
 
+/// Why a batch door refuses its step ([`Session::batch_door`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchRefused {
+    /// The session holds no transport.
+    NoTransport,
+    /// A start found the program's window open and opened none: the window stands as it stood,
+    /// with what it holds.
+    AlreadyOpen,
+}
+
 // A build whose `local-subscriber` or `local-queryable` policy can be on carries this engine's
 // delivery to the session's own entities of that kind, its feature of the same name: the session's
 // tables count those entities as the policy says (`SessionTables::rule`), so a policy the engine
@@ -12533,6 +12553,9 @@ struct WindowStepped {
     took: Result<usize, FanoutError>,
     /// Whether it was made on a transport (`BatchSteps::seen`).
     seen: bool,
+    /// Whether it was a start that found the program's window open and opened none
+    /// ([`BatchRefused::AlreadyOpen`]).
+    already: bool,
     /// What the links owed their stacks once the step's holds wrote their debts, where it read
     /// that (`Session::step_face_windows`); `None` where the step read nothing of it.
     #[cfg(wz_window_waits)]
@@ -32538,13 +32561,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The step of a batch door (zenoh-pico `zp_batch_start`, `zp_batch_flush`,
-    /// `zp_batch_stop`): `None` for a session that holds no transport, which zenoh-pico's doors
-    /// refuse; else whether a client's link wrote what the step handed it (`Self::batch_step`).
+    /// `zp_batch_stop`): whether a client's link wrote what the step handed it
+    /// (`Self::batch_step`), or why the step is refused, as zenoh-pico's doors refuse it: a session
+    /// that holds no transport, or a start whose window stands open already, which a stop alone
+    /// closes, no flush
+    /// (`vendor/zenoh-pico/src/transport/transport.c` @ `if (ztc->_batch_state == _Z_BATCHING_ACTIVE) {`).
     /// The transport is read off the step itself, a link or a group that took it or lost what it
     /// held being one: only a step none took asks the session (`Self::refuses_unlinked_step`).
     /// A refused start leaves the window closed and a refused stop closes it, so a link that comes
     /// up later is batched by no start its program was told failed.
-    pub fn batch_door(&self, step: BatchStep) -> Option<bool> {
+    pub fn batch_door(&self, step: BatchStep) -> Result<bool, BatchRefused> {
         #[cfg(any(wz_face_places, wz_send_lock))]
         {
             self.step_written(step, true).map(|(_, written)| written)
@@ -32552,10 +32578,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(any(wz_face_places, wz_send_lock)))]
         {
             let stepped = self.window_step(step);
-            if !stepped.seen && self.refuses_unlinked_step(step) {
-                return None;
-            }
-            Some(self.window_written(step, &stepped))
+            self.door_refuses(step, &stepped)?;
+            Ok(self.window_written(step, &stepped))
         }
     }
 
@@ -32565,15 +32589,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// owing is waited for, and the faces are walked again for the links' debts alone (no step):
     /// what another thread puts into the window meanwhile stays there, so the wait is for what
     /// the links owe and not for what the window is given. The faces are walked by the step's one
-    /// walk, never under the session's lock. `None` only for a `door`'s step that no link or
-    /// group took on a session with no transport (`Self::refuses_unlinked_step`).
+    /// walk, never under the session's lock. Refused only where a `door` asks
+    /// (`Self::door_refuses`).
     #[cfg(any(wz_face_places, wz_send_lock))]
     #[inline(always)]
     fn step_written(
         &self,
         step: BatchStep,
         door: bool,
-    ) -> Option<(Result<usize, FanoutError>, bool)> {
+    ) -> Result<(Result<usize, FanoutError>, bool), BatchRefused> {
         let mut first: Option<Result<usize, FanoutError>> = None;
         let mut until_us = None;
         let mut walked = Some(step);
@@ -32582,17 +32606,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let took = match first {
                 Some(took) => took,
                 None => {
-                    if door && !stepped.seen && self.refuses_unlinked_step(step) {
-                        return None;
+                    if door {
+                        self.door_refuses(step, &stepped)?;
                     }
                     if stepped.took.is_err() || step == BatchStep::Start {
-                        return Some((stepped.took, stepped.took.is_ok()));
+                        return Ok((stepped.took, stepped.took.is_ok()));
                     }
                     *first.insert(stepped.took)
                 }
             };
             match self.written_or_wait(&stepped, &mut until_us) {
-                Some(written) => return Some((took, written)),
+                Some(written) => return Ok((took, written)),
                 None => walked = None,
             }
         }
@@ -32747,6 +32771,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.refuses_unlinked.contains(&true)
     }
 
+    /// Why a batch door refuses `step`, which came to `stepped`: the transport first, as
+    /// zenoh-pico's start reads it ahead of its window's state.
+    #[inline(always)]
+    fn door_refuses(&self, step: BatchStep, stepped: &WindowStepped) -> Result<(), BatchRefused> {
+        if !stepped.seen && self.refuses_unlinked_step(step) {
+            return Err(BatchRefused::NoTransport);
+        }
+        if stepped.already {
+            return Err(BatchRefused::AlreadyOpen);
+        }
+        Ok(())
+    }
+
+    /// Write the program's window as `step` leaves it, before the step reads which links are up:
+    /// whether a start found it open, so of two starts at once one is told it opened it.
+    #[inline(always)]
+    fn word_window(&self, step: BatchStep) -> bool {
+        window_open(step).is_some_and(|open| self.batching.swap(open, Ordering::SeqCst) && open)
+    }
+
+    /// `step` on the window of each group the session joined (`group::GroupTx::batch`): how many
+    /// took it, and whether a start opened one, as it does on a group joined again since the
+    /// program's window opened.
+    #[cfg(feature = "group")]
+    fn step_group_windows(&self, step: BatchStep) -> (usize, bool) {
+        let mut opened = false;
+        let took = self.on_group_rows(&mut |tx| opened |= tx.batch(step));
+        (took, opened)
+    }
+
     /// Whether a batch door's step that no link or group took was made on a session with no
     /// transport (`transport_under`), read under the session's lock. A start's window is closed
     /// again under that lock: a link is brought up under it and opens the window it reads there
@@ -32853,9 +32907,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// With no step the walk writes those debts alone: no window is opened, written or closed.
     #[cfg(any(wz_face_places, wz_send_lock))]
     fn window_step(&self, step: Option<BatchStep>) -> WindowStepped {
-        if let Some(open) = step.and_then(window_open) {
-            self.batching.store(open, Ordering::SeqCst);
-        }
+        let stood = step.is_some_and(|step| self.word_window(step));
         // Ordered against a link brought up meanwhile, which fences before it reads the word
         // (`DirectIo::bring_up`): the walk below finds that link's row, or that read finds the
         // word this step wrote.
@@ -32876,12 +32928,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(send);
         }
         #[cfg(feature = "group")]
-        let groups = step.map_or(0, |step| self.on_group_rows(&mut |tx| tx.batch(step)));
+        let (groups, opened) = step.map_or((0, false), |step| self.step_group_windows(step));
         #[cfg(not(feature = "group"))]
-        let groups = 0;
+        let (groups, opened) = (0, false);
         WindowStepped {
             took: steps.answer(groups),
             seen: steps.seen(groups),
+            already: stood && !opened,
             #[cfg(wz_window_waits)]
             owes,
         }
@@ -32895,9 +32948,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn window_step(&self, step: BatchStep) -> WindowStepped {
         // Before the faces that are up are read, so that a link brought up after takes the
         // window (`direct`'s `DirectIo::bring_up`).
-        if let Some(open) = window_open(step) {
-            self.batching.store(open, Ordering::SeqCst);
-        }
+        let stood = self.word_window(step);
         let steps = BatchSteps::default();
         let _ = self.live_on_link(|core, tx| {
             for (_, wire) in core.up_wires_at() {
@@ -32907,12 +32958,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         });
         #[cfg(feature = "group")]
-        let groups = self.on_group_rows(&mut |tx| tx.batch(step));
+        let (groups, opened) = self.step_group_windows(step);
         #[cfg(not(feature = "group"))]
-        let groups = 0;
+        let (groups, opened) = (0, false);
         WindowStepped {
             took: steps.answer(groups),
             seen: steps.seen(groups),
+            already: stood && !opened,
             #[cfg(wz_window_waits)]
             owes: None,
         }

@@ -172,7 +172,7 @@ impl Group {
     fn opens(reads: bool) -> Self {
         let turns = Turns::new(1);
         let network = Arc::new(Network::default());
-        let mut config = member_config(1, GROUP);
+        let mut config = member_config(1, GROUP).over_fresh_pages();
         config.groups[0].profile.join_interval_ms = 60_000_000;
         config.groups[0].profile.lease_ms = ANSWERS_IN_MS;
         let session = turns.open(&network, 1, config).expect("the member joins");

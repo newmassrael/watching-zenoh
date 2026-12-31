@@ -1483,7 +1483,7 @@ fn a_session_that_only_listens_writes_before_its_port_listens_as_after() {
             for step in [BatchStep::Start, BatchStep::Stop] {
                 assert_eq!(
                     engine.batch_door(step),
-                    Some(true),
+                    Ok(true),
                     "seed {seed:#x}: {step:?} {at}"
                 );
             }
