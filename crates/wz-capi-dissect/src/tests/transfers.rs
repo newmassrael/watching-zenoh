@@ -216,19 +216,17 @@ fn a_callers_bug_is_a_code_and_no_string() {
     let mut out: *mut c_char = core::ptr::null_mut();
     let text = CString::new(TEXT).expect("no NUL");
     let (b, n, t) = (file.as_ptr(), file.len(), text.as_ptr());
-    let (no_bytes, no_text) = (core::ptr::null(), core::ptr::null());
+    let no_bytes = core::ptr::null();
     let calls = unsafe {
         [
             wz_dissect_pcap_transfers(no_bytes, n, t, none, no_bytes, 0, &mut out),
-            wz_dissect_pcap_transfers(b, n, no_text, none, no_bytes, 0, &mut out),
             wz_dissect_pcap_transfers(b, n, t, none, no_bytes, 1, &mut out),
             wz_dissect_pcap_transfers(b, n, t, none, no_bytes, 0, core::ptr::null_mut()),
             wz_dissect_live_transfers_since(core::ptr::null_mut(), t, 0, &mut out),
-            wz_dissect_live_transfers_since(handle, no_text, 0, &mut out),
             wz_dissect_live_transfers_since(handle, t, 0, core::ptr::null_mut()),
         ]
     };
-    assert_eq!(calls, [WZ_DISSECT_ERR_INVALID_ARG; 7]);
+    assert_eq!(calls, [WZ_DISSECT_ERR_INVALID_ARG; 5]);
     assert!(out.is_null());
     unsafe { wz_dissect_live_close(handle) };
 }

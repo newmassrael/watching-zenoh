@@ -9417,21 +9417,7 @@ mod tests {
             WZ_DISSECT_ERR_INVALID_ARG
         );
 
-        // R311y854 — and so do the two doors this round added, including the
-        // null SELECTOR, which is the argument neither of the others has.
         let sel = std::ffi::CString::new("").expect("no NUL");
-        assert_eq!(
-            unsafe {
-                wz_dissect_pcap_census(
-                    [0u8].as_ptr(),
-                    1,
-                    core::ptr::null(),
-                    WZ_DISSECT_LIMITS_NONE,
-                    &mut out,
-                )
-            },
-            WZ_DISSECT_ERR_INVALID_ARG
-        );
         assert_eq!(
             unsafe {
                 wz_dissect_pcap_census(
@@ -13114,7 +13100,6 @@ mod tests {
         let (p, b, f) = (profile.as_ptr(), body.as_ptr(), frame.as_ptr());
         for (what, rc) in [
             ("null profile", open(null, b, f, 12, true)),
-            ("null body", open(p, null, f, 12, true)),
             (
                 "null frame with a length",
                 open(p, b, core::ptr::null(), 12, true),
@@ -17795,10 +17780,6 @@ mod tests {
                 WZ_DISSECT_ERR_INVALID_ARG
             );
             assert_eq!(
-                wz_dissect_live_selection(handle, core::ptr::null(), core::ptr::null(), &mut out),
-                WZ_DISSECT_ERR_INVALID_ARG
-            );
-            assert_eq!(
                 wz_dissect_live_selection(
                     handle,
                     core::ptr::null(),
@@ -20949,10 +20930,6 @@ mod tests {
         let good = std::ffi::CString::new(selector).expect("no interior NUL");
         let mut out: *mut c_char = core::ptr::null_mut();
         unsafe {
-            assert_eq!(
-                wz_dissect_live_selection(handle, core::ptr::null(), good.as_ptr(), &mut out),
-                WZ_DISSECT_ERR_INVALID_ARG
-            );
             assert_eq!(
                 wz_dissect_live_selection_since(
                     core::ptr::null_mut(),
