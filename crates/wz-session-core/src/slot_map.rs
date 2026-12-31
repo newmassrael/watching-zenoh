@@ -2277,6 +2277,52 @@ impl<H, T> RowCell<H, T> {
     }
 }
 
+/// Where the rows of a table lie whose set lends them to it, one [`Self::row`] for each slot by its
+/// index alone ([`SlotMap::ground_in`]): for a reader apart from the table's holder, which told it
+/// which slots hold a row. The set's block and how far apart the slots lie are settled as the rows
+/// are lent, before the table makes a slot, so what this says holds for as long as the block stands.
+pub struct RowsGround<T> {
+    /// The row of the first slot.
+    first: NonNull<Option<T>>,
+    /// The bytes from one slot to the next, below zero where they lie down from the first.
+    step: i32,
+}
+
+impl<T> Clone for RowsGround<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for RowsGround<T> {}
+
+impl<T> RowsGround<T> {
+    /// Rows each `step` bytes from the one before it, the first at `first`.
+    pub const fn new(first: NonNull<Option<T>>, step: i32) -> Self {
+        Self { first, step }
+    }
+
+    /// The row of the slot at `at`.
+    ///
+    /// # Safety
+    /// The table made the slot, which holds a row, and nothing writes the row or takes it out of
+    /// its slot while the answer is read.
+    #[inline(always)]
+    pub unsafe fn row<'a>(self, at: usize) -> &'a T {
+        // SAFETY: the caller's: a slot the table made lies in the block its first does, and holds a
+        // row read shared alone.
+        unsafe {
+            self.first
+                .cast::<u8>()
+                .offset((at as isize).wrapping_mul(self.step as isize))
+                .cast::<Option<T>>()
+                .as_ref()
+                .as_ref()
+                .unwrap_unchecked()
+        }
+    }
+}
+
 /// The type of a place of a [`SlotMap`]'s rows' column ([`RowCell`]): what a free slot holds,
 /// which the columns write as they make the slot.
 pub trait SlotCell {
@@ -3194,6 +3240,20 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead> SlotMap<K, T, N, P, H> {
             }
         }
         false
+    }
+
+    /// Where the table's rows lie, `lend` what its set lends it, on the policies whose sets lend
+    /// their tables their rows.
+    pub fn ground_in(&self, lend: SlotsLend<T, N, P, H>) -> RowsGround<T>
+    where
+        P: Storage<Layout = InSlot>,
+    {
+        let marks = self.cols.at(lend).marks;
+        // The row lies past the slot's metadata and its head. A table lent no rows makes no slot, so
+        // the place this then says is read by no one.
+        let past = MARK_BYTES.wrapping_add(RowCell::<H, T>::ROW_AT);
+        let first = NonNull::new(marks.first.as_ptr().wrapping_add(past).cast());
+        RowsGround::new(first.unwrap_or(NonNull::dangling()), marks.step)
     }
 
     /// The walk of [`Self::next_from_in`] and [`Self::next_retired_from_in`].

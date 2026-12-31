@@ -582,6 +582,9 @@ fn the_puts_of_a_session_whose_one_peer_stopped_answer_as_its_policy_says() {
             sim.rest(&engine);
             sim.spend_idle_waits();
             sim.fill_stack_of(dialled_from(&sim, 3), None);
+            // The thread keeps why the last write refused on it was, the CONTROL's below among them.
+            #[cfg(feature = "call-cause")]
+            wz_session_core::write_failure::forget();
             let from_us = sim.clock().now_us();
             // How many its own subscriber is to have heard.
             let mut goes_on = 0;

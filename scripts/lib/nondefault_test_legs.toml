@@ -1148,9 +1148,10 @@
 "wz-capi-coop:aggregation:::a72a5f06 open-plan" = ""
 
 # The arena's tests where a session's block is the system's pages (`host-pages`) and its links are
-# a program's: the plan lays out every row a build has, the engine's own tables' and the links'
-# queues apart among them, which no whole-crate leg of `host-pages` does (its chains grow).
+# a program's: the plan lays out every row a build has, the engine's own tables', the links' queues
+# apart and the room of the publishers' places that meet the caches' memory among them, which no whole-crate leg of `host-pages` does (its chains grow).
 "wz-capi-coop:arena:::94ad4ae9" = "wz-capi-coop|hook|arena::|"
+"wz-capi-coop:arena:::94ad4ae9 advanced" = ""
 "wz-capi-coop:arena:::94ad4ae9 app-transport" = ""
 "wz-capi-coop:arena:::94ad4ae9 commit-rows" = ""
 "wz-capi-coop:arena:::94ad4ae9 group" = ""
@@ -2627,6 +2628,18 @@
 "wz-capi-coop:tests::close_drain:::d6b26028 query" = ""
 "wz-capi-coop:tests::close_drain:::d6b26028 queryable" = ""
 "wz-capi-coop:tests::close_drain:::d6b26028 std" = ""
+
+# How long a close listens to a peer, in a build whose close may ask that peer what it read
+# (`close-confirm`).
+"wz-capi-coop:tests::close_quiet:::62fbfd12" = "wz-capi-coop|hook|tests::close_quiet::|"
+"wz-capi-coop:tests::close_quiet:::62fbfd12 close-tells-peers" = ""
+"wz-capi-coop:tests::close_quiet:::62fbfd12 listen" = ""
+"wz-capi-coop:tests::close_quiet:::62fbfd12 push" = ""
+"wz-capi-coop:tests::close_quiet:::62fbfd12 query" = ""
+"wz-capi-coop:tests::close_quiet:::62fbfd12 queryable" = ""
+
+# What the close of a session waits for and says of what never left, in the two builds of
+# `tests::close_drain` above.
 "wz-capi-coop:tests::close_rest:::6a163cc5" = "wz-capi-coop|hook|tests::close_rest::|"
 "wz-capi-coop:tests::close_rest:::6a163cc5 -default" = ""
 "wz-capi-coop:tests::close_rest:::6a163cc5 connectivity" = ""
@@ -2729,6 +2742,13 @@
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68 local-subscriber" = ""
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68 model" = ""
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68 read-team" = ""
+
+# The machine of a column (`advanced`) told of the last call that reads a sample's payload, which a
+# build with shared memory says (`transport-shm`), of the session's own put (`local-subscriber`).
+"wz-capi-coop:tests::column::a_columns_machine_is_told_the_last_call_of_a_sample:71f2543f" = "wz-capi-coop|hook|tests::column::a_columns_machine_is_told_the_last_call_of_a_sample|"
+"wz-capi-coop:tests::column::a_columns_machine_is_told_the_last_call_of_a_sample:71f2543f advanced" = ""
+"wz-capi-coop:tests::column::a_columns_machine_is_told_the_last_call_of_a_sample:71f2543f local-subscriber" = ""
+"wz-capi-coop:tests::column::a_columns_machine_is_told_the_last_call_of_a_sample:71f2543f transport-shm" = ""
 
 # The batch compression (`transport-compression`): a link both ends of which offered it writes
 # each batch behind its header, and one whose ends did not both offer it runs bare.
@@ -2938,6 +2958,13 @@
 "wz-capi-coop:tests::driven_host:::969ec4c0 driven-reader" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 listen" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 read-team" = ""
+
+# What the log says of a message the session drops, where the session holds one face on the host's
+# pages (`host-pages`, with no `listen` and no `group`): its peer names as many keys as the open was
+# given, its rows in the session's pools (`tests::dropped::`, compiled with `query`).
+"wz-capi-coop:tests::dropped:::5f98bae6" = "wz-capi-coop|hook|tests::dropped::|"
+"wz-capi-coop:tests::dropped:::5f98bae6 host-pages" = ""
+"wz-capi-coop:tests::dropped:::5f98bae6 query" = ""
 
 # The phase of a session whose close waits (`session-state`): closing until the session ended.
 "wz-capi-coop:tests::ended_session::a_session_whose_close_waits_reads_closed_and_has_not_ended:7e5ee120" = "wz-capi-coop|hook|tests::ended_session::a_session_whose_close_waits_reads_closed_and_has_not_ended|"
@@ -4606,6 +4633,13 @@
 "wz-capi-coop:tests::listener_refused:::63bbc233 listen-in-background" = ""
 "wz-capi-coop:tests::listener_refused:::63bbc233 udp-listen" = ""
 
+# A liveliness subscriber of a client whose one face lies on the host's pages (`host-pages`, with no
+# `listen` and no `group`): it hears the token of every node behind its one link
+# (`tests::liveliness::`).
+"wz-capi-coop:tests::liveliness:::a46f6b8c" = "wz-capi-coop|hook|tests::liveliness::|"
+"wz-capi-coop:tests::liveliness:::a46f6b8c host-pages" = ""
+"wz-capi-coop:tests::liveliness:::a46f6b8c liveliness" = ""
+
 # A subscriber's history handed on one thread while another reads the session, under the model
 # checker (`model`): each token told once, the session's own among them (`liveliness-to-self`), and
 # each key once where a session is told of keys (`liveliness-by-key`), and
@@ -5176,6 +5210,32 @@
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 queryable" = ""
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 std" = ""
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 threads" = ""
+
+# A put beside another thread's change of its entity's settings, every schedule of the two: where the
+# session's lock is the one lock, judged by the take that decides the put too.
+"wz-capi-coop:tests::plain_put::searches:::0ccc67f7" = "wz-capi-coop|hook|tests::plain_put::searches::|"
+"wz-capi-coop:tests::plain_put::searches:::0ccc67f7 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::plain_put::searches:::0ccc67f7 admission-retry" = ""
+"wz-capi-coop:tests::plain_put::searches:::0ccc67f7 atomic-tx" = ""
+"wz-capi-coop:tests::plain_put::searches:::0ccc67f7 listen" = ""
+"wz-capi-coop:tests::plain_put::searches:::0ccc67f7 model" = ""
+"wz-capi-coop:tests::plain_put::searches:::0ccc67f7 publish-targets" = ""
+
+# The same where each face has a send place of its own, whose legs judge the put for themselves, with
+# the module's puts beside a kept one, 69 s of the leg.
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a" = "wz-capi-coop|lane|tests::plain_put::searches::|"
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a app-transport" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a concurrent-reads" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a declare" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a face-send-places" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a group" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a group-link-once" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a link-sets" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a listen" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a model" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a push" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a query" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a queryable" = ""
 
 # Sessions of a key over a network that shows, repeats, loses and disorders what it carries, and a
 # dial of another key or another name (`link-dtls`).
@@ -6333,14 +6393,15 @@
 "wz-capi-coop:tests::unasked:::ffc859e8 transport-stats" = ""
 
 # An advanced subscriber's history get where a get is asked of the peers that may answer it alone
-# (`get-asks-answerers` with `advanced`): a client that told of no queryable is asked all the same.
-"wz-capi-coop:tests::unasked::a_columns_get_is_asked_of_clients_that_told_of_no_queryable:61470f6e" = "wz-capi-coop|hook|tests::unasked::a_columns_get_is_asked_of_clients_that_told_of_no_queryable|"
-"wz-capi-coop:tests::unasked::a_columns_get_is_asked_of_clients_that_told_of_no_queryable:61470f6e advanced" = ""
-"wz-capi-coop:tests::unasked::a_columns_get_is_asked_of_clients_that_told_of_no_queryable:61470f6e get-asks-answerers" = ""
-"wz-capi-coop:tests::unasked::a_columns_get_is_asked_of_clients_that_told_of_no_queryable:61470f6e listen" = ""
-"wz-capi-coop:tests::unasked::a_columns_get_is_asked_of_clients_that_told_of_no_queryable:61470f6e push" = ""
-"wz-capi-coop:tests::unasked::a_columns_get_is_asked_of_clients_that_told_of_no_queryable:61470f6e query" = ""
-"wz-capi-coop:tests::unasked::a_columns_get_is_asked_of_clients_that_told_of_no_queryable:61470f6e queryable" = ""
+# (`get-asks-answerers` with `advanced`): a client that told of no queryable is asked all the same. And
+# one of a peer whose link has no room, in a build whose links promise none (no `publish-targets`).
+"wz-capi-coop:tests::unasked::a_columns_get_:61470f6e" = "wz-capi-coop|hook|tests::unasked::a_columns_get_|"
+"wz-capi-coop:tests::unasked::a_columns_get_:61470f6e advanced" = ""
+"wz-capi-coop:tests::unasked::a_columns_get_:61470f6e get-asks-answerers" = ""
+"wz-capi-coop:tests::unasked::a_columns_get_:61470f6e listen" = ""
+"wz-capi-coop:tests::unasked::a_columns_get_:61470f6e push" = ""
+"wz-capi-coop:tests::unasked::a_columns_get_:61470f6e query" = ""
+"wz-capi-coop:tests::unasked::a_columns_get_:61470f6e queryable" = ""
 
 # A peer that announces no dictionary of key ids beside a session that vouches for it
 # (`tests::vouched_peer::`): each kind of message that names a key, both ways, so the build carries
@@ -9101,18 +9162,34 @@
 "wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe time-base" = ""
 
 # Each callback that goes on until its session reads closed, by each door that closes the session,
-# over a link and in a group, searched (`model`), over the build of the row above.
-"wz-capi-pico:models::close_awaited:::6c658efe" = "wz-capi-pico|hook|models::close_awaited::|"
-"wz-capi-pico:models::close_awaited:::6c658efe advanced" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe app-transport" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe config-drive" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe liveliness" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe model" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe peer" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe query" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe queryable" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe session-step" = ""
-"wz-capi-pico:models::close_awaited:::6c658efe time-base" = ""
+# searched (`model`): in a group here and over a link below, each in a build another row has too, as
+# the legs of one build run one after another and those of two builds side by side.
+"wz-capi-pico:models::close_awaited::group:::611eb4e2" = "wz-capi-pico|hook|models::close_awaited::group::|"
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 advanced" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 app-transport" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 config-drive" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 config-policy" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 liveliness" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 model" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 peer" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 query" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 queryable" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 replay-cache" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 session-step" = ""
+"wz-capi-pico:models::close_awaited::group:::611eb4e2 time-base" = ""
+
+# The other half of the row above, over a link.
+"wz-capi-pico:models::close_awaited::link:::6c658efe" = "wz-capi-pico|hook|models::close_awaited::link::|"
+"wz-capi-pico:models::close_awaited::link:::6c658efe advanced" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe app-transport" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe config-drive" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe liveliness" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe model" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe peer" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe query" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe queryable" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe session-step" = ""
+"wz-capi-pico:models::close_awaited::link:::6c658efe time-base" = ""
 
 # A replay cache dropped beside the read tasks of its sessions, searched (`model`): the drop waits
 # for the room a link is about to have (`models::dropped_cache::`).
@@ -13744,7 +13821,10 @@
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 transport-batching" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 transport-stats" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 tx-lend-only" = ""
-"wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531" = "wz-session-core|hook|session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it|"
+
+# The puts of a session whose link has no room for them, or whose stream takes nothing of them, in a
+# build whose put states whether it may be dropped (`pubsub-qos`).
+"wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531" = "wz-session-core|hook|session_actions::bundle_tests::room_ask::a_put_|"
 "wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531 link-loss-count" = ""
 "wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531 link-settings" = ""
@@ -14148,9 +14228,11 @@
 "wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a session-unicast" = ""
 
 # The places of a row's told set in a build of many faces whose groups lie beside its links
-# (`told-group-faces` with `peer-row-pools`), which counts the groups' among them.
+# (`told-group-faces` with `peer-row-pools` and a role that takes faces), which counts the groups'
+# among them.
 "wz-session-core:session_tables::told::tests::a_told_set_has_a_place:0d5b46aa" = "wz-session-core|hook|session_tables::told::tests::a_told_set_has_a_place|"
 "wz-session-core:session_tables::told::tests::a_told_set_has_a_place:0d5b46aa peer-row-pools" = ""
+"wz-session-core:session_tables::told::tests::a_told_set_has_a_place:0d5b46aa session-unicast-accept" = ""
 "wz-session-core:session_tables::told::tests::a_told_set_has_a_place:0d5b46aa told-group-faces" = ""
 
 # A standing entity's origin and completeness changed in place (`entity-change`): what each

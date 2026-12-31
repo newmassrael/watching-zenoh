@@ -5541,8 +5541,40 @@ impl Laid {
         // in the body for this table alone, each aligned to `ARENA_ALIGN`, of a shape a record
         // holds (`ArenaPlan`'s tables of cells), the body past the head within the arena's 32
         // bits; the arena's memory is zero (`Self::over`).
-        unsafe { byte_cells::write_shape(record, links, size as u32, count as u32) };
+        unsafe {
+            let cells = links.add(LentByteCells::links_bytes(count));
+            byte_cells::write_shape(record, links, cells, size as u32, count as u32);
+        }
         record
+    }
+
+    /// [`Self::byte_cells_of`] of a table whose cells lie before its links, in as many bytes: of cells
+    /// of a layout of the size `size` that asks for a link's alignment or more, lent from the last down
+    /// ([`LentByteCells::turned`]), so the first of them, the first of its links and what the plan laid
+    /// right past the table lie side by side.
+    pub fn byte_cells_before_links_of<F: CellFlag>(
+        &self,
+        at: CellsAt,
+        size: usize,
+        count: usize,
+    ) -> LentByteCells<F> {
+        if count == 0 {
+            return LentByteCells::none();
+        }
+        let whole = Arena::cells_body_bytes(size, count);
+        debug_assert!(
+            whole.is_some() && size.is_multiple_of(core::mem::align_of::<byte_cells::CellLink>()),
+            "a plan laid out a table of cells no record holds"
+        );
+        let record = self.at(at.record, LentByteCells::RECORD_BYTES);
+        let cells = self.at(at.cells, whole.unwrap_or(usize::MAX));
+        // SAFETY: as `Self::cells_record`'s: the span the plan laid out for the table's body holds
+        // the cells and the links past them, on a link's alignment by the cells' size.
+        unsafe {
+            let links = cells.add(size.wrapping_mul(count));
+            byte_cells::write_shape(record, links, cells, size as u32, count as u32);
+            LentByteCells::at_record(record)
+        }
     }
 
     /// A counted table of `count` buffers of `size` bytes at `at`, each behind the head that

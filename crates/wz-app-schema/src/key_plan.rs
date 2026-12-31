@@ -539,7 +539,7 @@ mod tests {
             instances: 1,
         };
         let read = super::KeyPlan::read(&[], &[], "{message: \"M\"}", limits);
-        assert!(!read.err().expect("no message M").is_no_room());
+        assert!(read.is_err_and(|refused| !refused.is_no_room()));
     }
 
     /// A number is decimal or hex, its sign before either; what is neither, or past 64 bits, is

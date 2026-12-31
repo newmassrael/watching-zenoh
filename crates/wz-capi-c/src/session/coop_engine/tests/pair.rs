@@ -354,6 +354,29 @@ pub(super) unsafe fn payload_in(sample: *const crate::abi::z_loaned_sample_t) ->
     }
 }
 
+/// How `payload` is lent: as a chunk of shared memory, and as one that may be written.
+///
+/// # Safety
+/// `payload` is a live payload's mutable loan.
+// As `alone`.
+#[allow(dead_code)]
+#[cfg(all(
+    feature = "zenoh-c-shared-memory",
+    not(feature = "zenoh-c-no-unstable-api")
+))]
+pub(super) unsafe fn lent_as(payload: *mut crate::abi::z_loaned_bytes_t) -> (bool, bool) {
+    use crate::shm::*;
+    // SAFETY: the caller's payload; the loans are locals, read where one was lent.
+    unsafe {
+        let mut chunk: *const z_loaned_shm_t = std::ptr::null();
+        let is_chunk = z_bytes_as_loaned_shm(payload, &mut chunk) == Z_OK;
+        let mut lent: *mut z_loaned_shm_t = std::ptr::null_mut();
+        let writable = z_bytes_as_mut_loaned_shm(payload, &mut lent) == Z_OK
+            && !z_shm_try_reloan_mut(lent).is_null();
+        (is_chunk, writable)
+    }
+}
+
 /// How a program sends: the two are different code, and what holds on one may be passed by on the
 /// other.
 #[derive(Clone, Copy, Debug)]

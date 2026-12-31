@@ -2455,7 +2455,8 @@ fn answered_past_the_dictionary(sim: &Sim, listener_policy: SessionPolicy) -> Ve
 /// Under `query-unanswerable-final = empty-final` a query on an id of a dictionary the listener does
 /// not hold, which no declaration will ever resolve, is answered at once with a final and no
 /// reply. The CONTROL is the same listener under `query-unanswerable-final = none`,
-/// zenoh-pico's, whose asker is told nothing. Turned red by a listener that leaves the asker to its timeout.
+/// zenoh-pico's, whose asker is told nothing. Turned red by a listener that leaves the asker to its timeout,
+/// or that answers an Err before the final though no declaration was lost (`Arriving::unread`).
 #[test]
 #[cfg(all(feature = "push", feature = "queryable"))]
 fn a_query_on_an_id_outside_the_dictionary_ends_at_once() {

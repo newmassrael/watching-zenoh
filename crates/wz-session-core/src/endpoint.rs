@@ -1356,11 +1356,17 @@ mod tests {
     /// is shown whole. Turned red by a value handed out with its name or with what follows it.
     #[test]
     fn a_shown_endpoint_hands_out_each_value_it_hides() {
+        // A name the build does not know, written with no value, may be a padded secret and is handed
+        // out whole; one it knows is not.
+        let empty_psk = if LinkKey::Psk.read_by_the_build() {
+            ""
+        } else {
+            "psk="
+        };
         for (text, hidden) in [
             ("tcp/h:1#iface=lo;tout=5", [].as_slice()),
             ("tls/h:1#psk=S#1;iface=lo", &["S#1"]),
-            // A name the build does not know, written with no value, may be a padded secret.
-            ("tls/h:1#iface=lo;SECRET;psk=", &["SECRET", "psk="]),
+            ("tls/h:1#iface=lo;SECRET;psk=", &["SECRET", empty_psk]),
             ("", &[]),
         ] {
             assert!(
