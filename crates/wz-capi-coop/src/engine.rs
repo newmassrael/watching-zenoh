@@ -4748,7 +4748,8 @@ pub(crate) struct Takes {
     pub(crate) send_tells: core::sync::atomic::AtomicUsize,
     /// The waits of a session's end for a group's row's send place: the leave's, for its stop's own
     /// sends before it takes the session (`direct`), and, where a group's link keeps what it had no
-    /// room for, the close's look at what it keeps, ahead of the leave (`last_writes`).
+    /// room for or the faces share the send lock, which goes before that place, the close's look at
+    /// what the link keeps, ahead of the leave (`last_writes`).
     #[cfg(feature = "group")]
     pub(crate) group_leave_waits: core::sync::atomic::AtomicUsize,
     /// The waits of `Session::on_group_rows` for a group's row's send place, a JOIN asked of the
