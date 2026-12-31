@@ -25,9 +25,10 @@ use wz_session_core::session_actions::{EgressAsk, Probed, RoomAsk};
 pub(super) enum OwedBy<'r, 'a> {
     /// A put's, and its caller's report of its sends.
     Put {
-        put: &'r PutOn<'a>,
         #[cfg(wz_write_reports)]
         report: Option<&'r link_report::ReportedLegs<'a>>,
+        #[cfg(not(wz_write_reports))]
+        report: core::marker::PhantomData<&'r &'a ()>,
     },
     /// A get's, whose ledger of its links is told of each.
     #[cfg(feature = "query")]
@@ -131,9 +132,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 offered.set(faces);
             }
             let by = OwedBy::Put {
-                put,
                 #[cfg(wz_write_reports)]
                 report: reported.as_ref(),
+                #[cfg(not(wz_write_reports))]
+                report: core::marker::PhantomData,
             };
             let run = self.owed_legs(by, owed, &wait);
             failed.set(run.or(failed.get()));
