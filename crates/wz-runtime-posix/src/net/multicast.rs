@@ -10,6 +10,8 @@ use core::ffi::{c_int, c_uint};
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use wz_runtime_coop::group_transport::GroupInterface;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use wz_session_core::group_locator::GROUP_JOIN_CAPACITY;
 
 use super::{
     bound_at, call_at, name_of, poll_writable, set_nonblocking, set_option, PosixNetError,
@@ -28,6 +30,10 @@ use crate::group::Arrival;
     any(target_os = "linux", target_os = "android")
 ))]
 use crate::group::GROUP_RX_SLOTS;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use crate::group::{Hears, JoinedOn};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use crate::interfaces;
 
 /// The option that joins an IPv6 group: RFC 3493's `IPV6_JOIN_GROUP`, which Linux and Android
 /// spell `IPV6_ADD_MEMBERSHIP` (the same number), and which zenoh-pico's POSIX link sets
@@ -39,92 +45,154 @@ const IPV6_JOIN: c_int = libc::IPV6_ADD_MEMBERSHIP;
 #[cfg(any(target_os = "nto", target_os = "macos"))]
 const IPV6_JOIN: c_int = libc::IPV6_JOIN_GROUP;
 
-/// The most instructions an `OwnSourceFilter` holds: an IPv6 source's, read as four words.
-#[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
-const OWN_FILTER_MOST: usize = 12;
-
-/// A classic socket filter that drops a UDP datagram whose source address and port are `own`'s
-/// and keeps every other (`PosixUdpSocket::drop_sent_by`): the source compared where the kernel
-/// holds it, the packet's own bytes, as upstream's link compares it with its send socket's address
-/// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @ `if self.unicast_addr == addr {`). At a
-/// UDP socket's filter the packet begins at its UDP header, whose first two bytes are the source
-/// port, and the network header is read past `SKF_NET_OFF`: an IPv4 source at its byte 12, an
-/// IPv6 source at its bytes 8 to 24.
-#[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
-pub(super) struct OwnSourceFilter {
-    code: [libc::sock_filter; OWN_FILTER_MOST],
-    len: u16,
+/// The classic socket filter of a group link's joined socket, run by the kernel on each datagram
+/// before it is queued ([`GroupFilter::of`]).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(super) struct GroupFilter {
+    code: [libc::sock_filter; GroupFilter::MOST],
+    len: usize,
 }
 
-#[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
-impl OwnSourceFilter {
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl GroupFilter {
+    /// The most instructions one holds: an IPv4 link's, of as many groups as an endpoint can name.
+    const MOST: usize = 16 + GROUP_JOIN_CAPACITY;
     /// What a kept datagram keeps of itself: the whole of it.
     pub(super) const KEEP: u32 = u32::MAX;
 
-    /// The filter of `own`, or `None` where the source alone does not tell `own`'s datagrams
-    /// (an IPv6 address with a scope, which a receive compares by the interface too, as
-    /// `sent_by_own` does) or no datagram has it (the unspecified address, port zero).
-    pub(super) fn of(own: SocketAddr) -> Option<Self> {
-        if own.ip().is_unspecified() || own.port() == 0 {
+    /// `linux/filter.h`'s instructions the filter is written in.
+    #[cfg(any(feature = "group-own-source-filter", test))]
+    pub(super) const LOAD_HALF: u16 = 0x28;
+    pub(super) const LOAD_WORD: u16 = 0x20;
+    pub(super) const AND: u16 = 0x54;
+    pub(super) const IF_EQUAL: u16 = 0x15;
+    pub(super) const RETURN: u16 = 0x06;
+    /// Where the packet's network header is read (`SKF_NET_OFF`), and what the kernel holds of the
+    /// packet beside its bytes: how it came (`SKF_AD_PKTTYPE`) and the index of the interface it
+    /// came by (`SKF_AD_IFINDEX`).
+    pub(super) const NETWORK: u32 = 0xfff0_0000;
+    pub(super) const CAME_AS: u32 = 0xffff_f004;
+    pub(super) const CAME_BY: u32 = 0xffff_f008;
+    /// A copy this host made of a datagram it sent, by the interface it sent it on
+    /// (`PACKET_LOOPBACK`).
+    pub(super) const LOOPED: u32 = 5;
+
+    /// The filter that keeps what `hears` says, or `None` where none can say it: an IPv4 link's
+    /// whose interface the host did not name, or of more groups than an endpoint can.
+    ///
+    /// An IPv4 link's keeps what was sent to one of its groups and came by the interface it joined
+    /// them on, or was looped back by this host from an address of that interface's subnet: a member
+    /// on another interface of the same network, whose datagram the kernel refuses where it comes in
+    /// by the wire, as its source is an address of the host's own (`accept_local`, which it leaves
+    /// off). An IPv6 link's keeps every datagram but its own, its reader judging the rest by their
+    /// arrival.
+    ///
+    /// Either drops what `hears.own` sent, the source compared as upstream's link compares it with
+    /// its send socket's address (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
+    /// `if self.unicast_addr == addr {`).
+    pub(super) fn of(hears: &Hears<'_>, on: Option<JoinedOn>) -> Option<Self> {
+        let mut filter = Self {
+            code: [Self::instruction(Self::RETURN, 0, 0, Self::KEEP); Self::MOST],
+            len: 0,
+        };
+        match hears.group {
+            IpAddr::V4(_) => {
+                filter.drops_own(hears.own);
+                filter.keeps_on(hears, on?)?;
+            }
+            IpAddr::V6(_) => {
+                if !filter.drops_own(hears.own) {
+                    return None;
+                }
+                filter.put(Self::RETURN, 0, 0, Self::KEEP);
+            }
+        }
+        Some(filter)
+    }
+
+    const fn instruction(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
+        libc::sock_filter { code, jt, jf, k }
+    }
+
+    /// Write one instruction; `jt` and `jf` are how many are passed over where a comparison holds
+    /// and where it does not.
+    fn put(&mut self, code: u16, jt: usize, jf: usize, k: u32) {
+        let far = |over| u8::try_from(over).unwrap_or(u8::MAX);
+        if let Some(slot) = self.code.get_mut(self.len) {
+            *slot = Self::instruction(code, far(jt), far(jf), k);
+        }
+        self.len += 1;
+    }
+
+    /// Drop what `own` sent and go on past this with the rest: whether the source alone tells its
+    /// datagrams, as it does not of an address with an IPv6 scope, which a receive compares by the
+    /// interface too (`sent_by_own`), nor of one no datagram has.
+    fn drops_own(&mut self, own: Option<SocketAddr>) -> bool {
+        #[cfg(feature = "group-own-source-filter")]
+        if let Some(own) = own.filter(|own| !own.ip().is_unspecified() && own.port() != 0) {
+            // The source as the words a filter loads, each read in the network's order, and where
+            // in the network header they start.
+            let (words, at): ([u32; 4], u32) = match own {
+                SocketAddr::V4(v4) => ([u32::from(*v4.ip()), 0, 0, 0], 12),
+                SocketAddr::V6(v6) if v6.scope_id() == 0 => {
+                    let bits = u128::from(*v6.ip());
+                    let word = |down: u32| (bits >> down) as u32;
+                    ([word(96), word(64), word(32), word(0)], 8)
+                }
+                SocketAddr::V6(_) => return false,
+            };
+            let count = if own.is_ipv4() { 1 } else { 4 };
+            // A UDP socket's filter reads the packet from its UDP header, which the source port
+            // opens. Each comparison that fails goes on past the drop.
+            self.put(Self::LOAD_HALF, 0, 0, 0);
+            self.put(Self::IF_EQUAL, 0, 2 * count + 1, u32::from(own.port()));
+            for (n, word) in words.iter().take(count).enumerate() {
+                self.put(Self::LOAD_WORD, 0, 0, Self::NETWORK + at + 4 * n as u32);
+                self.put(Self::IF_EQUAL, 0, 2 * (count - n) - 1, *word);
+            }
+            self.put(Self::RETURN, 0, 0, 0);
+            return true;
+        }
+        let _ = own;
+        false
+    }
+
+    /// Keep what was sent to a group of `hears` and is of the link joined on `on`, and drop the
+    /// rest. `None` for more groups than the filter has room for, or one of the other family.
+    fn keeps_on(&mut self, hears: &Hears<'_>, on: JoinedOn) -> Option<()> {
+        let groups = 1 + hears.joins.len();
+        if groups > 1 + GROUP_JOIN_CAPACITY {
             return None;
         }
-        // The source as the words a filter loads, each read in the network's order, how many of
-        // them there are, and where in the network header they start.
-        let (words, count, at): ([u32; 4], usize, u32) = match own {
-            SocketAddr::V4(v4) => ([u32::from(*v4.ip()), 0, 0, 0], 1, 12),
-            SocketAddr::V6(v6) if v6.scope_id() == 0 => {
-                let bits = u128::from(*v6.ip());
-                let words = [
-                    (bits >> 96) as u32,
-                    (bits >> 64) as u32,
-                    (bits >> 32) as u32,
-                    bits as u32,
-                ];
-                (words, 4, 8)
-            }
-            SocketAddr::V6(_) => return None,
-        };
-        let net = libc::SKF_NET_OFF as u32;
-        let load_half = (libc::BPF_LD | libc::BPF_H | libc::BPF_ABS) as u16;
-        let load_word = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
-        let equal = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
-        let ret = (libc::BPF_RET | libc::BPF_K) as u16;
-        let op = |code: u16, jf: usize, k: u32| libc::sock_filter {
-            code,
-            jt: 0,
-            jf: u8::try_from(jf).unwrap_or(u8::MAX),
-            k,
-        };
-        // Each comparison that fails jumps to the last instruction, which keeps the datagram; the
-        // one before it drops a datagram every comparison matched.
-        let keep_at = 2 * count + 3;
-        let mut code = [op(ret, 0, Self::KEEP); OWN_FILTER_MOST];
-        let mut len = 0usize;
-        let mut put = |instruction: libc::sock_filter| {
-            if let Some(slot) = code.get_mut(len) {
-                *slot = instruction;
-            }
-            len += 1;
-        };
-        put(op(load_half, 0, 0));
-        put(op(equal, keep_at - 2, u32::from(own.port())));
-        for (n, word) in words.iter().take(count).enumerate() {
-            let offset = net.wrapping_add(at).wrapping_add(4 * n as u32);
-            put(op(load_word, 0, offset));
-            put(op(equal, keep_at - 4 - 2 * n, *word));
+        self.put(Self::LOAD_WORD, 0, 0, Self::NETWORK + 16);
+        for (n, group) in core::iter::once(&hears.group)
+            .chain(hears.joins)
+            .enumerate()
+        {
+            let IpAddr::V4(group) = group else {
+                return None;
+            };
+            // Past the groups after it where it is this one, and to the drop where it is none.
+            let after = groups - 1 - n;
+            let none = if after == 0 { 8 } else { 0 };
+            self.put(Self::IF_EQUAL, after, none, u32::from(*group));
         }
-        put(op(ret, 0, 0));
-        put(op(ret, 0, Self::KEEP));
-        Some(Self {
-            code,
-            len: u16::try_from(len).ok()?,
-        })
+        let mask = on.mask();
+        self.put(Self::LOAD_WORD, 0, 0, Self::CAME_BY);
+        self.put(Self::IF_EQUAL, 5, 0, on.index);
+        self.put(Self::LOAD_WORD, 0, 0, Self::CAME_AS);
+        self.put(Self::IF_EQUAL, 0, 4, Self::LOOPED);
+        self.put(Self::LOAD_WORD, 0, 0, Self::NETWORK + 12);
+        self.put(Self::AND, 0, 0, mask);
+        self.put(Self::IF_EQUAL, 0, 1, u32::from(on.address) & mask);
+        self.put(Self::RETURN, 0, 0, Self::KEEP);
+        self.put(Self::RETURN, 0, 0, 0);
+        Some(())
     }
 
     /// The instructions written.
-    #[cfg(test)]
-    pub(super) fn program(&self) -> &[libc::sock_filter] {
-        self.code.get(..usize::from(self.len)).unwrap_or_default()
+    pub(super) fn program(&mut self) -> &mut [libc::sock_filter] {
+        self.code.get_mut(..self.len).unwrap_or_default()
     }
 }
 
@@ -247,21 +315,72 @@ impl PosixUdpSocket {
         }
     }
 
-    /// Hand this socket the IPv4 groups it joined itself, each on the interface it joined it on,
-    /// and no group another socket of the host joined (`IP_MULTICAST_ALL`, which Linux leaves on).
-    /// Nothing is asked for an IPv6 socket, whose option of that name tells groups apart and not the
-    /// interface one arrived on: a reader tells its own by each datagram's arrival
-    /// ([`Self::receive_destination`]).
+    /// [`Self::bind_shared`] of a group link's joined socket, which is handed what `hears` says of
+    /// the IPv4 groups it joins and no other datagram of its port.
+    ///
+    /// The kernel copies a datagram of a group to every socket of the port
+    /// (`IP_MULTICAST_ALL`, which Linux leaves on) and the filter of each keeps its own
+    /// ([`GroupFilter::of`]). Asked to choose by the memberships instead, it may hand a datagram that
+    /// is one socket's to another that shares the port by `SO_REUSEPORT`: a link hears the network of
+    /// another and not its own, whether each is bound to the group or to every address. A socket no filter could be given chooses by its memberships and
+    /// shares the port by `SO_REUSEADDR` alone, which binds beside zenoh-pico's and zenoh's sockets,
+    /// each of which sets both.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    pub(crate) fn receive_own_groups(&self) -> Result<(), PosixNetError> {
-        match bound_at(self.fd) {
-            SocketAddr::V4(_) => {
-                let off: c_int = 0;
-                set_option(self.fd, libc::IPPROTO_IP, libc::IP_MULTICAST_ALL, &off)
-                    .map_err(PosixNetError::MulticastOption)
-            }
-            SocketAddr::V6(_) => Ok(()),
+    pub(crate) fn bind_hearing(at: SocketAddr, hears: &Hears<'_>) -> Result<Self, PosixNetError> {
+        if at.is_ipv6() {
+            return Self::bind_shared(at);
         }
+        let this = Self::unbound(at)?;
+        let kept_apart = this.hear(hears);
+        this.share_address()?;
+        if kept_apart {
+            this.share_port()?;
+        } else {
+            let off: c_int = 0;
+            set_option(this.fd, libc::IPPROTO_IP, libc::IP_MULTICAST_ALL, &off)
+                .map_err(PosixNetError::MulticastOption)?;
+        }
+        this.bind_at(at)
+    }
+
+    /// Have the kernel queue on this socket what `hears` says and nothing else, with a socket filter
+    /// (`SO_ATTACH_FILTER`, [`GroupFilter`]) in the place of the one it had: `true` when the kernel
+    /// took it. What it drops wakes no receive, which would pay a system call and a reading of the
+    /// clock for each. One the filter cannot say is left to the receive, and nothing is set.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn hear(&self, hears: &Hears<'_>) -> bool {
+        let on = hears.on.and_then(|on| self.joined_on(on));
+        let Some(mut filter) = GroupFilter::of(hears, on) else {
+            return false;
+        };
+        let code = filter.program();
+        let Ok(len) = u16::try_from(code.len()) else {
+            return false;
+        };
+        let program = libc::sock_fprog {
+            len,
+            filter: code.as_mut_ptr(),
+        };
+        // The kernel copies the program in the call, so it need not outlive it.
+        set_option(self.fd, libc::SOL_SOCKET, libc::SO_ATTACH_FILTER, &program).is_ok()
+    }
+
+    /// The interface a join by `address` stands on, asked of the host on this IPv4 socket: none
+    /// where the host names no one interface that holds it.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn joined_on(&self, address: Ipv4Addr) -> Option<JoinedOn> {
+        let mut index = [0u32];
+        let held =
+            interfaces::interface_indices_of_address(IpAddr::V4(address), &mut index).ok()?;
+        let index = index
+            .first()
+            .copied()
+            .filter(|_| held.len == 1 && !held.more)?;
+        Some(JoinedOn {
+            index,
+            address,
+            prefix: interfaces::request::prefix_v4(self.fd, index, address)?,
+        })
     }
 
     /// Send multicast datagrams out of `interface`: the interface that holds an IPv4 address
@@ -319,26 +438,6 @@ impl PosixUdpSocket {
             SocketAddr::V6(_) => (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_LOOP),
         };
         set_option(self.fd, level, name, &c_int::from(on)).map_err(PosixNetError::MulticastOption)
-    }
-
-    /// Have the kernel drop every datagram `own` sent before it is queued on this socket, with a
-    /// socket filter (`SO_ATTACH_FILTER`, `OwnSourceFilter`) that reads the source's address and
-    /// port in the packet: `true` when the kernel took it. A group's own datagrams, which come back
-    /// on its joined socket while the loopback is on, then never wake its receive, where a receive
-    /// that drops them pays a system call, the source's conversion and a reading of the clock for
-    /// each. An `own` the filter cannot tell (one with an IPv6 scope, or the unspecified address)
-    /// is left to the receive, and nothing is set.
-    #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
-    pub(crate) fn drop_sent_by(&self, own: SocketAddr) -> bool {
-        let Some(mut filter) = OwnSourceFilter::of(own) else {
-            return false;
-        };
-        let program = libc::sock_fprog {
-            len: filter.len,
-            filter: filter.code.as_mut_ptr(),
-        };
-        // The kernel copies the program in the call, so it need not outlive it.
-        set_option(self.fd, libc::SOL_SOCKET, libc::SO_ATTACH_FILTER, &program).is_ok()
     }
 
     /// Mark what this socket sends with the traffic class `class`, as written: `IP_TOS` on an

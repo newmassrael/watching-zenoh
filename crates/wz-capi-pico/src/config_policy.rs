@@ -90,7 +90,7 @@ use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "config-document")]
 use wz_session_core::limits::{RuntimeLimits, RUNTIME_LIMITS, RUNTIME_LIMIT_COUNT};
 use wz_session_core::policy::SessionPolicy;
-#[cfg(any(all(test, feature = "config-policy"), feature = "open-table-tool"))]
+#[cfg(all(test, feature = "config-policy"))]
 use wz_session_core::policy::POLICIES;
 #[cfg(feature = "config-policy")]
 use wz_session_core::policy::PROFILE_COUNT;
@@ -2094,7 +2094,7 @@ fn write_document(state: &mut ConfigState, keys: &DocumentKeys<'_>) -> ZResult {
     // The shares of the listen addresses are kept with them, all or none.
     #[cfg(feature = "listen-set")]
     let shares = written.listen_shares();
-    let code = state.insert_each(values.iter().copied());
+    let code = state.insert_each(&values.iter().copied());
     #[cfg(feature = "listen-set")]
     if let Some(shares) = shares.filter(|_| code == Z_OK) {
         state.listen_shares = shares;

@@ -1445,21 +1445,26 @@ impl Default for HandshakeCookie {
 /// hold it (zext/key-ids/holders, in a build with the group-key-form capability), is from
 /// there on named keys as one that told of the same: by the ids over either kind of link,
 /// none declared to it. A link of `declared` declares over a link that loses as upstream
-/// does, and a declaration lost leaves its id unknown to the peer until the link ends. An
-/// id its peer declared no key by is read in the dictionary where the peer told of the same
-/// one, whatever the node's own value, or is taken to hold it; any other peer numbers keys
-/// of its own, and such an id names nothing. The value is the session's, and an endpoint
-/// the configuration dials or listens on may be stated a value of its own
-/// (zext/key-ids/links, zext_config_set_key_wire_form), which every link to or from that
-/// endpoint takes. A session opened with `shared`, for itself or an endpoint, and no
-/// dictionary is refused, and so is one whose value is not `declared` in a build without
-/// the key-wire-forms capability, and a router node, whose faces read no id of a
-/// dictionary, with any value but `declared`. Interests and liveliness interests name their
-/// keys as under `declared`. `on-use` (the keyexpr-declare-on-use capability) declares a
-/// key expression of the node to a peer only just before the first message that names a key
-/// by it: a key expression no message names is never sent nor retracted there, and a token,
-/// a get and an Interest name their keys whole. A session opened with `on-use` in a build
-/// without that capability is refused.
+/// does, and a declaration lost leaves its id unknown to the peer until the link ends. The
+/// value says how the node names what it sends, and nothing of how it reads: with any of
+/// them, a node that holds a dictionary reads in it an id its peer declared no key by where
+/// the peer told of the same one, or of none, until it declares another key under an id of
+/// the dictionary. A peer that told of another, or declared so, numbers keys of its own,
+/// and such an id names nothing. Over a link that may lose a message, an id of a peer that
+/// told of none is read from the first declaration that names a key by one; where the link
+/// lost something of it before that, the declaration of the id may be what was lost, and
+/// only `shared`, or a statement that the peer holds the dictionary, has the id read. The
+/// value is the session's, and an endpoint the configuration dials or listens on may be
+/// stated a value of its own (zext/key-ids/links, zext_config_set_key_wire_form), which
+/// every link to or from that endpoint takes. A session opened with `shared`, for itself or
+/// an endpoint, and no dictionary is refused, and so is one whose value is not `declared`
+/// in a build without the key-wire-forms capability, and a router node, whose faces read no
+/// id of a dictionary, with any value but `declared`. Interests and liveliness interests
+/// name their keys as under `declared`. `on-use` (the keyexpr-declare-on-use capability)
+/// declares a key expression of the node to a peer only just before the first message that
+/// names a key by it: a key expression no message names is never sent nor retracted there,
+/// and a token, a get and an Interest name their keys whole. A session opened with `on-use`
+/// in a build without that capability is refused.
 /// Upstream: Names a key on the wire by the id of a key expression it declared to that peer
 /// first, or by the whole key; a peer reads an id only when it was declared to it, and
 /// refuses one it never was.
@@ -1675,7 +1680,9 @@ impl Default for HeldPublishDrop {
 /// It is a value here and not a policy of its own, because one rule says where a write
 /// goes: what a publisher's filter read of its peers and what a link's peer told are the
 /// same declarations. The tokio engine routes a put so under every value, and reads
-/// `peer-told` as `session`.
+/// `peer-told` as `session`. To replace a subscriber and miss no value, declare the new one
+/// first and undeclare the old one after it: a put made while a peer has no subscriber of
+/// the key declared may not be sent to it.
 /// Upstream: zenoh-pico decides a publisher's or a querier's write filter once for the
 /// whole session, open when a peer behind any of its transports declared a match, and then
 /// sends the put or the query to every peer the session holds
@@ -1995,12 +2002,18 @@ impl Default for LossClose {
 /// intervals and 5.5 seconds at the least, in which the nodes that stood there are met. A
 /// node whose JOIN says no list is held to have the same one from the first such number on:
 /// that its list is another, or a shorter one, cannot be told. No number of a member that
-/// says another list is read. The log says when the group goes over to numbers or back,
-/// with how many members hold it back and the first of them, and warns of a member that
-/// says another list, each at the first, the second, the fourth and each doubling of the
-/// times. A session opened with `shared` and no list is refused, and so is one in a build
-/// without the group-key-form capability, which has only `whole`. A link is named keys as
-/// key-wire-form says, whatever this one.
+/// says another list is read. The value says nothing of how the session reads: with either,
+/// one that holds a list reads by it a number of a member whose JOIN says none, until the
+/// member shows that it does not hold it. Where a message of a member met as it started was
+/// lost before it named a key by a number, the number may be of a declaration that was
+/// lost, and only `shared`, here or as the group's key-wire-form, or a statement that the
+/// node holds the list, has it read. Of a member that stood before the session joined, what
+/// it declared is not known, and its numbers are read. The log says when the group goes
+/// over to numbers or back, with how many members hold it back and the first of them, and
+/// warns of a member that says another list, each at the first, the second, the fourth and
+/// each doubling of the times. A session opened with `shared` and no list is refused, and
+/// so is one in a build without the group-key-form capability, which has only `whole`. A
+/// link is named keys as key-wire-form says, whatever this one.
 /// Upstream: Names a key on a group whole, or by the id of a declaration its members heard
 /// where the build's multicast declarations are on
 /// (`vendor/zenoh-pico/src/session/keyexpr.c` @

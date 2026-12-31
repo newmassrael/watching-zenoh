@@ -142,9 +142,10 @@ pub const ZEXT_SEND_HELD_BACK: zext_send_outcome_t = 1;
     feature = "switch-doors"
 ))]
 pub const ZEXT_SEND_NO_ROUTE: zext_send_outcome_t = 2;
-/// Dropped for congestion: no link that was there had room for it. The door answers `Z_OK` where the
-/// session is a peer the library drives and whose `peer-drop-told` policy is off, whose own
-/// subscribers are handed it, and the failed send's code otherwise.
+/// Dropped for congestion: no link that was there had room for it. The door answers `Z_OK` where one
+/// of them was a link to a single node and the session is a peer the library drives and whose
+/// `peer-drop-told` policy is off, whose own subscribers are handed it, and the failed send's code
+/// otherwise, as where groups alone were there.
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
@@ -1766,7 +1767,7 @@ impl WriteStatements {
             }
             Ok(_) => ZEXT_SEND_SENT,
             Err(FanoutError::HeldConduit) => ZEXT_SEND_DROPPED,
-            Err(FanoutError::TookInPart) => ZEXT_SEND_PARTIAL,
+            Err(FanoutError::TookInPart | FanoutError::LostInPart) => ZEXT_SEND_PARTIAL,
             // Its retry ended with no link having had room for it.
             #[cfg(feature = "publish-retry")]
             Err(FanoutError::RetrySpent) => ZEXT_SEND_DROPPED,
@@ -2176,6 +2177,15 @@ impl DoorNode {
     }
 }
 
+/// How a declaration's set of links is read, bits of `ZEXT_LINK_RULE_*` (`entity-link-rules`): zero
+/// for the reading with no rule. Each struct that states one is a build's with these features.
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publisher-metadata",
+    feature = "switch-doors"
+))]
+pub type zext_link_rule_t = u8;
+
 /// What a publisher's declaration states beside its upstream options (`zext_declare_publisher`),
 /// read from a struct the program sized (`crate::sized_in`), each member's zero its absent value:
 /// properties of the publisher fixed for its life, which no change of its settings moves. The
@@ -2210,7 +2220,7 @@ pub struct zext_publisher_options_t {
     pub reserved_end: u32,
     /// How `links` is read (`ZEXT_LINK_RULE_*`, `entity-link-rules`); zero for the reading with
     /// no rule, which a struct of a program built before the member reads.
-    pub link_rule: crate::link_slots::zext_link_rule_t,
+    pub link_rule: zext_link_rule_t,
     /// Zero.
     pub reserved_rule: [u8; 7],
 }
@@ -3697,12 +3707,16 @@ mod tests {
             report.outcome
         };
         use LinkOutcome::{Dropped, NoRoute, Sent};
-        let missed = Err(FanoutError::TookInPart);
-        assert_eq!(
-            outcome(true, &[Sent, Dropped], missed),
-            ZEXT_SEND_PARTIAL,
-            "owed to each and taken by one"
-        );
+        for (other, missed) in [
+            (Dropped, FanoutError::TookInPart),
+            (LinkOutcome::Aborted, FanoutError::LostInPart),
+        ] {
+            assert_eq!(
+                outcome(true, &[Sent, other], Err(missed)),
+                ZEXT_SEND_PARTIAL,
+                "{missed:?}: owed to each and taken by one"
+            );
+        }
         for reported in [true, false] {
             let outcome = |noted, sent| outcome(reported, noted, sent);
             assert_eq!(outcome(&[], Ok(0)), ZEXT_SEND_NO_ROUTE);

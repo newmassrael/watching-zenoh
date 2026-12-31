@@ -584,6 +584,17 @@ int wz_net_errno(void)
 	return errno;
 }
 
+/* Hold the calling thread for `us` microseconds, and answer how many it was held: a send the stack
+ * had no buffer for is offered again after such a hold, for as long as its sender may wait. The
+ * kernel ends a sleep at a tick, so the hold is timed by its own count of them. */
+uint32_t wz_net_hold_us(uint32_t us)
+{
+	int64_t started = k_uptime_ticks();
+
+	k_usleep((int32_t)us);
+	return (uint32_t)k_ticks_to_us_floor64(k_uptime_ticks() - started);
+}
+
 /* Have the socket fd wait in no call (on != 0), or wait again: a dial begins its connect without
  * waiting and polls for its end within the time its session gives. 0 on success, -1 when the
  * stack refuses. zsock_fcntl is a syscall wrapper Rust cannot name, and the POSIX fcntl needs

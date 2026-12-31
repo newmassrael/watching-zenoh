@@ -81,6 +81,7 @@ use crate::bounded::{
 };
 use crate::caps;
 use crate::declare_form::RetractionKey;
+use crate::declare_refusal::Retraction as Undeclared;
 use crate::key_gate::{ClassId, KeyGate};
 use crate::keyexpr_match::{
     keyexpr_intersects, keyexpr_intersects_asked, keyexpr_intersects_known, AskedKey, KeyFacts,
@@ -1994,9 +1995,9 @@ const _: () = assert!(
 /// first is then no hold of the second.
 pub trait KeyHolds: Send + Sync {
     /// Let go of one hold on the declaration in row `row`; the last one retracts it. A row that
-    /// went, whatever row took its slot since, is let go of by nothing. Whether the retraction was
-    /// taken by no link of a client's session, whose undeclaration answers so.
-    fn release_keyexpr(&self, row: KeyexprHandle) -> bool;
+    /// went, whatever row took its slot since, is let go of by nothing. What the retraction came
+    /// to, as an entity's undeclaration answers it.
+    fn release_keyexpr(&self, row: KeyexprHandle) -> Undeclared;
 
     /// The declaration in row `row` when it declares the first bytes of `key`: its id and how many
     /// bytes of `key` it covers, read in the session's tables ([`SessionTables::declared_prefix`]).
@@ -2138,17 +2139,22 @@ impl KeyHold {
     /// Give the hold back to `session`, the session it was taken of; the last one retracts the
     /// declaration. A hold that names where its row lies and is not the last is given back there,
     /// with no lock of the session; the last goes back to the session, whose table removes the row.
-    /// Whether a retraction it made was taken by no link ([`KeyHolds::release_keyexpr`]).
-    pub fn release<H: KeyHolds + ?Sized>(self, session: &H) -> bool {
+    /// What a retraction it made came to ([`KeyHolds::release_keyexpr`]); a hold that made none
+    /// left nothing untold.
+    pub fn release<H: KeyHolds + ?Sized>(self, session: &H) -> Undeclared {
         let Some(row) = self.row else {
-            return false;
+            return Undeclared::Retracted;
         };
         // SAFETY: `session` is the session this hold was taken of, standing for the call. The count
         // alone is read, by its place, where the hold is given back.
         let shared = self
             .at
             .is_some_and(|at| unsafe { KeyexprFacts::count_at(at) }.release_shared(row));
-        !shared && session.release_keyexpr(row)
+        if shared {
+            Undeclared::Retracted
+        } else {
+            session.release_keyexpr(row)
+        }
     }
 
     /// Let go of a hold whose session is gone: the count it was one of went with the session, so
@@ -5147,7 +5153,7 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
         } = arrival;
         let (_, row) = self.vacant.insert(GetRow {
             gate: self.gate,
-            mode: self.ask.mode,
+            mode: get_row::Judged::of(self.ask.accept, self.ask.mode),
             owed,
             until: self.ask.deadline,
             fate: get_row::FateCell::standing(),
@@ -9037,7 +9043,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let narrow = narrow.unwrap_or(0);
         let gate = match ask.accept {
             crate::reply_acceptance::ReplyAcceptance::Any => None,
-            crate::reply_acceptance::ReplyAcceptance::Matching(key) => {
+            crate::reply_acceptance::ReplyAcceptance::Matching(key)
+            | crate::reply_acceptance::ReplyAcceptance::Unjudged(key) => {
                 Some(KeyMaker::key(&self.keys, key).map_err(unkept)?)
             }
         };
@@ -9379,7 +9386,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             row.heard = read_ms;
         }
         let consolidated = crate::reply_hold::consolidate(
-            row.mode,
+            row.mode.mode(),
             tie,
             &mut self.held.lend(held, &self.keys).of(row.held.get_mut()),
             reply,
@@ -9590,16 +9597,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(feature = "storage-profile")]
         let held = self.held_lend();
         let entry = Self::get_entry(&mut self.pending_gets, lend, handle)?;
-        #[cfg(feature = "reply-loss-marks")]
-        let owed = *entry.get()?.owed();
+        Self::count_abandoned(entry.get()?, &mut self.abandoned, &[]);
         Self::retire_entry(
             entry,
-            #[cfg(feature = "reply-loss-marks")]
-            owed,
-            &mut self.abandoned,
             #[cfg(feature = "storage-profile")]
             self.held.lend(held, &self.keys),
             mark,
+            |row| row,
         )
     }
 
@@ -9615,33 +9619,41 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .into_entry(handle)
     }
 
+    /// The narrow id the get of `row` was asked under counted in `abandoned` for each link that owes
+    /// it a Final still, but for those it waited for the room of (`unasked`): until the get is
+    /// retired, in this hold, its row holds the id.
+    #[inline]
+    fn count_abandoned(
+        row: &PendingGet<F, P>,
+        abandoned: &mut abandoned::Abandoned,
+        unasked: &[u64],
+    ) {
+        if row.narrow() != 0 {
+            abandoned.count(Self::LINK_PLACES, row.narrow(), row.owed(), unasked);
+        }
+    }
+
     /// Retire the get of `entry`, `mark` run on its callback first, and let go of what its row
-    /// still holds back in `held` ([`Self::cancel_get`]). The narrow id it was asked under is counted
-    /// in `abandoned` for each link that owes it a Final still (`owed`, where a get may wait for the
-    /// room of a link it was not asked of): until here the row held it.
+    /// still holds back in `held` ([`Self::cancel_get`]). What its links may still answer is counted
+    /// before ([`Self::count_abandoned`]), and what `part` keeps of a row handed back now is handed
+    /// back in its place.
     // Compiled into the take that found the row (`Self::take_get`), which looks it up once.
     #[inline]
-    fn retire_entry(
+    fn retire_entry<U>(
         mut entry: Entry<'_, kind::PendingGet, PendingGet<F, P>>,
-        #[cfg(feature = "reply-loss-marks")] owed: F::GetLegs,
-        abandoned: &mut abandoned::Abandoned,
         #[cfg(feature = "storage-profile")] mut held: crate::reply_hold::HeldView<'_, P>,
         mark: impl FnOnce(&ReplyCallback<F>),
-    ) -> Option<Removal<PendingGet<F, P>>> {
+        part: impl FnOnce(PendingGet<F, P>) -> U,
+    ) -> Option<Removal<U>> {
         let row = entry.get()?;
         mark(&row.callback);
-        if row.narrow() != 0 {
-            #[cfg(not(feature = "reply-loss-marks"))]
-            let owed = row.owed;
-            abandoned.count(Self::LINK_PLACES, row.narrow(), &owed);
-        }
         // The row may stay pinned for a call that runs on; nothing reads its chain after this.
         #[cfg(feature = "storage-profile")]
         let mut chain = row.held.get();
         if !(row.callback.retire() || entry.pin()) {
             return None;
         }
-        let removed = entry.remove();
+        let removed = entry.remove_for(part);
         #[cfg(feature = "storage-profile")]
         held.let_go(&mut chain);
         removed
@@ -9885,7 +9897,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The session's own tokens answer the snapshot `handle` names beside its peers', as they do not
     /// one addressed to another node, and are to be handed from the row `from` of the table of
     /// entities on: from the first as the snapshot is asked, from past the last one handed at each
-    /// step of the walk that hands them, and `None` once it handed them all. Kept in the snapshot's row
+    /// step of the walk that hands them, and `None` once it handed them all, or for a session that holds
+    /// none. Kept in the snapshot's row
     /// ([`GetRow::own_tokens_ahead`]), so two threads that hand them hand each token once.
     #[cfg(feature = "liveliness-get")]
     pub fn answer_by_own_tokens(&mut self, handle: PendingGetHandle, from: Option<usize>) {
@@ -9894,29 +9907,54 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// Leave the session's own tokens still ahead of the snapshot `handle` names to whoever ends the
-    /// call of it that runs ([`Self::next_own_tokens_left`]), with the leg they are owed on: for its
-    /// issue, which found no place for the next to wait in. Whether they were: not where the row
-    /// keeps no key to read them on. The caller holds the tables since that place was refused, so the
-    /// call it was refused for has not ended meanwhile.
+    /// Leave the tokens the session knows that the snapshot `handle` names was yet to be handed to whoever
+    /// ends the call of it that runs ([`Self::next_tokens_left`]), with the legs they are owed on: for its
+    /// issue, which found no place for the next to wait in. The caller holds the tables since that place was
+    /// refused, so the call it was refused for has not ended meanwhile.
     #[cfg(feature = "liveliness-get")]
-    pub fn leave_own_tokens(&mut self, handle: PendingGetHandle) -> bool {
-        let row = self.kept_pending_get(handle);
-        row.filter(|row| row.gate().is_some())
-            .map(GetRow::leave_own_tokens)
-            .is_some()
+    pub fn leave_tokens(&mut self, handle: PendingGetHandle) {
+        if let Some(row) = self.kept_pending_get(handle) {
+            row.leave_tokens(true);
+        }
     }
 
-    /// A snapshot whose issue left some of the session's own tokens to be handed
-    /// ([`Self::leave_own_tokens`]) and no call of which runs, with the id it is asked under. Asked by
+    /// Begin the one call the tokens its peers' tables hold for the snapshot `handle` names are all
+    /// handed in, so nobody else hands any meanwhile and the walk of them stands with its caller:
+    /// [`AnswerPlace::Full`] where another thread's runs, to which they are left
+    /// ([`Self::leave_tokens`]), as they are to one that is yet to hand what waited for its own.
+    #[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
+    pub fn begin_tokens(
+        &mut self,
+        handle: PendingGetHandle,
+    ) -> AnswerPlace<RowCall<PendingGet<F, P>>> {
+        let (lend, held) = (self.pending_gets_lend(), self.held_lend());
+        let Some(row) =
+            <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
+                .and_then(|gets| gets.get_mut_in(lend, handle))
+                .filter(|row| row.fate() == GetFate::Standing)
+        else {
+            return AnswerPlace::Unneeded;
+        };
+        let runs = row.callback.leave();
+        if runs || self.held.lend(held, &self.keys).waits(&row.held.get()) {
+            row.leave_tokens(true);
+            return AnswerPlace::Full;
+        }
+        row.begin().map_or(AnswerPlace::Unneeded, |call| {
+            AnswerPlace::Taken(Reserved::Call(call))
+        })
+    }
+
+    /// A snapshot whose issue left some of the tokens the session knows to be handed
+    /// ([`Self::leave_tokens`]) and no call of which runs, with the id it is asked under. Asked by
     /// the maker of a call whose end answers
     /// [`Finish::Again`](crate::row_callback::Finish::Again), once no reply waits ([`Self::take_waiting`]).
     #[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
     #[cold]
-    pub fn next_own_tokens_left(&self) -> Option<(crate::wire_id::InterestId, PendingGetHandle)> {
+    pub fn next_tokens_left(&self) -> Option<(crate::wire_id::InterestId, PendingGetHandle)> {
         let mut cursor = 0;
         while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
-            if row.own_tokens_left() && row.fate() == GetFate::Standing && !row.callback.running() {
+            if row.tokens_left() && row.fate() == GetFate::Standing && !row.callback.running() {
                 return Some((row.interest(), handle));
             }
         }
@@ -9924,14 +9962,29 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Every one of the session's own tokens was handed to the snapshot `handle` names. Where its issue
-    /// left some, the leg at place `at` they were owed on ends with them: what is left of the get
-    /// then ([`Self::answer_leg`]). Else `None`, that leg being the issue's to give back.
+    /// left tokens to be handed, the leg at place `at` they were owed on ends with them: what is left of the
+    /// get then ([`Self::answer_leg`]). Else `None`, that leg being the issue's to give back.
     #[cfg(feature = "liveliness-get")]
     pub fn own_tokens_over(&mut self, handle: PendingGetHandle, at: usize) -> Option<LegEnded> {
         self.answer_by_own_tokens(handle, None);
         self.kept_pending_get(handle)
-            .filter(|row| row.had_own_tokens_left())?;
+            .filter(|row| row.tokens_left())?;
         self.answer_leg(handle, at)
+    }
+
+    /// Every token the session knows for the snapshot `handle` names was handed to it. Where its issue left
+    /// tokens to be handed ([`Self::next_tokens_left`]), the legs of the faces whose bits `links` sets end
+    /// with them: what is left of the get then. Else `None`, those legs being the issue's to give back.
+    #[cfg(feature = "liveliness-get")]
+    pub fn left_tokens_over(
+        &mut self,
+        handle: PendingGetHandle,
+        links: &[u64],
+    ) -> Option<LegEnded> {
+        self.kept_pending_get(handle)
+            .filter(|row| row.tokens_left())?
+            .leave_tokens(false);
+        self.settle_get_issue(handle, links, None)
     }
 
     /// A Final of the get `handle` names came from the face at place `at`: one of its legs ends

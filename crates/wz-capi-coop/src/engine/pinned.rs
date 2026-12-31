@@ -970,7 +970,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand what waited for a call of a get that is over ([`Self::get_call_ended`]): the replies that
     /// came meanwhile, one in each call and its room given back after each, till none waits, then what
-    /// a snapshot's issue left of the session's own tokens (`Self::own_tokens_left`), and the
+    /// a snapshot's issue left of the tokens the session knows (`Self::hand_a_snapshots_tokens`), and the
     /// ends left to follow them. A walk and no call within a call, so replies that keep coming take no
     /// more stack. An owner of the pool is marked blocked meanwhile, so the links it holds are read by
     /// another however long the calls stand; and past `CALLS_US` it leaves the rest owed to the pool
@@ -1027,15 +1027,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return;
                 }
             }
-            // The own tokens an issue left come behind the replies that wait.
-            let Some(snapshot) = self.own_tokens_left() else {
+            // The tokens an issue left come behind the replies that wait.
+            let handed = self.hand_a_snapshots_tokens(|| {
+                #[cfg(all(wz_leaves_answers, wz_owners))]
+                if blocked.is_none() {
+                    blocked = self.pool().hand_on_here();
+                }
+            });
+            if !handed {
                 break;
-            };
-            #[cfg(all(wz_leaves_answers, wz_owners))]
-            if blocked.is_none() {
-                blocked = self.pool().hand_on_here();
             }
-            self.hand_own_tokens_left(snapshot);
             #[cfg(all(wz_leaves_answers, wz_owners))]
             if self.owe_waiting(began_us) {
                 return;
@@ -1044,49 +1045,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.end_left_gets();
     }
 
-    /// A snapshot whose issue left some of the session's own tokens to the end of the call of it that ran
-    /// (`SessionTables::leave_own_tokens`), with the id it is asked under.
+    /// Hand a snapshot whose issue left some of the tokens the session knows to the end of the call of it
+    /// that ran (`SessionTables::leave_tokens`) those of them (`Self::hand_tokens_left`), `first` run
+    /// before: whether one had any left.
     #[cfg(feature = "query")]
     #[inline(always)]
-    fn own_tokens_left(
-        &self,
-    ) -> Option<(
-        wz_session_core::wire_id::InterestId,
-        wz_session_core::session_tables::PendingGetHandle,
-    )> {
-        #[cfg(all(wz_own_snapshot, wz_leaves_answers))]
+    fn hand_a_snapshots_tokens(&self, first: impl FnOnce()) -> bool {
+        #[cfg(all(feature = "liveliness-get", wz_leaves_answers))]
         {
-            tables(&self.live()?.0.app).next_own_tokens_left()
+            let snapshot = (self.live()).and_then(|held| tables(&held.0.app).next_tokens_left());
+            snapshot
+                .map(|snapshot| {
+                    first();
+                    self.hand_tokens_left(snapshot);
+                })
+                .is_some()
         }
-        #[cfg(not(all(wz_own_snapshot, wz_leaves_answers)))]
+        #[cfg(not(all(feature = "liveliness-get", wz_leaves_answers)))]
         {
-            None
+            let _ = first;
+            false
         }
-    }
-
-    /// Hand `snapshot` those ([`Self::own_tokens_left`]).
-    #[cfg(feature = "query")]
-    #[inline(always)]
-    fn hand_own_tokens_left(
-        &self,
-        snapshot: (
-            wz_session_core::wire_id::InterestId,
-            wz_session_core::session_tables::PendingGetHandle,
-        ),
-    ) {
-        #[cfg(all(wz_own_snapshot, wz_leaves_answers))]
-        {
-            let mut taken = None;
-            self.hand_own_tokens(None, snapshot, None, &mut taken);
-            // What waited for that call meanwhile is the next of the walk this is made in.
-            if let Some(end) = super::replies::kept_call_ended::<Abi>(&mut taken) {
-                if !matches!(end, CallEnd::Again) {
-                    self.get_call_ended(end);
-                }
-            }
-        }
-        #[cfg(not(all(wz_own_snapshot, wz_leaves_answers)))]
-        let _ = snapshot;
     }
 
     /// Hand `sample` to the subscriber `row`, the record of the row `entity` a call was begun on,
@@ -1248,7 +1227,7 @@ pub(super) enum Walk<#[cfg(wz_walks_records)] 'w, #[cfg(wz_walks_records)] 'r> {
     /// A sample, for the subscribers `fan` reaches.
     #[cfg(wz_hands_samples)]
     Sample(
-        &'w SampleRef<'r>,
+        &'w SampleRef<'w>,
         &'w mut wz_session_core::session_tables::PinnedFanOut<'r>,
     ),
     /// A token's news, for the liveliness subscribers a fan reaches, or, with none, for the rows

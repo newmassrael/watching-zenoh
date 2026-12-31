@@ -2684,41 +2684,62 @@
 # stream. The build leaves the program's transport out, whose links are the leg `program::` below,
 # and the lease's own thread, whose orders are the leg `orders::`: the searches of one process take
 # turns, and the legs of one build run in one shard, where three builds may fall to three. Scope
-# `lane`: its eleven tests ran 109 s in the search alone (2026-12-31).
+# `lane`: its 21 tests ran 350 s in the search alone (2026-12-31).
 "wz-capi-coop:tests::close_told::calls:::8a05604b" = "wz-capi-coop|lane|tests::close_told::calls::|"
 "wz-capi-coop:tests::close_told::calls:::8a05604b connectivity" = ""
 "wz-capi-coop:tests::close_told::calls:::8a05604b declare" = ""
+"wz-capi-coop:tests::close_told::calls:::8a05604b entity-change" = ""
 "wz-capi-coop:tests::close_told::calls:::8a05604b interest-answer" = ""
 "wz-capi-coop:tests::close_told::calls:::8a05604b listen" = ""
 "wz-capi-coop:tests::close_told::calls:::8a05604b liveliness" = ""
+"wz-capi-coop:tests::close_told::calls:::8a05604b liveliness-get" = ""
 "wz-capi-coop:tests::close_told::calls:::8a05604b model" = ""
 "wz-capi-coop:tests::close_told::calls:::8a05604b query" = ""
 "wz-capi-coop:tests::close_told::calls:::8a05604b queryable" = ""
 
 # The orders of the same named one by one, over a session its peer dialled and one its read task
-# reads (`lease-beside-read`) beside those. Scope `lane`: its tests ran 175 s
+# reads (`lease-beside-read`) beside those. Scope `lane`: its tests ran 137 s
 # (2026-12-31).
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843" = "wz-capi-coop|lane|tests::close_told::calls::orders::|"
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843 app-transport" = ""
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843 connectivity" = ""
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843 declare" = ""
+"wz-capi-coop:tests::close_told::calls::orders:::81dde843 entity-change" = ""
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843 interest-answer" = ""
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843 lease-beside-read" = ""
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843 listen" = ""
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843 liveliness" = ""
+"wz-capi-coop:tests::close_told::calls::orders:::81dde843 liveliness-get" = ""
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843 model" = ""
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843 query" = ""
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843 queryable" = ""
 
+# A put that holds the place of the program's link as the close ends it, in a build whose links keep no
+# batch the program did not take (`tx-lend-only`): what is written off the drive thread is lost there.
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90" = "wz-capi-coop|hook|tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close|"
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 app-transport" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 connectivity" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 declare" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 interest-answer" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 lease-beside-read" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 listen" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 liveliness" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 model" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 query" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 queryable" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 tx-lend-only" = ""
+
 # The same calls over a stream and the datagrams of a program's own transport (`app-transport`),
-# whose holds another thread's sends wait in. Scope `lane`, as above.
+# whose holds another thread's sends wait in. Scope `lane`: its 19 tests ran 199 s (2026-12-31).
 "wz-capi-coop:tests::close_told::calls::program:::3105b537" = "wz-capi-coop|lane|tests::close_told::calls::program::|"
 "wz-capi-coop:tests::close_told::calls::program:::3105b537 app-transport" = ""
 "wz-capi-coop:tests::close_told::calls::program:::3105b537 connectivity" = ""
 "wz-capi-coop:tests::close_told::calls::program:::3105b537 declare" = ""
+"wz-capi-coop:tests::close_told::calls::program:::3105b537 entity-change" = ""
 "wz-capi-coop:tests::close_told::calls::program:::3105b537 interest-answer" = ""
 "wz-capi-coop:tests::close_told::calls::program:::3105b537 listen" = ""
 "wz-capi-coop:tests::close_told::calls::program:::3105b537 liveliness" = ""
+"wz-capi-coop:tests::close_told::calls::program:::3105b537 liveliness-get" = ""
 "wz-capi-coop:tests::close_told::calls::program:::3105b537 model" = ""
 "wz-capi-coop:tests::close_told::calls::program:::3105b537 query" = ""
 "wz-capi-coop:tests::close_told::calls::program:::3105b537 queryable" = ""
@@ -4829,6 +4850,14 @@
 "wz-capi-coop:tests::multilink_join:::38d3bbf4 listen" = ""
 "wz-capi-coop:tests::multilink_join:::38d3bbf4 transport-multilink" = ""
 
+# The same in a session its program steps (`app-transport`), whose step writes a joined link what other
+# threads left it.
+"wz-capi-coop:tests::multilink_join:::3f6d20b8" = "wz-capi-coop|hook|tests::multilink_join::|"
+"wz-capi-coop:tests::multilink_join:::3f6d20b8 app-transport" = ""
+"wz-capi-coop:tests::multilink_join:::3f6d20b8 connectivity" = ""
+"wz-capi-coop:tests::multilink_join:::3f6d20b8 listen" = ""
+"wz-capi-coop:tests::multilink_join:::3f6d20b8 transport-multilink" = ""
+
 # The same where each end admits its links (`link-admission`): a second link that ran the
 # extension is the join's, not the admission's.
 "wz-capi-coop:tests::multilink_join:::47c847bd" = "wz-capi-coop|hook|tests::multilink_join::|"
@@ -5669,6 +5698,7 @@
 "wz-capi-coop:tests::router_role:::240be29a advanced" = ""
 "wz-capi-coop:tests::router_role:::240be29a connectivity" = ""
 "wz-capi-coop:tests::router_role:::240be29a get-to-peer" = ""
+"wz-capi-coop:tests::router_role:::240be29a link-facts" = ""
 "wz-capi-coop:tests::router_role:::240be29a liveliness" = ""
 "wz-capi-coop:tests::router_role:::240be29a liveliness-get" = ""
 "wz-capi-coop:tests::router_role:::240be29a local-queryable" = ""
@@ -6463,6 +6493,7 @@
 "wz-capi-coop:tests::unasked:::ffc859e8 liveliness-get" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 query" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 queryable" = ""
+"wz-capi-coop:tests::unasked:::ffc859e8 routing-namespace" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 transport-stats" = ""
 
 # An advanced subscriber's history get where a get is asked of the peers that may answer it alone
@@ -7222,6 +7253,12 @@
 "wz-capi-pico:--test=log_sink:def9481e session-step" = ""
 "wz-capi-pico:--test=log_sink:def9481e time-base" = ""
 "wz-capi-pico:--test=log_sink:def9481e tls-mbedtls" = ""
+
+# The pools released beside the log a sink is set on (`tests/log_sink_pools.rs`), a process of its
+# own, which `Cargo.toml` requires the two features for.
+"wz-capi-pico:--test=log_sink_pools:4fb2af48" = "wz-capi-pico|hook|--test=log_sink_pools|"
+"wz-capi-pico:--test=log_sink_pools:4fb2af48 log-sink" = ""
+"wz-capi-pico:--test=log_sink_pools:4fb2af48 object-pool" = ""
 "wz-capi-pico:--test=memory_provider_doors:7d06827f" = "wz-capi-pico|hook|--test=memory_provider_doors|"
 "wz-capi-pico:--test=memory_provider_doors:7d06827f memory-provider" = ""
 "wz-capi-pico:--test=memory_provider_doors:7d06827f object-pool" = ""
@@ -10713,6 +10750,10 @@
 # link's ring, taken from there once it completes, is compiled only with it, and so is the test
 # stream whose writes stand (`stream_link::tests`). NOT YET MEASURED.
 #
+# `sends-wait` joins: a host's links wait for room without it (the cfg `wz_sends_wait`), so here it
+# adds no code; the wait's tests (`udp_link::tests`) run with it named, as a stack names it.
+# NOT YET MEASURED.
+#
 # `secure-stream` joins: a link its owner waits on asks its stream for input of the stream's
 # own (a secure channel's), and a stream port asks its listener whether a handshake is under
 # way, only with it, and so do the test stream that holds some and the test listener.
@@ -10754,6 +10795,7 @@
 "wz-runtime-coop:*:d530eef8 resource-snapshot" = ""
 "wz-runtime-coop:*:d530eef8 scouting-static" = ""
 "wz-runtime-coop:*:d530eef8 secure-stream" = ""
+"wz-runtime-coop:*:d530eef8 sends-wait" = ""
 "wz-runtime-coop:*:d530eef8 serial" = ""
 "wz-runtime-coop:*:d530eef8 session-unicast" = ""
 "wz-runtime-coop:*:d530eef8 session-unicast-accept" = ""
@@ -12224,6 +12266,12 @@
 # module gated on `app-link` alone.
 "wz-session-core:app_link_table:::eed4bd40" = "wz-session-core|hook|app_link_table::|"
 "wz-session-core:app_link_table:::eed4bd40 app-link" = ""
+
+# The transport object where its locks, its words and the word a session's calls are counted in are the
+# model checker's (`model`): a call counted beside a stage raised, and the marks read past the lock.
+"wz-session-core:app_transport:::05cd1126" = "wz-session-core|hook|app_transport::|"
+"wz-session-core:app_transport:::05cd1126 app-link" = ""
+"wz-session-core:app_transport:::05cd1126 model" = ""
 
 # The transport object where a count is one thread's alone to let go of (`wz-own`'s `one-thread`): a
 # call of the program's wakes in the table's hold and leaves what it retired for the library's next.

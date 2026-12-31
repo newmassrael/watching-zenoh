@@ -15,12 +15,13 @@ use core::ffi::{c_char, CStr};
 use core::marker::PhantomData;
 
 use wz_session_core::bounded::push_heap_row;
+use wz_session_core::locator_grammar::split_once_byte;
 
 use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 
 /// What a name begins with, and the byte that ends it.
 const OPEN: &str = "${device:";
-const CLOSE: char = '}';
+const CLOSE: u8 = b'}';
 
 /// The most bytes of a name.
 const NAME_MAX: usize = 64;
@@ -54,6 +55,15 @@ fn is_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
+/// Where `what` first stands in `text`, byte by byte: a table's texts are short, and the searcher
+/// `core` has for a text within a text is larger than what reads them.
+#[inline(never)]
+pub(super) fn place_of(text: &str, what: &str) -> Option<usize> {
+    text.as_bytes()
+        .windows(what.len())
+        .position(|at| at == what.as_bytes())
+}
+
 /// The pieces of `text`, in order: `Err` for a name that no `}` ends or that is none, the last then.
 fn pieces(text: &str) -> impl Iterator<Item = Result<Piece<'_>, ()>> + Clone {
     let mut left = text;
@@ -62,11 +72,12 @@ fn pieces(text: &str) -> impl Iterator<Item = Result<Piece<'_>, ()>> + Clone {
             return None;
         }
         let Some(after) = left.strip_prefix(OPEN) else {
-            let (piece, rest) = left.split_at(left.find(OPEN).unwrap_or(left.len()));
+            let (piece, rest) = left.split_at(place_of(left, OPEN).unwrap_or(left.len()));
             left = rest;
             return Some(Ok(Piece::Text(piece)));
         };
-        let Some((name, rest)) = after.split_once(CLOSE).filter(|(name, _)| is_name(name)) else {
+        let named = split_once_byte(after, CLOSE).filter(|(name, _)| is_name(name));
+        let Some((name, rest)) = named else {
             left = "";
             return Some(Err(()));
         };
@@ -78,7 +89,7 @@ fn pieces(text: &str) -> impl Iterator<Item = Result<Piece<'_>, ()>> + Clone {
 /// Whether `text` names a value of the device's, or begins to.
 #[cfg(feature = "open-table-tool")]
 pub(crate) fn names_a_value(text: &str) -> bool {
-    text.contains(OPEN)
+    place_of(text, OPEN).is_some()
 }
 
 /// Whether `text` is one the device fills: it names a value of the device's, and no name in it is
@@ -187,7 +198,7 @@ impl<'v> Values<'v> {
     pub(crate) fn fill(
         &self,
         text: &str,
-        mut write: impl FnMut(&str) -> Result<(), ZResult>,
+        write: &mut dyn FnMut(&str) -> Result<(), ZResult>,
     ) -> Result<(), ZResult> {
         for piece in pieces(text) {
             match piece {
@@ -212,11 +223,11 @@ impl<'v> Values<'v> {
     ))]
     pub(crate) fn filled<'t>(&self, text: &'t str) -> Result<alloc::borrow::Cow<'t, str>, ZResult> {
         use alloc::borrow::Cow;
-        if !text.contains(OPEN) {
+        if place_of(text, OPEN).is_none() {
             return Ok(Cow::Borrowed(text));
         }
         let mut made = alloc::string::String::new();
-        self.fill(text, |piece| {
+        self.fill(text, &mut |piece| {
             wz_session_core::bounded::push_heap_text(&mut made, piece)
                 .map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)
         })?;

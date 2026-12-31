@@ -11,6 +11,8 @@
 mod datagram;
 #[cfg(all(windows, not(feature = "session-slot")))]
 mod group;
+#[cfg(all(target_os = "linux", not(feature = "session-slot")))]
+mod group_link;
 #[cfg(not(feature = "session-slot"))]
 mod links;
 #[cfg(not(feature = "session-slot"))]

@@ -4883,6 +4883,7 @@ dependencies = [
  "wz-cdylib-runtime",
  "wz-codegen-build",
  "wz-host-sync",
+ "wz-host-test-support",
  "wz-session-core",
 ]
 

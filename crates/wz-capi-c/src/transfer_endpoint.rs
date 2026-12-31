@@ -307,7 +307,7 @@ mod port {
     pub(super) fn outcome_of(sent: Result<usize, FanoutError>, linked: bool) -> Outcome {
         let (took, no_room) = match sent {
             // `PutLinks::each` says which of the links did not take it.
-            Ok(_) | Err(FanoutError::TookInPart) => (true, false),
+            Ok(_) | Err(FanoutError::TookInPart | FanoutError::LostInPart) => (true, false),
             Err(
                 FanoutError::HeldConduit
                 | FanoutError::RetrySpent
