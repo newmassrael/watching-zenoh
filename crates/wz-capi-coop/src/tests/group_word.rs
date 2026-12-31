@@ -164,9 +164,12 @@ struct Node {
     /// those it holds as it is asked so, and the end of its answer ends the rest. An ask on the key of
     /// a subscriber has another form, and shows nothing of this one.
     shows: bool,
-    /// The keys of the tokens it took back where the session did not hear, or held in a life before that
-    /// one of its is not told from, never having shown so: its answer is that of a node that says none as it is asked, whose tokens stand until its life ends.
+    /// The keys of the tokens it took back where the session did not hear, or said in a life this one of
+    /// its is not told from, never having shown so: its answer is that of a node that says none as it is
+    /// asked, whose tokens stand until its life ends.
     kept: [bool; 2],
+    /// The keys it said a token on, in whichever life, since the last was told gone.
+    said: [bool; 2],
 }
 
 struct Group {
@@ -291,17 +294,32 @@ impl Group {
         }
     }
 
-    /// The time an ask has to be answered in goes by, each node that stands heard at the end of it but
-    /// `deaf`. An address no node was heard at for its lease ends.
-    fn a_window_goes_by(&mut self, deaf: Option<usize>) {
+    /// So many times an ask has to be answered in go by, each node that stands heard at the end of each
+    /// but `deaf`: a node says its JOIN again four times a lease.
+    fn windows_go_by(&mut self, windows: usize, deaf: Option<usize>) {
+        for window in 0..windows {
+            self.a_window_goes_by(deaf, window % 2 == 1);
+        }
+    }
+
+    /// One goes by, a node saying its JOIN at the end of it where `joins`, and else that it stands. An
+    /// address no node was heard at for its lease ends.
+    fn a_window_goes_by(&mut self, deaf: Option<usize>, joins: bool) {
         let next = [0, 1, 2].map(|at| self.waits_for(at));
         self.turns.passes(WINDOW_MS);
         self.now_ms += WINDOW_MS;
         self.silent = self.silent.map(|windows| windows + 1);
         for node in (0..NODES).filter(|node| deaf != Some(*node)) {
-            if let Some(at) = self.nodes[node].at {
-                self.is_heard_at(node, at);
-                hand_in_from(&self.network, 1, AT[at], &[0x04]);
+            match self.nodes[node].at {
+                Some(_) if joins => {
+                    self.nodes[node].knows = true;
+                    self.joins(node, 0);
+                }
+                Some(at) => {
+                    self.is_heard_at(node, at);
+                    hand_in_from(&self.network, 1, AT[at], &[0x04]);
+                }
+                None => {}
             }
         }
         self.turns.for_ms(10);
@@ -337,6 +355,7 @@ impl Group {
     }
 
     fn says(&mut self, node: usize, id: u64, key: usize, asked: Option<Ask>) {
+        self.nodes[node].said[key] |= !self.nodes[node].loses;
         if self.is_heard(node) {
             self.nodes[node].fresh.push(id);
             self.nodes[node].before.retain(|said| *said != id);
@@ -452,9 +471,7 @@ impl Group {
                 opened.shows &= alike;
                 opened.kept = opened.kept.map(|kept| kept && alike);
                 if again && alike && !reads && !opened.shows {
-                    for (_, key) in &opened.tokens {
-                        opened.kept[*key] = true;
-                    }
+                    opened.kept = opened.said;
                 }
                 opened.hidden = hidden;
                 opened.at = Some(at);
@@ -525,11 +542,9 @@ impl Group {
             }
             Does::Goes(node) => self.nodes[node].at = None,
             Does::Loses(node) => self.nodes[node].loses = true,
-            Does::Waits => self.a_window_goes_by(None),
+            Does::Waits => self.windows_go_by(1, None),
             Does::Mute => {
-                for _ in 0..WINDOWS_OF_A_BEAT {
-                    self.a_window_goes_by(None);
-                }
+                self.windows_go_by(WINDOWS_OF_A_BEAT, None);
                 self.read = self.network.datagrams.lock().unwrap().len();
             }
             Does::CutTwice => {
@@ -568,9 +583,7 @@ impl Group {
                         node.let_go.clear();
                     }
                 }
-                for _ in 0..WINDOWS_OF_A_BEAT {
-                    self.a_window_goes_by(deaf);
-                }
+                self.windows_go_by(WINDOWS_OF_A_BEAT, deaf);
                 if let Some(node) = deaf {
                     self.nodes[node].unheard = true;
                     self.nodes[node].heard.clear();
@@ -739,6 +752,11 @@ impl Group {
                 self.puts[key] = self.puts[key].saturating_sub(1);
             } else {
                 self.puts[key] += 1;
+                if self.rows_of(key) == 0 {
+                    self.nodes
+                        .iter_mut()
+                        .for_each(|node| node.said[key] = false);
+                }
                 let holds = |node: &Node| {
                     node.at.is_some() && !node.unheard && node.tokens.iter().any(|t| t.1 == key)
                 };
@@ -946,7 +964,7 @@ impl Group {
                     node.hidden,
                     node.untold,
                     node.shows,
-                    keys.map(|key| node.kept[key]),
+                    keys.map(|key| (node.kept[key], node.said[key])),
                 );
                 (
                     nodes[at],
