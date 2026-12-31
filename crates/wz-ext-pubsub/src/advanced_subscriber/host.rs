@@ -3046,13 +3046,22 @@ fn is_bounded<E: SubscriberHost>(shared: &Shared<E>) -> bool {
     shared.late != (None, None)
 }
 
+/// What came of a get that ended with a node its link took no request for ([`ask_unasked`]).
+enum AskedOver {
+    /// It was asked over by a get whose asking made this one's step.
+    Stepped,
+    /// What is left of it is asked for by others: its own step is to be made.
+    Beside,
+    /// Its node went before it had room: it ends as one that was cut.
+    Gone,
+}
+
 /// The get of `finish` ended with a node its link took no request for, one that has room now
 /// ([`GetOutcome::Unasked`]): what it was asked for is asked once more, so nothing it held back goes
 /// on before that is answered. Of a history every publisher was to give, each node with room since
 /// alone, an answer of the others being in; with none, it waits for the next as one whose node went
 /// does. A node that was asked again is asked by such a get still, and no more after it
-/// ([`ask_node_unasked`]). Whether the get's step is made here or is the new one's, so none is its
-/// caller's to make. `asked` is the nodes the engine had come to reach as a history's was asked.
+/// ([`ask_node_unasked`]). `asked` is the nodes the engine had come to reach as a history's was asked.
 ///
 /// # Safety
 /// As [`decide`]'s.
@@ -3063,7 +3072,7 @@ unsafe fn ask_unasked<E: SubscriberHost>(
     finish: Finish,
     asked: u32,
     now: u64,
-) -> bool {
+) -> AskedOver {
     if let Finish::Again(tag) = finish {
         // SAFETY: the caller's.
         return unsafe { ask_node_unasked(shared, tag, now) };
@@ -3074,14 +3083,14 @@ unsafe fn ask_unasked<E: SubscriberHost>(
             Some(AskedMore::Hole(request)) => {
                 // SAFETY: the caller's.
                 unsafe { ask_recovery(shared, request, now, shared.timeout_ms) };
-                true
+                AskedOver::Stepped
             }
             Some(AskedMore::History(source)) => {
                 // SAFETY: the caller's.
                 unsafe { ask_begun(shared, &source, finish, shared.timeout_ms) };
-                false
+                AskedOver::Beside
             }
-            Some(AskedMore::Nothing) | None => false,
+            Some(AskedMore::Nothing) | None => AskedOver::Beside,
         };
     }
     let engine = E::upgrade(&shared.engine);
@@ -3107,9 +3116,43 @@ unsafe fn ask_unasked<E: SubscriberHost>(
             );
         }
     }
-    if !came {
+    // SAFETY: the caller's.
+    if came || unsafe { has_room(shared, |_, _| true) } {
+        if !came {
+            // The room was noted for another get, which asked for this one's history too.
+            // SAFETY: the caller's.
+            unsafe { await_next_node(shared, matches!(finish, Finish::History)) };
+        }
+        return AskedOver::Beside;
+    }
+    AskedOver::Gone
+}
+
+/// Whether a node `is` names by its identity, none where the engine names none, has a link that had
+/// room again since a get left it out.
+///
+/// # Safety
+/// As [`decide`]'s.
+unsafe fn has_room<E: SubscriberHost>(
+    shared: &Shared<E>,
+    is: impl Fn(&mut State, Option<&[u8]>) -> bool,
+) -> bool {
+    let engine = E::upgrade(&shared.engine);
+    // A link up now that had room again at any time has some, whatever was noted since. The count
+    // wraps, so all it was is what lies less than half of it on from here.
+    // SAFETY: the caller's.
+    let mut since =
+        unsafe { decide(shared, |state| state.nodes_at_ask()) }.wrapping_sub(u32::MAX / 4);
+    while let Some(NextNode::Came { count, node }) = engine
+        .as_ref()
+        .map(|engine| engine.node_after(since, Comers::Roomed))
+    {
+        since = count;
+        let node = node.as_ref().map(|node| node.as_slice());
         // SAFETY: the caller's.
-        unsafe { await_next_node(shared, matches!(finish, Finish::History)) };
+        if unsafe { decide(shared, |state| is(state, node)) } {
+            return true;
+        }
     }
     false
 }
@@ -3123,35 +3166,18 @@ unsafe fn ask_node_unasked<E: SubscriberHost>(
     shared: &Shared<E>,
     tag: SourceTag,
     now: u64,
-) -> bool {
-    let engine = E::upgrade(&shared.engine);
-    // A link up now that had room again at any time has some, whatever was noted since. The count
-    // wraps, so all it was is what lies less than half of it on from here.
+) -> AskedOver {
+    let of_it = |state: &mut State, node: Option<&[u8]>| {
+        node.is_none_or(|node| state.is_of_node(tag, node))
+    };
     // SAFETY: the caller's.
-    let mut since =
-        unsafe { decide(shared, |state| state.nodes_at_ask()) }.wrapping_sub(u32::MAX / 4);
-    let mut has_room = false;
-    while let Some(NextNode::Came { count, node }) = engine
-        .as_ref()
-        .map(|engine| engine.node_after(since, Comers::Roomed))
-    {
-        since = count;
-        // SAFETY: the caller's.
-        has_room |= unsafe {
-            decide(shared, |state| {
-                node.is_none_or(|node| state.is_of_node(tag, node.as_slice()))
-            })
-        };
-    }
-    if !has_room {
-        // SAFETY: the caller's.
-        unsafe { await_next_node(shared, false) };
-        return false;
+    if !unsafe { has_room(shared, of_it) } {
+        return AskedOver::Gone;
     }
     // SAFETY: the caller's.
     unsafe {
         let Some(source) = decide(shared, |state| state.node_unasked(tag)) else {
-            return false;
+            return AskedOver::Beside;
         };
         let finish = Finish::Again(tag);
         if ask_begun(shared, &source, finish, shared.timeout_ms) != Asked::NoRow {
@@ -3161,7 +3187,7 @@ unsafe fn ask_node_unasked<E: SubscriberHost>(
         let run = decide(shared, State::ended_beside_others);
         hand_run(shared, run, None, now);
     }
-    true
+    AskedOver::Stepped
 }
 
 /// The get of `finish` ended with its answer whole but for a message of it that may be lost
@@ -3232,6 +3258,15 @@ unsafe fn get_ended<E: SubscriberHost>(
     let of_every = !matches!(finish, Finish::Source(_));
     // What is left of a link's own is asked for already.
     let left = !finish.is_of_link();
+    let mut end = end;
+    if left && matches!(end, GetOutcome::Unasked) {
+        // SAFETY: the caller's.
+        match unsafe { ask_unasked(shared, finish, asked, now) } {
+            AskedOver::Stepped => return false,
+            AskedOver::Beside => {}
+            AskedOver::Gone => end = GetOutcome::Cut,
+        }
+    }
     // SAFETY: the caller's.
     if matches!(end, GetOutcome::Cut) && (of_every || unsafe { is_of_time(shared, finish) }) {
         // SAFETY: the caller's.
@@ -3245,12 +3280,6 @@ unsafe fn get_ended<E: SubscriberHost>(
                     let _ = engine.awaits_node_after(engine.nodes_came(), Some(by));
                 }
             }
-        }
-    }
-    if left && matches!(end, GetOutcome::Unasked) {
-        // SAFETY: the caller's.
-        if unsafe { ask_unasked(shared, finish, asked, now) } {
-            return false;
         }
     }
     if matches!(end, GetOutcome::TimedOut) {
