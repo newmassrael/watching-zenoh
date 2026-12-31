@@ -2851,7 +2851,7 @@ pub(super) fn end_stream_beside(at: SocketAddr) {
     any(
         not(wz_in_place),
         not(feature = "threads"),
-        all(feature = "listen", feature = "query", feature = "queryable")
+        all(feature = "listen", feature = "query")
     )
 ))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2884,7 +2884,7 @@ pub(super) enum Leaves {
     any(
         not(wz_in_place),
         not(feature = "threads"),
-        all(feature = "listen", feature = "query", feature = "queryable")
+        all(feature = "listen", feature = "query")
     )
 ))]
 pub(super) fn leave_stream_beside(at: SocketAddr, leaves: Leaves) {
