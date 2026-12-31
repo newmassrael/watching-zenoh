@@ -920,14 +920,20 @@ unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
         node
     };
     let full = matches!(leaves, Leaves::AskedLater | Leaves::Goes);
-    let (second, last) = (joins(1), joins(2));
+    let [first, second, last] = [0, 1, 2].map(joins);
     world.turns_to_rest();
+    let turns = || {
+        for _ in 0..64 {
+            world.turn();
+        }
+    };
     if full {
         for node in [&second, &last] {
             world.stops(node);
         }
-        // To the last byte a request would find room in.
-        for bytes in [1_000, 8] {
+        // To the last byte a request would find room in, the first node reading what it is sent.
+        for bytes in [1_000, 1_000, 8, 8] {
+            turns();
             let filled = (0..FILL_AT_MOST).any(|_| {
                 let bytes = sample_of(0, bytes);
                 let mut payload: z_owned_bytes_t = core::mem::zeroed();
@@ -943,9 +949,8 @@ unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
             });
             assert!(filled, "CONTROL: a link has no room for {bytes} bytes");
         }
+        turns();
     }
-    let first = joins(0);
-    world.turns_to_rest();
     let mut before: z_timestamp_t = core::mem::zeroed();
     let stamped = z_timestamp_new(&mut before, z_session_loan(first.place()));
     assert_eq!(stamped, Z_OK);
@@ -977,7 +982,7 @@ unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
         &mut options,
     );
     assert_eq!(declared, Z_OK);
-    world.turns_to_rest();
+    turns();
     let beside = usize::from(!full);
     assert_eq!(asked(), [1, beside, beside], "CONTROL: {leaves:?}: asked");
     let gives = |ask: usize, nth: usize| {
@@ -985,7 +990,7 @@ unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
         drips(&kept[ask], nth, &before);
     };
     gives(0, 1);
-    world.turns_to_rest();
+    turns();
 
     let mut last = Some(last);
     if full {
@@ -993,15 +998,11 @@ unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
         if leaves == Leaves::AskedLater {
             last.iter().for_each(|last| world.steps_again(last));
         }
-        for _ in 0..64 {
-            world.turn();
-        }
+        turns();
         if leaves == Leaves::Goes {
             last.take().into_iter().for_each(|last| world.let_go(last));
         }
-        for _ in 0..64 {
-            world.turn();
-        }
+        turns();
         assert_eq!(asked(), [1, 0, 0], "CONTROL: {leaves:?}: while one answers");
     } else {
         answered(1);
