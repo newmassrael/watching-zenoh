@@ -24,7 +24,7 @@ const FULL_MS: u64 = 5_000;
 /// The datagrams a full socket is offered at most, by a put and by what the session owes its group in
 /// the whole of [`FULL_MS`]: each kind of them finds the socket full once or twice, and a wait for its
 /// room is asked instead after that.
-const OFFERS: usize = 8;
+const OFFERS: usize = 12;
 /// The steps [`FULL_MS`] is read in at most: one for each time something is due, and as many again.
 const STEPS: usize = 256;
 
@@ -136,10 +136,11 @@ fn joins(datagrams: &[Vec<u8>]) -> usize {
 /// offered a number of datagrams that no time adds to, the session's reads wait, and no message is
 /// counted lost but the put that was told so. Once the socket has room the member's JOIN leaves, one
 /// of them and with no time passed. The CONTROLs are the put told, and that nothing left meanwhile.
-/// Turned red by a KeepAlive refused whose next due is a time past (`drive::end_group_tick`), by a row
-/// whose refused JOIN is due again at the next step (`GroupPump::due_us`), by a wait for the group's
-/// input alone (`GroupFace::waits`), or by a frame of the session's own counted as messages lost. Run
-/// under each seed of `SEEDS`.
+/// Turned red by a step whose own JOIN or KeepAlive is offered the socket that is full yet
+/// (`GroupTx::own_sends`), by a pass of the put's wait that offers it the put
+/// (`Session::group_leg`), by a row due on its tick while it waits for room (`GroupPump::due_us`), or
+/// by a read that waits for the group's input alone (`GroupFace::waits_apart_for_room`). Run under each
+/// seed of `SEEDS`.
 #[test]
 fn a_full_group_is_waited_for_by_what_its_session_owes_it() {
     for pace in [KeepAlivePace::AfterLastSend, KeepAlivePace::Tick] {
@@ -161,12 +162,13 @@ fn a_full_group_is_waited_for_by_what_its_session_owes_it() {
                 let steps = steps_for(&sim, &own, FULL_MS);
                 let offered = sim.refused_of_group(GROUP_AT);
                 let lost = lost(&own) - counted;
-                let mut waits = sim.take_waits();
-                waits.sort();
-                let of = format!("{steps} steps, {offered} offers, {lost} lost, {of} {waits:?}");
+                let of = format!("{steps} steps, {offered} offers, {lost} lost, {of}");
                 assert!(steps < STEPS, "the reads wait for nothing: {of}");
                 assert!(offered <= OFFERS, "offered again and again: {of}");
                 assert!(lost <= 1, "more than the put: {of}");
+                steps_for(&sim, &own, FULL_MS);
+                let later = sim.refused_of_group(GROUP_AT);
+                assert_eq!(later, offered, "time adds to the offers: {of}");
                 assert_eq!(read_all(&mut hears), Vec::<Vec<u8>>::new(), "CONTROL: {of}");
 
                 sim.drain_group(GROUP_AT);
@@ -217,7 +219,7 @@ fn a_full_group_holds_no_lease_of_its_members_open() {
 /// Turned red by a send that wakes the read for a JOIN the socket refused while the read waits for its
 /// room (`GroupTx::arm_for_room`), by a step that says the answers owed meanwhile
 /// (`Session::pay_group`), or by a pass of the put that offers the JOIN ahead of itself
-/// (`Session::group_leg_held`). Run under each seed of `SEEDS`.
+/// (`Session::group_leg`). Run under each seed of `SEEDS`.
 #[test]
 fn a_member_met_beside_a_full_group_is_told_once_its_room_comes() {
     for pace in [KeepAlivePace::AfterLastSend, KeepAlivePace::Tick] {
@@ -256,6 +258,9 @@ fn a_member_met_beside_a_full_group_is_told_once_its_room_comes() {
                 assert!(steps < STEPS, "the reads wait for nothing: {of}");
                 assert!(offered <= OFFERS, "offered again and again: {of}");
                 assert!(lost <= 1, "more than the put: {of}");
+                steps_for(&sim, &own, FULL_MS);
+                let later = sim.refused_of_group(GROUP_AT);
+                assert_eq!(later, offered, "time adds to the offers: {of}");
 
                 drop(late_steps);
                 let _ = read_all(&mut hears);
