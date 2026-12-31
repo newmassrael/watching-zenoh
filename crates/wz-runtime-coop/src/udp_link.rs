@@ -7230,7 +7230,14 @@ mod tests {
         use super::*;
         use crate::stream_link::PACED_FRAMES;
         use wz_session_core::fragment_pacing::FragmentPacer;
+        #[cfg(all(feature = "multicast-send-hold", feature = "link-loss-count"))]
+        use wz_session_core::link::LostFrames;
+        #[cfg(feature = "multicast-send-hold")]
+        use wz_session_core::link::{Carried, CloseWait};
         use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait, TxLent};
+
+        #[cfg(feature = "multicast-send-hold")]
+        use crate::session_drive::CloseTurn;
 
         /// The header of a transport Fragment (its message id), and of a Frame.
         const FRAGMENT: u8 = 0x06;
@@ -7254,6 +7261,14 @@ mod tests {
             assert!(link.pace_fragments(Some(FragmentPacer::new(burst, gap_us))));
             link.pace_to(10_000);
             link
+        }
+
+        /// The link's Close, and the byte of it the tests read as its tag.
+        const CLOSE: [u8; 2] = [0x03, 0xC1];
+
+        /// Hand the link its Close, as the session does.
+        fn close_last<P: LoopPlace>(link: &LinkIn<P>) -> LinkSendOutcome {
+            link.datagram_last(&CLOSE, || link.send_blocking(&CLOSE, Reliability::Reliable))
         }
 
         /// Write a datagram of `header` and `tag` into the slot `lent` and hand it back.
@@ -7498,8 +7513,8 @@ mod tests {
         /// A paced link keeps a fragment not due yet in the record it was lent, so its ring is its
         /// writer's queue: once the kept fragments fill it no slot is lent; and its Close writes all
         /// it keeps, in order, the pacing set aside, which gives the records back. Turned red by a
-        /// link that keeps a frame outside its record, or a close that leaves kept frames behind
-        /// (`write_kept_now`).
+        /// link that keeps a frame outside its record, or a Close that leaves kept frames behind it
+        /// (`datagram_last`).
         fn a_paced_links_kept_fragments_fill_its_ring_and_its_close_writes_them_all<
             P: LoopPlace,
         >() {
@@ -7516,11 +7531,11 @@ mod tests {
             }
             assert!(tag > 1, "CONTROL: a fragment was kept");
             assert_eq!(tags(&link), [0], "every later fragment kept");
-            link.write_kept_now();
+            assert_eq!(close_last(&link), LinkSendOutcome::Sent);
             assert_eq!(
                 tags(&link),
-                (0..tag).collect::<Vec<u8>>(),
-                "all written at the close, in order"
+                (0..tag).chain([CLOSE[1]]).collect::<Vec<u8>>(),
+                "all written ahead of the Close, in order"
             );
             assert!(
                 link.tx_lend(32, Priority::Data).is_some(),
@@ -7590,6 +7605,16 @@ mod tests {
         }
         #[cfg(all(wz_sends_wait, feature = "multicast-send-hold"))]
         over_each_place!(a_room_the_send_does_not_find_spends_a_tick_of_the_senders_wait);
+
+        /// What a frame of one message carries.
+        #[cfg(feature = "multicast-send-hold")]
+        fn one_message() -> Carried {
+            #[cfg(feature = "link-loss-count")]
+            let one = Carried::messages(1);
+            #[cfg(not(feature = "link-loss-count"))]
+            let one = Carried::NONE;
+            one
+        }
 
         /// A link that keeps what its socket had no room for, pacing nothing, over a socket full
         /// from the start, told the time 10 000 us.
@@ -7726,15 +7751,91 @@ mod tests {
         #[cfg(all(wz_room_promises, feature = "multicast-send-hold"))]
         over_each_place!(a_link_behind_a_refused_datagram_promises_no_room);
 
-        /// The close offers what the link keeps once more, and lets go of what the socket still has
-        /// no room for with the link, its record given back. Turned red by a close that keeps
-        /// offering it, or leaves the record lent (`write_kept_now`).
+        /// A Close handed to a link that keeps what its socket had no room for waits behind it, and the
+        /// turns of the link's close write both once there is room, in order. So does a Close that finds
+        /// the socket full itself. Turned red by a Close sent ahead of what is kept or let go of
+        /// (`datagram_last`), or by a turn that ends the close while something waits
+        /// (`close_datagram_turn`).
+        #[cfg(feature = "multicast-send-hold")]
+        fn a_close_waits_for_the_sockets_room_behind_what_is_kept<P: LoopPlace>() {
+            for kept in [0, 2] {
+                let link = holding::<P>();
+                for tag in 0..kept {
+                    assert_eq!(hand(&link, FRAME, tag), LinkSendOutcome::Sent);
+                }
+                assert_eq!(close_last(&link), LinkSendOutcome::Sent, "{kept}");
+                let first = link.close_turn(5);
+                let CloseTurn::Owes { due_us } = first else {
+                    panic!("{kept} kept: {first:?}");
+                };
+                assert!(due_us > 6, "{kept}");
+                assert_eq!(link.close_turn(6), first, "the due stands ({kept})");
+                assert!(tags(&link).is_empty(), "{kept}");
+                link.looped().refusing.set(None);
+                assert_eq!(link.close_turn(7), CloseTurn::Ended, "{kept}");
+                let all = (0..kept).chain([CLOSE[1]]).collect::<Vec<u8>>();
+                assert_eq!(tags(&link), all, "{kept}");
+                assert_eq!(link.close_turn(8), CloseTurn::Ended, "{kept}");
+                assert_eq!(tags(&link), all, "each once ({kept})");
+            }
+        }
+        #[cfg(feature = "multicast-send-hold")]
+        over_each_place!(a_close_waits_for_the_sockets_room_behind_what_is_kept);
+
+        /// A close made in one call waits for the socket's room between its turns, and one whose socket
+        /// has none ends at its bound with nothing written. Turned red by a close that asks once
+        /// (`close_datagrams`), or waits for ever.
+        #[cfg(feature = "multicast-send-hold")]
+        fn a_close_in_one_call_waits_for_the_sockets_room<P: LoopPlace>() {
+            for drains in [true, false] {
+                let link = holding::<P>();
+                assert_eq!(hand(&link, FRAME, 1), LinkSendOutcome::Sent);
+                assert_eq!(close_last(&link), LinkSendOutcome::Sent);
+                link.looped().drains_after_us.set(drains.then_some(150));
+                link.close(CloseWait::Room);
+                let written: &[u8] = if drains { &[1, CLOSE[1]] } else { &[] };
+                assert_eq!(tags(&link), written, "{drains}");
+                assert!(!link.looped().room_waits.borrow().is_empty(), "{drains}");
+                assert_eq!(link.close_turn(1), CloseTurn::Ended, "{drains}");
+            }
+        }
+        #[cfg(feature = "multicast-send-hold")]
+        over_each_place!(a_close_in_one_call_waits_for_the_sockets_room);
+
+        /// Past its due a close lets go of what the socket still has no room for, its record given
+        /// back, and what it carried is counted lost, once. Turned red by a close that goes on
+        /// offering it, leaves the record lent, or lets go of it uncounted (`end_kept`).
         #[cfg(feature = "multicast-send-hold")]
         fn a_close_lets_go_of_what_the_socket_still_refuses<P: LoopPlace>() {
             let link = holding::<P>();
-            assert_eq!(hand(&link, FRAME, 1), LinkSendOutcome::Sent);
-            assert_eq!(hand(&link, FRAME, 2), LinkSendOutcome::Sent);
-            link.write_kept_now();
+            for tag in [1, 2] {
+                let lent = link.tx_lend(32, Priority::Data).expect("a slot");
+                // SAFETY: the slot was lent to this test alone and is 32 bytes long.
+                unsafe { core::slice::from_raw_parts_mut(lent.base, 2) }
+                    .copy_from_slice(&[FRAME, tag]);
+                let sent = link.tx_slot_send_carrying(
+                    lent.grant.slot,
+                    0,
+                    2,
+                    Reliability::Reliable,
+                    Priority::Data,
+                    one_message(),
+                );
+                assert_eq!(sent, LinkSendOutcome::Sent);
+            }
+            assert_eq!(close_last(&link), LinkSendOutcome::Sent);
+            let CloseTurn::Owes { due_us } = link.close_turn(5) else {
+                panic!("CONTROL: the close waits");
+            };
+            #[cfg(feature = "link-loss-count")]
+            assert_eq!(link.take_unwritten(), LostFrames::NONE, "CONTROL");
+            assert_eq!(link.close_turn(due_us), CloseTurn::Ended);
+            #[cfg(feature = "link-loss-count")]
+            {
+                let lost = link.take_unwritten();
+                assert_eq!((lost.frames, lost.messages, lost.bytes), (2, 2, 4));
+                assert_eq!(link.take_unwritten(), LostFrames::NONE, "each once");
+            }
             link.looped().refusing.set(None);
             link.pace_to(1_000_000);
             assert!(tags(&link).is_empty());

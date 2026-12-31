@@ -22,20 +22,28 @@ use core::num::NonZeroU32;
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::datagram_peer::{ForeignCounts, PeerBinding};
 use wz_session_core::link::records::TxLane;
+#[cfg(wz_datagram_close_waits)]
+use wz_session_core::link::CloseWait;
 #[cfg(wz_room_promises)]
 use wz_session_core::link::RoomPermit;
 #[cfg(feature = "keeps-rest")]
 use wz_session_core::link::SESSION_KEEPS_REFUSED;
 use wz_session_core::link::{
-    LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxLent, TxSlot,
-    DEFAULT_LINK_MTU,
+    Carried, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxLent,
+    TxSlot, DEFAULT_LINK_MTU,
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::transport_refusal::LinkOpenError;
 
+#[cfg(wz_datagram_close_waits)]
+use super::{close_ended, CLOSE_ENDED, CLOSE_LINGER_US, CLOSE_UNTIMED};
 use super::{Behind, FlowKind, Reading, StreamFlow};
 #[cfg(wz_sends_wait)]
-use crate::atomic::{AtomicU32, Ordering};
+use crate::atomic::AtomicU32;
+#[cfg(wz_datagram_close_waits)]
+use crate::atomic::AtomicU8;
+#[cfg(any(wz_sends_wait, wz_datagram_close_waits))]
+use crate::atomic::Ordering;
 use crate::erased_socket::{
     AnySide, Carry, DatagramSide, ErasedSocket, HoldsSocket, PlacedSockets, SocketFault,
 };
@@ -46,6 +54,8 @@ use crate::read_right::ReadRight;
 #[cfg(any(test, wz_readers_wait))]
 use crate::session_drive::WalkedBy;
 use crate::session_drive::{AfterUnit, HeldUnit, LinkProto, PostedRead};
+#[cfg(wz_datagram_close_waits)]
+use crate::session_drive::{CloseClock, CloseTurn, CLOSE_OVER_US};
 use crate::udp_link::{
     datagram_of, ends_fit, power_of_two_within, DatagramSocket, OnDatagram, Received,
     SERVICE_WAIT_MS,
@@ -94,6 +104,68 @@ pub struct DatagramPeer {
     /// The frames the link keeps for the pacing of its fragments (`fragment-pacing`).
     #[cfg(feature = "fragment-pacing")]
     pub(super) paced: super::paced::Paced,
+    /// The session's Close, while it waits for the socket's room.
+    #[cfg(wz_datagram_close_waits)]
+    pub(super) close: KeptClose,
+}
+
+/// The most bytes of a Close a datagram link writes: a stream's, and the tag behind it that says which
+/// link's it is.
+#[cfg(wz_datagram_close_waits)]
+const KEPT_CLOSE_BYTES: usize = {
+    #[cfg(feature = "datagram-close-tag")]
+    let tag = wz_session_core::link_tag::LINK_TAG_MAX_BYTES;
+    #[cfg(not(feature = "datagram-close-tag"))]
+    let tag = 0;
+    super::CLOSE_MOST + tag
+};
+
+/// What a datagram link keeps of its close: the session's Close, where the socket had no room for it
+/// or for a datagram ahead of it, and when the close gives up on that room. Written by whoever closes
+/// the link, which nothing is sent on beside.
+#[cfg(wz_datagram_close_waits)]
+pub(super) struct KeptClose {
+    /// On its closer's clock, as a stream's close keeps its own: `CLOSE_UNTIMED` while no turn found
+    /// something to wait for, `CLOSE_ENDED` once the close gave up.
+    due_us: Cell<u64>,
+    bytes: Cell<[u8; KEPT_CLOSE_BYTES]>,
+    /// How many of the bytes the Close has: none where none is kept. A word, as what the link waits for
+    /// is read with nothing held (`StreamFlow::room_wait`).
+    len: AtomicU8,
+}
+
+#[cfg(wz_datagram_close_waits)]
+impl KeptClose {
+    const fn new() -> Self {
+        Self {
+            due_us: Cell::new(CLOSE_UNTIMED),
+            bytes: Cell::new([0; KEPT_CLOSE_BYTES]),
+            len: AtomicU8::new(0),
+        }
+    }
+
+    /// Whether a Close waits for the socket's room.
+    pub(super) fn waits(&self) -> bool {
+        self.len.load(Ordering::Acquire) != 0
+    }
+
+    /// Keep `close`: whether it is no longer than one is.
+    fn keep(&self, close: &[u8]) -> bool {
+        let mut bytes = [0; KEPT_CLOSE_BYTES];
+        let (Some(to), Ok(len)) = (bytes.get_mut(..close.len()), u8::try_from(close.len())) else {
+            return false;
+        };
+        to.copy_from_slice(close);
+        self.bytes.set(bytes);
+        self.len.store(len, Ordering::Release);
+        true
+    }
+
+    /// Whether the close gave up on the socket's room.
+    #[cfg(feature = "keeps-rest")]
+    fn gave_up(&self) -> bool {
+        close_ended(self.due_us.get())
+    }
 }
 
 /// Whom a link of datagrams sends to.
@@ -119,7 +191,7 @@ enum SendsTo {
 type BehindGate = LookGate<u8, 3>;
 
 /// What becomes of a datagram the socket has no room for.
-#[cfg(any(wz_sends_wait, feature = "keeps-rest", feature = "fragment-pacing"))]
+#[cfg(any(wz_sends_wait, wz_datagram_close_waits))]
 pub(super) const NO_ROOM: LinkSendOutcome = LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
 
 /// The tick a datagram link waits for a datagram ([`SERVICE_WAIT_MS`]), as its idle wait. A
@@ -159,6 +231,8 @@ impl DatagramPeer {
             room_wait_us: AtomicU32::new(0),
             #[cfg(feature = "fragment-pacing")]
             paced: super::paced::Paced::new(),
+            #[cfg(wz_datagram_close_waits)]
+            close: KeptClose::new(),
         }
     }
 
@@ -896,11 +970,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         slot: TxSlot,
         start: usize,
         len: usize,
+        carried: Carried,
     ) -> LinkSendOutcome {
         #[cfg(feature = "fragment-pacing")]
-        if let Some(outcome) = self.keep_paced(peer, slot, start, len) {
+        if let Some(outcome) = self.keep_paced(peer, slot, start, len, carried) {
             return outcome;
         }
+        // One the link does not keep is its sender's to answer for.
+        let _ = carried;
         // Where the half is held apart from the session's lock, the wait is made with no hold of it:
         // another send, or the link's reader, takes it meanwhile.
         #[cfg(feature = "keeps-rest")]
@@ -965,22 +1042,159 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         slot: TxSlot,
         start: usize,
         len: usize,
+        carried: Carried,
     ) -> Option<LinkSendOutcome> {
         if !peer.kept_in_place() {
-            return Some(self.send_datagram_frame(peer, slot, start, len));
+            return Some(self.send_datagram_frame(peer, slot, start, len, carried));
         }
         #[cfg(feature = "fragment-pacing")]
-        if let Some(outcome) = self.keep_paced(peer, slot, start, len) {
+        if let Some(outcome) = self.keep_paced(peer, slot, start, len, carried) {
             return Some(outcome);
         }
         let sent = self.send_lent(peer, slot, start, len);
         let tx = self.tx.hold();
-        if sent == NO_ROOM {
+        if sent == NO_ROOM && !peer.close.gave_up() {
             tx.note_for_room(true);
             return None;
         }
         tx.ring_moves().abort(slot);
-        Some(sent)
+        Some(match sent {
+            // The close gave up: its session counts what a link that ended did not take.
+            NO_ROOM => LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+            sent => sent,
+        })
+    }
+
+    /// Whether a datagram the socket had no room for is kept, by the link or by its session, once the
+    /// link wrote what the socket takes now of what it keeps itself.
+    #[cfg(wz_datagram_close_waits)]
+    fn keeps_refused(&self, peer: &DatagramPeer) -> bool {
+        #[cfg(feature = "fragment-pacing")]
+        if !self.write_kept_now(peer) {
+            return true;
+        }
+        #[cfg(feature = "keeps-rest")]
+        if peer.kept_in_place() && self.tx.keeps_for_room() {
+            return true;
+        }
+        let _ = peer;
+        false
+    }
+
+    /// The session's Close `close`, the link's last write: written by `send` behind every datagram the
+    /// link and its session keep, or kept behind them, and where the socket or the link's ring has no
+    /// room for it, for the link's close to write (`Self::close_datagram_turn`), as a stream's Close
+    /// waits in its ring.
+    #[cfg(wz_datagram_close_waits)]
+    pub(crate) fn datagram_last(
+        &self,
+        close: &[u8],
+        send: impl FnOnce() -> LinkSendOutcome,
+    ) -> LinkSendOutcome {
+        let Some(peer) = self.datagram() else {
+            return send();
+        };
+        let sent = match self.keeps_refused(peer) {
+            true => NO_ROOM,
+            false => send(),
+        };
+        let waits = matches!(
+            sent,
+            NO_ROOM | LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
+        );
+        if waits && peer.close.keep(close) {
+            return LinkSendOutcome::Sent;
+        }
+        sent
+    }
+
+    /// Write the Close the link kept, where it kept one: whether none waits any more.
+    #[cfg(wz_datagram_close_waits)]
+    fn write_close(&self, peer: &DatagramPeer) -> bool {
+        let bytes = peer.close.bytes.get();
+        let len = usize::from(peer.close.len.load(Ordering::Relaxed));
+        let Some(close @ [_, ..]) = bytes.get(..len) else {
+            return true;
+        };
+        if self.send_datagram(peer, close) == NO_ROOM {
+            return false;
+        }
+        peer.close.len.store(0, Ordering::Release);
+        true
+    }
+
+    /// One turn of the close of a datagram link, at `now_us` on its closer's clock
+    /// (`Self::close_turn`): what the link keeps, then its Close, as far as the socket takes them now.
+    /// They wait for the socket's room as a stream's rest does, within the same limit, and what is left
+    /// at its end is let go of and told as lost.
+    #[cfg(wz_datagram_close_waits)]
+    pub(super) fn close_datagram_turn(&self, peer: &DatagramPeer, now_us: u64) -> CloseTurn {
+        const LIMIT_US: u64 = if CLOSE_LINGER_US != 0 {
+            CLOSE_LINGER_US
+        } else {
+            wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US
+        };
+        let due_us = peer.close.due_us.get();
+        if close_ended(due_us) || (!self.keeps_refused(peer) && self.write_close(peer)) {
+            return CloseTurn::Ended;
+        }
+        let due_us = if due_us == CLOSE_UNTIMED {
+            now_us.saturating_add(LIMIT_US).min(CLOSE_OVER_US)
+        } else {
+            due_us
+        };
+        if now_us < due_us {
+            peer.close.due_us.set(due_us);
+            return CloseTurn::Owes { due_us };
+        }
+        peer.close.due_us.set(CLOSE_ENDED);
+        peer.close.len.store(0, Ordering::Release);
+        #[cfg(feature = "fragment-pacing")]
+        {
+            let left = self.end_kept(peer);
+            #[cfg(not(feature = "link-loss-count"))]
+            super::tell_close_left(left, super::Unacknowledged::NONE, LIMIT_US);
+            #[cfg(feature = "link-loss-count")]
+            let _ = left;
+        }
+        CloseTurn::Ended
+    }
+
+    /// The close of a datagram link in one call (`Self::close`): its turns, waiting between them for
+    /// the socket's room on a clock of what the stack says the waits took, as a stream's close does.
+    #[cfg(wz_datagram_close_waits)]
+    pub(super) fn close_datagrams(&self, peer: &DatagramPeer, wait: CloseWait) {
+        if close_ended(peer.close.due_us.get()) {
+            return;
+        }
+        // A due another closer began lies on that one's clock.
+        peer.close.due_us.set(CLOSE_UNTIMED);
+        let bound_us = match wait {
+            CloseWait::Room => wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US,
+            CloseWait::PeerEnd => CLOSE_OVER_US,
+        };
+        let mut clock = CloseClock::default();
+        let mut stack_us = 0u64;
+        loop {
+            let now_us = clock.at(stack_us);
+            let CloseTurn::Owes { due_us } = self.close_datagram_turn(peer, now_us) else {
+                return;
+            };
+            let left_us = due_us.min(bound_us).saturating_sub(now_us);
+            let waited_us = match left_us {
+                0 => 0,
+                left_us => {
+                    let turn_us = self.turn_us(left_us);
+                    self.datagram_socket().wait_writable(turn_us).1
+                }
+            };
+            if left_us == 0 || self.close_over(waited_us) {
+                let _ = self.close_datagram_turn(peer, CLOSE_OVER_US);
+                return;
+            }
+            stack_us = stack_us.saturating_add(waited_us);
+            clock.waited(CloseClock::TICK_US);
+        }
     }
 
     /// The session keeps no batch for the link now (`BoxedLinkDriver::tx_kept_none`), so it owes

@@ -5914,9 +5914,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // frame to finish before it begins another.
         if let Some(peer) = self.datagram() {
             #[cfg(feature = "keeps-rest")]
-            return self.offer_datagram_frame(peer, slot, start, len);
+            return self.offer_datagram_frame(peer, slot, start, len, carried);
             #[cfg(not(feature = "keeps-rest"))]
-            return Some(self.send_datagram_frame(peer, slot, start, len));
+            return Some(self.send_datagram_frame(peer, slot, start, len, carried));
         }
         let (at, last) = (start..start.wrapping_add(len), is_close(priority, len));
         Some(self.hand_over(slot, at, reliability, priority, last, carried))
@@ -5970,7 +5970,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         carried: Carried,
     ) -> LinkSendOutcome {
         if let Some(peer) = self.datagram() {
-            return self.send_datagram_frame(peer, slot, start, len);
+            return self.send_datagram_frame(peer, slot, start, len, carried);
         }
         let (at, last) = (start..start.wrapping_add(len), is_close(priority, len));
         self.hand_over(slot, at, reliability, priority, last, carried)
@@ -5982,7 +5982,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// drops what it holds first, as its next step would.
     #[cfg(feature = "link-loss-count")]
     pub(crate) fn take_unwritten(&self) -> wz_session_core::link::LostFrames {
-        if !self.unwritable() {
+        let ended = self.unwritable();
+        #[cfg(feature = "fragment-pacing")]
+        let ended = ended || self.datagram().is_some_and(|peer| peer.paced.gone());
+        if !ended {
             return wz_session_core::link::LostFrames::NONE;
         }
         #[cfg(feature = "keeps-rest")]
@@ -6031,7 +6034,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         carried: Carried,
     ) -> LinkSendOutcome {
         if let Some(peer) = self.datagram() {
-            return self.send_datagram_frame(peer, slot, start, len);
+            return self.send_datagram_frame(peer, slot, start, len, carried);
         }
         let (at, last) = (start..start.wrapping_add(len), is_close(priority, len));
         if cfg!(any(feature = "quic", feature = "posted-writes")) {
@@ -6311,8 +6314,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // Out of line: the loop of the close, whose entry the session's two callers inline.
     #[inline(never)]
     pub(crate) fn close(&self, wait: CloseWait) {
-        // A datagram link has no connection to close: the session's Close frame is its close.
+        // A datagram link has no connection to close: the session's Close frame is its close, and what
+        // the link keeps for its socket's room goes before it.
         let Some(state) = self.stream() else {
+            #[cfg(wz_datagram_close_waits)]
+            if let Some(peer) = self.datagram() {
+                self.close_datagrams(peer, wait);
+            }
             return;
         };
         let waits_room_alone = wait != CloseWait::PeerEnd;
@@ -6477,8 +6485,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         now_us: u64,
         took: &mut bool,
     ) -> CloseTurn {
-        // A datagram link has no stream to end, and its socket took each frame whole at its send.
+        // A datagram link has no stream to end, and no peer to read out.
         let Some(state) = self.stream() else {
+            #[cfg(wz_datagram_close_waits)]
+            if let Some(peer) = self.datagram() {
+                return self.close_datagram_turn(peer, now_us);
+            }
             return CloseTurn::Ended;
         };
         let tx = self.tx.hold();
@@ -7366,6 +7378,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             #[cfg(feature = "keeps-rest")]
             if self.tx.keeps_for_room() {
+                return self.datagram_socket().room_wait();
+            }
+            #[cfg(wz_datagram_close_waits)]
+            if _peer.close.waits() {
                 return self.datagram_socket().room_wait();
             }
             #[cfg(feature = "app-link")]
