@@ -1055,12 +1055,12 @@ impl TakenPut {
         }
     }
 
-    /// The put's options, which read the encoding and the attachment where this holds them.
+    /// The put's options, which read each of the three where this holds it.
     fn lent(&self) -> AdvancedPutOptions<'_> {
         AdvancedPutOptions::lent(
             self.encoding.as_ref().map(EncodingHint::view),
             self.attachment.as_deref(),
-            self.timestamp.clone(),
+            self.timestamp.as_ref(),
         )
     }
 }
@@ -1171,7 +1171,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_delete(
             // SAFETY: the caller's contract, borrowed as a put's is.
             false => unsafe { crate::timestamp::timestamp_hint((*options).timestamp) },
         };
-        let sent = state.publisher.delete_at(timestamp);
+        let sent = state.publisher.delete_at(timestamp.as_ref());
         delete_code(advanced_put_code(sent, state.unsent))
     })
 }
