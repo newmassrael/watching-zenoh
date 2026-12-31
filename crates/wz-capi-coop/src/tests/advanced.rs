@@ -1710,10 +1710,11 @@ unsafe fn hears_counted(
 /// A cache of a group that gives a value of its history each so often, well within the time a get waits
 /// for its next answer and longer than an answer is silent for before it is asked again, gives all of
 /// it: each value is handed on once and in order, what is live after them, and nothing is counted.
-/// Every question is answered from the first value on, one asked again beside the one before it. Of a
-/// publisher that numbers its values and of one that gives them a time alone. The CONTROL is that the
-/// answers were asked for again. Turned red by an answer that comes and is waited on for no longer
-/// than one falls silent in (`State::brought_new`).
+/// Every question is answered from the first value on, one asked again beside the one before it, or the
+/// first is not answered at all. Of a publisher that numbers its values and of one that gives them a
+/// time alone. The CONTROL is that the answers were asked for again. Turned red by an answer that comes
+/// and is waited on for no longer than one falls silent in (`State::brought_new`), or by a get asked
+/// again that waits on its answers for less than a get's time (`State::note_asking_every`).
 #[cfg(all(
     feature = "std",
     feature = "push",
@@ -1744,12 +1745,14 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
         (1_000, 1_000, 400),
         (1_000, 1_000, 900),
     ];
-    for ((lease_ms, timeout_ms, apart_ms), numbered) in paces
+    let cases = [(true, true), (true, false), (false, true), (false, false)];
+    let mut short = Vec::new();
+    for ((lease_ms, timeout_ms, apart_ms), (numbered, first)) in paces
         .into_iter()
-        .flat_map(|pace| [(pace, true), (pace, false)])
+        .flat_map(|pace| cases.map(|case| (pace, case)))
     {
         let run = format!(
-            "lease {lease_ms}, a get's time {timeout_ms}, {apart_ms} apart, numbered {numbered}"
+            "lease {lease_ms}, a get's time {timeout_ms}, {apart_ms} apart, numbered {numbered}, first answered {first}"
         );
         let turns = Turns::new(60);
         let network = Arc::new(Network::default());
@@ -1779,7 +1782,8 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
         for round in 0..2 * (KEPT + LIVE) {
             let rows = kept.lock().unwrap().clone();
             gives.resize(rows.len(), 0);
-            for (&row, number) in rows.iter().zip(&mut gives) {
+            let answered = rows.iter().zip(&mut gives).skip(usize::from(!first));
+            for (&row, number) in answered {
                 if *number < KEPT {
                     let (source, stamp) = (SourceInfo::new(&[1; 4], 7, *number), stamp(*number));
                     let meta = ReplyMeta::new()
@@ -1812,18 +1816,19 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
         }
         assert!(gives.len() > 1, "CONTROL: {run}: asked again");
         let whole: Vec<u32> = (0..KEPT + LIVE).collect();
-        assert_eq!(
-            *heard.lock().unwrap(),
-            whole,
-            "{run}: asked {}",
-            gives.len()
-        );
-        assert_eq!(lost.load(SeqCst), 0, "{run}: asked {}", gives.len());
+        let (heard, counted) = (heard.lock().unwrap().clone(), lost.load(SeqCst));
+        if heard != whole || counted != 0 {
+            let asked = gives.len();
+            short.push(format!(
+                "{run}: asked {asked}, counted {counted}: {heard:?}"
+            ));
+        }
         drop(subscriber);
         for member in &members {
             SessionDrive::close(&**member);
         }
     }
+    assert!(short.is_empty(), "{}", short.join("\n"));
 }
 
 /// What a history of the four hundred values a publisher that numbers nothing keeps brings over a group,
