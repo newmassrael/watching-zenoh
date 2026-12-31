@@ -5571,6 +5571,13 @@ impl Sim {
         drop(handed);
         #[cfg(all(wz_owners, feature = "driven-reader"))]
         drop(WORLD.with(|world| world.owners_made.take()));
+        // What a refused send before this world was noted by, which no door took: a build of one thread
+        // keeps it across the tests, each on a thread of its own.
+        #[cfg(feature = "call-cause")]
+        {
+            wz_session_core::write_failure::forget();
+            let _ = wz_session_core::write_failure::refusal();
+        }
         let net = Net::default();
         WORLD.with(|world| *world.net.borrow_mut() = Some(net.clone()));
         let clock = net.state().clock.clone();

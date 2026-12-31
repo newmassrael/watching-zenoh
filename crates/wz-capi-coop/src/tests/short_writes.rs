@@ -116,9 +116,15 @@ fn payload(tag: u8, n: u8, len: usize) -> Vec<u8> {
     bytes
 }
 
-/// A peer on pico's queue profile dialling the peer stand-in at [`STAND_IN_AT`].
+/// A peer on pico's queue profile dialling the peer stand-in at [`STAND_IN_AT`], told of each
+/// droppable put its links had no room for (`peer-drop-told`), whatever the default answers.
 fn publisher(sim: &Sim) -> EngineHold<IpEngine> {
-    sim.open_ip(publisher_config(sim))
+    let config = publisher_config(sim);
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_peer_drop_told(true.into())
+        .expect("the test build's domain holds both values");
+    sim.open_ip_under(config, policy)
 }
 
 /// [`publisher`] under `peer-drop-told = told`.
