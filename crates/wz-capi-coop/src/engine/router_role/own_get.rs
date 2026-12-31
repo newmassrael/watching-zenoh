@@ -131,13 +131,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             make: Some(&make),
             apart: true,
         };
-        let sends = self.router().zip(request).and_then(|(router, request)| {
-            #[cfg(feature = "transport-shm")]
-            if let Some((buffer, encoding)) = shm {
-                return router.get_shm_own(&request, buffer, &encoding, &own).ok();
-            }
-            Some(router.get_own(&request, &own))
+        let sends = self.router().zip(request);
+        #[cfg(feature = "transport-shm")]
+        let sends = sends.and_then(|(router, request)| match shm {
+            Some((buffer, encoding)) => router.get_shm_own(&request, buffer, &encoding, &own).ok(),
+            None => Some(router.get_own(&request, &own)),
         });
+        #[cfg(not(feature = "transport-shm"))]
+        let sends = sends.map(|(router, request)| router.get_own(&request, &own));
         let Some(sends) = sends else {
             if let Some(mut held) = self.live() {
                 held.0.hand().end_routed_leg(rid);
