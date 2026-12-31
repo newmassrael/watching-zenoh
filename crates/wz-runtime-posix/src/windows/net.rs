@@ -590,7 +590,9 @@ impl DatagramSocket for WindowsUdpSocket {
     }
 
     // Read at once, `WSAEWOULDBLOCK` being nothing queued: one call for each datagram, where a poll
-    // before the read would make two.
+    // before the read would make two. Out of line: a link's receive reads in the call from two
+    // places, and a copy in each is larger than their calls.
+    #[inline(never)]
     fn try_recv_by(
         &self,
         right: wz_runtime_coop::read_right::ReadRight<'_>,
