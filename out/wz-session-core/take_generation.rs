@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 065f9699b846137af74a7dd6f079fe1f491be1150a6684fc2a49261f0e11fffe
+// source-hash: 8085b694c5f0c9f16a94aa8ec779ed317103276cbf835de75f13f7f18f28d395
 // source: take_generation.scxml
 // SCE-MAP: take_generation.scxml:19 :: _forge_body
 
@@ -19,7 +19,7 @@ use super::put_outcome;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x065f9699b846137a;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x8085b694c5f0c9f1;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
