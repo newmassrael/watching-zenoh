@@ -1025,7 +1025,7 @@ fn a_reply_a_group_lost_is_told_to_its_get() {
 /// that other member does. Turned red by a group's loss told
 /// to every get the group owes (`SessionTables::miss_replies` reading no row), by a Final that leaves
 /// its member owing (`SessionTables::end_member`), or by a member taken as asked before it came
-/// (`SessionTables::member_came`). Run under each seed of `SEEDS`.
+/// (`SessionTables::owe_members`). Run under each seed of `SEEDS`.
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn a_get_is_told_of_the_losses_of_the_members_that_owe_it_alone() {
@@ -2654,6 +2654,64 @@ fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
             turns.for_ms(8 * join_ms);
             assert_eq!(*heard.lock().unwrap(), [LOST], "once, {case}");
             assert_eq!(standing_tokens_asks(&network), asks, "CONTROL: {case}");
+            for session in &members {
+                SessionDrive::close(&**session);
+            }
+        }
+    });
+}
+
+/// A session with a liveliness subscriber on each of thirty-two keys, two of them with a chunk that
+/// begins with `@`, which no wildcard stands for, is told the token on each once, though the group lost
+/// all thirty-two: a member's next JOIN has the session ask, and no key of it is one too many. So it is
+/// whether the subscribers asked for history or not, and where the first answer is lost too. The
+/// CONTROL is nothing told while the member is not heard. Turned red by an ask for the tokens of a part
+/// of the subscribers' keys, or for none on the keys apart. Run under each seed of `SEEDS`.
+#[test]
+fn the_tokens_lost_on_each_of_many_keys_are_told() {
+    const JOIN_MS: u64 = 1_000;
+    let mut keys: Vec<String> = (0..30).map(|nth| format!("demo/many/{nth}")).collect();
+    keys.extend(["demo/@one/many", "@two/many"].map(String::from));
+    each_seed(|seed| {
+        for (history, answer_lost) in [(false, false), (true, false), (false, true), (true, true)] {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let members = open_members(&turns, &network, 2, 0, JOIN_MS);
+            turns.for_ms(3 * JOIN_MS + 300);
+            let told: Vec<_> = keys
+                .iter()
+                .map(|key| watch_alive_with(&members[0], key, history))
+                .collect();
+            turns.for_ms(50);
+            let of_each = || -> Vec<Vec<bool>> {
+                told.iter()
+                    .map(|told| told.lock().unwrap().clone())
+                    .collect()
+            };
+            let case = format!("history {history}, answer lost {answer_lost}");
+            network.unheard.lock().unwrap().push((2, 1));
+            for key in &keys {
+                says(&members[1], key);
+            }
+            turns.for_ms(5);
+            assert_eq!(of_each(), vec![vec![]; keys.len()], "CONTROL: {case}");
+            network.unheard.lock().unwrap().clear();
+            if answer_lost {
+                // Till the session asked, so its JOIN is heard and what the ask brings is not.
+                let asks = asks_of(&network, 1);
+                for _ in 0..2 * JOIN_MS {
+                    if asks_of(&network, 1) > asks {
+                        break;
+                    }
+                    turns.for_ms(1);
+                }
+                assert!(asks_of(&network, 1) > asks, "CONTROL: asked, {case}");
+                network.unheard.lock().unwrap().push((2, 1));
+                turns.for_ms(JOIN_MS / 2);
+                network.unheard.lock().unwrap().clear();
+            }
+            turns.for_ms(8 * JOIN_MS);
+            assert_eq!(of_each(), vec![vec![true]; keys.len()], "{case}");
             for session in &members {
                 SessionDrive::close(&**session);
             }

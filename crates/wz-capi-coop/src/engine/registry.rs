@@ -1079,6 +1079,22 @@ pub(super) trait FaceGroups {
             .filter(|held| after.is_none() && held == node)
             .map(|_| 0)
     }
+
+    /// The tag past `after` of another address the node that says a record of the face at place `at` of
+    /// `faces` under the tag `sender` stands at there.
+    #[cfg(all(feature = "group", feature = "query"))]
+    fn tag_beside(
+        faces: &FaceTable<Self>,
+        at: usize,
+        sender: u64,
+        after: Option<u64>,
+    ) -> Option<u64>
+    where
+        Self: RowParts + Sized,
+    {
+        let _ = (faces, at, sender, after);
+        None
+    }
 }
 
 /// One place of the session's face table: the face's row, what its watchers are still to be told
@@ -1336,6 +1352,11 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         })
     }
 
+    #[cfg(all(feature = "group", feature = "query"))]
+    fn tag_beside(&self, at: usize, sender: u64, after: Option<u64>) -> Option<u64> {
+        Rec::tag_beside(self, at, sender, after)
+    }
+
     // Out of line: asked of a token whose key another row of the session holds, which few are.
     #[cfg(all(feature = "liveliness", wz_counts_others))]
     #[inline(never)]
@@ -1476,6 +1497,10 @@ pub(super) trait FaceSets {
     /// under the first of its tags there past the one of `at` ([`FaceGroups::tag_at`]).
     #[cfg(all(feature = "liveliness", wz_counts_others))]
     fn token_beside(&self, token: (usize, u64), at: (usize, Option<u64>)) -> Option<u64>;
+
+    /// [`FaceGroups::tag_beside`] of the face at place `at`.
+    #[cfg(all(feature = "group", feature = "query"))]
+    fn tag_beside(&self, at: usize, sender: u64, after: Option<u64>) -> Option<u64>;
 
     /// The first place at or after `from` that holds a face, with the face's set: the step of a walk
     /// that goes on from a place in a later hold ([`next_known_token`]).
@@ -2165,8 +2190,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                     return;
                 }
             }
-            came =
-                app.dispatch_declare_record(delivery, &mut set.peer, asks, declare, &others, taken);
+            came = tell_planes(app, delivery, set, asks, declare, &others, taken);
             if let Answers::Interest(interest, kind, id) = answers {
                 core::hint::cold_path();
                 let link = super::link_sets::face_link(set);
@@ -2334,9 +2358,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     ) -> bool {
         wz_session_core::session_tables::get_of_request(rid).is_some_and(|get| {
             #[cfg(feature = "group")]
-            if tag != 0 {
-                self.app.tables.end_member(get, face.at(), tag);
-            }
+            self.member_said(get, face, tag);
             // A get already ended or retired has no leg left to end: nothing to say. A get that
             // takes one member's answers alone is ended by that member's Final alone.
             #[cfg(wz_group_senders)]
@@ -2361,15 +2383,29 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         #[cfg(feature = "group")] tag: u64,
         interest_id: wz_session_core::wire_id::InterestId,
     ) {
-        let tables = &mut self.app.tables;
         // An Interest of another kind (a subscriber's, a filter's) is no snapshot's.
-        if let Some(get) = tables.snapshot_get(interest_id) {
+        if let Some(get) = self.app.tables.snapshot_get(interest_id) {
             #[cfg(feature = "group")]
-            if tag != 0 {
-                tables.end_member(get, face.at(), tag);
-            }
+            self.member_said(get, face, tag);
             // A Final of a face the snapshot was not asked of is stray: nothing to say.
-            let _ = tables.answer_leg(get, face.at());
+            let _ = self.app.tables.answer_leg(get, face.at());
+        }
+    }
+
+    /// The member of the group at `face` tagged `tag`, 0 for a link's peer, said its Final of the get
+    /// `handle` names: its node owes no other, at whichever of its addresses.
+    #[cfg(all(feature = "group", feature = "query"))]
+    #[inline]
+    fn member_said(&mut self, handle: PendingGetHandle, face: HeldFace, tag: u64) {
+        if tag == 0 {
+            return;
+        }
+        let at = face.at();
+        self.app.tables.end_member(handle, at, tag);
+        let mut after = None;
+        while let Some(other) = self.faces.tag_beside(at, tag, after) {
+            self.app.tables.end_member(handle, at, other);
+            after = Some(other);
         }
     }
 
@@ -2513,6 +2549,24 @@ fn answer_of<Abi: EngineCallbacks>(
         return Answers::Nothing;
     }
     Answers::Interest(interest, kind, id)
+}
+
+/// Hand `declare`, of the peer of the face `set` is of, to the declaration planes
+/// (`SlotObserverOf::dispatch_declare_record`). A body of its own: written into the one place that
+/// calls it, the compiler lays it out once for a declaration that answers an Interest and once more for
+/// one that does not.
+#[cfg(feature = "declare")]
+#[inline(never)]
+fn tell_planes<Abi: EngineCallbacks>(
+    app: &mut App<Abi>,
+    delivery: &mut DispatchDelivery<Abi>,
+    set: &mut FaceRow,
+    asks: &mut FaceAsks,
+    declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
+    others: &OtherFaces<'_>,
+    taken: TakenAhead,
+) -> wz_session_core::declare::remote::DeclareCame {
+    app.dispatch_declare_record(delivery, &mut set.peer, asks, declare, others, taken)
 }
 
 /// What the peer of the face `set` is of, one that tells a declaration only where an Interest of the
@@ -5491,6 +5545,11 @@ pub(super) mod test_faces {
         /// The sets a test lays out name no node.
         #[cfg(all(feature = "liveliness", wz_counts_others))]
         fn token_beside(&self, _: (usize, u64), _: (usize, Option<u64>)) -> Option<u64> {
+            None
+        }
+
+        #[cfg(all(feature = "group", feature = "query"))]
+        fn tag_beside(&self, _: usize, _: u64, _: Option<u64>) -> Option<u64> {
             None
         }
 

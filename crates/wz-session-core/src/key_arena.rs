@@ -114,11 +114,11 @@ const HOLDER: u32 = HEAD_LOW + 1;
 const HEAD_LOW: u32 = 0xfff;
 
 /// How many low bits of a row's name [`HEAD_LOW`] holds.
-#[cfg(feature = "peer-row-pools")]
+#[cfg(wz_token_lists)]
 const HEAD_LOW_BITS: u32 = HEAD_LOW.count_ones();
 
 /// Where the rest of a row's name lies in the length word of a text's block: past the length.
-#[cfg(feature = "peer-row-pools")]
+#[cfg(wz_token_lists)]
 const HEAD_HIGH_SHIFT: u32 = LEN_SHIFT + TEXT_LEN_BITS;
 
 /// The bits of a text's length in its block's length word: a block of other bytes, which no row says,
@@ -128,7 +128,7 @@ const TEXT_LEN_BITS: u32 = 24;
 /// The longest text the length word of its block says.
 const MAX_TEXT_LEN: usize = (1 << TEXT_LEN_BITS) - 1;
 
-#[cfg(feature = "peer-row-pools")]
+#[cfg(wz_token_lists)]
 const _: () = assert!(
     HEAD_HIGH_SHIFT + postings::NAME_BITS - HEAD_LOW_BITS == u32::BITS,
     "the two words of a text's block hold its length, its holders and the name of a row"
@@ -215,11 +215,11 @@ mod far;
 
 use far::{FAR, NEAR_KEY_BYTES};
 
-#[cfg(feature = "peer-row-pools")]
+#[cfg(wz_token_lists)]
 pub(crate) mod postings;
-#[cfg(feature = "peer-row-pools")]
+#[cfg(wz_token_lists)]
 use postings::RowName;
-#[cfg(feature = "peer-row-pools")]
+#[cfg(wz_token_lists)]
 pub use postings::MOST_FACES;
 
 /// The far area of a key arena ([`far`]) as its state names it.
@@ -345,9 +345,9 @@ struct KeyStore {
     peer_rows: Cell<Option<NonNull<crate::peer_tables::PeerSpaces>>>,
     /// Where the key of the first of the session's own entities lies, and the bytes from one to the
     /// next, once a token of its own says one (`ArenaBytes::keep_own_rows`).
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     own_first: Cell<Option<NonNull<u8>>>,
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     own_step: Cell<i32>,
 }
 
@@ -414,14 +414,14 @@ impl KeyStore {
     }
 
     /// The first of the rows that say the text of the held block at `at`.
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     fn head(&self, at: u32) -> RowName {
         let high = self.word(at, SIZE) >> HEAD_HIGH_SHIFT;
         RowName::of_bits((high << HEAD_LOW_BITS) | (self.word(at, LINK) & HEAD_LOW))
     }
 
     /// Have the held block of a text at `at` name `first` as the first of its rows.
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     fn set_head(&self, at: u32, first: RowName) {
         let (size, link) = (self.word(at, SIZE), self.word(at, LINK));
         debug_assert!(
@@ -435,7 +435,7 @@ impl KeyStore {
     }
 
     /// Where the keys of the peers' declarations lie, if the session lent them.
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     fn declared_keys(&self) -> Option<postings::KeysAt> {
         let rows = self.peer_rows.get()?;
         // SAFETY: `KeySpace::keep_peer_rows`'s contract: the directory lives as long as the arena
@@ -731,9 +731,9 @@ impl KeySpace {
                 longest: KeyStore::longest_words(longest),
                 #[cfg(feature = "peer-row-pools")]
                 peer_rows: Cell::new(None),
-                #[cfg(feature = "peer-row-pools")]
+                #[cfg(wz_token_lists)]
                 own_first: Cell::new(None),
-                #[cfg(feature = "peer-row-pools")]
+                #[cfg(wz_token_lists)]
                 own_step: Cell::new(0),
             });
         }
@@ -1611,14 +1611,14 @@ pub struct ArenaBytes {
     /// The block, or [`NIL`] for no bytes, which take none.
     at: u32,
     /// The next of the rows that say the key, where a row keeps it and says one ([`postings`]).
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     link: Cell<postings::Link>,
 }
 
 const _: () = assert!(
     core::mem::size_of::<KeyRef>()
         == (core::mem::size_of::<usize>()
-            + (1 + cfg!(feature = "peer-row-pools") as usize) * core::mem::size_of::<u32>())
+            + (1 + cfg!(wz_token_lists) as usize) * core::mem::size_of::<u32>())
         .next_multiple_of(core::mem::align_of::<usize>()),
     "a row's key says more than where its block lies and the next row on it"
 );
@@ -1629,13 +1629,13 @@ impl ArenaBytes {
         Self {
             store,
             at,
-            #[cfg(feature = "peer-row-pools")]
+            #[cfg(wz_token_lists)]
             link: Cell::default(),
         }
     }
 
     /// The state of the arena the block lies in.
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     fn store(&self) -> &KeyStore {
         // SAFETY: as `as_bytes`.
         unsafe { self.store.as_ref() }
@@ -1717,7 +1717,7 @@ impl Drop for ArenaBytes {
         if self.at == NIL {
             return;
         }
-        #[cfg(feature = "peer-row-pools")]
+        #[cfg(wz_token_lists)]
         self.leave();
         // SAFETY: as `as_bytes`.
         let store = unsafe { self.store.as_ref() };
@@ -1956,7 +1956,7 @@ mod interned {
         }
 
         /// The key's block.
-        #[cfg(feature = "peer-row-pools")]
+        #[cfg(wz_token_lists)]
         pub(super) fn block(&self) -> &ArenaBytes {
             &self.0
         }
@@ -1965,24 +1965,24 @@ mod interned {
         /// such list.
         #[cfg(feature = "storage-profile")]
         pub(crate) fn said_by_none(&self) -> bool {
-            #[cfg(feature = "peer-row-pools")]
+            #[cfg(wz_token_lists)]
             return self.0.said_by_none();
-            #[cfg(not(feature = "peer-row-pools"))]
+            #[cfg(not(wz_token_lists))]
             false
         }
 
         /// Whether one row alone of those says this key.
         #[cfg(feature = "storage-profile")]
         pub(crate) fn said_by_one(&self) -> bool {
-            #[cfg(feature = "peer-row-pools")]
+            #[cfg(wz_token_lists)]
             return self.0.said_by_one();
-            #[cfg(not(feature = "peer-row-pools"))]
+            #[cfg(not(wz_token_lists))]
             false
         }
 
         /// List the row that keeps this key where it lies among those that say it
         /// (`super::postings`).
-        #[cfg(all(feature = "peer-row-pools", feature = "codec-declare"))]
+        #[cfg(all(wz_token_lists, feature = "codec-declare"))]
         pub(crate) fn join(&self, posting: super::postings::Posting) {
             self.0.join(posting);
         }
@@ -1994,7 +1994,7 @@ mod interned {
         /// # Safety
         /// The key lies in the row at `at` of `cells`, each other row of which keeps its own as far
         /// into it, and they stand as long as a list names one.
-        #[cfg(feature = "peer-row-pools")]
+        #[cfg(wz_token_lists)]
         pub(crate) unsafe fn join_own(&self, at: usize, cells: (core::ptr::NonNull<u8>, i32, u16)) {
             // SAFETY: the caller's.
             unsafe { self.0.join_own(at, cells) };
@@ -2003,7 +2003,7 @@ mod interned {
         /// Take the row that keeps this key where it lies out of the key's list, before the key is moved
         /// out of it.
         pub(crate) fn leave(&self) {
-            #[cfg(feature = "peer-row-pools")]
+            #[cfg(wz_token_lists)]
             self.0.leave();
         }
 
@@ -2049,7 +2049,7 @@ mod interned {
         }
 
         /// The block that keeps it, if one does.
-        #[cfg(feature = "peer-row-pools")]
+        #[cfg(wz_token_lists)]
         pub(super) fn kept(self) -> Option<KeyRef> {
             self.kept
         }
@@ -2784,7 +2784,7 @@ mod tests {
     /// A block keeps a text of as many bytes as its length word names beside the row it names, and refuses
     /// one byte more, taking nothing; a block of other bytes, which names no row, holds longer ones.
     /// Turned red by a length that reaches the row's bits, or by one bound for both kinds.
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     #[test]
     fn a_text_is_as_long_as_its_block_says_beside_a_row() {
         let keys = keys_of(3 * (MAX_TEXT_LEN + BLOCK_HEADER));
@@ -2808,7 +2808,7 @@ mod tests {
     /// The first row a block names changes neither its text's length nor how many hold it, whichever
     /// row that is, and is as it was after holders come and go. Turned red by a head that shares a bit
     /// with either.
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     #[test]
     fn a_blocks_first_row_lies_beside_its_length_and_its_holders() {
         let keys = keys_of(256);
@@ -2836,7 +2836,7 @@ mod tests {
     /// moved out is in it no more. Of a second table no row is listed. The same for rows that lie down
     /// from the first. Turned red by a row left named as its key goes, or by a row that takes the rest
     /// of the list with it.
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     #[test]
     fn a_row_leaves_its_keys_list_as_its_key_is_dropped_in_it() {
         const ROWS: usize = 4;

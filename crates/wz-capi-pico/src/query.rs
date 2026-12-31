@@ -1444,7 +1444,7 @@ impl PlainQueryable {
     }
 
     /// Declare an incomplete queryable on `keyexpr` answered by `sink` on the links of `links`, a
-    /// history cache's with `history`.
+    /// history cache's with `history`, whose key its publisher made of its own.
     fn declare_as(
         session: crate::write_filter::PicoSession<'_>,
         keyexpr: &str,
@@ -1456,7 +1456,10 @@ impl PlainQueryable {
         // the default origin.
         let (row, _) = crate::door::declare_part(
             &QUERYABLE_FACTS,
-            session.parts(),
+            crate::door::PartsOf {
+                derived: history,
+                ..session.parts()
+            },
             keyexpr,
             None,
             crate::session::RowAsk::Listener(&mut Some(crate::session::Order::queryable(

@@ -1363,7 +1363,11 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities<'_> {
         ));
         crate::door::declare_part(
             facts_of(role),
-            self.of,
+            crate::door::PartsOf {
+                // Every other entity is on a key made of the subscriber's own.
+                derived: !matches!(role, EntityRole::Subscriber),
+                ..self.of
+            },
             keyexpr,
             self.existing(),
             crate::session::RowAsk::Listener(&mut Some(order)),
@@ -3212,8 +3216,10 @@ mod tests {
     /// does every part of it on its `@adv` key: its token, its cache's queryable and its
     /// heartbeat's publisher, whatever their own rows name. A publisher whose row names none keeps
     /// none, and so does each part of it, though their rows name a set (the CONTROL). The `@adv`
-    /// keys hold the session's zid and each publisher's id, so a first session of the same zid
-    /// declares the same publishers in the same order to learn them, for the second's key set.
+    /// keys hold the session's zid and each publisher's id, and a session of a stated zid counts
+    /// its ids from a place it draws (`counts_apart` of the engine). So a first session of the same
+    /// zid, over an entropy source of the program's that gives both sessions the same bytes,
+    /// declares the same publishers in the same order to learn the keys, for the second's key set.
     /// Turned red by a door that reads no row (`ze_declare_advanced_publisher`), a part declared
     /// on every link (`Block::begin`, `Block::declare_rest`) or a part that reads its own row.
     #[cfg(all(
@@ -3227,6 +3233,7 @@ mod tests {
         feature = "config-drive",
         feature = "multi-thread",
         feature = "connectivity",
+        feature = "entropy-source",
         feature = "time-base"
     ))]
     #[test]
@@ -3250,6 +3257,7 @@ mod tests {
         const ZID: &CStr = c"2d000000-0000-0000-0000-000000000000";
         const ON_A_SET: &str = "demo/adv/table/p";
         const ON_NONE: &str = "demo/adv/other";
+        const SAME_BYTES: u64 = 0x5eed_0ad5;
         let one = LinkRestriction::only([1]).expect("one slot");
         // SAFETY: the config of a world's next open, loaned mutably.
         let with_zid = |config: *mut crate::z_loaned_config_t| unsafe {
@@ -3298,6 +3306,7 @@ mod tests {
                 };
 
             let world = World::new();
+            world.on_program_entropy(SAME_BYTES);
             world.configure_next_open(move |config| {
                 state(config, c"on");
                 with_zid(config);
@@ -3324,6 +3333,7 @@ mod tests {
                 }
             }
             let world = World::new();
+            world.on_program_entropy(SAME_BYTES);
             configure_with(&world, c"on", &entities, &SETS, with_zid);
             let session = world.listening();
             declare_each(&session, &mut |text, state, engine| {
@@ -3344,6 +3354,445 @@ mod tests {
                 );
             });
             world.end([session]);
+        }
+    }
+
+    /// Sessions of a closed key set that names a publisher or a subscriber by its own key alone. What
+    /// the library declares beside it is on a key that holds the session's zid and an id the program
+    /// cannot tell before the entity stands, so the entity's own row is to admit it.
+    #[cfg(all(
+        feature = "entity-link-table",
+        feature = "link-set-reads",
+        feature = "peer",
+        feature = "config-policy",
+        feature = "config-limits",
+        feature = "app-transport",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "multi-thread",
+        feature = "connectivity",
+        feature = "time-base"
+    ))]
+    mod closed_set {
+        use core::ffi::CStr;
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::*;
+        use crate::config::Z_CONFIG_SESSION_ZID_KEY;
+        use crate::entity_kind::{
+            ZEXT_ENTITY_LIVELINESS_TOKEN, ZEXT_ENTITY_PUBLISHER, ZEXT_ENTITY_QUERYABLE,
+            ZEXT_ENTITY_SUBSCRIBER,
+        };
+        use crate::link_sets::tests::sessions::{count_sample, key, state, World};
+        use crate::link_sets::zext_link_set_t;
+        use crate::link_table::tests::sessions::{configure_with, Entity};
+        use crate::result::ZEXT_ERR_KEY_OUTSIDE_SET;
+        use crate::session::{engine_held, session_handle};
+        use crate::{
+            z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_owned_session_t,
+            z_owned_subscriber_t, z_session_loan, z_subscriber_drop, z_subscriber_move,
+            zp_config_insert,
+        };
+        use wz_session_core::link_restriction::LinkRestriction;
+
+        /// The set of the row that names one: the links of slot 1.
+        static SETS: [zext_link_set_t; 1] = [zext_link_set_t { slots: 1 << 1 }];
+        const ZID: &CStr = c"2e000000-0000-0000-0000-000000000000";
+        const HELD: &str = "demo/closed/held";
+        const OUTSIDE: &str = "demo/closed/outside";
+        /// The own key of the publisher on [`HELD`] in another life of its session of [`ZID`]: the
+        /// id in it is of that life.
+        const EARLIER: &str = "demo/closed/held/@adv/pub/0000000000000000000000000000002e/7/_";
+
+        /// Have the next session `world` opens be over a closed key set of `entities`, or an open one
+        /// where there are none, and of the zid `zid`, or one it draws.
+        fn state_next(world: &World, entities: &[Entity<'_>], zid: Option<&'static CStr>) {
+            // SAFETY: the sets are static, and the config is the world's next open's, loaned.
+            let with_zid = move |config: *mut crate::z_loaned_config_t| unsafe {
+                if let Some(zid) = zid {
+                    assert_eq!(
+                        zp_config_insert(config, Z_CONFIG_SESSION_ZID_KEY, zid.as_ptr()),
+                        Z_OK
+                    );
+                }
+            };
+            if entities.is_empty() {
+                world.configure_next_open(move |config| {
+                    // SAFETY: as above.
+                    unsafe { state(config, c"on") };
+                    with_zid(config);
+                });
+                return;
+            }
+            // SAFETY: as above.
+            unsafe { configure_with(world, c"on", entities, &SETS, with_zid) };
+        }
+
+        /// The options of a publisher that declares every part it may: its cache's queryable, its
+        /// token and its heartbeat's publisher, whose keys hold its id as its samples are numbered.
+        fn with_every_part() -> ze_advanced_publisher_options_t {
+            let mut options = sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC);
+            options.cache.is_enabled = true;
+            options.cache.max_samples = 2;
+            options.publisher_detection = true;
+            options.sample_miss_detection.heartbeat_period_ms = 100;
+            options
+        }
+
+        /// An advanced publisher whose key the set names is declared with every part, each on the
+        /// links the publisher's own row names; one on a key the set does not name is refused by the
+        /// set's code (the CONTROL). Turned red by a part put to the key set on its own key, and by a
+        /// door that asks the set nothing of an advanced publisher.
+        #[test]
+        fn a_set_that_names_an_advanced_publisher_admits_every_part_of_it() {
+            let world = World::new();
+            state_next(&world, &[(ZEXT_ENTITY_PUBLISHER, 1, HELD)], Some(ZID));
+            let session = world.listening();
+            let options = with_every_part();
+            let declared = |on: &'static str| {
+                let mut publisher = ze_owned_advanced_publisher_t::null_value();
+                // SAFETY: every pointer is to a live value for the call.
+                let code = unsafe {
+                    let zs = z_session_loan(&*session);
+                    ze_declare_advanced_publisher(zs, &mut publisher, &key(on), &options)
+                };
+                (code, publisher)
+            };
+            assert_eq!(declared(OUTSIDE).0, ZEXT_ERR_KEY_OUTSIDE_SET, "CONTROL");
+            let (code, mut publisher) = declared(HELD);
+            assert_eq!(code, Z_OK, "a part of the publisher is refused");
+            // SAFETY: a live publisher of a live session, retracted once.
+            unsafe {
+                let handle = session_handle(z_session_loan(&*session)).expect("an open session");
+                let engine = engine_held(handle).clone();
+                let made = publisher.handle.cast::<AdvPubState>();
+                let one = LinkRestriction::only([1]).expect("one slot");
+                assert_eq!(
+                    crate::advanced_block::part_sets(&(*made).block, made, &engine),
+                    [Some(one); 3],
+                    "every part stands on the publisher's own set"
+                );
+                assert_eq!(
+                    ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
+                    Z_OK
+                );
+            }
+            world.end([session]);
+        }
+
+        /// An advanced subscriber whose key the set names is declared with its heartbeat's
+        /// subscription and its token; one on a key the set does not name is refused by the set's
+        /// code (the CONTROL). Turned red by a part put to the key set on its own key.
+        #[test]
+        fn a_set_that_names_an_advanced_subscriber_admits_every_part_of_it() {
+            let world = World::new();
+            state_next(&world, &[(ZEXT_ENTITY_SUBSCRIBER, 0, HELD)], Some(ZID));
+            let session = world.listening();
+            let dropped = AtomicUsize::new(0);
+            let declared = |on: &'static str, detected: bool, heartbeat: bool| {
+                let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+                let mut callback = counted_sample_closure(&dropped);
+                // SAFETY: the options are plain data, filled by their default; every other pointer is
+                // to a live value for the call, which takes the closure.
+                let code = unsafe {
+                    let mut options: ze_advanced_subscriber_options_t = core::mem::zeroed();
+                    ze_advanced_subscriber_options_default(&mut options);
+                    options.subscriber_detection = detected;
+                    options.recovery.is_enabled = heartbeat;
+                    options.recovery.last_sample_miss_detection.is_enabled = heartbeat;
+                    let zs = z_session_loan(&*session);
+                    ze_declare_advanced_subscriber(
+                        zs,
+                        &mut subscriber,
+                        &key(on),
+                        &mut callback,
+                        &mut options,
+                    )
+                };
+                (code, subscriber)
+            };
+            let refused = declared(OUTSIDE, false, false).0;
+            assert_eq!(refused, ZEXT_ERR_KEY_OUTSIDE_SET, "CONTROL");
+            for (detected, heartbeat) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let (code, mut subscriber) = declared(HELD, detected, heartbeat);
+                assert_eq!(code, Z_OK, "a token: {detected}, a heartbeat: {heartbeat}");
+                // SAFETY: a live subscriber, retracted once.
+                let ended = unsafe {
+                    ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber))
+                };
+                assert_eq!(ended, Z_OK);
+            }
+            world.end([session]);
+            assert_eq!(
+                dropped.load(Ordering::SeqCst),
+                5,
+                "each closure let go of once"
+            );
+        }
+
+        /// A subscriber on `on` that counts in `count` what it hears.
+        fn counting(
+            session: &z_owned_session_t,
+            on: &'static str,
+            count: &AtomicUsize,
+        ) -> z_owned_subscriber_t {
+            // SAFETY: every pointer is to a live value for the call, and the count outlives the
+            // subscriber, which the caller drops first.
+            unsafe {
+                let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+                let context = core::ptr::from_ref(count).cast_mut().cast();
+                assert_eq!(
+                    z_closure_sample(&mut closure, Some(count_sample), None, context),
+                    Z_OK
+                );
+                let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_subscriber(
+                        z_session_loan(session),
+                        &mut subscriber,
+                        &key(on),
+                        z_closure_sample_move(&mut closure),
+                        core::ptr::null(),
+                    ),
+                    Z_OK,
+                    "the subscriber on {on}"
+                );
+                subscriber
+            }
+        }
+
+        /// The key the heartbeats of every publisher on [`HELD`] are heard on.
+        fn heartbeats() -> &'static str {
+            wz_ext_pubsub::advanced_ke::publisher_detection_ke(HELD).leak()
+        }
+
+        /// The rows of a receiver that hears a publisher on [`HELD`] and its heartbeats, and names no
+        /// publisher's own key.
+        fn hearing() -> [Entity<'static>; 2] {
+            [
+                (ZEXT_ENTITY_SUBSCRIBER, 0, HELD),
+                (ZEXT_ENTITY_SUBSCRIBER, 0, heartbeats()),
+            ]
+        }
+
+        /// What the subscribers [`hearing`] names count.
+        #[derive(Default)]
+        struct Counts {
+            samples: AtomicUsize,
+            heartbeats: AtomicUsize,
+        }
+
+        impl Counts {
+            fn subscribers(&self, session: &z_owned_session_t) -> [z_owned_subscriber_t; 2] {
+                [
+                    counting(session, HELD, &self.samples),
+                    counting(session, heartbeats(), &self.heartbeats),
+                ]
+            }
+        }
+
+        /// An advanced publisher on [`HELD`] of `session`, declared with every part.
+        fn publishing(session: &z_owned_session_t, what: &str) -> ze_owned_advanced_publisher_t {
+            let mut publisher = ze_owned_advanced_publisher_t::null_value();
+            // SAFETY: every pointer is to a live value for the call.
+            let code = unsafe {
+                let zs = z_session_loan(session);
+                ze_declare_advanced_publisher(zs, &mut publisher, &key(HELD), &with_every_part())
+            };
+            assert_eq!(code, Z_OK, "the publisher, {what}");
+            publisher
+        }
+
+        /// One sample of `publisher` and then its heartbeats reach the subscribers `counts` counts:
+        /// the one on the samples' key hears its sample and no heartbeat. Then each entity goes.
+        fn heard(
+            world: &World,
+            mut publisher: ze_owned_advanced_publisher_t,
+            subscribers: [z_owned_subscriber_t; 2],
+            counts: &Counts,
+            what: &str,
+        ) {
+            world.turns_to_rest();
+            assert_eq!(put_through_door(&publisher), Z_OK);
+            let samples = || counts.samples.load(Ordering::SeqCst);
+            world.turns_until("the sample", || samples() == 1);
+            let beats = || counts.heartbeats.load(Ordering::SeqCst);
+            assert!(world.turn_until(|| beats() >= 2), "the heartbeats, {what}");
+            assert_eq!(samples(), 1, "a heartbeat is no sample of the key, {what}");
+            // SAFETY: each is live and let go of once.
+            unsafe {
+                assert_eq!(
+                    ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
+                    Z_OK
+                );
+                for mut subscriber in subscribers {
+                    z_subscriber_drop(z_subscriber_move(&mut subscriber));
+                }
+            }
+        }
+
+        /// The heartbeats of a publisher of a session over a closed set of `puts`, an open one for
+        /// none, reach the subscriber of a session over one of `hears`.
+        fn heartbeats_reach(puts: &[Entity<'_>], hears: &[Entity<'_>]) {
+            let what = std::format!("from {puts:?} to {hears:?}");
+            let world = World::new();
+            state_next(&world, hears, None);
+            let receiver = world.listening();
+            let counts = Counts::default();
+            let subscribers = counts.subscribers(&receiver);
+            state_next(&world, puts, Some(ZID));
+            let sender = world.dialling();
+            heard(
+                &world,
+                publishing(&sender, &what),
+                subscribers,
+                &counts,
+                &what,
+            );
+            world.end([sender, receiver]);
+        }
+
+        /// The heartbeats of a publisher reach a receiver whose closed set does not name the
+        /// publisher's own key. The CONTROL is the same receiver over an open set. Turned red by a
+        /// receiver that admits a heartbeat by its whole text alone, or that hands it to the
+        /// subscribers of the samples' key.
+        #[test]
+        fn heartbeats_reach_a_closed_receiver_that_names_the_samples_key() {
+            heartbeats_reach(&[], &[]);
+            heartbeats_reach(&[], &hearing());
+        }
+
+        /// As above with the publisher's session over a closed set too: one that names the publisher
+        /// alone, and one that names the own key an earlier life of the publisher declared its cache's
+        /// queryable and its token on, which means the same.
+        #[test]
+        fn heartbeats_reach_a_receiver_from_a_publisher_of_a_closed_set() {
+            let alone = [(ZEXT_ENTITY_PUBLISHER, 0, HELD)];
+            let earlier = [
+                (ZEXT_ENTITY_PUBLISHER, 0, HELD),
+                (ZEXT_ENTITY_QUERYABLE, 0, EARLIER),
+                (ZEXT_ENTITY_LIVELINESS_TOKEN, 0, EARLIER),
+            ];
+            for puts in [&alone[..], &earlier[..]] {
+                heartbeats_reach(puts, &[]);
+                heartbeats_reach(puts, &hearing());
+            }
+        }
+
+        /// The tokens of an advanced publisher and of an advanced subscriber of a session over a closed
+        /// set reach the liveliness subscriber of one over a closed set, each set naming the
+        /// entities' own key alone. The CONTROL is the pair over open sets. Turned red by a peer that
+        /// takes only the declarations its set names by their whole text.
+        #[test]
+        fn the_tokens_of_advanced_entities_reach_a_peer_of_a_closed_set() {
+            let names = [
+                (ZEXT_ENTITY_PUBLISHER, 0, HELD),
+                (ZEXT_ENTITY_SUBSCRIBER, 0, HELD),
+            ];
+            for (set, sort) in [(&[][..], "open"), (&names[..], "closed")] {
+                let world = World::new();
+                state_next(&world, set, None);
+                let watcher = world.listening();
+                let (tokens, dropped) = (AtomicUsize::new(0), AtomicUsize::new(0));
+                let mut watching: z_owned_subscriber_t;
+                // SAFETY: every pointer is to a live value for the call, and the count outlives the
+                // subscriber, which is dropped below.
+                unsafe {
+                    watching = core::mem::zeroed();
+                    let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+                    let context = core::ptr::from_ref(&tokens).cast_mut().cast();
+                    assert_eq!(
+                        z_closure_sample(&mut closure, Some(count_sample), None, context),
+                        Z_OK
+                    );
+                    assert_eq!(
+                        crate::liveliness::z_liveliness_declare_subscriber(
+                            z_session_loan(&*watcher),
+                            &mut watching,
+                            &key("demo/closed/held/@adv/**"),
+                            z_closure_sample_move(&mut closure),
+                            core::ptr::null_mut(),
+                        ),
+                        Z_OK
+                    );
+                }
+                state_next(&world, set, Some(ZID));
+                let session = world.dialling();
+                let mut publisher = publishing(&session, sort);
+                world.turns_until("the publisher's token", || {
+                    tokens.load(Ordering::SeqCst) == 1
+                });
+                let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+                let mut callback = counted_sample_closure(&dropped);
+                // SAFETY: the options are plain data, filled by their default; every other pointer is
+                // to a live value for the call, which takes the closure.
+                let declared = unsafe {
+                    let mut options: ze_advanced_subscriber_options_t = core::mem::zeroed();
+                    ze_advanced_subscriber_options_default(&mut options);
+                    options.subscriber_detection = true;
+                    ze_declare_advanced_subscriber(
+                        z_session_loan(&*session),
+                        &mut subscriber,
+                        &key(HELD),
+                        &mut callback,
+                        &mut options,
+                    )
+                };
+                assert_eq!(declared, Z_OK, "the subscriber over an {sort} set");
+                world.turns_until("the subscriber's token", || {
+                    tokens.load(Ordering::SeqCst) == 2
+                });
+                // SAFETY: each is live and let go of once.
+                unsafe {
+                    assert_eq!(
+                        ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(
+                            &mut subscriber
+                        )),
+                        Z_OK
+                    );
+                    assert_eq!(
+                        ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
+                        Z_OK
+                    );
+                    z_subscriber_drop(z_subscriber_move(&mut watching));
+                }
+                world.end([session, watcher]);
+            }
+        }
+
+        /// A receiver whose closed set also names the very key the publisher's heartbeats come on
+        /// hears what one whose set does not name it hears. Turned red by a heartbeat delivered
+        /// otherwise where its whole text is of the set.
+        #[test]
+        fn a_set_that_names_a_publishers_own_key_too_means_the_same() {
+            for named in [false, true] {
+                let what = std::format!("the publisher's own key named: {named}");
+                let world = World::new();
+                state_next(&world, &[], Some(ZID));
+                let sender = world.listening();
+                let publisher = publishing(&sender, &what);
+                // SAFETY: the publisher and its session are live.
+                let own = unsafe {
+                    let handle = session_handle(z_session_loan(&*sender)).expect("an open session");
+                    let engine = engine_held(handle);
+                    let eid = (*publisher.handle.cast::<AdvPubState>())
+                        .publisher
+                        .entity_id(engine);
+                    crate::advanced_block::sequenced_adv_key(engine, HELD, eid)
+                };
+                let mut hears = alloc::vec::Vec::from(hearing());
+                if named {
+                    hears.push((ZEXT_ENTITY_SUBSCRIBER, 0, own.as_str()));
+                }
+                state_next(&world, &hears, None);
+                let receiver = world.dialling();
+                let counts = Counts::default();
+                let subscribers = counts.subscribers(&receiver);
+                heard(&world, publisher, subscribers, &counts, &what);
+                world.end([receiver, sender]);
+            }
         }
     }
 

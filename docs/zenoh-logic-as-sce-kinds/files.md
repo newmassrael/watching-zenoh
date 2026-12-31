@@ -1515,6 +1515,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/action_trace.rs` | S3 | |
 | `crates/wz-session-core/src/address_text.rs` | S1 | |
 | `crates/wz-session-core/src/admission_retry.rs` | S1 | |
+| `crates/wz-session-core/src/advanced_key.rs` | S2 | |
 | `crates/wz-session-core/src/after_answer.rs` | S7 | |
 | `crates/wz-session-core/src/after_answer/link.rs` | S7 | |
 | `crates/wz-session-core/src/answer_line.rs` | S2 | |
@@ -1547,6 +1548,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/chunk_log.rs` | S3 | |
 | `crates/wz-session-core/src/clock_standing.rs` | S1 | |
 | `crates/wz-session-core/src/close_confirm.rs` | S1 | |
+| `crates/wz-session-core/src/close_time.rs` | S1 | |
 | `crates/wz-session-core/src/close_reason.rs` | S1 | |
 | `crates/wz-session-core/src/codec_owned.rs` | S3 | |
 | `crates/wz-session-core/src/column_log.rs` | S3 | |

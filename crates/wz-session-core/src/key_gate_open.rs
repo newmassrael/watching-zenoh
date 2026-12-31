@@ -85,6 +85,8 @@ pub enum Admitted {
     Unchecked,
     /// The gate is closed and the key is this one of the set. Not constructible here.
     Key(KeyId),
+    /// The gate is closed and the key is made of this one of the set. Not constructible here.
+    DerivedOf(KeyId),
 }
 
 /// How many keys a gate refused, by reason: always zero here.
@@ -100,6 +102,21 @@ pub struct Refused {
     pub peer_unknown: usize,
     /// A declared peer whose row does not allow the operation.
     pub peer_not_allowed: usize,
+}
+
+/// The keys an entity a peer declares is taken on: every key. Has no size.
+#[derive(Debug, Clone, Copy)]
+pub struct DeclaredKeys<'a>(core::marker::PhantomData<&'a ()>);
+
+impl DeclaredKeys<'_> {
+    /// Every key.
+    pub const EVERY: Self = Self(core::marker::PhantomData);
+
+    /// Whether an entity a peer declares on a key takes a place: always.
+    #[inline(always)]
+    pub fn admits(self, _declared: &str) -> bool {
+        true
+    }
 }
 
 /// The gate of an open image: admits every key and looks at none. Has no size.
@@ -119,6 +136,11 @@ impl<'a> KeyGate<'a> {
     /// Whether the gate refuses anything: never.
     pub const fn is_closed(&self) -> bool {
         false
+    }
+
+    /// The keys the gate takes a peer's declarations on: every key.
+    pub const fn declared_keys(&self) -> DeclaredKeys<'a> {
+        DeclaredKeys::EVERY
     }
 
     /// The gate the build's `key-set` policy states. A build that has no closed key set can only

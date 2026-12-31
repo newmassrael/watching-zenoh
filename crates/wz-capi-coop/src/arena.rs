@@ -5679,7 +5679,7 @@ pub(crate) const MAX_FACE_SETS: usize =
     1 + if TAKES_FACES { caps::MAX_FACES } else { 0 } + GROUP_FACES;
 
 // A row on a key's list names the place of the face whose peer declared it.
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
 const _: () = assert!(
     MAX_FACE_SETS <= wz_session_core::key_arena::MOST_FACES,
     "MAX_FACES and MAX_SESSION_GROUPS count more faces than a declaration's row names"

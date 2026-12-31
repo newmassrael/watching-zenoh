@@ -1033,6 +1033,84 @@ fn a_member_asks_for_its_interface_at_a_notice_of_the_host() {
     });
 }
 
+/// A put that waits for the room of a full group, the session stepped and its leases turned at each
+/// look of the wait as other threads do, has the host asked for the group's interface once for the
+/// JOIN that came due meanwhile, and no more after it while the JOIN is owed. The CONTROLs are what
+/// the put is told and that the group took nothing. Turned red by a step that finds the put at the
+/// group's send place, or its socket full, and asks again for the same JOIN
+/// (`GroupPump::look_at_interface`).
+#[cfg(all(
+    feature = "app-transport",
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    wz_face_places,
+    wz_peer_progress
+))]
+#[test]
+fn a_put_that_waits_for_its_group_has_the_interface_asked_for_once() {
+    use wz_capi_port::{SessionDrive, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::session_init_params::TxQueueConf;
+
+    use super::sim::{each_seed, SESSION_HOST};
+
+    /// How long the put waits for room, several JOINs' interval.
+    const WAIT_US: u64 = 5_000_000;
+    /// The most the socket is looked at meanwhile: a few times for each second of the wait.
+    const LOOKS: usize = 20;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let lan: &'static Lan = Box::leak(Box::default());
+        let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
+        let waits = |config: &mut crate::tests::Stated| {
+            config.groups[0].profile.lease_ms = 60_000;
+            config.tx_queue = TxQueueConf {
+                wait_before_close_us: WAIT_US,
+                no_progress_us: None,
+                ..client_config().tx_queue
+            };
+        };
+        let member = open_member_on(&sim, groups, 0xb8, waits, |_| {});
+        assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
+        sim.fill_group_refusing(GROUP_AT, 0, u64::MAX);
+        let (asked, sent) = (lan.asked.lock().unwrap().len(), sim.sent_to_group(GROUP_AT));
+        let looks = sim.group_room_looks();
+        {
+            let beside = member.clone();
+            let _steps = sim.beside_stepping(
+                &member,
+                std::rc::Rc::new(move || {
+                    #[cfg(all(feature = "lease-beside-read", wz_group_beside))]
+                    let _ = beside.own_lease_turn();
+                    let _ = beside.read_as_its_own(0);
+                }),
+            );
+            let options = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block);
+            let told =
+                member.publish_on_wire_all("demo/waits", &WireKey::literal(), b"value", &options);
+            assert!(told.is_err(), "CONTROL: no room for it ({seed:#x})");
+        }
+        assert_eq!(sim.sent_to_group(GROUP_AT), sent, "CONTROL ({seed:#x})");
+        let asked = lan.asked.lock().unwrap().len() - asked;
+        assert_eq!(asked, 1, "the one JOIN's ({seed:#x})");
+        // The put's as its wait begins and ends, and the lease thread's at each due of its JOINs.
+        let looks = sim.group_room_looks() - looks;
+        assert!(
+            looks <= LOOKS,
+            "{looks} looks at the full socket ({seed:#x})"
+        );
+        SessionDrive::close(&*member);
+    });
+}
+
 /// A group whose endpoint names its interface has the host asked for that interface once for a JOIN
 /// that came due, however long its full socket refuses it and however often a step that tries it
 /// again finds another sender at the group's send place; the JOIN leaves at the first step once there
