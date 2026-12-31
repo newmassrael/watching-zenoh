@@ -59,7 +59,7 @@ use wz_session_core::text_out::AddrText;
 use crate::group::Arrival;
 #[cfg(feature = "group-rx-burst")]
 use crate::group::GROUP_RX_SLOTS;
-use crate::group::{CallFailure, CallText, MulticastSocket};
+use crate::group::{CallFailure, CallText, Hears, MulticastSocket};
 use crate::interfaces::{self, IfaceResolveError, Kept, MulticastInterface};
 wz_runtime_coop::with_heap_link_seams! {
 #[cfg(feature = "host-multicast")]
@@ -605,6 +605,19 @@ impl<'a> Plan<'a> {
         Ok(())
     }
 
+    /// What a link of the plan hears, its send socket's `own` address where it is made.
+    fn hears(&self, own: Option<SocketAddr>) -> Hears<'a> {
+        Hears {
+            group: self.group,
+            joins: self.joins,
+            on: (self.iface).and_then(|on| match on.address {
+                IpAddr::V4(address) if !address.is_unspecified() => Some(address),
+                _ => None,
+            }),
+            own,
+        }
+    }
+
     /// The `multicast-loopback` policy on `socket`; `OsDefault` sets nothing.
     fn loop_back<S: MulticastSocket>(socket: &S, policy: Loopback) -> Result<(), S::Error> {
         match policy {
@@ -806,6 +819,10 @@ pub struct Stands {
     /// Whether the host's other members observe what the link sends, as its session states it and
     /// no locator does: what the link is laid again under.
     loopback: Loopback,
+    /// The length of the prefix of the address the link sends from, which says what other addresses
+    /// of the host are of its network ([`Hears`]); `None` where the link does not send from the
+    /// interface's own, or the host does not say.
+    prefix: Option<u8>,
     /// The address the group was joined by, as the system gave it, which it is asked of again;
     /// `None` where the system said nothing of it.
     #[cfg(any(windows, test))]
@@ -886,6 +903,8 @@ impl Stands {
             index,
             laid,
             loopback: cfg.loopback,
+            prefix: (plan.iface.filter(|on| on.address == own))
+                .and_then(|_| interfaces::prefix(index, own)),
             #[cfg(windows)]
             given,
             #[cfg(all(test, not(windows)))]
@@ -924,7 +943,18 @@ impl Stands {
         let stands = self.by_its_address(interfaces::address_now, |on| on.listed(iface, own));
         #[cfg(not(windows))]
         let stands = self.listed(iface, own);
-        stands
+        self.on_its_network(stands, || interfaces::prefix(self.index, own))
+    }
+
+    /// `stands`, or [`Standing::Moved`] of an interface that is here with its address on another
+    /// network: `now` tells the length of the address's prefix.
+    fn on_its_network(&self, stands: Standing, now: impl FnOnce() -> Option<u8>) -> Standing {
+        match self.prefix {
+            Some(laid) if stands == Standing::Here && now().is_some_and(|now| now != laid) => {
+                Standing::Moved
+            }
+            _ => stands,
+        }
     }
 
     /// [`Self::now`] by the address the group was joined by, which `now` says what became of;
@@ -1053,31 +1083,14 @@ enum Told {
     /// bind keeps to that group. Only a build that holds scouting sockets lays one.
     #[cfg(feature = "host-multicast")]
     Nothing,
-    /// Nothing either, the host asked to hand the socket its own memberships' datagrams alone
-    /// ([`MulticastSocket::receive_own_groups`]): a link's, which stands on the interface its
-    /// group was joined on.
+    /// Nothing either, the socket bound to hear its link's datagrams alone
+    /// ([`MulticastSocket::bind_hearing`]): a link's, which stands on the interface its group was
+    /// joined on.
     OwnGroups,
     /// The address each datagram was sent to and the interface it arrived on: a link's, and a
     /// scouting socket's bound to the wildcard, which keep their own groups' datagrams by them.
     #[cfg(feature = "host-multicast")]
     Destination,
-}
-
-impl Told {
-    /// Ask `socket` to tell what this says, before it joins any group, so none of a group's
-    /// datagrams is read without it.
-    fn ask<S: MulticastSocket>(self, socket: &S) -> Result<(), S::Error> {
-        match self {
-            #[cfg(feature = "host-multicast")]
-            Told::Nothing => {
-                let _ = socket;
-                Ok(())
-            }
-            Told::OwnGroups => socket.receive_own_groups(),
-            #[cfg(feature = "host-multicast")]
-            Told::Destination => socket.receive_destination(),
-        }
-    }
 }
 
 /// The datagrams a joined socket's reader keeps, by where each was sent (`wz_dgram_dest::Destinations`,
@@ -1354,6 +1367,11 @@ fn lay_link_told<S: MulticastSocket>(
         named => named,
     };
     let write = sent_from::<S>(&plan, cfg.loopback, hops, port).map_err(MulticastError::Socket)?;
+    // What the send socket sends comes back to the joined one, and need not wake its reader.
+    #[cfg(feature = "group-own-source-filter")]
+    if told == Told::OwnGroups || group.is_ipv6() {
+        read.socket.hear(&plan.hears(Some(write.socket.local())));
+    }
     // Each socket holds what its own direction keeps: the joined one sends nothing, and nothing is
     // read on the sender.
     #[cfg(feature = "stream-socket-buffers")]
@@ -1462,10 +1480,12 @@ fn size_group_socket<S: MulticastSocket>(
 }
 
 /// [`lay_link`]'s two sockets, the joined one made non-blocking too: its reader waits in the heap
-/// profile's engine, on its links and its groups at once. With `group-destinations` its joined socket
-/// tells each datagram's destination, so its reader keeps its own group's datagrams on a port
-/// another group shares. Without, an IPv6 link's tells it on a host that hands a socket its group
-/// whichever interface brought it, and any other reads them as `lay_link`'s does.
+/// profile's engine, on its links and its groups at once. An IPv4 link reads its own group's
+/// datagrams as `lay_link`'s does where the host hands it no other
+/// ([`MulticastSocket::bind_hearing`]). Elsewhere its joined socket tells each datagram's
+/// destination with `group-destinations`, so its reader keeps its own on a port another group
+/// shares, as an IPv6 link's does without it on a host that hands a socket its group whichever
+/// interface brought it.
 #[cfg(feature = "host-multicast")]
 pub fn bind_link<S: MulticastSocket>(
     group: IpAddr,
@@ -1473,7 +1493,7 @@ pub fn bind_link<S: MulticastSocket>(
     cfg: &SocketConfig<'_>,
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
     let told = if links_read_arrivals::<S>()
-        && (cfg!(feature = "group-destinations") || group.is_ipv6())
+        && (group.is_ipv6() || (cfg!(feature = "group-destinations") && !S::HEARS_ITS_OWN))
     {
         Told::Destination
     } else {
@@ -1512,9 +1532,19 @@ fn joined_on<S: MulticastSocket>(
     loopback: Loopback,
     told: Told,
 ) -> Result<Bound<S>, S::Error> {
-    let socket = S::bind_shared(at)?;
-    told.ask(&socket)
-        .and_then(|()| plan.join_groups(&socket, skip_refused_v4))
+    let socket = match told {
+        Told::OwnGroups => S::bind_hearing(at, &plan.hears(None))?,
+        #[cfg(feature = "host-multicast")]
+        Told::Nothing => S::bind_shared(at)?,
+        #[cfg(feature = "host-multicast")]
+        Told::Destination => {
+            let socket = S::bind_shared(at)?;
+            // Before any join, so none of a group's datagrams is read without it.
+            socket.receive_destination()?;
+            socket
+        }
+    };
+    plan.join_groups(&socket, skip_refused_v4)
         .and_then(|()| Plan::loop_back(&socket, loopback))?;
     Ok(Bound {
         socket,
@@ -2411,14 +2441,8 @@ wz_runtime_coop::with_heap_link_seams! {
         }
     }
 
-    /// Have the joined socket `read` drop what `own`, the group's send socket, sent, in the kernel
-    /// where it takes a filter, so the reader is never woken by them; the receive still drops what
-    /// reaches it. Whether a receive of the socket waits.
-    fn waits_apart_from<S: MulticastSocket>(read: &S, own: SocketAddr) -> bool {
-        #[cfg(feature = "group-own-source-filter")]
-        read.drop_sent_by(own);
-        #[cfg(not(feature = "group-own-source-filter"))]
-        let _ = own;
+    /// Whether a receive of the joined socket `read` waits, asked to.
+    fn waits_in_receive<S: MulticastSocket>(read: &S) -> bool {
         S::CAN_SET_RECEIVE_TIMEOUT && read.make_receive_wait()
     }
 
@@ -2447,7 +2471,7 @@ wz_runtime_coop::with_heap_link_seams! {
             wz_session_core::link::HeapRefused,
         > {
             let own = write.local();
-            let waits = waits_apart_from(&read, own);
+            let waits = waits_in_receive(&read);
             let carrier = Carrier::up(write.number())?;
             Ok(wz_runtime_coop::group_transport::GroupHalves {
                 receive: HostGroupReceive::of(
@@ -2527,7 +2551,7 @@ wz_runtime_coop::with_heap_link_seams! {
             let cfg = SocketConfig::of_group(group, false, loopback);
             let link = bind_link::<S>(group.group().ip(), read.local().port(), &cfg).ok()?;
             let own = link.write.local();
-            let waits = waits_apart_from(&link.read, own);
+            let waits = waits_in_receive(&link.read);
             // SAFETY: the half holds its joined socket open here, and the send socket is the link's,
             // which its session keeps for as long as it asks this half.
             if !unsafe { link.write.take_number(sender) && link.read.take_number(number) } {
@@ -2781,13 +2805,12 @@ wz_runtime_coop::with_heap_link_seams! {
             loopback: HEARD_ON_THIS_HOST,
             ..SocketConfig::default()
         };
-        let told = if judged {
-            Told::Destination
-        } else {
-            Told::Nothing
-        };
         let link = |group, port| -> Result<_, MulticastError<S::Error>> {
-            let sockets = bind_link_told::<S>(group, port, &cfg, told)?;
+            let sockets = if judged {
+                bind_link::<S>(group, port, &cfg)
+            } else {
+                bind_link_told::<S>(group, port, &cfg, Told::Nothing)
+            }?;
             let rx = GroupRx::lent_or_own(None, || alloc::vec![0; UDP_RX_CAPACITY]);
             Ok(HostGroupTransport::<S>::halves(
                 sockets.read,
@@ -2942,6 +2965,47 @@ mod tests {
     use wz_runtime_coop::udp_link::DatagramSocket;
 
     wz_runtime_coop::with_heap_link_seams! {
+        /// A link whose interface is here with its address on another network is laid again, as the
+        /// nodes of this host it hears are those of its network. CONTROL: one whose prefix is as it was
+        /// laid, one the host does not say it of, one laid with none and one whose interface is away are
+        /// as they stood. Turned red by a prefix not asked for, or by one asked of an interface that
+        /// is away.
+        #[test]
+        fn a_link_whose_address_is_on_another_network_is_laid_again() {
+            use Standing::{Away, Here, Moved};
+            let laid = |prefix| Stands {
+                index: 6,
+                laid: Laid::Name,
+                loopback: Loopback::OsDefault,
+                prefix,
+                given: None,
+                pinned: true,
+            };
+            for (prefix, stands, now, told) in [
+                (Some(24), Here, Some(16), Moved),
+                (Some(24), Here, Some(24), Here),
+                (Some(24), Here, None, Here),
+                (None, Here, Some(16), Here),
+                (Some(24), Away, Some(16), Away),
+            ] {
+                let link = laid(prefix);
+                assert_eq!(
+                    link.on_its_network(stands, || now),
+                    told,
+                    "{prefix:?} {stands:?} {now:?}"
+                );
+            }
+            #[cfg(target_os = "linux")]
+            assert_eq!(
+                interfaces::interface_named("lo", false)
+                    .ok()
+                    .flatten()
+                    .and_then(|lo| interfaces::prefix(lo.index, lo.address)),
+                Some(8),
+                "CONTROL: the kernel says the loopback's"
+            );
+        }
+
         /// A link joined by an address the system told is asked of at each beacon, with no send
         /// refused, and is to be laid again where that address is another at another place by the
         /// table, and joined again on its sockets where it returned: given again with the address it
@@ -2964,6 +3028,7 @@ mod tests {
                 index: INDEX,
                 laid: Laid::Name,
                 loopback: Loopback::OsDefault,
+                prefix: None,
                 given,
                 pinned: true,
             };
@@ -4426,6 +4491,9 @@ mod tests {
             /// The number and the interface of each socket told by its number to leave by one.
             static LEFT_BY: core::cell::RefCell<Vec<(crate::group::SocketNumber, GroupInterface)>> =
                 const { core::cell::RefCell::new(Vec::new()) };
+            /// The address each joined socket was bound to hear its groups by, and the groups.
+            static HEARD_BY: core::cell::RefCell<Vec<(Option<Ipv4Addr>, Vec<IpAddr>)>> =
+                const { core::cell::RefCell::new(Vec::new()) };
         }
 
         impl NoHost {
@@ -4516,6 +4584,12 @@ mod tests {
                 })
             }
 
+            fn bind_hearing(at: SocketAddr, hears: &Hears<'_>) -> Result<Self, PosixNetError> {
+                let groups = core::iter::once(hears.group).chain(hears.joins.iter().copied());
+                HEARD_BY.with_borrow_mut(|heard| heard.push((hears.on, groups.collect())));
+                Self::bind_shared(at)
+            }
+
             fn join_group(&self, group: IpAddr, on: GroupInterface) -> Result<(), PosixNetError> {
                 self.joins.borrow_mut().push((group, on));
                 if on == GroupInterface::V4(Self::GONE) {
@@ -4588,6 +4662,27 @@ mod tests {
             fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
                 None
             }
+        }
+
+        /// Each form of a link binds its joined socket to hear its group and its `#join=` groups by the
+        /// address it joins them on. Turned red by a link bound to share its port and told nothing of
+        /// what it hears, or by a group left out.
+        #[test]
+        fn a_links_joined_socket_is_bound_to_hear_its_groups_on_its_interface() {
+            let joins = [IpAddr::from([224, 0, 0, 233])];
+            let cfg = SocketConfig {
+                iface: Some(if cfg!(target_os = "macos") { "lo0" } else { "lo" }),
+                extra_joins: &joins,
+                ..SocketConfig::default()
+            };
+            let group = IpAddr::V4(GROUP);
+            assert!(lay_link::<NoHost>(group, 7446, &cfg).is_ok());
+            assert!(bind_link::<NoHost>(group, 7446, &cfg).is_ok());
+            let heard = (Some(Ipv4Addr::LOCALHOST), alloc::vec![group, joins[0]]);
+            assert_eq!(
+                HEARD_BY.with_borrow_mut(core::mem::take),
+                [heard.clone(), heard]
+            );
         }
 
         /// The fixed-memory node's transport tells its sender a socket with no room apart from a
@@ -4666,6 +4761,7 @@ mod tests {
                     index: 6,
                     laid: Laid::Name,
                     loopback: Loopback::OsDefault,
+                    prefix: None,
                     given: Some(crate::interfaces::GivenAddress::stated(IpAddr::V4(own), 9, 40)),
                     pinned: true,
                 }));
@@ -5017,7 +5113,7 @@ mod tests {
             .expect("a link on the loopback");
         assert_eq!(
             link.destinations.judges(),
-            cfg!(feature = "group-destinations")
+            cfg!(feature = "group-destinations") && !PosixUdpSocket::HEARS_ITS_OWN
         );
     }
 
