@@ -60,9 +60,10 @@ pub(super) fn beacon_under(params: &MulticastParams) -> Vec<u8> {
 /// The beacon of `member`, whose JOIN says that the next number of either of its channels is
 /// `next`: its last two bytes, or the two ahead of the patch level a build that reassembles
 /// ends it with.
-#[cfg(all(
-    feature = "liveliness",
-    any(feature = "threads", feature = "multicast-beside-unicast")
+#[cfg(any(
+    all(feature = "liveliness", feature = "multicast-beside-unicast"),
+    all(feature = "liveliness", feature = "threads"),
+    all(feature = "query", feature = "queryable", feature = "threads")
 ))]
 pub(super) fn beacon_at(member: u8, next: u8) -> Vec<u8> {
     let mut join = beacon(member);
