@@ -5787,7 +5787,9 @@ fn a_reply_reaches_the_query_asked_under_its_narrow_id() {
         for placed in [false, true] {
             let mut taken = None;
             if placed {
-                match tables.place_answer(named, GetKind::Query, ASKED_AT, 1) {
+                let turn = crate::answer_line::Turn::ALONE;
+                assert_eq!(tables.get_of_answer(named), Some(get.handle));
+                match tables.place_answer(named, GetKind::Query, ASKED_AT, 1, turn) {
                     AnswerPlace::Taken(place @ Reserved::Call(_)) => taken = Some(place),
                     _ => panic!("an answer read ahead is given the query's call"),
                 }
@@ -6446,15 +6448,17 @@ fn a_take_hands_each_ended_get_back(closes: bool) {
 /// An answer not read yet takes what it is handed or kept by in the hold that asks: the get's call
 /// where none runs, so a second answer asked for before the first is admitted has a place and no call;
 /// beside a call a place, till the hold has none left, and then it is left and the call's end says that
-/// something waits. Nothing is taken for a get that is over, one of another kind, or a face that owes it
-/// nothing. A reply admitted with the last place waits in it though the hold is full; one admitted with
-/// a place it does not need lets it go, and one with a call it does not need leaves it to be ended.
+/// something waits. A link that is not the first of those that wait for the same takes neither, though it is
+/// free. Nothing is taken for a get that is over, one of another kind, or a face that owes it nothing. A
+/// reply admitted with the last place waits in it though the hold is full; one admitted with a place or a
+/// call it does not need leaves it to its holder. What there is for an answer left says the same of each.
 /// Turned red by a first answer that takes nothing, whose second is then admitted beside its call with
-/// no place (`SessionTables::place_answer`), or by a place kept past its reply
-/// (`SessionTables::admit_reply_placed`).
+/// no place, by a turn that is not asked (`SessionTables::place_answer`), or by a call an answer left
+/// leaves nothing to (`SessionTables::left_answer_has`).
 #[cfg(feature = "storage-profile")]
 #[test]
 fn an_answer_takes_its_gets_call_or_a_place_beside_it_before_it_is_read() {
+    use crate::answer_line::{Has, Turn, Waited};
     use crate::reply_sink::{ReplyKind, ReplyRef};
     use crate::row_callback::Finish;
     type Taken = Option<Reserved<RowCall<PendingGet<Latched, Region>>>>;
@@ -6472,7 +6476,19 @@ fn an_answer_takes_its_gets_call_or_a_place_beside_it_before_it_is_read() {
         .unwrap()
         .handle;
     assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final));
-    let ask = |tables: &mut LatchedTables, kind, at| tables.place_answer(get, kind, at, 1);
+    let ask_in =
+        |tables: &mut LatchedTables, kind, at, turn| tables.place_answer(get, kind, at, 1, turn);
+    let ask = |tables: &mut LatchedTables, kind, at| ask_in(tables, kind, at, Turn::ALONE);
+    let row = Waited::answer_of(get).row().expect("an answer to a get");
+    let has = |tables: &mut LatchedTables| tables.left_answer_has(row, ASKED_AT);
+    let of_another = Turn {
+        first_of_all: false,
+        ..Turn::ALONE
+    };
+    let behind = Turn {
+        first_of_its: false,
+        first_of_all: false,
+    };
     let admit_of = |tables: &mut LatchedTables, face, taken: &mut Taken| {
         let reply = ReplyRef::new(0, "k/0", ReplyKind::Put, b"1");
         tables.admit_reply_placed(get, GetKind::Query, face, None, &reply, taken)
@@ -6483,11 +6499,29 @@ fn an_answer_takes_its_gets_call_or_a_place_beside_it_before_it_is_read() {
     ] {
         assert!(matches!(ask(&mut tables, kind, at), AnswerPlace::Unneeded));
     }
-    // Two links ask before either's answer is admitted.
-    let AnswerPlace::Taken(first @ Reserved::Call(_)) = ask(&mut tables, GetKind::Query, ASKED_AT)
+    assert_eq!(tables.left_answer_has(row, ASKED_AT + 1), Has::Unneeded);
+    assert_eq!(has(&mut tables), Has::Free);
+    assert!(
+        matches!(
+            ask_in(&mut tables, GetKind::Query, ASKED_AT, behind),
+            AnswerPlace::Full
+        ),
+        "the call is another's that waited longer"
+    );
+    // Two links ask before either's answer is admitted. The call is the first's of its get, though a
+    // link of another get waits longer for a place.
+    let AnswerPlace::Taken(first @ Reserved::Call(_)) =
+        ask_in(&mut tables, GetKind::Query, ASKED_AT, of_another)
     else {
         panic!("no call runs, so the first answer has it");
     };
+    assert!(
+        matches!(
+            ask_in(&mut tables, GetKind::Query, ASKED_AT, of_another),
+            AnswerPlace::Full
+        ),
+        "a place is the first's of all"
+    );
     let mut places = Vec::new();
     while let AnswerPlace::Taken(taken) = ask(&mut tables, GetKind::Query, ASKED_AT) {
         assert!(matches!(taken, Reserved::Place(_)), "no second call");
@@ -6519,13 +6553,16 @@ fn an_answer_takes_its_gets_call_or_a_place_beside_it_before_it_is_read() {
         assert_eq!(waited.call.finish(), Finish::Running);
         waited.held.give_back();
     }
-    // A place is let go of by a reply no get takes, a call is left to its holder.
+    // What a reply no get takes was given is left to its holder.
     let mut unused = places.pop();
     assert!(matches!(
         admit_of(&mut tables, ASKED_AT + 1, &mut unused),
         ReplyAdmitted::Dropped
     ));
-    assert!(unused.is_none(), "let go of");
+    let Some(Reserved::Place(place)) = unused else {
+        panic!("left to be let go of");
+    };
+    tables.let_go_place(place);
     let AnswerPlace::Taken(call @ Reserved::Call(_)) = ask(&mut tables, GetKind::Query, ASKED_AT)
     else {
         panic!("no call runs and none waits");
@@ -6538,8 +6575,12 @@ fn an_answer_takes_its_gets_call_or_a_place_beside_it_before_it_is_read() {
     let Some(Reserved::Call(call)) = unused else {
         panic!("left to be ended");
     };
+    // An answer left while the call runs is what its end is told waits.
+    assert_eq!(has(&mut tables), Has::Busy);
     // SAFETY: as above.
-    assert_eq!(unsafe { call.finish() }, Finish::Running);
+    assert_eq!(unsafe { call.finish() }, Finish::Again);
+    assert!(tables.take_waiting().is_none(), "no reply waits");
+    assert_eq!(has(&mut tables), Has::Free);
     for taken in places {
         if let Reserved::Place(place) = taken {
             tables.let_go_place(place);
@@ -6550,6 +6591,7 @@ fn an_answer_takes_its_gets_call_or_a_place_beside_it_before_it_is_read() {
         ask(&mut tables, GetKind::Query, ASKED_AT),
         AnswerPlace::Unneeded
     ));
+    assert_eq!(has(&mut tables), Has::Unneeded);
 }
 
 /// A reply let through after a message of the get's face was lost says so, whether it is handed at once or
@@ -19099,7 +19141,7 @@ fn a_listener_ask_states_its_kind_and_makes_its_callback_by_it() {
 /// A get narrowed to one node takes the replies and the Final of the member of a group that is
 /// that node, and none of another member's or of no member named; before it is narrowed it takes
 /// any member's (the CONTROL). Turned red by an admission that does not read the member
-/// (`SessionTables::admit_reply_of`, `answered_by`), or by a leg another member's Final ends
+/// (`SessionTables::admit_reply_placed`, `answered_by`), or by a leg another member's Final ends
 /// (`SessionTables::settle_leg`'s `LegSettle::Final`).
 #[cfg(all(feature = "storage-profile", feature = "addressed-gets"))]
 #[test]
