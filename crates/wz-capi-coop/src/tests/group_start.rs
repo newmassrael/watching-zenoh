@@ -638,8 +638,9 @@ fn miscounts(datagrams: &[(u8, Vec<u8>)]) -> Vec<String> {
 /// members asked it once each and no more, and no socket of the size a host gives overflows: one
 /// ask of a member's is for all it misses, and each answers all that ask meanwhile together.
 /// Every token and value is heard; where datagrams are lost, every token still, and the asks for what
-/// they bore go with the number of the members: which are lost is drawn, so the seeds are held to it
-/// by their mean ([`hold_on_the_mean`]) and one alone to twice the asks. The CONTROL is the members'
+/// they bore go with the number of the members, each of which asks for itself, as an answer to another's
+/// ask is nothing to it (`docs/group-token-knowledge.md`, row 9): which are lost is drawn, so the seeds
+/// are held to it by their mean ([`hold_on_the_mean`]) and one alone to all the asks of row 10. The CONTROL is the members'
 /// own values. Turned red by a word of an answer counted as a change (`WrittenDeclaration::is_change`),
 /// as each one lost is asked for again, by the key of an ask counted as one
 /// (`MulticastDispatcher::ask_heard`), which hides a token lost, by an answer to each ask
@@ -673,8 +674,10 @@ fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
 }
 
 /// Assert that the seeds of each scene of `lossy`, every scene once under each seed in one order,
-/// carried by their mean no more than four asks a member: the one of its subscriber, its first of the
-/// group, and two for what was lost.
+/// carried by their mean no more than six asks a member: the one of each of its two subscribers, and two
+/// of the four of row 10 of `docs/group-token-knowledge.md` each time a loss may show, as it meets the
+/// others and at the JOIN each says next. And beside the JOINs and what each member says of itself, no
+/// more than one datagram of each member for each of those: the ask, and the answers.
 #[cfg(all(feature = "interest-answer", feature = "push"))]
 fn hold_on_the_mean(lossy: &[(Crowd, Carried)]) {
     let seeds = wz_host_test_support::seeds::run_seeds().len();
@@ -685,15 +688,15 @@ fn hold_on_the_mean(lossy: &[(Crowd, Carried)]) {
             let each = lossy[nth..].iter().step_by(scenes);
             each.map(|(_, carried)| of(carried)).sum::<usize>() / seeds
         };
-        let (asks, datagrams) = (mean(|of| of.asks), mean(|of| of.datagrams));
-        let most = match crowd.count {
-            0..=2 => 45,
-            3..=10 => 620,
-            _ => 2_100,
-        };
-        let said = format!("{crowd:?}: a mean of {asks} asks in {datagrams} datagrams");
-        assert!(asks <= 4 * usize::from(crowd.count), "{said}");
-        assert!(datagrams <= most, "{said}");
+        let members = usize::from(crowd.count);
+        // Its subscriber, its token and its value.
+        let own = 3 * members;
+        let (asks, joins) = (mean(|of| of.asks), mean(|of| of.joins));
+        let bear = mean(|of| of.datagrams).saturating_sub(joins + own);
+        let most = 6 * members;
+        let said = format!("{crowd:?}: a mean of {asks} asks, and {bear} datagrams for them");
+        assert!(asks <= most, "{said}");
+        assert!(bear <= most * members, "{said}");
     }
 }
 
@@ -753,9 +756,10 @@ fn holds(crowd: Crowd, carried: &Carried) {
         _ => usize::MAX,
     };
     assert!(carried.datagrams <= most, "{crowd:?}: {carried:?}");
-    // One that loses the answers asks on by the lease, whichever the number of the members; where
-    // datagrams are lost, one seed is held here and their mean by `hold_on_the_mean`.
-    let asks = if lossless { 3 * members } else { 7 * members };
+    // One that loses the answers asks on by the lease, whichever the number of the members: beside those
+    // of its two subscribers the four of row 10, each of the two times a loss may show; where datagrams
+    // are lost, one seed is held here and their mean by `hold_on_the_mean`.
+    let asks = if lossless { 3 * members } else { 10 * members };
     assert!(carried.asks <= asks, "{crowd:?}: {carried:?}");
     // A value lost is told by nothing.
     let unheard = if lossless { carried.unheard.1 } else { 0 };
