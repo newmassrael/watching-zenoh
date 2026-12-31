@@ -7561,11 +7561,9 @@ fn asked_of_members(
 /// them owe what `over` says of one at one of its addresses (`SessionTables::end_left`): a node owes
 /// where it does at any.
 #[cfg(feature = "session-multicast")]
-fn owing<'a>(stand: &'a [(u8, &'a [u64])]) -> impl Fn(&dyn Fn(u64, &[u8]) -> bool) -> usize + 'a {
-    move |over| {
-        let owes = |(node, tags): &&(u8, &[u64])| tags.iter().any(|tag| !over(*tag, &[*node]));
-        stand.iter().filter(owes).count()
-    }
+fn owing(stand: &[(u8, &[u64])], over: &dyn Fn(u64, &[u8]) -> bool) -> usize {
+    let owes = |(node, tags): &&(u8, &[u64])| tags.iter().any(|tag| !over(*tag, &[*node]));
+    stand.iter().filter(owes).count()
 }
 
 /// A member that leaves its group ends the wait of every get asked of it, a query as a snapshot and
@@ -7593,7 +7591,7 @@ fn a_member_that_leaves_ends_what_it_owed_every_get() {
             assert_eq!(tables.answer_leg(get, ASKED_AT), Some(LegEnded::Owed));
             let stays = FIRST + SECOND - leaves;
             let both: &[(u8, &[u64])] = &[(FIRST as u8, &[FIRST]), (SECOND as u8, &[SECOND])];
-            tables.end_left(ASKED_AT, owing(both));
+            tables.end_left(ASKED_AT, |over| owing(both, over));
             let fate = |tables: &LatchedTables| {
                 let row = tables.kept_pending_get(get);
                 row.expect("ended or not, not taken yet").fate()
@@ -7603,7 +7601,7 @@ fn a_member_that_leaves_ends_what_it_owed_every_get() {
             // The row of the one that left has a third node in it since.
             let after: &[(u8, &[u64])] = &[(9, &[leaves]), (stays as u8, &[stays])];
             for _ in 0..2 {
-                tables.end_left(ASKED_AT, owing(after));
+                tables.end_left(ASKED_AT, |over| owing(after, over));
                 assert_eq!(fate(&tables), ends, "{kind:?}, {leaves} left");
             }
             if ends == GetFate::Standing {
@@ -7631,11 +7629,11 @@ fn a_node_that_goes_on_at_another_address_owes_its_final_there() {
     let get = asked_of_members(&mut tables, GetKind::Query, ASKED_AT, &[FROM]);
     tables.member_goes_on(ASKED_AT, FROM, TO);
     tables.member_left(ASKED_AT, FROM);
-    tables.end_left(ASKED_AT, owing(&[(7, &[TO])]));
+    tables.end_left(ASKED_AT, |over| owing(&[(7, &[TO])], over));
     let stands = tables.kept_pending_get(get).map(|row| row.fate());
     assert_eq!(stands, Some(GetFate::Standing), "its node stands yet");
     tables.member_left(ASKED_AT, TO);
-    tables.end_left(ASKED_AT, owing(&[]));
+    tables.end_left(ASKED_AT, |over| owing(&[], over));
     let ended = tables.kept_pending_get(get).map(|row| row.fate());
     assert_eq!(ended, Some(GetFate::Lost), "and nowhere now");
 }
@@ -7660,15 +7658,15 @@ fn a_member_told_apart_from_none_owes_while_it_stands() {
     };
     for (at, left) in [(ASKED_AT, [1, 2]), (SECOND_GROUP, [1, 1])] {
         tables.member_left(at, NEAR);
-        tables.end_left(at, owing(&[(FAR as u8, &[FAR])]));
+        tables.end_left(at, |over| owing(&[(FAR as u8, &[FAR])], over));
         assert_eq!(owed(&tables), left, "the one past the bits stands");
     }
     for (at, left) in [(ASKED_AT, [0, 1]), (SECOND_GROUP, [0, 0])] {
         tables.member_left(at, FAR);
-        tables.end_left(at, owing(&[]));
+        tables.end_left(at, |over| owing(&[], over));
         assert_eq!(owed(&tables), left);
     }
-    tables.end_left(LINK, owing(&[]));
+    tables.end_left(LINK, |over| owing(&[], over));
     assert_eq!(tables.answer_leg(get, LINK), Some(LegEnded::Over));
 }
 
