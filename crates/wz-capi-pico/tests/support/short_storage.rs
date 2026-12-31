@@ -12,7 +12,7 @@ use wz_host_test_support::program_storage::{self, SizeCall};
 /// What the calling thread's last failure says beside its code: its kind and the number.
 #[cfg(feature = "call-cause")]
 #[allow(dead_code)]
-pub fn cause() -> (u8, i32) {
+pub(crate) fn cause() -> (u8, i32) {
     use super::call_cause::{zext_call_cause_t, zext_call_get_cause};
     // SAFETY: a zeroed struct of the size it states, live for the call.
     unsafe {

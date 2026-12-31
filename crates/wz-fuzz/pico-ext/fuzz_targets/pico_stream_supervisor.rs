@@ -338,8 +338,6 @@ fuzz_target!(|data: &[u8]| {
         );
         zext_stream_supervisor_drop(zext_stream_supervisor_move(&mut owned));
     }
-    drop(slots);
-    drop(values);
     drop(watch);
     drop(clock);
     drop(storage);
