@@ -4233,8 +4233,11 @@ fn a_node_that_opens_anew_all_the_while_hears_what_is_said_to_it() {
                 if heard != (usize::from(says), usize::from(is_asked)) {
                     missed.push(format!("opening {opening}: {heard:?}"));
                 }
-                stock.tokens.sort_unstable();
-                stock.ends.sort_unstable();
+                // The members ask each other too, under ids of their own.
+                for told in [&mut stock.tokens, &mut stock.ends] {
+                    told.retain(|(id, _)| *id == 1);
+                    told.sort_unstable();
+                }
                 let whole: &[(u64, u8)] = if asks { &[(1, 1), (1, 2)] } else { &[] };
                 if stock.tokens != whole || stock.ends != whole {
                     let (tokens, ends) = (&stock.tokens, &stock.ends);
