@@ -248,9 +248,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// When a time of the node of seat `home` comes next. An ask of it that is due by `now_ms` is noted,
     /// which leaves behind the pause of the group's asks ([`Self::takes_ask`]); none ever is of a table
-    /// whose host keeps no member's declarations apart ([`MulticastConfig::scope_members`]).
+    /// whose host keeps no member's declarations apart ([`MulticastConfig::scope_members`]). A session that
+    /// holds no link asks nothing and hears no answer, so the node's silence alone goes on.
     pub(super) fn node_due_ms(&self, home: usize, now_ms: u64) -> Option<u64> {
         let seat = self.seat(home)?;
+        if !self.running {
+            return self.silent_ms(home, seat);
+        }
         let mut due_ms = seat.node.due_ms(self.lease_of(seat), now_ms);
         if seat.node.due().0 == Due::Ask && !self.config.scope_members {
             due_ms = None;
@@ -295,7 +299,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub(super) fn node_time(&self, home: usize, now_ms: u64) -> Option<NodeDuties> {
         let seat = self.seat(home)?;
         let came = |at_ms: Option<u64>| at_ms.is_some_and(|at_ms| at_ms <= now_ms);
-        if came(seat.node.former_ms(now_ms)) {
+        if self.running && came(seat.node.former_ms(now_ms)) {
             let event = GroupMemberEvent::FormerOver;
             let duties = self.turn(home, now_ms, |node| node.process_event(event));
             seat.node.former_ended();
@@ -305,6 +309,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             return Some(self.turn(home, now_ms, |node| {
                 node.process_event(GroupMemberEvent::NodeSilent);
             }));
+        }
+        if !self.running {
+            return None;
         }
         let event = match seat.node.due().0 {
             Due::Window => GroupMemberEvent::WindowOver,
@@ -1665,6 +1672,25 @@ mod tests {
         let late = joins(&mut d, a, Some((7, 0)), 0, 12_000);
         assert_eq!(late.outcome, JoinOutcome::Refused(JoinRefuse::Late));
         assert_eq!(d.active_peers(), 0);
+    }
+
+    /// Of a node whose life was doubted, a session that holds no link times its silence alone: what it was
+    /// asked, and the lease of the life before, wait for one. The CONTROL is the session that kept its
+    /// link. Turned red by a walk that gives a node another time of its there
+    /// (`MulticastDispatcher::node_time`).
+    #[test]
+    fn a_session_with_no_link_times_the_silence_of_its_nodes_alone() {
+        let ends = |holds: bool| {
+            let mut d = stands_unheard::<4>();
+            let doubted = joins(&mut d, (ZID_A, SRC_A), None, 0, 1_000);
+            assert!(told(doubted.duties).contains(&Duty::DoubtLife));
+            if !holds {
+                assert!(d.notify_link_lost().release());
+            }
+            walks(&mut d, 1_001 + LEASE_MS)
+        };
+        assert_eq!(ends(false), [(false, [Duty::Went].into())]);
+        assert_ne!(ends(true), ends(false), "CONTROL");
     }
 
     /// The end of this session's link says nothing of the group's nodes: one heard again goes on with no

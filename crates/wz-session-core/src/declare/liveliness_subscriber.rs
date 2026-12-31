@@ -776,9 +776,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     /// The next token of a lost link, unbound, its `Delete` written into `news`: the one of the
     /// lowest id, as `flush_on_link_loss_while` retracts them, for a caller that hands it
     /// to the liveliness subscribers itself, one row at a time with the tables let go of. A link
-    /// loss is a live event, so the news is not historical. That of a group's member keeps its row, as
-    /// one that went with its member does (`Self::take_turned`): the member said nothing of
-    /// its end, and may be met again in its life. `false` once none is left.
+    /// loss is a live event, so the news is not historical. `false` once none is left.
     #[cfg(feature = "storage-profile")]
     pub fn take_lost(&mut self, news: &mut TokenNews) -> bool {
         let (table, lent) = self.lent_parts();
@@ -2845,22 +2843,7 @@ impl<P: Storage> RemoteTokens<P> {
         news: &mut TokenNews,
     ) -> bool {
         let (keys, link) = lent.parts();
-        // A row that stays is passed by the id of the last taken, and is taken once.
-        let mut after = Some(news.token_id).filter(|id| self.is_untold(keys, *id));
-        while let Some(id) = next_round(0..=u64::MAX, after, &|ids| {
-            let lost = (self.tokens(keys)).least(ids, &mut |row| !row.said.untold(TOKEN));
-            lost.map(|(id, _)| id)
-        }) {
-            after = Some(id);
-            #[cfg(all(feature = "session-multicast", feature = "codec-declare"))]
-            if super::remote::EVERY_MEMBER.contains(&id) {
-                if self.turned(keys, id, false, link, news) {
-                    return true;
-                }
-                if self.is_untold(keys, id) {
-                    continue;
-                }
-            }
+        while let Some((id, _)) = (self.tokens(keys)).least(0..=u64::MAX, &mut |_| true) {
             let Some(row) = self.0.unbind(keys, TOKEN, id) else {
                 break;
             };
@@ -2880,13 +2863,6 @@ impl<P: Storage> RemoteTokens<P> {
         }
         self.0.found_all(TOKEN);
         false
-    }
-
-    /// Whether the token `id` was told gone and its row kept.
-    #[cfg(feature = "storage-profile")]
-    fn is_untold(&self, keys: &P::Keys, id: u64) -> bool {
-        let row = self.tokens(keys).find(id);
-        row.is_some_and(|row| row.said.untold(TOKEN))
     }
 
     /// The token of the lowest id, taken out of the table: the order a lost link's tokens are
@@ -4655,8 +4631,8 @@ mod tests {
     }
 
     /// A token the node of a group says again in the life it goes on in is that token, by an id and by its key
-    /// alone: it is told to nobody anew, and is of the life before no more. The CONTROL is another node's
-    /// on the key, which is news. Turned red by one said under a `0` read as another
+    /// alone: it is news to those alone that came since the doubt, and is of the life before no more. The
+    /// CONTROL is another node's on the key, which is news to every one. Turned red by one said under a `0` read as another
     /// (`RemoteTokens::told_declared`).
     #[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
     #[test]
@@ -4664,6 +4640,8 @@ mod tests {
         use crate::multicast_member_scope::MemberRows;
         use crate::wire_id::sender_entity_id;
         let aliases: HashMap<u64, String> = HashMap::new();
+        let every = super::super::remote::Audience::EVERY;
+        let since = super::super::remote::Audience::since(0);
         for id in [4, 0] {
             let mut peers =
                 crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
@@ -4677,80 +4655,30 @@ mod tests {
                     &mut sce_forge_runtime::codec::SceCursor::new(&wire),
                 )
                 .expect("it decodes");
-                peers.views_mut().remote.into_tokens().take_token_view(
+                let came = peers.views_mut().remote.into_tokens().take_token_view(
                     &declare.body,
                     &aliases,
                     false,
                     (&mut room).into(),
                     &mut news,
-                )
+                );
+                (came, news.to)
             };
-            assert_eq!(says(&mut peers, 1), DeclareCame::MOVED, "{id}");
+            assert_eq!(says(&mut peers, 1), (DeclareCame::MOVED, every), "{id}");
             peers.views_mut().remote.doubt_life(1, 0);
             let former = |peers: &crate::peer_tables::PeerTables<_>| {
                 MemberRows::former_of(1).next_in(peers).is_some()
             };
             assert!(former(&peers), "CONTROL: of the life before, {id}");
-            assert_eq!(says(&mut peers, 1), DeclareCame::NOTHING, "{id}");
+            assert_eq!(says(&mut peers, 1), (DeclareCame::MOVED, since), "{id}");
             assert!(!former(&peers), "{id}");
             assert_eq!(
                 peers.views_mut().remote.into_tokens().shared().count(),
                 1,
                 "{id}"
             );
-            assert_eq!(says(&mut peers, 2), DeclareCame::MOVED, "CONTROL: {id}");
-        }
-    }
-
-    /// The tokens a lost link held are each told gone once, the lowest first, and those of a group's
-    /// members keep their rows, told there again where the member goes on. The CONTROL is the token of
-    /// a link's own peer, whose row goes with it. Turned red by a loss that lets go of a member's row
-    /// (`RemoteTokens::take_lost`), or by a walk that takes a row it kept again.
-    #[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
-    #[test]
-    fn a_lost_link_keeps_the_rows_of_its_members_tokens() {
-        use crate::wire_id::sender_entity_id;
-        use LivelinessSampleKind::{Delete, Put};
-        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
-        let aliases: HashMap<u64, String> = HashMap::new();
-        let mut room = KeyexprRow::new_static();
-        let mut tokens = peers.views_mut().remote.into_tokens();
-        let mut news = TokenNews::default();
-        let holds = [
-            (7, "t/of/the/link"),
-            (sender_entity_id(1, 4), "t/1"),
-            (sender_entity_id(2, 4), "t/2"),
-        ];
-        for (id, key) in holds {
-            let owned = declare_envelope_decl_token(decl_token(id, 0, Some(key)));
-            let wire = owned.try_as_borrowed().expect("a view").encode_to_vec();
-            let declare = wz_codecs::declare::DeclareView::decode(
-                &mut sce_forge_runtime::codec::SceCursor::new(&wire),
-            )
-            .expect("it decodes");
-            let came = tokens.take_token_view(
-                &declare.body,
-                &aliases,
-                false,
-                (&mut room).into(),
-                &mut news,
-            );
-            assert_eq!(came, DeclareCame::MOVED, "{key}");
-        }
-        let told = |news: &TokenNews, kind, (id, key): (u64, &str)| {
-            let sample = news.sample();
-            (sample.kind, sample.keyexpr, sample.token_id) == (kind, key, id)
-        };
-        for gone in holds {
-            assert!(tokens.take_lost(&mut news), "{gone:?}");
-            assert!(told(&news, Delete, gone), "{gone:?}");
-        }
-        assert!(!tokens.take_lost(&mut news), "each once");
-        assert_eq!(tokens.shared().count(), 0, "none is there");
-        for (member, there) in [(1, holds[1]), (2, holds[2])] {
-            let taken = tokens.take_turned((member, true), &mut news, None);
-            assert_eq!(taken, Some((there.0, true)));
-            assert!(told(&news, Put, there), "{there:?}");
+            let another = says(&mut peers, 2);
+            assert_eq!(another, (DeclareCame::MOVED, every), "CONTROL: {id}");
         }
     }
 

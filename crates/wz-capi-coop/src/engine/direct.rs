@@ -20432,9 +20432,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A row whose pump holds a session is armed by the tail of its step's walk
         // (`Self::group_step`), as a link's is, never by a look: an arm lowers the timers' bound
         // for good until a walk settles it, so a look's due of the step about to be made would end
-        // the next wait at once. One that holds none is stepped by nothing.
+        // the next wait at once. One that holds none is due as a lease of its nodes is over.
         if !slot.rx().group().is_some_and(|pump| pump.holds_session()) {
-            self.arm_pump(face, u64::MAX);
+            self.arm_unheard(face, state);
         }
     }
 
@@ -20511,6 +20511,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.begin_pump_due(face);
                 drop(face.words.routed_held.take());
             }
+            self.group_goes_unheard(face, now_us);
             return false;
         };
         // As a link's step does (`Self::step_front`). No fact of the row says whether its group is

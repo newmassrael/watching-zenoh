@@ -44,8 +44,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 });
                 self.retract_rows(MemberRows::ended_of(member));
             }
-            Duty::Went => self.turn_member(member, false),
-            Duty::TellHeld => self.turn_member(member, true),
+            Duty::Went | Duty::TellHeld => {
+                #[cfg(feature = "threads")]
+                self.let_go();
+                let turned = (member, duty == Duty::TellHeld);
+                self.engine.turn_member(self.records.face, turned);
+            }
             Duty::SweepAsked => self.retract_rows(MemberRows::asked_of(member, every)),
             Duty::SweepRest => self.retract_rows(MemberRows::rest_of(member)),
             Duty::SweepFormer => self.retract_rows(MemberRows::former_of(member)),
@@ -74,7 +78,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let core = &mut held.0;
         let tables = tables(&core.app);
         #[cfg(feature = "liveliness")]
-        let nth = group_at(&core.faces, at).map(|group| group.nth());
+        let nth = super::group_at(&core.faces, at).map(|group| group.nth());
         #[cfg(feature = "liveliness")]
         let asks = |key: &str| super::asks_tokens_on(tables, nth, key);
         #[cfg(not(feature = "liveliness"))]
@@ -83,25 +87,68 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             mark(&mut place.row, &asks, tables.last_entity_id());
         }
     }
+}
 
-    /// Tell each line of the node tagged `member` gone, or there again (`there`), each kept: its
-    /// subscribers and its queryables to the matching listeners, its tokens to the liveliness
-    /// subscribers.
-    fn turn_member(&mut self, member: u64, there: bool) {
-        #[cfg(feature = "threads")]
-        self.let_go();
-        let face = self.records.face;
-        let Some(mut held) = self.engine.live() else {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// Tell each line of the node tagged by the first of `turned`, of the face `face`, gone, or there
+    /// again (the second), each kept: its subscribers and its queryables to the matching listeners, its
+    /// tokens to the liveliness subscribers.
+    fn turn_member(&self, face: HeldFace, turned: (u64, bool)) {
+        let Some(mut held) = self.live() else {
             return;
         };
         // The puts kept for the group's face stand on what its members declared.
-        let mut its = MemberRows::of(member);
+        let mut its = MemberRows::of(turned.0);
         if held.0.hand().next_member_row(face, &mut its).is_none() {
             return;
         }
-        held.0.hand().control().turn_member(face, (member, there));
-        self.engine.end_held(held);
+        held.0.hand().control().turn_member(face, turned);
+        self.end_held(held);
         #[cfg(feature = "liveliness")]
-        self.engine.hand_turned_tokens(face.at(), (member, there));
+        self.hand_turned_tokens(face.at(), turned);
+    }
+
+    /// Tell what each node of the group of the row `face` declared gone whose lease was over by
+    /// `now_us`, and have the row turned at the next one: the group holds no session, whose step would.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn group_goes_unheard(&self, face: &DirectFace<L, C, Abi>, now_us: u64) {
+        let at = face.at();
+        let mut walk = wz_session_core::multicast_dispatch::LapseWalk::new();
+        loop {
+            let Some(mut held) = self.live() else {
+                return;
+            };
+            let core = &mut held.0;
+            let now_ms = core.engine.session_time.ms_at(now_us);
+            let Some(id) = core.faces.get(at).map(|place| place.id) else {
+                return;
+            };
+            let silent = super::group_at(&core.faces, at)
+                .and_then(|group| group.silent_by(now_ms, &mut walk));
+            let Some(silent) = silent else {
+                self.arm_unheard(face, core);
+                return;
+            };
+            drop(held);
+            let member = wz_session_core::wire_id::sender_tag(silent.sender);
+            for duty in silent.duties {
+                debug_assert_eq!(duty, Duty::Went, "nothing else comes of a silence");
+                self.turn_member(HeldFace::new(at, id), (member, false));
+            }
+        }
+    }
+
+    /// Have the row `face` of a group that holds no session turned as the first lease of its nodes is over.
+    pub(super) fn arm_unheard(&self, face: &DirectFace<L, C, Abi>, state: &EngineState<L, C, Abi>) {
+        let first_ms = super::group_at(&state.faces, face.at())
+            .map_or(u64::MAX, |group| group.first_lapse_ms());
+        let due_us = match first_ms {
+            u64::MAX => u64::MAX,
+            ms => state.engine.session_time.us_at_ms(ms),
+        };
+        self.arm_pump(face, due_us);
     }
 }

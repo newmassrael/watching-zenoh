@@ -2362,16 +2362,33 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         }
     }
 
-    /// What a lost link of face `id` takes with it: what its peer declared, the legs of the gets
-    /// asked of it, each ended on its get's row (`SessionTables::lose_face_legs`) as its peer can
-    /// send no Final now, the last leg of a get ending it answered, which the delivery after the
-    /// hold hands out; and its peer's tokens, retracted as the session hands each out
+    /// What a lost link of face `id` takes with it: what its peer declared, what was under way over it
+    /// ([`Self::end_link`]), and its peer's tokens, retracted as the session hands each out
     /// (`Session::hand_lost_tokens`), the rest owed.
     /// The face's tables keep their rows for the link that comes up next. One body for every engine
     /// that holds the state: no part of it names the engine's links or clock.
     #[inline(never)]
     pub(super) fn lose_face(&mut self, id: FaceId) {
         self.flush_declarations_on_link_loss(id);
+        self.end_link(id);
+        #[cfg(feature = "liveliness")]
+        self.departed.lose_tokens(&mut *self.faces, id);
+    }
+
+    /// What ended with the link of face `id`, whatever it was to: the legs of the gets asked over it,
+    /// each ended on its get's row (`SessionTables::lose_face_legs`) as no Final of one can come now,
+    /// the last leg of a get ending it answered, which the delivery after the hold hands out. All that a
+    /// group's takes: what its members declared stands while each of them does, whose lease goes on.
+    #[inline(never)]
+    pub(super) fn end_link(&mut self, id: FaceId) {
+        let face = self.faces.held(id);
+        if let Some(set) = self.faces.set_mut(face) {
+            // The next link's drops are told from its first.
+            set.dropped = Default::default();
+            // The next link's peer says all it declares unasked, and the tokens this one left are
+            // let go of whole.
+            set.reask = Default::default();
+        }
         // The next link's peer has told nothing of what the write filters ask.
         self.app.tables.forget_answers(self.faces.held(id).at());
         // The Interests its peer kept went with its session, as its declarations did.
@@ -2385,8 +2402,6 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         // The place of a face the table does not hold is past every column's, so it ends no leg.
         #[cfg(feature = "query")]
         self.app.tables.lose_face_legs(self.faces.held(id).at());
-        #[cfg(feature = "liveliness")]
-        self.departed.lose_tokens(&mut *self.faces, id);
     }
 
     /// The link of face `id` was lost: every subscriber and queryable its peer declared is gone,
@@ -2396,11 +2411,6 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         let face = self.faces.held(id);
         self.with_face(face, true, |app, _, set, _, others| {
             app.flush_declarations_on_link_loss_among(&mut set.peer, &others);
-            // The next link's drops are told from its first.
-            set.dropped = Default::default();
-            // The next link's peer says all it declares unasked, and the tokens this one left are
-            // let go of whole.
-            set.reask = Default::default();
         });
     }
 

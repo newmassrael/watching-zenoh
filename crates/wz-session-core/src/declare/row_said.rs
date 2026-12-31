@@ -109,7 +109,7 @@ impl Audience {
     }
 
     /// Those that asked for history since the id `given`.
-    const fn since(given: EntityId) -> Self {
+    pub(super) const fn since(given: EntityId) -> Self {
         Self {
             live: false,
             after: Self::told_until(given).upto,
