@@ -231,7 +231,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.hand_own_tokens(
                 Some(held),
                 (interest_id, get),
-                None,
+                false,
                 #[cfg(wz_leaves_answers)]
                 taken,
             );
@@ -270,8 +270,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand the snapshot `get`, asked under `interest_id`, those of the session's own tokens on its
     /// key it was not handed yet, a token a hold, the first under `claimed` where there is one: the one
-    /// body of its issue, which states the `key` it asks on, of the thread that read a peer's answer to
-    /// it, and of the one that ends the call the issue left them to (`Self::hand_own_tokens_left`). How
+    /// body of its issue (`issue`), of the thread that read a peer's answer to
+    /// it, and of the one that ends the call the issue left them to (`Self::hand_tokens_left`). How
     /// far they are handed is kept in the snapshot's row, so whichever threads come hand each once.
     /// Whether all were handed.
     ///
@@ -279,7 +279,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// left there, so nothing comes between. Where a call of the get runs on another thread, each waits in a place of
     /// its own, as an answer does. With no room for one the walk stays before it, and none is let go of:
     /// the issue hands the rest where it has yet to come, and leaves them to the end of that call where
-    /// it is the one that stops (`SessionTables::leave_own_tokens`).
+    /// it is the one that stops (`SessionTables::leave_tokens`).
     // Out of line, so the key's buffer lies in no frame of an answer that finds none of them ahead.
     #[cfg(wz_own_snapshot)]
     #[cold]
@@ -291,7 +291,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wz_session_core::wire_id::InterestId,
             wz_session_core::session_tables::PendingGetHandle,
         ),
-        key: Option<&str>,
+        #[cfg_attr(not(any(wz_leaves_answers, test)), allow(unused_variables))] issue: bool,
         #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
     ) -> bool {
         #[cfg(wz_leaves_answers)]
@@ -300,7 +300,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         while let Some(mut held) = claimed.take().or_else(|| self.live()) {
             let core = &mut held.0;
             let keys = LentKeys::from(core.keys);
-            if !walk.step_own(&core.app, &core.faces, &keys, get, interest_id, key) {
+            if !walk.step_own(&core.app, &core.faces, &keys, get, interest_id) {
                 let left = tables_mut(&mut core.app).own_tokens_over(get, registry::LOCAL_PLACE);
                 if left == Some(wz_session_core::session_tables::LegEnded::Over) {
                     let ended = self.ended_gets(core);
@@ -323,13 +323,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ) {
                     AnswerPlace::Taken(place) => Some(place),
                     AnswerPlace::Unneeded => None,
-                    // Of a row that keeps no key, on which nobody else could read them.
-                    AnswerPlace::Full
-                        if key.is_some() && !tables_mut(&mut core.app).leave_own_tokens(get) =>
-                    {
-                        None
-                    }
                     AnswerPlace::Full => {
+                        if issue {
+                            tables_mut(&mut core.app).leave_tokens(get);
+                        }
                         walk.let_go(&keys);
                         return false;
                     }
@@ -366,7 +363,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             #[cfg(all(test, feature = "std"))]
-            if key.is_some() {
+            if issue {
                 if let Some(run) = self.takes.mid_known_tokens.take() {
                     run();
                 }
@@ -377,7 +374,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 }
 
 /// End the call `taken` keeps, if it does, and take it out: how it ended.
-#[cfg(all(wz_own_snapshot, wz_leaves_answers))]
+#[cfg(all(feature = "liveliness-get", wz_leaves_answers))]
 pub(super) fn kept_call_ended<Abi: EngineCallbacks>(
     taken: &mut Option<registry::Reserved<Abi>>,
 ) -> Option<CallEnd> {
@@ -472,8 +469,7 @@ fn own_answered<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 }
 
 /// Whether some of the session's own tokens are still to be handed to the snapshot `get` where a peer's
-/// answer comes after them: a session told each token (`LivelinessToSelf::EachToken`), whose
-/// snapshot's row keeps the key they are read on (`ReplyAcceptance::Matching`).
+/// answer comes after them: a session told each token (`LivelinessToSelf::EachToken`).
 #[cfg(wz_own_snapshot)]
 fn own_ahead<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     core: &EngineState<L, C, Abi>,
@@ -482,5 +478,5 @@ fn own_ahead<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     core.engine.config.liveliness_to_self == Some(LivelinessToSelf::EachToken)
         && tables(&core.app)
             .kept_pending_get(get)
-            .is_some_and(|row| row.own_tokens_ahead().is_some() && row.gate().is_some())
+            .is_some_and(|row| row.own_tokens_ahead().is_some())
 }
