@@ -7,8 +7,7 @@
 //! property of its form and of no member. A node whose keys are named by a list it was given stops
 //! sending for good on an ask of tokens that spells its key, names none, or names it by a number of
 //! that list; it goes on beside one that names its key by a number the asker declared just ahead of
-//! it. So the tokens that stand are asked for in that form alone ([`TokenAsk`]), and the one other
-//! form of [`GroupAsk`] that names tokens asks for none that stand ([`GroupAsk::TokensAgain`]).
+//! it. So a group is asked for tokens in that form alone ([`TokenAsk`]).
 
 use crate::wire_id::ExprId;
 use core::num::NonZero;
@@ -111,12 +110,6 @@ mod written {
         },
         /// For the tokens its members hold now on a key.
         Tokens(TokenAsk<'a>),
-        /// For each member to say its own tokens again ([`TOKENS_AGAIN`]), beside no ask for those that
-        /// stand: a node of zenoh-pico answers it nothing.
-        TokensAgain {
-            /// The Interest's id.
-            id: u64,
-        },
     }
 
     /// An ask for the tokens a group's members hold on a key: the key declared under a number, the
@@ -179,7 +172,6 @@ mod written {
             let (id, kinds, key) = match *self {
                 Self::Tokens(ask) => return ask.write_wire(out),
                 Self::End { id } => return InterestOf(&interest_final(id)).write_wire(out),
-                Self::TokensAgain { id } => return InterestOf(&tokens_again(id)?).write_wire(out),
                 Self::Entities { id, keyexprs } => {
                     let entities = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
                     let kinds = if keyexprs {
@@ -421,10 +413,6 @@ mod tests {
                 ),
                 (GroupAsk::Keyexprs { id: 7 }, Vec::from([0x39, 0x07, 0x01])),
                 (GroupAsk::End { id: 7 }, Vec::from([0x19, 0x07])),
-                (
-                    GroupAsk::TokensAgain { id: 7 },
-                    Vec::from([0x59, 0x07, 0x08]),
-                ),
                 (
                     GroupAsk::Filter {
                         id: 7,

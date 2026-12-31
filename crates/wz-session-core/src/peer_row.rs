@@ -247,6 +247,12 @@ impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
             .is_ok_and(crate::extpatch::has_fragmentation_markers)
     }
 
+    /// The millisecond the peer was last heard in.
+    #[cfg(feature = "session-multicast")]
+    pub(crate) fn heard_ms(&self) -> u64 {
+        self.heard_ms.load(Ordering::Relaxed)
+    }
+
     /// The first millisecond at which [`Self::lapsed`] answers `true` as the peer was last heard,
     /// `None` for a row that holds no peer. A host holds it as the
     /// peer's lease due and reads it anew when that due comes: a receipt since only moves it later.

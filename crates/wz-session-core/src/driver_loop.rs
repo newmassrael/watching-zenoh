@@ -484,9 +484,7 @@ pub enum IterationEvent<'a, 'f> {
     /// arrival it is of. Ungated, as the others. `Copy`.
     MulticastNodeDuties(crate::member_duty::NodeDuties),
     /// The group is to be asked for what its members declared
-    /// (`crate::multicast_dispatch::MulticastDispatcher::takes_ask`), or told the end of the last ask
-    /// (`crate::multicast_dispatch::MulticastDispatcher::ends_ask`), no member owing it an answer.
-    /// Ungated, as the others. `Copy`.
+    /// (`crate::multicast_dispatch::MulticastDispatcher::takes_ask`). Ungated, as the others. `Copy`.
     MulticastAskDue,
     /// The group is to be named every key in full from here on: a member heard by a JOIN has not
     /// shown that it holds the list of keys the session names the group's by

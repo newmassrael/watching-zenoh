@@ -41,12 +41,17 @@ duties! {
     SayAsk,
     /// Each line told gone by the lease alone is told there again.
     TellHeld,
+    /// The time the node has to answer an ask is counted from now: a subscriber made one.
+    AwaitEnd,
     /// The line of the token said stands.
     StandLine,
+    /// The same, but that it may have stood before the session: only a subscriber that asks for the tokens
+    /// that stand is told.
+    StandOld,
     /// The line of the token taken back is over.
     EndLine,
     /// Each line of a token the ask covered and no word confirmed is over.
-    SweepUnsure,
+    SweepAsked,
     /// The same of the lines of its subscribers and its queryables.
     SweepRest,
     /// Each line of the life before that no word confirmed since is over.
@@ -93,6 +98,15 @@ impl Duties {
     pub const fn is_none(self) -> bool {
         self.0 == 0
     }
+
+    /// Those of a later event too, each once: what is put off to the end of a frame.
+    fn also(&mut self, later: Self) {
+        for duty in later {
+            if !self.has(duty) {
+                self.record(duty);
+            }
+        }
+    }
 }
 
 impl Iterator for Duties {
@@ -123,6 +137,13 @@ impl NodeDuties {
         sender: 0,
         duties: Duties::NONE,
     };
+
+    /// Those of a later event of the same node too, each once: what a holder that does them behind the
+    /// frame the events are of keeps.
+    pub fn also(&mut self, later: Self) {
+        self.sender = later.sender;
+        self.duties.also(later.duties);
+    }
 }
 
 #[cfg(test)]
@@ -152,5 +173,26 @@ mod tests {
             .take(DUTIES_HELD as usize)
             .collect();
         assert_eq!(told(&full), full);
+    }
+
+    #[test]
+    fn what_two_events_have_done_is_kept_once() {
+        let of = |duties: &[Duty]| {
+            let mut recorded = Duties::NONE;
+            duties.iter().for_each(|duty| recorded.record(*duty));
+            NodeDuties {
+                sender: 3,
+                duties: recorded,
+            }
+        };
+        let mut kept = NodeDuties::NONE;
+        for later in [
+            &[Duty::SweepRest][..],
+            &[],
+            &[Duty::SweepRest, Duty::SweepAsked],
+        ] {
+            kept.also(of(later));
+        }
+        assert_eq!(kept, of(&[Duty::SweepRest, Duty::SweepAsked]));
     }
 }

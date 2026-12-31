@@ -134,10 +134,11 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
     fn joined_beside(&mut self) -> Option<bool> {
         None
     }
-    /// Whether the holder heeds the tokens of the group's members since the last step, or those of more
-    /// keys ([`MulticastDispatcher::tokens_heard`]), told once.
-    fn heeds_tokens(&mut self) -> bool {
-        false
+    /// The holder heeds the tokens of the group's members since the last step, or those of more keys, and
+    /// whether it asked the group for those that stand there ([`MulticastDispatcher::tokens_heard`]). Told
+    /// once.
+    fn heeds_tokens(&mut self) -> Option<bool> {
+        None
     }
     /// Whether the group is named keys by the numbers of the session's list from here on
     /// (`crate::peer_list`), told at each step of a session that names any so, ahead of its sends.
@@ -1308,17 +1309,18 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // due under it.
         let mut events = Held::of(events);
         let now_ms = self.walk.now_ms;
-        if parts.host.heeds_tokens() {
+        if let Some(stand) = parts.host.heeds_tokens() {
             let mut from = 0;
-            while let Some((next, duties)) = table.get(events.hold()).tokens_heard(from, now_ms) {
+            while let Some((next, duties)) =
+                table.get(events.hold()).tokens_heard(from, stand, now_ms)
+            {
                 tell_duties(&mut events, duties);
                 from = next;
             }
         }
-        // The group is to be asked, behind the JOIN of this step where one left, or told the end of
-        // the last ask.
+        // The group is to be asked, behind the JOIN of this step where one left.
         let members = table.exclusive(events.hold());
-        if members.takes_ask(now_ms, own) || members.ends_ask() {
+        if members.takes_ask(now_ms, own) {
             events.event(IterationEvent::MulticastAskDue);
         }
         // A member met in the reads is answered with a JOIN at the next step, one for all of them,

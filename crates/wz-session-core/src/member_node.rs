@@ -50,9 +50,11 @@ performs! {
     settle_lines => SettleLines,
     say_ask => SayAsk,
     tell_held => TellHeld,
+    await_end => AwaitEnd,
     stand_line => StandLine,
+    stand_old => StandOld,
     end_line => EndLine,
-    sweep_unsure => SweepUnsure,
+    sweep_asked => SweepAsked,
     sweep_rest => SweepRest,
     sweep_former => SweepFormer,
     drop_lines => DropLines,
@@ -96,7 +98,8 @@ impl Instant {
 
 /// When the events of a node's time come. Its machine says which it waits for and counts its asks.
 struct Hours {
-    /// When it was asked last. Of no meaning in a beat that has made no ask.
+    /// When it was asked last, or a subscriber of the session's asked it. Of no meaning in a beat that
+    /// has made no ask.
     asked: Cell<Instant>,
     /// When the lines of a life that may be over end.
     former: Cell<Option<Instant>>,
@@ -181,7 +184,7 @@ impl MemberNode {
             match duty {
                 Duty::Came => self.here.set(true),
                 Duty::Went => self.here.set(false),
-                Duty::SayAsk => self.hours.asked.set(Instant::of(now_ms)),
+                Duty::SayAsk | Duty::AwaitEnd => self.hours.asked.set(Instant::of(now_ms)),
                 Duty::SweepFormer | Duty::DropLines => self.former_ended(),
                 _ => {}
             }
@@ -197,6 +200,18 @@ impl MemberNode {
     /// Which event of its time it waits for, and how many asks of its beat were made.
     pub fn due(&self) -> (Due, u8) {
         self.read(|policy| (policy.due(), policy.asks()))
+    }
+
+    /// The states the machine is in.
+    #[cfg(feature = "test-doors")]
+    pub fn states(&self) -> crate::group_member::GroupMemberConfiguration {
+        self.machine.borrow().get_active_states()
+    }
+
+    /// Whether lines are held that end with a life that may be over ([`Self::former_ends`]).
+    #[cfg(feature = "test-doors")]
+    pub fn doubts_former(&self) -> bool {
+        self.hours.former.get().is_some()
     }
 
     /// What the machine says of itself, by `read`.
@@ -267,6 +282,9 @@ mod tests {
                 life: MemberLife::Unknown.into(),
                 was: MemberLife::Unknown.into(),
                 far: false,
+                first: true,
+                stood: false,
+                awaited: false,
             });
         });
         assert!(met.has(Duty::Came) && node.here(), "a node met is a member");

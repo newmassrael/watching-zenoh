@@ -13,8 +13,8 @@
 use super::*;
 use crate::group_member::{
     GroupMemberAnswerEndRef, GroupMemberDueEnum as Due, GroupMemberEvent, GroupMemberMachine,
-    GroupMemberNodeFrameRef, GroupMemberNodeJoinRef, GroupMemberWordEndRef,
-    GroupMemberWordTokenRef,
+    GroupMemberNodeFrameRef, GroupMemberNodeJoinRef, GroupMemberTokensHeardRef,
+    GroupMemberWordEndRef, GroupMemberWordTokenRef,
 };
 use crate::member_duty::{Duty, NodeDuties};
 use crate::member_life::{judge_frame, judge_join, Held, Judged, MemberLife, Numbers, SaidLife};
@@ -86,8 +86,11 @@ pub struct Lapsed {
     pub duties: NodeDuties,
 }
 
-/// The end of an answer a node said, as `group_member.scxml` reads it (`answer_end_schema.scxml`).
+/// The end of an answer a node said, as `group_member.scxml` reads it (`member_answer_schema.scxml`).
 pub type AnswerEnd = GroupMemberAnswerEndRef;
+
+/// How a node said a token, as the same document reads it (`member_token_schema.scxml`).
+pub type TokenSaid = GroupMemberWordTokenRef;
 
 /// A row's number in the 16 bits a row names another by.
 fn short(row: usize) -> u16 {
@@ -191,6 +194,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn row_tagged(&self, sender: u64) -> Option<usize> {
         let seat = self.seat(self.home_tagged(sender)?)?;
         Some(usize::from(seat.last.get()))
+    }
+
+    /// When a datagram of the node of the tag `sender` came last, at whichever address: the time of the
+    /// words of the one being read.
+    pub fn heard_ms(&self, sender: u64) -> u64 {
+        let rows = (self.home_tagged(sender).into_iter()).flat_map(|home| self.rows_of(home));
+        rows.map(|(_, slot)| slot.rx.heard_ms()).max().unwrap_or(0)
     }
 
     /// How many nodes stand beside this session, each at however many addresses: a node says one end of
@@ -623,14 +633,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
         }
         let far = self.seat(home).is_some_and(|seat| seat.node.far.get());
+        let next = highest_next(&baseline, qos_next_sns.as_ref());
         let Judged { life, was } = judged;
-        met.duties = self.turn(home, now_ms, |node| {
-            node.process_node_join_with(GroupMemberNodeJoinRef {
-                life: life.into(),
-                was: was.into(),
-                far,
-            });
-        });
+        let said = GroupMemberNodeJoinRef {
+            life: life.into(),
+            was: was.into(),
+            far,
+            first: next == 0,
+            stood: self.owes_join.stood(self.config.lease_ms, now_ms),
+            awaited: self.owes_join.next.is(NextAsk::HELD),
+        };
+        met.duties = self.turn(home, now_ms, |node| node.process_node_join_with(said));
         if let Some(seat) = self.seat(home) {
             if !was_last {
                 seat.was.set(None);
@@ -656,8 +669,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 slot.list.missed();
             }
             if doubted || met.outcome == JoinOutcome::Admitted {
-                let begins = highest_next(&baseline, qos_next_sns.as_ref()) == 0;
-                slot.list.begins(begins, qos_next_sns.is_some());
+                slot.list.begins(next == 0, qos_next_sns.is_some());
             }
         }
         #[cfg(feature = "group-key-form")]
@@ -670,7 +682,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 // The frames of one no row knows of any more are read by nothing before its next JOIN.
                 self.turned_away = forgets || (self.turned_away && !self.has_room());
             }
-            let next = highest_next(&baseline, qos_next_sns.as_ref());
             if !self.owes_join.answered_by(next, now_ms) {
                 // One that comes back past its lease is no such: a lease lies between two.
                 let again = self.stands_beside(home, row) || met.left.is_some();
@@ -956,15 +967,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         Lapsed { lost, duties }
     }
 
-    /// The node of the tag `sender` said a token: `ours` where it was in answer to the last ask this session
-    /// made.
-    pub fn word_token(&self, sender: u64, ours: bool, now_ms: u64) -> NodeDuties {
-        self.given(sender, now_ms, |node| {
-            node.process_word_token_with(GroupMemberWordTokenRef { ours, heard: false });
-        })
+    /// The node of the tag `sender` said a token.
+    pub fn word_token(&self, sender: u64, said: TokenSaid, now_ms: u64) -> NodeDuties {
+        self.given(sender, now_ms, |node| node.process_word_token_with(said))
     }
 
-    /// The node of the tag `sender` took a token back.
+    /// The node of the tag `sender` took back something it declared.
     pub fn word_end(&self, sender: u64, now_ms: u64) -> NodeDuties {
         let here = sender & crate::wire_id::MET_ELSEWHERE_SINCE == 0;
         self.given(sender, now_ms, |node| {
@@ -985,7 +993,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let duties = self.given(sender, now_ms, |node| node.process_answer_end_with(end));
         #[cfg(feature = "group-key-form")]
         {
-            let whole = duties.duties.has(Duty::SweepUnsure) || duties.duties.has(Duty::SweepRest);
+            let whole = duties.duties.has(Duty::SweepAsked) || duties.duties.has(Duty::SweepRest);
             let asks = (self.key_list.as_ref()).is_some_and(|list| list.forms().asks_keys);
             let row = self.row_tagged(sender).filter(|_| whole && asks);
             if let Some(slot) = row.and_then(|row| self.peers.get(row)) {
@@ -1015,32 +1023,42 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
-    /// The session heeds the tokens of its group from now on, or those of more keys: what that has it do
-    /// of the first node past seat `from`, and the seat to go on from. `None` past the last.
-    pub fn tokens_heard(&self, from: usize, now_ms: u64) -> Option<(usize, NodeDuties)> {
-        self.gives_each(from, now_ms, GroupMemberEvent::TokensHeard, |_| true)
+    /// The session heeds the tokens of its group from now on, or those of more keys, `stand` where it
+    /// asked the group for those that stand there: what that has it do of the first node past seat `from`,
+    /// and the seat to go on from. `None` past the last.
+    pub fn tokens_heard(
+        &self,
+        from: usize,
+        stand: bool,
+        now_ms: u64,
+    ) -> Option<(usize, NodeDuties)> {
+        if stand {
+            self.owes_join.next.has(NextAsk::HELD, true);
+        }
+        let heard = GroupMemberTokensHeardRef { stand };
+        let event = |node: &mut GroupMemberMachine<Recorded>| node.process_tokens_heard_with(heard);
+        self.gives_each(from, now_ms, event, |_| true)
     }
 
     /// The group is asked at `now_ms` for what its members declare: what that is to the first node past
     /// seat `from` that is to be asked by now, and the seat to go on from. `None` past the last. Given as
     /// the ask is sure to leave, and before a word of its answers is read.
     pub fn asks_node(&self, from: usize, now_ms: u64) -> Option<(usize, NodeDuties)> {
-        self.gives_each(from, now_ms, GroupMemberEvent::AskDue, |seat| {
-            self.asks_by(seat, now_ms)
-        })
+        let event =
+            |node: &mut GroupMemberMachine<Recorded>| node.process_event(GroupMemberEvent::AskDue);
+        self.gives_each(from, now_ms, event, |seat| self.asks_by(seat, now_ms))
     }
 
     fn gives_each(
         &self,
         from: usize,
         now_ms: u64,
-        event: GroupMemberEvent,
+        event: impl FnOnce(&mut GroupMemberMachine<Recorded>),
         which: impl Fn(&NodeSeat) -> bool,
     ) -> Option<(usize, NodeDuties)> {
         let mut homes = from..self.peers.len();
         let home = homes.find(|home| self.seat(*home).is_some_and(&which))?;
-        let duties = self.give(home, now_ms, |node| node.process_event(event));
-        Some((home.saturating_add(1), duties))
+        Some((home.saturating_add(1), self.give(home, now_ms, event)))
     }
 
     /// Whether the group is to be asked at `now_ms` for what its members declare: a node is to be, the
@@ -1085,11 +1103,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Whether a node is to be asked at `now_ms` for what it declares, those the last ask was given to and
-    /// left out.
-    pub fn is_ask_due(&self, now_ms: u64) -> bool {
+    /// left out, and whether one of them for its tokens too: `None` where none is to be.
+    pub fn ask_due(&self, now_ms: u64) -> Option<bool> {
         let homes = 0..self.peers.len();
-        let mut seats = homes.filter_map(|home| self.seat(home));
-        seats.any(|seat| self.asks_by(seat, now_ms))
+        let seats = homes.filter_map(|home| self.seat(home));
+        let mut asked = seats.filter(|seat| self.asks_by(seat, now_ms));
+        let tokens = |seat: &NodeSeat| seat.node.read(|policy| policy.tokens());
+        asked.next().map(|first| tokens(first) || asked.any(tokens))
     }
 
     /// The group is to be asked, after the pause since the last ask: a node is to be, or the ask that was
@@ -1100,27 +1120,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// The group was asked, each node that was to be having been given so.
     pub fn note_asked(&self, now_ms: u64) {
-        let next = &self.owes_join.next;
-        next.has(NextAsk::WANTED, self.is_ask_due(now_ms));
-        next.has(NextAsk::OUT, true);
+        let more = self.ask_due(now_ms).is_some();
+        self.owes_join.next.has(NextAsk::WANTED, more);
     }
 
-    /// Whether the last ask is answered by every node it waits for, and its end is not told: the host
-    /// tells it ([`Self::note_ask_ended`]).
-    pub fn ends_ask(&self) -> bool {
-        let homes = 0..self.peers.len();
-        let mut seats = homes.filter_map(|home| self.seat(home));
-        self.asking() && !seats.any(|seat| seat.node.due().0 == Due::Window)
-    }
-
-    /// Whether the group was asked and told no end of it yet.
-    pub fn asking(&self) -> bool {
-        self.owes_join.next.is(NextAsk::OUT)
-    }
-
-    /// The group was told the end of the last ask.
-    pub fn note_ask_ended(&self) {
-        self.owes_join.next.has(NextAsk::OUT, false);
+    /// The word of the asks the session makes its group, for that same test.
+    #[cfg(feature = "test-doors")]
+    pub fn asked_read(&self) -> u8 {
+        self.owes_join.next.0.load(Ordering::Relaxed)
     }
 
     /// What each row of the table holds of its address and its node: what a test over this crate tells
@@ -1135,6 +1142,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             };
             let node = self.seat_of(row).map(|seat| &seat.node);
             let due = node.map_or((Due::None, 0), MemberNode::due);
+            let states = node.into_iter().flat_map(MemberNode::states);
             RowRead {
                 src: slot.src,
                 zid: slot.rx.zid().copied(),
@@ -1144,6 +1152,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 here: node.is_some_and(MemberNode::here),
                 due: due.0,
                 asks: due.1,
+                states: states.fold(0, |held, state| held | 1 << state as u8),
+                former: node.is_some_and(MemberNode::doubts_former),
                 stated: slot.rx.noted().into(),
                 next: (0..=u8::MAX.into()).find(admits).filter(|_| slot.stands()),
             }
@@ -1169,6 +1179,7 @@ mod tests {
     };
     use super::*;
     use crate::sn::RxAdmit;
+    use std::vec;
     use std::vec::Vec;
 
     const LEASE_MS: u64 = 8_000;
@@ -1179,6 +1190,7 @@ mod tests {
         alone: false,
         rest: false,
         again: true,
+        held: false,
     };
 
     type Table<const N: usize> = MulticastDispatcher<N>;
@@ -1230,19 +1242,179 @@ mod tests {
     fn stands<const N: usize>() -> Table<N> {
         let mut d = table::<N>();
         let met = joins(&mut d, (ZID_A, SRC_A), None, 0, 1_000);
-        assert_eq!(told(met.duties), [Duty::Came, Duty::DoubtLife]);
+        assert_eq!(told(met.duties), [Duty::Came]);
         let first = says(&mut d, SRC_A, 0, 1_000);
         assert_eq!(first.judged.verdict(), Some(RxAdmit::Accept));
         assert!(told(first.duties).is_empty());
         d
     }
 
-    /// A node met is asked behind the JOIN it is owed, once, and the ask ends as the node's answer
-    /// does. Turned red by an ask ahead of that JOIN (`MulticastDispatcher::takes_ask`), or by an end
-    /// told while a node still has its time to answer (`MulticastDispatcher::ends_ask`).
+    /// The same whose frame 1 was lost.
+    fn stands_unheard<const N: usize>() -> Table<N> {
+        let mut d = stands::<N>();
+        let gap = says(&mut d, SRC_A, 2, 1_000);
+        assert_eq!(gap.judged.verdict(), Some(RxAdmit::Gap { missing: 1 }));
+        assert_eq!(told(gap.duties), [Duty::LinesUnsure]);
+        d
+    }
+
+    /// A node met first is asked for what it declares only where it said something that no row heard: one
+    /// that states another number than the first. Of one that may have been there before the session it is
+    /// not asked for its tokens, which may have stood too. Turned red by a node of the first number that
+    /// is asked, or by one that was there taken for one that joined (`JoinDebt::stood`).
     #[test]
-    fn a_node_met_is_asked_behind_its_join_until_it_answered() {
-        let mut d = stands::<2>();
+    fn a_node_met_first_is_asked_where_it_spoke_unheard() {
+        const OPENED_MS: u64 = 1_000;
+        let (stood_ms, late_ms) = (OPENED_MS + LEASE_MS, OPENED_MS + LEASE_MS + 1);
+        for (next, now_ms, duties, asked) in [
+            (0, stood_ms, vec![], None),
+            (0, late_ms, vec![], None),
+            (3, stood_ms, vec![], Some(false)),
+            (3, late_ms, vec![Duty::LinesUnsure], Some(true)),
+        ] {
+            let mut d = table::<2>();
+            d.note_joined(OPENED_MS, true);
+            let met = joins(&mut d, (ZID_A, SRC_A), None, next, now_ms);
+            let told = told(met.duties);
+            let (came, rest) = told.split_first().expect("a member");
+            assert_eq!(*came, Duty::Came);
+            assert_eq!(rest, duties, "{next} at {now_ms}");
+            assert_eq!(d.ask_due(now_ms), asked, "{next} at {now_ms}");
+        }
+    }
+
+    /// The end of an answer to an ask for what is not a token.
+    const REST: AnswerEnd = AnswerEnd {
+        again: false,
+        rest: true,
+        alone: true,
+        ..WHOLE
+    };
+    /// The end of an answer to a subscriber that asked for the tokens that stand.
+    const HELD: AnswerEnd = AnswerEnd {
+        ours: false,
+        again: false,
+        held: true,
+        ..WHOLE
+    };
+
+    /// A node that was there before the session is asked as it is met, for its tokens too where a
+    /// subscriber asked for those that stand before that: no answer that began ahead of its JOIN was
+    /// heard whole. Turned red by an end of such an answer read as the node's
+    /// (`GroupMemberNodeJoinRef::awaited`).
+    #[test]
+    fn a_node_that_was_there_is_asked_as_it_is_met() {
+        for stand in [false, true] {
+            let mut d = table::<2>();
+            d.note_joined(1_000, true);
+            assert!(d.tokens_heard(0, stand, 1_000).is_none(), "nobody yet");
+            let met = joins(&mut d, (ZID_A, SRC_A), None, 3, 1_000);
+            assert_eq!(told(met.duties), [Duty::Came]);
+            let tag = d.sender_at(0);
+            assert!(d.answer_end(tag, HELD, 1_000).duties.is_none());
+            assert_eq!(d.ask_due(1_000), Some(stand), "that end says nothing");
+            let (_, asks) = d.asks_node(0, 1_000).expect("the node");
+            assert_eq!(told(asks), [Duty::SayAsk]);
+            let (end, swept) = if stand {
+                (WHOLE, Duty::SweepAsked)
+            } else {
+                (REST, Duty::SweepRest)
+            };
+            assert_eq!(told(d.answer_end(tag, end, 1_000)), [swept]);
+            assert_eq!(d.ask_due(1_000 + LEASE_MS), None, "answered");
+        }
+    }
+
+    /// A node met owes two ends: of the answer to the session's ask, and of the one to a subscriber that
+    /// asked since for the tokens that stand. It is asked again once the time for either is over, and for
+    /// its tokens where the second is. Turned red by an end that is read past (`AnswerEnd::held`), or by a
+    /// node asked for its tokens for a subscriber that asked for none.
+    #[test]
+    fn a_node_is_asked_again_for_the_end_that_is_lost() {
+        for stand in [false, true] {
+            for (rest, held) in [(false, false), (false, true), (true, false), (true, true)] {
+                let mut d = table::<2>();
+                d.note_joined(1_000, true);
+                let _ = joins(&mut d, (ZID_A, SRC_A), None, 3, 1_000);
+                let tag = d.sender_at(0);
+                let (_, asks) = d.asks_node(0, 1_000).expect("the node");
+                assert_eq!(told(asks), [Duty::SayAsk]);
+                let (_, heard) = d.tokens_heard(0, stand, 1_000).expect("the node");
+                assert!(heard.duties.is_none());
+                if held {
+                    assert!(d.answer_end(tag, HELD, 1_000).duties.is_none());
+                }
+                let owed = stand && !held;
+                if rest {
+                    let waits: &[Duty] = if owed {
+                        &[Duty::SweepRest, Duty::AwaitEnd]
+                    } else {
+                        &[Duty::SweepRest]
+                    };
+                    assert_eq!(told(d.answer_end(tag, REST, 1_000)), waits);
+                }
+                let over_ms = 1_000 + LEASE_MS / BEATS_OF_LEASE;
+                assert_eq!(d.ask_due(over_ms - 1), None, "it has its time to answer");
+                assert!(walks(&mut d, over_ms).iter().all(|(lost, _)| !lost));
+                let asked = (owed || !rest).then_some(owed);
+                assert_eq!(d.ask_due(over_ms), asked, "{stand} {rest} {held}");
+            }
+        }
+    }
+
+    /// The end of an answer to a subscriber does not say which it is for, so of two that asked, neither
+    /// answered yet, the node is asked by the session, whose ask is for the tokens on every key. Turned
+    /// red by the end of the first's answer taken for the second's (`AnswerEnd::held`).
+    #[test]
+    fn a_node_that_owes_two_subscribers_is_asked_for_both() {
+        for second in [false, true] {
+            let mut d = table::<2>();
+            d.note_joined(1_000, true);
+            let _ = joins(&mut d, (ZID_A, SRC_A), None, 3, 1_000);
+            let tag = d.sender_at(0);
+            assert!(d.asks_node(0, 1_000).is_some());
+            assert_eq!(told(d.answer_end(tag, REST, 1_000)), [Duty::SweepRest]);
+            let (_, first) = d.tokens_heard(0, true, 1_000).expect("the node");
+            assert_eq!(told(first), [Duty::AwaitEnd]);
+            if second {
+                let (_, heard) = d.tokens_heard(0, true, 1_000).expect("the node");
+                assert!(heard.duties.is_none());
+            }
+            let _ = d.answer_end(tag, HELD, 1_000);
+            let over_ms = 1_000 + LEASE_MS / BEATS_OF_LEASE;
+            let _ = walks(&mut d, over_ms);
+            assert_eq!(d.ask_due(over_ms), second.then_some(true));
+        }
+    }
+
+    /// A token a node that was there before the session says in an answer may have stood before it, and is
+    /// told so till a word of the node's may have gone unheard; one it says unasked is news. Turned red by
+    /// the one told as the other (`TokenSaid::asked`).
+    #[test]
+    fn a_token_that_may_have_stood_before_the_session_is_told_so() {
+        let said = |asked| TokenSaid { ours: false, asked };
+        let mut d = table::<2>();
+        d.note_joined(1_000, true);
+        let _ = joins(&mut d, (ZID_A, SRC_A), None, 3, 1_000);
+        let tag = d.sender_at(0);
+        assert_eq!(told(d.word_token(tag, said(true), 1_000)), [Duty::StandOld]);
+        assert_eq!(
+            told(d.word_token(tag, said(false), 1_000)),
+            [Duty::StandLine]
+        );
+        assert_eq!(told(d.word_unread(tag, 1_000)), [Duty::LinesUnsure]);
+        assert_eq!(
+            told(d.word_token(tag, said(true), 1_000)),
+            [Duty::StandLine]
+        );
+    }
+
+    /// A node a word of was lost is asked behind the JOIN it is owed, once, and the ask ends as the node's
+    /// answer does. Turned red by an ask ahead of that JOIN (`MulticastDispatcher::takes_ask`), or by one of a
+    /// node that has its time to answer yet or answered (`MulticastDispatcher::ask_due`).
+    #[test]
+    fn a_node_unheard_is_asked_behind_its_join_until_it_answered() {
+        let mut d = stands_unheard::<2>();
         let (tag, own) = (d.sender_at(0), ZID_B);
         assert!(!d.takes_ask(1_000, &own), "its JOIN is owed yet");
         assert!(d.take_owed_join());
@@ -1251,19 +1423,23 @@ mod tests {
         let asked_ms = asked_ms.expect("within a lease");
         let (next, duties) = d.asks_node(0, asked_ms).expect("the node is to be asked");
         assert_eq!(duties.sender, tag);
-        assert_eq!(told(duties), [Duty::LinesUnsure, Duty::SayAsk]);
+        assert_eq!(told(duties), [Duty::SayAsk]);
         assert!(d.asks_node(next, asked_ms).is_none(), "the only node");
         d.note_asked(asked_ms);
         assert!(!d.takes_ask(asked_ms, &own), "asked just now");
-        assert!(d.asking() && !d.ends_ask(), "it has its time to answer");
+        let answers_ms = asked_ms + LEASE_MS / BEATS_OF_LEASE;
+        assert_eq!(d.first_lapse_ms(), answers_ms, "it has its time to answer");
 
-        let token = d.word_token(tag, true, asked_ms);
+        let said = TokenSaid {
+            ours: true,
+            asked: true,
+        };
+        let token = d.word_token(tag, said, asked_ms);
         assert_eq!(told(token), [Duty::StandLine]);
         let end = d.answer_end(tag, WHOLE, asked_ms);
-        assert_eq!(told(end), [Duty::SweepUnsure]);
-        assert!(d.ends_ask(), "every node answered");
-        d.note_ask_ended();
-        assert!(!d.asking() && !d.ends_ask(), "told once");
+        assert_eq!(told(end), [Duty::SweepAsked]);
+        let mut later = asked_ms..asked_ms + LEASE_MS;
+        assert!(!later.any(|now_ms| d.takes_ask(now_ms, &own)), "answered");
     }
 
     /// A node that does not answer is asked again a part of its lease later, for which the table is
@@ -1271,7 +1447,7 @@ mod tests {
     /// (`MulticastDispatcher::wakes_for`).
     #[test]
     fn a_node_that_does_not_answer_wakes_the_walk_that_has_it_asked_again() {
-        let mut d = stands::<2>();
+        let mut d = stands_unheard::<2>();
         d.note_joined(1_000, true);
         let own = ZID_B;
         let asks = |d: &mut Table<2>, from_ms: u64| {
@@ -1301,7 +1477,7 @@ mod tests {
     /// (`MulticastDispatcher::judge_head`).
     #[test]
     fn a_node_that_loses_all_the_while_is_asked_ever_further_apart() {
-        let mut d = stands::<2>();
+        let mut d = stands_unheard::<2>();
         d.note_joined(1_000, true);
         let (tag, own) = (d.sender_at(0), ZID_B);
         let answered = |d: &mut Table<2>, from_ms: u64| {
@@ -1310,19 +1486,15 @@ mod tests {
             let asked_ms = asked_ms.expect("the node is to be asked");
             assert!(d.asks_node(0, asked_ms).is_some());
             d.note_asked(asked_ms);
-            assert_eq!(
-                told(d.answer_end(tag, WHOLE, asked_ms)),
-                [Duty::SweepUnsure]
-            );
-            d.note_ask_ended();
+            assert_eq!(told(d.answer_end(tag, WHOLE, asked_ms)), [Duty::SweepAsked]);
             asked_ms
         };
         let mut last_ms = answered(&mut d, 1_000);
-        let met = joins(&mut d, (ZID_A, SRC_A), None, 1, last_ms);
+        let met = joins(&mut d, (ZID_A, SRC_A), None, 3, last_ms);
         assert!(told(met.duties).is_empty());
         assert!(!d.takes_ask(last_ms, &own), "CONTROL: nothing was lost");
         let mut apart = Vec::new();
-        for nth in 1..=6 {
+        for nth in 2..=7 {
             let judged = says(&mut d, SRC_A, 2 * nth, last_ms).judged;
             assert_eq!(judged.verdict(), Some(RxAdmit::Gap { missing: 1 }));
             let asked_ms = answered(&mut d, last_ms);
@@ -1356,15 +1528,17 @@ mod tests {
             d.note_asked(now_ms);
             true
         };
-        assert!(asks(&mut d), "CONTROL: a node met is asked");
-        let _ = d.word_unread(tag, 1_000);
+        assert!(!asks(&mut d), "CONTROL: a node heard whole is not");
+        let _ = d.word_unread(tag, 10_000);
+        assert!(asks(&mut d));
+        let _ = d.word_unread(tag, 10_000);
         assert!(
-            d.answer_end(tag, WHOLE, 1_000).duties.is_none(),
+            d.answer_end(tag, WHOLE, 10_000).duties.is_none(),
             "no whole answer"
         );
         assert!(asks(&mut d), "asked for the rest");
-        let whole = d.answer_end(tag, WHOLE, 2_000);
-        assert_eq!(told(whole), [Duty::SweepUnsure], "CONTROL: a whole one");
+        let whole = d.answer_end(tag, WHOLE, 11_000);
+        assert_eq!(told(whole), [Duty::SweepAsked], "CONTROL: a whole one");
         assert!(!asks(&mut d), "CONTROL: nothing is unread");
         let _ = d.word_unread(tag, 20_000);
         assert!(asks(&mut d));
@@ -1381,7 +1555,7 @@ mod tests {
         let tag = d.sender_at(0);
         let elsewhere = joins(&mut d, (ZID_A, SRC_B), None, 1, 1_000);
         assert_eq!(elsewhere.outcome, JoinOutcome::Admitted);
-        assert_eq!(told(elsewhere.duties), [Duty::DoubtLife]);
+        assert_eq!(told(elsewhere.duties), [Duty::DoubtLife, Duty::LinesUnsure]);
         assert_eq!((d.active_peers(), d.members_met()), (2, 1));
         assert_eq!((d.sender_at(0), d.sender_at(1)), (tag, tag));
         assert_eq!(d.row_tagged(tag), Some(1), "met there last");
@@ -1474,7 +1648,7 @@ mod tests {
         let mut d = table::<2>();
         let a = (ZID_A, SRC_A);
         let met = joins(&mut d, a, Some((7, 0)), 0, 1_000);
-        assert_eq!(told(met.duties), [Duty::Came, Duty::DoubtLife]);
+        assert_eq!(told(met.duties), [Duty::Came]);
         let other = joins(&mut d, a, Some((8, 0)), 0, 1_100);
         assert_eq!(told(other.duties), [Duty::EndLife]);
         let late = joins(&mut d, a, Some((7, 0)), 0, 1_200);
@@ -1529,7 +1703,7 @@ mod tests {
         let left = met.left.map(|lost| (lost.reason, lost.sender));
         assert_eq!(left, Some((MulticastPeerLostReason::Replaced, tag)));
         assert!(told(met.gone).is_empty() && told(met.taken).is_empty());
-        assert_eq!(told(met.duties), [Duty::DoubtLife]);
+        assert_eq!(told(met.duties), [Duty::DoubtLife, Duty::LinesUnsure]);
         assert_eq!((d.active_peers(), d.sender_at(0)), (1, tag));
         let other = joins(&mut d, (ZID_B, SRC_A), None, 0, 2_000);
         let full = JoinOutcome::Refused(JoinRefuse::PeerTableFull);
@@ -1550,7 +1724,7 @@ mod tests {
             (met.taken.sender, told(met.taken)),
             (tag, [Duty::DropLines].into())
         );
-        assert_eq!(told(met.duties), [Duty::Came, Duty::DoubtLife]);
+        assert_eq!(told(met.duties), [Duty::Came]);
         assert_eq!(
             says(&mut d, SRC_A, 1, 10_000).judged,
             HeadIngest::UnknownPeer

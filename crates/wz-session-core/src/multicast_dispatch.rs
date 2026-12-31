@@ -131,7 +131,7 @@ use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicU8, Ordering};
 
 mod nodes;
-pub use nodes::{AnswerEnd, HeadMet, Lapsed};
+pub use nodes::{AnswerEnd, HeadMet, Lapsed, TokenSaid};
 use nodes::{Departs, Ear, NodeSeat};
 
 // The bits [`Untold`] holds are set and cleared by a read-modify-write, which a core with no
@@ -664,10 +664,22 @@ pub struct RowRead {
     /// The event of its time the node waits for, and how many asks of its beat were made.
     pub due: crate::group_member::GroupMemberDueEnum,
     pub asks: u8,
+    /// The states its machine is in, a bit each by the number of the state.
+    pub states: u16,
+    /// Lines are held of a life of its that may be over.
+    pub former: bool,
     /// The next number of its reliable channel the last JOIN from there stated.
     pub stated: u64,
     /// The next number the row waits for on it, of the first byte's; `None` where no member stands.
     pub next: Option<u64>,
+}
+
+#[cfg(feature = "test-doors")]
+impl RowRead {
+    /// Whether the node's machine is in `state`.
+    pub fn is_in(&self, state: crate::group_member::GroupMemberState) -> bool {
+        self.states & 1 << state as u8 != 0
+    }
 }
 
 /// The next number of the DEFAULT conduit's reliable channel a JOIN states: its own, or that
@@ -822,8 +834,8 @@ impl NextAsk {
     const WANTED: u8 = 1;
     /// When it leaves is drawn.
     const SET: u8 = 1 << 1;
-    /// One left whose end the group was not told.
-    const OUT: u8 = 1 << 2;
+    /// A subscriber asked the group for the tokens that stand since the session joined.
+    const HELD: u8 = 1 << 2;
     /// One made soon after another, in the bits of how many were.
     const MADE: u8 = 1 << 4;
     const MADES: u8 = 0b111 << 4;
@@ -912,9 +924,8 @@ struct JoinDebt {
     next: NextAsk,
     /// [`JOIN_AGAIN_MS`] after the last JOIN that answered; 0 before that.
     from_ms: u64,
-    /// Until when a member that stood as this session joined answers the JOIN it opened with
-    /// ([`Self::answered_by`]), 0 before that left.
-    opening_ms: u64,
+    /// When the JOIN this session opened with left: 0 before it did.
+    opened_ms: u64,
 }
 
 // The debt's own bytes and the asks fill one word ahead of its two instants.
@@ -943,7 +954,7 @@ impl JoinDebt {
             soon_left: JOIN_SOON_MOST,
             next: NextAsk::none(),
             from_ms: 0,
-            opening_ms: 0,
+            opened_ms: 0,
         }
     }
 
@@ -954,7 +965,16 @@ impl JoinDebt {
     /// past the few a node sends as it opens tells nothing.
     fn answered_by(&self, next: u64, now_ms: u64) -> bool {
         const AS_IT_OPENS: u64 = 1_024;
-        now_ms < self.opening_ms && (1..AS_IT_OPENS).contains(&next)
+        // One that stood answers no later than its own interval, and its JOIN takes a while more.
+        let answers =
+            self.opened_ms != 0 && now_ms < self.opened_ms.saturating_add(2 * JOIN_APART_MS);
+        answers && (1..AS_IT_OPENS).contains(&next)
+    }
+
+    /// Whether a member met at `now_ms` may have been there before this session, by whose `lease_ms`
+    /// each that was has said a JOIN.
+    fn stood(&self, lease_ms: u64, now_ms: u64) -> bool {
+        self.opened_ms == 0 || now_ms <= self.opened_ms.saturating_add(lease_ms)
     }
 
     /// When a debt that waits leaves.
@@ -1030,9 +1050,8 @@ impl JoinDebt {
             (false, true) => Self::NOW,
             (false, false) => Self::LATER,
         };
-        if self.opening_ms == 0 {
-            // One that stood answers no later than its own interval, and its JOIN takes a while more.
-            self.opening_ms = now_ms.saturating_add(2 * JOIN_APART_MS);
+        if self.opened_ms == 0 {
+            self.opened_ms = now_ms.max(1);
         }
     }
 }

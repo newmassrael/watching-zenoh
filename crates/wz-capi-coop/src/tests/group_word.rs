@@ -21,6 +21,7 @@ use wz_capi_port::{ListenerAsk, LivelinessSink, SessionDrive, WireKey};
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare::remote::NAMELESS;
 use wz_session_core::frame_encode::encode_frame_with_declare;
+use wz_session_core::group_member::GroupMemberState as State;
 use wz_session_core::interest_build::interest_body;
 use wz_session_core::join_decode::read_join;
 use wz_session_core::keyexpr_match::keyexpr_intersects;
@@ -66,6 +67,17 @@ fn at_and_node(row: &RowRead) -> (Option<usize>, Option<usize>) {
     let at = port.and_then(|port| AT.iter().position(|at| at.ends_with(&port)));
     let node = row.zid.map(|zid| usize::from(zid.as_slice()[0] - FIRST));
     (at, node)
+}
+
+/// Whether the session asks the row's node for what it declares, or waits for its answer.
+fn waits(row: &RowRead) -> bool {
+    let asks = [State::Awaited, State::ToAsk, State::Waiting];
+    asks.into_iter().any(|state| row.is_in(state))
+}
+
+/// Whether the session cannot say if the row's node stands in the life it knew.
+fn doubted(row: &RowRead) -> bool {
+    row.is_in(State::Doubt) || row.former
 }
 
 /// What happens in the group.
@@ -517,7 +529,7 @@ impl Group {
         for (at, node) in self.nodes.iter_mut().enumerate() {
             if rows
                 .iter()
-                .all(|row| at_and_node(row).1 != Some(at) || !row.taken)
+                .all(|row| at_and_node(row).1 != Some(at) || row.is_in(State::None))
             {
                 node.heard.clear();
             }
@@ -546,12 +558,12 @@ impl Group {
                 continue;
             }
             let row = &read.rows[(held.id >> 32) as usize - 1];
-            if !row.waits && !row.doubted {
+            if !waits(row) && !doubted(row) {
                 return Err("held of a node under no name it gave and not asked for".to_owned());
             }
             let key = KEYS.iter().position(|key| *key == held.key).unwrap();
             let since = self.unnamed[key].unwrap_or(self.now_ms);
-            if self.now_ms - since > 2 * ANSWERS_IN_MS && !row.doubted {
+            if self.now_ms - since > 2 * ANSWERS_IN_MS && !doubted(row) {
                 return Err("held under no name past the time to answer".to_owned());
             }
             unnamed[key] = Some(since);
@@ -730,19 +742,19 @@ impl Group {
     fn is_doubted(&self, node: usize) -> bool {
         let rows = self.session.group_read().rows;
         rows.iter()
-            .any(|row| at_and_node(row).1 == Some(node) && row.doubted)
+            .any(|row| at_and_node(row).1 == Some(node) && doubted(row))
     }
 
     /// Whether the session still waits for what a node that stands declared.
     fn owes(&self) -> bool {
-        self.session.group_read().rows.iter().any(|row| row.waits)
+        self.session.group_read().rows.iter().any(waits)
     }
 
     /// [`Self::owes`] of a node at the address it stands at.
     fn owes_one_that_stands(&self) -> bool {
         self.session.group_read().rows.iter().any(|row| {
             let (at, node) = at_and_node(row);
-            row.waits && at.is_some() && node.is_some_and(|node| self.nodes[node].at == at)
+            waits(row) && at.is_some() && node.is_some_and(|node| self.nodes[node].at == at)
         })
     }
 
@@ -793,8 +805,7 @@ impl Group {
                     None => (next.min(1), row.stated.min(1)),
                 };
                 let whose = whose.map(|node| nodes[node]);
-                let debt = (row.taken, row.step, row.why, row.beats);
-                let debt = (debt, row.doubted, row.tokens, row.last);
+                let debt = (row.states, row.asks, row.former, row.last);
                 (at.map(|at| ats[at]), whose, debt, ahead)
             })
             .collect();
