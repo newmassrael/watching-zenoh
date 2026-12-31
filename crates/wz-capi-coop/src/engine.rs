@@ -27291,7 +27291,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The links that had no room for the request and are asked it no more, counted once it is
             // known whether anyone took it.
             #[cfg(all(wz_counts_refused, wz_request_waits))]
-            let mut full = notes.full();
+            let full = notes.full();
+            #[cfg(all(wz_counts_refused, wz_request_waits, wz_asks_again))]
+            let mut full = full;
             // Each group in a round of its own, its row's send place taken first and then the session, as
             // every send on the row takes them. A get addressed to one node falls back to the groups that
             // hold it only where no link took it: a link that reaches the node is its one leg.
