@@ -7172,11 +7172,12 @@ mod alive {
         const NUMBER: u16 = 40;
         /// Past the lease of [`member_config`].
         const PAST_LEASE_MS: u64 = 11_000;
+        /// What was lost of it as it was silent past its lease.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         enum Lost {
-            PastALeaseAlone,
-            PastALeaseAndAGap,
-            PastALeaseAndAnew,
+            Nothing,
+            Number,
+            Life,
         }
         /// What the node beside the member said.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7193,23 +7194,19 @@ mod alive {
         let holds =
             |id, number, key| fx::declare_envelope_decl_token(fx::decl_token(id, number, key));
         let turn_ms = 4 * crate::tests::group_stack::TURN_MS;
-        let cases = [
-            Lost::PastALeaseAlone,
-            Lost::PastALeaseAndAGap,
-            Lost::PastALeaseAndAnew,
-        ]
-        .into_iter()
-        .flat_map(|lost| {
-            [
-                Other::Absent,
-                Other::Nothing,
-                Other::HoldsByNumber,
-                Other::Numbers,
-                Other::TookItBack,
-                Other::Spells,
-            ]
-            .map(|other| (lost, other))
-        });
+        let cases = [Lost::Nothing, Lost::Number, Lost::Life]
+            .into_iter()
+            .flat_map(|lost| {
+                [
+                    Other::Absent,
+                    Other::Nothing,
+                    Other::HoldsByNumber,
+                    Other::Numbers,
+                    Other::TookItBack,
+                    Other::Spells,
+                ]
+                .map(|other| (lost, other))
+            });
         let cases: Vec<_> = cases.collect();
         each_seed(|seed| {
             for (lost, other) in cases.iter().copied() {
@@ -7256,13 +7253,13 @@ mod alive {
                 let asked = asks_of(&network, 1, true).len();
 
                 let next = match lost {
-                    Lost::PastALeaseAlone => 1,
-                    Lost::PastALeaseAndAGap => 2,
-                    Lost::PastALeaseAndAnew => 0,
+                    Lost::Nothing => 1,
+                    Lost::Number => 2,
+                    Lost::Life => 0,
                 };
                 hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
-                let goes_on = lost != Lost::PastALeaseAndAnew;
-                let misses = lost == Lost::PastALeaseAndAGap;
+                let goes_on = lost != Lost::Life;
+                let misses = lost == Lost::Number;
                 // A key said by a number of no key heard is a word unread, which asks as a loss does.
                 let unread = matches!(
                     other,

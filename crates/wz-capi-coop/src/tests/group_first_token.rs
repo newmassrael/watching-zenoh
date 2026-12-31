@@ -181,7 +181,7 @@ impl Group {
     /// Time passes for `ms`, each node up saying its JOINs and answering what it is asked.
     fn passes(&mut self, ms: u64) {
         for _ in 0..ms / STEP_MS {
-            if self.now_ms % BEAT_MS == 0 {
+            if self.now_ms.is_multiple_of(BEAT_MS) {
                 for at in 0..self.nodes.len() {
                     self.joins(at);
                 }
