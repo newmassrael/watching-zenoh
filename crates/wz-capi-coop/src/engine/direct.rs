@@ -2846,20 +2846,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// to its end (`Self::heard_returned`), and the last ask ended at one once none is owed. Behind the JOIN its arrival is
     /// answered with (`Self::answer_arrival`), which the member admits this session by where it
     /// had let go of it too; under the row's send place and then the session's lock, as a member's
-    /// Interest is answered (`Self::answer_member`).
+    /// Interest is answered (`Self::answer_member`). The end of the last ask goes to no member, so it
+    /// is noted under the step's hold, which waits behind no sender.
     // Out of line: a return is never a record's path.
     #[cfg(feature = "group")]
     #[inline(never)]
     fn ask_returned(&mut self) {
-        let Some(take) = self.group.as_ref().map(|group| group.notes.ask_take()) else {
+        #[cfg(feature = "threads")]
+        self.hold();
+        let Some(group) = &self.group else {
             return;
         };
+        if group.notes.end_ask() {
+            return;
+        }
         // Until the JOIN it is owed leaves, the member may take nothing of this session.
-        if let Some(group) = &self.group {
-            if take == super::group::PlaceTake::Read && group.notes.awaits_join() {
-                group.notes.await_join(super::group::AWAITS_OWN_ASK);
-                return;
-            }
+        if group.notes.awaits_join() {
+            group.notes.await_join(super::group::AWAITS_OWN_ASK);
+            return;
         }
         #[cfg(feature = "threads")]
         self.let_go();
@@ -2869,8 +2873,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let at = self.records.face.at();
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
-        let _lent = group.notes.lend_row(
-            take,
+        let _lent = group.notes.read_row(
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(mut held) = session.live() {
@@ -2879,7 +2882,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             }),
         );
         #[cfg(wz_read_leaves)]
-        if !_lent && take == super::group::PlaceTake::Read {
+        if !_lent {
             group.notes.leave_own_ask();
         }
     }
