@@ -306,8 +306,8 @@ impl ReplyMarshal {
     /// no payload, and an error's payload and encoding.
     const fn sample_of<'v>(view: &ReplyRef<'v>) -> SampleRef<'v> {
         let payload = flat_of(view.payload);
-        let (payload, kind) = match view.kind {
-            ReplyKind::Del => (&[][..], wz_session_core::sample::SampleKind::Del),
+        let (payload, kind): (&[u8], _) = match view.kind {
+            ReplyKind::Del => (&[], wz_session_core::sample::SampleKind::Del),
             // Only Put and Del reach `z_reply_ok`; an error's sample is read for its payload and
             // encoding alone, the C side gating on `z_reply_is_ok` first.
             ReplyKind::Put | ReplyKind::Err => (payload, wz_session_core::sample::SampleKind::Put),
