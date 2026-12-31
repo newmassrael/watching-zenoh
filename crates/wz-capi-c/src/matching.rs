@@ -23,21 +23,20 @@
 //! an owned [`z_owned_matching_listener_t`], its undeclare, and the two polls
 //! ([`z_publisher_get_matching_status`] / [`z_querier_get_matching_status`]).
 //!
-//! Retiring the listener when its publisher drops is `MatchingHolds`'s drop, which the publisher
-//! state owns, and an owned one's is its handle's: both retract by the one holder of a declaration
-//! (`crate::declared::Declared`).
+//! A background listener goes with the write filter it is declared on, the publisher's own or the one
+//! the publisher keeps for its matching (`MatchingFilter`), and an owned one with its handle: each
+//! handle retracts by the one holder of a declaration (`crate::declared::Declared`).
 
 use std::ffi::c_void;
 use std::sync::Arc;
 
 use wz_capi_port::MatchId;
-use wz_host_sync::Mutex;
-use wz_session_core::bounded::{push_heap_row, CapacityFull};
+use wz_host_sync::OnceLock;
 
 use crate::abi::{z_closure_drop_callback_t, z_loaned_publisher_t};
 use crate::declared::{Declared, Row};
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
-use crate::result::{ZResult, Z_EGENERIC, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
+use crate::result::{ZResult, Z_EGENERIC, Z_ENULL, Z_OK};
 use crate::session::Engine;
 
 /// zenoh-c `z_matching_status_t` (`zenoh_commons.h:511-516`) — one `bool`.
@@ -205,14 +204,22 @@ pub(crate) type CMatchClosure = FfiClosure<z_closure_matching_status_callback_t>
 // mutex across the C call, so `call` is never re-entered on one context, and `drop` runs through
 // the single owner the registry keeps.
 
-/// The matching listeners declared in the background on one entity, retired with it: a publisher or
-/// a querier keeps every one it was given, as zenoh's keeps the set of them
-/// (`zenoh/src/api/publisher.rs` @ `pub(crate) matching_listeners: Arc<Mutex<HashSet<Id>>>,`). An
-/// entity given none holds no memory for them.
-///
-/// Behind a `Mutex`, as the C side declares a listener through a shared loan of the entity, from any
-/// thread.
-pub(crate) struct MatchingHolds(Mutex<Vec<MatchTarget>>);
+/// The write filter the background matching listeners of one entity are declared on where the
+/// entity's own does not answer its matching ([`MatchSubject::answering_filter`]): one for all of
+/// them, declared with the first and undeclared with the entity, which ends them. The engine keeps
+/// the listeners, every one the entity was given, as zenoh's entity keeps the set of its own
+/// (`zenoh/src/api/publisher.rs` @ `pub(crate) matching_listeners: Arc<Mutex<HashSet<Id>>>,`).
+pub(crate) struct MatchingFilter(OnceLock<Declared<FilterRow>>);
+
+/// A write filter, by its id on the engine.
+#[derive(Clone, Copy)]
+struct FilterRow(wz_capi_port::FilterId);
+
+impl Row for FilterRow {
+    fn retract(self, engine: &Engine) {
+        wz_capi_port::SessionApi::undeclare_write_filter(engine, self.0);
+    }
+}
 
 /// What a matching listener is declared on, and so what retracts it: the listener's id on the
 /// engine of its session, the registry's or a node's.
@@ -318,29 +325,57 @@ impl MatchSubject<'_> {
     }
 }
 
-impl MatchingHolds {
-    /// Those of an entity just declared.
+impl MatchingFilter {
+    /// That of an entity just declared, which has none.
     pub(crate) const fn new() -> Self {
-        Self(Mutex::new(Vec::new()))
+        Self(OnceLock::new())
     }
 
-    /// Declare a listener of `subject`, retired with the entity: `Z_EGENERIC` where the engine
-    /// refuses it, `Z_EUNAVAILABLE` where the heap has no room to keep it, which retires it again.
+    /// Declare a listener of `subject`, the entity this is kept by, which goes with the entity.
+    /// `Z_EGENERIC` where the engine refuses it.
     pub(crate) fn listen(
         &self,
         subject: MatchSubject<'_>,
         sink: Arc<dyn Fn(bool) + Send + Sync>,
     ) -> ZResult {
-        let Ok(target) = subject.listen(sink) else {
-            return Z_EGENERIC;
-        };
-        // A listener not kept is retired once the lock is let go of: a retraction may call back
-        // into the session.
-        let kept = push_heap_row(&mut self.0.lock(), target);
-        match kept {
-            Ok(()) => Z_OK,
-            Err(CapacityFull(_)) => Z_EUNAVAILABLE,
+        let listener = self.of(&subject).and_then(|filter| {
+            subject
+                .engine
+                .declare_filter_matching_listener(filter, shared_sink(sink))
+        });
+        match listener {
+            Ok(_) => Z_OK,
+            Err(_) => Z_EGENERIC,
         }
+    }
+
+    /// The filter a listener of `subject` is declared on.
+    fn of(
+        &self,
+        subject: &MatchSubject<'_>,
+    ) -> Result<wz_capi_port::FilterId, wz_capi_port::Refusal> {
+        #[cfg(feature = "os-host")]
+        if let Some(filter) = subject.answering_filter() {
+            return Ok(filter);
+        }
+        if let Some(kept) = self.0.get() {
+            return Ok(kept.row.0);
+        }
+        let row = FilterRow(subject.engine.declare_matching_filter(
+            subject.plane,
+            subject.key,
+            subject.locality,
+        )?);
+        // The C side declares through a shared loan, from any thread: one that comes second takes
+        // its own filter, which no listener is on yet, back.
+        let _ = self.0.set(Declared {
+            engine: subject.engine.clone(),
+            row,
+        });
+        self.0
+            .get()
+            .map(|kept| kept.row.0)
+            .ok_or(wz_capi_port::Refusal::Closed)
     }
 }
 

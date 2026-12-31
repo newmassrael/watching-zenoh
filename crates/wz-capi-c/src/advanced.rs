@@ -562,8 +562,9 @@ impl ze_owned_advanced_publisher_t {
 /// library does, so an implicit `z_drop` and an explicit
 /// `ze_undeclare_advanced_publisher` take the identical path.
 struct AdvPubState {
-    /// The matching listeners declared in the background on this publisher, retired before it.
-    matching: crate::matching::MatchingHolds,
+    /// What the matching listeners declared in the background on this publisher stand on, let go of
+    /// before it.
+    matching: crate::matching::MatchingFilter,
     publisher: crate::advanced_plane::SessionPublisher,
     /// What its session answers a sample its link failed (`send-without-link`), read as it is
     /// declared: a put of it is made without the session's handle.
@@ -620,13 +621,13 @@ pub(crate) unsafe fn adv_pub_match_host(
     Some(state.publisher.match_host())
 }
 
-/// [`adv_pub_match_host`], and the background listeners the publisher keeps.
+/// [`adv_pub_match_host`], and what the publisher's background listeners stand on.
 ///
 /// # Safety
 /// As [`adv_pub_state`].
 pub(crate) unsafe fn adv_pub_matching<'a>(
     this_: *const ze_loaned_advanced_publisher_t,
-) -> Option<(AdvMatchHost, &'a crate::matching::MatchingHolds)> {
+) -> Option<(AdvMatchHost, &'a crate::matching::MatchingFilter)> {
     // SAFETY: the caller's contract, delegated.
     let state = unsafe { adv_pub_state(this_) }?;
     Some((state.publisher.match_host(), &state.matching))
@@ -972,7 +973,7 @@ unsafe fn declare_advanced_publisher(
     let state = Box::write(
         place,
         AdvPubState {
-            matching: crate::matching::MatchingHolds::new(),
+            matching: crate::matching::MatchingFilter::new(),
             publisher: advanced,
             unsent: held.unsent(),
             zid: held.zid(),
