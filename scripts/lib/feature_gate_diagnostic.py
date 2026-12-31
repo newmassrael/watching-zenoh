@@ -324,6 +324,9 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # an expired link go (`sources/session/session_fsm_unicast.scxml`): a transition and its
             # action in the generated module, none an item with a path of its own.
             "lease-expiry-close",
+            # `lost-declarations-asked` is read as `cfg!(feature = ..)` in one number every build has
+            # (`sn::LOST_DECLARATIONS_ARE_MENDED`), which the asks and their answers test.
+            "lost-declarations-asked",
             # `room-promises` LEFT this list for `DEFERRED` when the word a link's promises are
             # counted in became a public module of its own (`promise_word`).
             # `limits-zenoh` chooses the default a limit is compiled with (`caps_generated.rs`

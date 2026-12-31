@@ -673,6 +673,16 @@ pub const GAPS_ARE_REACTED_TO: bool = {
     !(domain.is_singleton() && domain.contains_index(Mode::Off as usize))
 };
 
+/// Whether the build asks a peer for the declarations the link lost (`lost-declarations-asked`,
+/// `crate::reask`): a record that names its key by a number nobody said the key of shows such a loss
+/// under every policy, a node of the build says a key it is asked for by its number, and a key that a
+/// late frame brings is read. Without it a lost declaration stays lost, as in zenoh-pico.
+pub const LOST_DECLARATIONS_ARE_ASKED: bool = cfg!(feature = "lost-declarations-asked");
+
+/// Whether the build asks after a gap too, which no record needs to show ([`GAPS_ARE_REACTED_TO`]),
+/// and closes a link for a new one where the answer names a number nobody said the key of.
+pub const GAPS_ARE_ASKED_AFTER: bool = LOST_DECLARATIONS_ARE_ASKED && GAPS_ARE_REACTED_TO;
+
 /// Whether the build reads what a link's peer says of its initial declarations: a
 /// `reliable-gap-reconnect` that reacts to a gap waits for their end, and so does the `lose-link`
 /// value of `declaration-sync-timeout` (`declaration-sync-lose-link`), whose time each of the
@@ -1986,8 +1996,10 @@ mod tests {
     }
 
     /// A build reacts to a gap where `reliable-gap-reconnect` may be another value than `off`, and
-    /// reads the end of a peer's declarations there or for `lose-link`. Turned red by a build that
-    /// leaves either out, or takes it in, against what its policies allow.
+    /// reads the end of a peer's declarations there or for `lose-link`. What a lost declaration is
+    /// asked for by waits for no such policy. Turned red by a build that
+    /// leaves either out, or takes it in, against what its policies allow, and by an ask that is
+    /// left out where no gap is reacted to.
     #[test]
     fn a_build_reacts_to_gaps_where_its_policy_allows_a_value_that_does() {
         use crate::policy::ReliableGapReconnect as Mode;
@@ -1996,6 +2008,9 @@ mod tests {
             .iter()
             .any(|&mode| mode != Mode::Off && Mode::DOMAIN.contains(mode));
         assert_eq!(GAPS_ARE_REACTED_TO, reacts);
+        let asks = cfg!(feature = "lost-declarations-asked");
+        assert_eq!(LOST_DECLARATIONS_ARE_ASKED, asks);
+        assert_eq!(GAPS_ARE_ASKED_AFTER, asks && reacts);
         assert_eq!(
             PEER_SYNC_IS_READ,
             reacts || cfg!(feature = "declaration-sync-lose-link")

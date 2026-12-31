@@ -106,6 +106,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use wz_host_sync::Mutex;
 use wz_session_core::encoded_push::{EncodedPush, PushHead, SplicedPush};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::qos::{CongestionControl, Priority};
@@ -115,7 +116,7 @@ use wz_session_core::session_actions::{Unsent, UnsentShared};
 use super::face_runtime::FaceRuntime;
 use super::face_table::FaceRowRef;
 use super::held_route::SharedCarrier;
-use super::{peer_label, FaceRouter, OnTables, Tables};
+use super::{peer_label, Branch, FaceRouter, OnTables, Tables};
 use crate::counter::{Counter, Gauge};
 use crate::face::FaceId;
 use crate::face_io::{FaceIo, Offer};
@@ -287,6 +288,14 @@ impl HeldBody {
             Self::Message(NetworkMessage::Push(_)) | Self::Shared(_)
         )
     }
+
+    /// The branch of its query the entry, held for `dest`, goes out under.
+    fn branch(&self, dest: FaceId) -> Option<Branch> {
+        match self {
+            Self::Message(msg) => Branch::of(dest, msg),
+            Self::Shared(_) | Self::LinksBehindData(_) => None,
+        }
+    }
 }
 
 /// A destination's share of a fan-out's encoding: a counted reference to the bytes every
@@ -332,6 +341,10 @@ impl HeldShare {
         Some(msg)
     }
 }
+
+/// The branch of a request that did not leave, and whether its asker is told so
+/// ([`Branch::lost_for`]).
+type LostBranch = (Branch, bool);
 
 /// What offering a held entry its destination's room did.
 enum Offered {
@@ -411,6 +424,13 @@ impl EgressQueue {
     /// When the oldest message was held.
     fn oldest(&self) -> Option<u64> {
         self.items.front().map(|held| held.since)
+    }
+
+    /// The branches the requests it holds for `dest` go out under.
+    fn branches(&self, dest: FaceId) -> impl Iterator<Item = Branch> + '_ {
+        self.items
+            .iter()
+            .filter_map(move |held| held.body.branch(dest))
     }
 
     /// Drop everything, answering how many messages and bytes that was.
@@ -571,7 +591,9 @@ impl<L: RouterLocks> Queues<L> {
 /// 2. [`holding`](Self::holding), a leaf under a queue;
 /// 3. [`gated`](Self::gated), which no thread holds while it takes a queue: a pass that has to read
 ///    the queues reads them first and takes `gated` after;
-/// 4. [`held_copy`](Self::held_copy), a leaf, taken under a queue only to be let go of.
+/// 4. [`held_copy`](Self::held_copy), a leaf, taken under a queue only to be let go of;
+/// 5. [`unsent`](Self::unsent), a leaf, emptied with no other held: letting go of what it held sends,
+///    and so takes a queue.
 ///
 /// The counts are gauges and counters (`Relaxed`, see [`crate::counter`]): they are read for the
 /// capacity report and for a gate that every message that finds a budget reached asserts again, so a
@@ -603,6 +625,10 @@ pub(super) struct Credit<L: RouterEngine> {
     /// fan-out's number, and the payload bytes it is counted at ([`OnTables::held_share`]): kept
     /// for the faces of the fan-out held after the first, and let go of once nothing is held.
     held_copy: L::Lock<Option<(u64, Arc<EncodedPush>, usize)>>,
+    /// The branches whose requests a chain's send off the router's threads lost
+    /// ([`FaceRouter::send_chain_off_thread`]), for the next pass to let go of: that thread holds
+    /// nothing of the tables. Under a host lock, as an engine's own need not be one threads share.
+    unsent: Arc<Mutex<Vec<LostBranch>>>,
     /// Told, with a stored permit, when a link the router holds messages for has room, so that
     /// the loop sends them then and not at its next tick ([`RouterInbound::wake_signal`](crate::router_inbound::RouterInbound::wake_signal)).
     loop_wake: Arc<L::Wake>,
@@ -651,6 +677,7 @@ impl<L: RouterEngine> Default for Credit<L> {
             abandoned: Counter::new(),
             closed: Counter::new(),
             held_copy: L::mutex(None),
+            unsent: Arc::new(Mutex::new(Vec::new())),
             loop_wake,
             room_waker,
             #[cfg(test)]
@@ -758,8 +785,9 @@ pub(super) enum Credited {
     Sent,
     /// It is held, in order, and will leave when the destination has room.
     Held,
-    /// It will not leave: the send failed for a reason sending again does not change.
-    Refused,
+    /// It will not leave: the send failed for a reason sending again does not change, the link's
+    /// where one was asked.
+    Refused(Option<SendWireError>),
 }
 
 impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
@@ -958,10 +986,10 @@ impl<
             // fragments: it is sent off the router's threads, and what follows it to this
             // destination in its lane is held behind it until it has gone.
             Err(Unsent::Chain) => {
-                self.send_chain_off_thread(face, msg, reliable, express, priority);
+                self.send_chain_off_thread(dest, face, msg, reliable, express, priority);
                 Credited::Sent
             }
-            Err(Unsent::Failed(_)) => Credited::Refused,
+            Err(Unsent::Failed(why)) => Credited::Refused(Some(why)),
         }
     }
 
@@ -1000,7 +1028,7 @@ impl<
                 }
                 None => {
                     let Some(msg) = message() else {
-                        return Credited::Refused;
+                        return Credited::Refused(None);
                     };
                     HeldBody::Message(msg)
                 }
@@ -1010,7 +1038,7 @@ impl<
         }
         let Some(spliced) = spliced else {
             let Some(msg) = message() else {
-                return Credited::Refused;
+                return Credited::Refused(None);
             };
             return self.credited_send(dest, face, msg, reliable, express, priority);
         };
@@ -1040,11 +1068,11 @@ impl<
             }
             UnsentShared::Chain | UnsentShared::Unshareable => {
                 let Some(msg) = message() else {
-                    return Credited::Refused;
+                    return Credited::Refused(None);
                 };
                 self.credited_send(dest, face, msg, reliable, express, priority)
             }
-            UnsentShared::Failed(_) => Credited::Refused,
+            UnsentShared::Failed(why) => Credited::Refused(Some(why)),
         }
     }
 
@@ -1149,8 +1177,12 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// chain, and the mark is taken away and the loop woken to send what was held once the chain
     /// has gone. One chain at a time per destination and lane, so the threads are bounded by the
     /// faces.
+    ///
+    /// The branch of a request the link did not take there goes with the pass that wake makes
+    /// ([`Self::let_go_of_lost_chains`]).
     pub(super) fn send_chain_off_thread(
         &self,
+        dest: FaceId,
         runtime: &FaceRuntime<F, L>,
         msg: NetworkMessage,
         reliable: bool,
@@ -1163,9 +1195,15 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             marks: FaceMark<W>,
             lane: usize,
             wake: Arc<dyn Fn() + Send + Sync>,
+            lost: Arc<Mutex<Vec<LostBranch>>>,
+            /// The branch of the request the chain is, until the link took it.
+            unsent: Option<LostBranch>,
         }
         impl<W> Drop for Gone<W> {
             fn drop(&mut self) {
+                if let Some(branch) = self.unsent {
+                    self.lost.lock().push(branch);
+                }
                 self.marks.set_chain(self.lane, false);
                 (self.wake)();
             }
@@ -1176,17 +1214,23 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             marks: runtime.marks.clone(),
             lane,
             wake: Arc::clone(&self.credit.room_waker),
+            lost: Arc::clone(&self.credit.unsent),
+            unsent: Branch::of(dest, &msg).map(|branch| (branch, true)),
         };
         let actions = runtime.actions.clone();
         let own_zid = self.own_zid;
         let kind = super::kind_label(&msg);
         let clock = Arc::clone(&self.clock);
         let send = move || {
-            let _gone = gone;
+            let mut gone = gone;
             let began = clock();
-            let sent = actions
-                .send_network_message_qos(msg, reliable, express, priority)
-                .is_ok();
+            let sent = actions.send_network_message_qos(msg, reliable, express, priority);
+            let why = sent.err();
+            gone.unsent = gone
+                .unsent
+                .filter(|_| why.is_some())
+                .map(|(branch, _)| (branch, Branch::lost_for(why)));
+            let sent = why.is_none();
             let took = super::between(began, clock());
             if took >= super::SLOW_TABLES_WAIT || !sent {
                 wz_session_core::diag_debug!(
@@ -1328,6 +1372,7 @@ impl<
     /// Offer every destination that holds messages the room it may have now, in order, and
     /// release the faces whose destinations have drained.
     pub(super) fn drain_egress(&self) {
+        self.let_go_of_lost_chains();
         if self.credit.held.get() == 0 {
             return;
         }
@@ -1374,8 +1419,9 @@ impl<
         // would otherwise find the face gone from `holding` and never be offered room.
         let mut data = face.held.data.guard();
         let mut control = face.held.control.guard();
-        let mut lessened = self.drain_queue(face, Lane::Data, &mut data);
-        lessened |= self.drain_queue(face, Lane::Control, &mut control);
+        let mut unsent = Vec::new();
+        let mut lessened = self.drain_queue(id, face, Lane::Data, &mut data, &mut unsent);
+        lessened |= self.drain_queue(id, face, Lane::Control, &mut control, &mut unsent);
         if data.is_empty() && control.is_empty() {
             wz_session_core::diag_debug!(
                 "router: node={} destination={} peer={} drained: its link has room again",
@@ -1393,14 +1439,38 @@ impl<
             // Nothing held, so nothing to be told: the writer stops paying for the call.
             face.actions.watch_link_room(None);
         }
+        // What is told of these is sent, which may take another destination's queues.
+        drop((data, control));
+        self.let_go_of_each(unsent);
         lessened
+    }
+
+    /// Let go of each of `branches`, whose requests a link did not take, with no queue held.
+    fn let_go_of_each(&self, branches: Vec<LostBranch>) {
+        for (branch, tells) in branches {
+            self.let_go_unsent(branch, tells);
+        }
+    }
+
+    /// Let go of the branches whose requests were lost as chains sent off the router's threads.
+    fn let_go_of_lost_chains(&self) {
+        let lost = std::mem::take(&mut *self.credit.unsent.lock());
+        self.let_go_of_each(lost);
     }
 
     /// Offer one lane of a destination the room it may have now, oldest first, until it has none.
     /// Whether the lane holds less than before: a message left, or its session refused it and it
-    /// was dropped. A lane whose chain is still being sent is not offered anything: what it holds
-    /// waits behind the chain, and the chain's end wakes the loop for it.
-    fn drain_queue(&self, face: &FaceRuntime<F, L>, lane: Lane, queue: &mut EgressQueue) -> bool {
+    /// was dropped, the branch of a request put in `unsent`. A lane whose chain is still being sent
+    /// is not offered anything: what it holds waits behind the chain, and the chain's end wakes the
+    /// loop for it.
+    fn drain_queue(
+        &self,
+        dest: FaceId,
+        face: &FaceRuntime<F, L>,
+        lane: Lane,
+        queue: &mut EgressQueue,
+        unsent: &mut Vec<LostBranch>,
+    ) -> bool {
         let mut lessened = false;
         if face.marks.chain_goes(lane.index()) {
             return lessened;
@@ -1414,7 +1484,7 @@ impl<
                 since,
                 cost,
             } = held;
-            let was_push = body.is_push();
+            let (was_push, branch) = (body.is_push(), body.branch(dest));
             match self.offer(face, lane, body, reliable, express, priority) {
                 Offered::Sent => {
                     self.credit.held.sub(1);
@@ -1440,7 +1510,7 @@ impl<
                 Offered::Chain(msg) => {
                     self.credit.held.sub(1);
                     self.credit.held_bytes.sub(cost);
-                    self.send_chain_off_thread(face, msg, reliable, express, priority);
+                    self.send_chain_off_thread(dest, face, msg, reliable, express, priority);
                     self.credit.released.bump();
                     self.note_sent(was_push);
                     lessened = true;
@@ -1456,6 +1526,7 @@ impl<
                     self.credit.held.sub(1);
                     self.credit.held_bytes.sub(cost);
                     self.credit.abandoned.bump();
+                    unsent.extend(branch.map(|branch| (branch, Branch::lost_for(e))));
                     lessened = true;
                 }
             }
@@ -1518,6 +1589,7 @@ impl<
         let holding = self.credit.faces_holding();
         let faces = &self.tables.faces;
         let mut closed_any = false;
+        let mut unsent = Vec::new();
         for &place in &holding {
             let id = place.id;
             let Some(state) = faces.at(place) else {
@@ -1537,6 +1609,9 @@ impl<
             if rested < actions.wait_before_close() {
                 continue;
             }
+            // A session that is kept past its expiry keeps the face, whose branches no one ends.
+            let branches = data.branches(id).chain(control.branches(id));
+            unsent.extend(branches.map(|branch| (branch, true)));
             let ((data_dropped, data_bytes), (control_dropped, control_bytes)) =
                 (data.clear(), control.clear());
             let (dropped, bytes) = (data_dropped + control_dropped, data_bytes + control_bytes);
@@ -1560,6 +1635,7 @@ impl<
             closed_any = true;
         }
         self.credit.keep_room(holding);
+        self.let_go_of_each(unsent);
         if closed_any {
             self.release_gates();
         }

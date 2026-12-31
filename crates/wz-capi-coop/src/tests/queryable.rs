@@ -35,6 +35,14 @@ use crate::{CloseUnsettled, CoopConfig, CoopLinks, EngineHold, Session};
     wz_peer_progress
 ))]
 mod stopped_peer;
+// The order in which what a peer sent behind a query that waits is handed on.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    wz_owes_answers
+))]
+mod line_in_order;
 
 /// Declare a queryable on `keyexpr` whose callback is `answer`, handed the session, which the
 /// queryable reaches without holding it, the query and its row.
@@ -1830,7 +1838,7 @@ fn a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole() {
 /// has room every query reaches the callback and is answered, in the order sent, none refused.
 /// CONTROL: with no room the first query reaches the callback and the datagrams behind it wait.
 /// Turned red by a read that goes on past the query that left the link owing
-/// (`KeptRequests::takes_another` of a session that keeps none), which refuses the next one for
+/// (`KeptRecords::takes_another` of a session that keeps none), which refuses the next one for
 /// want of a row, and by a run of reads that goes on over the datagram kept
 /// (`DirectSink::reads_on`), which never ends.
 #[cfg(wz_owes_answers)]
@@ -2216,6 +2224,10 @@ fn a_query_with_no_room_beside_other_reads_waits_in_the_stream_and_is_answered()
                     zid: config_zid(0xf6),
                     ..asks
                 })
+                .with(|config| CoopConfig {
+                    tx_queue: super::one_batch_a_lane(config.tx_queue),
+                    ..config
+                })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
         let asked: Arc<Mutex<u32>> = Arc::default();
@@ -2555,7 +2567,7 @@ fn a_long_query_waits_its_turn(under: fn(SessionPolicy) -> SessionPolicy) {
             });
         }
         let handed = vec![0; answered as usize];
-        let long = crate::engine::KEPT_REQUEST_BYTES + 1;
+        let long = crate::engine::KEPT_RECORD_BYTES + 1;
         router.send(Command::Query(answered + 1, "demo/long/a"));
         router.send(Command::QueryLong(answered + 2, "demo/long/a", long));
         router.send(Command::Query(answered + 3, "demo/long/a"));

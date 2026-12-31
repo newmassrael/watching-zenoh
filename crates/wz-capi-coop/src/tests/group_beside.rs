@@ -71,6 +71,10 @@ fn member(
             if id == OWN {
                 config.lease_ms = lease_ms;
                 config.max_faces = 1;
+                #[cfg(wz_owes_answers)]
+                {
+                    config.tx_queue = super::one_batch_a_lane(config.tx_queue);
+                }
                 config.set_listen(vec![format!("tcp/{SESSION_HOST}:7447")]);
             }
         },

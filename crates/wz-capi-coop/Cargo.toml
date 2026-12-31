@@ -195,6 +195,7 @@ default = [
     "declaration-refusal-excludes",
     "unheld-token-retraction",
     "declaration-repeats-once",
+    "lost-declarations-asked",
     "sourced-tokens",
     "unknown-retraction-count",
     "multicast-locator-keys",
@@ -718,6 +719,7 @@ replay-cache = [
     "queryable",
     "wz-session-core/replay-cache",
     "wz-capi-port/replay-cache",
+    "wz-router-core?/own-put-faces",
 ]
 
 # `entity-change`: a standing subscriber's origin and a queryable's completeness and origin, read
@@ -1025,6 +1027,9 @@ unheld-token-retraction = ["wz-session-core/unheld-token-retraction"]
 declaration-repeats-once = ["wz-session-core/declaration-repeats-once"]
 sourced-tokens = ["wz-session-core/sourced-tokens"]
 unknown-retraction-count = ["wz-session-core/unknown-retraction-count"]
+# `lost-declarations-asked`: a declaration a link lost is asked for again, the session core's feature
+# of the same name. Without it what named the lost key is dropped, as zenoh-pico's session drops it.
+lost-declarations-asked = ["wz-session-core/lost-declarations-asked"]
 # `multicast-locator-keys`: a host group's `#ttl=`, `#bind=` and `#dscp=`, read by the session
 # core's feature of the same name and given to the group's sockets (`host_group`), and an interface
 # named by an address it holds (`wz-runtime-posix`'s `interface-by-address`): a host group's
@@ -2195,6 +2200,7 @@ workspace = true
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+lost-declarations-asked = "use: A subscriber whose link lost the one message that said the key of a number goes on hearing that key, in place of nothing until the link ends."
 paced-window = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
 liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no region holds a token on it any longer (`zenoh/src/net/routing/dispatcher/token.rs` @ `hat.remote_tokens_of(ctx.tables, &res)`)"
 declare = "use: A node that only puts carries no code for declarations it neither makes nor reads."

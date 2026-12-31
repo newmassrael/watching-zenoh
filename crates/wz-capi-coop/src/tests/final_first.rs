@@ -526,6 +526,47 @@ fn a_read_that_keeps_questions_for_the_end_waits_for_its_next_turn() {
     });
 }
 
+/// A put a peer sends behind a question that waits for the end of the declarations is heard after the
+/// question, as it was sent. The CONTROL is that both came before the end. Turned red by a put handed
+/// as it is read (`EventSink::stands_behind`).
+#[test]
+fn a_put_behind_a_question_that_waits_for_the_end_is_heard_after_it() {
+    const FIRST: &str = "demo/first";
+    each_seed(|seed| {
+        let world = late(seed, scene(15));
+        let heard: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>> = Default::default();
+        let into = heard.clone();
+        declare(&world.engine, FIRST, move |_, _, _| {
+            into.lock().unwrap().push("question");
+        });
+        let into = heard.clone();
+        let _ = world
+            .engine
+            .declare_entity_on_wire(
+                LIVE,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Remote,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        into.lock().unwrap().push("put");
+                    }),
+                ),
+            )
+            .expect("a session with ids left declares");
+        world.late.send(Command::Query(7, FIRST));
+        world.late.send(Command::Push(LIVE, b"behind"));
+        world.sim.rest(&world.engine);
+        assert!(!world.ended(), "CONTROL: both amid the declarations");
+        let before = heard.lock().unwrap().clone();
+        assert_eq!(before, [""; 0], "seed {seed:#x}: before the end");
+        world.to_the_end();
+        let in_order = ["question", "put"];
+        assert_eq!(*heard.lock().unwrap(), in_order, "seed {seed:#x}");
+        assert_eq!(world.engine.queries_refused(), 0, "seed {seed:#x}");
+    });
+}
+
 /// Over datagrams, whose session keeps no question, the read goes on amid the declarations, and a
 /// question is left in its datagram until their end left, then answered whole. The CONTROL is that
 /// the datagram behind it waits at the socket. Turned red by a read that stops with nothing asked

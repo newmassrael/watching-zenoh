@@ -121,6 +121,16 @@ fn publisher(sim: &Sim) -> EngineHold<IpEngine> {
     sim.open_ip(publisher_config(sim))
 }
 
+/// [`publisher`] under `peer-drop-told = told`.
+fn publisher_told(sim: &Sim, told: bool) -> EngineHold<IpEngine> {
+    let config = publisher_config(sim);
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_peer_drop_told(told.into())
+        .expect("the test build's domain holds both values");
+    sim.open_ip_under(config, policy)
+}
+
 /// [`publisher`] whose session's close is told where `tells`.
 fn publisher_telling(sim: &Sim, tells: bool) -> EngineHold<IpEngine> {
     sim.open_ip(publisher_config(sim).telling(tells))
@@ -275,14 +285,15 @@ impl Cut {
 /// blocking put the cut write takes part of, droppable puts until one finds no room (at most
 /// [`FILL_AT_MOST`]), and a blocking put inside whose wait the room to `at` is given back. The
 /// session is rested after. Where the link keeps no rest the first put's own wait is given the room
-/// for it, and the stream takes nothing again from there. `at` is the publisher's one link where
-/// `alone`; another takes every put, which answers each as sent (`SendWait::answer`).
+/// for it, and the stream takes nothing again from there. `goes_on`: whether a droppable put the
+/// link to `at` had no room for is answered as sent, as where another link takes it
+/// (`SendWait::answer`).
 fn put_through_a_cut(
     sim: &Sim,
     publisher: &EngineHold<IpEngine>,
     at: SocketAddr,
     cut: usize,
-    alone: bool,
+    goes_on: bool,
 ) -> Cut {
     let clock = sim.clock();
     sim.cut_the_next_write(at, cut);
@@ -320,9 +331,9 @@ fn put_through_a_cut(
         let took_us = clock.now_us() - started;
         assert_eq!(
             answer.is_ok(),
-            took_us == 0 || !alone,
-            "a droppable put is answered as sent where a link took it, and told its drop once its \
-             wait is spent where none did: {answer:?} after {took_us} us"
+            took_us == 0 || goes_on,
+            "a droppable put is answered as sent where its link took it, and once its wait is \
+             spent as sent only where it goes on ({goes_on}): {answer:?} after {took_us} us"
         );
         droppable.push((payload, took_us));
         if took_us > 0 {
@@ -568,10 +579,11 @@ fn a_declaration_after_a_cut_put_frame_is_ok_at_once_and_follows_the_put() {
 /// right behind it, partway, short of its end), is finished before any other frame is written:
 /// the peer stand-in hears every put written, each whole and in the order put, its session not
 /// ended, and the publisher's session stands with its face up. A droppable put that finds no room
-/// behind the rest waits its own bound and is dropped whole, heard nowhere; a blocking put waits
-/// for the room the rest holds and is written once the peer reads again. CONTROLS: a put on the
-/// link with room is heard; the cut took part of a frame longer than it; a droppable put found the
-/// link full. Turned red by a write that counts what the stream took of a frame as the whole of it,
+/// behind the rest waits its own bound and is dropped whole, heard nowhere, its caller told so under
+/// `peer-drop-told` and answered as sent without it, in a build whose peers' puts go on past their
+/// links; a blocking put waits for the room the rest holds and is written once the peer reads again.
+/// CONTROLS: a put on the link with room is heard; the cut took part of a frame longer than it; a
+/// droppable put found the link full. Turned red by a write that counts what the stream took of a frame as the whole of it,
 /// at the frame's first write (`StreamFlow::hand_over` in
 /// `crates/wz-runtime-coop/src/stream_link.rs`) and at the write of what the link owes
 /// (`StreamFlow::write_owed`), which puts the next frame behind a torn one as zenoh-pico's peer
@@ -580,10 +592,13 @@ fn a_declaration_after_a_cut_put_frame_is_ok_at_once_and_follows_the_put() {
 #[test]
 fn a_frame_the_stream_takes_in_part_is_finished_before_the_next_and_heard_whole() {
     each_seed(|seed| {
-        for cut in CUTS {
+        let runs = CUTS
+            .into_iter()
+            .flat_map(|cut| [false, true].map(|told| (cut, told)));
+        for (cut, told) in runs {
             let sim = Sim::new(seed);
             let peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
-            let publisher = publisher(&sim);
+            let publisher = publisher_told(&sim, told);
             sim.rest(&publisher);
             let warm = payload(0, 0, PAYLOAD);
             put_with_room(&sim, &publisher, &warm);
@@ -592,7 +607,8 @@ fn a_frame_the_stream_takes_in_part_is_finished_before_the_next_and_heard_whole(
                 std::slice::from_ref(&warm),
                 &format!("CONTROL (cut {cut}): a peer's put on a link with room reaches the peer"),
             );
-            let puts = put_through_a_cut(&sim, &publisher, STAND_IN_AT, cut, true);
+            let goes_on = cfg!(wz_peer_puts_go_on) && !told;
+            let puts = put_through_a_cut(&sim, &publisher, STAND_IN_AT, cut, goes_on);
             assert_the_waits(&sim, &puts, cut);
             let mut expected = vec![warm];
             expected.extend(puts.heard_through_the_cut());
@@ -1398,7 +1414,7 @@ fn a_cut_stream_to_one_peer_tears_no_frame_on_it_and_holds_no_put_from_the_other
             );
         }
         let cut = 194;
-        let puts = put_through_a_cut(&sim, &publisher, STAND_IN_AT, cut, false);
+        let puts = put_through_a_cut(&sim, &publisher, STAND_IN_AT, cut, true);
         assert_the_waits(&sim, &puts, cut);
         let mut through_the_cut = vec![warm.clone()];
         through_the_cut.extend(puts.heard_through_the_cut());

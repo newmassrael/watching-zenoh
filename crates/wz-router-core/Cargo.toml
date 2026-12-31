@@ -93,10 +93,13 @@ route-instruments = []
 # compile only beside a secure channel, which this crate is not, so the face's close target is
 # there where the session core carries them (`build.rs`, `wz_close_ingress`).
 resource-snapshot = ["wz-session-core?/resource-snapshot"]
+# A publication of the node's own session goes to the faces its engine names alone: a route asks the
+# engine of each face it picks, and of the node's groups.
+own-put-faces = []
 # A publisher of the node's own session gated on each link by its history: a route sends its
 # publication to the faces the engine's gates admit alone, and the engine reads which face a query
 # of the history came by. The rule is the session core's (`link_gate`).
-link-history-gate = []
+link-history-gate = ["own-put-faces"]
 # The key ids every node of a deployment shares: the router reads a peer's id of the dictionary
 # its face's link holds (`docs/design/router-face-key-form.md`).
 shared-key-ids = ["wz-session-core?/shared-key-ids"]
@@ -333,4 +336,5 @@ workspace = true
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
 key-set-closed = "use: A node whose keys are listed ahead passes on no sample and no reply on a key its list leaves out, so nothing behind it hears a key nobody planned."
+own-put-faces = "use: What a program that is also a router sends one peer again, behind what that peer asked for, reaches that peer alone, so no other peer hears it twice."
 link-history-gate = "use: What a program that is also a router publishes reaches a peer on a new link only once that peer has read the history, so nothing is heard ahead of what came before it."

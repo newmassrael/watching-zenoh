@@ -2089,7 +2089,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             ..READ_TAKES
         };
         self.with_face(face, false, |app, delivery, set, asks, others| {
-            if wz_session_core::sn::GAPS_ARE_REACTED_TO && declare.sender() == 0 {
+            if wz_session_core::sn::LOST_DECLARATIONS_ARE_ASKED && declare.sender() == 0 {
                 hear_answer(set, declare);
             }
             // The token is read under the lookup the planes are handed, so the Declare looks
@@ -2193,7 +2193,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             return wz_session_core::declare::remote::DeclareCame::NOTHING;
         };
         let came = self.app.dispatch_key_declare(&mut set.peer, declare);
-        if wz_session_core::sn::GAPS_ARE_REACTED_TO && declare.sender() == 0 {
+        if wz_session_core::sn::LOST_DECLARATIONS_ARE_ASKED && declare.sender() == 0 {
             hear_number(set, declare, came.refused());
         }
         if came.moved() {
@@ -4661,9 +4661,10 @@ fn said_on<'t>(
 /// it is held by the id `record` names, which waits for it to be let go of
 /// (`DirectSink::declare_renumbered`), so its end is told ahead of the other. It stands on, and the
 /// member is asked for what it declares, where `record` leaves unsaid whether its node holds it: it
-/// answers an ask (`again` for one it does not name), whose rest may yet say the token held by an id of
-/// its own, or its key is held, as of a node that says all it holds again and numbers it apart at each
-/// address.
+/// answers an ask it names, whose rest may yet say the token held by an id of its own, or its key is
+/// held, as of a node that says all it holds again and numbers it apart at each address. One that names
+/// none is never held so, though it may answer the ask for the tokens to come: an id is of one token in
+/// all a node's life, so the one held by it is over whatever the rest of the answer says.
 ///
 /// Where the node was not met last at the address that says it (`GroupNotes::is_met_last`), the word is
 /// one of the life the node is in or one of a life before that came late, and nothing on the wire tells
@@ -4679,7 +4680,6 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
     at: usize,
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     last: bool,
-    #[cfg(feature = "liveliness")] again: bool,
 ) -> Named {
     use wz_session_core::declare::remote::{named_entity, named_key, said_by_key};
     use wz_session_core::extbound::answers_current_interest;
@@ -4748,7 +4748,7 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
             let ended = alike(&|held, on| {
                 !taken_back && on != key && tokens.holds(held, on, EntityId::MAX)
             });
-            let asks = again || answer || said_on(tokens.iter(), key, says).next().is_some();
+            let asks = answer || said_on(tokens.iter(), key, says).next().is_some();
             (found, ended, asks)
         }
     };
