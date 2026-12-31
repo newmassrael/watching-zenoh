@@ -3190,7 +3190,11 @@ pub fn lend_in_line<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Eve
 }
 
 /// The bits of a network message's first byte that name it.
-#[cfg(feature = "reassembly")]
+#[cfg(all(
+    feature = "reassembly",
+    feature = "codec-request",
+    feature = "rx-request"
+))]
 const MESSAGE_ID: u8 = 0x1f;
 
 /// Whether a fragment is left unread for the host, which takes no Request now
@@ -3241,6 +3245,8 @@ fn leaves_answer<F: crate::driver_loop::EventSink + ?Sized>(
         return false;
     };
     let wire = staged.len().saturating_add(last);
+    // A build that reads no Request keeps none for a message to stand behind.
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
     if header & MESSAGE_ID != wz_codecs::wire_const::N_MID_REQUEST && on_event.stands_behind() {
         core::hint::cold_path();
         return on_event.leaves_in_line(staged, wire);
@@ -5538,9 +5544,11 @@ mod left_answer_tests {
     }
 
     /// A host that keeps a Request, asked whether it has room behind it.
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
     #[derive(Default)]
     struct Behind(std::vec::Vec<(std::vec::Vec<u8>, usize)>);
 
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
     impl EventSink for Behind {
         fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
@@ -5563,6 +5571,7 @@ mod left_answer_tests {
     /// Whatever a message in fragments is, a host that keeps a Request it stands behind is asked for
     /// room before its last is taken, with its whole length; of a Request it is not, nor before the last,
     /// nor of a unit the link does not keep. Turned red by a Push of more than one fragment not asked of.
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
     #[test]
     fn a_host_that_keeps_a_request_is_asked_of_any_message_behind_it() {
         use wz_codecs::wire_const::N_MID_REQUEST;
