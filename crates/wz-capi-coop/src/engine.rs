@@ -14320,6 +14320,13 @@ const PROGRAM_ROW_MOST: usize = 624;
 #[cfg(all(feature = "host-pages", wz_face_spans))]
 const OPEN_PAGES_MOST: usize = 7 + WIDER_STACK as usize;
 
+/// The faces from which the state itself is of more pages than [`OPEN_PAGES_MOST`]: a build of as many
+/// is held to no count of them. Zenoh's own limits are such a build's
+/// (`wz-session-core/limits-zenoh`), and a package that takes the library beside zenoh's C interface has
+/// them.
+#[cfg(all(feature = "host-pages", wz_face_spans))]
+const OPEN_PAGES_FACES: usize = 1000;
+
 /// Whether the build has a stack whose listener is longer than any of zenoh-pico's links': rustls's
 /// (`quic` implies it), a serial line's or a named FIFO's. They share the port's row, the longest of
 /// them its size, so a build of all of them writes the one page more too.
@@ -19148,8 +19155,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// thousand, as this crate's own tests open, keeps a state of more pages than that.
     #[cfg(all(feature = "host-pages", wz_face_spans))]
     pub(crate) const OPEN_PAGES_HELD: () = {
-        // A difference, not an assertion: the compiler states both numbers.
-        let _left = OPEN_PAGES_MOST - Self::OPEN_PAGES;
+        let faces = crate::arena::admitted_faces(&SessionLimits::BUILD);
+        if !matches!(faces, Ok(faces) if faces >= OPEN_PAGES_FACES) {
+            // A difference, not an assertion: the compiler states both numbers.
+            let _left = OPEN_PAGES_MOST - Self::OPEN_PAGES;
+        }
     };
 
     /// What an open of this engine lays out beside the rows its limits size (`lay_out_open`): what
