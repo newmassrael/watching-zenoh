@@ -25027,7 +25027,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // As the caller states it, which is what a refusal before the hold is told by: only a caller
         // that reads a refusal at the key and at the entity alike has the policy rule it.
         stated: KeyStated,
-        ruled: Option<ListenerKind>,
+        ruled: Option<wz_session_core::row_callback::ListenerKind>,
         // The links the entity is limited to: its row keeps them, and only the faces they admit
         // are told it, and no group but where they reach the groups (`link_sets`). The key its own
         // declaration names is declared on them, the row made of them once, with the rule they are
