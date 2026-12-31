@@ -1755,9 +1755,13 @@ wz_runtime_coop::with_heap_link_seams! {
             // This socket's own descriptor is closed as it goes, the kernel holding the socket by
             // `number` from here on.
             loop {
-                #[cfg(any(target_os = "linux", target_os = "android"))]
+                #[cfg(target_os = "linux")]
                 // SAFETY: the caller's; no value of this process but the number's holder is read.
                 let put = unsafe { libc::dup3(self.fd, number, libc::O_CLOEXEC) };
+                // The same call, which `libc` declares no function of for Android.
+                #[cfg(target_os = "android")]
+                // SAFETY: as above.
+                let put = unsafe { libc::syscall(libc::SYS_dup3, self.fd, number, libc::O_CLOEXEC) };
                 #[cfg(not(any(target_os = "linux", target_os = "android")))]
                 // SAFETY: as above.
                 let put = unsafe { libc::dup2(self.fd, number) };
