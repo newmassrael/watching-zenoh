@@ -7876,9 +7876,9 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
                 ASKED_AT,
                 &reply("c/d", ReplyKind::Put)
             ),
-            ReplyAdmitted::Dropped
+            ReplyAdmitted::Refused
         ),
-        "a reply off the gate's key is not the get's"
+        "a reply off the gate's key is the get's to refuse"
     );
     match tables.admit_reply(
         latest.handle,
