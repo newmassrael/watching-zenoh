@@ -3955,7 +3955,7 @@ impl State {
     }
 
     /// [`Self::ingest`] of an answer that names `by`, a node and an entity of it, its maker.
-    #[cfg(all(test, feature = "advanced-history"))]
+    #[cfg(all(test, feature = "engine-host"))]
     fn ingest_answer(&mut self, sample: Sample, by: (&[u8], u32), now_ms: u64) {
         let came = Came::Answer(super::held::answerer_of_notes(by));
         let _ = self.step_here(Delivery(&sample.record()), came, now_ms);
