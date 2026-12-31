@@ -433,7 +433,7 @@ mod record {
 
     /// A Response, which this build has no decoder for.
     #[cfg(not(any(feature = "codec-response", feature = "query-queryable")))]
-    pub fn of_a_kind_not_read() -> Vec<u8> {
+    pub(super) fn of_a_kind_not_read() -> Vec<u8> {
         vec![0x1B, 0x01, 0x02, 0x03]
     }
 }
