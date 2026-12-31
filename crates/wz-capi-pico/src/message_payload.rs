@@ -362,7 +362,7 @@ unsafe fn get_at<T: Copy>(
         let read = held
             .payload
             .get(path, wanted)
-            .and_then(|got| take(got).ok_or_else(|| other_kind()));
+            .and_then(|got| take(got).ok_or_else(other_kind));
         // `out` is not null, and the caller's contract makes it writable.
         let outcome = read.map(|value| *out = value);
         answer(refusal, outcome)
