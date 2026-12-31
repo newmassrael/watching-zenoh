@@ -1,0 +1,13 @@
+summary = '''
+What a group's member that states no list names by a number of the session's list
+(`zext_config_set_key_ids`) and did not declare is read by the list while the session heard all the
+member said reliably before it: from its first message on, or since it ended an answer to the session's
+ask for the keys it numbers. Until then the message is dropped and counted (`unread_key_dropped`), as
+the number may be of a declaration that was not heard, unless the `group-key-form` policy is `shared`,
+the group's key-wire form is, or the config states that the node holds the list. A member that took back
+a key it declared by such a number is not read by the list from there on: before, the number named the
+list's key again.
+'''
+change = "meaning"
+reason = '''a value handed over on a key its sender did not name is a defect no program can see, and a dropped one is counted; that the member's own answer is what shows it, never its silence, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"
