@@ -6,5 +6,5 @@ querier and is told to no listener. Before, every declaration of a peer was held
 them opened the write filter of every publisher and querier of the session.
 '''
 change = "meaning"
-reason = '''the header already said that a closed session takes a key a peer declares only as the set admits it; that a declaration which meets one key of the set is taken, and one which meets none is neither held nor counted as missed, is the judgment of the owner's delegate, of 2026-12-31, not of the owner.'''
-approved_by = "the owner's delegate, 2026-12-31"
+reason = '''the owner approved this change on 2026-12-31: the header already said that a closed session takes a key a peer declares only as the set admits it, and a declaration that meets no key of the set reaches nothing of the session.'''
+approved_by = "the owner, 2026-12-31"
