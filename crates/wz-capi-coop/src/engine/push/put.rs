@@ -770,6 +770,29 @@ pub(in crate::engine) struct TakenLeg<'l, 'p> {
     to: Option<&'l DroppedOn>,
 }
 
+/// What a put that states an admission retry is offered to its links by, on every pass of it
+/// (`Session::retry_on_links`): read once, with the put decided.
+#[cfg(all(feature = "admission-retry", feature = "listen", not(wz_face_places)))]
+pub(in crate::engine) struct Retried<'r> {
+    /// The passes it states.
+    retry: AdmissionRetry,
+    /// The faces the put goes to, where those are not all it reaches (`Session::put_goes_to`).
+    #[cfg(wz_put_narrows)]
+    to: Option<&'r DroppedOn>,
+    /// Whether the put goes on past a face that failed, as one sent to a list of nodes does.
+    #[cfg(feature = "publish-reached-targets")]
+    listed: bool,
+    /// The put's report, which the first pass notes its faces in.
+    #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
+    reported: Option<&'r link_report::ReportedLegs<'r>>,
+    /// A build whose retried put states its passes alone borrows nothing.
+    #[cfg(not(any(
+        wz_put_narrows,
+        all(wz_write_reports, feature = "publish-reached-targets")
+    )))]
+    borrows: core::marker::PhantomData<&'r ()>,
+}
+
 /// A leg holds the put by reference, its key and its report by reference, and nothing of the put
 /// by value.
 const _: () = assert!(
@@ -2560,10 +2583,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         sent: Result<usize, FanoutError>,
         told: impl FnOnce() -> bool,
     ) -> Result<usize, FanoutError> {
-        if sent != Err(FanoutError::HeldConduit) || told() {
-            return sent;
+        match sent {
+            Err(FanoutError::HeldConduit) if !told() => self.goes_on_past_a_drop(),
+            sent => sent,
         }
-        self.goes_on_past_a_drop()
     }
 
     /// [`Self::past_its_drop`] of a put its links dropped, by whose session it is.
@@ -3342,16 +3365,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(feature = "admission-retry", feature = "listen"))]
             if let Some(retry) = opts.admission_retry {
                 asked.answer_first(Answer::Through(keyexpr));
-                return self.retry_on_links(
-                    core,
-                    publication,
-                    #[cfg(wz_put_narrows)]
-                    to.as_ref(),
+                let retried = Retried {
                     retry,
+                    #[cfg(wz_put_narrows)]
+                    to: to.as_ref(),
                     #[cfg(feature = "publish-reached-targets")]
-                    put.by.listed(),
-                    wait,
-                );
+                    listed: put.by.listed(),
+                    #[cfg(not(wz_put_narrows))]
+                    borrows: core::marker::PhantomData,
+                };
+                return self.retry_on_links(core, publication, retried, wait);
             }
         }
         asked.answer_first(Answer::Through(keyexpr));
@@ -4648,18 +4671,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(all(feature = "admission-retry", feature = "listen"))]
             if let Some(retry) = opts.admission_retry {
-                let sent = self.retry_on_links(
-                    core.keeping(send),
-                    publication,
+                let retried = Retried {
+                    retry,
                     #[cfg(wz_put_narrows)]
                     to,
-                    retry,
                     #[cfg(feature = "publish-reached-targets")]
-                    put.by.listed(),
+                    listed: put.by.listed(),
                     #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
-                    reported.as_ref(),
-                    wait,
-                );
+                    reported: reported.as_ref(),
+                    #[cfg(not(any(
+                        wz_put_narrows,
+                        all(wz_write_reports, feature = "publish-reached-targets")
+                    )))]
+                    borrows: core::marker::PhantomData,
+                };
+                let sent = self.retry_on_links(core.keeping(send), publication, retried, wait);
                 return told(Answer::Through(keyexpr), wait.answer(sent));
             }
         }
@@ -6551,14 +6577,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &'s self,
         core: LiveCore<'s, L, C, Abi>,
         put: &Publication<'_>,
-        #[cfg(wz_put_narrows)] to: Option<&DroppedOn>,
-        retry: AdmissionRetry,
-        #[cfg(feature = "publish-reached-targets")] listed: bool,
-        #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))] reported: Option<
-            &link_report::ReportedLegs<'_>,
-        >,
+        retried: Retried<'_>,
         wait: &SendWait,
     ) -> Result<usize, FanoutError> {
+        let Retried {
+            retry,
+            #[cfg(wz_put_narrows)]
+            to,
+            #[cfg(feature = "publish-reached-targets")]
+            listed,
+            #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
+            reported,
+            ..
+        } = retried;
         let mut held = Some(core);
         let mut passes = RetryPasses::of(retry);
         // The last failure of a face that a listed put went on past.
