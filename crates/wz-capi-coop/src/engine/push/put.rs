@@ -4640,7 +4640,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 groups,
             ));
             drop(send);
-            return told(Answer::Through(keyexpr), sent);
+            // Its groups' answer read the close already, and no link's loss is this put's.
+            return (Some(Answer::Through(keyexpr)), sent);
         }
         // The groups beside the links are sent the put once, under the send lock the faces' first
         // pass is made under; a group that took it is a face that took it for the put's answer.
