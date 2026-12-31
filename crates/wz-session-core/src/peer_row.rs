@@ -93,7 +93,7 @@ pub struct PeerCommon<W: WordCell = core::cell::Cell<u64>, N = ()> {
     /// remembers, where it stood and till when it is kept ([`Self::remember`]).
     heard_ms: W,
     /// The lease the peer is held to, in milliseconds: the one it stated, before the transport's
-    /// own cap ([`Self::lapsed`]).
+    /// own cap ([`Self::lapsed`]); of one the row remembers, when that ran out ([`Self::remember`]).
     lease_ms: W,
     /// The protocol patch level the peer's fragment chains are read under
     /// ([`crate::extpatch::negotiate_patch`]).
@@ -182,17 +182,29 @@ impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
     /// Hold the peer no more and remember it: one let go of while it may still stand, which its table
     /// knows by its id when it is met again, by `at`, what its table makes of the address it stood at,
     /// and by its gates, which stay where it was heard last. It is kept for [`KEPT_LEASES`] of its own
-    /// from then ([`Self::is_kept`]). A table clears the row ([`Self::clear`]) before it admits another
-    /// peer to it.
+    /// from then ([`Self::is_kept`]), and when its lease ran out stays known
+    /// ([`Self::remembered_lapse_ms`]). A table clears the row ([`Self::clear`]) before it admits
+    /// another peer to it.
     pub fn remember(&mut self, at: u32) {
         self.whatami = None;
         let lease_ms = self.lease_ms.load(Ordering::Relaxed);
         let heard_ms = self.heard_ms.load(Ordering::Relaxed);
         let until_ms = heard_ms.saturating_add(lease_ms.saturating_mul(KEPT_LEASES));
+        let lapse_ms = self.lapse_due_ms().unwrap_or(0);
         let word = until_ms.wrapping_shl(REMEMBERED_AT_BITS) | u64::from(at);
         self.heard_ms.store(word, Ordering::Relaxed);
-        self.lease_ms.store(0, Ordering::Relaxed);
+        self.lease_ms.store(lapse_ms, Ordering::Relaxed);
         self.read_chains_at(crate::extpatch::NO_PATCH);
+    }
+
+    /// When the lease of the peer the row remembers ran out, or was to ([`Self::lapse_due_ms`]).
+    pub(crate) fn remembered_lapse_ms(&self) -> u64 {
+        self.lease_ms.load(Ordering::Relaxed)
+    }
+
+    /// The millisecond the peer the row holds was last heard in.
+    pub(crate) fn heard_at_ms(&self) -> u64 {
+        self.heard_ms.load(Ordering::Relaxed)
     }
 
     /// A frame of the remembered peer, of head `head`, arrived and was not read: `numbers` of its
