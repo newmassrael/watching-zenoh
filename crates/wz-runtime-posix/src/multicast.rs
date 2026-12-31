@@ -3299,7 +3299,7 @@ wz_runtime_coop::with_heap_link_seams! {
             Destinations::unjudged()
         };
         let rx: GroupRx<Vec<u8>> = GroupRx::lent_or_own(None, || alloc::vec![0; UDP_RX_CAPACITY]);
-        let GroupHalves { transport, receive: mut link } = HostGroupTransport::<S>::halves(
+        let GroupHalves { transport: _sends, receive: mut link } = HostGroupTransport::<S>::halves(
             read,
             write,
             SocketAddr::new(own, port),
