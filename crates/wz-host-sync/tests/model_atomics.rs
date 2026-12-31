@@ -415,17 +415,17 @@ mod models {
 
     /// The steps made before the first thread starts are no part of the search: each happens before
     /// every step of a thread started later, so however many they are the search makes the same runs,
-    /// and no thread reads a store older than the last of them. Turned red by a history of those
-    /// steps that a later load may read back into.
+    /// and no thread reads a store older than the last of them. Turned red by one of those steps that
+    /// does not reach the memory (`Run::read_modify_write`, answered with no write).
     #[test]
     fn steps_before_the_first_thread_give_the_search_nothing_to_choose() {
         let runs_after = |steps: u32| {
             check_with(Search::default(), move || {
                 let shared = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
                 for step in 1..=steps {
-                    shared.0.store(step, Ordering::Relaxed);
+                    shared.0.store(step - 1, Ordering::Relaxed);
                     fence(Ordering::SeqCst);
-                    let _ = shared.0.fetch_or(0, Ordering::AcqRel);
+                    assert_eq!(shared.0.fetch_add(1, Ordering::AcqRel), step - 1);
                     assert_eq!(shared.0.load(Ordering::SeqCst), step);
                 }
                 let thread = {
