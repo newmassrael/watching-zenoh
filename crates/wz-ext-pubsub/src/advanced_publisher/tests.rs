@@ -253,7 +253,7 @@ fn a_callers_timestamp_replaces_the_publishers_stamp() {
         .put_with(
             hlc.view(),
             b"x",
-            AdvancedPutOptions::default().with_timestamp(given(42)),
+            AdvancedPutOptions::default().with_timestamp(&given(42)),
             |p, o| sent.send(p, o),
         )
         .expect("a put is accepted");
@@ -263,7 +263,7 @@ fn a_callers_timestamp_replaces_the_publishers_stamp() {
         })
         .expect("a put is accepted");
     block
-        .delete_at(hlc.view(), Some(given(43)), |p, o| sent.send(p, o))
+        .delete_at(hlc.view(), Some(&given(43)), |p, o| sent.send(p, o))
         .expect("a delete is accepted");
     let all = sent.all();
     assert_eq!(all[0].2, Some(42), "the caller's timestamp");

@@ -166,9 +166,17 @@ pub fn build_volume(
 pub enum DeclaredVolumeError {
     /// The volume names one of this build's backends, which could not build it.
     Backend(VolumeBuildError),
-    /// The volume names libraries (`__path__`), and none of them loaded and took its
-    /// configuration; the reason names each library's refusal.
+    /// The volume names libraries (`__path__`), and none of them loaded; the reason names each
+    /// library's refusal.
     Library(String),
+    /// The volume names libraries (`__path__`), and the first that loaded refused the volume's
+    /// configuration.
+    LibraryRefused {
+        /// The library.
+        path: String,
+        /// Why.
+        reason: String,
+    },
 }
 
 #[cfg(feature = "adminspace-config-hotreload")]
@@ -177,6 +185,9 @@ impl core::fmt::Display for DeclaredVolumeError {
         match self {
             Self::Backend(error) => write!(f, "{error}"),
             Self::Library(reason) => f.write_str(reason),
+            Self::LibraryRefused { path, reason } => {
+                write!(f, "{path} refused its configuration: {reason}")
+            }
         }
     }
 }
@@ -186,7 +197,7 @@ impl std::error::Error for DeclaredVolumeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Backend(error) => Some(error),
-            Self::Library(_) => None,
+            Self::Library(_) | Self::LibraryRefused { .. } => None,
         }
     }
 }
@@ -218,9 +229,10 @@ pub fn build_declared_volume(volume: &VolumeDecl) -> Result<Box<dyn Volume>, Dec
                 Ok(loaded) => {
                     return match loaded.configure(config.as_deref()) {
                         Ok(()) => Ok(Box::new(loaded)),
-                        Err(e) => Err(DeclaredVolumeError::Library(format!(
-                            "{path} refused its configuration: {e}"
-                        ))),
+                        Err(e) => Err(DeclaredVolumeError::LibraryRefused {
+                            path: loaded.path().display().to_string(),
+                            reason: e.to_string(),
+                        }),
                     };
                 }
                 Err(e) => failures.push(format!("{path}: {e}")),

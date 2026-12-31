@@ -4860,7 +4860,8 @@ fn a_second_get_a_full_link_did_not_take_is_asked_again_as_the_second() {
             format!("demo/data/@adv/*/{}/**", publisher_hex()),
             node(0x02),
         );
-        assert_eq!(script.asked_of(1), [again.clone()], "CONTROL: the second");
+        let second = std::slice::from_ref(&again);
+        assert_eq!(script.asked_of(1), second, "CONTROL: the second");
         script.node_has_room(0x02);
         if beside {
             script.node_comes(0x04);
@@ -7812,10 +7813,10 @@ fn a_sample_callback_reads_the_losses_before_its_sample() {
 }
 
 /// A program that reads the count of losses from inside its miss listener reads what was lost before
-/// the hole it is told: the history asked of a node the session's opening came to later counts one as it
-/// runs out of its time, and the hole told tells what it left out, so the sample after it reads that one taken back. Turned red by a
-/// listener called before the count is written (`tell_miss`), or by one taken back in a walk that never
-/// wrote it.
+/// the hole it is told: the history asked of a node the session's opening came to later began to come
+/// and counts one as it runs out of its time, asked again too, and the hole told tells what it left out,
+/// so the sample after it reads that one taken back. Turned red by a listener called before the count is
+/// written (`tell_miss`), or by one taken back in a walk that never wrote it.
 #[test]
 fn a_miss_listener_reads_the_losses_before_its_hole() {
     let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
@@ -7828,15 +7829,50 @@ fn a_miss_listener_reads_the_losses_before_its_hole() {
         script.came.fetch_add(1, Ordering::SeqCst);
         tell_room(script, false);
         assert_eq!(script.get_count(), 2, "CONTROL: the node is asked");
+        script.reply(1, 0, &reply(0, 10));
         script.callback(0)(&sample(2, 12).record());
         assert_eq!(*read.lock().unwrap(), [(Some(10), 0)], "CONTROL: held");
-        script.time_comes(get_timeout());
+        for asked in 1..=2 {
+            script.time_comes(asked * get_timeout());
+        }
         assert_eq!(
             *read.lock().unwrap(),
             [(Some(10), 0), (None, 1), (Some(12), 0)]
         );
         assert_eq!(losses.load(Ordering::SeqCst), 0, "the hole told tells it");
     });
+}
+
+/// A source that goes on already waits for no history of a later node that has not begun to come, with
+/// no recovery asked for: a live sample past a hole goes on at once, the hole told before it, as
+/// upstream's does (`zenoh-ext/src/advanced_subscriber.rs` @
+/// `"Sample missed: missed {} samples from {:?}.",`). Once that history comes, one past a hole waits
+/// for it, and goes on after what fills it. Turned red by a wait for a get that brought nothing, or by
+/// none for one that brings (`SourceState::waits`).
+#[test]
+fn a_source_that_goes_on_waits_for_a_later_history_once_it_comes() {
+    let script = Script::new(1);
+    script.opens.store(true, Ordering::SeqCst);
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let (_subscriber, delivered, misses) = recording(&script, options);
+    script.answer_leg(0, 0);
+    script.callback(0)(&sample(0, 10).record());
+    script.opening.lock().unwrap().push((2, None));
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 2, "CONTROL: the node is asked");
+
+    script.callback(0)(&sample(2, 12).record());
+    assert_eq!(*delivered.lock().unwrap(), [10, 12], "it has not begun");
+    assert_eq!(misses.lock().unwrap().len(), 1, "the hole is told");
+
+    script.reply(1, 0, &reply(2, 12));
+    script.callback(0)(&sample(4, 14).record());
+    assert_eq!(*delivered.lock().unwrap(), [10, 12], "held for what comes");
+    script.reply(1, 0, &reply(3, 13));
+    assert_eq!(*delivered.lock().unwrap(), [10, 12, 13, 14]);
+    script.answer_leg(1, 0);
+    assert_eq!(misses.lock().unwrap().len(), 1, "no hole more");
 }
 
 /// A hole kept from before a history came short, told to the listener declared after, says nothing of

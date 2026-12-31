@@ -465,14 +465,10 @@ enum Command {
         )
     ))]
     DeclareQueryable(wz_session_core::wire_id::EntityId, &'static str, bool),
+    /// Send that queryable `.0` went. Sent by the tests of what matches a peer's queryables and by
+    /// those of a watch of them.
     #[cfg(any(
         feature = "key-matching-listener",
-        all(
-            feature = "listen",
-            feature = "query",
-            feature = "queryable",
-            feature = "local-queryable"
-        ),
         all(
             any(
                 feature = "remote-declaration-watch",
@@ -2661,12 +2657,6 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(any(
                 feature = "key-matching-listener",
-                all(
-                    feature = "listen",
-                    feature = "query",
-                    feature = "queryable",
-                    feature = "local-queryable"
-                ),
                 all(
                     any(
                         feature = "remote-declaration-watch",

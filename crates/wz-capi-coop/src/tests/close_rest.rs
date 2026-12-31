@@ -871,7 +871,9 @@ fn a_session_closed_three_times_pays_for_its_links_once() {
             &takes.stays_counted,
         ]
         .map(|count| count.load(Ordering::Relaxed));
-        assert_eq!(paid, [1, usize::from(driven), 0, 1], "driven {driven}");
+        // Over the host's links a program's drive changes nothing of a close (`program_drives`).
+        let offers = usize::from(driven && cfg!(feature = "app-transport"));
+        assert_eq!(paid, [1, offers, 0, 1], "driven {driven}");
     }
 }
 
