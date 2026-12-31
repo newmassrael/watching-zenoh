@@ -5476,9 +5476,7 @@ mod record_view_tests {
         let push = PushRead::default();
         let record = lent_in_place(
             WalkedRecord::Lent(RecordView::Push(&push)),
-            true,
-            9,
-            crate::qos::Priority::DEFAULT,
+            RecordHead::of_frame(true, 9, crate::qos::Priority::DEFAULT),
         )
         .expect("a lent Push is a record of its frame");
         assert!(core::ptr::eq(record.push().expect("the Push"), &push.view));
@@ -5717,9 +5715,7 @@ mod record_view_tests {
     fn a_skipped_record_is_lent_to_no_sink() {
         let none = lent_in_place(
             WalkedRecord::Skipped,
-            false,
-            1,
-            crate::qos::Priority::DEFAULT,
+            RecordHead::of_frame(false, 1, crate::qos::Priority::DEFAULT),
         );
         assert!(none.is_none());
     }
