@@ -5136,7 +5136,7 @@ mod asked {
                 let frame = encode_frame_with_response_final(sn, end, true);
                 hand_in(&network, 1, member, &frame);
                 turns.for_ms(1);
-                seen.lock().unwrap().ended
+                seen.lock().ended
             };
             for member in MEMBERS.filter(|member| *member != LEAVES) {
                 assert!(!says(member, 0), "{member}: the last owes yet");
@@ -5147,7 +5147,7 @@ mod asked {
             hand_in(&network, 1, LEAVES, &close[..len]);
             turns.for_ms(5);
             assert_eq!(stand(), MEMBERS.count() - 1, "it left");
-            assert!(seen.lock().unwrap().ended, "none that stands owes");
+            assert!(seen.lock().ended, "none that stands owes");
             SessionDrive::close(&*asker);
         });
     }
