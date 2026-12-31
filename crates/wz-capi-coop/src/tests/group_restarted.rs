@@ -551,6 +551,11 @@ struct Node {
 
 impl Hears {
     fn opens(lease_ms: u64) -> Self {
+        Self::opens_as(lease_ms, true)
+    }
+
+    /// Of a session whose subscriber asks for what stands as it is declared (`history`) or not.
+    fn opens_as(lease_ms: u64, history: bool) -> Self {
         let world = Self::opens_deaf(lease_ms);
         let (into, at) = (Arc::clone(&world.told), Arc::clone(&world.now));
         let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
@@ -565,7 +570,7 @@ impl Hears {
                 WATCHED,
                 WireKey::literal(),
                 None,
-                ListenerAsk::liveliness_subscriber(true, sink),
+                ListenerAsk::liveliness_subscriber(history, sink),
             )
             .expect("the engine has liveliness");
         world
@@ -1038,6 +1043,120 @@ fn a_get_is_owed_one_end_by_a_node_that_went_to_another_address() {
         assert_eq!(over, [true; 2], "{met}: each said its end");
         SessionDrive::close(&*world.session);
     }
+}
+
+/// A token a node declares while the session's own link is down, or brings nothing in, is told soon
+/// after the link is back, beside the one it held before, told gone meanwhile and there again. No word
+/// of the node's own names it from then on, so the group is asked for the tokens that stand
+/// (`docs/group-token-knowledge.md`, row 2). Beside it stands a node that puts nothing, holds no token
+/// and names its keys by a list, which hears each of those asks and goes on
+/// (`super::group_wire::harms`). The CONTROLs are the token held before, told and told gone, and an ask
+/// for the tokens. Turned red by an ask to say them again alone (`GroupFace::asks_tokens`), which neither
+/// reads, or by one in a form the second node leaves the group for (`group_ask::TokenAsk`).
+#[cfg(feature = "multicast-beside-unicast")]
+#[test]
+fn a_token_declared_as_the_link_was_cut_is_told_beside_a_node_of_a_list() {
+    const LIST: u8 = 13;
+    const LIST_AT: &str = "udp/198.51.100.9:40009";
+    /// Past every lease.
+    const CUT_MS: u64 = 12_000;
+    /// Both go on for `ms`, and answer what they are asked, the first with the tokens it `holds`: how
+    /// many asks were for tokens.
+    fn go_on(
+        world: &mut Hears,
+        (node, holds): (&mut Node, &[(u64, &str)]),
+        list: &mut Node,
+        lease_ms: u64,
+        ms: u64,
+    ) -> usize {
+        let mut asked = 0;
+        for ms in 0..ms {
+            if ms % JOIN_MS == 0 {
+                world.hears(list, &join_of(LIST, lease_ms, list.next));
+                world.hears(node, &join(lease_ms, node.next));
+            } else if ms % 100 == 0 {
+                for at in [&*list, &*node] {
+                    world.hears(at, &[wz_session_core::wire_const::T_MID_KEEP_ALIVE]);
+                }
+            }
+            world.passes_heard(1);
+            for ask in world.takes_asked().into_iter().filter(|ask| !ask.again) {
+                asked += usize::from(ask.tokens);
+                world.hears(list, &ends(list.next, ask.id));
+                list.next += 1;
+                for &held in holds.iter().filter(|_| ask.tokens) {
+                    world.hears(node, &token(node.next, held, ask.named()));
+                    node.next += 1;
+                }
+                world.hears(node, &ends(node.next, ask.id));
+                node.next += 1;
+            }
+        }
+        asked
+    }
+    let mut wrong = Vec::new();
+    for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
+        for (history, down) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("{lease_ms}, history {history}, down {down}");
+            let mut world = Hears::opens_as(lease_ms, history);
+            world.passes(1_500);
+            let opens = |at| Node {
+                at,
+                next: 0,
+                holds: None,
+            };
+            let (mut node, mut list) = (opens(OLD_AT), opens(LIST_AT));
+            world.hears(&list, &join_of(LIST, lease_ms, 0));
+            world.hears(&node, &join(lease_ms, 0));
+            world.hears(&node, &token(0, (1, OLD), None));
+            node.next = 1;
+            let holds = [(1, OLD), (2, NEW)];
+            let ms = 2 * JOIN_MS;
+            go_on(
+                &mut world,
+                (&mut node, &holds[..1]),
+                &mut list,
+                lease_ms,
+                ms,
+            );
+            let one = |told: &Told, kind| {
+                let [(_, of, key)] = &told[..] else {
+                    return false;
+                };
+                *of == kind && key == OLD
+            };
+            let told = world.takes_told();
+            assert!(one(&told, Put), "CONTROL: {case}: {told:?}");
+
+            if down {
+                world.network.cut_off(1);
+            }
+            world.passes(CUT_MS);
+            world.network.cut_off.lock().unwrap().clear();
+            let told = world.takes_told();
+            assert!(one(&told, Delete), "CONTROL: {case}: {told:?}");
+            // The declaration of its second token, unheard.
+            node.next += 1;
+            let said = world.read;
+            let ms = 4 * lease_ms.max(JOIN_MS);
+            let asked = go_on(&mut world, (&mut node, &holds), &mut list, lease_ms, ms);
+            assert_ne!(asked, 0, "CONTROL: {case}: asked for the tokens");
+            let harmed = (world.network.datagrams.lock().unwrap()[said..].iter())
+                .find_map(|(_, datagram)| super::group_wire::harms(datagram));
+            assert_eq!(harmed, None, "{case}: the node of a list goes on");
+            let told = world.takes_told();
+            // The session is back in its group by the node's second JOIN.
+            let soon = |key: &str| {
+                let of: Vec<_> = told.iter().filter(|(.., of)| of == key).collect();
+                matches!(of[..], [(at, Put, _)] if *at <= JOIN_MS + SOON_MS)
+            };
+            if !soon(OLD) || !soon(NEW) {
+                wrong.push(format!("{case}: {told:?}"));
+            }
+            SessionDrive::close(&*world.session);
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }
 
 /// How a node that declared a token by its own word answers an ask for the tokens it holds. None
