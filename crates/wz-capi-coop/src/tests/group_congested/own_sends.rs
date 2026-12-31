@@ -16,7 +16,7 @@ use super::*;
 /// How long a member hears nothing of another before it lets go of it.
 const LEASE_MS: u64 = 3_000;
 /// How far apart a member's JOINs are.
-const JOIN_MS: u64 = 1_000;
+const JOIN_MS: u64 = 2_500;
 /// How long the group stays full after a put: more than one JOIN and one KeepAlive come due in it.
 const FULL_MS: u64 = 5_000;
 /// The datagrams a full socket is offered at most, by a put and by what the session owes its group in
@@ -50,7 +50,7 @@ fn members(sim: &Sim, pace: KeepAlivePace) -> [EngineHold<MemberEngine>; 2] {
         )
     };
     let own = member(SESSION_HOST, 0xa1);
-    let mate = member(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200)), 0xb2);
+    let mate = member(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 201)), 0xb2);
     {
         let _handed = [&own, &mate].map(|member| sim.beside(member));
         let listed = || [&own, &mate].map(|member| member.group_member_zids().len());
