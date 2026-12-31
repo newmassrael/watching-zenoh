@@ -3519,6 +3519,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             let due_ms = slot.rx.lapse_due_ms().filter(|_| slot.stands());
             if due_ms.is_some_and(|due_ms| now_ms >= due_ms) {
                 let reason = MulticastPeerLostReason::LeaseExpired;
+                // Of the addresses of a node whose leases are over by now, the one that fell silent first
+                // goes first: the node is left at the one it was heard at last.
+                let at = self.fell_first(at);
                 return Some(self.departs(at, reason, Departs::Falls, now_ms, on_evict));
             }
             if let Some(duties) = self.node_time(at, now_ms) {
