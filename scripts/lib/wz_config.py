@@ -4276,6 +4276,7 @@ RELEASE_RULED_POLICIES = {
     "held-publish-drop": "held-faces",
     "keep-alive-pace": "after-last-send",
     "lease-beside-read": "on",
+    "token-end-on-link-loss": "at-lease-end",
     "tx-held-wait": "off",
 }
 #: The profiles that carry every extension, each to the profiles of its threading arm it covers:
@@ -17325,7 +17326,9 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                        "RELEASE_RULED_POLICIES",
                        "policy keep-alive-pace is tick in this library and after-last-send in "
                        "RELEASE_RULED_POLICIES",
-                       "policy lease-beside-read is off in this library and on in RELEASE_RULED_POLICIES"])
+                       "policy lease-beside-read is off in this library and on in RELEASE_RULED_POLICIES",
+                       "policy token-end-on-link-loss is at-once in this library and at-lease-end in "
+                       "RELEASE_RULED_POLICIES"])
             expect("a packaged library whose profile states no tx-held-wait is found at it",
                    packaged_without("held-wait.conf", "CONFIG_WZ_POLICY_TX_HELD_WAIT=n\n")
                    == ["policy tx-held-wait is on in this library and off in RELEASE_RULED_POLICIES"])
