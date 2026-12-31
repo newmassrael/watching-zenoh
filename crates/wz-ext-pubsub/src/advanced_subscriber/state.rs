@@ -1581,7 +1581,9 @@ impl SourceState {
     /// that ran out of its time ([`State::node_to_ask_again`]), `own` being the session's node.
     #[cfg(feature = "engine-host")]
     fn is_asked_again(&self, source: &SourceKey, own: &[u8]) -> bool {
-        self.behind(source.order(), true) && self.begun() && source.node() != own
+        self.behind(source.order(), true)
+            && self.begun()
+            && !wz_session_core::peer_target::names_node(source.node(), own)
     }
 
     /// Whether what the source holds back waits for older samples a get is still to bring, while every
@@ -4931,11 +4933,7 @@ impl State {
     ) -> Option<(SourceTag, SourceKey)> {
         loop {
             let (tag, source, state) = self.sources.next_held(from)?;
-            let waits = state.behind(source.order(), true);
-            if waits
-                && state.begun()
-                && !wz_session_core::peer_target::names_node(source.node(), own)
-            {
+            if state.is_asked_again(source, own) {
                 return Some((tag, source.clone()));
             }
         }
