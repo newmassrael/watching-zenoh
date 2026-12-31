@@ -664,11 +664,154 @@ struct NodeDebt {
     /// what became of the ask for its tokens made ahead of the group's last ([`Self::TOKENS`]).
     #[cfg(feature = "liveliness-subscriber")]
     histories: AtomicU8,
-    /// When the lease of the life the node was in before it began again at its address ends, on the
-    /// session's clock cut to the word: what that life said ends then at the latest, wherever the asks
-    /// stand. 0 of none, or once it was answered for. In a row that holds no debt, as its node stood at
-    /// another address already, the last of when those lapsed as it was met here ([`Self::beside`]).
+    /// Whether the node stands at more than one address.
+    many: bool,
+}
+
+/// What a row keeps of the address its member stands at, apart from what is one of the member's node
+/// at whichever of its addresses ([`NodeDebt`]).
+struct Standing {
+    /// When the lease of the life the node was in before it began again at this address ends, on the
+    /// session's clock cut to the word: what that life said here ends then at the latest, wherever the
+    /// asks stand. 0 of none, or once it was answered for. Where [`Self::BESIDE`] stands, the last of
+    /// when the node's other addresses lapsed as it was met here.
     former: AtomicU32,
+    /// The row the debt of the member's node is held in, which it is for as long as the node stands
+    /// anywhere, whichever members stand in that row meanwhile ([`MulticastDispatcher::debt_of`]).
+    debt: u16,
+    /// [`Self::BESIDE`], [`Self::OVER`] and [`Self::LAST`], and in a row that remembers a member let go of what it
+    /// showed ([`NodeDebt::shown`]).
+    kept: AtomicU8,
+}
+
+/// A row is named in the 16 bits of [`Standing::debt`].
+const _: () = assert!(crate::caps::MAX_GROUP_MEMBERS <= 1 << 16);
+const _: () = assert!(
+    core::mem::size_of::<NodeDebt>() + core::mem::size_of::<Standing>() <= 12,
+    "what a member's row has room for in every form"
+);
+
+impl Standing {
+    /// The node stood at another address as it was met here, and did not begin again here since.
+    const BESIDE: u8 = 1;
+    /// The life the node was in before at this address is over, which the host has yet to act on
+    /// ([`MulticastDispatcher::next_overdue`]).
+    const OVER: u8 = 1 << 1;
+    /// Of a node that stands at more than one address: it was met here last, or began again here since.
+    /// What it says at any other may be of a life before ([`MulticastDispatcher::is_met_last`]).
+    const LAST: u8 = 1 << 2;
+
+    /// Of a row no member stands in, which remembers one that showed `shown`, or none and 0.
+    const fn left(shown: u8) -> Self {
+        Self {
+            former: AtomicU32::new(0),
+            debt: 0,
+            kept: AtomicU8::new(shown),
+        }
+    }
+
+    /// Of a node met at its first address, its debt in row `debt`.
+    const fn first(debt: u16) -> Self {
+        Self {
+            debt,
+            ..Self::left(0)
+        }
+    }
+
+    /// Of a node whose debt is in row `debt`, met at one address more: the others lapse by
+    /// `others_ms` where it is heard there no more.
+    fn beside(debt: u16, now_ms: u64, others_ms: u64) -> Self {
+        let standing = Self::first(debt);
+        standing.ends(now_ms, others_ms);
+        standing.kept.store(Self::BESIDE, Ordering::Relaxed);
+        standing
+    }
+
+    /// What the member the row remembers showed.
+    fn shown(&self) -> u8 {
+        self.kept.load(Ordering::Relaxed) & !(Self::BESIDE | Self::OVER | Self::LAST)
+    }
+
+    fn is(&self, word: u8) -> bool {
+        self.kept.load(Ordering::Relaxed) & word != 0
+    }
+
+    fn has(&self, word: u8) {
+        let kept = self.kept.load(Ordering::Relaxed) | word;
+        self.kept.store(kept, Ordering::Relaxed);
+    }
+
+    fn has_no(&self, word: u8) {
+        let kept = self.kept.load(Ordering::Relaxed) & !word;
+        self.kept.store(kept, Ordering::Relaxed);
+    }
+
+    fn ends(&self, now_ms: u64, ends_ms: u64) {
+        let ends_ms = ends_ms.min(now_ms.saturating_add(i32::MAX as u64));
+        // Odd, as 0 is of none.
+        self.former.store(ends_ms as u32 | 1, Ordering::Relaxed);
+    }
+
+    /// The instant in [`Self::former`], where it is one of a node met `beside` another address, or
+    /// not.
+    fn at_ms(&self, now_ms: u64, beside: bool) -> Option<u64> {
+        let held = self.former.load(Ordering::Relaxed);
+        let away = held.wrapping_sub(now_ms as u32) as i32;
+        (held != 0 && self.is(Self::BESIDE) == beside)
+            .then(|| now_ms.saturating_add_signed(away.into()))
+    }
+
+    /// The last of when the node's other addresses lapsed as it was met here.
+    fn others_ms(&self, now_ms: u64) -> Option<u64> {
+        self.at_ms(now_ms, true)
+    }
+
+    /// When the life the node was in before at this address is over.
+    fn former_ms(&self, now_ms: u64) -> Option<u64> {
+        self.at_ms(now_ms, false)
+    }
+
+    /// The life the node was in here is over at `ends_ms`, or as the one before it that is yet to end
+    /// is: the instant it is.
+    fn former_ends(&self, now_ms: u64, ends_ms: u64) -> u64 {
+        let ends_ms = self
+            .former_ms(now_ms)
+            .map_or(ends_ms, |held| held.min(ends_ms));
+        self.has_no(Self::BESIDE | Self::OVER);
+        self.ends(now_ms, ends_ms);
+        self.former_ms(now_ms).unwrap_or(ends_ms)
+    }
+
+    /// The life the node was in before is over: the host lets go of what it said here.
+    fn former_over(&self) {
+        self.former.store(0, Ordering::Relaxed);
+        self.has(Self::OVER);
+    }
+
+    /// Whether it is over, told once.
+    fn takes_over(&self) -> bool {
+        let over = self.is(Self::OVER);
+        if over {
+            self.has_no(Self::OVER);
+        }
+        over
+    }
+
+    /// What the node declares was heard to its end: nothing of the life before is left to end.
+    fn former_answered(&self) {
+        if !self.is(Self::BESIDE) {
+            self.former.store(0, Ordering::Relaxed);
+            self.has_no(Self::OVER);
+        }
+    }
+
+    /// The node stands at no other address any more.
+    fn alone(&self) {
+        if self.is(Self::BESIDE) {
+            self.former.store(0, Ordering::Relaxed);
+            self.has_no(Self::BESIDE);
+        }
+    }
 }
 
 impl NodeDebt {
@@ -760,16 +903,8 @@ impl NodeDebt {
             beats: AtomicU8::new(0),
             #[cfg(feature = "liveliness-subscriber")]
             histories: AtomicU8::new(0),
-            former: AtomicU32::new(0),
+            many: false,
         }
-    }
-
-    /// That of a row whose node stood at another address as it was met, which lapses at `ends_ms` where
-    /// it is heard there no more: the node's debt is held in the row of that one.
-    fn beside(now_ms: u64, ends_ms: u64) -> Self {
-        let debt = Self::free();
-        debt.former_ends(now_ms, ends_ms);
-        debt
     }
 
     /// The debt of a node met at its first address.
@@ -797,7 +932,7 @@ impl NodeDebt {
             beats: AtomicU8::new(beats),
             #[cfg(feature = "liveliness-subscriber")]
             histories: AtomicU8::new(0),
-            former: AtomicU32::new(0),
+            many: false,
         }
     }
 
@@ -1018,29 +1153,6 @@ impl NodeDebt {
         over
     }
 
-    /// The life the node was in is over at `ends_ms`, or as the one before it that is yet to end is.
-    fn former_ends(&self, now_ms: u64, ends_ms: u64) {
-        let ends_ms = self
-            .former_ms(now_ms)
-            .map_or(ends_ms, |held| held.min(ends_ms));
-        let ends_ms = ends_ms.min(now_ms.saturating_add(i32::MAX as u64));
-        // Odd, as 0 is of none.
-        self.former.store(ends_ms as u32 | 1, Ordering::Relaxed);
-    }
-
-    /// When the life the node was in before is over ([`Self::former`]).
-    fn former_ms(&self, now_ms: u64) -> Option<u64> {
-        let held = self.former.load(Ordering::Relaxed);
-        let away = held.wrapping_sub(now_ms as u32) as i32;
-        (held != 0).then(|| now_ms.saturating_add_signed(away.into()))
-    }
-
-    /// The life the node was in before is over: the host lets go of what it said.
-    fn former_over(&self) {
-        self.former.store(0, Ordering::Relaxed);
-        self.has(Self::OVER, true);
-    }
-
     /// Whether what the node declared ends by its answer alone ([`Self::DOUBTED`]).
     fn is_doubted(&self) -> bool {
         self.is(Self::DOUBTED)
@@ -1138,15 +1250,21 @@ impl NodeDebt {
         let _ = missed;
     }
 
-    /// The node is the one of `before`, in the life that showed what stands there of it.
-    fn shows_as(&self, before: &Self) {
+    /// The node goes on in the life that showed `shown` ([`Self::shown`]).
+    fn shows_as(&self, shown: u8) {
         #[cfg(feature = "liveliness-subscriber")]
-        {
-            let shown = before.histories.load(Ordering::Relaxed) & Self::KIND;
-            self.set_word(Self::KIND, shown);
-        }
+        self.set_word(Self::KIND, shown & Self::KIND);
         #[cfg(not(feature = "liveliness-subscriber"))]
-        let _ = before;
+        let _ = shown;
+    }
+
+    /// What the node showed of what it reads, in the life it is in.
+    fn shown(&self) -> u8 {
+        #[cfg(feature = "liveliness-subscriber")]
+        let shown = self.histories.load(Ordering::Relaxed) & Self::KIND;
+        #[cfg(not(feature = "liveliness-subscriber"))]
+        let shown = 0;
+        shown
     }
 
     /// The group was asked, for the members' `tokens` that stand too or not. Whether it is the first ask
@@ -1198,9 +1316,6 @@ impl NodeDebt {
             self.has(left, true);
             #[cfg(feature = "liveliness-subscriber")]
             self.set_word(Self::IN_VAIN, 0);
-            if !self.is_doubted() {
-                self.former.store(0, Ordering::Relaxed);
-            }
         }
         // It answers in the turn of the asks: what it says from here on is of none.
         #[cfg(feature = "liveliness-subscriber")]
@@ -1242,6 +1357,8 @@ pub struct RowRead {
     pub waits: bool,
     /// Whether what its node declared ends by its answer alone.
     pub doubted: bool,
+    /// Whether the member stands and its node was met here last ([`MulticastDispatcher::is_met_last`]).
+    pub last: bool,
 }
 
 /// The next number of the DEFAULT conduit's reliable channel a JOIN states: its own, or that
@@ -1927,10 +2044,12 @@ struct PeerSlot<W: MemberRow> {
     /// ([`MemberRow::Told`]): left as it is when the member goes, since that is when it is to be
     /// told, and keeping the row from the next member while it holds it ([`Self::is_free`]).
     told: W::Told,
-    /// Whether what the member's node declared is owed, and where the asking for it stands: the one
-    /// debt of the node, in one of the rows it stands in, and none in the others
-    /// ([`MulticastDispatcher::debt_of`]) or in a row no member stands in.
+    /// Whether what a node declared is owed, and where the asking for it stands: of the node whose
+    /// members' rows name this one ([`Standing::debt`]), which need not be the one that stands in it.
+    /// As many nodes as rows find one each, so none is ever moved.
     debt: NodeDebt,
+    /// What is of the member's address alone, and the row its node's debt is held in.
+    standing: Standing,
     /// Whether the JOIN that admitted the member offered next numbers per priority.
     #[cfg(feature = "transport-qos")]
     offered_qos: bool,
@@ -2019,6 +2138,7 @@ impl<W: MemberRow> PeerSlot<W> {
                 chains: _,
                 told: _,
                 debt: _,
+                standing: _,
                 #[cfg(feature = "transport-qos")]
                     offered_qos: _,
                 #[cfg(feature = "routing-namespace")]
@@ -2052,6 +2172,7 @@ impl<W: MemberRow> PeerSlot<W> {
             addr_of_mut!((*at).chains).write(MemberColumn::EMPTY);
             addr_of_mut!((*at).told).write(MemberTold::EMPTY);
             addr_of_mut!((*at).debt).write(NodeDebt::free());
+            addr_of_mut!((*at).standing).write(Standing::left(0));
             #[cfg(feature = "transport-qos")]
             addr_of_mut!((*at).offered_qos).write(false);
             #[cfg(feature = "routing-namespace")]
@@ -3645,10 +3766,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn rows_read(&self) -> impl Iterator<Item = RowRead> + '_ {
         self.peers.iter().map(|peer| {
             let gates = peer.rx.gates();
+            let none = NodeDebt::free();
             let debt = if peer.stands() {
                 self.debt_of(peer)
             } else {
-                &peer.debt
+                none.shows_as(peer.standing.shown());
+                &none
             };
             let admits = |sn: &u64| {
                 let sn = sn::from_wire(*sn);
@@ -3667,6 +3790,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 tokens: debt.histories.load(Ordering::Relaxed),
                 waits: peer.stands() && (debt.owed() || debt.at() == NodeDebt::LOST),
                 doubted: debt.is_doubted(),
+                last: peer.stands() && (!debt.many || peer.standing.is(Standing::LAST)),
             }
         })
     }
@@ -3686,9 +3810,34 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The row of the first other address past row `after` the node in row `row` stands at: `None`
     /// for one that stands at one address, as nearly every one does.
     pub fn row_beside(&self, row: usize, after: Option<usize>) -> Option<usize> {
-        let zid = self.standing_at(row)?.rx.zid()?;
+        let peer = self.standing_at(row)?;
+        if !self.debt_of(peer).many {
+            return None;
+        }
+        let zid = peer.rx.zid()?;
         let next = |&at: &usize| at != row && after.is_none_or(|after| at > after);
         self.addresses_of(zid).find(next)
+    }
+
+    /// The node that stands at row `row` was met there last of its addresses.
+    fn met_last(&self, row: usize) {
+        let peer = self.standing_at(row).filter(|peer| self.debt_of(peer).many);
+        let Some((peer, zid)) = peer.and_then(|peer| Some((peer, peer.rx.zid()?))) else {
+            return;
+        };
+        for other in self.addresses_of(zid).filter_map(|at| self.peers.get(at)) {
+            other.standing.has_no(Standing::LAST);
+        }
+        peer.standing.has(Standing::LAST);
+    }
+
+    /// Whether what the member at row `row` says is of the life its node is in, as far as the addresses
+    /// tell: the node stands at this one alone, or was met here last. Nothing on the wire says of a word
+    /// from another whether that life said it, or one before whose word came late.
+    #[cold]
+    pub fn is_met_last(&self, row: usize) -> bool {
+        self.standing_at(row)
+            .is_none_or(|peer| !self.debt_of(peer).many || peer.standing.is(Standing::LAST))
     }
 
     /// The rows of the addresses the node `zid` stands at.
@@ -3923,6 +4072,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             for peer in self.peers.iter_mut() {
                 peer.debt = NodeDebt::free();
+                peer.standing = Standing::left(0);
             }
         }
         MulticastLinkDuties {
@@ -4173,10 +4323,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     self.owes_join.owe(now_ms, true);
                 }
                 if let Some(ends_ms) = life_ends_ms {
-                    let ends_ms = self.debt_at(idx).map_or(ends_ms, |debt| {
-                        debt.former_ends(now_ms, ends_ms);
-                        debt.former_ms(now_ms).unwrap_or(ends_ms)
-                    });
+                    let ends_ms = self
+                        .peers
+                        .get(idx)
+                        .map_or(ends_ms, |peer| peer.standing.former_ends(now_ms, ends_ms));
                     self.first_lapse_ms = self.first_lapse_ms.min(ends_ms);
                     let beat_ms = self.config.lease_ms / NodeDebt::PAUSE_OF_LEASE;
                     let beats = ends_ms.saturating_sub(now_ms).checked_div(beat_ms);
@@ -4184,6 +4334,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     if let Some(debt) = self.debt_at(idx) {
                         self.begins(debt, beats, true);
                     }
+                    self.met_last(idx);
                 }
                 let Some(peer) = self.peers.get_mut(idx) else {
                     return JoinMet {
@@ -4222,10 +4373,19 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             None => {
                 let has_room = self.has_room();
-                let rows = self.addresses_of(&zid).filter_map(|at| self.peers.get(at));
-                let stands_until_ms = rows.filter_map(|peer| peer.rx.lapse_due_ms()).max();
-                let beside = stands_until_ms.is_some();
                 let sent = next_reliable(&baseline, qos_next_sns.as_ref());
+                // Where its node stands already: when the address it was heard at last lapses, and
+                // whether the JOIN states what the node sent before it was heard there.
+                let stands = (self.addresses_of(&zid))
+                    .filter_map(|at| self.peers.get(at))
+                    .filter_map(|peer| Some((peer.rx.lapse_due_ms()?, peer)))
+                    .max_by_key(|(due_ms, _)| *due_ms)
+                    .map(|(due_ms, peer)| {
+                        let anew = peer.rx.gates().numbers_anew(sent)
+                            && peer.began_again(baseline.sn_res, sent);
+                        (due_ms, peer.standing.debt, anew)
+                    });
+                let beside = stands.is_some();
                 let back = if has_room && !beside {
                     self.takes_back(&zid, |peer| peer.resumes(src, baseline.sn_res, sent))
                 } else {
@@ -4276,6 +4436,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 }
                 #[cfg(feature = "group-key-form")]
                 let bands = qos_next_sns.is_some();
+                let debt = match stands {
+                    Some((_, debt, _)) => debt,
+                    None => self.free_debt(idx),
+                };
+                let mut shown = 0;
                 if let Some(peer) = self.peers.get_mut(idx) {
                     if remembers {
                         peer.rx.clear();
@@ -4283,26 +4448,36 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     peer.admit(src, zid, baseline, qos_next_sns, now_ms);
                     #[cfg(feature = "group-key-form")]
                     peer.list.begins(!missed, bands);
-                    peer.debt = match stands_until_ms {
-                        Some(ends_ms) => NodeDebt::beside(now_ms, ends_ms),
-                        None => {
-                            let debt = NodeDebt::new(owes);
-                            match own {
-                                Some(_) => debt.shows_as(&peer.debt),
-                                None => debt.shows(missed),
-                            }
-                            debt
-                        }
+                    shown = peer.standing.shown();
+                    peer.standing = match stands {
+                        Some((ends_ms, ..)) => Standing::beside(debt, now_ms, ends_ms),
+                        None => Standing::first(debt),
                     };
-                    // They asked it as this session did, before it was met.
-                    #[cfg(feature = "liveliness-subscriber")]
-                    if let Owes::Stood {
-                        missed: true,
-                        opening: true,
-                    } = owes
-                    {
-                        let asked = self.owes_join.next.asked.load(Ordering::Relaxed);
-                        peer.debt.histories_asked(asked >> ASK_HISTORIES);
+                }
+                if let Some(row) = self.peers.get_mut(usize::from(debt)) {
+                    if let Some((_, _, anew)) = stands {
+                        row.debt.many = true;
+                        row.debt.moved(missed);
+                        // The life it is met in there is the one it was, but where the JOIN says else.
+                        if anew || !missed {
+                            row.debt.shows(missed);
+                        }
+                    } else {
+                        row.debt = NodeDebt::new(owes);
+                        match own {
+                            Some(_) => row.debt.shows_as(shown),
+                            None => row.debt.shows(missed),
+                        }
+                        // They asked it as this session did, before it was met.
+                        #[cfg(feature = "liveliness-subscriber")]
+                        if let Owes::Stood {
+                            missed: true,
+                            opening: true,
+                        } = owes
+                        {
+                            let asked = self.owes_join.next.asked.load(Ordering::Relaxed);
+                            row.debt.histories_asked(asked >> ASK_HISTORIES);
+                        }
                     }
                 }
                 if own.is_some() {
@@ -4310,10 +4485,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 } else if remembers {
                     self.owes_join.next.hears(NextAsk::TOOK_OVER);
                 }
+                self.met_last(idx);
                 if let Some(debt) = self.debt_at(idx) {
-                    if beside {
-                        debt.moved(missed);
-                    }
                     let asks = debt.asks();
                     let beats = self.owes_join.again.beats();
                     let owed = debt.owed();
@@ -4632,7 +4805,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// that began past 0. One that began at 0 is a zenoh-pico or of this crate.
     pub fn next_shy(&self, from: usize) -> Option<usize> {
         let mut rows = self.peers.iter().enumerate().skip(from);
-        rows.find(|(_, peer)| peer.stands() && !peer.debt.is_free() && peer.debt.is_shy())
+        rows.find(|(_, peer)| peer.stands() && self.debt_of(peer).is_shy())
             .map(|(row, _)| row)
     }
 
@@ -4641,7 +4814,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// hear, and answered no ask to say them again.
     pub fn next_held_back(&self, from: usize) -> Option<usize> {
         let mut rows = self.peers.iter().enumerate().skip(from);
-        rows.find(|(_, peer)| peer.stands() && !peer.debt.is_free() && peer.debt.is_held_back())
+        rows.find(|(_, peer)| peer.stands() && self.debt_of(peer).is_held_back())
             .map(|(row, _)| row)
     }
 
@@ -4961,12 +5134,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.owes_join.again.left() != 0
     }
 
-    /// The first row from `row` on of a node that did not answer in the time it had: what it is held to
-    /// say under no name of its own ends, unless it may have gone on all the while
-    /// ([`Self::doubted_at`]).
+    /// The first row from `row` on of a node that did not answer in the time it had, or of the address
+    /// a life of it is over at, told once: what it is held to say there under no name of its own ends,
+    /// unless it may have gone on all the while ([`Self::doubted_at`]).
     pub fn next_overdue(&self, row: usize) -> Option<usize> {
         let mut rows = self.peers.iter().enumerate().skip(row);
-        let over = |peer: &PeerSlot<W>| peer.stands() && self.debt_of(peer).is(NodeDebt::OVER);
+        let over = |peer: &PeerSlot<W>| {
+            peer.stands() && (peer.standing.takes_over() || self.debt_of(peer).is(NodeDebt::OVER))
+        };
         rows.find_map(|(at, peer)| over(peer).then_some(at))
     }
 
@@ -5076,9 +5251,29 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
         }
         if whole {
+            self.lives_answered(row);
             self.ends_beats_of_none();
         }
         whole
+    }
+
+    /// The node that stands at row `row` was heard to its end: what it said in a life before, at any of
+    /// its addresses, is over by that, and not where it may be the life it is in
+    /// ([`Self::doubted_at`]).
+    fn lives_answered(&self, row: usize) {
+        let Some(peer) = self.standing_at(row) else {
+            return;
+        };
+        let debt = self.debt_of(peer);
+        if debt.is_doubted() {
+            return;
+        }
+        peer.standing.former_answered();
+        if let Some(zid) = peer.rx.zid().filter(|_| debt.many) {
+            for peer in self.addresses_of(zid).filter_map(|at| self.peers.get(at)) {
+                peer.standing.former_answered();
+            }
+        }
     }
 
     /// The member at row `row` declared something by the number of a key this node did not hear it
@@ -5107,7 +5302,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// What the node of the member at row `row` declared is held no more as it said it, and is owed
     /// where it is not in the time it has to answer already: it declared a token by the id of another
-    /// it held, and so numbers them anew. Whether it is asked for as [`Self::note_handed_on`] says.
+    /// it held, and so numbers them anew, or named what it said elsewhere at an address that is not its
+    /// last ([`Self::is_met_last`]). Whether it is asked for as [`Self::note_handed_on`] says.
     #[cold]
     pub fn note_owed(&self, row: usize) -> bool {
         let owes = self
@@ -5119,24 +5315,20 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         owes
     }
 
-    /// What the node of the member that stands in `peer` owes: held in that row itself, but of a node
-    /// that stands at another address too.
+    /// What the node of the member that stands in `peer` owes, whichever of its addresses it is.
     fn debt_of<'a>(&'a self, peer: &'a PeerSlot<W>) -> &'a NodeDebt {
-        if peer.debt.is_free() {
-            self.debt_beside(peer)
-        } else {
-            &peer.debt
-        }
+        // The row is one of the table's; its own is read only so nothing panics.
+        let row = self.peers.get(usize::from(peer.standing.debt));
+        &row.unwrap_or(peer).debt
     }
 
-    /// [`Self::debt_of`] a member whose node's debt is held in the row of another of its addresses.
-    #[cold]
-    fn debt_beside<'a>(&'a self, peer: &'a PeerSlot<W>) -> &'a NodeDebt {
-        let debts = self.peers.iter().filter(|other| {
-            !other.debt.is_free() && other.stands() && other.rx.zid() == peer.rx.zid()
-        });
-        // One of them holds it; its own is kept only so nothing panics.
-        debts.map(|other| &other.debt).next().unwrap_or(&peer.debt)
+    /// The row that holds the debt of a node about to be met first in the free row `own`: that one, or
+    /// the first of no node. There is one: each node that stands has one row's, and none stands in
+    /// `own`.
+    fn free_debt(&self, own: usize) -> u16 {
+        let free = |row: &usize| (self.peers.get(*row)).is_some_and(|peer| peer.debt.is_free());
+        let mut rows = core::iter::once(own).chain(0..self.peers.len());
+        u16::try_from(rows.find(free).unwrap_or(own)).unwrap_or(u16::MAX)
     }
 
     /// What the node of the member that stands at row `row` owes.
@@ -5410,42 +5602,53 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[inline(never)]
     fn depart(&mut self, idx: usize, reason: MulticastPeerLostReason) -> Option<MulticastPeerLost> {
         let sender = self.sender_at(idx);
-        let peer = self.peers.get_mut(idx)?;
-        if let Some(src) = peer.src {
-            self.by_src.left(&src);
-        }
+        let peer = self.peers.get(idx)?;
+        let addr = peer.src;
         let zid = peer.rx.zid().copied();
-        let src = peer.src.map_or(0, source_hash);
-        let debt = core::mem::replace(&mut peer.debt, NodeDebt::free());
+        let src = addr.map_or(0, source_hash);
         let due_ms = peer.rx.lapse_due_ms().unwrap_or(u64::MAX);
-        let beside = zid.and_then(|zid| self.addresses_of(&zid).find(|at| *at != idx));
+        let row = usize::from(peer.standing.debt);
+        let debt = self.debt_of(peer);
+        let shown = debt.shown();
+        let (beside, many) = {
+            let zid = zid.iter().filter(|_| debt.many);
+            let rows = zid.flat_map(|zid| self.addresses_of(zid));
+            let mut others = rows.filter(|at| *at != idx);
+            (others.next(), others.next().is_some())
+        };
+        if let Some(addr) = addr {
+            self.by_src.left(&addr);
+        }
         // One that did not say it goes may still stand: a stretch of its datagrams was lost, its
         // terms changed, or another node took the address it left.
         let said = matches!(reason, MulticastPeerLostReason::Closed);
         let stood_at = (!said && beside.is_none()).then_some(src);
         let peer = self.peers.get_mut(idx)?;
         let lost = peer.evict(reason, sender, stood_at);
-        if stood_at.is_some() {
-            peer.debt.shows_as(&debt);
-        }
+        peer.standing = Standing::left(if stood_at.is_some() { shown } else { 0 });
         self.members = self.members.saturating_sub(1);
         #[cfg(feature = "group-key-form")]
         self.naming.moved();
-        if let Some(beside) = beside {
-            let moved = zid.is_some_and(|zid| {
-                let mut rows = self.addresses_of(&zid).filter_map(|at| self.peers.get(at));
-                rows.any(|peer| {
-                    let met = peer.debt.former_ms(due_ms).filter(|_| peer.debt.is_free());
-                    met.is_some_and(|ends_ms| due_ms <= ends_ms)
-                })
-            });
-            // The node goes on at another address, and its debt with it.
-            if let Some(peer) = self.peers.get_mut(beside).filter(|_| !debt.is_free()) {
-                peer.debt = debt;
+        let Some(beside) = beside else {
+            // It was the last address of its node, which owes nothing any more.
+            if let Some(row) = self.peers.get_mut(row) {
+                row.debt = NodeDebt::free();
             }
-            if let Some(debt) = self.debt_at(beside) {
-                debt.has(NodeDebt::MOVED, moved);
-            }
+            return lost;
+        };
+        let moved = zid.is_some_and(|zid| {
+            let mut rows = self.addresses_of(&zid).filter_map(|at| self.peers.get(at));
+            rows.any(|peer| {
+                let others = peer.standing.others_ms(due_ms);
+                others.is_some_and(|ends_ms| due_ms <= ends_ms)
+            })
+        });
+        if let Some(peer) = self.peers.get(beside).filter(|_| !many) {
+            peer.standing.alone();
+        }
+        if let Some(row) = self.peers.get_mut(row) {
+            row.debt.many = many;
+            row.debt.has(NodeDebt::MOVED, moved);
         }
         lost
     }
@@ -5528,7 +5731,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if now_ms < self.first_lapse_ms {
             return None;
         }
-        while let Some(slot) = self.peers.get_mut(walk.at) {
+        while let Some(slot) = self.peers.get(walk.at) {
             let at = walk.at;
             walk.at = at.wrapping_add(1);
             // A free row holds no member, and so no lease to judge.
@@ -5546,12 +5749,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             // The lease of a life that is over ends as a member's does, and not by the beats of the asks:
             // one lost, or an answer, puts it off by nothing.
             let former = slot
-                .debt
+                .standing
                 .former_ms(now_ms)
-                .filter(|_| !slot.debt.is_free() && !slot.debt.is_doubted());
+                .filter(|_| !self.debt_of(slot).is_doubted());
             if let Some(ends_ms) = former {
                 if now_ms >= ends_ms {
-                    slot.debt.former_over();
+                    slot.standing.former_over();
                     self.owes_join.again.is_over();
                 } else {
                     walk.first_lapse_ms = walk.first_lapse_ms.min(ends_ms);
@@ -9593,7 +9796,7 @@ mod tests {
     /// What a life that is over said ends with that life's lease wherever the asks stand, begun again
     /// however late in it, and is let go of once: the walk of the leases tells it, and is due then. The
     /// CONTROLs are the millisecond before, and one that ended its answer, whose life before is over by
-    /// that. Turned red by that end counted in beats of the asks (`NodeDebt::former_ends`).
+    /// that. Turned red by that end counted in beats of the asks (`Standing::former_ends`).
     #[test]
     fn a_life_that_is_over_ends_with_its_lease() {
         const HEARD_MS: u64 = 1_000;
@@ -9933,8 +10136,8 @@ mod tests {
     /// A node's debt is one, whichever of its addresses ends: the row that held it may go, and another
     /// node take that row, and it is what the node owed at the address it has left, paid there once.
     /// The CONTROL is the debt before, and what the other node owes, which is its own. Turned red by a
-    /// debt that ends with its row, or that the next member of the row finds
-    /// (`MulticastDispatcher::depart`), or by one read of the row alone (`MulticastDispatcher::debt_of`).
+    /// debt that ends with its row (`MulticastDispatcher::depart`), or that the next member of the row
+    /// finds or takes with it (`MulticastDispatcher::free_debt`).
     #[test]
     fn a_nodes_debt_goes_on_at_the_address_it_has_left() {
         let lease_ms = sn0().lease_ms;
@@ -9960,8 +10163,138 @@ mod tests {
         }
         assert!(taken, "another node stands in the row that held it");
         assert!(owed(&d), "CONTROL: the others owe nothing");
+        let in_its_row = [SRC_A, SRC_C].map(|src| (d.row_of(src) == Some(first)).then_some(src));
+        for src in in_its_row.into_iter().flatten() {
+            assert!(d.close_by_src(src), "it says it goes");
+        }
+        assert!(owed(&d), "what it owed was its own");
         assert!(d.note_answered(second), "it is paid");
         assert!(!owed(&d));
+    }
+
+    /// The life that is over at one address of a node ends what it said there, and leaves what the node
+    /// said at another. The CONTROLs are the millisecond before, and the end told once. Turned red by
+    /// the end of a life held of the node and not of its address (`Standing::former`).
+    #[test]
+    fn a_life_that_is_over_at_an_address_ends_there_alone() {
+        const HEARD_MS: u64 = 100;
+        let mut d = running_dispatcher::<3>(5_000);
+        let at = |next| JoinBaseline {
+            next_sn_reliable: next,
+            ..sn0()
+        };
+        let _ = d.ingest_join(ZID_A, SRC_A, at(5), 0);
+        let _ = d.ingest_join(ZID_A, SRC_B, at(5), HEARD_MS);
+        let again = d.row_of(SRC_B).expect("it stands at the second");
+        let _ = d.ingest_join(ZID_A, SRC_B, at(0), 1_000);
+        assert!(d.began_anew(), "CONTROL: it began again there");
+        for (src, next) in [(SRC_A, 5), (SRC_B, 0)] {
+            assert_eq!(
+                d.ingest_join(ZID_A, src, at(next), 3_000),
+                JoinOutcome::Refreshed
+            );
+        }
+        let ends_ms = HEARD_MS + sn0().lease_ms + 1;
+        assert_eq!(d.sweep(ends_ms - 1), 0, "CONTROL: both stand");
+        assert_eq!(d.next_overdue(0), None, "CONTROL");
+        assert_eq!(d.sweep(ends_ms + 1), 0, "CONTROL: both stand");
+        assert_eq!(d.next_overdue(0), Some(again));
+        assert_eq!(d.next_overdue(0), None, "told once");
+    }
+
+    /// What a node showed of what it reads stands of it at every address, as the life it is in is one,
+    /// until it is met in another: one that numbers from 0, or from before what was heard of it. Turned
+    /// red by each address read as one met first, or by a life that is another's taken for it
+    /// (`MulticastDispatcher::meet_join_seated`).
+    #[cfg(feature = "liveliness-subscriber")]
+    #[test]
+    fn what_a_node_showed_it_reads_stands_at_each_of_its_addresses() {
+        for (first, knows, second, shy) in [
+            (0, false, 7, false),
+            (7, false, 9, true),
+            (7, true, 9, false),
+            (7, true, 3, true),
+            (7, false, 0, false),
+        ] {
+            let case = alloc::format!("{first}, {knows}, {second}");
+            let mut d = running_dispatcher::<3>(5_000);
+            let at = |next| JoinBaseline {
+                next_sn_reliable: next,
+                ..sn0()
+            };
+            let _ = d.ingest_join(ZID_A, SRC_A, at(first), 0);
+            if knows {
+                d.note_asked(false);
+                d.note_tokens_asked();
+                d.note_tokens_told(0);
+                assert_eq!(d.next_shy(0), None, "CONTROL: {case}");
+            }
+            let met = d.ingest_join(ZID_A, SRC_B, at(second), 100);
+            assert_eq!(met, JoinOutcome::Admitted, "{case}");
+            assert_eq!(d.next_shy(0).is_some(), shy, "{case}");
+        }
+    }
+
+    /// A node is asked for its other addresses only while it stands at one, however many it was met at
+    /// and whichever end first. The CONTROL is one met at one alone. Turned red by a mark left once the
+    /// others ended, or taken off while one stands (`NodeDebt::many`).
+    #[test]
+    fn a_node_whose_other_addresses_ended_stands_beside_none() {
+        let lease_ms = sn0().lease_ms;
+        let mut d = running_dispatcher::<3>(lease_ms);
+        let beside = |d: &MulticastDispatcher<3>, src| {
+            let row = d.row_of(src).expect("it stands there");
+            d.row_beside(row, None)
+        };
+        let meets = |d: &mut MulticastDispatcher<3>, src, now_ms| {
+            assert_eq!(
+                d.ingest_join(ZID_A, src, sn0(), now_ms),
+                JoinOutcome::Admitted
+            );
+        };
+        meets(&mut d, SRC_A, 0);
+        assert_eq!(beside(&d, SRC_A), None, "CONTROL");
+        meets(&mut d, SRC_B, 1_000);
+        meets(&mut d, SRC_C, 2_000);
+        assert_eq!(d.sweep(lease_ms + 1), 1, "the first ends");
+        assert_eq!(beside(&d, SRC_C), d.row_of(SRC_B));
+        assert_eq!(beside(&d, SRC_B), d.row_of(SRC_C));
+        assert_eq!(d.sweep(lease_ms + 1_001), 1, "the second ends");
+        assert_eq!(beside(&d, SRC_C), None);
+        meets(&mut d, SRC_A, lease_ms + 1_002);
+        assert_eq!(beside(&d, SRC_C), d.row_of(SRC_A), "met at one more");
+    }
+
+    /// What a node says is of the life it is in at the address it was met at last, or began again at since,
+    /// and at none of the others; at whichever it stands at alone. Where that one ended first and more than
+    /// one is left, none is. The CONTROL is one address. Turned red by a mark left at the address before
+    /// (`MulticastDispatcher::met_last`), or by a JOIN of the life it is in that moves it.
+    #[test]
+    fn a_node_is_in_the_life_it_was_met_in_last() {
+        let lease_ms = sn0().lease_ms;
+        let mut d = running_dispatcher::<3>(lease_ms);
+        let at = |next| JoinBaseline {
+            next_sn_reliable: next,
+            ..sn0()
+        };
+        let last = |d: &MulticastDispatcher<3>| {
+            [SRC_A, SRC_B, SRC_C].map(|src| d.row_of(src).is_some_and(|row| d.is_met_last(row)))
+        };
+        let _ = d.ingest_join(ZID_A, SRC_A, at(0), 0);
+        assert_eq!(last(&d), [true, false, false], "CONTROL");
+        let _ = d.ingest_join(ZID_A, SRC_A, at(4), 100);
+        let _ = d.ingest_join(ZID_A, SRC_B, at(0), 1_000);
+        assert_eq!(last(&d), [false, true, false]);
+        let _ = d.ingest_join(ZID_A, SRC_A, at(4), 1_100);
+        assert_eq!(last(&d), [false, true, false], "it goes on at the first");
+        let _ = d.ingest_join(ZID_A, SRC_A, at(0), 1_200);
+        assert_eq!(last(&d), [true, false, false], "it began again there");
+        let _ = d.ingest_join(ZID_A, SRC_C, at(0), 2_000);
+        assert_eq!(last(&d), [false, false, true]);
+        assert!(d.close_by_src_with(SRC_C, |_| {}));
+        assert_eq!(last(&d), [false; 3], "the last of three ended");
+        assert!(d.close_by_src_with(SRC_A, |_| {}));
+        assert_eq!(last(&d), [false, true, false], "it stands at one");
     }
 
     /// What a node said at an address that ended is asked for again by the lease where no answer ends it,
