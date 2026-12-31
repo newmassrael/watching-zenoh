@@ -14200,19 +14200,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::batch_stop`] / an overflow / an express message drains it.
     ///
     /// Idempotent: re-starting an already-active window is a no-op that
-    /// keeps the open frame. (pico returns an error there, but only because
-    /// `_z_transport_start_batching` HOLDS the TX mutex for the whole
-    /// window — re-entry would self-deadlock. wz locks per operation, so
-    /// double-start has no hazard to guard.)
+    /// keeps the open frame. A caller that answers for a second start, as
+    /// zenoh-pico's `zp_batch_start` does, reads
+    /// [`Self::open_batch_window`].
     ///
     /// R311g signature-stability — the method exists across feature
     /// states; minus `transport-batching` it rejects with
     /// [`SendWireError::FeatureDisabled`].
     pub fn batch_start(&self) -> Result<(), SendWireError> {
+        self.open_batch_window().map(|_| ())
+    }
+
+    /// [`Self::batch_start`], and whether this call opened the window: of two
+    /// that start it at once, one did.
+    pub fn open_batch_window(&self) -> Result<bool, SendWireError> {
         #[cfg(feature = "transport-batching")]
         {
-            self.tx.conduits.set_active(true);
-            Ok(())
+            Ok(self.tx.conduits.set_active(true))
         }
         #[cfg(not(feature = "transport-batching"))]
         Err(SendWireError::FeatureDisabled)

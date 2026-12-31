@@ -76,7 +76,9 @@ use wz_session_core::link::{InterfaceBounds, InterfaceNames};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::vec;
 
-use wz_session_core::close_confirm::{CloseAnswer, CloseAsks, CloseQuestion};
+#[cfg(feature = "close-tells-peers")]
+use wz_session_core::close_confirm::CloseAnswer;
+use wz_session_core::close_confirm::{CloseAsks, CloseQuestion};
 use wz_session_core::close_reason::CLOSE_BYTES;
 #[cfg(feature = "transport-compression")]
 use wz_session_core::compression::BATCH_HEADER_BYTES;

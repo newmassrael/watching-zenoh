@@ -1718,7 +1718,12 @@ mod under_way {
                 before + 2,
                 "{join}: each put leaves as it is made"
             );
-            assert_eq!(engine.batch_all(BatchStep::Start), 1, "{join}");
+            assert_eq!(engine.batch_door(BatchStep::Start), Ok(true), "{join}");
+            assert_eq!(
+                engine.batch_door(BatchStep::Start),
+                Err(crate::BatchRefused::AlreadyOpen),
+                "{join}: its window stands"
+            );
             put_two();
             assert_eq!(
                 asked.sends_on(group),
@@ -3104,10 +3109,13 @@ mod under_way {
         /// A face a listener took stands, and a put each way over it is heard, all the while a port
         /// beside its own is refused after the open, waits, is listened on again and listens, which then
         /// takes a connection of its own. The face's own port is ended last: it is listened on again after
-        /// the first wait too, and the face stands: once the new connection's handshake is over, as the
-        /// ports are held while one runs (`AddedFaces::hold_ports_while_handshaking`). CONTROL: not listened on again before the first wait. Turned red by a refused
-        /// port that ends the session it is to be listened on again for (`LinkPlan::port_refused`), or by a
-        /// listen again that lets the session's faces go.
+        /// the first wait too, and the face stands. The new connection is ended before it, as whether one
+        /// handshake holds the ports is the limit `MAX_ACCEPT_PENDING`'s to say
+        /// (`AddedFaces::hold_ports_while_handshaking`), which this scene does not. What the program does
+        /// is followed by steps until the session is seen to have taken it, the clock standing, so no
+        /// verdict counts steps. CONTROL: not listened on again before the first wait. Turned red by a
+        /// refused port that ends the session it is to be listened on again for (`LinkPlan::port_refused`),
+        /// or by a listen again that lets the session's faces go.
         #[cfg(feature = "listen-in-background")]
         #[test]
         fn an_accepted_face_stands_while_a_port_beside_its_own_is_listened_on_again() {
@@ -3169,26 +3177,37 @@ mod under_way {
             let asked = || carry.beside.lock().unwrap().clone();
             let listened = || crate::tests::listened(&sides.listener);
             let program = &sides.listening.0;
+            // Steps with the clock standing until `seen`; the bound is a guard, never a verdict.
+            let until = |what: &str, seen: &dyn Fn() -> bool| {
+                let mut rounds = 0;
+                while !seen() {
+                    assert!(rounds < ROUNDS, "{what}");
+                    sides.round();
+                    rounds += 1;
+                }
+            };
+            // The program ends `link`, and the session lets go of it.
+            let let_go = |what: &str, link| {
+                program.event(link, ProgramEvent::Closed).unwrap();
+                until(what, &|| program.with(|table| table.state(link).is_none()));
+            };
             // The dialler hears of the subscriber.
             sides.round();
             both_ways("the port beside under way");
 
-            program.event(asked()[0], ProgramEvent::Closed).unwrap();
-            sides.round();
+            let_go("the port beside is let go of", asked()[0]);
             both_ways("the port beside refused");
             sim.advance_ms(99);
             sides.round();
             assert_eq!(asked().len(), 1, "CONTROL: not before the first wait");
             both_ways("the port beside waiting");
             sim.advance_ms(1);
-            sides.round();
-            assert_eq!(asked().len(), 2, "listened on again");
+            until("listened on again", &|| asked().len() == 2);
             both_ways("the port beside under way again");
             assert_eq!(listened(), [AT], "CONTROL: under way");
             let again = asked()[1];
             program.event(again, ProgramEvent::Connected).unwrap();
-            sides.round();
-            assert_eq!(listened(), [AT, BESIDE]);
+            until("the port beside listens", &|| listened() == [AT, BESIDE]);
             both_ways("the port beside listening");
 
             let newcomer = program.accepted(again, "tcp/198.51.100.4:50000").unwrap();
@@ -3196,29 +3215,20 @@ mod under_way {
                 !program.with(|table| table.rests()),
                 "CONTROL: the connection waits for the session"
             );
-            sides.round();
-            assert!(
-                program.with(|table| table.rests()),
-                "the port listened on again gave its connection"
-            );
+            until("the port listened on again gives its connection", &|| {
+                program.with(|table| table.rests())
+            });
             both_ways("beside the new connection");
+            let_go("the new connection is let go of", newcomer);
 
             let own = carry.port.lock().unwrap().expect("the face's own port");
-            program.event(own, ProgramEvent::Closed).unwrap();
-            sides.round();
-            assert_eq!(
-                listened(),
-                [AT, BESIDE],
-                "CONTROL: no port is asked while the new connection is in its handshake"
-            );
-            program.event(newcomer, ProgramEvent::Closed).unwrap();
-            sides.round();
-            sides.round();
-            assert_eq!(listened(), [BESIDE], "its own port is let go of");
+            let_go("its own port is let go of", own);
+            assert_eq!(listened(), [BESIDE], "its own port listens no more");
             both_ways("its own port gone");
             sim.advance_ms(100);
-            sides.round();
-            assert_eq!(listened(), [AT, BESIDE], "and listened on again");
+            until("its own port is listened on again", &|| {
+                listened() == [AT, BESIDE]
+            });
             assert_ne!(
                 *carry.port.lock().unwrap(),
                 Some(own),
