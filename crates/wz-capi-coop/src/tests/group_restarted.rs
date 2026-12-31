@@ -1971,7 +1971,7 @@ mod at_addresses {
     /// before it began again. A token taken back by a number no word of it said there is left to an answer,
     /// as nothing says which it is. The CONTROL is what it declared, told. Turned red by an entity held
     /// once for each address that says it (`registry::name_entity`), or by one sought at the address of
-    /// the word alone (`registry::named_alike`).
+    /// the word alone (`registry::each_named`).
     #[test]
     fn what_a_node_takes_back_where_it_was_met_last_ends_at_once() {
         let mut wrong = Vec::new();
