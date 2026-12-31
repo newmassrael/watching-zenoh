@@ -40,10 +40,13 @@ mod counts;
 mod decl;
 mod gate;
 mod gates;
+#[cfg(test)]
+mod held_bytes;
 mod kept;
 mod parity;
 mod pylib;
 mod ssot;
+mod test_code;
 mod unmodeled_locks;
 
 use std::io::Write;

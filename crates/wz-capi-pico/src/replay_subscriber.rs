@@ -32,7 +32,9 @@
 //! watch tells what each peer holds first, so the subscriber may be made before or after the links
 //! to its publishers come up. A watch that says it lost declarations is declared again for the same
 //! reason (`Shared::watch_again`): what each peer holds is told from the start, a publisher the
-//! table holds under the declaration told is not asked again.
+//! table holds under the declaration told is not asked again. One that says as its catch-up ends that
+//! the session's tables miss what a peer declared is not: a watch declared again would be told the
+//! same, and the count tells the program.
 //!
 //! # Order
 //!
@@ -332,8 +334,9 @@ pub struct zext_replay_subscriber_counts_t {
     /// (`ZEXT_DECLARATION_LOST`): when not zero, the rounds may miss a publisher that appeared, or
     /// wait on one that went, until the peers' declarations were read from the start again, which the
     /// subscriber does by itself as it hears of the loss, or at a later event or
-    /// `zext_replay_subscriber_poll` where the session holds as many listeners as it admits. Since revision
-    /// @abi-revision(replay-declarations-lost).
+    /// `zext_replay_subscriber_poll` where the session holds as many listeners as it admits. At least
+    /// how many peers declared one the session had no room for, whose publishers the rounds miss as
+    /// long as those links last. Since revision @abi-revision(replay-declarations-lost).
     pub declarations_lost: u64,
 }
 
@@ -813,6 +816,15 @@ impl Shared {
         self.losses.fetch_add(1, Ordering::Release);
     }
 
+    /// The session's tables miss declarations of `count` peers, as the watch's catch-up found: counted
+    /// where no loss is, which may be the same ones. The watch is not declared again, as the next would
+    /// be told the same.
+    fn missed(&self, count: u64) {
+        let mut guard = locked(&self.state);
+        let dropped = &mut guard.dropped;
+        dropped.declarations_lost = dropped.declarations_lost.max(count);
+    }
+
     /// Declare the watch again where it told of a loss since it was declared, so what each peer holds
     /// is told from the start: `in_call` from inside a call of the watch's own, which stands until the
     /// new one does and is let go of as that call returns. Refused there, the session holding as many
@@ -1048,6 +1060,8 @@ enum Heard<'a> {
     Gone(&'a [u8], u64),
     /// Declarations the watch lost, this many.
     Lost(u64),
+    /// Declarations the session holds no row of, of this many peers at least.
+    Missed(u64),
     /// Nothing the subscriber watches for.
     Nothing,
 }
@@ -1076,6 +1090,9 @@ unsafe fn heard<'a>(event: &'a zext_declaration_event_t, replay_key: &[u8]) -> H
             }
         }
         ZEXT_DECLARATION_UNDECLARED => Heard::Gone(zid, event.id),
+        ZEXT_DECLARATION_LOST if event.phase == ZEXT_DECLARATION_PHASE_INITIAL => {
+            Heard::Missed(event.id)
+        }
         ZEXT_DECLARATION_LOST => Heard::Lost(event.id),
         _ => Heard::Nothing,
     }
@@ -1097,6 +1114,10 @@ unsafe extern "C" fn on_declaration<E>(event: *const E, context: *mut c_void) {
             }
             Heard::Lost(count) => {
                 shared.lost(count);
+                None
+            }
+            Heard::Missed(count) => {
+                shared.missed(count);
                 None
             }
             Heard::Nothing => None,
@@ -1691,8 +1712,9 @@ mod tests {
     }
 
     /// What the watch's events mean to the subscriber: a queryable on its key appearing, any
-    /// retraction, and a loss with its count; a declaration on another key means nothing.
-    /// Turned red by a loss read as nothing.
+    /// retraction, and a loss with its count, apart from what the tables missed as the catch-up
+    /// ended; a declaration on another key means nothing. Turned red by a loss read as nothing, or by
+    /// what the tables miss read as a loss, whose watch is declared again without end.
     #[test]
     fn a_loss_is_heard_with_its_count() {
         let key = b"demo/replay/@r";
@@ -1719,6 +1741,10 @@ mod tests {
         let elsewhere = event(ZEXT_DECLARATION_DECLARED, 4, Some(other));
         let gone = event(ZEXT_DECLARATION_UNDECLARED, 3, None);
         let lost = event(ZEXT_DECLARATION_LOST, 5, None);
+        let missed = zext_declaration_event_t {
+            phase: ZEXT_DECLARATION_PHASE_INITIAL,
+            ..lost
+        };
         // SAFETY: each key is null or the bytes of a live slice of its length.
         unsafe {
             assert_eq!(heard(&declared, key), Heard::Appeared(&[7, 7], 3));
@@ -1726,6 +1752,7 @@ mod tests {
             assert_eq!(heard(&elsewhere, key), Heard::Nothing);
             assert_eq!(heard(&gone, key), Heard::Gone(&[7, 7], 3));
             assert_eq!(heard(&lost, key), Heard::Lost(5));
+            assert_eq!(heard(&missed, key), Heard::Missed(5));
         }
     }
 

@@ -10,8 +10,10 @@
 //! drops a droppable publish that finds the lock held by a send waiting on one face, and keeps it
 //! here until whoever holds the session next sends it to the faces it was not dropped on. What it
 //! keeps lies in a place of the batch it advertises for each publish, its key, payload and
-//! attachment together, and a row beside it for the rest of the publish's options. A publish that
-//! finds no place, or is longer than one, is dropped on every face, the drop it already is.
+//! attachment together, and a row beside it for the rest of the publish's options. A payload that is a
+//! buffer of shared memory is kept as the buffer, a reference in the row, and takes nothing of the
+//! place, whatever its length. A publish that finds no place, or is longer than one, is dropped on
+//! every face, the drop it already is.
 //!
 //! The places and the rows lie in room the session took when it opened, so nothing here takes
 //! memory of the heap.
@@ -25,6 +27,8 @@ use core::mem::MaybeUninit;
 
 use crate::bounded::{room, BoundedVec, Lent};
 use crate::byte_cells::{ByteBuf, CellFlag, LentByteCells};
+#[cfg(feature = "transport-shm")]
+use crate::extshm::ShmSendHandle;
 use crate::publish_options::{PublishEncoding, PublishOptions};
 use crate::qos::Priority;
 use crate::sample::BoundedEncoding;
@@ -382,16 +386,61 @@ impl<'a> From<&'a str> for HandedKey<'a> {
     }
 }
 
+/// The payload of a publish to be kept: its bytes, which are copied into the publish's place, or the
+/// buffer of shared memory it lies in, which is kept by a reference and sent as the buffer.
+#[derive(Clone, Copy, Debug)]
+pub enum HandedPayload<'a> {
+    /// The payload's bytes.
+    Bytes(&'a [u8]),
+    /// The buffer the payload is.
+    #[cfg(feature = "transport-shm")]
+    Buffer(&'a ShmSendHandle),
+}
+
+impl<'a> From<&'a [u8]> for HandedPayload<'a> {
+    fn from(bytes: &'a [u8]) -> Self {
+        Self::Bytes(bytes)
+    }
+}
+
+impl<'a, const N: usize> From<&'a [u8; N]> for HandedPayload<'a> {
+    fn from(bytes: &'a [u8; N]) -> Self {
+        Self::Bytes(bytes)
+    }
+}
+
+/// Where a kept publish's payload is.
+enum KeptPayload {
+    /// So many bytes of the publish's place, after its key.
+    Placed(usize),
+    /// The buffer of shared memory it is, none of it in the place.
+    #[cfg(feature = "transport-shm")]
+    Buffer(ShmSendHandle),
+}
+
+impl KeptPayload {
+    /// How many bytes of the publish's place it takes.
+    fn placed(&self) -> usize {
+        match self {
+            Self::Placed(len) => *len,
+            #[cfg(feature = "transport-shm")]
+            Self::Buffer(_) => 0,
+        }
+    }
+}
+
 /// One publish a session keeps for its other faces: its key (or the write filter whose row names
 /// it), payload and attachment in a place of its own, claimed as it is kept and given back
-/// as it is dropped, the rest of its options beside them, and the faces it was dropped on.
+/// as it is dropped, the rest of its options beside them, and the faces it was dropped on. A payload
+/// that is a buffer of shared memory is kept as the buffer (`HandedPayload::Buffer`).
 pub struct HandedLeg<const WORDS: usize, F: CellFlag = Cell<bool>> {
     bytes: ByteBuf<F>,
     key: usize,
     /// The write filter whose row names the key, `None` for a key kept as text.
     filter: Option<u32>,
-    payload: usize,
-    attachment: Option<usize>,
+    payload: KeptPayload,
+    // As wide as the length beside it needs: the row is no larger for the buffer it may keep.
+    attachment: Option<u32>,
     encoding: Option<BoundedEncoding>,
     options: PublishOptions<'static>,
     dropped_on: FaceSlots<WORDS>,
@@ -412,8 +461,24 @@ impl<const WORDS: usize, F: CellFlag> HandedLeg<WORDS, F> {
 
     /// The publish's payload.
     pub fn payload(&self) -> &[u8] {
-        let end = self.key.saturating_add(self.payload);
-        self.bytes.as_slice().get(self.key..end).unwrap_or_default()
+        match &self.payload {
+            KeptPayload::Placed(len) => {
+                let end = self.key.saturating_add(*len);
+                self.bytes.as_slice().get(self.key..end).unwrap_or_default()
+            }
+            #[cfg(feature = "transport-shm")]
+            KeptPayload::Buffer(buffer) => buffer.bytes(),
+        }
+    }
+
+    /// The buffer of shared memory the payload is, where it is one: a face whose peer reads it is
+    /// sent its descriptor, as by the put itself.
+    #[cfg(feature = "transport-shm")]
+    pub fn buffer(&self) -> Option<&ShmSendHandle> {
+        match &self.payload {
+            KeptPayload::Placed(_) => None,
+            KeptPayload::Buffer(buffer) => Some(buffer),
+        }
     }
 
     /// The publish's options as it was made with them: its encoding and attachment read where the
@@ -425,8 +490,9 @@ impl<const WORDS: usize, F: CellFlag> HandedLeg<WORDS, F> {
             .as_ref()
             .map(|encoding| PublishEncoding::Lent(encoding.view()));
         options.attachment = self.attachment.and_then(|len| {
-            let from = self.key.saturating_add(self.payload);
-            self.bytes.as_slice().get(from..from.saturating_add(len))
+            let from = self.key.saturating_add(self.payload.placed());
+            let to = from.saturating_add(len as usize);
+            self.bytes.as_slice().get(from..to)
         });
         options
     }
@@ -526,13 +592,14 @@ impl<const WORDS: usize, F: CellFlag> HandedLegs<WORDS, F> {
     /// Keep the publish of `payload` on `keyexpr` with `options`, dropped on `dropped_on`:
     /// `false`, keeping nothing, when no place or no row is free, the publish is longer than a place, its encoding's schema is longer than a kept encoding
     /// holds, or it is addressed to a set of nodes, which it borrows for its call alone and a kept
-    /// copy would not hold, so the holder that sent it would send it to every face. A place claimed
-    /// for a publish not kept is given back. A key named by a write filter keeps no text
+    /// copy would not hold, so the holder that sent it would send it to every face. A payload that is
+    /// a buffer of shared memory takes nothing of the place. A place claimed for a publish not kept is
+    /// given back. A key named by a write filter keeps no text
     /// ([`HandedKey::Filter`]).
     pub fn keep<'k>(
         &mut self,
         keyexpr: impl Into<HandedKey<'k>>,
-        payload: &[u8],
+        payload: impl Into<HandedPayload<'k>>,
         options: &PublishOptions<'_>,
         dropped_on: FaceSlots<WORDS>,
     ) -> bool {
@@ -550,9 +617,20 @@ impl<const WORDS: usize, F: CellFlag> HandedLegs<WORDS, F> {
             HandedKey::Text(text) => (text.as_bytes(), None),
             HandedKey::Filter(id) => (&[][..], Some(id)),
         };
+        let (placed, payload) = match payload.into() {
+            HandedPayload::Bytes(bytes) => (bytes, KeptPayload::Placed(bytes.len())),
+            #[cfg(feature = "transport-shm")]
+            HandedPayload::Buffer(buffer) => (&[][..], KeptPayload::Buffer(buffer.clone())),
+        };
+        let Ok(attached) = attachment
+            .map(|bytes| u32::try_from(bytes.len()))
+            .transpose()
+        else {
+            return false;
+        };
         if !write_parts(
             bytes.as_mut_slice(),
-            [key, payload, attachment.unwrap_or_default()],
+            [key, placed, attachment.unwrap_or_default()],
         ) {
             return false;
         }
@@ -560,8 +638,8 @@ impl<const WORDS: usize, F: CellFlag> HandedLegs<WORDS, F> {
             bytes,
             key: key.len(),
             filter,
-            payload: payload.len(),
-            attachment: attachment.map(<[u8]>::len),
+            payload,
+            attachment: attached,
             encoding,
             options: kept,
             dropped_on,
@@ -576,7 +654,7 @@ impl<const WORDS: usize, F: CellFlag> HandedLegs<WORDS, F> {
         &mut self,
         limits: &HandedLimits,
         keyexpr: impl Into<HandedKey<'k>>,
-        payload: &[u8],
+        payload: impl Into<HandedPayload<'k>>,
         options: &PublishOptions<'_>,
         dropped_on: FaceSlots<WORDS>,
     ) -> bool {
@@ -805,6 +883,66 @@ mod tests {
         reads_back_whole(table(&mut arena, 2, 32));
     }
 
+    /// A payload that is a buffer of shared memory is kept as the buffer though it is longer than a
+    /// place, read back beside the key and the attachment the place holds, and let go of as its leg is
+    /// given back; a place that cannot hold the attachment keeps no reference to it. The CONTROL is its
+    /// bytes, longer than a place, which are not kept. Turned red by a buffer kept as a copy of its
+    /// bytes, or one whose reference outlives its leg.
+    #[cfg(feature = "transport-shm")]
+    #[test]
+    fn a_buffer_of_shared_memory_is_kept_as_the_buffer_whatever_its_length() {
+        use crate::extshm::{ShmReservation, ShmSendBuffer};
+        use alloc::boxed::Box;
+        use alloc::sync::Arc;
+
+        struct Buffer([u8; 40]);
+
+        impl ShmSendBuffer for Buffer {
+            fn bytes(&self) -> &[u8] {
+                &self.0
+            }
+
+            fn protocol(&self) -> u32 {
+                0
+            }
+
+            fn receiver_view(&self) -> Option<crate::link::RxBytes> {
+                None
+            }
+
+            fn reserve_for_receiver(self: Arc<Self>) -> Box<dyn ShmReservation> {
+                unreachable!("the table sends nothing")
+            }
+        }
+
+        let mut arena = arena(1 << 14);
+        let mut handed = table(&mut arena, 2, 32);
+        let owner = Arc::new(Buffer([7; 40]));
+        let handle = ShmSendHandle::new(owner.clone());
+        let (attached, long) = (*b"att", [0u8; 40]);
+        let mut options = PublishOptions::put();
+        options.attachment = Some(&attached);
+        assert!(
+            !handed.keep("demo/a", &owner.0, &options, FaceSlots::none(0)),
+            "CONTROL: the bytes are longer than a place"
+        );
+        let buffer = HandedPayload::Buffer(&handle);
+        assert!(handed.keep("demo/a", buffer, &options, FaceSlots::none(0)));
+        options.attachment = Some(&long);
+        assert!(!handed.keep("demo/b", buffer, &options, FaceSlots::none(0)));
+        drop(handle);
+        assert_eq!(Arc::strong_count(&owner), 2, "the leg kept holds it alone");
+        let leg = handed.take_first().expect("the buffer kept");
+        assert!(leg.buffer().is_some());
+        assert_eq!((leg.keyexpr(), leg.payload()), ("demo/a", &owner.0[..]));
+        assert_eq!(leg.options().attachment, Some(&attached[..]));
+        handed.give_back(leg);
+        assert_eq!(Arc::strong_count(&owner), 1, "let go of with its leg");
+        assert!(handed.keep("demo/b", b"two", &PublishOptions::put(), FaceSlots::none(0)));
+        let plain = handed.take_first().expect("the bytes kept");
+        assert!(plain.buffer().is_none(), "bytes are no buffer");
+    }
+
     /// A publish named by its write filter keeps no key text: it reads back the filter's id, an
     /// empty key and its payload whole, and one kept by text reads back no filter. Turned red by a
     /// filter's publish that keeps the key's bytes, or a text publish that reads back a filter.
@@ -973,7 +1111,7 @@ mod tests {
         assert!(
             !handed.keep(
                 "demo/d",
-                &[0; 40],
+                &[0u8; 40],
                 &PublishOptions::put(),
                 FaceSlots::none(3)
             ),

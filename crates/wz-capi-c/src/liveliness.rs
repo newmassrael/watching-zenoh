@@ -32,16 +32,18 @@
 //! away is a DELETE. Upstream's `z_sub_liveliness.c` switches on `z_sample_kind`
 //! to print "Alive"/"Dropped", which is the whole of the mapping.
 
-use std::sync::Arc;
+use std::ffi::c_void;
+use std::mem::MaybeUninit;
 
-use wz_capi_port::{EntityRow, ListenerAsk, LivelinessSink, Refusal};
+use wz_capi_port::{CCall, EntityRow, ListenerAsk, LivelinessSink, Refusal};
+use wz_session_core::bounded::heap_box;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::link_restriction::LinkRestriction;
 
 use crate::abi::{
-    z_loaned_keyexpr_t, z_loaned_liveliness_token_t, z_loaned_session_t, z_moved_closure_sample_t,
-    z_moved_liveliness_token_t, z_owned_liveliness_token_t, z_owned_subscriber_t, z_sample_kind_t,
-    Handle, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
+    z_loaned_keyexpr_t, z_loaned_liveliness_token_t, z_loaned_sample_t, z_loaned_session_t,
+    z_moved_closure_sample_t, z_moved_liveliness_token_t, z_owned_liveliness_token_t,
+    z_owned_subscriber_t, z_sample_kind_t, Handle, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
@@ -98,41 +100,54 @@ fn liveliness_kind_of(kind: LivelinessSampleKind) -> z_sample_kind_t {
     }
 }
 
-/// Build the wz-side liveliness callback from a shared C closure: called through a shared
-/// borrow, as the port's sink is ([`LivelinessSink::shared`]).
+/// The function of a C sample closure (`z_closure_sample_callback_t`).
+type SampleFn = unsafe extern "C" fn(*const z_loaned_sample_t, *mut c_void);
+
+/// The sink of a C liveliness closure: its words lie in the sink itself, so none of the heap is
+/// asked for them, and the engine's letting go of it runs its `drop(context)`.
+pub(crate) fn liveliness_sink(closure: CClosure) -> LivelinessSink {
+    let (call, context, drop) = closure.into_parts();
+    // SAFETY: two function pointers of one size; `fire_liveliness` alone calls it, as the type it
+    // is erased from here.
+    let call = call.map(|call| unsafe { core::mem::transmute::<SampleFn, CCall>(call) });
+    // SAFETY: zenoh-c's closure contract (`crate::ffi::CClosure`): the context is usable from any
+    // thread, and the drop runs once, after the last call, which the sink owes from here.
+    unsafe { LivelinessSink::c(fire_liveliness, call, context, drop, None) }
+}
+
+/// The marshal of a C liveliness closure ([`liveliness_sink`]): hand `call` one change of a
+/// token as the sample zenoh-c hands, with the token's key lent where the session holds it.
 ///
-/// A liveliness sample carries no payload, so the marshal is built with an empty
-/// one and no attachment; the KIND is the entire signal.
-pub(crate) fn make_liveliness_callback(
-    closure: Arc<CClosure>,
-) -> impl for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static {
-    move |sample: LivelinessSample<'_>| {
-        let Some(call) = closure.callback() else {
-            return;
-        };
-        // A liveliness sample is a token TRANSITION rather than a published
-        // value: no attachment, no timestamp, no `(zid, eid, sn)`, no encoding
-        // and no QoS ext — upstream's carries none of them either. The default
-        // meta says exactly that, and says it once, so a field added to
-        // [`SampleMeta`](crate::sample::SampleMeta) does not need a decision
-        // here to keep compiling.
-        let mut marshal = SampleMarshal::new(
-            sample.keyexpr.to_owned(),
-            Vec::new(),
-            liveliness_kind_of(sample.kind),
-            crate::sample::SampleMeta::default(),
-        );
-        // Bind AFTER the move out of `new` — see `SampleMarshal::bind`.
-        marshal.bind();
-        let ctx = closure.context();
-        // SAFETY + panic discipline identical to `make_subscriber_callback`: the
-        // marshal outlives the call, the borrowed sample is valid only for its
-        // duration, and an unwind out of the C callback across `extern "C"` is UB
-        // and would tear down the drive thread, so it is caught here.
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            call(marshal.as_loaned(), ctx);
-        }));
-    }
+/// A liveliness sample carries no payload, so the marshal is an empty one with no attachment;
+/// the KIND is the entire signal.
+///
+/// # Safety
+/// `call` is the function [`liveliness_sink`] erased, and `context` its closure's.
+unsafe fn fire_liveliness(call: CCall, context: *mut c_void, sample: LivelinessSample<'_>) {
+    // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
+    let call = unsafe { core::mem::transmute::<CCall, SampleFn>(call) };
+    // A liveliness sample is a token TRANSITION rather than a published
+    // value: no attachment, no timestamp, no `(zid, eid, sn)`, no encoding
+    // and no QoS ext — upstream's carries none of them either. The default
+    // meta says exactly that, and says it once, so a field added to
+    // [`SampleMeta`](crate::sample::SampleMeta) does not need a decision
+    // here to keep compiling.
+    let mut marshal = SampleMarshal::new(
+        String::new(),
+        Vec::new(),
+        liveliness_kind_of(sample.kind),
+        crate::sample::SampleMeta::default(),
+    )
+    .lending_key(sample.keyexpr);
+    // Bind AFTER the move out of `new` — see `SampleMarshal::bind`.
+    marshal.bind();
+    // SAFETY + panic discipline identical to `make_subscriber_callback`: the
+    // marshal outlives the call, the borrowed sample is valid only for its
+    // duration, and an unwind out of the C callback across `extern "C"` is UB
+    // and would tear down the drive thread, so it is caught here.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        call(marshal.as_loaned(), context);
+    }));
 }
 
 /// Fill in the default token options (zenoh-c `z_liveliness_token_options_default`).
@@ -212,7 +227,11 @@ pub(crate) unsafe fn declare_token_on(
         }) else {
             return Z_ENULL;
         };
-        let ke = ke.to_owned();
+        // The place the token's state stands on is taken first, so a heap with no room for it
+        // refuses while nothing is declared.
+        let Ok(place) = heap_box(MaybeUninit::<TokenState>::uninit) else {
+            return Z_EUNAVAILABLE;
+        };
         // One declaration through the port, whichever engine holds the session: the registry
         // announces the token on every face and to each that comes up, a node counts it on its
         // own face and tells the faces that asked. Its retraction names it by id alone, as
@@ -221,7 +240,7 @@ pub(crate) unsafe fn declare_token_on(
         // is refused as zenoh-c refuses one (`Z_EGENERIC`).
         let engine = held.engine();
         let row = match engine.declare_entity_on_link_set(
-            &ke,
+            ke,
             // SAFETY: the caller's contract for `key_expr`, already read above.
             unsafe { crate::keyexpr::keyexpr_wire(key_expr, &engine) },
             links,
@@ -234,9 +253,9 @@ pub(crate) unsafe fn declare_token_on(
             }
             Err(_) => return Z_EUNAVAILABLE,
         };
-        let boxed = Box::new(TokenState { engine, row });
+        let state = Box::into_raw(Box::write(place, TokenState { engine, row }));
         // SAFETY: the caller's contract; the slot was gravestoned above.
-        unsafe { *token = z_owned_liveliness_token_t::from_handle(Box::into_raw(boxed) as Handle) };
+        unsafe { *token = z_owned_liveliness_token_t::from_handle(state as Handle) };
         Z_OK
     })
 }
@@ -426,7 +445,7 @@ pub(crate) unsafe fn declare_subscriber_on(
         let Ok(place) = StatePlace::take() else {
             return Z_EUNAVAILABLE;
         };
-        let sink = LivelinessSink::shared(make_liveliness_callback(Arc::new(cclosure)));
+        let sink = liveliness_sink(cclosure);
         let engine = held.engine();
         let row = match engine.declare_entity_on_link_set(
             ke,
@@ -612,7 +631,6 @@ pub(crate) unsafe fn liveliness_get_on(
         }) else {
             return crate::result::Z_ENULL;
         };
-        let ke = ke.to_owned();
         // A NULL options pointer is upstream's "defaults", not an error: the session's
         // `queries_default_timeout`, which upstream's liveliness get starts from
         // (`zenoh/src/api/liveliness.rs` @ `timeout: self.session.queries_default_timeout(),`).
@@ -628,7 +646,7 @@ pub(crate) unsafe fn liveliness_get_on(
         let wire = wz_capi_port::WireKey::literal();
         let order = wz_capi_port::GetOrder {
             links,
-            ..wz_capi_port::GetOrder::plain(&ke, &wire, wz_capi_port::GetOf::tokens(timeout_ms))
+            ..wz_capi_port::GetOrder::plain(ke, &wire, wz_capi_port::GetOf::tokens(timeout_ms))
         };
         let token = token.map(wz_capi_port::cancellation::TokenRef::shared);
         let callback = crate::get::reply_callback(closure);
@@ -652,10 +670,9 @@ pub(crate) unsafe fn liveliness_get_on(
 #[cfg(all(test, feature = "peer", feature = "listen-in-background"))]
 mod tests {
     use super::*;
-    use std::ffi::c_void;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::abi::{z_loaned_sample_t, z_owned_closure_sample_t};
+    use crate::abi::z_owned_closure_sample_t;
 
     /// How many puts, deletes and drops the C closure below saw.
     static PUTS: AtomicUsize = AtomicUsize::new(0);

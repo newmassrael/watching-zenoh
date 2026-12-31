@@ -862,3 +862,108 @@ fn closed_ends_of_a_shared_memory_link_hold_nothing_of_the_reader() {
         assert_eq!(Arc::strong_count(&storage), 1);
     });
 }
+
+/// In the one-lock form, a droppable put of a buffer of shared memory made while a send on one
+/// client's face holds the session is kept for the other face as the buffer: the other client is
+/// handed it in shared memory though it is longer than a place a put is kept in, and the session keeps
+/// no handle of it once it was sent. The CONTROL is the same payload put as bytes, which is
+/// too long to keep, so it is dropped on both faces and its caller told. Turned red by a kept put that
+/// copies the buffer's bytes (`Session::handed_payload`), or one sent as its bytes
+/// (`Session::send_handed_now`).
+#[cfg(all(
+    feature = "std",
+    feature = "threads",
+    feature = "query",
+    feature = "queryable",
+    wz_one_lock
+))]
+#[test]
+fn a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer() {
+    use super::sim::{world_listener_under, IpEngine, SESSION_HOST};
+    use wz_session_core::policy::HeldPublishDrop;
+    use wz_session_core::qos::CongestionControl;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| {
+                config.max_faces = 2;
+                config.shared_memory = Some(SessionShm::of_process());
+            },
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_held_publish_drop(HeldPublishDrop::HeldFaces)
+                    .expect("the build's domain holds the value");
+                policy
+            },
+        );
+        let listener = sim.hand(listener);
+        let clients = [(0xc1, 3), (0xc2, 4)]
+            .map(|(zid, host)| dial_as(&sim, &listener, &endpoint, offering(), |_| {}, zid, host));
+        let kept: [Kept; 2] = Default::default();
+        for (client, kept) in clients.iter().zip(&kept) {
+            Sends::Put.receive(client, kept);
+        }
+        sim.turns_to_rest();
+        assert_eq!(
+            listener.faces_read_shm(),
+            [(true, true); 2],
+            "both links read shared memory"
+        );
+
+        // Longer than any batch, which is the size of a kept put's place.
+        let body = vec![0x5a_u8; 2 * usize::from(u16::MAX)];
+        let mut issued = IssuedBuffer::alloc(body.len()).expect("the host gives a buffer");
+        issued.write(&body);
+        let issued = Arc::new(issued);
+        let session: &IpEngine = &listener;
+        let put_while_held = |in_buffer: bool| {
+            let mut answer = None;
+            std::thread::scope(|scope| {
+                session.holding_as_a_send_on(0, || {
+                    let put = scope.spawn(|| {
+                        let key = WireKey::literal();
+                        let put = PublishOptions::put()
+                            .with_locality(Locality::Remote)
+                            .with_congestion_control(CongestionControl::Drop);
+                        if in_buffer {
+                            let buffer = issued.send_handle();
+                            session.publish_shm_on_wire_all("shm/rig", &key, buffer, &put)
+                        } else {
+                            session.publish_on_wire_all("shm/rig", &key, &body, &put)
+                        }
+                    });
+                    answer = Some(put.join().expect("the put returns"));
+                });
+            });
+            sim.turns_to_rest();
+            answer.expect("the put was made")
+        };
+        let heard = || {
+            let each = kept.iter().map(|kept| kept.lock().unwrap().len());
+            each.sum::<usize>()
+        };
+
+        assert_eq!(
+            put_while_held(false),
+            Err(wz_capi_port::FanoutError::HeldConduit),
+            "CONTROL: the bytes are kept for no face"
+        );
+        assert_eq!(heard(), 0, "CONTROL");
+        assert_eq!(put_while_held(true), Ok(0), "kept for the other face");
+        assert_eq!(heard(), 1, "and dropped on the held one");
+        for kept in &kept {
+            for (bytes, share) in kept.lock().unwrap().drain(..) {
+                assert_eq!(bytes, body);
+                assert!(
+                    share.is_some_and(|share| share.is_shared_memory()),
+                    "the buffer, not its bytes"
+                );
+            }
+        }
+        assert_eq!(Arc::strong_count(&issued), 1, "let go of once it was sent");
+    });
+}

@@ -53,7 +53,7 @@ const AUTH: u8 = 0x03 | EXT_ENC_ZBUF;
 
 /// The message id bits of a transport header
 /// (`commons/zenoh-protocol/src/common/mod.rs` @ `pub const HEADER_MASK: u8 = !(0xff << HEADER_BITS);`).
-const MID_MASK: u8 = 0x1f;
+pub(crate) const MID_MASK: u8 = 0x1f;
 
 /// Why a sieve refused a unit: the link ends, as it ended on any unit longer than its buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,7 +95,7 @@ pub struct HandshakeSieve {
 }
 
 /// What the fields of a message before its chain come to.
-enum Head {
+pub(crate) enum Head {
     /// More bytes are needed to tell.
     Short,
     /// The unit is no handshake message.
@@ -260,7 +260,7 @@ fn pass_over(unit: &mut [u8], at: usize, len: usize, end: &mut usize) {
 /// The bytes of an extension of `header` in front of its body, its header included, and the
 /// bytes of its body, read off `after`, the bytes behind the header; `None` while the length is
 /// not all there, and for the reserved encoding.
-fn extension(header: u8, after: &[u8]) -> Option<(usize, usize)> {
+pub(crate) fn extension(header: u8, after: &[u8]) -> Option<(usize, usize)> {
     match header & EXT_ENC_MASK {
         EXT_ENC_UNIT => Some((1, 0)),
         EXT_ENC_Z64 => decode_zint(after).map(|(_, used)| (used.saturating_add(1), 0)),
@@ -279,7 +279,7 @@ fn extension(header: u8, after: &[u8]) -> Option<(usize, usize)> {
 /// (`commons/zenoh-codec/src/transport/init.rs` @ `let cookie: ZSlice = zodec.read(&mut *reader)?;`);
 /// an Open's lease and initial sequence number, and an OpenSyn's cookie behind them
 /// (`commons/zenoh-codec/src/transport/open.rs` @ `let initial_sn: TransportSn = self.codec.read(&mut *reader)?;`).
-fn head(held: &[u8]) -> Head {
+pub(crate) fn head(held: &[u8]) -> Head {
     let Some(&header) = held.first() else {
         return Head::Short;
     };

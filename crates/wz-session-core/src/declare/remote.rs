@@ -112,9 +112,39 @@ impl DeclKind {
 /// `0` names no entity: a peer that answers an Interest it keeps no row of, and a node that brokers
 /// another's token, declares under it, and what tells such an entity is its keyexpr. Each is held
 /// under an id of the rows' own from here up, and found again by its keyexpr there
-/// ([`RemoteDeclPeer::sourced_id`]); held under `0`, the next one's keyexpr would replace it.
+/// ([`RemoteDeclPeer::sourced_id`]); held under `0`, the next one's keyexpr would replace it. One of
+/// a group's member is held among the member's own rows instead ([`sourced_ids`]).
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-pub(crate) const SOURCED_ID_BASE: u64 = 1 << 62;
+pub(crate) const SOURCED_ID_BASE: u64 = crate::wire_id::MEMBER_IDS_END;
+
+/// Whether an entity of `kind` declared under `id`, as it lies on the wire or under its sender's tag, is
+/// named by its key alone: under a `0`, but for a token where a `0` is held as an id like any other
+/// (`sourced-tokens` off).
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+pub const fn said_by_key(kind: DeclKind, id: u64) -> bool {
+    names_none(id) && (cfg!(feature = "sourced-tokens") || !matches!(kind, DeclKind::Token))
+}
+
+/// Whether `id` may be a `0`, of a group's member under its tag: an entity declared by its key.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+#[inline(always)]
+pub(super) const fn names_none(id: u64) -> bool {
+    id & u32::MAX as u64 == 0
+}
+
+/// The ids the entities the sender of `id` declares under `0` are held under, and that sender where it
+/// is a group's member; none for an `id` that names its entity. A member's lie past every id it gives
+/// ([`NAMELESS`]) and under its tag, so they are counted with what it holds and end with it.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+fn sourced_ids(id: u64) -> Option<(core::ops::RangeInclusive<u64>, Option<u64>)> {
+    #[cfg(feature = "session-multicast")]
+    if let Some(member) = crate::wire_id::entity_member(id) {
+        let first = crate::wire_id::sender_entity_id(member, 0);
+        let last = crate::wire_id::sender_entity_id(member, u64::MAX);
+        return (id == first).then_some((first | NAMELESS..=last, Some(member)));
+    }
+    (id == 0).then_some((SOURCED_ID_BASE..=u64::MAX, None))
+}
 
 /// The id the entity the rows hold under `id` was declared by on the wire: `0` for one held under
 /// an id of the rows' own ([`SOURCED_ID_BASE`]), which names it to no one else; `id` for any other.
@@ -148,6 +178,9 @@ impl DeclareCame {
     /// A group's member declared a token by the id of one it holds on another key: nothing of it is
     /// taken until that id is free.
     pub const ID_HELD: Self = Self(8);
+    /// The rows keep the declaration in the place of a token told gone with its member, which they
+    /// hold no more: not told alive again should that member come back.
+    pub const IN_PLACE_OF_A_TOKEN: Self = Self(16);
 
     /// [`Self::MOVED`] where `moved`, [`Self::NOTHING`] elsewhere.
     #[inline(always)]
@@ -165,6 +198,13 @@ impl DeclareCame {
     #[inline(always)]
     pub const fn refused(self) -> bool {
         self.0 & Self::REFUSED.0 != 0
+    }
+
+    /// Whether a declaration is held no more for want of a row: this one, or a token it took the place
+    /// of.
+    #[inline(always)]
+    pub const fn lost_a_row(self) -> bool {
+        self.0 & (Self::REFUSED.0 | Self::IN_PLACE_OF_A_TOKEN.0) != 0
     }
 
     /// Whether the declaration names its key by a number the peer is not known to have said the key
@@ -735,15 +775,15 @@ impl<P: Storage> RemoteDeclPeer<P> {
         kind: DeclKind,
         ids: core::ops::RangeInclusive<u64>,
     ) -> Option<u64> {
-        crate::id_map::least_bound(Self::declared_ref(&self.declared, keys, kind), ids)
+        self.rows(keys, kind)
+            .least(ids, &mut |_| true)
+            .map(|(id, _)| id)
     }
 
     /// Hold what `from` declared as `to` did from here on, two senders the ids of the rows name
-    /// ([`crate::wire_id::entity_sender`]): where `tokens`, a token under no name its node gave it, as
-    /// those of `from` end with it ([`Self::set_aside`]), but one told gone, whose row stays; any other row
-    /// under its id of `to`, or, where `to` declared
-    /// another key by that id, one of the two under an id it declares nothing by, both marked as not
-    /// said again, but one of a key `to` declared by that id itself, whose row stays. Whether any went over, which is then to be asked for. No key's reach
+    /// ([`crate::wire_id::entity_sender`]): each row under no name its node gave it, as those of
+    /// `from` end with it ([`Self::set_aside`]), but a token told gone, whose row stays, and every token
+    /// where not `tokens`. Whether any went over, which is then to be asked for. No key's reach
     /// changes, so nothing is told.
     #[cfg(all(
         feature = "session-multicast",
@@ -756,7 +796,6 @@ impl<P: Storage> RemoteDeclPeer<P> {
     ))]
     #[cold]
     fn hand_over(&mut self, keys: &P::Keys, from: u64, to: u64, tokens: bool) -> bool {
-        use crate::id_map::IdMap;
         use crate::wire_id::sender_entity_id;
         let mut handed = false;
         let kinds = [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token];
@@ -764,66 +803,52 @@ impl<P: Storage> RemoteDeclPeer<P> {
             .into_iter()
             .filter(|kind| tokens || *kind != DeclKind::Token)
         {
-            let end = sender_entity_id(from, u64::MAX);
-            let mut next = sender_entity_id(from, 0);
-            while let Some(id) = self.least_declared(keys, kind, next..=end) {
-                next = id.saturating_add(1);
-                let goes_on = sender_entity_id(to, id);
-                let rows = Self::declared_ref(&self.declared, keys, kind);
-                let Some(row) = rows.find(id) else {
-                    continue;
-                };
-                if kind == DeclKind::Token {
-                    if !row.said.is_gone() {
-                        self.set_aside(keys, kind, id, to);
-                        handed = true;
-                    }
-                    continue;
-                }
-                let unsaid = row.said.unheard();
-                let own = rows
-                    .find(goes_on)
-                    .map(|own| (own.keyexpr.as_ref() == row.keyexpr.as_ref(), own.said));
-                if own.is_some_and(|(alike, _)| alike) {
-                    continue;
-                }
-                // Its node holds one of the two by that id, and which of them no order says: both
-                // stay until it answers.
-                let goes_on = match own.map(|(_, said)| said.unheard()) {
-                    Some(own_unsaid) if unsaid || !own_unsaid => {
-                        let Some(free) = self.free_id(keys, kind, to) else {
-                            continue;
-                        };
-                        free
-                    }
-                    _ => {
-                        self.set_aside(keys, kind, goes_on, to);
-                        goes_on
-                    }
-                };
-                let both = own.is_some();
-                handed = true;
-                // The application is told its end under the id it was told it by.
-                #[cfg(feature = "declaration-repeats-once")]
-                if kind.repeats().is_some() {
-                    if !self.alias_rows_taken(keys, kind) {
-                        continue;
-                    }
-                    let told = self.alias_remove(keys, kind, id).unwrap_or(id);
-                    self.alias_insert(keys, kind, goes_on, told);
-                }
-                // SAFETY: as `declared_ref`'s.
-                let mut rows = unsafe {
-                    PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations)
-                };
-                if let Some(mut row) = rows.unbind(id) {
-                    row.said = row.said.marked(unsaid || both);
-                    let kept = rows.bind(goes_on, row).is_ok();
-                    debug_assert!(kept, "the row it left is free");
-                }
-            }
+            handed |= self.set_all_aside(
+                keys,
+                kind,
+                sender_entity_id(from, 0)..=sender_entity_id(from, u64::MAX),
+                &mut |said| !said.is_gone(),
+                to,
+            );
         }
         handed
+    }
+
+    /// [`Self::set_aside`] each row of `kind` held under one of `ids` that `goes`. Whether any did.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    fn set_all_aside(
+        &mut self,
+        keys: &P::Keys,
+        kind: DeclKind,
+        ids: core::ops::RangeInclusive<u64>,
+        goes: &mut dyn FnMut(RowSaid) -> bool,
+        to: u64,
+    ) -> bool {
+        let mut any = false;
+        let mut next = *ids.start();
+        loop {
+            let row = self
+                .rows(keys, kind)
+                .least(next..=*ids.end(), &mut |row| goes(row.said));
+            let Some((id, _)) = row else {
+                return any;
+            };
+            self.set_aside(keys, kind, id, to);
+            any = true;
+            // Past the last id of them none is left.
+            let Some(past) = id.checked_add(1).filter(|past| past <= ids.end()) else {
+                return any;
+            };
+            next = past;
+        }
     }
 
     /// [`Self::iter_declared`] with each row's completeness, which a subscriber's leaves `false`.
@@ -929,8 +954,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
         self.mark_unheard_of(keys, &kinds, asks);
     }
 
-    /// Mark each subscriber and queryable of the member `sender` unheard, as it began again, and hold
-    /// each of its tokens under no name, as it numbers them anew.
+    /// Hold what the member `sender` declared under no name of its own, unheard, as it began again and
+    /// numbers what it declares anew; what it said by its key alone stands under none, and is unheard
+    /// where it is.
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",
@@ -941,25 +967,16 @@ impl<P: Storage> RemoteDeclPeer<P> {
         feature = "storage-profile"
     ))]
     fn mark_member_unheard(&mut self, keys: &P::Keys, sender: u64) {
-        use crate::id_map::IdMap;
         use crate::wire_id::sender_entity_id;
         for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
-            let end = sender_entity_id(sender, NAMELESS - 1);
-            let mut next = sender_entity_id(sender, 0);
-            while let Some(id) = self.least_declared(keys, kind, next..=end) {
+            let last = sender_entity_id(sender, u64::MAX);
+            let mut next = sender_entity_id(sender, NAMELESS);
+            while let Some(id) = self.least_declared(keys, kind, next..=last) {
                 next = id.saturating_add(1);
-                if kind == DeclKind::Token {
-                    self.set_aside(keys, kind, id, sender);
-                    continue;
-                }
-                // SAFETY: as `declared_ref`'s.
-                let mut rows = unsafe {
-                    PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations)
-                };
-                if let Some(row) = rows.find_mut(id) {
-                    row.said = row.said.marked(true);
-                }
+                self.marked(keys, kind, id, true);
             }
+            let named = sender_entity_id(sender, 0)..=sender_entity_id(sender, NAMELESS - 1);
+            let _ = self.set_all_aside(keys, kind, named, &mut |_| true, sender);
         }
     }
 
@@ -997,12 +1014,18 @@ impl<P: Storage> RemoteDeclPeer<P> {
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
     pub(super) fn heard(&mut self, keys: &P::Keys, kind: DeclKind, id: u64) {
+        self.marked(keys, kind, id, false);
+    }
+
+    /// Mark the row `id` of `kind`, if the rows hold one, `unheard` or not.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    fn marked(&mut self, keys: &P::Keys, kind: DeclKind, id: u64, unheard: bool) {
         use crate::id_map::IdMap;
         // SAFETY: as `declared_ref`'s.
         let mut rows =
             unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
         if let Some(row) = rows.find_mut(id) {
-            row.said = row.said.marked(false);
+            row.said = row.said.marked(unheard);
         }
     }
 
@@ -1032,30 +1055,41 @@ impl<P: Storage> RemoteDeclPeer<P> {
         }
     }
 
-    /// The lowest id of a row of `kind` said in answer to an Interest alone that no filter `asks` for.
+    /// The lowest of `ids` a row of `kind` said in answer to an Interest alone that no filter `asks` for
+    /// is held under.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn least_unasked_answer(
         &self,
         keys: &P::Keys,
         kind: DeclKind,
+        ids: core::ops::RangeInclusive<u64>,
         asks: &dyn Fn(&str) -> bool,
     ) -> Option<u64> {
         self.rows(keys, kind)
-            .into_entries()
-            .filter_map(|(id, row)| {
-                (row.said.answers() && !asks(row.keyexpr.as_ref())).then_some(id)
+            .least(ids, &mut |row| {
+                row.said.answers() && !asks(row.keyexpr.as_ref())
             })
-            .min()
+            .map(|(id, _)| id)
     }
 
-    /// The greatest id past [`NAMELESS`] the rows of `kind` hold nothing of the member `sender` under.
+    /// An id past [`SPARE`] the rows of `kind` hold nothing of the member `sender` under: the one below
+    /// the least held there, so finding it reads no row held. Once that is the first of them, as after
+    /// that many entities said by their keys and taken back, the greatest that is free.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn free_id(&self, keys: &P::Keys, kind: DeclKind, sender: u64) -> Option<u64> {
         use crate::wire_id::sender_entity_id;
-        let rows = Self::declared_ref(&self.declared, keys, kind);
-        (sender_entity_id(sender, NAMELESS)..=sender_entity_id(sender, u64::MAX))
-            .rev()
-            .find(|id| rows.find(*id).is_none())
+        let (first, last) = (
+            sender_entity_id(sender, SPARE),
+            sender_entity_id(sender, u64::MAX),
+        );
+        match self.rows(keys, kind).least(first..=last, &mut |_| true) {
+            Some((least, _)) if least > first => Some(least.saturating_sub(1)),
+            Some(_) => {
+                let free = |id: &u64| self.rows(keys, kind).find(*id).is_none();
+                (first..=last).rev().find(free)
+            }
+            None => Some(last),
+        }
     }
 
     /// Hold the entity a group's member said on `keyexpr` by `id` as the one it said on that key in a
@@ -1076,15 +1110,13 @@ impl<P: Storage> RemoteDeclPeer<P> {
         keyexpr: &str,
     ) -> bool {
         use crate::id_map::IdMap;
-        use crate::wire_id::entity_sender;
-        let rows = self.rows(keys, kind).into_entries();
-        let before = rows
-            .filter(|(at, row)| {
-                entity_sender(*at) == entity_sender(id)
-                    && at & u64::from(u32::MAX) >= NAMELESS
-                    && row.said.unheard()
-            })
-            .find_map(|(at, row)| (row.keyexpr.as_ref() == keyexpr).then_some(at));
+        use crate::wire_id::{entity_sender, sender_entity_id};
+        let sender = entity_sender(id);
+        let nameless = sender_entity_id(sender, NAMELESS)..=sender_entity_id(sender, u64::MAX);
+        let before = self.rows(keys, kind).least(nameless, &mut |row| {
+            row.said.unheard() && row.keyexpr.as_ref() == keyexpr
+        });
+        let before = before.map(|(at, _)| at);
         let Some(before) = before.and_then(|at| self.unbind(keys, kind, at)) else {
             return false;
         };
@@ -1104,16 +1136,22 @@ impl<P: Storage> RemoteDeclPeer<P> {
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
     pub(super) fn set_aside(&mut self, keys: &P::Keys, kind: DeclKind, id: u64, to: u64) {
-        let rows = Self::declared_ref(&self.declared, keys, kind);
-        let kept = Some(crate::wire_id::sender_entity_id(to, nameless(id)));
-        let kept = kept.filter(|kept| rows.find(*kept).is_none());
-        if let Some(free) = kept.or_else(|| self.free_id(keys, kind, to)) {
+        let kept = crate::wire_id::sender_entity_id(to, nameless(id));
+        let own = crate::wire_id::sender_entity_id(0, kept) < SPARE;
+        let free = if own && self.rows(keys, kind).find(kept).is_none() {
+            Some(kept)
+        } else {
+            self.free_id(keys, kind, to)
+        };
+        if let Some(free) = free {
             self.rename(keys, kind, id, free, true);
         }
     }
 
     /// Hold the row `id` under `now`, which no row is held under: another name its node gave what it
-    /// declared, or none (`unheard`). Of a token its node took back the row is let go of.
+    /// declared, or none (`unheard`). Of a token its node took back the row is let go of. The id is read
+    /// by no program, as none is told what a group's members declare (`crate::decl_watch`), so a row
+    /// that repeats none makes no note of the one it had.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
     pub(super) fn rename(
@@ -1125,6 +1163,10 @@ impl<P: Storage> RemoteDeclPeer<P> {
         unheard: bool,
     ) {
         use crate::id_map::IdMap;
+        #[cfg(feature = "declaration-repeats-once")]
+        if let Some(told) = self.alias_remove(keys, kind, id) {
+            self.alias_insert(keys, kind, now, told);
+        }
         let row = self.unbind(keys, kind, id);
         if let Some(mut row) = row.filter(|row| !row.said.taken_back()) {
             row.said = row.said.marked(unheard);
@@ -1151,17 +1193,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
         ids: core::ops::RangeInclusive<u64>,
     ) -> Option<u64> {
         self.rows(keys, DeclKind::Token)
-            .into_entries()
-            .filter_map(|(id, row)| {
-                (row.said == RowSaid::LET_GO && ids.contains(&id)).then_some(id)
-            })
-            .min()
-    }
-
-    /// The lowest id of a row of `kind` marked unheard still.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub(super) fn first_unheard(&self, keys: &P::Keys, kind: DeclKind) -> Option<u64> {
-        self.least_unheard(keys, kind, 0..=u64::MAX)
+            .least(ids, &mut |row| row.said == RowSaid::LET_GO)
+            .map(|(id, _)| id)
     }
 
     /// The lowest of `ids` a row of `kind` marked unheard still is held under.
@@ -1173,9 +1206,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
         ids: core::ops::RangeInclusive<u64>,
     ) -> Option<u64> {
         self.rows(keys, kind)
-            .into_entries()
-            .filter_map(|(id, row)| (row.said.unheard() && ids.contains(&id)).then_some(id))
-            .min()
+            .least(ids, &mut |row| row.said.unheard())
+            .map(|(id, _)| id)
     }
 
     /// The peer said again all it declares of `kind`: the rows miss nothing, unless they missed one
@@ -1402,9 +1434,13 @@ impl<P: Storage> RemoteDeclPeer<P> {
         }
     }
 
-    /// The id the entity of `kind` a peer declared under `0` on `keyexpr` is held under
-    /// ([`SOURCED_ID_BASE`]), or, where the rows hold none, the id the next such entity is held
-    /// under: past every one held, and none when the greatest id there is is held.
+    /// The id the entity of `kind` a peer declared under `0` on `keyexpr` is held under, or, where the
+    /// rows hold none, the id the next such entity is held under: past every one held, and none when
+    /// the greatest id there is is held. `from` is that `0`, under the tag of the member that said it
+    /// ([`MappingSpaces::sourced`]), and any other id is the entity's own.
+    ///
+    /// A member may hold a row on the key said in a life that is over beside the one it says now: the
+    /// one that stands is answered first.
     #[cfg(feature = "codec-declare")]
     #[cold]
     #[inline(never)]
@@ -1412,19 +1448,32 @@ impl<P: Storage> RemoteDeclPeer<P> {
         &self,
         keys: &P::Keys,
         kind: DeclKind,
+        from: u64,
         keyexpr: &str,
     ) -> Result<u64, Option<u64>> {
-        let mut last = None;
+        let Some((ids, member)) = sourced_ids(from) else {
+            return Ok(from);
+        };
+        let (mut last, mut before) = (None, None);
         for (id, held) in self.rows(keys, kind).into_entries() {
-            if id < SOURCED_ID_BASE {
+            if !ids.contains(&id) {
                 continue;
             }
             if held.keyexpr.as_ref() == keyexpr {
-                return Ok(id);
+                if !held.said.unheard() && !held.said.is_gone() {
+                    return Ok(id);
+                }
+                before = Some(id);
             }
             last = last.max(Some(id));
         }
-        Err(last.map_or(Some(SOURCED_ID_BASE), |last| last.checked_add(1)))
+        if let Some(before) = before {
+            return Ok(before);
+        }
+        Err(match member {
+            Some(member) => self.free_id(keys, kind, member),
+            None => last.map_or(Some(SOURCED_ID_BASE), |last| last.checked_add(1)),
+        })
     }
 
     /// The id the entity an undeclaration of `0` takes is held under: the one of the key it names
@@ -1443,17 +1492,19 @@ impl<P: Storage> RemoteDeclPeer<P> {
         spaces: MappingSpaces<'k, PS, OS>,
         out: KeyexprOut<'k>,
     ) -> Option<u64> {
+        let from = spaces.sourced(0);
         if named.is_none() {
+            let (ids, _) = sourced_ids(from)?;
             let mut sourced = self
                 .rows(keys, kind)
                 .into_entries()
                 .map(|(id, _)| id)
-                .filter(|id| *id >= SOURCED_ID_BASE);
+                .filter(|id| ids.contains(id));
             let first = sourced.next()?;
             return sourced.next().is_none().then_some(first);
         }
         let key = resolve_ext_keyexpr_in(named, spaces, out).ok()??;
-        self.sourced_id(keys, kind, key).ok()
+        self.sourced_id(keys, kind, from, key).ok()
     }
 
     /// Count a declaration of `kind` refused before it reached the rows, with what they refuse.
@@ -1701,6 +1752,26 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteDeclPeer<P>> {
     pub fn tokens(self) -> crate::table_view::TableView<'v, RemoteTokens<P>> {
         self.of()
     }
+
+    /// The key of what the peer declared of `kind` under `id`, a token told gone among them.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    pub fn key_of(self, kind: DeclKind, id: u64) -> Option<&'v str> {
+        let (peer, keys) = self.parts();
+        let row = peer.rows(keys, kind).find(id)?;
+        Some(row.keyexpr.as_ref())
+    }
+
+    /// The id what the member of a group tagged `sender` declared of `kind` on `key` by that key alone
+    /// ([`said_by_key`]) is held under, or what stands of it on that key under no name of its own
+    /// ([`NAMELESS`]).
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    pub fn held_by_key(self, kind: DeclKind, sender: u64, key: &str) -> Option<u64> {
+        let (peer, keys) = self.parts();
+        let from = crate::wire_id::sender_entity_id(sender, 0);
+        peer.sourced_id(keys, kind, from, key).ok()
+    }
 }
 
 /// What its set lends of the peer's declarations, to write: one kind's view at a time, lent the
@@ -1748,8 +1819,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
         peer.mark_answer(keys, kind, id, asks);
     }
 
-    /// Mark what the member tagged `sender` of a group declared unheard ([`Self::mark_unheard`]), as it
-    /// began again and says anew what it declares.
+    /// Hold what the member tagged `sender` of a group declared under no name of its own
+    /// ([`NAMELESS`]), as it began again and says anew, by numbers of its own, what it declares.
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",
@@ -1763,6 +1834,23 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     pub fn mark_member_unheard(&mut self, sender: u64) {
         let (peer, keys) = self.parts();
         peer.mark_member_unheard(keys, sender);
+    }
+
+    /// Hold what a group's member declared of `kind` under `id` under `now`, the name its node gives it
+    /// now, which no row is held under; where that is its key ([`said_by_key`]), by which it is found
+    /// ([`Self::held_by_key`]), under an id of none among those of the member `now` is of.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    pub fn rename(&mut self, kind: DeclKind, id: u64, now: u64) {
+        let (peer, keys) = self.parts();
+        let now = if said_by_key(kind, now) {
+            peer.free_id(keys, kind, crate::wire_id::entity_sender(now))
+        } else {
+            Some(now)
+        };
+        if let Some(now) = now {
+            peer.rename(keys, kind, id, now, false);
+        }
     }
 
     /// [`Self::mark_unheard`] of every subscriber and queryable, as the peer is asked for those alone:
@@ -2128,12 +2216,13 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             }
             _ => return,
         };
+        let id = peer_keyexpr_table.sourced(id);
         let mut composed = KeyexprBuf::new();
         let resolution = resolve_wireexpr_into(wire, peer_keyexpr_table, (&mut composed).into());
         let resolved = match peer.resolved(keys, kind, resolution) {
             Ok(resolved) => resolved,
             Err(came) => {
-                self.missed(kind, peer, keys, local_matching, came);
+                self.missed(kind, peer, keys, local_matching, None, came);
                 return;
             }
         };
@@ -2209,12 +2298,13 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             _ => return DeclareCame::NOTHING,
         };
         let peer_keyexpr_table: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
+        let id = peer_keyexpr_table.sourced(id);
         let resolution = resolve_wireexpr_viewed(wire, peer_keyexpr_table, out);
         let resolved = match peer.resolved(keys, kind, resolution) {
             Ok(resolved) => resolved,
             Err(came) => {
                 peer.heard(keys, kind, id);
-                return self.missed(kind, peer, keys, reads.local, came);
+                return self.missed(kind, peer, keys, reads.local, None, came);
             }
         };
         self.apply_declared(
@@ -2231,7 +2321,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     /// did not resolve: the rows miss it ([`RemoteDeclPeer::miss`]) and are read as reaching every
     /// entity, so it flips the matching watches and moves what the session watches whatever its
     /// key, beside `came`, whether the rows refused it. Every miss answers so, the first and a
-    /// repeat alike, as no first is kept apart.
+    /// repeat alike, as no first is kept apart. One the rows refused is told to the observers of what
+    /// the peer declares, with its key where it was read (`resolved`), as they are told no
+    /// declaration of it ([`DeclSink::on_refused`]).
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
     fn missed<Q: Storage>(
@@ -2240,9 +2332,13 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         peer: &mut RemoteDeclPeer<Q>,
         keys: &Q::Keys,
         local_matching: LocalMatch<'_>,
+        resolved: Option<&str>,
         came: DeclareCame,
     ) -> DeclareCame {
         peer.miss(kind);
+        if came.refused() {
+            self.observers.fire_refused(resolved);
+        }
         #[cfg(feature = "session-matching")]
         self.reread_reach(kind, peer, keys, local_matching);
         #[cfg(not(feature = "session-matching"))]
@@ -2266,7 +2362,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             // Missed anew: the answer of an ask under way does not make up for it.
             *peer.missing.of_mut(kind) = Missing::Some;
         } else {
-            self.missed(kind, peer, keys, local_matching, DeclareCame::NOTHING);
+            self.missed(kind, peer, keys, local_matching, None, DeclareCame::NOTHING);
         }
     }
 
@@ -2288,8 +2384,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             local: local_matching,
             watches: Watches::every(),
         };
-        while let Some(id) = peer.first_unheard(keys, kind) {
+        let mut from = Some(0);
+        while let Some(id) = from.and_then(|from| peer.least_unheard(keys, kind, from..=u64::MAX)) {
             self.apply_undeclared(kind, peer, keys, id, reads);
+            from = id.checked_add(1);
         }
         if peer.answered(kind) {
             #[cfg(feature = "session-matching")]
@@ -2311,7 +2409,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         asks: &dyn Fn(&str) -> bool,
     ) -> bool {
         let mut went = false;
-        while let Some(id) = peer.least_unasked_answer(keys, kind, asks) {
+        let mut from = Some(0);
+        while let Some(id) =
+            from.and_then(|from| peer.least_unasked_answer(keys, kind, from..=u64::MAX, asks))
+        {
+            from = id.checked_add(1);
             // As `Self::let_go_unheard` reads them.
             let reads = Reads {
                 local: local_matching,
@@ -2350,13 +2452,14 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let _ = &local_matching;
         // An entity declared under `0` is one for each key, held under an id of the rows' own. With
         // no id left past the ones held it is refused as past the room.
-        let id = if id == 0 {
-            match peer.sourced_id(keys, kind, resolved) {
+        let id = if names_none(id) {
+            match peer.sourced_id(keys, kind, id, resolved) {
                 Ok(held) => held,
                 Err(Some(next)) => next,
                 Err(None) => {
                     peer.count_refused(keys, kind);
-                    return self.missed(kind, peer, keys, local_matching, DeclareCame::REFUSED);
+                    let refused = DeclareCame::REFUSED;
+                    return self.missed(kind, peer, keys, local_matching, Some(resolved), refused);
                 }
             }
         } else {
@@ -2370,11 +2473,13 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         #[cfg(feature = "declaration-repeats-once")]
         if told_as.is_some_and(|told| told != id) && !peer.alias_rows_taken(keys, kind) {
             peer.count_refused(keys, kind);
-            return self.missed(kind, peer, keys, local_matching, DeclareCame::REFUSED);
+            let refused = DeclareCame::REFUSED;
+            return self.missed(kind, peer, keys, local_matching, Some(resolved), refused);
         }
         // A declaration of an id already held replaces it (`RemoteDeclPeer::bind`). Past the room
-        // or the quota it is refused and counted by the table, and announced to no observer, so
-        // what they are told is what the table holds; the rows then miss it.
+        // or the quota it is refused and counted by the table, and announced to the observers as
+        // refused and not as declared, so what they are told is what the table holds; the rows then
+        // miss it.
         let met = watches.meets(resolved);
         let said = RowSaid::entity(complete, watches.kept(met));
         let Some(bound) = peer.bind(keys, kind, id, resolved, said) else {
@@ -2382,7 +2487,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 watches.unread();
             }
             peer.heard(keys, kind, id);
-            return self.missed(kind, peer, keys, local_matching, DeclareCame::REFUSED);
+            let refused = DeclareCame::REFUSED;
+            return self.missed(kind, peer, keys, local_matching, Some(resolved), refused);
         };
         // An id held already let go of the key it named before, whose filters counted it.
         if bound.held & met.met() {
@@ -2881,46 +2987,66 @@ pub fn declared_id(declare: &wz_codecs::declare::DeclareView<'_>) -> Option<u64>
     }
 }
 
-/// The id the token `declare` names is of its peer, and whether `declare` takes it back; `None` for one
-/// that names no token.
+/// The entity `declare` declares or takes back: its kind, the id its peer names it by, and whether it
+/// is taken back. `None` for one that names none.
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-pub fn named_token(declare: &wz_codecs::declare::DeclareView<'_>) -> Option<(u64, bool)> {
-    match &declare.body {
-        DeclareVariant::CodecZenohDeclToken(decl) => Some((decl.id, false)),
-        DeclareVariant::CodecZenohUndeclToken(undecl) => Some((undecl.id, true)),
-        _ => None,
-    }
+pub fn named_entity(
+    declare: &wz_codecs::declare::DeclareView<'_>,
+) -> Option<(DeclKind, u64, bool)> {
+    let (id, taken_back) = match &declare.body {
+        DeclareVariant::CodecZenohUndeclSubscriber(undecl) => (undecl.id, true),
+        DeclareVariant::CodecZenohUndeclQueryable(undecl) => (undecl.id, true),
+        DeclareVariant::CodecZenohUndeclToken(undecl) => (undecl.id, true),
+        _ => (declared_id(declare)?, false),
+    };
+    Some((DeclKind::named_by(&declare.body)?, id, taken_back))
 }
 
-/// The key of the token `declare` names, read in `spaces` and composed in `out`; `None` for one that
-/// names no token, or no key `spaces` hold.
+/// The key of the entity `declare` names, read in `spaces` and composed in `out`; `None` for one that
+/// names none, or no key `spaces` hold.
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-pub fn named_token_key<'k, 'f: 'k, P: Storage, O: Storage>(
+pub fn named_key<'k, 'f: 'k, P: Storage, O: Storage>(
     declare: &'k wz_codecs::declare::DeclareView<'f>,
     spaces: crate::wireexpr_resolve::MappingSpaces<'k, P, O>,
     out: crate::wireexpr_resolve::KeyexprOut<'k>,
 ) -> Option<&'k str> {
     use crate::declare_ext_keyexpr::{resolve_ext_keyexpr_in, ExtKeyexpr};
-    let key = match &declare.body {
-        DeclareVariant::CodecZenohDeclToken(decl) => {
-            crate::wireexpr_resolve::resolve_wireexpr_viewed(&decl.keyexpr.body, spaces, out)
-        }
-        DeclareVariant::CodecZenohUndeclToken(undecl) => {
-            let named = undecl.wire_expr.as_option().map(ExtKeyexpr::kept);
-            resolve_ext_keyexpr_in(named, spaces.without_own(), out)
-        }
+    let taken_back = match &declare.body {
+        DeclareVariant::CodecZenohUndeclSubscriber(undecl) => Some(&undecl.wire_expr),
+        DeclareVariant::CodecZenohUndeclQueryable(undecl) => Some(&undecl.wire_expr),
+        DeclareVariant::CodecZenohUndeclToken(undecl) => Some(&undecl.wire_expr),
+        _ => None,
+    };
+    if let Some(named) = taken_back {
+        let named = named.as_option().map(ExtKeyexpr::kept);
+        return resolve_ext_keyexpr_in(named, spaces.without_own(), out)
+            .ok()
+            .flatten();
+    }
+    let declared = match &declare.body {
+        DeclareVariant::CodecZenohDeclSubscriber(decl) => &decl.keyexpr,
+        DeclareVariant::CodecZenohDeclQueryable(decl) => &decl.keyexpr,
+        DeclareVariant::CodecZenohDeclToken(decl) => &decl.keyexpr,
         _ => return None,
     };
-    key.ok().flatten()
+    crate::wireexpr_resolve::resolve_wireexpr_viewed(&declared.body, spaces, out)
+        .ok()
+        .flatten()
 }
 
 /// The least number of the ids an entity of a group's member is held under where no name its node
-/// gave it stands: a member counts its own from the least, and reaches none of these.
+/// gave it stands, one it declared under `0` among them: a member counts its own from the least, and
+/// reaches none of these.
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 pub const NAMELESS: u64 = 1 << 31;
 
+/// The least of the last ids past [`NAMELESS`], each of no number a member reaches: where a row goes
+/// whose own ([`nameless`]) is held.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+const SPARE: u64 = u32::MAX as u64 - u16::MAX as u64;
+
 /// The id past [`NAMELESS`] an entity said by `id` is held under where that name stands no more. One
-/// held under the last few, taken where another is held under this one, is of no id a member reaches.
+/// held under the last (`SPARE`), taken where another is held under this one, is of no id a member reaches.
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 pub const fn nameless(id: u64) -> u64 {
     NAMELESS | id
@@ -3050,6 +3176,75 @@ mod tests {
             LocalMatch::new(&|_| false),
         );
         assert_eq!(TOLD.take(), [], "a queryable is nothing to this table");
+    }
+
+    /// A declaration the rows refuse is told to the installed observers as refused, with its key, and
+    /// not as declared; one the rows hold is told as declared alone. One whose key was never read, as
+    /// an id and a suffix compose one longer than any the table holds, is told with none, and one of an id nobody declared is
+    /// told of not at all, as the peer is asked for it again. Turned red by a refusal no observer is
+    /// told of (`RemoteDeclTable::missed`), or one told as declared.
+    #[test]
+    fn an_observer_is_told_the_key_of_a_refused_declaration() {
+        use crate::limit_binding::Quota;
+        use crate::limits::SessionLimits;
+        type Told = Arc<Mutex<Vec<(bool, Option<String>)>>>;
+
+        struct Installed(Told);
+        impl DeclSink for Installed {
+            type Own = ();
+
+            fn on_declared(&mut self, decl: &dyn DeclView) {
+                let key = decl.keyexpr().to_string();
+                self.0.lock().unwrap().push((true, Some(key)));
+            }
+
+            fn on_refused(&mut self, keyexpr: Option<&str>) {
+                let key = keyexpr.map(str::to_string);
+                self.0.lock().unwrap().push((false, key));
+            }
+        }
+
+        let mut limits = SessionLimits::defaults();
+        if limits.select_max_remote_decls(Quota::at_most(1)).is_err() {
+            // A build whose domain is one value states no lower quota.
+            return;
+        }
+        let told = Told::default();
+        let mut table = RemoteDeclTable::<Installed, BoxedUndeclSink>::default();
+        if table.on_declared_sink(Installed(told.clone())).is_err() {
+            return;
+        }
+        let mut peer = RemoteDeclPeer::<Profile>::default();
+        peer.limit_to(DeclKind::Subscriber, limits.max_remote_decls_held());
+        let keys = &<Profile as Storage>::Keys::default();
+        let long = "k".repeat(crate::caps::MAX_KEYEXPR_BYTES);
+        let mut ids: HashMap<u64, String> = HashMap::new();
+        ids.insert(1, "home/".to_string());
+        for (id, by_id, key) in [
+            (1, 0, "home/a"),
+            (2, 0, "home/b"),
+            (3, 7, ""),
+            (4, 1, long.as_str()),
+        ] {
+            let key = (!key.is_empty()).then_some(key);
+            table.dispatch_declare_with_local(
+                DeclKind::Subscriber,
+                &mut peer,
+                keys,
+                &DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(id, by_id, key)),
+                &ids,
+                LocalMatch::new(&|_| false),
+            );
+        }
+        let told = told.lock().unwrap();
+        assert_eq!(
+            *told,
+            [
+                (true, Some("home/a".to_string())),
+                (false, Some("home/b".to_string())),
+                (false, None),
+            ]
+        );
     }
 
     /// One table body serves both kinds, and the kind passed is what decides which declarations
@@ -3491,11 +3686,11 @@ mod tests {
         assert_eq!(size_of::<RowSaid>(), size_of::<crate::wire_id::EntityId>());
     }
 
-    /// What one sender declared goes on as another's under the same ids, but where the other declared
-    /// another key by the id itself, and a token, which go on by no name the node gave them; one its
+    /// What one sender declared goes on as another's by no name the node gave it there, of each kind,
+    /// beside what the other declared by the same number; a token its
     /// node took back stays, the rows of a third are none of it, and with nothing left to go over
-    /// nothing does. Turned red by a row that replaces another, by one taken from any sender, or by a
-    /// token that keeps the name of the address that ended (`RemoteDeclPeer::hand_over`).
+    /// nothing does. Turned red by a row that replaces another, by one taken from any sender, or by one
+    /// that keeps the name of the address that ended (`RemoteDeclPeer::hand_over`).
     #[cfg(all(
         feature = "session-multicast",
         feature = "codec-frame",
@@ -3506,7 +3701,6 @@ mod tests {
     #[test]
     fn what_a_sender_declared_goes_on_as_anothers_but_what_that_one_declared() {
         use crate::wire_id::sender_entity_id;
-        const NAMELESS_LAST: u64 = u32::MAX as u64;
         let keys = <Profile as Storage>::Keys::default();
         let mut peer = RemoteDeclPeer::<Profile>::default();
         let said = RowSaid::entity(true, Met::UNREAD);
@@ -3535,9 +3729,9 @@ mod tests {
         assert_eq!(
             held(&peer, sub),
             [
-                of(2, 4, "one/4"),
                 of(2, 5, "two/5"),
-                of(2, NAMELESS_LAST, "one/5"),
+                of(2, nameless(4), "one/4"),
+                of(2, nameless(5), "one/5"),
                 of(3, 4, "three/4")
             ]
         );
@@ -3577,6 +3771,111 @@ mod tests {
         held.sort();
         let of = |id| sender_entity_id(1, id);
         assert_eq!(held, [(of(nameless(4)), "first"), (of(u64::MAX), "second")]);
+    }
+
+    /// A member that begins again a second time before it said all it declares has what it said between
+    /// the two held beside what it said before them, each row read a few times however many it said. A
+    /// table whose rows are laid out in itself is read whole for each and only what it holds is held
+    /// here. Turned red by a look for a free id that reads the rows held under those taken
+    /// (`RemoteDeclPeer::free_id`).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn a_member_that_began_again_twice_has_each_row_read_a_few_times() {
+        use crate::wire_id::sender_entity_id;
+        const MANY: u64 = 200;
+        const FEW: usize = 200;
+        let keys = &<Profile as Storage>::Keys::default();
+        for kind in [DeclKind::Subscriber, DeclKind::Token] {
+            let said = match kind {
+                DeclKind::Token => RowSaid::token(7),
+                _ => RowSaid::entity(true, Met::UNREAD),
+            };
+            let mut peer = RemoteDeclPeer::<Profile>::default();
+            let says = |peer: &mut RemoteDeclPeer<Profile>, key: &str| {
+                (1..=MANY)
+                    .take_while(|&id| {
+                        let id = sender_entity_id(1, id);
+                        peer.bind(keys, kind, id, key, said).is_some()
+                    })
+                    .count()
+            };
+            let first = says(&mut peer, "first");
+            peer.mark_member_unheard(keys, 1);
+            let second = says(&mut peer, "second");
+            let (reads, ()) = crate::slot_map::finds::of(|| peer.mark_member_unheard(keys, 1));
+            let held: Vec<_> = peer.iter_declared(keys, kind).collect();
+            assert_eq!(held.len(), first + second, "none is lost");
+            assert!(
+                held.iter()
+                    .all(|(id, _)| id & u64::from(u32::MAX) >= NAMELESS),
+                "none keeps its number"
+            );
+            let last = held.iter().filter(|(_, key)| *key == "second").count();
+            assert_eq!(last, second);
+            if first + second == 2 * MANY as usize {
+                assert!(reads < second * FEW, "{kind:?}: {reads} for {second} rows");
+            }
+        }
+    }
+
+    /// A token a group's member declares by its key is found by it among that member's rows alone: one it
+    /// said by an id in a life that is over is the same token, but the one it says now is found ahead of
+    /// it; one on a key it holds none on goes under the greatest id left it, and what a link's peer
+    /// declares so goes past every member's. A member that starts again says none of them till it says
+    /// it again. Turned red by the first row on the key found whatever it says
+    /// (`RemoteDeclPeer::sourced_id`), by one left heard as its member starts again
+    /// (`RemoteDeclPeer::mark_member_unheard`), or by none given once the least of its ids is held
+    /// (`RemoteDeclPeer::free_id`).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn a_members_token_by_its_key_is_found_among_its_own() {
+        use crate::wire_id::sender_entity_id;
+        let keys = &<Profile as Storage>::Keys::default();
+        let mut peer = RemoteDeclPeer::<Profile>::default();
+        let kind = DeclKind::Token;
+        let of = |id| sender_entity_id(1, id);
+        let by_key = |peer: &RemoteDeclPeer<Profile>, member, key| {
+            peer.sourced_id(keys, kind, sender_entity_id(member, 0), key)
+        };
+        let said = RowSaid::token(7);
+        assert!(peer.bind(keys, kind, of(4), "one", said).is_some());
+        peer.set_aside(keys, kind, of(4), 1);
+        assert_eq!(by_key(&peer, 1, "one"), Ok(of(nameless(4))));
+        assert!(peer.bind(keys, kind, of(u64::MAX), "one", said).is_some());
+        assert_eq!(
+            by_key(&peer, 1, "one"),
+            Ok(of(u64::MAX)),
+            "as it says it now"
+        );
+        assert_eq!(by_key(&peer, 1, "two"), Err(Some(of(u64::MAX - 1))));
+        assert_eq!(
+            by_key(&peer, 2, "one"),
+            Err(Some(sender_entity_id(2, u64::MAX))),
+            "CONTROL: another member's"
+        );
+        assert_eq!(by_key(&peer, 0, "one"), Err(Some(SOURCED_ID_BASE)));
+        let spare = of(SPARE);
+        assert!(peer.bind(keys, kind, spare, "least", said).is_some());
+        assert_eq!(
+            by_key(&peer, 1, "two"),
+            Err(Some(of(u64::MAX - 1))),
+            "the least of its ids is held, and the greatest that is free is given"
+        );
+        peer.mark_member_unheard(keys, 1);
+        let unheard = peer.least_unheard(keys, kind, of(u64::MAX)..=of(u64::MAX));
+        assert_eq!(unheard, Some(of(u64::MAX)));
     }
 
     /// The mark of a row unheard changes nothing the row states, of either kind at the ends of its

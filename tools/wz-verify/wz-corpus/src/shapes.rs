@@ -93,12 +93,14 @@ pub enum SiteKind {
 }
 
 /// A `cfg` predicate as far as a build's features decide it: `feature = ".."`, `test` (never a
-/// shipped build), and `all`, `any`, `not` of those; every other predicate (a target's) is
-/// left to the build.
+/// shipped build), and `all`, `any`, `not` of those; every other predicate (a target's, or a name a
+/// tool sets) is left to the build.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Cfg {
     Feature(String),
     Test,
+    /// A bare name that is no `test` (`miri`, `unix`).
+    Named(String),
     Other,
     Not(Box<Cfg>),
     All(Vec<Cfg>),
@@ -112,7 +114,7 @@ impl Cfg {
         match self {
             Cfg::Feature(name) => Some(features.contains(name)),
             Cfg::Test => Some(false),
-            Cfg::Other => None,
+            Cfg::Named(_) | Cfg::Other => None,
             Cfg::Not(inner) => inner.holds(features).map(|held| !held),
             Cfg::All(args) => {
                 let held: Vec<Option<bool>> = args.iter().map(|a| a.holds(features)).collect();

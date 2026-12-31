@@ -880,9 +880,13 @@ impl StreamSocket for PosixTcpSocket {
 
     // `tcpi_bytes_acked` and `tcpi_bytes_received`, which the `tcp_info` of a C library may not name:
     // the kernel's own layout of the structure, which it only ever adds to, has them in the sixteenth
-    // and the seventeenth eight bytes. A kernel before 4.1 writes fewer.
+    // and the seventeenth eight bytes. A kernel before 4.1 writes fewer. The end of the stream, which
+    // `TIOCOUTQ` counts with the bytes as one more while it is unacknowledged, is taken off: the state
+    // of the connection, the structure's first byte, says that it is.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn peer_counts(&self) -> Option<wz_runtime_coop::session_drive::PeerCounts> {
+        // `TCP_FIN_WAIT1`, `TCP_LAST_ACK` and `TCP_CLOSING` of the kernel's `include/net/tcp_states.h`.
+        const END_UNACKNOWLEDGED: [u8; 3] = [4, 9, 11];
         let mut info = [0u64; 17];
         let size = core::mem::size_of_val(&info) as libc::socklen_t;
         let mut len = size;
@@ -902,11 +906,13 @@ impl StreamSocket for PosixTcpSocket {
         let mut held: c_int = 0;
         // SAFETY: `held` is a live, writable `c_int`, which the request writes.
         let rc = unsafe { libc::ioctl(self.fd, libc::TIOCOUTQ, &mut held as *mut c_int) };
+        let [state, ..] = info[0].to_ne_bytes();
+        let end = u32::from(END_UNACKNOWLEDGED.contains(&state));
         Some(wz_runtime_coop::session_drive::PeerCounts {
             acked: info[15] as u32,
             came: info[16] as u32,
             held: if rc == 0 {
-                u32::try_from(held).unwrap_or(0)
+                u32::try_from(held).unwrap_or(0).saturating_sub(end)
             } else {
                 0
             },

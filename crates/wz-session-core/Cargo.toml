@@ -238,6 +238,8 @@ carries-handshake-regions = []
 # The Close a link keeps behind a frame its stream took part of, in a build of one record a link:
 # no policy's code, which every build has (`close-tells-peers`).
 carries-close-tells-peers = []
+# The tag of a datagram link (`datagram-close-tag`), which the runtime's port reads besides.
+carries-datagram-close-tag = []
 carries-initial-final-every-peer-link = []
 carries-ext-body-rules = []
 carries-tls-material-at-link = []
@@ -666,7 +668,8 @@ rx-key-plans = []
 # so a test reaches its last value without that many moves; `TxRegion::park`, which leaves a
 # frame in a link's ring for a later write where the build's rings hold one batch; and what a walk
 # over every way a group can go tells its states apart by (`MulticastDispatcher::rows_read` and
-# `asked_read`, `TableView::unheard` of a peer's tokens). No packaged build names it.
+# `asked_read`, `TableView::unheard` of a peer's tokens); and the answer a peer makes to a close's
+# question (`CloseQuestion::answer`). No packaged build names it.
 test-doors = []
 
 # `key-wire-forms` compiles in how each link names its keys (`shared_key_ids`): the values of the
@@ -1201,6 +1204,17 @@ pubsub-ts-stack = ["alloc"]
 # it in `PushMetadata`, its write into the outer chain and its read off a Push received, and the
 # numbers a link keeps (`way_number`). A build without it writes and reads none.
 group-link-once = ["codec-push"]
+# The tag by which the two ends of a datagram link know the messages of their handshake and its Close
+# from late ones of another session of the same addresses (`link_tag`, extension 0x0c of wz's own):
+# its draw, its write into the four messages and the Close, and the judgement of what comes. A build
+# without it writes and reads none.
+datagram-close-tag = [
+    "codec-close",
+    "codec-frame",
+    "codec-init-body",
+    "codec-open-body",
+    "session-unicast",
+]
 # The keys of a group named by the list its members share (`group-key-form`): the list a node says it
 # holds in its JOIN, what a member's row keeps of the one that member said, and the reading of a
 # number no declaration names by it. A build without it says and keeps none.
@@ -2580,6 +2594,8 @@ group-interface-auto = "use: A node installed on hosts whose interfaces have oth
 carries-group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
 group-key-form = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."
 carries-group-key-form = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."
+datagram-close-tag = "use: A node that dials from a port it chose keeps its new session where the network brings the Close of its last one late."
+carries-datagram-close-tag = "use: A node that dials from a port it chose keeps its new session where the network brings the Close of its last one late."
 link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
 link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 received-loss-count = "use: A program that misses values reads whether their frames never arrived or came from a node its group had no room for."

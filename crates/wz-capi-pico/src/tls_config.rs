@@ -1114,6 +1114,27 @@ fn tell_left_out(tls: &wz_platform::tls_material::CapiTlsConfig, ends: Ends) {
     }
 }
 
+/// Where a config names the keys of its session's TLS material. It reaches the log of a channel that
+/// refused the material, and nothing else: no setting is read of it.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+#[derive(Clone, Copy)]
+pub(crate) struct MaterialKeys<'t>(&'t crate::config::ConfigState);
+
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+impl<'t> MaterialKeys<'t> {
+    pub(crate) fn of(cfg: &'t crate::config::ConfigState) -> Self {
+        Self(cfg)
+    }
+}
+
 /// Tell the log which keys the material the channel `H` refused an open over was given by, and what
 /// each does not hold: of the session's own keys, where a link of an endpoint of `open` is made of them,
 /// and otherwise, where `endpoints` have material of their own in that channel, of the first of those
@@ -1127,7 +1148,7 @@ fn tell_left_out(tls: &wz_platform::tls_material::CapiTlsConfig, ends: Ends) {
 #[cold]
 #[inline(never)]
 pub(crate) fn tell_refused_material<'a, H: wz_capi_coop::tls::HostChannel>(
-    cfg: &crate::config::ConfigState,
+    MaterialKeys(cfg): MaterialKeys<'_>,
     open: &crate::session::OpenConfig<'a>,
     read: &crate::session::ReadEndpoints<'a>,
     refuses_empty: bool,
@@ -2906,6 +2927,22 @@ mod tests {
             .expect("a key and its identity");
             let own = material_of(&tls, TlsRole::Listen, "dtls/0.0.0.0:7447").expect("its own");
             assert_eq!(own.tls.psk.get().map(|psk| psk.key.len()), Some(16));
+        }
+
+        /// A `dtls/` endpoint that states the waits between its tries beside its key opens, its key
+        /// found by the text its row holds, the waits in it. Turned red by the waits refused as a
+        /// key no `dtls/` link has, or by a key kept under another text than the row's.
+        #[cfg(feature = "link-times")]
+        #[test]
+        fn a_dtls_endpoint_states_its_waits_beside_its_key() {
+            const WAIT: &str = "retry_period_init_ms=250";
+            let written = format!("dtls/127.0.0.1:7447#psk={KEY_16};{WAIT};psk_identity=n");
+            assert!(wz_capi_coop::locator_text::admits_keys(&written));
+            let tls = dial(&format!("psk={KEY_16};{WAIT};psk_identity=n"), &[])
+                .expect("a key and its identity");
+            let held = &tls.endpoints[0];
+            assert_eq!(held.endpoint, format!("dtls/127.0.0.1:7447#{WAIT}"));
+            assert!(held.tls.psk.get().is_some());
         }
 
         /// A `dtls/` endpoint that states no key, a certificate in place of one, half of one, or

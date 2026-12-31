@@ -920,6 +920,61 @@ fn a_long_blocking_put_waits_for_a_peer_that_takes_the_declarations_slowly() {
     });
 }
 
+/// So it waits where a read beside it told the late peer a declaration, and at its next turn found no
+/// room, between two looks of the wait: the one told begins the put's wait anew, though the link
+/// takes none by the time it is looked at, and the put goes whole once the rest of them left. The
+/// CONTROLS are that the peer was told one beside the wait and that the room came back past the put's
+/// own wait. The put is made a second into the world's clock, where its milliseconds are told from
+/// its microseconds. Turned red by a wait that does not see a declaration told since it began
+/// (`Session::tells_on`).
+#[cfg(feature = "threads")]
+#[test]
+fn a_long_blocking_put_waits_anew_from_a_declaration_a_read_told_beside_it() {
+    const TOLD_US: u64 = CLOSE_WAIT_US - 100_000;
+    const ROOM_AGAIN_US: u64 = CLOSE_WAIT_US + 300_000;
+    each_seed(|seed| {
+        let world = late(seed, scene(20));
+        world.sim.withhold_room(LATE_AT);
+        world.sim.advance_ms(1_000);
+        let started = world.sim.clock().now_us();
+        let told = Rc::new(Cell::new(0));
+        let (clock, engine) = (world.sim.clock(), world.engine.clone());
+        let (late_peer, told_beside) = (world.late.clone(), told.clone());
+        let looks_at = clock.clone();
+        beside_a_later_idle_wait(
+            move || looks_at.now_us() >= started + TOLD_US,
+            move || {
+                let before = late_peer.seen(|seen| seen.declares);
+                room_for_one_write(LATE_AT);
+                for _ in 0..2 {
+                    clock.advance_ms(INTERVAL_MS);
+                    SessionDrive::step_once(&*engine, 0).expect("the session stands");
+                }
+                // The peer reads at the world's next turn.
+                beside_a_later_idle_wait(
+                    || true,
+                    move || told_beside.set(late_peer.seen(|seen| seen.declares) - before),
+                );
+            },
+        );
+        world.sim.room_again_at(LATE_AT, started + ROOM_AGAIN_US);
+        let long = payload(WAITS);
+        let answer = world.put(&long, CongestionControl::Block);
+        assert_eq!(answer, Ok(0), "seed {seed:#x}");
+        assert_eq!(told.get(), 1, "CONTROL: seed {seed:#x}");
+        let took_us = world.sim.clock().now_us() - started;
+        assert!(
+            took_us >= ROOM_AGAIN_US,
+            "CONTROL: seed {seed:#x}: {took_us} us"
+        );
+        world.sim.rest(&world.engine);
+        world.judged();
+        assert!(world.carries(&long, true, true), "seed {seed:#x}");
+        #[cfg(feature = "link-facts")]
+        assert_eq!(world.lost(), Some(0), "seed {seed:#x}");
+    });
+}
+
 /// So it waits for a client told subscribers it asked nothing of, which take none of the turns the
 /// declarations are paced by (`Itself::Unasked`): each one its link takes is a declaration taken.
 /// The CONTROL is that the wait outlasts the put's own. Turned red by a wait that goes on from before

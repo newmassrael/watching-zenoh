@@ -560,9 +560,28 @@ enum Command {
     #[cfg(all(feature = "push", feature = "rx-key-plans"))]
     PushAlias(wz_session_core::wire_id::ExprId, &'static [u8]),
     /// Push `.2` naming id `.0` of the router's space with `.1` after it, where there is one. Sent
-    /// only by the tests of what the log says of a peer's messages (`tests::dropped`), and compiled
-    /// where they are.
-    #[cfg(all(feature = "push", feature = "query"))]
+    /// only by the tests of keys named by number (`tests::shared_key_ids`, `tests::vouched_peer`,
+    /// `tests::long_keys` and `tests::heard_to_end`), and compiled where they are.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        any(
+            all(
+                feature = "shared-key-ids",
+                any(
+                    feature = "threads",
+                    all(feature = "declare", feature = "liveliness-get")
+                )
+            ),
+            all(
+                feature = "connectivity",
+                feature = "liveliness",
+                feature = "udp-listen"
+            )
+        )
+    ))]
     PushById(
         wz_session_core::wire_id::ExprId,
         Option<&'static str>,
@@ -3111,7 +3130,26 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     false,
                 );
             }
-            #[cfg(all(feature = "push", feature = "query"))]
+            #[cfg(all(
+                feature = "push",
+                feature = "listen",
+                feature = "query",
+                feature = "queryable",
+                any(
+                    all(
+                        feature = "shared-key-ids",
+                        any(
+                            feature = "threads",
+                            all(feature = "declare", feature = "liveliness-get")
+                        )
+                    ),
+                    all(
+                        feature = "connectivity",
+                        feature = "liveliness",
+                        feature = "udp-listen"
+                    )
+                )
+            ))]
             Command::PushById(id, rest, value) => {
                 let push = wz_session_core::push_build::build_push_aliased(id, rest, value)
                     .expect("a Push naming an id");
@@ -9409,6 +9447,16 @@ mod place_turn;
     feature = "threads"
 ))]
 mod listen;
+// Which faces a read of a listener takes, alone and beside another read of the program's.
+#[cfg(all(
+    wz_leaders,
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod reads_at_once;
 // What the seat of a read team leaves to the pool's owners, and what each end of an owned face
 // makes them do, the team turned by the simulated world.
 #[cfg(all(

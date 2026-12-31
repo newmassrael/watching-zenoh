@@ -76,6 +76,16 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
         asked = false;
         let lent = lend_next(rules, mid, &mut cursor, each);
         let left = (request || is_reply(mid)) && each.asked_read(lent.is_ok(), request);
+        // Nothing says where a record that does not decode ends, so what follows it is left with it.
+        #[cfg(wz_tells_undecoded)]
+        if lent.is_err() {
+            core::hint::cold_path();
+            each.leave_undecoded(crate::dropped::Undecoded {
+                kind: mid,
+                bytes: payload.len().saturating_sub(at),
+                broken: true,
+            });
+        }
         lent?;
         #[cfg(wz_requests_stay)]
         if request && each.stays() {
@@ -205,8 +215,12 @@ fn lend_next<'f, E: EachRecord<'f>>(
             cursor
                 .advance(bytes)
                 .map_err(crate::parse_error::InboundParseError::Codec)?;
-            #[cfg(feature = "log")]
-            each.leave_undecoded(crate::dropped::Undecoded { kind: mid, bytes });
+            #[cfg(wz_tells_undecoded)]
+            each.leave_undecoded(crate::dropped::Undecoded {
+                kind: mid,
+                bytes,
+                broken: false,
+            });
             each.take_record(WalkedRecord::Skipped)
         }
     }
@@ -253,8 +267,6 @@ fn lend_view<'f, V: LentView<'f>, E: EachRecord<'f>>(
             feature = "storage-profile"
         ))]
         if let Some(sender) = each.sender() {
-            // A group's record alone has one.
-            core::hint::cold_path();
             view.scope(sender);
         }
         hand_over(
@@ -326,8 +338,8 @@ trait LentView<'f>: Sized {
         hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError>;
 
-    /// Read the record as the member of a group tagged `sender` sent it: a Declare names its entity
-    /// by the member's own id, and no other kind names one.
+    /// Read the record as the member of a group tagged `sender`, or a link's one peer (0), sent it: a
+    /// Declare names its entity by the sender's own id, and no other kind names one.
     #[cfg(all(
         feature = "codec-frame",
         feature = "session-multicast",

@@ -127,6 +127,12 @@ fn main() {
         "cargo:transport_stats={}",
         u8::from(on("CARGO_FEATURE_TRANSPORT_STATS"))
     );
+    // Whether reads of a session may lead and follow each other (`carries-concurrent-reads`), for a
+    // dependent whose links answer such a reader otherwise than a program's step.
+    println!(
+        "cargo:concurrent_reads={}",
+        u8::from(on("CARGO_FEATURE_CARRIES_CONCURRENT_READS"))
+    );
     // Which default the limits that a zenoh preset takes upstream's value of were compiled with
     // (`limits-zenoh`, `caps_generated.rs`), for a C ABI crate's conformance statement.
     println!(
@@ -322,6 +328,18 @@ fn main() {
         println!("cargo:rustc-cfg=wz_group_counts_loss");
     }
 
+    // Whether a walk of a frame's records tells of a message it passes over unread
+    // (`IterationEvent::Undecoded`): a build that says so in its log (`log`), or counts what it
+    // received and let go of (`received-loss-count`, `transport-stats`). Any other has nobody to
+    // tell.
+    println!("cargo:rustc-check-cfg=cfg(wz_tells_undecoded)");
+    if on("CARGO_FEATURE_LOG")
+        || on("CARGO_FEATURE_RECEIVED_LOSS_COUNT")
+        || on("CARGO_FEATURE_TRANSPORT_STATS")
+    {
+        println!("cargo:rustc-cfg=wz_tells_undecoded");
+    }
+
     // Whether the build reads what a group's members say for what it shows of the list of keys the
     // session names the group's keys by (`peer_list`): it reads a group's Frame, and the facts of a
     // record are read with an allocator alone.
@@ -459,7 +477,7 @@ fn main() {
     // (`send_place::SendPlace::offer_held`): a build whose link places write in lent slots, the
     // one way a link answers that it has no room for a frame yet (`BoxedLinkDriver::tx_offer`).
     // A place keeps one where a build carries a group's `multicast-send-hold` too
-    // (`wz_place_keeps`; without it a group's send waits on its socket): the condition of the kept
+    // (`wz_place_keeps`; without it a group's send waits for its socket): the condition of the kept
     // batch's state and of every step that offers it again, stated once.
     //
     // Not the lend-only build, the pico preset's: zenoh-pico keeps no batch its link did not take.

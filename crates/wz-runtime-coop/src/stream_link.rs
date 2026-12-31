@@ -86,8 +86,8 @@ use wz_session_core::link::records::TxLane;
 use wz_session_core::link::RoomPermit;
 use wz_session_core::link::{
     Carried, CloseWait, LinkCause, LinkCauseKind, LinkDropCause, LinkEnds, LinkRoom,
-    LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent, TxSlot, UnitPart, DEFAULT_LINK_MTU,
-    STREAM_BATCH_LENGTH_BYTES, UDP_LINK_MTU,
+    LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent, TxSlot, Unacknowledged, UnitPart,
+    DEFAULT_LINK_MTU, STREAM_BATCH_LENGTH_BYTES, UDP_LINK_MTU,
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
@@ -102,7 +102,7 @@ use crate::erased_socket::{
 use crate::link_storage::{RxRegion, TxRegion, Unwritten};
 use crate::read_right::ReadRight;
 use crate::session_drive::{
-    AfterUnit, CloseClock, CloseTurn, HeldUnit, LinkProto, PostedRead, CLOSE_OVER_US,
+    AfterUnit, CloseClock, CloseTurn, HeldUnit, LinkProto, PostedRead, WalkedBy, CLOSE_OVER_US,
 };
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::{LinkWait, WaitOn};
@@ -265,11 +265,9 @@ pub trait StreamSocket: Sized {
 
     /// What a link ended by `error` lost its link for: the host's own number for it, where the
     /// stream has one ([`LostCause::OsError`]), or what the stack under it said
-    /// ([`LostCause::Stated`]). The provided form gives no number.
-    fn lost_cause_of(error: &Self::Error) -> LostCause {
-        let _ = error;
-        LostCause::OsError(0)
-    }
+    /// ([`LostCause::Stated`]). No answer is provided: a stream whose failures carry no cause says
+    /// so itself, and one that forgot them does not compile.
+    fn lost_cause_of(error: &Self::Error) -> LostCause;
 
     /// The two ends of the connection, in the form the kind of link it is names them
     /// ([`StreamEnds`]): a connection over IP by its protocol and its two addresses and ports, a
@@ -1511,6 +1509,10 @@ impl StreamSocket for NoStream {
 
     type Carried = Absent;
 
+    fn lost_cause_of(error: &core::convert::Infallible) -> wz_session_core::link::LostCause {
+        match *error {}
+    }
+
     fn ends(&self) -> StreamEnds<'_> {
         match *self {}
     }
@@ -2410,20 +2412,22 @@ const CLOSE_LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 /// before the close is a time as well.
 const CLOSE_BEGINS_AT: u64 = 1 << 31;
 
-/// Tell the library's log that a close let go of its link before the link's peer ended its stream,
-/// with what the stream never took. How much of the rest the peer's program had not read, this end
-/// cannot tell. In a build whose links count what they lose (`link-loss-count`) the link's owner says
-/// it instead, once for all its links and by the number of the messages.
+/// Tell the library's log what a close that gave up on its link's peer left: `unwritten` of what the link
+/// was handed, and `unacknowledged` of what its stream took, the close's limit being `limit_us`. In a
+/// build whose links count what they lose (`link-loss-count`) the link's owner says it instead, once for
+/// all its links and by the number of the messages.
 #[cfg(not(feature = "link-loss-count"))]
-fn tell_peer_unread(unwritten: Unwritten) {
-    let Unwritten { frames, bytes } = unwritten;
-    wz_session_core::diag_warn!(
-        target: wz_session_core::diag::LINK_TARGET,
-        "a link's close let go before its peer ended its stream: {} frames of {} bytes \
-         never left, and what the peer had not read may be lost",
-        frames,
-        bytes
-    );
+fn tell_close_left(unwritten: Unwritten, unacknowledged: Unacknowledged, limit_us: u64) {
+    let left = wz_session_core::link::CloseLeft {
+        never_left: unwritten.frames as u64,
+        of: "frames",
+        bytes: unwritten.bytes as u64,
+        unacknowledged,
+        limit_us,
+    };
+    if !left.is_none() {
+        wz_session_core::diag_warn!(target: wz_session_core::diag::LINK_TARGET, "{left}");
+    }
 }
 
 /// Whether the build ends links side by side, by turns that may leave one's close owing to whoever
@@ -2664,13 +2668,15 @@ mod stream_state {
     use super::{CloseMark, CloseWord, CLOSE_MOST};
     use super::{Lost, StreamFraming, TxHold, CLOSE_BEGINS_AT, CLOSE_UNTIMED};
     #[cfg(feature = "link-loss-count")]
-    use super::{CLOSE_ENDED, CLOSE_ENDED_UNREAD};
+    use super::{CLOSE_ENDED, CLOSE_ENDED_UNACKNOWLEDGED};
     #[cfg(all(feature = "close-tells-peers", not(feature = "transport-compression")))]
     use crate::atomic::AtomicU16 as KeptClose;
     #[cfg(all(feature = "close-tells-peers", feature = "transport-compression"))]
     use crate::atomic::AtomicU32 as KeptClose;
     use crate::atomic::{AtomicU32, Ordering};
     use wz_session_core::byte_cells::CellFlag;
+    #[cfg(feature = "link-loss-count")]
+    use wz_session_core::link::Unacknowledged;
     use wz_session_core::runtime_cell::WordCell;
 
     /// How its batches lie, why it ended, the handshake message it reads through and its close. A
@@ -2718,7 +2724,9 @@ mod stream_state {
         /// half of [`Self::quiet`]). Before it, when the session's look first found the stream taking
         /// nothing of what it is owed ([`Self::nothing_taken_ms`]): a session looks at no link told
         /// its end, and the close hears its peer anew at its first count whatever the word held
-        /// ([`Self::quiet_from_us`]), so neither reads what the other wrote.
+        /// ([`Self::quiet_from_us`]), so neither reads what the other wrote. Behind a close that ended,
+        /// which counts its peer no more, what the peer's host had not acknowledged
+        /// ([`Self::end_unacknowledged`]).
         counted: AtomicU32,
         /// The Close the link keeps for its ring of one record until the frame in it is written
         /// ([`Self::keep_close`]), its header first: none at zero, which no Close's header is. In
@@ -2880,14 +2888,38 @@ mod stream_state {
             moved
         }
 
-        /// Whether the link's close ended with a peer that lived and had not ended its stream
-        /// (`CLOSE_ENDED_UNREAD`), told once. Asked with no hold: a close that ended moves the word
-        /// no more.
+        /// The link's close ended, under `_tx`, with `left` of what the stream took unacknowledged by
+        /// the peer's host: kept in the word the close counted its peer in, whose naught is a count
+        /// nothing tells, until it is taken ([`Self::take_unacknowledged`]).
         #[cfg(feature = "link-loss-count")]
-        pub(in crate::stream_link) fn take_unread(&self) -> bool {
-            self.close_due_us.load(Ordering::Relaxed) == CLOSE_ENDED_UNREAD && {
-                self.close_due_us.store(CLOSE_ENDED, Ordering::Relaxed);
-                true
+        pub(in crate::stream_link) fn end_unacknowledged(
+            &self,
+            _tx: &TxHold<'_, C>,
+            left: Unacknowledged,
+        ) {
+            self.counted.store(left.bytes, Ordering::Relaxed);
+            let ended = if left == Unacknowledged::NONE {
+                CLOSE_ENDED
+            } else {
+                CLOSE_ENDED_UNACKNOWLEDGED
+            };
+            // Behind the count, which whoever reads the mark reads with no hold.
+            self.close_due_us.store(ended, Ordering::Release);
+        }
+
+        /// What the peer's host had not acknowledged as the link's close ended
+        /// ([`Self::end_unacknowledged`]), told once. Asked with no hold: a close that ended moves the
+        /// words no more.
+        #[cfg(feature = "link-loss-count")]
+        pub(in crate::stream_link) fn take_unacknowledged(&self) -> Unacknowledged {
+            if self.close_due_us.load(Ordering::Acquire) != CLOSE_ENDED_UNACKNOWLEDGED {
+                return Unacknowledged::NONE;
+            }
+            let bytes = self.counted.load(Ordering::Relaxed);
+            self.close_due_us.store(CLOSE_ENDED, Ordering::Relaxed);
+            Unacknowledged {
+                bytes,
+                untold: bytes == 0,
             }
         }
 
@@ -3363,7 +3395,9 @@ impl Behind {
     }
 }
 
-use tx_half::{close_ended, TxHalf, TxHold, CLOSE_ENDED, CLOSE_ENDED_UNREAD, CLOSE_UNTIMED};
+#[cfg(feature = "link-loss-count")]
+use tx_half::CLOSE_ENDED_UNACKNOWLEDGED;
+use tx_half::{close_ended, TxHalf, TxHold, CLOSE_ENDED, CLOSE_UNTIMED};
 
 /// The half of a [`StreamFlow`] a send reaches, apart in a module of its own so that what it
 /// keeps is reached only through a hold of it ([`TxHold`]).
@@ -3535,14 +3569,14 @@ mod tx_half {
     /// A close that has ended its stream's sending half (`StreamState::close_due_us`).
     pub(super) const CLOSE_ENDED: u64 = u64::MAX;
 
-    /// One that has, at its limit, with a peer that lived and had not ended its own
-    /// (`StreamState::close_due_us`).
-    pub(super) const CLOSE_ENDED_UNREAD: u64 = CLOSE_ENDED - 1;
+    /// One that has, at its limit, with a peer that lived and whose host had not acknowledged every
+    /// byte, as far as this end can tell (`StreamState::end_unacknowledged`).
+    pub(super) const CLOSE_ENDED_UNACKNOWLEDGED: u64 = CLOSE_ENDED - 1;
 
     /// Whether a close at `due_us` (`StreamState::close_due_us`) has ended: every due it waits for
     /// lies below (`CLOSE_OVER_US`).
     pub(super) const fn close_ended(due_us: u64) -> bool {
-        due_us >= CLOSE_ENDED_UNREAD
+        due_us >= CLOSE_ENDED_UNACKNOWLEDGED
     }
 
     impl<C: CellFlag> TxHalf<C> {
@@ -4112,6 +4146,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 peer.paced.hold_refused(holds);
                 #[cfg(feature = "app-link")]
                 peer.paced.offer_by_room(by_room);
+                #[cfg(feature = "group")]
+                let peer = match reads_nothing {
+                    true => peer.of_group(),
+                    false => peer,
+                };
                 at.write(FlowKind::datagram(peer))
             }
         });
@@ -5130,10 +5169,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // would be paid per message, and `Self::unit_after_within` is the rest.
     #[cfg(feature = "placed-reads")]
     #[inline(always)]
-    pub(crate) fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
+    pub(crate) fn unit_after(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
         let held = self.rx.held.get();
         if self.rx.place.get().is_none() || self.rx.spent.get().wrapping_add(unit.used()) != held {
-            return self.unit_after_within(unit);
+            return self.unit_after_within(unit, by);
         }
         self.rx.out.set(false);
         self.unit_passed();
@@ -5153,7 +5192,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// behind it, or one that lies in the link's buffer.
     #[cfg(feature = "placed-reads")]
     #[inline(never)]
-    fn unit_after_within(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
+    fn unit_after_within(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
         if self.rx.place.get().is_some() && !self.gone() {
             self.rx.out.set(false);
             self.unit_passed();
@@ -5162,17 +5201,39 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 .set(self.rx.spent.get().wrapping_add(unit.used()));
             return self.receive_placed().ok_or_else(|| self.none_after());
         }
-        if !self.unit_over(unit, AfterUnit::Passed) {
-            return Err(false);
-        }
-        self.next_unit().ok_or_else(|| self.none_after())
+        self.unit_after_read(unit, by)
     }
 
     /// [`Self::unit_after`] of a build whose streams hold no input in a place of their own.
     #[cfg(not(feature = "placed-reads"))]
-    pub(crate) fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
+    pub(crate) fn unit_after(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
+        self.unit_after_read(unit, by)
+    }
+
+    /// [`Self::unit_after`] of a unit read into the link's buffer, or lent by a socket of datagrams.
+    /// What a datagram's socket holds behind it is left to the wait of a reader that waits on it next
+    /// where the last looks found none (`Self::looks_behind`): the link then holds no input, as after
+    /// a read that found none, and what is there ends that wait at once.
+    #[inline(always)]
+    fn unit_after_read(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
+        #[cfg(not(any(test, wz_readers_wait)))]
+        let _ = by;
         if !self.unit_over(unit, AfterUnit::Passed) {
             return Err(false);
+        }
+        #[cfg(any(test, wz_readers_wait))]
+        if let Some(looks) = self.looks_behind(by) {
+            let mut gate = looks.get();
+            let next = if gate.due() {
+                let next = self.next_unit();
+                gate.looked(next.is_some());
+                next
+            } else {
+                self.rx.behind.set(Behind::Part);
+                None
+            };
+            looks.set(gate);
+            return next.ok_or_else(|| self.none_after());
         }
         self.next_unit().ok_or_else(|| self.none_after())
     }
@@ -5853,11 +5914,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.tx.take_unwritten()
     }
 
-    /// Whether the link's close came to its limit with its peer living and its stream not ended,
-    /// since this was last asked ([`BoxedLinkDriver::take_unread`]).
+    /// What the peer's host had not acknowledged as the link's close came to its limit with that peer
+    /// living, since this was last asked ([`BoxedLinkDriver::take_unacknowledged`]).
     #[cfg(feature = "link-loss-count")]
-    pub(crate) fn take_unread(&self) -> bool {
-        self.stream().is_some_and(|state| state.take_unread())
+    pub(crate) fn take_unacknowledged(&self) -> Unacknowledged {
+        (self.stream()).map_or(Unacknowledged::NONE, |state| state.take_unacknowledged())
     }
 
     // A batch a window filled is left in the ring unwritten while the ring has room behind it for
@@ -6406,24 +6467,48 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             LostCause::ClosedHere
         });
         let unwritten = self.discard(&tx);
-        #[cfg(not(feature = "link-loss-count"))]
-        if gave_up {
-            tell_peer_unread(unwritten);
-        }
-        #[cfg(feature = "link-loss-count")]
-        let _ = unwritten;
         // A wait for room alone, which is shorter than the limit, ends past it.
         let limit = now_us <= CLOSE_OVER_US;
-        let unread = shaped && lives && limit && !self.error.held();
-        state.set_close_due_us(
-            &tx,
-            if unread {
-                CLOSE_ENDED_UNREAD
-            } else {
-                CLOSE_ENDED
-            },
-        );
+        let left = if shaped && lives && limit && !self.error.held() {
+            self.unacknowledged(undelivered)
+        } else {
+            Unacknowledged::NONE
+        };
+        #[cfg(not(feature = "link-loss-count"))]
+        {
+            if gave_up {
+                let limit_us = if CLOSE_LINGER_US != 0 {
+                    CLOSE_LINGER_US
+                } else {
+                    wait_us
+                };
+                tell_close_left(unwritten, left, limit_us);
+            }
+            state.set_close_due_us(&tx, CLOSE_ENDED);
+        }
+        #[cfg(feature = "link-loss-count")]
+        {
+            let _ = unwritten;
+            state.end_unacknowledged(&tx, left);
+        }
         CloseTurn::Ended
+    }
+
+    // What the stream took of the link and the peer's host has not acknowledged, by the count a send that
+    // waits for its peer reads (`StreamSocket::peer_counts`), once the stream's sending half ended;
+    // `undelivered` where the stream said that it holds some (`StreamSocket::delivered`). The count is
+    // read ahead of the ask whether any is held: what is acknowledged between the two is not told as
+    // held.
+    fn unacknowledged(&self, undelivered: bool) -> Unacknowledged {
+        let socket = self.stream_socket();
+        let bytes = socket.peer_counts().map_or(0, |counts| counts.held);
+        if !undelivered && !socket.holds_sent() {
+            return Unacknowledged::NONE;
+        }
+        Unacknowledged {
+            bytes,
+            untold: bytes == 0,
+        }
     }
 
     /// The close's turn once `wrote` says what the link owed was written: the Close the link kept
@@ -7911,6 +7996,10 @@ mod tests {
             type Error = Broken;
             type Carried = crate::erased_socket::Present;
 
+            fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+                wz_session_core::link::LostCause::OsError(0)
+            }
+
             fn ends(&self) -> StreamEnds<'_> {
                 self.0.ends()
             }
@@ -8000,6 +8089,10 @@ mod tests {
         impl StreamSocket for OnNic {
             type Error = Broken;
             type Carried = crate::erased_socket::Present;
+
+            fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+                wz_session_core::link::LostCause::OsError(0)
+            }
 
             fn ends(&self) -> StreamEnds<'_> {
                 self.0 .0.ends()
@@ -8207,6 +8300,10 @@ mod tests {
             type Error = Broken;
             type Carried = crate::erased_socket::Present;
 
+            fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+                wz_session_core::link::LostCause::OsError(0)
+            }
+
             fn ends(&self) -> StreamEnds<'_> {
                 self.0 .0.ends()
             }
@@ -8293,6 +8390,10 @@ mod tests {
             type Error = Broken;
             type Carried = crate::erased_socket::Present;
 
+            fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+                wz_session_core::link::LostCause::OsError(0)
+            }
+
             fn ends(&self) -> StreamEnds<'_> {
                 self.0.ends()
             }
@@ -8364,6 +8465,10 @@ mod tests {
         impl StreamSocket for Named {
             type Error = Broken;
             type Carried = crate::erased_socket::Present;
+
+            fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+                wz_session_core::link::LostCause::OsError(0)
+            }
 
             fn ends(&self) -> StreamEnds<'_> {
                 self.0.ends()
@@ -8798,6 +8903,10 @@ mod tests {
             type Error = Broken;
             type Carried = crate::erased_socket::Present;
 
+            fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+                wz_session_core::link::LostCause::OsError(0)
+            }
+
             fn ends(&self) -> StreamEnds<'_> {
                 self.0.ends()
             }
@@ -8870,7 +8979,7 @@ mod tests {
         while let Some(unit) = next {
             // SAFETY: the link stands, and the unit is over below.
             read.push(unsafe { unit.bytes() }.to_vec());
-            next = link.unit_after(unit).ok();
+            next = link.unit_after(unit, WalkedBy::READER).ok();
         }
         read
     }
@@ -10053,6 +10162,10 @@ mod tests {
         type Error = Broken;
         type Carried = crate::erased_socket::Present;
 
+        fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
+
         fn holds_its_input(&self) -> bool {
             true
         }
@@ -10348,6 +10461,10 @@ mod tests {
 
         const COMPLETES_INTO_BUFFER: bool = true;
 
+        fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
+
         fn ends(&self) -> StreamEnds<'_> {
             StreamEnds::Ip {
                 proto: LinkProto::Tcp,
@@ -10628,6 +10745,10 @@ mod tests {
         const CLOSE_WITH_UNREAD_RESETS: bool = false;
 
         const COMPLETES_FROM_BUFFER: bool = true;
+
+        fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
 
         fn ends(&self) -> StreamEnds<'_> {
             StreamEnds::Ip {
@@ -11008,7 +11129,7 @@ mod tests {
                     assert!(!stream.held.get(), "batch {at}: the walk ended");
                     next = link.next_unit();
                 } else {
-                    next = link.unit_after(unit).ok();
+                    next = link.unit_after(unit, WalkedBy::READER).ok();
                     if at < 2 {
                         assert_eq!(link.rx.fronts.get(), fronts + 1, "batch {at}");
                     }
@@ -11036,7 +11157,7 @@ mod tests {
         stream.put(&batch(b"one"));
         let unit = link.next_unit().expect("a whole batch");
         assert!(stream.held.get(), "CONTROL: the unit's");
-        assert_eq!(link.unit_after(unit).err(), Some(false));
+        assert_eq!(link.unit_after(unit, WalkedBy::READER).err(), Some(false));
         assert!(!stream.held.get());
         assert_eq!(stream.let_go.get(), 1);
         assert!(!link.holds_input());
@@ -11078,7 +11199,9 @@ mod tests {
         let wire = [batch(b"first"), batch(b"kept"), batch(b"last")].concat();
         queue(&link, &wire);
         let first = link.next_unit().expect("the first batch");
-        let kept = link.unit_after(first).expect("the batch behind it");
+        let kept = link
+            .unit_after(first, WalkedBy::READER)
+            .expect("the batch behind it");
         // SAFETY: the link stands, and the unit is over below.
         assert_eq!(unsafe { kept.bytes() }, b"kept");
         assert!(link.unit_over(kept, AfterUnit::Keep));
@@ -11263,7 +11386,8 @@ mod tests {
             wire.extend(behind);
             queue(&link, &wire);
             let unit = link.next_unit().expect("the batch before it");
-            assert_eq!(link.unit_after(unit).map(|_| ()), answer);
+            let after = link.unit_after(unit, WalkedBy::READER);
+            assert_eq!(after.map(|_| ()), answer);
             assert_eq!(link.lost(), lost);
         }
     }
@@ -14337,17 +14461,7 @@ mod tests {
             .write(&mut room)
             .expect("the room holds it")
             .to_vec();
-        // Its id in five bytes, behind the frame's header and number and the request's header.
-        let answer = [
-            &[
-                bytes[0],
-                1,
-                wz_session_core::wire_const::N_MID_RESPONSE_FINAL,
-            ],
-            &bytes[3..8],
-        ];
-        let answer = answer.concat();
-        Some((question, bytes, answer))
+        Some((question, bytes, question.answer().to_vec()))
     }
 
     /// [`trying`] of an established session: its close waits, and listens to its peer for a lease.
@@ -16244,6 +16358,59 @@ mod tests {
                     );
                 }
                 assert_eq!(link.read_out_turn(due_us), CloseTurn::Ended);
+            }
+        }
+
+        /// A close that came to its linger with a living peer tells once what that peer's host had not
+        /// acknowledged: how many bytes its stack counts, that nothing tells where the stack counts
+        /// none or the stream holds them itself, and nothing where the host has every byte, though they
+        /// were counted held a moment before. Turned red by a close that tells of a peer that did not
+        /// end its stream whatever its host has, or by one told of twice
+        /// (`StreamState::take_unacknowledged`).
+        #[cfg(all(feature = "codec-close", feature = "link-loss-count"))]
+        #[test]
+        fn a_close_at_its_linger_tells_once_what_its_peers_host_did_not_acknowledge() {
+            use crate::session_drive::{CloseTurn, PeerCounts, SessionDatagramLink};
+            use wz_session_core::link::{BoxedLinkDriver, Unacknowledged};
+            let held = |held| {
+                Some(PeerCounts {
+                    acked: 1,
+                    came: 1,
+                    held,
+                })
+            };
+            let untold = Unacknowledged {
+                bytes: 0,
+                untold: true,
+            };
+            let counted = Unacknowledged {
+                bytes: 7,
+                untold: false,
+            };
+            for (undelivered, acknowledged, counts, left) in [
+                (0, true, held(0), Unacknowledged::NONE),
+                (0, true, held(7), Unacknowledged::NONE),
+                (0, false, held(7), counted),
+                (0, false, None, untold),
+                (u32::MAX, true, None, untold),
+            ] {
+                let case = std::format!("{undelivered}, {acknowledged}, {counts:?}");
+                let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+                let (actions, parts) = established(trying_link(), &runtime);
+                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+                let link = unsafe { parts.pump().reference() };
+                BoxedLinkDriver::set_lease(&*link, 0);
+                pipe(&link).counts.set(counts);
+                pipe(&link).acknowledged.set(acknowledged);
+                pipe(&link).undelivered.set(undelivered);
+                actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+                let due_us = 5 + close_linger_us(&actions);
+                assert_ne!(link.close_turn(5), CloseTurn::Ended, "CONTROL {case}");
+                let take = || BoxedLinkDriver::take_unacknowledged(&*link);
+                assert_eq!(take(), Unacknowledged::NONE, "before its end: {case}");
+                assert_eq!(link.read_out_turn(due_us), CloseTurn::Ended, "{case}");
+                assert_eq!(take(), left, "{case}");
+                assert_eq!(take(), Unacknowledged::NONE, "told once: {case}");
             }
         }
 

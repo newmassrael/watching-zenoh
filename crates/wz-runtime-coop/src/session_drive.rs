@@ -76,9 +76,14 @@ use wz_session_core::unicast_rx::{RxReassembly, UnicastRx};
 use wz_session_core::unicast_transport::{InputTurn, UnicastTransport};
 
 #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
-use crate::reassembly_rx::{in_place_reassembly, InPlaceReassembly, PoolStorage, ReassemblyArena};
+use crate::reassembly_rx::{PoolStorage, ReassemblyArena, MCU_REASSEMBLY_SLOTS};
+#[cfg(feature = "reassembly")]
+use {crate::reassembly_rx::MCU_REASSEMBLY_SLOT_SIZE, wz_session_core::face_rejoin::FaceRejoin};
 #[cfg(all(feature = "reassembly", not(feature = "reassembly-slots")))]
-use crate::reassembly_rx::{mcu_reassembly, CoopReassembly};
+use {
+    wz_session_core::chain_staging::{BuildsOwnStorage, HeapStaging},
+    wz_session_core::sn::PEER_CHANNELS,
+};
 
 use crate::session_runtime::{EntropyOf, SessionEntropy, SessionHandle};
 use crate::sync::LockKind;
@@ -324,22 +329,37 @@ pub struct TakeRest {
     record: bool,
     unread: bool,
     more: Option<bool>,
+    /// Whose walk it is.
+    by: WalkedBy,
 }
 
 impl TakeRest {
+    /// Nothing held yet, of a walk of the reader `by`.
+    pub const fn walked_by(by: WalkedBy) -> Self {
+        Self {
+            unit: None,
+            record: false,
+            unread: false,
+            more: None,
+            by,
+        }
+    }
+
     /// The unit held of the last take, the link's until it is let go of, and whether it was not read
     /// at all: what a walk that ended at a record goes on by ([`Self::of`]).
     pub const fn unit(&self) -> (Option<HeldUnit>, bool) {
         (self.unit, self.unread)
     }
 
-    /// What [`Self::unit`] was read of: a unit a record was left in, or one `unread`.
-    pub const fn of(unit: Option<HeldUnit>, unread: bool) -> Self {
+    /// What [`Self::unit`] was read of: a unit a record was left in, or one `unread`, of a walk of the
+    /// reader `by`.
+    pub const fn of(unit: Option<HeldUnit>, unread: bool, by: WalkedBy) -> Self {
         Self {
             unit,
             record: unit.is_some() && !unread,
             unread,
             more: None,
+            by,
         }
     }
 }
@@ -399,6 +419,36 @@ impl AfterUnit {
         } else {
             Self::Passed
         }
+    }
+}
+
+/// What the reader of a link does once its walk of the link is over, which says who may find the input
+/// the link knows nothing of: a socket that hands over one unit a read says nothing of those behind
+/// it, so a link that read one knows neither that more waits nor that none does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WalkedBy {
+    #[cfg(any(test, wz_readers_wait))]
+    waits_next: bool,
+}
+
+impl WalkedBy {
+    /// A reader that says nothing of what it does next, as a step of the program's, which returns
+    /// with what is there read: what the link does not know its walk reads for.
+    pub const READER: Self = Self {
+        #[cfg(any(test, wz_readers_wait))]
+        waits_next: false,
+    };
+
+    /// A reader whose next act on the link, where the link tells of no input, is a wait on its socket
+    /// that input already there ends at once (a level-triggered one), or a read of it. What the link does
+    /// not know may be left to that wait: none is lost by it.
+    #[cfg(any(test, wz_readers_wait))]
+    pub const WAITER: Self = Self { waits_next: true };
+
+    /// Whether the reader waits on the link's socket next ([`Self::WAITER`]).
+    #[cfg(any(test, wz_readers_wait))]
+    pub const fn waits_next(self) -> bool {
+        self.waits_next
     }
 }
 
@@ -572,7 +622,12 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// hand, whether the session reads on all the same: the link holds input, as
     /// [`Self::unit_over`] answers it, or it ended in that read, which the next read finds
     /// ([`Self::lost`]).
-    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
+    ///
+    /// `by` says whose walk it is: a link that does not know whether its socket holds more may leave that
+    /// to the wait of a reader that waits on the socket next, and then answers that it holds none. The
+    /// provided form reads on whoever walks it.
+    fn unit_after(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
+        let _ = by;
         if !self.unit_over(unit, AfterUnit::Passed) {
             return Err(false);
         }
@@ -1646,8 +1701,8 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     }
 
     #[inline(always)]
-    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
-        (**self).unit_after(unit)
+    fn unit_after(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
+        (**self).unit_after(unit, by)
     }
 
     fn lost(&self) -> Option<LostCause> {
@@ -1810,8 +1865,8 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[inline(always)]
-    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
-        (**self).unit_after(unit)
+    fn unit_after(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
+        (**self).unit_after(unit, by)
     }
 
     fn lost(&self) -> Option<LostCause> {
@@ -1974,8 +2029,8 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[inline(always)]
-    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
-        (**self).unit_after(unit)
+    fn unit_after(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
+        (**self).unit_after(unit, by)
     }
 
     fn lost(&self) -> Option<LostCause> {
@@ -3959,7 +4014,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
 
     /// Whether every group the stack joins holds a sender that waits on its socket for a group
     /// that paces its fragments (`group_transport::GroupJoiner::HOLDS`): `true` for a stack that
-    /// joins no group. A session whose group's sends wait on the socket (its
+    /// joins no group. A session whose group keeps nothing its socket refused (its
     /// `multicast-send-hold` policy off) refuses the `datagram-fragment-pacing` policy over a
     /// stack that answers `false`.
     #[cfg(feature = "fragment-pacing")]
@@ -5083,20 +5138,29 @@ where
     }
 }
 
-/// The reassembly Router a pump builds for itself when its maker hands it none (`SessionPump::try_new`):
-/// the generated pool's Router of growable chains, or with `reassembly-slots` the session's own Router
-/// staging into the slots of a `reassembly_pool_mcu` table it owns (`ReassemblyArena`), where a
-/// fragment is read where the link holds it and copied once, into its slot.
+/// What a pump rejoins its link's messages in when its maker hands it nothing
+/// (`SessionPump::try_new`): the link's own buffers, one for each channel its peer numbers its
+/// fragments on, each at most a slot of the generated pool long, as an engine's link holds its own
+/// (`reassembly_rx::SessionFaceRejoin`). A message under way waits for its next fragment with no
+/// deadline, and one that finds no buffer ends the link: nothing is dropped with nobody told.
+///
+/// This form grows each buffer as its message is staged; with `reassembly-slots` each is a slot of
+/// the `reassembly_pool_mcu` table the session owns (`ReassemblyArena`), where a fragment is read
+/// where the link holds it and copied once, into its slot.
 #[cfg(all(feature = "reassembly", not(feature = "reassembly-slots")))]
-pub type DefaultRouter = CoopReassembly;
+pub type DefaultStage = FaceRejoin<
+    PEER_CHANNELS,
+    MCU_REASSEMBLY_SLOT_SIZE,
+    HeapStaging<PEER_CHANNELS, MCU_REASSEMBLY_SLOT_SIZE>,
+>;
 
 /// See the form of growable chains.
 #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
-pub type DefaultRouter = InPlaceReassembly;
+pub type DefaultStage = FaceRejoin<MCU_REASSEMBLY_SLOTS, MCU_REASSEMBLY_SLOT_SIZE, ReassemblyArena>;
 
-/// Without `reassembly` a pump rejoins no fragment and holds no Router.
+/// Without `reassembly` a pump rejoins no fragment and holds no buffer.
 #[cfg(not(feature = "reassembly"))]
-pub type DefaultRouter = ();
+pub type DefaultStage = ();
 
 /// What a [`SessionPump`] is built of besides the runtime it runs on, its receive and its
 /// engine, handed to every builder of a pump together: the session's link, its actions (whose
@@ -5135,15 +5199,15 @@ pub struct PumpFields<
 /// driver's own type for the profile whose image names it, which is what makes the calls the
 /// engine's actions make through the link direct ones.
 ///
-/// `R` is the reassembly Router the session's receive stages its fragments in ([`RxReassembly`]):
-/// the one the pump builds for itself ([`DefaultRouter`]), or one its maker hands it.
+/// `R` is what the session's receive stages its fragments in ([`RxReassembly`]): what the pump
+/// builds for itself ([`DefaultStage`]), or what its maker hands it.
 ///
 /// `K` is how the runtime locks the values it lends the session ([`LockKind`]).
 pub struct SessionPump<
     C: ClockSource,
     L: SessionDatagramLink,
     D: BoxedLinkDriver + ?Sized + 'static = dyn BoxedLinkDriver,
-    R = DefaultRouter,
+    R = DefaultStage,
     K: LockKind = crate::sync::Shared,
 > {
     /// The record of the pump's one link: its session and the transport it is stepped with.
@@ -5174,7 +5238,7 @@ pub struct LinkRecord<
     C: ClockSource,
     L: SessionDatagramLink,
     D: BoxedLinkDriver + ?Sized + 'static = dyn BoxedLinkDriver,
-    R = DefaultRouter,
+    R = DefaultStage,
     K: LockKind = crate::sync::Shared,
 > {
     transport: UnicastTransport<R>,
@@ -5250,7 +5314,7 @@ impl<
         L: SessionDatagramLink,
         D: BoxedLinkDriver + ?Sized + 'static,
         K: LockKind,
-    > SessionPump<C, L, D, DefaultRouter, K>
+    > SessionPump<C, L, D, DefaultStage, K>
 {
     /// Build the engine, activate the configured role, and arm the
     /// handshake deadline tracker — everything `run_session` does before
@@ -5289,14 +5353,10 @@ impl<
         entropy: EntropyOf<C, D, K>,
         config: SessionDriveConfig,
     ) -> Option<Self> {
-        // The reassembly is the session's, so it is built from the session's own snapshot.
         #[cfg(all(feature = "reassembly", not(feature = "reassembly-slots")))]
-        let reasm = mcu_reassembly(&actions.params.policy);
+        let reasm = DefaultStage::new(HeapStaging::new());
         #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
-        let reasm = in_place_reassembly(
-            ReassemblyArena::new(PoolStorage::try_owned()?),
-            &actions.params.policy,
-        );
+        let reasm = DefaultStage::new(ReassemblyArena::new(PoolStorage::try_owned()?));
         Some(Self::build(
             runtime,
             link,
@@ -5323,15 +5383,15 @@ impl<
         config: SessionDriveConfig,
         arena: ReassemblyArena,
     ) -> Self {
-        let reasm = in_place_reassembly(arena, &actions.params.policy);
+        let reasm = DefaultStage::new(arena);
         Self::build(runtime, link, actions, entropy, config, reasm)
     }
 
-    /// `reassembly-slots` with `reassembly` — the session's reassembly Router, and
-    /// through it the arena and its table (slot accounting, the address
+    /// `reassembly-slots` with `reassembly` — the buffers the session's link rejoins its
+    /// messages in, and through them the arena and its table (slot accounting, the address
     /// witness of a delivered payload).
     #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
-    pub fn reassembly(&self) -> &InPlaceReassembly {
+    pub fn reassembly(&self) -> &DefaultStage {
         self.record.transport.rx().router()
     }
 }
@@ -5697,9 +5757,9 @@ impl<
     /// Whether the walk of a take that left a record in `unit` ([`TakeEnd::Record`]), handed since, is
     /// over with it, as its next take would find: `Ok` with whether the link holds input the next walk
     /// reads with no wait, its own end among it ([`Self::over`]), and `Err` with what the walk that goes on takes, the rest of
-    /// the unit or the next one, which the link was asked for as a take asks it.
-    pub fn ends_with(&mut self, unit: HeldUnit) -> Result<bool, TakeRest> {
-        let more = self.session.ends_with(&mut self.transport, unit)?;
+    /// the unit or the next one, which the link was asked for as a take of the reader `by` asks it.
+    pub fn ends_with(&mut self, unit: HeldUnit, by: WalkedBy) -> Result<bool, TakeRest> {
+        let more = self.session.ends_with(&mut self.transport, unit, by)?;
         Ok(more && !self.waits_for_chain_buffer())
     }
 
@@ -6012,7 +6072,7 @@ impl<
                     rest.unit = Some(unit);
                     return TakeEnd::Nothing;
                 } else {
-                    match self.link.unit_after(unit) {
+                    match self.link.unit_after(unit, rest.by) {
                         // Asked of a unit the link found and not after the one before it: most walks
                         // find one unit, and those ask nothing.
                         Ok(next) => {
@@ -6107,19 +6167,20 @@ impl<
 
     /// Let go of `unit`, read to its end, for the next one, as the take after it would
     /// ([`Self::take_input_now`]): `Err` with what a walk goes on by, and `Ok` with whether the link
-    /// holds input yet where it has no unit to give.
+    /// holds input yet where it has no unit to give, to the reader `by`.
     fn ends_with<R: RxReassembly>(
         &self,
         transport: &mut UnicastTransport<R>,
         unit: HeldUnit,
+        by: WalkedBy,
     ) -> Result<bool, TakeRest> {
         // The turn's instant is a dispatch's alone, and none is made.
         let mut turn = transport.input_at(0);
         if Self::is_short(&mut turn, unit) || !turn.ready() {
-            return Err(TakeRest::of(Some(unit), false));
+            return Err(TakeRest::of(Some(unit), false, by));
         }
-        match self.link.unit_after(unit) {
-            Ok(next) => Err(TakeRest::of(Some(next), true)),
+        match self.link.unit_after(unit, by) {
+            Ok(next) => Err(TakeRest::of(Some(next), true, by)),
             Err(more) => Ok(more),
         }
     }
@@ -7002,8 +7063,8 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     }
 
     #[inline(always)]
-    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
-        self.0.unit_after(unit)
+    fn unit_after(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
+        self.0.unit_after(unit, by)
     }
 
     fn lost(&self) -> Option<LostCause> {
@@ -7237,9 +7298,8 @@ impl<
             let place = unsafe { &mut *cell.pool.get() };
             ReassemblyArena::new(PoolStorage::zeroed_in(place))
         };
-        // The reassembly is the session's, so it is built from the session's own snapshot.
         #[cfg(feature = "reassembly")]
-        let reasm = in_place_reassembly(arena, &actions.params.policy);
+        let reasm = DefaultStage::new(arena);
         // SAFETY: the cell is `taken` by this call alone, and its pump is
         // uninitialised: either it was never written or its last pump was dropped
         // in place by the `PumpRef` that freed the cell. The pump is built in the cell,
@@ -9032,7 +9092,7 @@ mod wake_budget_tests {
         use super::Counting;
         use crate::session_drive::{
             AfterUnit, HeldUnit, PumpRx, SessionDatagramLink, SessionDriveConfig, SessionPump,
-            SessionRole, TakeRest,
+            SessionRole, TakeRest, WalkedBy,
         };
         use crate::session_runtime::SessionEntropy;
 
@@ -9390,7 +9450,7 @@ mod wake_budget_tests {
                 let (Some(first), false) = rest.unit() else {
                     panic!("CONTROL: the first unit is the walk's still");
                 };
-                let Err(mut rest) = record.ends_with(first) else {
+                let Err(mut rest) = record.ends_with(first, WalkedBy::READER) else {
                     panic!("the link holds a unit behind the first");
                 };
                 assert!(matches!(rest.unit(), (Some(_), true)), "given, not read");
@@ -9401,7 +9461,8 @@ mod wake_budget_tests {
                 let (Some(second), false) = rest.unit() else {
                     panic!("the second unit is read, and the walk's still");
                 };
-                assert!(matches!(record.ends_with(second), Ok(false)));
+                let ends = record.ends_with(second, WalkedBy::READER);
+                assert!(matches!(ends, Ok(false)));
                 assert_eq!(link.left.get(), 0);
                 assert_eq!(link.asked.get(), 0, "told as a unit was let go of");
             });
@@ -9427,7 +9488,8 @@ mod wake_budget_tests {
                     panic!("CONTROL: the unit is the walk's still");
                 };
                 link.shut.set(true);
-                assert!(matches!(record.ends_with(unit), Ok(true)));
+                let ends = record.ends_with(unit, WalkedBy::READER);
+                assert!(matches!(ends, Ok(true)));
             });
         }
 
@@ -9612,11 +9674,12 @@ mod wake_budget_tests {
             let link = Whole::of(2);
             let unit = link.next_unit().expect("two are held");
             link.shut.set(true);
-            assert_eq!(link.unit_after(unit).err(), Some(true));
+            let after = |unit| link.unit_after(unit, WalkedBy::READER);
+            assert_eq!(after(unit).err(), Some(true));
             assert_eq!(link.left.get(), 1, "CONTROL: the unit was passed over");
             link.shut.set(false);
             let unit = link.next_unit().expect("one is held");
-            assert_eq!(link.unit_after(unit).err(), Some(false));
+            assert_eq!(after(unit).err(), Some(false));
         }
 
         /// A walk asks its sink whether it reads on at the units behind its first alone: one that

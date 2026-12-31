@@ -67,6 +67,7 @@ WZ_SCE_DIR="vendor/sce"
 # and a stamp the build never wrote, so `sce_codegen_ensure` rebuilt on every call and refused
 # after each rebuild, and verify-codegen ran whatever was left in the checkout. Absolute, so a
 # caller does not prefix it with its root.
+# shellcheck disable=SC2034  # read by the scripts that source this one
 WZ_SCE_CODEGEN_BIN="$(wz_artifact_dir "$_wz_ar_checkout_l/vendor/sce")/target/release/sce-codegen"
 WZ_SCE_CODEGEN_STAMP="$(wz_artifact_dir "$_wz_ar_checkout_l/vendor/sce")/target/release/.sce-codegen.pin"
 # The recipe whose digest is part of a store entry's name: what build-sce.sh makes of the checkout

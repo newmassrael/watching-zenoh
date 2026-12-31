@@ -80,6 +80,24 @@ pub const fn entity_sender(id: u64) -> u64 {
     id >> 32
 }
 
+/// The ids every member's entities are held under ([`sender_entity_id`]) end here: a member's tag is
+/// its place in the member table, counted from one, and what a table holds under ids of its own lies
+/// from here on.
+pub(crate) const MEMBER_IDS_END: u64 = 1 << 62;
+
+/// The tag of the group's member an entity or a key held under `id` is of: `None` for one of a link's
+/// one peer, whichever of the ids its table holds it under, and in a build that joins no group.
+pub(crate) const fn entity_member(id: u64) -> Option<u64> {
+    if !cfg!(feature = "session-multicast") {
+        return None;
+    }
+    match entity_sender(id) {
+        0 => None,
+        _ if id >= MEMBER_IDS_END => None,
+        member => Some(member),
+    }
+}
+
 /// The mark on the tag of a group's member that no number of it which it declared no key by is read in
 /// this session's list of keys (`group-key-form`): it said another list, or nothing yet. A bit past
 /// the tag's own, so what a table holds its declarations under ([`sender_peer_key`],

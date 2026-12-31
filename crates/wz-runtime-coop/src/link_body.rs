@@ -31,7 +31,7 @@ use wz_session_core::reliability::Reliability;
 use crate::erased_socket::{PlacedSockets, SocketFault};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
-use crate::session_drive::{AfterUnit, CloseTurn, HeldUnit, SessionDatagramLink};
+use crate::session_drive::{AfterUnit, CloseTurn, HeldUnit, SessionDatagramLink, WalkedBy};
 use crate::stream_link::StreamFlow;
 
 /// The discriminant of [`LinkBody::Flow`].
@@ -344,8 +344,8 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     }
 
     #[cfg(feature = "link-loss-count")]
-    fn take_unread(&self) -> bool {
-        on_flow!(self, flow => flow.take_unread())
+    fn take_unacknowledged(&self) -> wz_session_core::link::Unacknowledged {
+        on_flow!(self, flow => flow.take_unacknowledged())
     }
 
     // A stream leaves a batch a window filled in its ring while the ring has room for another, to
@@ -679,8 +679,8 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     }
 
     #[inline(always)]
-    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
-        on_flow!(self, flow => flow.unit_after(unit))
+    fn unit_after(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
+        on_flow!(self, flow => flow.unit_after(unit, by))
     }
 
     fn lost(&self) -> Option<LostCause> {

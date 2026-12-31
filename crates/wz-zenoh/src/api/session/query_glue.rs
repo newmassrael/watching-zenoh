@@ -35,7 +35,7 @@ use wz_session_core::query_mode::{
     ConsolidationMode as EngineConsolidation, QueryTarget as EngineTarget,
 };
 use wz_session_core::query_options::QueryOptions;
-use wz_session_core::query_sink::{QueryRef, ReplyMeta, ReplyOut};
+use wz_session_core::query_sink::{AnswerParts, ErrParts, QueryRef, ReplyMeta, ReplyOut};
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 use zenoh_config::wrappers::ZenohId;
 use zenoh_protocol::{
@@ -70,7 +70,7 @@ use crate::api::{
     Id,
 };
 
-/// The value of a Put reply the engine hands up, as [`payload_of_sample`](super::port_glue::payload_of_sample) reads a sample's:
+/// The value of a Put reply, or of an error one, the engine hands up, as [`payload_of_sample`](super::port_glue::payload_of_sample) reads a sample's:
 /// the buffer of shared memory it is when the reader of this crate made it, the bytes
 /// otherwise.
 fn payload_of_reply(reply: &ReplyRef<'_>) -> ZBytes {
@@ -88,26 +88,30 @@ fn payload_of_reply(reply: &ReplyRef<'_>) -> ZBytes {
 /// itself when it is one, and otherwise, when the configuration asks for the implicit
 /// optimisation of the message (`promotion`: the promoter and the kind of the message), a copy
 /// in the provider of a large payload that some peer could read (`peer_shares_memory`, asked
-/// only then). `None` is a message sent as its bytes.
+/// only then). A payload that is a buffer goes into the handle, so that the message holds no
+/// reference to it beside; the payload given back is a message sent as its bytes.
 #[cfg(all(feature = "shared-memory", wz_engine))]
 pub(super) fn shm_buffer_of(
-    payload: &ZBytes,
+    payload: ZBytes,
     #[cfg(feature = "unstable")] promotion: Option<(
         &crate::api::shm::transport::Promoter,
         zenoh_config::DataMessage,
     )>,
     peer_shares_memory: impl FnOnce() -> bool,
-) -> Option<wz_session_core::extshm::ShmSendHandle> {
-    if let Some(handle) = crate::api::shm::transport::send_handle_of(payload) {
-        return Some(handle);
-    }
+) -> Result<wz_session_core::extshm::ShmSendHandle, ZBytes> {
+    let payload = match crate::api::shm::transport::send_handle_of(payload) {
+        Ok(handle) => return Ok(handle),
+        Err(payload) => payload,
+    };
     #[cfg(feature = "unstable")]
     if let Some((promoter, message)) = promotion {
-        return promoter.promote(message, payload, peer_shares_memory);
+        if let Some(copy) = promoter.promote(message, &payload, peer_shares_memory) {
+            return Ok(copy);
+        }
     }
     #[cfg(not(feature = "unstable"))]
     let _ = peer_shares_memory;
-    None
+    Err(payload)
 }
 
 /// The implicit optimisation of the replies of a queryable: the promoter the configuration
@@ -149,26 +153,27 @@ impl ReplyPromotion {
     }
 }
 
-/// [`shm_buffer_of`] for a reply whose payload is `payload`, promoted as `promotion` says.
+/// [`shm_buffer_of`] for a reply whose payload is `payload`, promoted as `promotion` says: the
+/// buffer the reply is given to the engine with, and the payload it goes with as bytes, which is
+/// empty beside a buffer.
 #[cfg(all(feature = "shared-memory", wz_engine))]
 fn reply_buffer(
-    payload: &ZBytes,
+    payload: ZBytes,
     #[cfg(feature = "unstable")] promotion: Option<&ReplyPromotion>,
-) -> Option<wz_session_core::extshm::ShmSendHandle> {
+) -> (Option<wz_session_core::extshm::ShmSendHandle>, ZBytes) {
     #[cfg(feature = "unstable")]
-    if let Some(promotion) = promotion {
-        return shm_buffer_of(
-            payload,
-            Some((&*promotion.promoter, zenoh_config::DataMessage::Reply)),
-            &*promotion.peer_shares_memory,
-        );
-    }
-    shm_buffer_of(
+    let shares = || promotion.is_some_and(|promotion| (promotion.peer_shares_memory)());
+    #[cfg(not(feature = "unstable"))]
+    let shares = || false;
+    match shm_buffer_of(
         payload,
         #[cfg(feature = "unstable")]
-        None,
-        || false,
-    )
+        promotion.map(|promotion| (&*promotion.promoter, zenoh_config::DataMessage::Reply)),
+        shares,
+    ) {
+        Ok(buffer) => (Some(buffer), ZBytes::default()),
+        Err(payload) => (None, payload),
+    }
 }
 
 /// The value of a query the engine hands up, as [`payload_of_sample`](super::port_glue::payload_of_sample) reads a sample's: the
@@ -365,10 +370,15 @@ where
             engine_stack_of(&stack)
         });
         let mut outcome = Ok(());
+        // Written once, by value: a buffer of shared memory it holds is the engine's to give on.
+        let mut answer = Some(answer);
         answered.reply(&mut |out: &mut dyn ReplyOut| {
+            let Some(answer) = answer.take() else {
+                return;
+            };
             outcome = write_answer(
                 out,
-                &answer,
+                answer,
                 zid,
                 eid,
                 #[cfg(feature = "unstable")]
@@ -399,7 +409,7 @@ where
 /// the session `zid`, a large reply copied into shared memory as `promotion` says.
 fn write_answer(
     out: &mut dyn ReplyOut,
-    answer: &Answer,
+    answer: Answer,
     zid: ZenohId,
     eid: Id,
     #[cfg(feature = "unstable")] stack: Option<&TsStack>,
@@ -417,15 +427,48 @@ fn write_answer(
     }
     match answer {
         Answer::Err { payload, encoding } => {
-            let hint = encoding_hint_of(encoding);
-            out.send_err(wz_session_core::query_sink::ErrParts::new(
+            // An error whose payload is a buffer of shared memory is given as the buffer too, which a
+            // getter of this session is handed; a link is sent its bytes, as upstream's is.
+            #[cfg(all(feature = "shared-memory", wz_engine))]
+            let (buffer, payload) = reply_buffer(
+                payload,
+                #[cfg(feature = "unstable")]
+                None,
+            );
+            let hint = encoding_hint_of(&encoding);
+            let bytes = payload.to_bytes();
+            let parts = ErrParts::new(
                 hint.as_ref().map(|hint| hint.packed_id >> 1),
                 hint.as_ref().and_then(|hint| hint.schema.as_deref()),
-                &payload.to_bytes(),
-            ))
-            .map_err(|refusal| zerror!(refusal => "the error reply was refused: {refusal}").into())
+                &bytes,
+            );
+            #[cfg(all(feature = "shared-memory", wz_engine))]
+            let sent = match buffer {
+                Some(buffer) => out.send_buffer((&parts).into(), buffer),
+                None => out.send_err(parts),
+            };
+            #[cfg(not(all(feature = "shared-memory", wz_engine)))]
+            let sent = out.send_err(parts);
+            sent.map_err(|refusal| {
+                zerror!(refusal => "the error reply was refused: {refusal}").into()
+            })
         }
-        Answer::Sample(sample) => {
+        Answer::Sample(mut sample) => {
+            let payload = std::mem::take(&mut sample.payload);
+            // A reply whose payload is a buffer of shared memory is given as the buffer, as a put of
+            // one is published: its descriptor goes to a querier whose link negotiated shared memory,
+            // its bytes to any other, and a getter of this session is handed the buffer, which no one
+            // here holds beside it, as upstream moves the sample. A large one the configuration asks to
+            // be optimised goes as a copy in the provider.
+            #[cfg(all(feature = "shared-memory", wz_engine))]
+            let (buffer, payload) = match sample.kind {
+                SampleKind::Put => reply_buffer(
+                    payload,
+                    #[cfg(feature = "unstable")]
+                    promotion,
+                ),
+                SampleKind::Delete => (None, payload),
+            };
             let hint = encoding_hint_of(&sample.encoding);
             let timestamp = sample.timestamp.as_ref().map(timestamp_hint_of);
             #[cfg(feature = "unstable")]
@@ -433,46 +476,29 @@ fn write_answer(
             #[cfg(not(feature = "unstable"))]
             let source_info = None;
             let attachment = sample.attachment.as_ref().map(|bytes| bytes.to_bytes());
-            // A reply whose payload is a buffer of shared memory is staged as the buffer, as
-            // a put of one is published: its descriptor goes to a querier whose link
-            // negotiated shared memory, its bytes to any other, and a getter of this session
-            // is handed the buffer. A large one the configuration asks to be optimised is
-            // staged as a copy in the provider.
-            #[cfg(all(feature = "shared-memory", wz_engine))]
-            let shared = match sample.kind {
-                SampleKind::Put => reply_buffer(
-                    &sample.payload,
-                    #[cfg(feature = "unstable")]
-                    promotion,
-                ),
-                SampleKind::Delete => None,
-            };
             let meta = ReplyMeta::new()
                 .with_encoding(hint.as_ref().map(|hint| hint.view()))
                 .with_timestamp(timestamp.as_ref())
                 .with_source_info(source_info.as_ref())
                 .with_attachment(attachment.as_deref())
                 .with_qos(Some(qos_level_of(sample.qos)));
-            #[cfg(all(feature = "shared-memory", wz_engine))]
-            let meta = meta.with_shared(shared.as_ref());
             let key = sample.key_expr.as_str();
-            match sample.kind {
-                SampleKind::Put => out.send(
-                    wz_session_core::query_sink::AnswerParts::keyed_meta(
-                        key,
-                        &sample.payload.to_bytes(),
-                        meta,
-                    )
-                    .of_program(),
-                ),
-                SampleKind::Delete => out.send(
-                    wz_session_core::query_sink::AnswerParts::keyed_del_meta(key, meta)
-                        .of_program(),
-                ),
+            let bytes = payload.to_bytes();
+            let parts = match sample.kind {
+                SampleKind::Put => AnswerParts::keyed_meta(key, &bytes, meta),
+                SampleKind::Delete => AnswerParts::keyed_del_meta(key, meta),
             }
+            .of_program();
+            #[cfg(all(feature = "shared-memory", wz_engine))]
+            let sent = match buffer {
+                Some(buffer) => out.send_buffer((&parts).into(), buffer),
+                None => out.send(parts),
+            };
+            #[cfg(not(all(feature = "shared-memory", wz_engine)))]
+            let sent = out.send(parts);
             // The refusal is the error's source, so a caller that answers through a sink of the engine's
             // (a storage hosted on this session) hands its kernel the refusal and not a text.
-            .map_err(|refusal| {
+            sent.map_err(|refusal| {
                 zerror!(refusal => "the reply to {key} was refused: {refusal}").into()
             })
         }
@@ -706,13 +732,14 @@ pub(super) fn asked_of(
     // configuration asks to be optimised goes from a copy in the provider, whose bytes a
     // queryable of the session itself is handed.
     #[cfg(all(feature = "shared-memory", wz_engine))]
-    let shm_value = value.as_ref().and_then(|(payload, _)| {
+    let shm_value = value.and_then(|(payload, _)| {
         shm_buffer_of(
             payload,
             #[cfg(feature = "unstable")]
             shm_promoter.map(|promoter| (promoter, zenoh_config::DataMessage::Query)),
             peer_shares_memory,
         )
+        .ok()
     });
     Ok(Asked {
         key,
@@ -965,10 +992,8 @@ pub(super) fn reply_of(view: &ReplyRef<'_>) -> ZResult<Reply> {
     let result = match reply.kind {
         ReplyKind::Err => {
             #[allow(unused_mut)] // only an instrumented reply sets the stack
-            let mut error = ReplyError::new(
-                ZBytes::from(reply.payload.to_vec()),
-                encoding_of_parts(reply_encoding),
-            );
+            let mut error =
+                ReplyError::new(payload_of_reply(&reply), encoding_of_parts(reply_encoding));
             #[cfg(feature = "unstable")]
             {
                 error.timestamp_stack = timestamp_stack;
@@ -1008,7 +1033,7 @@ pub(super) fn reply_of(view: &ReplyRef<'_>) -> ZResult<Reply> {
 
 #[cfg(test)]
 mod answer_tests {
-    use wz_session_core::query_sink::{AnswerParts, ErrParts, ReplyError as Refused};
+    use wz_session_core::query_sink::ReplyError as Refused;
 
     use super::*;
     use crate::api::builders::sample::SampleBuilder;
@@ -1040,7 +1065,7 @@ mod answer_tests {
     }
 
     /// What the maker of `answer` is told where the engine answers `told`.
-    fn answered(answer: &Answer, told: Result<(), Refused>) -> ZResult<()> {
+    fn answered(answer: Answer, told: Result<(), Refused>) -> ZResult<()> {
         let mut out = Telling { told, handed: 0 };
         let went = write_answer(
             &mut out,
@@ -1062,16 +1087,17 @@ mod answer_tests {
     #[test]
     fn an_answer_the_engine_refuses_is_an_error_to_its_maker() {
         let sample = SampleBuilder::put(KeyExpr::try_from("demo/a").expect("a key"), "body");
-        let answers = [
-            Answer::Sample(sample.into()),
-            Answer::Err {
+        let sample: Sample = sample.into();
+        let answers = || {
+            let error = Answer::Err {
                 payload: ZBytes::from("why"),
                 encoding: Encoding::default(),
-            },
-        ];
-        for answer in &answers {
-            assert!(answered(answer, Ok(())).is_ok(), "CONTROL");
-            let refused = answered(answer, Err(Refused::NoRoom)).expect_err("refused");
+            };
+            [Answer::Sample(sample.clone()), error]
+        };
+        for (taken, refused) in answers().into_iter().zip(answers()) {
+            assert!(answered(taken, Ok(())).is_ok(), "CONTROL");
+            let refused = answered(refused, Err(Refused::NoRoom)).expect_err("refused");
             let source = refused.source().map(ToString::to_string);
             assert_eq!(source, Some(Refused::NoRoom.to_string()));
         }

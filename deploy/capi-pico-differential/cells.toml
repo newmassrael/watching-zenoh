@@ -516,6 +516,10 @@
 "z_clock_elapsed_us 1 valid" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_system_functions_hold_their_rows_against_real_libzenohpico"
 "z_clock_now 0 call" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_system_functions_hold_their_rows_against_real_libzenohpico"
 
+# A callback that goes on until its session reads closed, as another thread closes it: the close waits
+# for the callback and the callback ends by the close, on both libraries.
+"z_close 0 scene-callback-running" = "compared crates/wz-integration-tests/tests/system/files/pico_callback_past_its_call_twice_and_diff.rs::a_kept_query_and_a_running_callback_outlast_their_calls_alike_on_both_libraries"
+
 # The bytes a close spends reading its peer buy the delivery of what the program put: a close that
 # lets go with input unread is smaller and is zenoh-pico's defect (docs/size/steps/close-drain.md, section 5).
 "z_close 0 scene-peer-unread" = "pico-defect `vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `shutdown(sock->_fd, SHUT_RDWR);` against `io/zenoh-transport/src/unicast/universal/link.rs` @ `// Drain the transmission pipeline and write remaining bytes on the wire` by crates/wz-integration-tests/tests/system/files/pico_close_unread_twice_and_diff.rs::a_close_with_the_peers_bytes_unread_loses_the_last_put_on_zenoh_pico_alone"
@@ -2747,6 +2751,11 @@
 # others without a word, so the program runs without a link its config names. The zenoh of the same
 # config refuses the text where it is read.
 "z_open 0 scene-an-endpoint-that-is-no-address-among-others" = "pico-defect `vendor/zenoh-pico/src/net/session.c` @ `peer->_state = _Z_PENDING_PEER_STATE_FAILED;` against `commons/zenoh-protocol/src/core/endpoint.rs` @ `Endpoints must be of the form <protocol>/<address>[?<metadata>][#<config>]` by crates/wz-integration-tests/tests/it/files/pico_open_failure_on_wz_capi.rs::an_endpoint_that_is_no_address_among_others_is_refused_by_wz_alone"
+
+# A callback that runs longer than the lease. zenoh-pico's read, lease and keep-alive are futures of
+# one executor, whose one thread runs the callback too, so its peers hear nothing meanwhile and let
+# the session go. wz sends the keep-alives from a thread of their own, as zenoh does.
+"z_open 0 scene-callback-past-the-lease" = "policy `lease-beside-read` = `on` beside `vendor/zenoh-pico/src/runtime/background_executor.c` @ `_z_executor_status_t res = _z_executor_spin(&be->_executor);` by crates/wz-capi-coop/src/tests/own_lease.rs::a_callback_that_blocks_past_the_lease_leaves_every_peer_hearing_the_session"
 "z_open 0 scene-dead-peer" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/lease.c` @ `return !peer->common._received;` against `io/zenoh-transport/src/unicast/universal/link.rs` @ `lease_tracker.reset();` by crates/wz-integration-tests/tests/it/files/link_lease_twice_and_diff.rs::a_dead_peer_is_found_late_on_zenoh_pico_alone_on_wz_and_on_the_original"
 "z_open 0 scene-dialled-lease" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `param->_lease = (oam._body._open._lease < Z_TRANSPORT_LEASE) ? oam._body._open._lease : Z_TRANSPORT_LEASE;` against `io/zenoh-transport/src/unicast/establishment/open.rs` @ `other_lease: open_ack.lease,` by crates/wz-integration-tests/tests/it/files/link_lease_twice_and_diff.rs::a_quiet_peer_is_held_by_a_lease_it_did_not_say_on_zenoh_pico_alone_on_wz_and_on_the_original"
 
@@ -2763,6 +2772,11 @@
 # Answered by a peer that listens, to an InitSyn that offers no extension: zenoh-pico's InitAck says in
 # its header that extensions follow and ends at its cookie, for the patch it takes back is still counted.
 "z_open 0 scene-init-ack-no-extension" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `iam._body._init._patch = tmsg._body._init._patch;` against `vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/transport.h` @ `- Z: Extensions   if Z==1 then zenoh extensions will follow.` by crates/wz-integration-tests/tests/system/files/pico_listening_peer_twice_and_diff.rs::a_peer_nobody_dialled_puts_and_answers_an_init_on_each_library"
+
+# When a link that sent something sends its next KeepAlive. zenoh-pico asks at the end of each interval
+# whether anything was sent in it, so a link that spoke just after one began is silent for nearly two;
+# wz sends one an interval after the last send, as zenoh does.
+"z_open 0 scene-keep-alive-after-a-send" = "policy `keep-alive-pace` = `after-last-send` beside `vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (!ztu->_common._transmitted) {` by crates/wz-capi-coop/src/tests/row_timers.rs::a_keep_alive_leaves_one_interval_after_the_last_send"
 
 # The one-thread build's `zp_send_keep_alive`, which the reference, built with threads, has not, on
 # the session of a listener nobody dialled: zenoh-pico writes the KeepAlive on its listening socket
@@ -2975,6 +2989,16 @@
 "z_publisher_take 2 live" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "z_publisher_take 2 moved-from" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "z_publisher_take 2 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
+
+# A droppable put that finds another send waiting for room on the link it goes out on. zenoh-pico's
+# client and group drop it at once and answer so, and its peer has it wait for the put ahead with no
+# bound; wz lets it wait for room within its own wait_before_drop, as zenoh does, and drops it only then.
+"z_put 0 scene-behind-a-send-that-waits" = "policy `tx-held-wait` = `on` beside `vendor/zenoh-pico/src/transport/common/tx.c` @ `_Z_INFO(\"Dropping zenoh message because of congestion control\");` by crates/wz-capi-coop/src/tests/drop_waits.rs::a_put_behind_a_wait_on_a_peer_that_reads_on_is_lost_only_where_it_does_not_wait"
+
+# A droppable put beside a send that waits on one of the session's links. zenoh-pico's peers share one
+# transmit lock, so it is dropped for every one of them; wz drops it on the link the send waits on and
+# sends it to the others, as each of zenoh's transports drops on its own queue.
+"z_put 0 scene-beside-a-send-that-waits" = "policy `held-publish-drop` = `held-faces` beside `vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);` by crates/wz-capi-coop/src/tests/congestion.rs::under_the_pico_profile_a_publish_held_on_one_face_still_reaches_the_other"
 "z_put 0 scene-peer-full-link" = "pico-defect `vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);` against `vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @ `Messages are not dropped in case of` by crates/wz-integration-tests/tests/system/files/pico_peer_full_link_twice_and_diff.rs::a_blocking_put_on_a_peers_full_link_is_lost_on_zenoh_pico_alone"
 
 # A blocking put of a peer whose one link has no room, the peer behind it leaving before it has any:
@@ -3158,6 +3182,7 @@
 "z_query_consolidation_latest 0 call" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_query_consolidation_monotonic 0 call" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_query_consolidation_none 0 call" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+"z_query_drop 0 scene-held-past-its-callback" = "compared crates/wz-integration-tests/tests/system/files/pico_callback_past_its_call_twice_and_diff.rs::a_kept_query_and_a_running_callback_outlast_their_calls_alike_on_both_libraries"
 "z_query_drop 1 gravestone" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_values_functions_hold_their_rows_against_real_libzenohpico"
 "z_query_drop 1 live" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_values_functions_hold_their_rows_against_real_libzenohpico"
 "z_query_drop 1 moved-from" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_values_functions_hold_their_rows_against_real_libzenohpico"
@@ -3198,6 +3223,12 @@
 "z_query_payload 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_query_payload 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_query_payload 1 typical" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+
+# A reply the call refuses, as zenoh-pico cannot write it, does not go, and the query's end then says to
+# the one that asked that its answer is complete. zenoh-pico tells it nothing else, so it takes the part
+# it was handed for the whole; wz sends one error reply before the end.
+"z_query_reply 0 scene-answer-short-of-a-reply" = "pico-defect `vendor/zenoh-pico/src/net/primitives.c` @ `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `be called multiple times to send multiple replies to a query. The reply will be considered complete when the callback` by crates/wz-integration-tests/tests/it/files/pico_reply_consolidation_twice_and_diff.rs::reply_consolidation_delivers_identically_on_wz_and_libzenohpico"
+"z_query_reply 0 scene-key-the-query-does-not-meet" = "compared crates/wz-integration-tests/tests/it/files/pico_accept_replies_twice_and_diff.rs::accept_replies_changes_delivery_identically_on_wz_and_libzenohpico"
 "z_query_reply 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_query_reply 1 live-empty" = "pico-defect `vendor/zenoh-pico/src/api/api.c` @ `_z_session_rc_t sess_rc = _z_session_weak_upgrade_if_open(&_Z_RC_IN_VAL(query)->_zn);` against `vendor/zenoh-pico/docs/concepts.rst` @ `it takes ownership of the passed object.` by crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_query_reply 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
@@ -3587,6 +3618,7 @@
 "z_session_id 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "z_session_id 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "z_session_id 1 typical" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
+"z_session_is_closed 0 scene-asked-while-the-close-waits" = "compared crates/wz-integration-tests/tests/system/files/pico_callback_past_its_call_twice_and_diff.rs::a_kept_query_and_a_running_callback_outlast_their_calls_alike_on_both_libraries"
 "z_session_is_closed 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "z_session_is_closed 1 live-empty" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "z_session_is_closed 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"

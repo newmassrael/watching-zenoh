@@ -375,8 +375,9 @@ fragment-pacing = ["session-unicast", "wz-session-core/fragment-pacing"]
 # later frame waits, and offers it again once its session tells it a time (`stream_link::paced`):
 # the queue is the one a link that paces its fragments keeps them in, so the feature brings
 # `fragment-pacing`. A group's link keeps one where its session asks it, and a unicast link over
-# the program's transport always (`app-link`, which names this). Off by default: without it the
-# socket holds its sender until it takes the datagram, as zenoh-pico's does.
+# the program's transport always (`app-link`, which names this). Off by default: without it a
+# group's link waits in the send for the socket's room, as long as the message's sender may, and
+# loses the datagram past that, where zenoh-pico's socket holds its sender for good.
 multicast-send-hold = ["fragment-pacing"]
 
 # A session whose close tells each link's peer with a Close, over stream links: the link keeps a
@@ -386,6 +387,10 @@ multicast-send-hold = ["fragment-pacing"]
 # its frames in either build. Without it such a Close is refused and the peer reads the stream's
 # end, which is no loss to a session that says nothing at its end.
 close-tells-peers = ["session-unicast"]
+
+# The tag of a datagram link (`wz-session-core`'s `datagram-close-tag`) read by a port that takes the
+# links of its peers: a Close that carries one is the link's of that tag, and no other's at the address.
+datagram-close-tag = ["session-unicast", "wz-session-core/datagram-close-tag"]
 
 # The two buffers of a socket (`so_sndbuf`, `so_rcvbuf`) a `tcp/` or `tls/` endpoint's
 # `#config` states, as upstream's tcp and tls links read them, and a `udp/` one's: the reader takes the part where it
@@ -484,7 +489,7 @@ lifetime-counts = ["link-loss-count", "dep:wz-session-core"]
 link-loss-detail = ["link-loss-count"]
 
 # A session that reassembles stages its fragments into the slots of a
-# `reassembly_pool_mcu` table of its own (`reassembly_rx::InPlaceReassembly`), a
+# `reassembly_pool_mcu` table of its own (`reassembly_rx::ReassemblyArena`), a
 # fragment copied once from where the link holds it into its slot and the
 # completed message read in that slot, in place of chains grown on the heap. A
 # selector for the fixed-memory MCU profile, off by default.
@@ -887,6 +892,7 @@ placed-reads = "use: A stream that holds what it received in memory of its own h
 reader-never-waits = "use: A link that keeps what its peer has not taken says how long that peer has taken nothing, so its session can bound it."
 link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
 group-interface-auto = "use: A node installed on hosts whose interfaces have other names is given one endpoint for all of them."
+datagram-close-tag = "use: A node that dials from a port it chose keeps its new session where the network brings the Close of its last one late."
 call-cause = "use: A program whose datagram the network refused learns the stack's own number for it, though the link stands and tells nothing."
 link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 

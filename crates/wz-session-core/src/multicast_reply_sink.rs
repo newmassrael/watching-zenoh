@@ -200,7 +200,7 @@ impl MulticastReply<'_> {
                 Some((named, interest)) => {
                     Some(crate::multicast_tx::multicast_tx_declaration_behind(
                         None,
-                        named.written_as(form).in_interest(Some(interest)),
+                        named.written_as(form).in_interest(interest),
                         f,
                     ))
                 }
@@ -407,7 +407,7 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::DeclareReplySink for Multic
             LentDeclaration::TokenReply {
                 token_id,
                 keyexpr,
-                interest_id,
+                interest_id: Some(interest_id),
             },
             self.form.get(),
         ));
@@ -1269,7 +1269,7 @@ mod tests {
                     LentDeclaration::TokenReply {
                         token_id: 9,
                         keyexpr: "demo/token",
-                        interest_id: 42,
+                        interest_id: Some(42),
                     },
                     Stamped,
                 ),
@@ -1281,7 +1281,7 @@ mod tests {
                     LentDeclaration::TokenReply {
                         token_id: 9,
                         keyexpr: "demo/token",
-                        interest_id: 42,
+                        interest_id: Some(42),
                     },
                     Implied,
                 ),
@@ -1371,7 +1371,7 @@ mod tests {
                 LentDeclaration::TokenReply {
                     token_id: 9,
                     keyexpr: "demo/token",
-                    interest_id: 42,
+                    interest_id: Some(42),
                 },
                 Stamped,
             ),

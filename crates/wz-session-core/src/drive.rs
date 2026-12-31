@@ -937,7 +937,7 @@ fn refused_init<R: SessionRuntime, T: TimeSource>(
     };
     let takes_close = init
         .s
-        .is_none_or(|s| usize::from(s.batch_size) >= crate::close_reason::CLOSE_BYTES);
+        .is_none_or(|s| usize::from(s.batch_size) >= actions.close_bytes());
     Some((if takes_close { told } else { E::LinkLost }, outcome))
 }
 
@@ -1021,6 +1021,29 @@ fn told_in(
     }
 }
 
+/// Whether `unit`, which came in the step `step`, is another session's of the same two addresses, by the
+/// tag it says or does not (`SessionLinkActions::hears`): it is counted as any transport message is,
+/// and its datagram passed over whole with nothing of it recorded, not even as a sign of the peer's
+/// life.
+#[cfg(all(feature = "codec-frame", feature = "datagram-close-tag"))]
+fn of_another_session<R: SessionRuntime, T: TimeSource>(
+    step: crate::link_step::LinkStep,
+    unit: &[u8],
+    actions: &SessionLinkActions<R, T>,
+) -> bool {
+    if actions.hears(step, unit) {
+        return false;
+    }
+    crate::diag_debug!(
+        target: crate::diag::LINK_TARGET,
+        "a message of another session of the same addresses passed over, from {}",
+        crate::diag::PeerId(actions.peer_session_zid().as_deref())
+    );
+    #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
+    note_rx_transport_message(actions);
+    true
+}
+
 /// The verdict of the link's step on a unit that reaches a session that is not open, judged off
 /// its header before anything of it is read ([`crate::link_step::judge`]): `None` for the message
 /// the step takes, which is read as any unit, and otherwise what [`control_unit`] tells and steps
@@ -1039,6 +1062,10 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
 )> {
     use crate::link_step::{judge, LinkStep, Message, Verdict};
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    #[cfg(feature = "datagram-close-tag")]
+    if of_another_session(step, unit, actions) {
+        return Some((DriverLoopOutcome::HandshakeStrayIgnored, None, unit.len()));
+    }
     let policy = actions.params.policy.handshake_stray_message();
     let got = Message::of_header(unit.first().copied());
     let verdict = judge(step, got, policy);
@@ -2589,6 +2616,11 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
 ) {
     use crate::link_step::Message;
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    // Off an open session the step's verdict judged it ([`step_verdict`]).
+    #[cfg(feature = "datagram-close-tag")]
+    if at == crate::link_step::LinkStep::Open && of_another_session(at, unit, read_for.actions) {
+        return (DriverLoopOutcome::HandshakeStrayIgnored, None, unit.len());
+    }
     // Judged where the read wrote it: the message's facts are borrowed out of it.
     let mut message = crate::inbound::ControlRead::UNREAD;
     let read = crate::inbound::read_control(read_for.actions.chain_rules(), unit, &mut message);
@@ -3084,6 +3116,8 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     let walk = walk.with_frame(frame);
     #[cfg(not(feature = "rx-shared-bytes"))]
     let _ = frame;
+    #[cfg(wz_tells_undecoded)]
+    let walk = walk.ending_link();
     let mut walk = walk;
     on_event.walk_lent(&mut walk)
 }

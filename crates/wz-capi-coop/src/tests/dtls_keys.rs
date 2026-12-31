@@ -217,7 +217,7 @@ fn two_ports_asked_for_at_port_0_each_prove_their_own_key() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let listens = [0, 1].map(|row| own(TlsRole::Listen, row, ANY, keyed(KEYS[row])));
-        let listeners = host_of(listens.to_vec(), sim.clock());
+        let listeners = host_of(listens.into(), sim.clock());
         for row in [0, 1] {
             let (mut port, at) = bound(&listeners, row);
             for (of, key) in KEYS.into_iter().enumerate() {

@@ -3897,6 +3897,7 @@ mod tests {
                     priorities: Some("1-3".to_string()),
                     reliability: None,
                 })),
+                retry: None,
             })
         );
     }

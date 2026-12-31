@@ -1323,9 +1323,9 @@ fn destinations_of(plan: &Plan<'_>, pinned: bool) -> Destinations {
 /// The interface is chosen once and both sockets stand on it, as zenoh-pico's POSIX link names one
 /// interface (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
 /// `static unsigned int __get_ip_from_iface(`) and joins and sends on its address; a locator that
-/// names none takes the one the host names first, as zenoh's link does. The sockets block, as a
-/// holder that waits in its own calls needs them: `bind_link` is the form that does not. Its
-/// joined socket tells nothing of a datagram's destination, which its holder does not read.
+/// names none takes the one the host names first, as zenoh's link does. A receive of the joined
+/// socket waits, as a holder that waits in its own calls needs it: `bind_link` is the form whose
+/// does not. No send does ([`sent_from`]). The joined socket tells nothing of a datagram's destination, which its holder does not read.
 pub fn lay_link<S: MulticastSocket>(
     group: IpAddr,
     port: u16,
@@ -1461,8 +1461,8 @@ fn size_group_socket<S: MulticastSocket>(
     }
 }
 
-/// [`lay_link`]'s two sockets made non-blocking: a send that finds no room returns, which the
-/// heap profile's engine waits on in its own step. With `group-destinations` its joined socket
+/// [`lay_link`]'s two sockets, the joined one made non-blocking too: its reader waits in the heap
+/// profile's engine, on its links and its groups at once. With `group-destinations` its joined socket
 /// tells each datagram's destination, so its reader keeps its own group's datagrams on a port
 /// another group shares. Without, an IPv6 link's tells it on a host that hands a socket its group
 /// whichever interface brought it, and any other reads them as `lay_link`'s does.
@@ -1495,7 +1495,6 @@ fn bind_link_told<S: MulticastSocket>(
     let link = lay_link_told::<S>(group, port, cfg, told)?;
     link.read
         .make_nonblocking()
-        .and_then(|()| link.write.make_nonblocking())
         .map_err(MulticastError::Socket)?;
     Ok(link)
 }
@@ -1661,19 +1660,14 @@ pub fn bind_scout_asker<S: MulticastSocket>(
         egress,
         ..Plan::unpinned(group)
     };
-    let asker =
-        sent_from::<S>(&plan, Loopback::OsDefault, None, port).map_err(MulticastError::Socket)?;
-    asker
-        .socket
-        .make_nonblocking()
-        .map_err(MulticastError::Socket)?;
-    Ok(asker)
+    sent_from::<S>(&plan, Loopback::OsDefault, None, port).map_err(MulticastError::Socket)
 }
 
 /// The send socket of `plan`: bound to the address the plan laid, leaving by the plan's egress or
 /// by the interface the system's routing picks, the loopback policy and the hop limit `hops`
-/// applied, aimed at the group on `port`. The one body a link's sender and a scouting window's
-/// asker are made by.
+/// applied, aimed at the group on `port`. A send that finds no room on it returns, so an interface
+/// that takes nothing holds no sender in the kernel, where nothing bounds the wait. The one body a
+/// link's sender and a scouting window's asker are made by.
 fn sent_from<S: MulticastSocket>(
     plan: &Plan<'_>,
     loopback: Loopback,
@@ -1689,6 +1683,7 @@ fn sent_from<S: MulticastSocket>(
     if let Some(hops) = hops {
         socket.set_multicast_hops(hops)?;
     }
+    socket.make_nonblocking()?;
     Ok(Bound {
         socket,
         peer: plan.peer(port),
@@ -2406,18 +2401,13 @@ wz_runtime_coop::with_heap_link_seams! {
     impl<S: MulticastSocket + 'static, L: RxBytes> wz_runtime_coop::group_transport::GroupSocket<S>
         for HostGroupTransport<S, L>
     {
-        // The socket was made to return at once, for a link that holds what it refuses.
+        // The socket returns at once, as the join made it ([`bind_link`]).
         fn open_link<O: wz_runtime_coop::group_transport::OverGroup<S>>(
             self,
-            holds: bool,
             over: O,
         ) -> Result<(), wz_session_core::transport_refusal::LinkOpenError> {
             use wz_session_core::transport_refusal::LinkOpenError;
-            let write = self.write.ok_or(LinkOpenError::Unsupported)?;
-            if !holds {
-                write.make_blocking().map_err(|_| LinkOpenError::Refused)?;
-            }
-            over.stack(write, self.group)
+            over.stack(self.write.ok_or(LinkOpenError::Unsupported)?, self.group)
         }
     }
 
@@ -4312,8 +4302,8 @@ mod tests {
 
     /// A link's sender is made from the link's plan: bound to the address the plan filled, leaving
     /// by it, the loopback policy and the hop limit applied, aimed at the group on the port it is
-    /// handed, and blocking until the link is bound (`bind_link`). Turned red by a sender that
-    /// reads keys of its own.
+    /// handed, and never blocking. Turned red by a sender that reads keys of its own, or by one
+    /// whose send waits in the kernel.
     #[test]
     #[cfg_attr(
         miri,
@@ -4370,7 +4360,7 @@ mod tests {
             ),
             looped
         );
-        assert!(!nonblocking(&sender.socket), "the plan's sender blocks");
+        assert!(nonblocking(&sender.socket));
     }
 
     /// What shapes a multicast datagram `socket` sends: the address of the interface it leaves by
@@ -4428,6 +4418,8 @@ mod tests {
             receives: core::cell::Cell<Option<u32>>,
             /// The most it holds of what it is asked for, `None` for a host that refuses.
             allows: Option<u32>,
+            /// Whether it has no room for a datagram, now or within any wait.
+            full: alloc::sync::Arc<core::sync::atomic::AtomicBool>,
         }
 
         std::thread_local! {
@@ -4461,6 +4453,9 @@ mod tests {
             }
 
             fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), PosixNetError> {
+                if self.full.load(core::sync::atomic::Ordering::Relaxed) {
+                    return Err(PosixNetError::Send(-1, libc::EAGAIN));
+                }
                 Ok(())
             }
 
@@ -4517,6 +4512,7 @@ mod tests {
                     egress: core::cell::Cell::new(None),
                     receives: core::cell::Cell::new(None),
                     allows: None,
+                    full: alloc::sync::Arc::default(),
                 })
             }
 
@@ -4573,10 +4569,6 @@ mod tests {
                 Ok(())
             }
 
-            fn make_blocking(&self) -> Result<(), PosixNetError> {
-                Ok(())
-            }
-
             fn set_multicast_loopback(&self, _on: bool) -> Result<(), PosixNetError> {
                 Ok(())
             }
@@ -4585,17 +4577,46 @@ mod tests {
                 Ok(true)
             }
 
-            fn found_no_room(_error: &PosixNetError) -> bool {
-                false
+            fn found_no_room(error: &PosixNetError) -> bool {
+                PosixUdpSocket::found_no_room(error)
             }
 
             fn wait_writable(&self, _timeout_us: u64) -> bool {
-                true
+                !self.full.load(core::sync::atomic::Ordering::Relaxed)
             }
 
             fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
                 None
             }
+        }
+
+        /// The fixed-memory node's transport tells its sender a socket with no room apart from a
+        /// datagram sent, by its send and by its wait, and the link stands; the same datagram goes
+        /// once there is room. Turned red by a refusal for room answered as sent, as lost or as
+        /// the link's end, or by a wait answered with room there is not.
+        #[test]
+        fn a_laid_transport_tells_a_socket_with_no_room() {
+            use core::sync::atomic::Ordering;
+            let group = SocketAddr::from((GROUP, 7446));
+            let socket = || <NoHost as MulticastSocket>::bind_shared(group).expect("a socket");
+            let write = socket();
+            let full = write.full.clone();
+            let mut transport = crate::group::GroupSockets::<NoHost, 64>::laid(LinkSockets {
+                read: socket(),
+                write,
+                group,
+                destinations: Destinations::unjudged(),
+                stands: None,
+            });
+            full.store(true, Ordering::Relaxed);
+            assert_eq!(transport.try_send_to_group(b"datagram"), GroupSend::Full);
+            assert!(!transport.wait_for_room(1_000));
+            assert!(transport.carrier_up() && transport.failure().is_none());
+            full.store(false, Ordering::Relaxed);
+            assert!(transport.wait_for_room(1_000));
+            assert_eq!(transport.try_send_to_group(b"datagram"), GroupSend::Sent);
+            transport.close();
+            assert_eq!(transport.try_send_to_group(b"left"), GroupSend::Failed);
         }
 
         /// A link whose interface returned is in each group of its locator again by the sockets it
@@ -4801,21 +4822,23 @@ mod tests {
         assert!(!alone.keeps(&sent(first, Some(4))), "no #join= group");
     }
 
-    /// A link laid from its plan alone (`lay_link`, the fixed-memory node's) has both sockets
-    /// blocking, and the heap profile's (`bind_link`) has neither, the plan the same: the same
-    /// group, written to on the joined socket's port. Turned red by a lay that leaves a socket
-    /// non-blocking, or a bind that leaves one blocking or lays another plan.
+    /// A link laid from its plan alone (`lay_link`, the fixed-memory node's) waits in its receives
+    /// alone, and the heap profile's (`bind_link`) in no call, the plan the same: the same group,
+    /// written to on the joined socket's port. Turned red by a sender either leaves blocking, a
+    /// joined socket the lay makes non-blocking or the bind leaves blocking, or another plan.
     #[test]
     #[cfg_attr(
         miri,
         ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have"
     )]
-    fn a_laid_link_blocks_and_a_bound_link_does_not() {
+    fn a_laid_link_waits_in_its_receives_alone_and_a_bound_link_in_none() {
         // Both links join the group on no interface, which takes a multicast route the host need
         // not have: the network made for them has one.
         if wz_codegen_build::enter_network(
             "multicast-loopback",
-            &wz_codegen_build::libtest_name!(a_laid_link_blocks_and_a_bound_link_does_not),
+            &wz_codegen_build::libtest_name!(
+                a_laid_link_waits_in_its_receives_alone_and_a_bound_link_in_none
+            ),
             &[],
         ) == wz_codegen_build::NetworkRun::RanInChild
         {
@@ -4824,7 +4847,7 @@ mod tests {
         let cfg = SocketConfig::default();
         let laid = lay_link::<PosixUdpSocket>(IpAddr::V4(GROUP), 0, &cfg)
             .expect("a link laid on the host's interface");
-        assert!(!nonblocking(&laid.read) && !nonblocking(&laid.write));
+        assert!(!nonblocking(&laid.read) && nonblocking(&laid.write));
         assert_eq!(
             laid.group,
             SocketAddr::from((GROUP, laid.read.local().port()))
@@ -5240,13 +5263,12 @@ mod tests {
             );
         }
 
-        /// The socket a group's link is opened over holds its sender again on a link that keeps
-        /// nothing, and stays one that answers at once on a link that keeps what it refuses; a
-        /// group left opens none. Turned red by an `open_link` that leaves the first non-blocking,
-        /// which would lose a put a full socket did not take.
+        /// The socket a group's link is opened over answers each send at once, so an interface that
+        /// takes nothing holds no sender in the kernel; a group left opens none. Turned red by an
+        /// `open_link` that has the socket block, whose send never returns there.
         #[cfg(unix)]
         #[test]
-        fn the_links_socket_blocks_unless_the_link_holds() {
+        fn the_links_socket_never_blocks() {
             use wz_runtime_coop::group_transport::GroupSocket;
             use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -5281,18 +5303,14 @@ mod tests {
                 let joined = PosixUdpSocket::bind(loopback).expect("a joined socket");
                 halves_of(joined, write, loopback, None).transport
             };
-            for holds in [false, true] {
-                let mut blocks = None;
-                made()
-                    .open_link(holds, Blocks(&mut blocks))
-                    .expect("a link");
-                assert_eq!(blocks, Some(!holds), "holds: {holds}");
-            }
+            let mut blocks = None;
+            made().open_link(Blocks(&mut blocks)).expect("a link");
+            assert_eq!(blocks, Some(false));
             let mut left = made();
             left.close();
             let mut blocks = None;
             assert_eq!(
-                left.open_link(false, Blocks(&mut blocks)),
+                left.open_link(Blocks(&mut blocks)),
                 Err(LinkOpenError::Unsupported)
             );
         }
@@ -5340,15 +5358,13 @@ mod tests {
             assert_eq!(buffers(), stated, "as laid again");
         }
 
-        /// The sender a link laid again leaves by waits for room as the link's first one did, and one
-        /// that keeps what it refuses answers at once still, though both sockets are made to
-        /// answer at once. Turned red by a socket put in the place of another in its own mode
-        /// (`PosixUdpSocket::take_number`), whose link would refuse a put its host has no room
-        /// for.
+        /// The sender a link laid again leaves by answers at once, as the link's first one did.
+        /// Turned red by one that blocks, whose send an interface that takes nothing would hold in
+        /// the kernel.
         #[cfg(all(target_os = "linux", feature = "host-multicast"))]
         #[test]
         #[cfg_attr(miri, ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have")]
-        fn a_link_laid_again_waits_for_room_as_it_did() {
+        fn a_link_laid_again_never_blocks_as_it_did_not() {
             use wz_runtime_coop::group_transport::GroupSocket;
             use wz_session_core::group_locator::parse_group_locator;
             use wz_session_core::locator_grammar::PairRule;
@@ -5380,38 +5396,33 @@ mod tests {
             let named = parse_group_locator(&text, PairRule::OF_THE_BUILD).expect("a group");
             let group = named.udp().expect("a udp group");
             let cfg = SocketConfig::of_group(group, false, Loopback::OsDefault);
-            for holds in [false, true] {
-                let link =
-                    bind_link::<PosixUdpSocket>(group.group().ip(), group.group().port(), &cfg)
-                        .expect("a link on the loopback");
-                let mut stands = link.stands.expect("a link on an interface");
-                // No interface of the host: the loopback is another than the link was laid on.
-                stands.index = u32::MAX;
-                let GroupHalves { transport, mut receive } =
-                    halves_of(link.read, link.write, group.group(), None);
-                receive.stand_on(Some(stands));
-                let mut sender = None;
-                transport
-                    .open_link(holds, Keeps(&mut sender))
-                    .expect("a link");
-                let sender = sender.expect("the link's sender");
-                let blocks = || {
-                    // SAFETY: the socket's own descriptor, open for the call; no memory is passed.
-                    let flags = unsafe { libc::fcntl(sender.fd(), libc::F_GETFL) };
-                    assert!(flags >= 0, "the sender is open");
-                    flags & libc::O_NONBLOCK == 0
-                };
-                assert_eq!(blocks(), !holds, "CONTROL: as joined, holds: {holds}");
-                let was = receive.own;
-                let looked = receive.look_at_interface(InterfaceLook {
-                    group: Some(group),
-                    refused: true,
-                    lays_again: true,
-                });
-                assert!(matches!(looked, LookedAt::LaidAgain(_)), "{looked:?}");
-                assert_ne!(receive.own, was, "a sender of its own port");
-                assert_eq!(blocks(), !holds, "as laid again, holds: {holds}");
-            }
+            let link = bind_link::<PosixUdpSocket>(group.group().ip(), group.group().port(), &cfg)
+                .expect("a link on the loopback");
+            let mut stands = link.stands.expect("a link on an interface");
+            // No interface of the host: the loopback is another than the link was laid on.
+            stands.index = u32::MAX;
+            let GroupHalves { transport, mut receive } =
+                halves_of(link.read, link.write, group.group(), None);
+            receive.stand_on(Some(stands));
+            let mut sender = None;
+            transport.open_link(Keeps(&mut sender)).expect("a link");
+            let sender = sender.expect("the link's sender");
+            let blocks = || {
+                // SAFETY: the socket's own descriptor, open for the call; no memory is passed.
+                let flags = unsafe { libc::fcntl(sender.fd(), libc::F_GETFL) };
+                assert!(flags >= 0, "the sender is open");
+                flags & libc::O_NONBLOCK == 0
+            };
+            assert!(!blocks(), "as joined");
+            let was = receive.own;
+            let looked = receive.look_at_interface(InterfaceLook {
+                group: Some(group),
+                refused: true,
+                lays_again: true,
+            });
+            assert!(matches!(looked, LookedAt::LaidAgain(_)), "{looked:?}");
+            assert_ne!(receive.own, was, "a sender of its own port");
+            assert!(!blocks(), "as laid again");
         }
 
         /// A buffer the session lent goes back with the receive half made apart from the group, as

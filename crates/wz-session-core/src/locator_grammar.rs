@@ -1204,6 +1204,11 @@ impl LinkKeys {
         Self(self.0 | other.0)
     }
 
+    /// This set less every key of `other`.
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
     /// Whether `key` is of this set.
     pub const fn has(self, key: LinkKey) -> bool {
         self.0 & (1 << key as u64) != 0

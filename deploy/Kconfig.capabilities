@@ -522,6 +522,23 @@ config WZ_CAP_OPEN_DECLARED
 	  A session opened and closed with its declarations (zext_open, zext_close, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_OPEN_TABLE
+	bool "open-table"
+	default n
+	select WZ_CAP_OPEN_DECLARED
+	select WZ_CAP_CONFIG_DOCUMENT
+	help
+	  A session opened from constant bytes that hold what a config states, made once as the program is built, with what one device brings handed beside them (zext_open_from, a wz-own door).
+	  Exported by: pico.
+
+config WZ_CAP_OPEN_TABLE_TOOL
+	bool "open-table-tool"
+	default n
+	select WZ_CAP_OPEN_TABLE
+	help
+	  The constant bytes a session is opened from made of a config and told as text, for a program of the build (zext_open_table_from_config, zext_open_table_to_text, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_CLOSE_KEEP_CLOSING
 	bool "close-keep-closing"
 	default n
@@ -1430,7 +1447,7 @@ config WZ_CAP_MULTICAST_SEND_HOLD
 	bool "multicast-send-hold"
 	default n
 	help
-	  A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket.
+	  A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits for the socket to take the datagram within its own wait and is a congestion drop past it, where zenoh-pico's group send blocks on its socket for as long as that takes nothing.
 	  Exported by: pico, c.
 
 config WZ_CAP_GROUP_TX_COALESCE
@@ -1644,6 +1661,13 @@ config WZ_CAP_CLOSE_TELLS_PEERS
 	default n
 	help
 	  The Close a session's close tells the peer of a link with, kept where the link's send ring is full of frames its stream has yet to take, and written behind them (wz-own in the pico preset). Off, a link in that state ends with no Close; every other link is told the close either way, unless the session's policy of the same name is off.
+	  Exported by: pico.
+
+config WZ_CAP_DATAGRAM_CLOSE_TAG
+	bool "datagram-close-tag"
+	default n
+	help
+	  A session whose datagram-close-tag policy is on gives each datagram link it dials a tag of its own, which the messages of the link's handshake and its Close carry between two ends that know it, so neither end is ended by a late Close of another session of the same addresses (wz-own). Off, or with the policy off, no message carries a tag and a Close ends the link of the address it came from, as in zenoh and zenoh-pico.
 	  Exported by: pico.
 
 config WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK

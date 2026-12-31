@@ -290,6 +290,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `told-group-faces` counts the groups' places among those of a row's told set
             # (`session_tables::told::ROW_FACES`), read as `cfg!(feature = ..)` in the number itself.
             "told-group-faces",
+            # `group-interface-auto` has a group's endpoint that names the interface `auto` leave its
+            # interface to the joiner: a `cfg!` in `GroupLocator::iface_is_auto`, which every build
+            # has, as it has the word itself (`group_locator::IFACE_AUTO`).
+            "group-interface-auto",
             # `link-pipeline` gates the private lanes of a link's records (`link::lanes`), the
             # private arms and fields of `link::records` that read them and the impl blocks of
             # that module's regions that make them.
@@ -601,6 +605,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-group-link-once",
             "carries-group-key-form",
             "carries-close-tells-peers",
+            "carries-datagram-close-tag",
             "carries-initial-final-every-peer-link",
             "carries-declaration-sync-lose-link",
             "carries-keyexpr-declare-on-interest",

@@ -280,13 +280,16 @@ anchor form, which survives a pin move that shifts lines), the promise that plac
 form, and the test that shows both answers. The promise is the arbiter's, asked in this order (owner
 2026-12-18): zenoh-pico's public headers and documents, then zenoh-c at its pinned version, then
 zenoh at `UPSTREAM_VERSION`. The first that speaks to the cell decides what wz answers, and one of
-three verdicts follows (owner 2026-12-24):
+these verdicts follows (the first three, owner 2026-12-24):
 
 - zenoh-pico keeps its promise: `compared`, wz answers the same;
 - zenoh-pico breaks its promise: `pico-defect`, wz keeps the promise and never the defect;
-- nothing is promised and the input is one nobody can use: `stronger`, wz refuses it (4.3).
+- nothing is promised and the input is one nobody can use: `stronger`, wz refuses it (4.3);
+- zenoh-pico keeps its promise, and the owner gave the policy that decides the behaviour a default apart
+  from zenoh-pico's own (`owner_default`, below): `policy`;
+- wz breaks the promise: `wz-defect`, held by a test of the wrong answer until it is repaired.
 
-A cell none of the three takes gets no row until the owner is asked. A judgement stands nowhere else:
+A cell none of these takes gets no row until the owner is asked. A judgement stands nowhere else:
 a comment of a crate that says the two differ names the cell (5.1). The lane counts such cells apart, as `pico-defects`,
 never as wz PARTIAL. The row is held both ways, as the decode differential holds its pinned
 disagreements (`scripts/run-ci.sh:20250-20256`): a pico-defect row whose cell stops diverging is
@@ -299,7 +302,15 @@ that wants zenoh-pico's behaviour states it and one that states nothing never ru
 policy with no such row defaults to zenoh-pico's own value, or to the one a ruling of the owner's gives it
 (`owner_default`: its date and one line of why), and each other departure is refused:
 the default without a `defect` or a ruling by `wz_config.py`, the row and the policy that do not name each other
-by this gate's `--check`.
+by this gate's `--check`. A ruled default has a `policy` row the same way, so no default apart from
+zenoh-pico's own stands without a class.
+A build of the zenoh-pico preset keeps zenoh-pico's own value of each (`WZ_POLICIES_ZENOH_PICO`).
+
+Which promise a cell is a case of is said by the contract, `docs/pico-contract`: zenoh-pico's promises
+to a program as clauses, a document a group of functions, each clause with its evidence and its cells.
+A clause's class is its cells' verdicts, so the five classes are judged here alone. The evidence of a
+clause is in the order of what was promised (zenoh's protocol, zenoh-pico's documents and tests, its
+source), and the order above stays the one that decides which promise wz keeps.
 
 A behaviour wz has on purpose is a policy that is off by default
 (`docs/design/behaviour-capabilities-as-policies.md`, section 1: upstream's behaviour by default,
@@ -324,7 +335,10 @@ group:
   the promise it breaks in the same form (under `vendor/zenoh-pico/include` or `vendor/zenoh-pico/docs`,
   or a path of zenoh-c or of zenoh), and `by <path>::<test>`, with ``switched by `<policy>` =
   `<value>` `` after it where a policy decides the behaviour (4.5);
-  `exempt <reason>`. The test's file must exist and name both the test and the function.
+  `policy` with the policy and its value in that form, `beside` and zenoh-pico's place, and `by
+  <path>::<test>`; `wz-defect` with wz's place under `crates`, `against` the promise or the place of
+  zenoh-pico it parts from, and `by <path>::<test>`; `exempt <reason>`. The test's file must exist and
+  name both the test and the function, or for a `policy` row the policy.
 - `deploy/capi-pico-differential/not-compared/`: one row a function or a value of an option (3.4)
   not yet compared, `"<name>" = "not compared"`, in a file a group: the functions one change compares.
   Two changes that compare two groups meet in no file; a name is in one file, a file goes with
@@ -354,6 +368,10 @@ It builds nothing and runs in seconds, in Layer C0. It is red when:
   (`scripts/wz-verify.sh upstream_citation_anchor_gate`, Layer Z), and this one holds its form;
 - a `pico-defect` row is switched by a policy that is not declared, that defaults to another value than
   the row's or that does not name the row, or a policy's `defect` names no such row (4.5);
+- a policy whose default the owner ruled has no `policy` row, or such a row names a policy with no
+  ruling or another value than its default (4.5);
+- a cell of a function or value the contract states is of no clause or of two, or a clause is not in
+  the form `docs/pico-contract/README.md` gives;
 - a value of an option has a row in neither table, as for a function (3.4);
 - a comment of a source under `crates` names a cell (`cell` and the row's key in backticks) no row has.
 
@@ -399,7 +417,7 @@ whose test runs both libraries through neither the doors nor `--compare` is ther
 `--check` prints the number, and `--added` refuses a range that raises it.
 
 An answer that parts from zenoh-pico's is a change of the public interface, so the same arm asks for
-its record. A cell `compared` at one end of the range and `stronger` or `pico-defect` at the other
+its record. A cell `compared` at one end of the range and of two answers at the other
 is refused where the range writes no pending record of the pico family (`docs/abi/pending`) and does
 not move the register a landing files one into. Where only the judgement was wrong, the record is a
 `correction` of the revision whose words said it, or the `meaning` no revision said. The rule reads

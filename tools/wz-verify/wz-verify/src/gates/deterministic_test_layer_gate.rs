@@ -13,8 +13,8 @@
 //! A unit test module reaches no wall clock, no host socket, no thread of its own, no host
 //! randomness, no process and no state the tests of its process share
 //! (`docs/deterministic-tests.md`, sections 4 and 5). The population is every test file of a crate
-//! with a tracked manifest under `crates/`, read with comments and literal bodies blanked and placed
-//! in the cargo target it is compiled into.
+//! with a tracked manifest under `crates/`, read by the grammar ([`crate::test_code`]) and placed in
+//! the cargo target it is compiled into.
 //!
 //! Which modules still do is no table's: the code says it. Named the commit a change lands on
 //! (`--base`), the gate reads two trees with one reader, this one and the one it stands on
@@ -36,38 +36,39 @@
 //! build is a module of the population. Its text is the module with the attributes on it, its path
 //! the file's followed by the inline modules that hold it and its own name
 //! (`crates/wz-session-core/src/held_tick.rs::tests`); an inline module inside it is part of its
-//! text. It has no place, so it reaches what its text names: what it takes from its file's product
-//! items is not read, as a product item never is. A scoped thread is a thread of the test's own,
-//! so the thread source names `thread::scope` too, and so does a runtime that runs a test on
-//! workers or a blocking pool. A cfg's literal is blanked, so `flavor = "multi_thread"` alone is
-//! not read; the `worker_threads =` beside it, or the builder's `new_multi_thread`, is. A field
-//! of that name starts no worker, and an instant built from the epoch reads no clock.
+//! text. It has no place, so it is read as a target by itself: what it takes from its file's product
+//! items is not read, as a product item never is. A scoped thread is a thread of the test's own, and
+//! so is a worker of the runtime a test runs on and one of its blocking pool. A field named
+//! `worker_threads` starts no worker, and an instant built from the epoch reads no clock.
 //!
 //! The clock of the async runtime is the host's while it runs and no wall clock while it is paused,
 //! so a module that names it reaches the clock by its tests: `tokio::time` in a test that does not
-//! say it pauses it, or in a function of the module such a test calls. A function whose tests are all
-//! paused reads none. A pause says nothing of the threads: a paused clock goes on while a thread of the
-//! product's own is still at work, which this gate does not see.
+//! say it pauses it, or in a function such a test calls. A function whose tests are all paused reads
+//! none. A pause says nothing of the threads: a paused clock goes on while a thread of the product's
+//! own is still at work, which this gate does not see. A thread by a door of this workspace
+//! (`wz_host_sync::spawn_fn`) is read the same way: the host's, unless the model checker runs the
+//! scenario that starts it.
 //!
 //! A module under `#[cfg(any(miri, clippy))]` is no module of the population: no test binary holds
 //! it, and the interpreter that runs it (Miri) orders its threads by a seed and keeps a clock of
 //! its own, so what it finds it finds in every run. Clippy compiles it, so it stays well formed.
 //!
-//! A file is read from the disk where the index names it, so a new one is read once it is added; its
-//! comments and literal bodies are blanked by the language's lexer (`wz_corpus::strip`), and bytes
-//! that are not UTF-8 are replaced.
+//! A file is read from the disk where the index names it, so a new one is read once it is added, and
+//! bytes that are not UTF-8 are replaced. One the grammar does not read is refused, not passed over.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::jobs::par_map;
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::{py, Corpus, Literals, ObjectId, SourceFile};
+use wz_corpus::shapes::Cfg;
+use wz_corpus::{py, Corpus, InlineMod, Literals, ModDecl, ObjectId, SourceFile};
 
 use crate::base_tree;
 use crate::counts::Parts;
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+use crate::test_code::{self, Code, ModPath, Sources, CLOCK, THREAD, VERDICT};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
@@ -90,331 +91,19 @@ pub const SELFTEST_READS: Reads = Reads {
 /// (`docs/design/system-test-place.md`): a module there is of the system layer by its path.
 const PLACE: &str = "tests/system/";
 
-/// What a unit test module may not reach, by source, in the order of the script's table; each
-/// needle is read in text with comments and literal bodies blanked.
-const SOURCES: &[(&str, &[&str])] = &[
-    (
-        "clock",
-        &[
-            r"\bInstant::now\b",
-            r"\bSystemTime::now\b",
-            r"\bUNIX_EPOCH.elapsed\b",
-            r"\bthread::sleep\b",
-            r"\bPosixClock\b",
-            // The guard of the host's tests waits on the wall clock for the module that takes it.
-            r"\bwz_host_test_support::stall\b",
-        ],
-    ),
-    (
-        "socket",
-        &[
-            // Each type of the host's is read after the variants that bear its name go
-            // ([`SOCKET_VARIANT`]).
-            r"\bUdpSocket\b",
-            r"\bTcpListener\b",
-            r"\bTcpStream\b",
-            r"\bPosixLinks\b",
-            r"\bhost_links\b",
-            r"\bPosixTcpDial\b",
-            r"\bRouter::start",
-            r"\bUnixStream\b",
-            r"\bUnixListener\b",
-            r"\bUnixDatagram\b",
-            r"\bsocket2::",
-            // The shared test support's port pickers and binders: each binds a host socket to
-            // find or hold a port, and a port it hands back is free only until another process
-            // takes it.
-            r"\bfree_port\b",
-            r"\brefusing_port\b",
-            r"\bbind_unautoselected\b",
-        ],
-    ),
-    (
-        "thread",
-        &[
-            r"\bthread::spawn\b",
-            r"\bthread::Builder\b",
-            r"\bthread::scope\b",
-            r"\bspawn_blocking\b",
-            r"\bnew_multi_thread\b",
-            r"\bworker_threads = ",
-        ],
-    ),
-    (
-        "random",
-        &[
-            r"\bPosixEntropy\b",
-            // What draws from the host, not the crate: a generator made from a seed the test
-            // names (`StdRng::seed_from_u64`) draws the same in every run.
-            r"\bthread_rng\b",
-            r"\brand::random\b",
-            r"\bStdRng::from_entropy\b",
-            r"\bOsRng\b",
-            r"\bgetrandom\b",
-        ],
-    ),
-    ("process", &[r"\bCommand::new\b"]),
-    // State every test of one process shares: libtest runs a binary's tests on threads of that
-    // process, so a write here is read by whichever test the schedule puts after it.
-    (
-        "global",
-        &[
-            r"\benv::set_var\b",
-            r"\benv::remove_var\b",
-            r"\bset_current_dir\b",
-            // An item's keyword, not a lifetime: `&'static mut T` is a reference to a value of
-            // the test's own (a block it leaked), which no other test reaches.
-            r"(?<!')\bstatic mut\b",
-        ],
-    ),
-];
-
-/// Each source's needles: the text a match must hold (the pattern without its `\b`s and the
-/// lookbehind that opens it), which is searched for first, and the pattern.
-static NEEDLES: LazyLock<Vec<Vec<(String, Re)>>> = LazyLock::new(|| {
-    SOURCES
-        .iter()
-        .map(|(_, patterns)| {
-            patterns
-                .iter()
-                .map(|p| {
-                    let literal = p.replace(r"\b", "").replace("(?<!')", "");
-                    (literal, Re::new(p, pyre::NONE))
-                })
-                .collect()
-        })
-        .collect()
-});
-
-/// An enum's variant that bears the name of one of the host's socket types (`Framing::TcpStream`):
-/// a path through a type ends in it, where a module's path, which begins in lower case, ends in
-/// the host's type (`net::TcpStream`). A path that goes on past the name (`Net::UdpSocket::bind`)
-/// is the type's.
-static SOCKET_VARIANT: LazyLock<Re> = LazyLock::new(|| {
-    re(
-        r"\b[A-Z][A-Za-z0-9_]*::(?:Udp|Tcp|Unix)(?:Socket|Listener|Stream|Datagram)\b(?!::)",
-        pyre::NONE,
-    )
-});
-
 /// What joins a product file's path to the inline modules that hold an inline test module.
 const INLINE_SEP: &str = "::";
 
-const IDENT: &str = "[A-Za-z_][A-Za-z0-9_]*";
-
-fn re(pattern: &str, flags: pyre::Flags) -> Re {
-    Re::new(&pattern.replace("{IDENT}", IDENT), flags)
-}
-
-/// A top-level item of a file: rustfmt puts each at the first column.
-static ITEM_HEAD: LazyLock<Re> = LazyLock::new(|| {
-    re(
-        r"^(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const|extern)\s+)*(?:fn|type|const|static|struct|enum|union|trait)\s+({IDENT})",
-        pyre::M,
-    )
-});
-static IMPL_HEAD: LazyLock<Re> = LazyLock::new(|| re(r"^(?:unsafe\s+)?impl\b", pyre::M));
-static INLINE_MOD: LazyLock<Re> = LazyLock::new(|| re(r"\bmod\s+({IDENT})\s*\{", pyre::NONE));
-/// A `mod name;` declaration, on a line of its own after any attribute on it.
-static MOD_DECL: LazyLock<Re> = LazyLock::new(|| {
-    re(
-        r"^[ \t]*(?:#\[[^\]\n]*\][ \t]*)*(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+({IDENT})[ \t]*;",
-        pyre::M,
-    )
-});
-static MOD_DECL_HINT: LazyLock<Re> = LazyLock::new(|| re(r"\bmod\s+{IDENT}\s*;", pyre::NONE));
-static PATH_ATTR: LazyLock<Re> =
-    LazyLock::new(|| re(r#"#\[\s*path\s*=\s*"([^"\\]*)"\s*\]"#, pyre::NONE));
-static CFG_ATTR: LazyLock<Re> = LazyLock::new(|| re(r"#\[\s*cfg\s*\(([^\]]*)\)\s*\]", pyre::NONE));
-/// The `cfg` of a module the interpreter alone runs, as rustfmt writes it.
-static INTERPRETED: LazyLock<Re> =
-    LazyLock::new(|| re(r"#\[cfg\(any\(miri, clippy\)\)\]", pyre::NONE));
-static NOT_TEST: LazyLock<Re> = LazyLock::new(|| re(r"\bnot\s*\(\s*test\s*\)", pyre::NONE));
-static TEST_WORD: LazyLock<Re> = LazyLock::new(|| re(r"\btest\b", pyre::NONE));
-/// A visibility that ends where an item's keyword starts.
-static VIS_TAIL: LazyLock<Re> = LazyLock::new(|| re(r"pub(?:\([^)]*\))?\s+$", pyre::NONE));
-static PACKAGE: LazyLock<Re> = LazyLock::new(|| re(r"^\s*\[package\]\s*$", pyre::M));
+static PACKAGE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\s*\[package\]\s*$", pyre::M));
 /// A target root cargo finds by itself, as a path below its crate's directory.
 static TARGET_ROOT: LazyLock<Re> = LazyLock::new(|| {
-    re(
+    Re::new(
         r"^(?:src/(?:lib|main)\.rs|(?:src/bin|tests|benches|examples)/(?:[^/]+\.rs|[^/]+/main\.rs))$",
         pyre::NONE,
     )
 });
 const TARGET_TABLES: [&str; 5] = ["[lib]", "[[bin]]", "[[test]]", "[[bench]]", "[[example]]"];
-static TARGET_PATH: LazyLock<Re> = LazyLock::new(|| re(r#"path\s*=\s*"([^"]*)""#, pyre::NONE));
-static USE_DECL: LazyLock<Re> = LazyLock::new(|| re(r"\buse\s+([^;]*);", pyre::NONE));
-static PATH_EXPR: LazyLock<Re> = LazyLock::new(|| {
-    re(
-        r"(?<![A-Za-z0-9_:])((?:super|crate|self)(?:::{IDENT})+)",
-        pyre::NONE,
-    )
-});
-static IMPL_PREFIX: LazyLock<Re> = LazyLock::new(|| re(r"^(?:unsafe\s+)?impl\s*", pyre::NONE));
-static WHERE: LazyLock<Re> = LazyLock::new(|| re(r"\bwhere\b", pyre::NONE));
-static FOR: LazyLock<Re> = LazyLock::new(|| re(r"\bfor\b", pyre::NONE));
-static SELF_PREFIX: LazyLock<Re> =
-    LazyLock::new(|| re(r"^[\s&]*(?:'{IDENT}\s+)?(?:mut\s+|dyn\s+)?", pyre::NONE));
-static TYPE_PATH: LazyLock<Re> = LazyLock::new(|| re(r"{IDENT}(?:::{IDENT})*", pyre::NONE));
-static RENAME: LazyLock<Re> = LazyLock::new(|| re(r"\s+as\s+{IDENT}$", pyre::NONE));
-static SPACES: LazyLock<Re> = LazyLock::new(|| re(r"\s+", pyre::NONE));
-/// A set of sources, one bit each in the order of [`SOURCES`].
-type Sources = u8;
-
-/// The bit of the source `clock`, the first of [`SOURCES`].
-const CLOCK: Sources = 1;
-
-fn source_names(set: Sources) -> Vec<&'static str> {
-    SOURCES
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| set & (1 << i) != 0)
-        .map(|(_, (name, _))| *name)
-        .collect()
-}
-
-/// The sources whose needles the text names.
-fn direct(text: &str) -> Sources {
-    let plain = SOCKET_VARIANT.sub_str(text, "");
-    let text = plain.as_str();
-    let mut set = 0;
-    for (i, needles) in NEEDLES.iter().enumerate() {
-        if needles
-            .iter()
-            .any(|(literal, needle)| text.contains(literal.as_str()) && needle.is_match(text))
-        {
-            set |= 1 << i;
-        }
-    }
-    set
-}
-
-/// A function's head, from its visibility.
-static FN_HEAD: LazyLock<Re> = LazyLock::new(|| {
-    re(
-        r"(?:\bpub(?:\([^)]*\))?\s+)?(?:\b(?:async|unsafe|const)\s+)*\bfn\s+({IDENT})[^{;]*\{",
-        pyre::NONE,
-    )
-});
-static TEST_ATTR: LazyLock<Re> = LazyLock::new(|| re(r"#\[\s*(?:{IDENT}::)*test\b", pyre::NONE));
-/// What pauses the clock of the runtime a test runs on, in its attribute or its body, and what
-/// lets it go again.
-static PAUSED: LazyLock<Re> = LazyLock::new(|| {
-    re(
-        r"\bstart_paused\s*(?:=|\()\s*true\b|\btime::pause\s*\(",
-        pyre::NONE,
-    )
-});
-static RESUMED: LazyLock<Re> = LazyLock::new(|| re(r"\btime::resume\s*\(", pyre::NONE));
-/// The functions of the runtime's clock, by their names in `tokio::time`.
-const RUNTIME_WAITS: &str = "sleep|sleep_until|timeout|timeout_at|interval|interval_at";
-
-/// How a text names the clock of the async runtime: its reads of now, and all its calls.
-struct RuntimeClock {
-    now: Re,
-    any: Re,
-}
-
-impl RuntimeClock {
-    /// By the paths the text writes whole and the names its `use`s bind.
-    fn of(text: &str) -> Self {
-        let mut roots = vec![r"\btokio::time::".to_string()];
-        let mut nows = Vec::new();
-        let mut waits = Vec::new();
-        for tree in USE_DECL.findall(text) {
-            for path in expand_use(&tree) {
-                let path: Vec<&str> = path.iter().map(String::as_str).collect();
-                match path[..] {
-                    ["tokio", "time"] => roots.push(r"(?<!:)\btime::".to_string()),
-                    ["tokio", "time", "Instant"] => {
-                        nows.push(r"(?<!:)\bInstant::now\b".to_string())
-                    }
-                    ["tokio", "time", wait] if RUNTIME_WAITS.split('|').any(|w| w == wait) => {
-                        waits.push(format!(r"(?<![:.])\b{wait}\s*\("));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        for root in &roots {
-            nows.push(format!(r"{root}Instant::now\b"));
-            waits.push(format!(r"{root}(?:{RUNTIME_WAITS})\b"));
-        }
-        let now = nows.join("|");
-        RuntimeClock {
-            any: Re::new(&format!("{now}|{}", waits.join("|")), pyre::NONE),
-            now: Re::new(&now, pyre::NONE),
-        }
-    }
-}
-
-/// The sources a module's own text reaches: its needles', with the async runtime's clock read by
-/// whether each test pauses it. Paused, it moves by what the test's tasks wait for and is no wall
-/// clock; running, it is the host's, in a test that calls it itself or through a function of the
-/// module. The pause has to stand in the test: a clock paused elsewhere is read as the host's.
-fn of_module(text: &str) -> Sources {
-    if !text.contains("tokio") {
-        return direct(text);
-    }
-    let clock = RuntimeClock::of(text);
-    if !clock.any.is_match(text) {
-        return direct(text);
-    }
-    // Each function by its name, its text with the attributes on it, and where that stands.
-    let functions: Vec<(&str, usize, usize)> = FN_HEAD
-        .finditer(text)
-        .iter()
-        .map(|m| {
-            (
-                m.g(1),
-                attrs_before(text, m.start()),
-                span_end(text, m.end() - 1),
-            )
-        })
-        .collect();
-    let mut plain = String::with_capacity(text.len());
-    let mut at = 0;
-    let mut timed: HashSet<&str> = HashSet::new();
-    let mut running: Vec<(&str, HashSet<&str>)> = Vec::new();
-    let mut helpers: Vec<(&str, HashSet<&str>)> = Vec::new();
-    for &(name, start, end) in &functions {
-        let body = &text[start..end];
-        let paused = PAUSED.is_match(body) && !RESUMED.is_match(body);
-        if paused && start >= at {
-            plain.push_str(&text[at..start]);
-            plain.push_str(&clock.now.sub_str(body, ""));
-            at = end;
-        }
-        if paused {
-            continue;
-        }
-        if clock.any.is_match(body) {
-            timed.insert(name);
-        }
-        if TEST_ATTR.is_match(body) {
-            running.push((name, referred(body)));
-        } else {
-            helpers.push((name, referred(body)));
-        }
-    }
-    plain.push_str(&text[at..]);
-    // A helper of a helper that waits, waits.
-    while let Some(more) = helpers
-        .iter()
-        .find(|(name, names)| !timed.contains(name) && !names.is_disjoint(&timed))
-    {
-        timed.insert(more.0);
-    }
-    let waits = running
-        .iter()
-        .any(|(name, names)| timed.contains(name) || !names.is_disjoint(&timed));
-    let set = direct(&plain);
-    if waits {
-        set | CLOCK
-    } else {
-        set
-    }
-}
+static TARGET_PATH: LazyLock<Re> = LazyLock::new(|| Re::new(r#"path\s*=\s*"([^"]*)""#, pyre::NONE));
 
 /// Whether a path below a crate's directory is a test module's.
 pub fn is_test_path(rel: &str) -> bool {
@@ -456,30 +145,28 @@ pub fn in_place(path: &str, crates: &[String]) -> bool {
     below(path, &owner(path, crates)).starts_with(PLACE)
 }
 
-/// What ends a test as failed by a word of its own. A step that cannot go on (`expect`) is none.
-static VERDICTS: LazyLock<Re> = LazyLock::new(|| {
-    re(
-        r"\b(?:(?:debug_|prop_)?assert(?:_eq|_ne|_matches)?|panic|unreachable|todo|unimplemented)!|\bprocess::exit\b",
-        pyre::NONE,
-    )
-});
-
 /// What a bench that starts threads and judges is said to reach.
 const JUDGED_THREADS: &str = "threads beside a verdict of its own";
 
-/// What a bench reaches of `sources`, `text` its own with comments and literal bodies blanked. The
-/// clock is what it measures, and so is what threads cost each other, where it judges nothing: what
-/// they come to depends on how the host schedules them, and a bench that only prints cannot fail by
-/// it. On one thread it may hold that it measured what it names, which every run of it does alike.
-fn of_bench(sources: &[&'static str], text: &str) -> Vec<&'static str> {
-    sources
-        .iter()
-        .filter_map(|source| match *source {
-            "clock" => None,
-            "thread" => VERDICTS.is_match(text).then_some(JUDGED_THREADS),
-            other => Some(other),
-        })
+fn source_names(set: Sources) -> Vec<&'static str> {
+    let named = test_code::NAMES.iter().enumerate();
+    named
+        .filter(|(i, _)| set & (1 << i) != 0)
+        .map(|(_, name)| *name)
         .collect()
+}
+
+/// What a bench that reaches `set` is said to. The clock is what it measures, and so is what threads
+/// cost each other, where it judges nothing: what they come to depends on how the host schedules
+/// them, and a bench that only prints cannot fail by it. A step that cannot go on (`expect`) is no
+/// verdict. On one thread it may hold that it measured what it names, which every run of it does
+/// alike.
+fn of_bench(set: Sources) -> Vec<&'static str> {
+    let mut names = source_names(set & !(CLOCK | THREAD));
+    if set & THREAD != 0 && set & VERDICT != 0 {
+        names.push(JUDGED_THREADS);
+    }
+    names
 }
 
 /// Whether a module is a bench's, by a `benches` directory above it: the crate's, or one among its
@@ -523,9 +210,6 @@ pub fn target_paths(manifest: &str) -> Vec<String> {
     out
 }
 
-/// A module's path from its target's root: `("crate", ..)`.
-type ModPath = Vec<String>;
-
 /// The target root and the module a file is by its path alone, where the compiler would look
 /// for its declaration; None outside the directories of a crate's targets.
 pub fn derived_place(path: &str, krate: &str, tree: &Tree) -> Option<(String, ModPath)> {
@@ -568,179 +252,6 @@ pub fn derived_place(path: &str, krate: &str, tree: &Tree) -> Option<(String, Mo
     let mut module = vec!["crate".to_string()];
     module.extend(segs.iter().map(|s| s.to_string()));
     Some((format!("{krate}/{root}"), module))
-}
-
-/// Where the item starting at a position ends: after the brace that closes its body, or after
-/// a semicolon outside every bracket, whichever comes first.
-fn span_end(text: &str, start: usize) -> usize {
-    let bytes = text.as_bytes();
-    let mut depth: i64 = 0;
-    for (i, &ch) in bytes.iter().enumerate().skip(start) {
-        match ch {
-            b'{' | b'[' | b'(' => depth += 1,
-            b'}' | b']' | b')' => {
-                depth -= 1;
-                if depth == 0 && ch == b'}' {
-                    return i + 1;
-                }
-            }
-            b';' if depth == 0 => return i + 1,
-            _ => {}
-        }
-    }
-    text.len()
-}
-
-/// The last segment of the type an impl block's head (up to its body) is for.
-pub fn impl_self(head: &str) -> Option<String> {
-    let mut rest = IMPL_PREFIX.sub_str(head, "");
-    if rest.starts_with('<') {
-        let bytes = rest.as_bytes();
-        let (mut depth, mut end) = (0i64, rest.len());
-        for (j, &ch) in bytes.iter().enumerate() {
-            if ch == b'<' {
-                depth += 1;
-            } else if ch == b'>' && (j == 0 || bytes[j - 1] != b'-') {
-                depth -= 1;
-                if depth == 0 {
-                    end = j + 1;
-                    break;
-                }
-            }
-        }
-        rest = rest[end..].to_string();
-    }
-    if let Some(m) = WHERE.search(&rest) {
-        rest = rest[..m.start()].to_string();
-    }
-    if let Some(last) = FOR.finditer(&rest).last() {
-        rest = rest[last.end()..].to_string();
-    }
-    let rest = SELF_PREFIX.sub_str(&rest, "");
-    let m = TYPE_PATH.match_(&rest)?;
-    Some(m.whole().rsplit("::").next().unwrap_or("").to_string())
-}
-
-/// Each top-level item of a file by name: the span of its definition and, for a type, of each
-/// impl block for it.
-fn items_of(text: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
-    let mut items: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
-    for m in ITEM_HEAD.finditer(text) {
-        items
-            .entry(m.g(1).to_string())
-            .or_default()
-            .push((m.start(), span_end(text, m.start())));
-    }
-    for m in IMPL_HEAD.finditer(text) {
-        let end = span_end(text, m.start());
-        let head_end = match text[m.start()..].find('{') {
-            Some(at) => m.start() + at,
-            None => end,
-        };
-        let head = text.get(m.start()..head_end).unwrap_or("");
-        if let Some(name) = impl_self(head) {
-            if !name.is_empty() {
-                items.entry(name).or_default().push((m.start(), end));
-            }
-        }
-    }
-    items
-}
-
-fn inline_mods(text: &str) -> Vec<(usize, usize)> {
-    INLINE_MOD
-        .finditer(text)
-        .iter()
-        .map(|m| (m.start(), span_end(text, m.end() - 1)))
-        .collect()
-}
-
-/// Where the outer attributes that end at a position start: the position itself when none
-/// does.
-fn attrs_before(text: &str, pos: usize) -> usize {
-    let bytes = text.as_bytes();
-    let mut start = pos;
-    loop {
-        let mut j = start;
-        while let Some(c) = text[..j].chars().next_back() {
-            if !py::is_space(c) {
-                break;
-            }
-            j -= c.len_utf8();
-        }
-        if j == 0 || bytes[j - 1] != b']' {
-            return start;
-        }
-        let mut depth = 0i64;
-        let mut k = j as i64 - 1;
-        while k >= 0 {
-            match bytes[k as usize] {
-                b']' => depth += 1,
-                b'[' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                _ => {}
-            }
-            k -= 1;
-        }
-        if k <= 0 || bytes[k as usize - 1] != b'#' {
-            return start;
-        }
-        start = k as usize - 1;
-    }
-}
-
-/// How many inline modules of its file hold a position.
-fn depth_at(mods: &[(usize, usize)], pos: usize) -> usize {
-    mods.iter().filter(|(a, b)| *a <= pos && pos < *b).count()
-}
-
-/// A `mod name;` a file declares: its name, the inline modules that hold it, outermost first,
-/// and the value of its `#[path]`.
-type Decl = (String, Vec<String>, Option<String>);
-
-/// Each `mod name;` a file declares, found in its text with comments and literal bodies
-/// blanked; a `#[path]` is read at the same place in the text with only the comments taken
-/// out, which has the same length.
-fn declared<'a>(
-    text: &str,
-    kept: impl FnOnce() -> Result<&'a str, String>,
-) -> Result<Vec<Decl>, String> {
-    let inline: Vec<(usize, usize, String)> = INLINE_MOD
-        .finditer(text)
-        .iter()
-        .map(|m| (m.start(), span_end(text, m.end() - 1), m.g(1).to_string()))
-        .collect();
-    let mut kept = Some(kept);
-    let mut kept_text: &str = "";
-    let mut out = Vec::new();
-    for m in MOD_DECL.finditer(text) {
-        let names: Vec<String> = inline
-            .iter()
-            .filter(|(a, b, _)| *a < m.start() && m.start() < *b)
-            .map(|(_, _, name)| name.clone())
-            .collect();
-        let head = attrs_before(text, m.start());
-        let name_at = offset(text, m.g(1));
-        let mut attr = None;
-        if text[head..name_at].contains("path") {
-            if let Some(read) = kept.take() {
-                kept_text = read()?;
-            }
-            let values = PATH_ATTR.findall(kept_text.get(head..name_at).unwrap_or(""));
-            attr = values.last().cloned();
-        }
-        out.push((m.g(1).to_string(), names, attr));
-    }
-    Ok(out)
-}
-
-/// Where `part`, a slice of `text` (a group a match holds), starts in it.
-fn offset(text: &str, part: &str) -> usize {
-    part.as_ptr() as usize - text.as_ptr() as usize
 }
 
 /// What was read of the files, the modules and the targets of a tree, kept for the tree read after
@@ -793,33 +304,24 @@ fn read_once<Q: Sync, V: Send + Sync>(
         .collect())
 }
 
-/// An inline module: the names of those that hold it and its own, outermost first, and its span
-/// with the attributes on it.
-type Inline = (Vec<String>, usize, usize);
-
 /// One file of a tree: its text, and what the walk of the targets and the population take from it.
 struct File<'c> {
     file: &'c SourceFile,
     source: &'c str,
-    decls: Vec<Decl>,
+    decls: Vec<ModDecl>,
     /// Its outermost inline test modules ([`inline_test_modules`]).
-    inline: Vec<Inline>,
+    inline: Vec<InlineMod>,
 }
 
 impl<'c> File<'c> {
-    /// The file read; its text is blanked only where something in it may be read there.
+    /// The file read, by the grammar only where it may hold a module.
     fn read(file: &'c SourceFile, source: &'c str) -> Result<Self, String> {
-        let decls = if MOD_DECL_HINT.is_match(source) {
-            let kept = || file.stripped(Literals::Keep).map_err(|e| e.to_string());
-            declared(blanked(file)?, kept)?
-        } else {
-            Vec::new()
-        };
-        let inline = if source.contains("test") && INLINE_MOD.is_match(source) {
-            inline_test_modules(blanked(file)?)
-        } else {
-            Vec::new()
-        };
+        let (mut decls, mut inline) = (Vec::new(), Vec::new());
+        if source.contains("mod") {
+            let syntax = file.syntax().map_err(|e| e.to_string())?;
+            decls = syntax.mod_decls().to_vec();
+            inline = inline_test_modules(syntax.inline_mods());
+        }
         Ok(File {
             file,
             source,
@@ -827,11 +329,46 @@ impl<'c> File<'c> {
             inline,
         })
     }
+
+    /// What its modules are read of: its text with the comments blanked, of the same length.
+    fn code(&self) -> Result<&'c str, String> {
+        self.file
+            .stripped(Literals::Keep)
+            .map_err(|e| e.to_string())
+    }
 }
 
-/// The text of a file with comments and literal bodies blanked.
-fn blanked(file: &SourceFile) -> Result<&str, String> {
-    file.stripped(Literals::Blank).map_err(|e| e.to_string())
+/// Whether a `cfg` names `test`, and not inside a `not`.
+fn names_test(cfg: &Cfg) -> bool {
+    match cfg {
+        Cfg::Test => true,
+        Cfg::All(of) | Cfg::Any(of) => of.iter().any(names_test),
+        Cfg::Not(_) | Cfg::Feature(_) | Cfg::Named(_) | Cfg::Other => false,
+    }
+}
+
+/// `any(miri, clippy)`: the `cfg` of a module the interpreter alone runs.
+fn interpreted(cfg: &Cfg) -> bool {
+    let is = |of: &Cfg, name: &str| matches!(of, Cfg::Named(named) if named == name);
+    matches!(cfg, Cfg::Any(of) if of.len() == 2 && is(&of[0], "miri") && is(&of[1], "clippy"))
+}
+
+/// Of the inline modules of a file, each outermost one that a `cfg` naming `test` compiles only into
+/// a test build, and that a test binary holds.
+fn inline_test_modules(mods: &[InlineMod]) -> Vec<InlineMod> {
+    let mut end = 0;
+    let mut out = Vec::new();
+    for module in mods {
+        // Those a module holds come after it.
+        if module.span.start < end || !module.cfg.iter().any(names_test) {
+            continue;
+        }
+        end = module.span.end;
+        if !module.cfg.iter().any(interpreted) {
+            out.push(module.clone());
+        }
+    }
+    out
 }
 
 /// The files a walk may read, by path.
@@ -873,75 +410,23 @@ impl<'c> Tree<'c> {
         self.files.contains_key(path)
     }
 
-    fn blanked(&self, path: &str) -> Result<&'c str, String> {
+    fn code(&self, path: &str) -> Result<&'c str, String> {
         let read = self
             .files
             .get(path)
             .ok_or_else(|| format!("{path}: no such file"))?;
-        blanked(read.file)
+        read.code()
     }
 }
 
-/// The modules of the population by path, each as its text with comments and literal bodies
-/// blanked.
+/// The modules of the population by path, each as its text with the comments blanked.
 pub type Population<'c> = BTreeMap<String, &'c str>;
 
 /// The population of the files at `paths`, read from the tree.
 pub fn population<'c>(tree: &Tree<'c>, paths: &[String]) -> Result<Population<'c>, String> {
-    par_map(paths, |path| Ok((path.clone(), tree.blanked(path)?)))
+    par_map(paths, |path| Ok((path.clone(), tree.code(path)?)))
         .into_iter()
         .collect()
-}
-
-/// Whether outer attributes hold a `cfg` that names `test` other than as `not(test)`.
-fn under_test_cfg(attrs: &str) -> bool {
-    CFG_ATTR
-        .findall(attrs)
-        .iter()
-        .any(|predicate| TEST_WORD.is_match(&NOT_TEST.sub_str(predicate, "")))
-}
-
-/// Each outermost inline module of a file that a `cfg` naming `test` compiles only into a
-/// test build, found in the file's text with comments and literal bodies blanked: the inline
-/// modules that hold it and its own name, outermost first, and its span with the attributes on
-/// it.
-fn inline_test_modules(text: &str) -> Vec<Inline> {
-    let inline: Vec<(usize, usize, &str)> = INLINE_MOD
-        .finditer(text)
-        .iter()
-        .map(|m| (m.start(), span_end(text, m.end() - 1), m.g(1)))
-        .collect();
-    let mut taken: Vec<(usize, usize)> = Vec::new();
-    let mut out = Vec::new();
-    for &(start, end, name) in &inline {
-        if taken.iter().any(|&(a, b)| a < start && start < b) {
-            continue;
-        }
-        // The script looks for a visibility in the 40 characters before the keyword.
-        let window = text[..start]
-            .char_indices()
-            .rev()
-            .nth(39)
-            .map_or(0, |(i, _)| i);
-        let vis = VIS_TAIL.search_in(text, window, start);
-        let head = attrs_before(text, vis.map_or(start, |m| m.start()));
-        let attrs = &text[head..start];
-        if !under_test_cfg(attrs) {
-            continue;
-        }
-        taken.push((start, end));
-        if INTERPRETED.is_match(attrs) {
-            continue;
-        }
-        let mut chain: Vec<String> = inline
-            .iter()
-            .filter(|&&(a, b, _)| a < start && start < b)
-            .map(|&(_, _, n)| n.to_string())
-            .collect();
-        chain.push(name.to_string());
-        out.push((chain, head, end));
-    }
-    out
 }
 
 /// The inline test modules of the product files of the covered crates, by their path: the
@@ -957,10 +442,10 @@ fn inline_files<'c>(tree: &Tree<'c>, crates: &[String]) -> Result<Population<'c>
         if !crates.contains(&krate) || !path.ends_with(".rs") || is_test_path(below(path, &krate)) {
             continue;
         }
-        let text = blanked(read.file)?;
-        for (chain, head, end) in &read.inline {
-            let module = format!("{path}{INLINE_SEP}{}", chain.join(INLINE_SEP));
-            out.insert(module, &text[*head..*end]);
+        let text = read.code()?;
+        for module in &read.inline {
+            let name = format!("{path}{INLINE_SEP}{}", module.chain.join(INLINE_SEP));
+            out.insert(name, &text[module.span.clone()]);
         }
     }
     Ok(out)
@@ -1008,8 +493,9 @@ pub fn placements(
             let base = py::basename(&path);
             py::join(&here, &base[..base.len() - ".rs".len()])
         };
-        for (name, inline, attr) in &tree.files[&path].decls {
-            let candidates: Vec<(String, bool)> = match attr {
+        for decl in &tree.files[&path].decls {
+            let (name, inline) = (&decl.name, &decl.inline);
+            let candidates: Vec<(String, bool)> = match &decl.path {
                 Some(attr) => {
                     let base = if inline.is_empty() {
                         here.clone()
@@ -1029,7 +515,7 @@ pub fn placements(
             for (candidate, child_owns) in candidates {
                 if tree.has(&candidate) {
                     let mut child = module.clone();
-                    child.extend(inline.iter().cloned());
+                    child.extend(decl.chain.iter().cloned());
                     child.push(name.clone());
                     stack.push((candidate, unit.clone(), child, child_owns));
                     break;
@@ -1050,76 +536,14 @@ fn join_all(base: &str, parts: &[String]) -> String {
         .fold(base.to_string(), |acc, p| py::join(&acc, p))
 }
 
-/// The text cut at each comma outside braces; empty parts dropped.
-fn split_top(text: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut depth = 0i64;
-    let mut cur = String::new();
-    for ch in text.chars() {
-        if ch == '{' {
-            depth += 1;
-        } else if ch == '}' {
-            depth -= 1;
-        }
-        if ch == ',' && depth == 0 {
-            parts.push(std::mem::take(&mut cur));
-        } else {
-            cur.push(ch);
-        }
-    }
-    parts.push(cur);
-    parts
-        .into_iter()
-        .filter(|p| !py::strip(p).is_empty())
-        .collect()
-}
-
-/// `[seg for seg in re.sub(r"\s+", "", text).split("::") if seg]`.
-fn segments(text: &str) -> Vec<String> {
-    SPACES
-        .sub_str(text, "")
-        .split("::")
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// The paths a use tree names, each as its segments; a rename keeps the path it renames.
-pub fn expand_use(tree: &str) -> Vec<Vec<String>> {
-    let tree = py::strip(tree);
-    let Some(brace) = tree.find('{') else {
-        let path = RENAME.sub_str(tree, "");
-        return vec![segments(&path)];
-    };
-    let prefix = segments(&tree[..brace]);
-    // `tree[brace + 1:tree.rfind("}")]`: with no `}` the slice ends before the last character.
-    let close = tree
-        .rfind('}')
-        .unwrap_or_else(|| tree.char_indices().next_back().map_or(0, |(i, _)| i));
-    let inner = tree.get(brace + 1..close).unwrap_or("");
-    let mut out = Vec::new();
-    for part in split_top(inner) {
-        for sub in expand_use(&part) {
-            if sub == ["self"] {
-                out.push(prefix.clone());
-            } else {
-                let mut path = prefix.clone();
-                path.extend(sub);
-                out.push(path);
-            }
-        }
-    }
-    out
-}
-
-/// One module of the population, as the reach reads it: each part when it is first asked for, since
-/// a run that is told what a target reaches asks for none of its items.
+/// One module of the population, as the reach reads it: by the grammar when a target that holds it
+/// is, since a run that is told what a target reaches asks for none of its items.
 struct Module<'c> {
     text: &'c str,
     digest: ObjectId,
-    items: OnceLock<BTreeMap<String, Vec<(usize, usize)>>>,
-    mods: OnceLock<Vec<(usize, usize)>>,
-    own: OnceLock<Sources>,
+    /// What the grammar reads of it, which the targets being judged hold: a tree is read a target at
+    /// a time, and what is said of a module is let go of with the last that asks it.
+    code: Mutex<Weak<Code>>,
 }
 
 impl<'c> Module<'c> {
@@ -1127,202 +551,23 @@ impl<'c> Module<'c> {
         Module {
             text,
             digest: ObjectId::of_blob(text.as_bytes()),
-            items: OnceLock::new(),
-            mods: OnceLock::new(),
-            own: OnceLock::new(),
+            code: Mutex::default(),
         }
     }
 
-    fn items(&self) -> &BTreeMap<String, Vec<(usize, usize)>> {
-        self.items.get_or_init(|| items_of(self.text))
-    }
-
-    fn mods(&self) -> &[(usize, usize)] {
-        self.mods.get_or_init(|| inline_mods(self.text))
-    }
-
-    /// What its own text reaches.
-    fn own(&self) -> Sources {
-        *self.own.get_or_init(|| of_module(self.text))
+    fn code(&self) -> Result<Arc<Code>, String> {
+        let mut held = self.code.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(code) = held.upgrade() {
+            return Ok(code);
+        }
+        let code = Arc::new(Code::read(self.text)?);
+        *held = Arc::downgrade(&code);
+        Ok(code)
     }
 }
 
 /// The modules of the population one target holds, by their paths in it.
 type Modules<'c> = BTreeMap<ModPath, Arc<Module<'c>>>;
-
-/// A module of the population where its target puts it.
-struct Place<'t, 'c> {
-    at: &'t ModPath,
-    module: &'t Module<'c>,
-    /// A path in code that starts at a file module this one declares.
-    child_path: Option<Re>,
-    imports: Vec<(ModPath, String)>,
-}
-
-/// The module of the population and the item a path names from a file that is the module
-/// `at`, `depth` inline modules deep; None for a path that stays in its file or leaves the
-/// population.
-fn resolve(
-    segs: &[String],
-    at: &[String],
-    depth: usize,
-    modules: &Modules,
-) -> Option<(ModPath, String)> {
-    let head = segs.first()?;
-    let (base, rest): (Vec<String>, &[String]) = if head == "crate" {
-        (vec!["crate".to_string()], &segs[1..])
-    } else if head == "super" {
-        let k = segs.iter().take_while(|s| *s == "super").count();
-        if k <= depth {
-            return None;
-        }
-        let up = k - depth;
-        if up >= at.len() {
-            return None;
-        }
-        (at[..at.len() - up].to_vec(), &segs[k..])
-    } else if depth > 0 {
-        return None;
-    } else if head == "self" {
-        (at.to_vec(), &segs[1..])
-    } else {
-        let mut child = at.to_vec();
-        child.push(head.clone());
-        if modules.contains_key(&child) {
-            (at.to_vec(), segs)
-        } else {
-            return None;
-        }
-    };
-    for n in (0..rest.len()).rev() {
-        let mut module = base.clone();
-        module.extend(rest[..n].iter().cloned());
-        if modules.contains_key(&module) {
-            return Some((module, rest[n].clone()));
-        }
-    }
-    None
-}
-
-/// What the imports and paths of a span of a file take from other modules of the population
-/// placed in its target.
-fn refs_in(place: &Place, modules: &Modules, a: usize, b: usize) -> Vec<(ModPath, String)> {
-    let mut out = Vec::new();
-    let module = place.module;
-    let part = &module.text[a..b];
-    for m in USE_DECL.finditer(part) {
-        let depth = depth_at(module.mods(), a + m.start());
-        for segs in expand_use(m.g(1)) {
-            if let Some(hit) = resolve(&segs, place.at, depth, modules) {
-                out.push(hit);
-            }
-        }
-    }
-    for pattern in [Some(&*PATH_EXPR), place.child_path.as_ref()]
-        .into_iter()
-        .flatten()
-    {
-        for m in pattern.finditer(part) {
-            let segs: Vec<String> = m.g(1).split("::").map(str::to_string).collect();
-            let depth = depth_at(module.mods(), a + m.start());
-            if let Some(hit) = resolve(&segs, place.at, depth, modules) {
-                out.push(hit);
-            }
-        }
-    }
-    out
-}
-
-fn is_ident_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_'
-}
-
-fn is_ident(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-
-/// Every identifier a text refers to: not as a method, nor as a later segment of a path. This is
-/// the script's `(?<![A-Za-z0-9_:])(?<![^.]\.)([A-Za-z_][A-Za-z0-9_]*)` read by hand: the
-/// pattern is ASCII, so a byte decides each step, and a start the lookbehinds refuse only moves
-/// the search into the identifier, where the first lookbehind refuses every later start.
-fn referred(text: &str) -> HashSet<&str> {
-    let bytes = text.as_bytes();
-    let mut found = HashSet::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if !is_ident_start(bytes[i]) {
-            i += 1;
-            continue;
-        }
-        let before = i.checked_sub(1).map(|j| bytes[j]);
-        let refused = before.is_some_and(|b| is_ident(b) || b == b':')
-            || (before == Some(b'.') && i >= 2 && bytes[i - 2] != b'.');
-        if refused {
-            i += 1;
-            continue;
-        }
-        let mut end = i + 1;
-        while end < bytes.len() && is_ident(bytes[end]) {
-            end += 1;
-        }
-        found.insert(&text[i..end]);
-        i = end;
-    }
-    found
-}
-
-/// The names a text refers to, of `names`: not as a method, nor as a later segment of a path.
-fn named(text: &str, refs: &HashSet<&str>, names: &BTreeSet<&str>) -> BTreeSet<String> {
-    if names.is_empty() {
-        return BTreeSet::new();
-    }
-    let ident = |n: &str| {
-        let b = n.as_bytes();
-        !b.is_empty() && is_ident_start(b[0]) && b.iter().all(|c| is_ident(*c))
-    };
-    let mut found: BTreeSet<String> = names
-        .iter()
-        .filter(|n| ident(n) && refs.contains(**n))
-        .map(|n| n.to_string())
-        .collect();
-    let mut other: Vec<&str> = names.iter().copied().filter(|n| !ident(n)).collect();
-    if !other.is_empty() {
-        other.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()).then(a.cmp(b)));
-        let alternatives: Vec<String> = other.iter().map(|n| pyre::escape(n)).collect();
-        let pattern = Re::new(
-            &format!(
-                r"(?<![A-Za-z0-9_:])(?<![^.]\.)({})\b",
-                alternatives.join("|")
-            ),
-            pyre::NONE,
-        );
-        found.extend(pattern.findall(text));
-    }
-    found
-}
-
-/// The references with each glob replaced by the items of its module the text refers to, and
-/// every name no item of its module carries dropped.
-fn taken(
-    refs: Vec<(ModPath, String)>,
-    text: &str,
-    names: &HashSet<&str>,
-    modules: &Modules,
-) -> Vec<(ModPath, String)> {
-    let mut out = Vec::new();
-    for (module, item) in refs {
-        let items = modules[&module].items();
-        if item == "*" {
-            let all: BTreeSet<&str> = items.keys().map(String::as_str).collect();
-            for n in named(text, names, &all) {
-                out.push((module.clone(), n));
-            }
-        } else if items.contains_key(&item) {
-            out.push((module, item));
-        }
-    }
-    out
-}
 
 /// The covered crates given, or for a population given alone, the directory below `crates/`
 /// of each of its files.
@@ -1345,14 +590,14 @@ fn known_crates<'a>(
     }
 }
 
-/// One target as it was read: its modules, and the sources the imports of each reach in it.
+/// One target as it was read: its modules, and the sources each reaches in it.
 struct Target<'c> {
     modules: Modules<'c>,
     reach: BTreeMap<ModPath, Sources>,
 }
 
 impl<'c> Target<'c> {
-    /// All that decides what the imports of its modules reach: where each is and its text.
+    /// All that decides what its modules reach: where each is and its text.
     fn said(modules: &Modules) -> Option<String> {
         let each = modules.iter().map(|(at, m)| (at, m.digest.to_string()));
         serde_json::to_string(&each.collect::<Vec<_>>()).ok()
@@ -1369,108 +614,19 @@ impl<'c> Target<'c> {
     }
 }
 
-/// The sources the imports of each module of a target reach in it.
-fn imported(modules: &Modules) -> BTreeMap<ModPath, Sources> {
-    let mut places: Vec<Place> = Vec::new();
+/// The sources each module of a target reaches in it.
+fn reach_in(modules: &Modules) -> Result<Vec<(ModPath, Sources)>, String> {
+    let mut read = Vec::with_capacity(modules.len());
     for (at, module) in modules {
-        // The paths below a module's are one run after it in the order of the map.
-        let children: BTreeSet<&String> = modules
-            .range(at.clone()..)
-            .map(|(path, _)| path)
-            .take_while(|path| path.starts_with(at))
-            .filter(|path| path.len() == at.len() + 1)
-            .filter_map(|path| path.last())
-            .collect();
-        let child_path = (!children.is_empty()).then(|| {
-            let alternatives: Vec<String> = children.iter().map(|c| pyre::escape(c)).collect();
-            Re::new(
-                &format!(
-                    r"(?<![A-Za-z0-9_:.])((?:{})(?:::{IDENT})+)",
-                    alternatives.join("|")
-                ),
-                pyre::NONE,
-            )
-        });
-        let mut place = Place {
+        let code = module.code();
+        read.push((
             at,
-            module,
-            child_path,
-            imports: Vec::new(),
-        };
-        let refs = refs_in(&place, modules, 0, module.text.len());
-        place.imports = taken(refs, module.text, &referred(module.text), modules);
-        places.push(place);
+            code.map_err(|e| format!("{}: {e}", at.join(INLINE_SEP)))?,
+        ));
     }
-
-    type Key = (ModPath, String);
-    let mut keys: HashMap<Key, usize> = HashMap::new();
-    let mut reach: Vec<Sources> = Vec::new();
-    let mut edges: Vec<BTreeSet<Key>> = Vec::new();
-    for place in &places {
-        let module = place.module;
-        let imported: BTreeSet<&str> = place.imports.iter().map(|(_, i)| i.as_str()).collect();
-        for (name, spans) in module.items() {
-            let key = (place.at.clone(), name.clone());
-            let text = spans
-                .iter()
-                .map(|(a, b)| &module.text[*a..*b])
-                .collect::<Vec<_>>()
-                .join("\n");
-            let refs = referred(&text);
-            let mut out: BTreeSet<Key> = BTreeSet::new();
-            for (a, b) in spans {
-                let hits = refs_in(place, modules, *a, *b);
-                out.extend(taken(hits, &text, &refs, modules));
-            }
-            let others: BTreeSet<&str> = module
-                .items()
-                .keys()
-                .map(String::as_str)
-                .filter(|n| n != name)
-                .collect();
-            for n in named(&text, &refs, &others) {
-                out.insert((place.at.clone(), n));
-            }
-            let refer = named(&text, &refs, &imported);
-            for (m, i) in &place.imports {
-                if refer.contains(i) {
-                    out.insert((m.clone(), i.clone()));
-                }
-            }
-            out.remove(&key);
-            keys.insert(key, reach.len());
-            reach.push(direct(&text));
-            edges.push(out);
-        }
-    }
-    let edges: Vec<Vec<usize>> = edges
-        .into_iter()
-        .map(|out| out.iter().filter_map(|k| keys.get(k).copied()).collect())
-        .collect();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (at, out) in edges.iter().enumerate() {
-            for &other in out {
-                let more = reach[other] & !reach[at];
-                if more != 0 {
-                    reach[at] |= more;
-                    changed = true;
-                }
-            }
-        }
-    }
-    places
-        .iter()
-        .map(|place| {
-            let taken = place
-                .imports
-                .iter()
-                .filter_map(|import| keys.get(import))
-                .fold(0, |all, at| all | reach[*at]);
-            (place.at.clone(), taken)
-        })
-        .collect()
+    let asked: Vec<(&ModPath, &Code)> = read.iter().map(|(at, code)| (*at, &**code)).collect();
+    let reached = test_code::reached(&asked);
+    Ok(modules.keys().cloned().zip(reached).collect())
 }
 
 /// The sources each module of the population reaches, by path. `tree` is every file the walk
@@ -1483,6 +639,21 @@ pub(crate) fn reach_of<'c>(
     roots: &[String],
     held: &mut Held<'c>,
 ) -> Result<BTreeMap<String, Vec<&'static str>>, String> {
+    let reach = sets_of(files, tree, crates, roots, held)?;
+    Ok(reach
+        .into_iter()
+        .map(|(path, set)| (path, source_names(set)))
+        .collect())
+}
+
+/// [`reach_of`] as sets, a module's own verdicts among them.
+fn sets_of<'c>(
+    files: &Population<'c>,
+    tree: &Tree,
+    crates: Option<&[String]>,
+    roots: &[String],
+    held: &mut Held<'c>,
+) -> Result<BTreeMap<String, Sources>, String> {
     let known = known_crates(files.keys(), crates);
     let modules = read_once(
         &mut held.modules,
@@ -1495,7 +666,7 @@ pub(crate) fn reach_of<'c>(
     // A place the walk found comes before one read from a path, so a file placed by its path
     // alone never takes the module of one a declaration placed.
     let mut targets: BTreeMap<String, Modules> = BTreeMap::new();
-    let mut spots: Vec<(&str, String, ModPath)> = Vec::new();
+    let mut spots: Vec<(&String, String, ModPath)> = Vec::new();
     for walk in [true, false] {
         for (path, module) in &modules {
             let found: Vec<Placement> = if walk {
@@ -1519,16 +690,32 @@ pub(crate) fn reach_of<'c>(
             }
         }
     }
+    // One of no target's, as an inline module of a product file is, is read as a target by itself.
+    let placed: HashSet<&String> = spots.iter().map(|(path, _, _)| *path).collect();
+    for (path, module) in &modules {
+        if placed.contains(path) {
+            continue;
+        }
+        let at = vec!["crate".to_string()];
+        let own = Modules::from([(at.clone(), Arc::clone(module))]);
+        targets.insert(path.clone(), own);
+        spots.push((path, path.clone(), at));
+    }
     let targets: Vec<(String, Modules)> = targets.into_iter().collect();
     // Kept as its entries: a path in a target is no name JSON gives a key.
     let told = held.parts.of_each(&targets, Target::said, |name, modules| {
-        let same = held.targets.get(name).filter(|had| had.holds(modules));
-        let reach = same.map_or_else(|| imported(modules), |had| had.reach.clone());
-        Some(reach.into_iter().collect::<Vec<(ModPath, Sources)>>())
+        match held.targets.get(name).filter(|had| had.holds(modules)) {
+            Some(had) => Some(had.reach.clone().into_iter().collect()),
+            None => reach_in(modules).ok(),
+        }
     });
     let mut told: HashMap<String, Vec<(ModPath, Sources)>> = told.into_iter().collect();
     for (name, modules) in targets {
-        let reach = told.remove(&name).unwrap_or_default();
+        let reach = match told.remove(&name) {
+            Some(reach) => reach,
+            // One the grammar does not read is told by no run, and says why here.
+            None => reach_in(&modules).map_err(|e| format!("{name}: {e}"))?,
+        };
         if held
             .targets
             .get(&name)
@@ -1542,23 +729,11 @@ pub(crate) fn reach_of<'c>(
         };
         held.targets.insert(name, Arc::new(target));
     }
-    let asked: Vec<(String, Arc<Module>)> = modules
-        .iter()
-        .map(|(path, module)| (path.clone(), Arc::clone(module)))
-        .collect();
-    let own = held.parts.of_each(
-        &asked,
-        |module| Some(module.digest.to_string()),
-        |_, module| Some(module.own()),
-    );
-    let mut reach: BTreeMap<String, Sources> = own.into_iter().collect();
+    let mut reach: BTreeMap<String, Sources> = BTreeMap::new();
     for (path, target, at) in &spots {
         *reach.entry(path.to_string()).or_default() |= held.targets[target].reach[at];
     }
-    Ok(reach
-        .into_iter()
-        .map(|(path, sources)| (path, source_names(sources)))
-        .collect())
+    Ok(reach)
 }
 
 /// What the test modules of a tree reach, and the crates they are of.
@@ -1584,14 +759,18 @@ impl Reached {
         if t.files.is_empty() {
             return Err("read no test module; the gate lost its subject".to_string());
         }
-        let mut reach = reach_of(&t.files, &t.tree, Some(&t.crates), &t.roots, held)?;
-        for (path, sources) in &mut reach {
-            if in_bench(path, &t.crates) {
-                *sources = of_bench(sources, t.files[path]);
-            }
-        }
+        let sets = sets_of(&t.files, &t.tree, Some(&t.crates), &t.roots, held)?;
+        let named = |(path, set): (String, Sources)| {
+            let bench = in_bench(&path, &t.crates);
+            let names = if bench {
+                of_bench(set)
+            } else {
+                source_names(set)
+            };
+            (path, names)
+        };
         Ok(Self {
-            reach,
+            reach: sets.into_iter().map(named).collect(),
             crates: t.crates,
         })
     }
@@ -2046,6 +1225,18 @@ fn fixture_population() -> (Corpus, Vec<String>) {
     (Corpus::in_memory(files), paths)
 }
 
+/// What a module of no target's reaches, by its text.
+fn reached_by(text: &str) -> Py {
+    match Code::read(text) {
+        Ok(code) => {
+            let at = vec!["crate".to_string()];
+            let sets = test_code::reached(&[(&at, &code)]);
+            Py::strs(&source_names(sets[0]))
+        }
+        Err(why) => Py::s(&why),
+    }
+}
+
 fn sources_of(reach: &BTreeMap<String, Vec<&'static str>>, path: &str) -> Py {
     match reach.get(path) {
         Some(sources) => Py::strs(sources),
@@ -2369,21 +1560,9 @@ fn judge_cases() -> Vec<Case> {
 
 /// The readers of a use tree, an impl head and a test path.
 fn syntax_cases() -> Vec<Case> {
-    let paths = |paths: Vec<Vec<String>>| Py::List(paths.iter().map(|p| Py::strs(p)).collect());
-    let want_paths: Vec<Vec<String>> = [
-        vec!["super", "a"],
-        vec!["super", "b", "c"],
-        vec!["super", "b", "d"],
-        vec!["super"],
-    ]
-    .iter()
-    .map(|p| p.iter().map(|s| s.to_string()).collect())
-    .collect();
-    let heads = [
-        "impl Drop for Router ",
-        "impl<F: Fn() -> bool> Foo<F> ",
-        "impl<'a> X for &'a Y<'a> ",
-    ];
+    let of = reached_by;
+    let thread = || Py::strs(&["thread"]);
+    let none = || Py::strs::<&str>(&[]);
     let tests = [
         "src/tests.rs",
         "src/tests/x.rs",
@@ -2394,19 +1573,82 @@ fn syntax_cases() -> Vec<Case> {
     ];
     vec![
         (
-            "a use tree expands to its paths",
-            paths(expand_use("super::{a, b::{c, d as e}, self}")),
-            paths(want_paths),
+            "every name of a use tree is bound: one of a list, another name, a module's own and all",
+            Py::Tuple(vec![
+                of("use std::{fmt, thread::{self, JoinHandle}};\nfn t() {\n    thread::spawn(f);\n}\n"),
+                of("use std::thread::spawn as begin;\nfn t() {\n    begin(f);\n}\n"),
+                of("fn t() {\n    use std::thread::*;\n    spawn(f);\n}\n"),
+            ]),
+            Py::Tuple(vec![thread(), thread(), thread()]),
         ),
         (
-            "an impl head names the type it is for",
-            Py::List(
-                heads
-                    .iter()
-                    .map(|h| impl_self(h).map_or(Py::None, |n| Py::s(&n)))
-                    .collect(),
-            ),
-            Py::strs(&["Router", "Foo", "Y"]),
+            "a name another module gives on is what that one names",
+            match fixture_reached(&[
+                (
+                    "crates/a/tests/it/main.rs",
+                    "mod given;\nuse given::begin;\nfn t() {\n    begin(f);\n}\n",
+                ),
+                (
+                    "crates/a/tests/it/given.rs",
+                    "pub use std::thread::spawn as begin;\n",
+                ),
+            ]) {
+                Ok(here) => sources_of(&here.reach, "crates/a/tests/it/main.rs"),
+                Err(why) => Py::s(&why),
+            },
+            thread(),
+        ),
+        (
+            "a name through a crate another `use` takes whole is that crate's",
+            of("use tokio::*;\nuse time::sleep;\n#[tokio::test]\nasync fn t() {\n    sleep(D).await;\n}\n"),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "an enum's variants taken whole hide no path of the host's",
+            of("enum Kind {\n    One,\n}\nuse Kind::*;\nfn t() {\n    std::thread::spawn(f);\n}\n"),
+            thread(),
+        ),
+        (
+            "two modules that take each other's names whole answer what either has",
+            of("mod a {\n    use super::b::*;\n    fn t() {\n        begin(f);\n    }\n}\nmod b {\n    use super::a::*;\n    use std::thread::spawn as begin;\n}\n"),
+            thread(),
+        ),
+        (
+            "CONTROL: a crate named as an item of its own ends where that item does",
+            of("use own::own;\nfn t() {\n    own::run();\n}\n"),
+            none(),
+        ),
+        (
+            "CONTROL: an item of the module's own is what it is, whatever its name",
+            of("mod os {\n    pub fn spawn() {}\n}\n#[test]\nfn t() {\n    os::spawn();\n}\n"),
+            none(),
+        ),
+        (
+            "an impl block is of the type its head names",
+            Py::Tuple(vec![
+                of("struct Own;\nimpl<'a> Run for &'a Own {\n    fn run() {\n        wz_host_sync::spawn_fn(f);\n    }\n}\n#[test]\nfn t() {\n    Own;\n}\n"),
+                of("struct Own;\nstruct Other;\nimpl<F: Fn() -> bool> Run<F> for Other {\n    fn run() {\n        wz_host_sync::spawn_fn(f);\n    }\n}\n#[test]\nfn t() {\n    Own;\n}\n"),
+            ]),
+            Py::Tuple(vec![thread(), none()]),
+        ),
+        (
+            "what a macro is given is read, and so is what one of the module's makes",
+            Py::Tuple(vec![
+                of("fn t() {\n    let all = vec![std::thread::spawn(f)];\n}\n"),
+                of("fn t() {\n    select! { got = own() => std::thread::spawn(f), }\n}\n"),
+                of("macro_rules! begin {\n    ($body:expr) => { wz_host_sync::spawn_fn($body) };\n}\n#[test]\nfn t() {\n    begin!(f);\n}\n"),
+            ]),
+            Py::Tuple(vec![thread(), thread(), thread()]),
+        ),
+        (
+            "a file another includes is read as the statements it holds",
+            of("let own = 1;\nstd::thread::spawn(f);\n"),
+            thread(),
+        ),
+        (
+            "a text the grammar does not read is refused, by the line it stops at",
+            Py::Bool(matches!(Code::read("fn t() {}\nfn {\n"), Err(why) if why.starts_with("line 2: "))),
+            Py::Bool(true),
         ),
         (
             "a test path is a test module's",
@@ -2670,7 +1912,7 @@ fn manifest_cases() -> Vec<Case> {
 
 /// What each source's needles take in, and what they leave out, read from one text each.
 fn needle_cases() -> Vec<Case> {
-    let of = |text: &str| Py::strs(&source_names(direct(text)));
+    let of = reached_by;
     vec![
         (
             "a socket type's constructor is a socket",
@@ -2788,6 +2030,16 @@ fn needle_cases() -> Vec<Case> {
             Py::strs(&["thread"]),
         ),
         (
+            "a runtime of several workers is one by its flavor alone",
+            of("#[tokio::test(flavor = \"multi_thread\")]\nasync fn t() {}\n"),
+            Py::strs(&["thread"]),
+        ),
+        (
+            "CONTROL: one of the test's thread alone is none",
+            of("#[tokio::test(flavor = \"current_thread\")]\nasync fn t() {}\n"),
+            Py::strs::<&str>(&[]),
+        ),
+        (
             "CONTROL: a field that counts a role's workers starts none",
             of("fn t() {\n    assert_eq!(read().worker_threads, 2);\n}\n"),
             Py::strs::<&str>(&[]),
@@ -2852,7 +2104,7 @@ fn needle_cases() -> Vec<Case> {
 
 /// The async runtime's clock, read by whether each test pauses it.
 fn runtime_clock_cases() -> Vec<Case> {
-    let of = |text: &str| Py::strs(&source_names(of_module(text)));
+    let of = reached_by;
     let none = || Py::strs::<&str>(&[]);
     const PAUSED_TEST: &str = "#[tokio::test(start_paused = true)]\nasync fn t() {\n    \
         let at = tokio::time::Instant::now();\n    tokio::time::sleep(D).await;\n    \
@@ -2930,6 +2182,131 @@ fn runtime_clock_cases() -> Vec<Case> {
     ]
 }
 
+/// The threads a test starts by a name that is not the standard library's written whole: through a
+/// `use`, and through this workspace's own doors, whose thread the model checker schedules inside a
+/// scenario it runs and the host schedules everywhere else.
+fn own_thread_cases() -> Vec<Case> {
+    let of = reached_by;
+    let thread = || Py::strs(&["thread"]);
+    let none = || Py::strs::<&str>(&[]);
+    const JOINED: &str = "wz_host_sync::spawn_fn(|| ()).expect(\"a thread\").join();";
+    const SEARCH: &str = "fn search(run: impl Fn() + Send + 'static) {\n    \
+        wz_host_sync::model::check_with(SEARCH, move || run());\n}\n";
+    let test = |body: &str| format!("#[test]\nfn t() {{\n    {body}\n}}\n");
+    let helped = |body: &str| {
+        let caller = format!("mod held;\n\n{}", test(body));
+        let held = format!("pub fn joined() {{\n    {JOINED}\n}}\n");
+        let files = [
+            ("crates/a/tests/it/main.rs", caller.as_str()),
+            ("crates/a/tests/it/held.rs", held.as_str()),
+        ];
+        match fixture_reached(&files) {
+            Ok(here) => sources_of(&here.reach, files[0].0),
+            Err(why) => Py::s(&why),
+        }
+    };
+    vec![
+        (
+            "a thread started and joined in one expression is one of the test's own",
+            of(&test(JOINED)),
+            thread(),
+        ),
+        (
+            "and one whose join an assertion holds",
+            of(&test(
+                "assert_eq!(wz_host_sync::spawn_fn(|| ()).map(|own| own.join()), Ok(()));",
+            )),
+            thread(),
+        ),
+        (
+            "a platform's door is the same thread",
+            of(&format!(
+                "use wz_platform::os;\n{}",
+                test("os::spawn(|| ()).unwrap().0.join();")
+            )),
+            thread(),
+        ),
+        (
+            "a thread by the names a `use` binds is the host's",
+            Py::Tuple(vec![
+                of(&format!(
+                    "use std::thread as host;\n{}",
+                    test("host::spawn(|| ()).join().unwrap();")
+                )),
+                of(&format!(
+                    "use std::thread::{{scope, JoinHandle}};\n{}",
+                    test("scope(|own| own.spawn(|| ()).join().unwrap());")
+                )),
+            ]),
+            Py::Tuple(vec![thread(), thread()]),
+        ),
+        (
+            "a helper of the test's that starts one brings it",
+            of(&format!(
+                "fn joined() {{\n    {JOINED}\n}}\n{}",
+                test("joined();")
+            )),
+            thread(),
+        ),
+        (
+            "and so does one of another module",
+            helped("held::joined();"),
+            thread(),
+        ),
+        (
+            "CONTROL: a thread of a scenario the model checker runs is the checker's",
+            Py::Tuple(vec![
+                of(&test(&format!(
+                    "wz_host_sync::model::check(|| {{ {JOINED} }});"
+                ))),
+                of(&test(&format!(
+                    "let run = || {{ {JOINED} }};\n    wz_host_sync::model::check(run);"
+                ))),
+                of(&format!(
+                    "use wz_host_sync::model;\nfn run() {{\n    {JOINED}\n}}\n{}",
+                    test("assert!(model::check_with(SEARCH, || run()) > 1);")
+                )),
+            ]),
+            Py::Tuple(vec![none(), none(), none()]),
+        ),
+        (
+            "CONTROL: so is one of a scenario a function hands on to the checker",
+            Py::Tuple(vec![
+                of(&format!(
+                    "{SEARCH}{}",
+                    test(&format!("search(|| {{ {JOINED} }});"))
+                )),
+                helped("wz_host_sync::model::check(held::joined);"),
+            ]),
+            Py::Tuple(vec![none(), none()]),
+        ),
+        (
+            "one of a scenario its function runs beside the checker too is the host's",
+            of(&format!(
+                "fn both(run: impl Fn()) {{\n    run();\n    wz_host_sync::model::check(run);\n}}\n{}",
+                test(&format!("both(|| {{ {JOINED} }});"))
+            )),
+            thread(),
+        ),
+        (
+            "a thread beside the scenario is the host's",
+            of(&format!(
+                "{SEARCH}{}",
+                test(&format!("search(|| ());\n    {JOINED}"))
+            )),
+            thread(),
+        ),
+        (
+            "CONTROL: a helper no test calls starts none",
+            of(&format!(
+                "fn joined() {{\n    {JOINED}\n}}\n{}",
+                test("assert!(true);")
+            )),
+            none(),
+        ),
+    ]
+}
+
 /// Every expectation of the selftest, in its order.
 fn cases() -> Vec<Case> {
     let mut all = reach_cases();
@@ -2941,6 +2318,7 @@ fn cases() -> Vec<Case> {
     all.extend(inline_cases());
     all.extend(needle_cases());
     all.extend(runtime_clock_cases());
+    all.extend(own_thread_cases());
     all
 }
 
@@ -3036,12 +2414,10 @@ fn inline_cases() -> Vec<Case> {
     let tests_text = inline.get(&module("tests")).copied().unwrap_or("");
     let mut reads = Held::default();
     let reach = reach_of(&inline, &tree, Some(&crates[..]), &[], &mut reads).unwrap_or_default();
-    let chains: Vec<Py> = tree
-        .blanked(held)
-        .map(inline_test_modules)
-        .unwrap_or_default()
+    let chains: Vec<Py> = tree.files[held]
+        .inline
         .iter()
-        .map(|(chain, _, _)| Py::module(chain))
+        .map(|module| Py::module(&module.chain))
         .collect();
     vec![
         (
@@ -3074,10 +2450,10 @@ fn inline_cases() -> Vec<Case> {
             Py::strs(&["thread", "process"]),
         ),
         (
-            "an inline test module's text starts at its attributes and blanks its literals",
+            "an inline test module's text starts at its attributes and ends with its brace",
             Py::Tuple(vec![
                 Py::Bool(tests_text.starts_with("#[cfg(test)]\nmod tests {")),
-                Py::Bool(!tests_text.contains("mod fake")),
+                Py::Bool(tests_text.ends_with("\n    }\n}")),
             ]),
             Py::Tuple(vec![Py::Bool(true), Py::Bool(true)]),
         ),
@@ -3110,9 +2486,7 @@ fn inline_cases() -> Vec<Case> {
         ),
         (
             "a scoped thread is a thread of the test's own",
-            Py::strs(&source_names(direct(
-                "std::thread::scope(|s| { s.spawn(|| {}); });",
-            ))),
+            reached_by("fn t() {\n    std::thread::scope(|s| { s.spawn(|| {}); });\n}\n"),
             Py::strs(&["thread"]),
         ),
     ]
@@ -3252,6 +2626,11 @@ mod tests {
     }
 
     #[test]
+    fn deterministic_test_layer_reads_a_thread_by_what_its_name_means() {
+        holds(own_thread_cases());
+    }
+
+    #[test]
     fn deterministic_test_layer_judges_a_tree_against_the_one_it_stands_on() {
         holds(judge_cases());
     }
@@ -3335,10 +2714,10 @@ mod tests {
             parts: kept.parts("g"),
             ..Held::default()
         };
-        // Whether a run read the module's items, and what its own text reaches.
+        // Whether a run read the module's code.
         let read = |held: &Held, path: &str| {
-            let module = &held.modules[path];
-            (module.items.get().is_some(), module.own.get().is_some())
+            let code = held.modules[path].code.lock().expect("no reading panicked");
+            !code.ptr_eq(&Weak::new())
         };
         for (corpus, hears) in [(&socket, &["socket"][..]), (&quiet, &[])] {
             let fresh = Reached::of(corpus, &mut Held::default()).expect("read alone");
@@ -3349,20 +2728,58 @@ mod tests {
             let told = Reached::of(corpus, &mut held).expect("told");
             assert_eq!(told.reach, fresh.reach);
             for path in [DIAL, HEARS, ALONE] {
-                assert_eq!(read(&held, path), (false, false), "{path}");
+                assert!(!read(&held, path), "{path}");
             }
         }
         let mut held = anew();
         let moved = tree("pub fn dial() {\n    std::process::Command::new;\n}\n");
         let moved = Reached::of(&moved, &mut held).expect("one module moved");
         assert_eq!(moved.reach[HEARS], ["process"]);
-        assert_eq!(read(&held, DIAL), (true, true));
-        assert_eq!(read(&held, HEARS), (true, false));
-        assert_eq!(read(&held, ALONE), (false, false));
+        assert!(read(&held, DIAL));
+        assert!(read(&held, HEARS));
+        assert!(!read(&held, ALONE));
+    }
+
+    /// Red when a path is asked again through each `use` that takes a crate's names whole, with that
+    /// crate's own path put before it: each more of those doubles what the reading holds.
+    #[test]
+    fn deterministic_test_layer_holds_no_more_for_a_name_no_module_answers() {
+        let at = vec!["crate".to_string()];
+        let read = |uses: &str| {
+            let text = format!("{uses}fn t() {{\n    own();\n    std::thread::spawn(f);\n}}\n");
+            let code = Code::read(&text).expect("the grammar reads it");
+            crate::held_bytes::peak(|| test_code::reached(&[(&at, &code)]))
+        };
+        let one = "use wz_one::given::*;\n";
+        let two = format!("{one}use wz_two::given::*;\n");
+        let ((one, least), (two, most)) = (read(one), read(&two));
+        assert_eq!((one, two), (vec![THREAD], vec![THREAD]));
+        assert!(most < 2 * least, "{least} bytes, then {most}");
+    }
+
+    /// Red when what the grammar reads of a module is held after the target it is of is judged: a tree
+    /// is then held by what its modules say, and not by what they reach.
+    #[test]
+    fn deterministic_test_layer_holds_what_a_module_reaches_and_not_what_it_says() {
+        let held = |said: usize| {
+            let body = "    own();\n".repeat(said);
+            let text = format!("fn t() {{\n{body}    std::thread::spawn(f);\n}}\n");
+            let corpus = Corpus::in_memory([
+                ("crates/a/Cargo.toml", "[package]\n"),
+                ("crates/b/Cargo.toml", "[package]\n"),
+                ("crates/a/tests/it/main.rs", "mod said;\n"),
+                ("crates/a/tests/it/said.rs", text.as_str()),
+            ]);
+            let mut held = Held::default();
+            let read = Reached::of(&corpus, &mut held).expect("read");
+            assert_eq!(read.reach["crates/a/tests/it/said.rs"], ["thread"]);
+            crate::held_bytes::of(held)
+        };
+        assert_eq!(held(1), held(100));
     }
 
     #[test]
-    fn deterministic_test_layer_reads_use_trees_impl_heads_and_test_paths() {
+    fn deterministic_test_layer_reads_names_impl_blocks_macros_and_test_paths() {
         holds(syntax_cases());
     }
 
@@ -3389,24 +2806,6 @@ mod tests {
             .stdout
             .ends_with("deterministic-test-layer selftest: OK\n"));
         assert_eq!(report.stdout.lines().count(), cases().len() + 1);
-    }
-
-    #[test]
-    fn deterministic_test_layer_reads_identifiers_as_the_pattern_does() {
-        let pattern = Re::new(
-            r"(?<![A-Za-z0-9_:])(?<![^.]\.)([A-Za-z_][A-Za-z0-9_]*)",
-            pyre::NONE,
-        );
-        for text in [
-            "a.b c::d ..e f_1 2g x.y.z é_h .i",
-            "foo(bar).baz ::q r..s",
-            ".a b",
-        ] {
-            let by_hand: BTreeSet<&str> = referred(text).into_iter().collect();
-            let found = pattern.findall(text);
-            let by_pattern: BTreeSet<&str> = found.iter().map(String::as_str).collect();
-            assert_eq!(by_hand, by_pattern, "{text}");
-        }
     }
 
     #[test]

@@ -120,9 +120,9 @@ walk reads on, and the face is waited on for its input or its room.
   (`Session::give_up_answer`), however many caches answer one query. A reply refused for its size
   (`ReplyError::PayloadTooLarge`), or whose own bytes cannot be written (`ReplyError::Unwritable`),
   marks the row too, and nothing takes that mark back. A get of the session's own is told by the same
-  mark, right before it ends (`Session::cut_own_get`); a query a router handed the session, which no
-  row holds, is answered an Err in the place of each reply refused for its size or as unwritable
-  (`ReplyParts::cut_in_place`), and is told nothing of one refused in the program's transport.
+  mark, right before it ends (`Session::cut_own_get`), and so is whoever asks through a router whose
+  session answers: a query a router hands its session holds a row as a link's does
+  (`Session::end_routed`).
 - A Request that finds every row held by the program's kept queries is not handed to a callback
   but is answered by its Final, so its requester ends with no reply instead of a timeout (ruling
   D1). Refusals are counted. A link's is owed by the rows where they have a place for it
@@ -224,7 +224,7 @@ not close loses none of it, as a held reply and a Final go on waiting past their
 | Link | What says that the peer reads |
 |---|---|
 | TCP and TLS on Linux and Android | `tcpi_bytes_acked` of `TCP_INFO` |
-| TCP and TLS on Windows | `BytesOut` less `BytesInFlight` of `SIO_TCP_INFO` |
+| TCP and TLS on Windows | `BytesOut` less `BytesInFlight` of `SIO_TCP_INFO`, the probes of a shut window left out |
 | any other (macOS, lwIP, Zephyr, a Unix-domain socket, vsock, WebSocket, QUIC, a program's transport) | the bytes the link takes alone: a peer that leaves it no room for `wait_before_close` is one that reads nothing |
 
 The lease of a link whose read stopped is judged by the peer's bytes. What the peer sends meanwhile, its
@@ -240,7 +240,7 @@ have that end or the spent wait above, whichever comes first.
 | Link | What says that the peer lives |
 |---|---|
 | TCP and TLS on Linux and Android | `tcpi_bytes_received` and `tcpi_bytes_acked` of `TCP_INFO` |
-| TCP and TLS on Windows | `BytesIn`, and `BytesOut` less `BytesInFlight`, of `SIO_TCP_INFO` |
+| TCP and TLS on Windows | `BytesIn`, and `BytesOut` less `BytesInFlight`, of `SIO_TCP_INFO`, those probes left out |
 | any other | what the session reads alone: a read that stands still for a lease ends the link |
 
 A link has no such expiry while the maker of an answer waits for its room to go on with it
@@ -588,7 +588,7 @@ made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_re
 | What is kept | Where | Bound | Past the bound |
 |---|---|---|---|
 | A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), a store for each place of the faces where the block is the system's pages, one per session elsewhere | `UNSENT_ROWS` replies a store, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | waited with where it is made ("A reply longer than the store"); that wait spent, or where its maker may not wait, refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`), an Err before its query's Final; the session stays |
-| A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Owed`) | the rows, `MAX_PENDING_FINALS` a session, one for up to 256 Finals numbered one after another once none is free | no row is taken past them: the next Request is refused, answered by an Err and its Final (next rows) |
+| A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Owed`) | the rows, `MAX_PENDING_FINALS` a session, one for up to 65,536 Finals numbered one after another once none is free | no row is taken past them: the next Request is refused, answered by an Err and its Final (next rows) |
 | A put past one frame, or behind one kept, made before its link was told the end of its declarations | the same store, in a form with one for each place and a send place for each face | `PUT_ROWS` puts and `PUT_BYTES` bytes a link, beside the replies' | as a put the link has no room for: refused to a program that drives the session, waited with or dropped past its wait elsewhere; one of more than `PUT_BYTES` waits for the end itself, its wait counted from there |
 | A Request read while its link owes | `KeptRequests` (`engine/parked.rs`), one per session that may open a stream; none of datagram links alone | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream, or in its datagram where none is kept (section 5) |
 | What a link brings while a reply waits in a callback, past the link's own buffer | `KeptRequests`, beside the Requests | of a stream, what the batch of the row above leaves; a datagram, or a group's, is let in as a Request is, while no more than that batch is kept | the link alone is left to its stack: a stream's peer waits, a datagram socket's queue goes on taking until it is full |

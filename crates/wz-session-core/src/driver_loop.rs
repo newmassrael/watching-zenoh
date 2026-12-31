@@ -230,7 +230,9 @@ pub enum DriverLoopOutcome {
     /// InitAck wider than the offer, which `fail` answers by its own name: dropped before it is
     /// admitted or merged, and the step goes on waiting for its own message under the deadline it
     /// had. An open session under either value drops a late handshake message by this name too, and a
-    /// dial a Close of one try alone (`SessionLinkActions::hears_past_close`).
+    /// dial a Close of one try alone (`SessionLinkActions::hears_past_close`). So does any link that is
+    /// given a tag a message of its handshake, or a Close, that is another session's by it
+    /// (`crate::link_tag`).
     HandshakeStrayIgnored,
     /// Under `handshake-stray-message = ignore-and-replay`, the peer repeated the step this
     /// side's last establishment answer answered, and the held answer went out again as it was
@@ -576,12 +578,15 @@ pub enum IterationEvent<'a, 'f> {
     /// every build, and a build with no list tells nothing of it. `Copy`.
     #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     KeyTable(KeyTableReading),
-    /// A message of a kind this build reads nothing of, passed over with the rest of its frame
+    /// A message of a kind this build reads nothing of, or one that does not decode where the read
+    /// goes on past it (a group's, or one rejoined from fragments: a link ends with a `Frame` that
+    /// holds one, and says so by its end), passed over with the rest of its frame
     /// ([`crate::dropped`]): told by the walk of the frame's records where it found the message,
-    /// after the records before it, for a host that says so in its log. A host that reads it sends
-    /// nothing there, as the frame is still under the walk. Gated with the log, as a build without
-    /// it has nobody to tell ([`IterationEvent::undecoded`] reads it in any build). `Copy`.
-    #[cfg(feature = "log")]
+    /// after the records before it, for a host that says so in its log or counts what it let go of. A
+    /// host that reads it sends nothing there, as the frame is still under the walk. Gated with the
+    /// two (`wz_tells_undecoded` of the build script), as a build of neither has nobody to tell
+    /// ([`IterationEvent::undecoded`] reads it in any build). `Copy`.
+    #[cfg(wz_tells_undecoded)]
     Undecoded(crate::dropped::Undecoded),
     /// An answer sent in fragments was longer than the longest message the session rejoins, and is
     /// lost, by what its first bytes say it answers: told ahead of the drop
@@ -1969,12 +1974,12 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
 }
 
 impl IterationEvent<'_, '_> {
-    /// The message of a kind the build does not read that the event tells of, if it is one
-    /// (`IterationEvent::Undecoded`): none in a build without the `log` feature, which tells of
-    /// none.
+    /// The message the walk of a frame's records left unread that the event tells of, if it is one
+    /// (`IterationEvent::Undecoded`): none in a build that writes no log and counts nothing received
+    /// and let go of, which tells of none.
     #[inline(always)]
     pub fn undecoded(&self) -> Option<crate::dropped::Undecoded> {
-        #[cfg(feature = "log")]
+        #[cfg(wz_tells_undecoded)]
         if let IterationEvent::Undecoded(undecoded) = self {
             return Some(*undecoded);
         }
@@ -2002,7 +2007,7 @@ impl IterationEvent<'_, '_> {
 /// of the sink it was handed, so what `record` reaches is what a stack bound adds to the
 /// frame of the receive, and what only `event` reaches is not. The one event a walk raises under
 /// its frame for a message it passed over, `IterationEvent::Undecoded`, is a build's that writes
-/// a log, and asks for one line of it.
+/// a log or counts what it let go of, and asks for one line and one count of it.
 ///
 /// The unicast receive (`drive`, `unicast_rx`, `transport_timers`) takes its sink as a type
 /// parameter and not as a trait object: a build drives its sessions through one sink, so the
@@ -3439,6 +3444,9 @@ struct LentRecords<'w, 'f, F: ?Sized, K> {
     lends: bool,
     /// Whether a walk that lends none tells the keys they declare ([`LentWalk::late`]).
     late: bool,
+    /// Whether the link ends with a record that does not decode ([`LentWalk::ends_link`]).
+    #[cfg(wz_tells_undecoded)]
+    ends_link: bool,
     /// Whether a record is asked of something the sink's lock guards before it is handed: an
     /// ingress ([`LentWalk::admit`]) or the sending member's aliases.
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -3534,13 +3542,15 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     ))]
     #[inline(always)]
     fn sender(&self) -> Option<u64> {
-        self.place.member
+        Some(self.place.member.unwrap_or(0))
     }
 
     // A walk that lends nothing steps over a frame its session dropped whole, and tells nothing.
-    #[cfg(feature = "log")]
+    #[cfg(wz_tells_undecoded)]
+    #[cold]
+    #[inline(never)]
     fn leave_undecoded(&mut self, undecoded: crate::dropped::Undecoded) {
-        if self.lends {
+        if self.lends && !(undecoded.broken && self.ends_link) {
             self.on_event.event(IterationEvent::Undecoded(undecoded));
         }
     }
@@ -3917,6 +3927,8 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
         may_stop: walk.may_stop,
         lends: walk.lends,
         late: walk.late,
+        #[cfg(wz_tells_undecoded)]
+        ends_link: walk.ends_link,
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
         reaches,
         asks,
@@ -4118,6 +4130,9 @@ pub struct LentWalk<'a> {
     /// Whether a walk that lends none tells the sink the keys its records declare
     /// ([`EventSink::late_key`]).
     pub(crate) late: bool,
+    /// Whether the link ends with a record that does not decode ([`Self::ending_link`]).
+    #[cfg(wz_tells_undecoded)]
+    pub(crate) ends_link: bool,
     #[cfg(feature = "alloc")]
     pub(crate) has_ext: bool,
     /// What counts each record lent (`transport-stats`); none for a kept Request, counted when it
@@ -4170,6 +4185,8 @@ impl<'a> LentWalk<'a> {
             may_stop,
             lends: true,
             late: false,
+            #[cfg(wz_tells_undecoded)]
+            ends_link: false,
             #[cfg(feature = "alloc")]
             has_ext: false,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
@@ -4210,6 +4227,8 @@ impl<'a> LentWalk<'a> {
             may_stop: false,
             lends: true,
             late: false,
+            #[cfg(wz_tells_undecoded)]
+            ends_link: false,
             #[cfg(feature = "alloc")]
             has_ext: false,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
@@ -4315,6 +4334,15 @@ impl<'a> LentWalk<'a> {
     #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     pub(crate) fn with_ext(mut self, has_ext: bool) -> Self {
         self.has_ext = has_ext;
+        self
+    }
+
+    /// The same walk of a frame whose link ends with a record that does not decode: that end says
+    /// what was lost, so the walk tells nothing of the record. Any other walk's reader goes on past
+    /// one, and tells of it.
+    #[cfg(all(wz_tells_undecoded, feature = "session-unicast"))]
+    pub(crate) fn ending_link(mut self) -> Self {
+        self.ends_link = true;
         self
     }
 
@@ -4864,6 +4892,19 @@ fn walk_rejoined_records<F: EventSink + ?Sized>(
         admit,
         &mut *sink,
     );
+    // A rejoined message holds network messages alone, so what its records end ahead of is no
+    // message of the batch that follows them, as in a `Frame`, and is read by no one.
+    #[cfg(wz_tells_undecoded)]
+    if let Ok((read, false)) = &walked {
+        if let Some(header) = bytes.get(*read) {
+            core::hint::cold_path();
+            sink.event(IterationEvent::Undecoded(crate::dropped::Undecoded {
+                kind: header & 0x1F,
+                bytes: bytes.len().saturating_sub(*read),
+                broken: false,
+            }));
+        }
+    }
     sink.hold();
     walked.err().filter(|_| reports_decode_error)
 }
@@ -5629,27 +5670,151 @@ mod repeats_tests {
         assert_eq!(counts(&payload, &known, &mut ()), (0, 3, 0));
     }
 
+    /// The records a walk handed, and each message it told of as unread, with how many were handed
+    /// before it.
+    #[cfg(any(
+        feature = "log",
+        feature = "received-loss-count",
+        feature = "transport-stats"
+    ))]
+    struct Told(usize, Vec<(usize, crate::dropped::Undecoded)>);
+
+    #[cfg(any(
+        feature = "log",
+        feature = "received-loss-count",
+        feature = "transport-stats"
+    ))]
+    impl EventSink for Told {
+        fn event(&mut self, event: IterationEvent<'_, '_>) {
+            let undecoded = event.undecoded().expect("the walk tells of nothing else");
+            self.1.push((self.0, undecoded));
+        }
+
+        fn record(&mut self, _: InPlaceRecord<'_, '_>) {
+            self.0 += 1;
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
+    }
+
+    /// A message that does not decode is told once, after the records before it, with its kind and
+    /// the bytes from it on, where the read goes on past it; a walk whose link ends with it tells
+    /// nothing, and neither does one that lends nothing, and each answers the error. Turned red by a
+    /// walk that ends at it in silence (`pull::hand_records`), or that tells it of a link's `Frame`
+    /// (`LentWalk::ending_link`).
+    #[cfg(any(
+        feature = "log",
+        feature = "received-loss-count",
+        feature = "transport-stats"
+    ))]
+    #[test]
+    fn a_message_that_does_not_decode_is_told_where_the_read_goes_on() {
+        let known = push("demo/known");
+        let cut = known.get(..known.len() - 1).expect("a message of bytes");
+        let payload = [known.as_slice(), cut].concat();
+        for (what, tells) in [
+            ("goes on", true),
+            ("ends its link", false),
+            ("unlent", false),
+        ] {
+            #[cfg(feature = "transport-stats")]
+            let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+            let walk = LentWalk::new(
+                crate::ext_admit::ChainRules::BUILD,
+                &payload,
+                true,
+                1,
+                Priority::DataHigh,
+                false,
+                #[cfg(feature = "transport-stats")]
+                &mut uncounted,
+            );
+            let mut walk = match what {
+                "goes on" => walk,
+                "ends its link" => walk.ending_link(),
+                _ => walk.unlent(false),
+            };
+            let mut told = Told(0, Vec::new());
+            let answer = super::walk_lent_payload(&mut walk, &mut told);
+            assert!(answer.is_err(), "{what}: the error is answered");
+            let undecoded = crate::dropped::Undecoded {
+                kind: wz_codecs::wire_const::N_MID_PUSH,
+                bytes: cut.len(),
+                broken: true,
+            };
+            let expected = [(1, undecoded)];
+            assert_eq!(told.1, &expected[..usize::from(tells)], "{what}");
+        }
+    }
+
+    /// A rejoined message whose records do not reach its end is told of what they leave, a link's
+    /// and a member's alike: one that does not decode, and one whose id names a transport message,
+    /// which a `Frame`'s batch goes on with and a rejoined message holds none of. Turned red by a
+    /// walk of a rejoined message that passes over either in silence (`walk_rejoined_records`).
+    #[cfg(any(
+        feature = "log",
+        feature = "received-loss-count",
+        feature = "transport-stats"
+    ))]
+    #[cfg(feature = "reassembly")]
+    #[test]
+    fn what_a_rejoined_message_leaves_unread_is_told() {
+        use crate::reassembly_dispatch::ChainBytes;
+        let known = push("demo/known");
+        let cut = known.get(..known.len() - 1).expect("a message of bytes");
+        let transport = [wz_codecs::wire_const::T_MID_KEEP_ALIVE, 0x01];
+        let push = wz_codecs::wire_const::N_MID_PUSH;
+        for (tail, left) in [
+            (cut, Some((push, true))),
+            (&transport[..], Some((transport[0], false))),
+            (known.as_slice(), None),
+        ] {
+            let message = [known.as_slice(), tail].concat();
+            for reports in [true, false] {
+                #[cfg(feature = "transport-stats")]
+                let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+                let face = super::ChainFace::new(
+                    crate::ext_admit::ChainRules::BUILD,
+                    None,
+                    reports,
+                    #[cfg(feature = "transport-stats")]
+                    &mut uncounted,
+                );
+                let mut told = Told(0, Vec::new());
+                let chain: ChainBytes<'_> = ChainBytes::Borrowed(&message);
+                let _ = super::walk_rejoined(chain, (true, 1, Priority::DataHigh), face, &mut told);
+                let expected: Vec<_> = left
+                    .map(|(kind, broken)| {
+                        let bytes = tail.len();
+                        (
+                            1,
+                            crate::dropped::Undecoded {
+                                kind,
+                                bytes,
+                                broken,
+                            },
+                        )
+                    })
+                    .into_iter()
+                    .collect();
+                assert_eq!(told.1, expected, "reports: {reports}");
+            }
+        }
+    }
+
     /// A message of a kind the build does not read is told once, after the records before it, with
     /// its kind and the bytes of the frame from it on, and nothing after it is lent; a walk that
     /// lends nothing tells nothing. Turned red by a walk that passes over it in silence
     /// (`EachRecord::leave_undecoded`), that counts the records before it, or that tells it of a
-    /// frame its session dropped.
-    #[cfg(feature = "log")]
+    /// frame its session dropped, and by a build that counts what it let go of and tells it in its
+    /// log alone.
+    #[cfg(any(
+        feature = "log",
+        feature = "received-loss-count",
+        feature = "transport-stats"
+    ))]
     #[test]
     fn a_message_of_a_kind_not_read_is_told_with_the_bytes_passed_over() {
-        struct Told(usize, Vec<(usize, crate::dropped::Undecoded)>);
-        impl EventSink for Told {
-            fn event(&mut self, event: IterationEvent<'_, '_>) {
-                let undecoded = event.undecoded().expect("the walk tells of nothing else");
-                self.1.push((self.0, undecoded));
-            }
-
-            fn record(&mut self, _: InPlaceRecord<'_, '_>) {
-                self.0 += 1;
-            }
-
-            fn takes_units(&mut self, _begun: bool) {}
-        }
         let known = push("demo/known");
         for kind in [0x17, 0x18] {
             let payload = [known.as_slice(), &[kind, 0x01], known.as_slice()].concat();
@@ -5671,7 +5836,12 @@ mod repeats_tests {
                 let answer = super::walk_lent_payload(&mut walk, &mut told).expect("it walks");
                 assert_eq!(answer, (payload.len(), false), "read to the frame's end");
                 let bytes = 2 + known.len();
-                let expected = [(1, crate::dropped::Undecoded { kind, bytes })];
+                let undecoded = crate::dropped::Undecoded {
+                    kind,
+                    bytes,
+                    broken: false,
+                };
+                let expected = [(1, undecoded)];
                 assert_eq!(told.1, &expected[..usize::from(lends)], "lends: {lends}");
                 assert_eq!(told.0, usize::from(lends));
             }

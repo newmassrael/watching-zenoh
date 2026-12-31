@@ -26,7 +26,7 @@
 
 use super::*;
 #[cfg(feature = "link-facts")]
-use crate::engine::FaceLocked;
+use crate::engine::FaceWires;
 use wz_runtime_coop::session_drive::{CloseClock, LOOK_US};
 #[cfg(all(feature = "group", feature = "link-facts"))]
 use wz_session_core::link::NeverLeft;
@@ -105,23 +105,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     pub(in crate::engine) fn write_rows_left(&self, given_us: u64) -> u64 {
         let writes = self.joins_any_group() || self.program_drives() || self.links_owe();
-        if !writes || self.was_released() {
+        if !writes {
+            return given_us;
+        }
+        // The links of a session a close before this one released hold nothing of it since.
+        #[cfg(feature = "threads")]
+        if self.standing.released() {
             return given_us;
         }
         cold_path();
         self.write_each_left(given_us)
-    }
-
-    /// Whether a close before this one released the session, whose links hold nothing of it since.
-    fn was_released(&self) -> bool {
-        #[cfg(feature = "threads")]
-        {
-            self.standing.released()
-        }
-        #[cfg(not(feature = "threads"))]
-        {
-            self.lock_called().0.engine.released
-        }
     }
 
     #[inline(never)]
@@ -317,7 +310,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 for (_, face) in self.direct.group_rows() {
                     // What another holder of the place keeps from it goes ahead of the Close.
                     if let Some(pump) = face.hold_slot().0.rx().group() {
-                        let _behind = self.answer_owed(face, &pump.notes());
+                        let _behind = self.answer_owed(
+                            #[cfg(wz_read_leaves)]
+                            face,
+                            &pump.notes(),
+                        );
                         if !(self.program_drives() && pump.by_the_program()) {
                             let waits = pump.waits_for_room(self.place_turn().key());
                             waiting = waiting.saturating_add(usize::from(waits));
@@ -527,8 +524,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn say_what_the_close_left(&self) {
         let mut held = self.lock_called();
         let core = &mut held.0;
-        let holds_link = |place: &FaceLocked<C, L, Abi>| place.link.placed().is_some();
-        if core.engine.released && !core.faces.placed().any(|(_, place)| holds_link(place)) {
+        if core.engine.released && !core.holds_a_link() {
             core.say_never_left();
         }
     }

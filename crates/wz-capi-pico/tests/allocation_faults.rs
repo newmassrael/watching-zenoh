@@ -159,31 +159,42 @@ enum HostWay {
     ListenTls,
 }
 
+/// What the config of a [`HostOpen`] states besides its endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stated {
+    Nothing,
+    /// A dictionary of key ids, and a path of the endpoint whose links a receive, a lease and a
+    /// dispatch task of its own turn.
+    Links,
+    /// The end-to-end protection of what the node sends and of what it receives and supervises.
+    Protection,
+}
+
 /// An open over the host's own sockets: what the pipe of the other calls stands in for, the host's
 /// readiness sets and the pool of threads its links are read on, is made in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct HostOpen {
     way: HostWay,
-    /// Whether the config states a dictionary of key ids, and a path of the endpoint whose links a
-    /// receive, a lease and a dispatch task of its own turn.
-    stated: bool,
+    stated: Stated,
 }
 
 impl HostOpen {
-    const ALL: [Self; 9] = {
-        const fn of(way: HostWay, stated: bool) -> HostOpen {
+    const ALL: [Self; 11] = {
+        const fn of(way: HostWay, stated: Stated) -> HostOpen {
             HostOpen { way, stated }
         }
         [
-            of(HostWay::ListenTcp, false),
-            of(HostWay::ListenTcp, true),
-            of(HostWay::DialTcp, false),
-            of(HostWay::DialTcp, true),
-            of(HostWay::ListenUdp, false),
-            of(HostWay::ListenUdp, true),
-            of(HostWay::Group, false),
-            of(HostWay::Group, true),
-            of(HostWay::ListenTls, false),
+            of(HostWay::ListenTcp, Stated::Nothing),
+            of(HostWay::ListenTcp, Stated::Links),
+            of(HostWay::ListenTcp, Stated::Protection),
+            of(HostWay::DialTcp, Stated::Nothing),
+            of(HostWay::DialTcp, Stated::Links),
+            of(HostWay::DialTcp, Stated::Protection),
+            of(HostWay::ListenUdp, Stated::Nothing),
+            of(HostWay::ListenUdp, Stated::Links),
+            of(HostWay::Group, Stated::Nothing),
+            of(HostWay::Group, Stated::Links),
+            of(HostWay::ListenTls, Stated::Nothing),
         ]
     };
 
@@ -194,21 +205,30 @@ impl HostOpen {
             HostWay::ListenUdp => cfg!(all(feature = "link-udp", feature = "udp-listen")),
             HostWay::Group => cfg!(feature = "multicast-transport"),
             HostWay::ListenTls => cfg!(feature = "link-tls-psk"),
-        }) && (!self.stated || cfg!(feature = "link-tasks"))
+        }) && match self.stated {
+            Stated::Nothing => true,
+            Stated::Links => cfg!(feature = "link-tasks"),
+            Stated::Protection => cfg!(feature = "config-e2e"),
+        }
     }
 
     fn name(self) -> &'static str {
         match (self.way, self.stated) {
-            (HostWay::ListenTcp, false) => "z_open/listen-tcp",
-            (HostWay::ListenTcp, true) => "z_open/listen-tcp/stated",
-            (HostWay::DialTcp, false) => "z_open/dial-tcp",
-            (HostWay::DialTcp, true) => "z_open/dial-tcp/stated",
-            (HostWay::ListenUdp, false) => "z_open/listen-udp",
-            (HostWay::ListenUdp, true) => "z_open/listen-udp/stated",
-            (HostWay::Group, false) => "z_open/group",
-            (HostWay::Group, true) => "z_open/group/stated",
-            (HostWay::ListenTls, false) => "z_open/listen-tls",
-            (HostWay::ListenTls, true) => "z_open/listen-tls/stated",
+            (HostWay::ListenTcp, Stated::Nothing) => "z_open/listen-tcp",
+            (HostWay::ListenTcp, Stated::Links) => "z_open/listen-tcp/stated",
+            (HostWay::ListenTcp, Stated::Protection) => "z_open/listen-tcp/protected",
+            (HostWay::DialTcp, Stated::Nothing) => "z_open/dial-tcp",
+            (HostWay::DialTcp, Stated::Links) => "z_open/dial-tcp/stated",
+            (HostWay::DialTcp, Stated::Protection) => "z_open/dial-tcp/protected",
+            (HostWay::ListenUdp, Stated::Nothing) => "z_open/listen-udp",
+            (HostWay::ListenUdp, Stated::Links) => "z_open/listen-udp/stated",
+            (HostWay::ListenUdp, Stated::Protection) => "z_open/listen-udp/protected",
+            (HostWay::Group, Stated::Nothing) => "z_open/group",
+            (HostWay::Group, Stated::Links) => "z_open/group/stated",
+            (HostWay::Group, Stated::Protection) => "z_open/group/protected",
+            (HostWay::ListenTls, Stated::Nothing) => "z_open/listen-tls",
+            (HostWay::ListenTls, Stated::Links) => "z_open/listen-tls/stated",
+            (HostWay::ListenTls, Stated::Protection) => "z_open/listen-tls/protected",
         }
     }
 
@@ -244,8 +264,10 @@ impl HostOpen {
                 Z_OK
             );
         }
-        if self.stated {
-            state_all(&mut cfg, &endpoint);
+        match self.stated {
+            Stated::Nothing => {}
+            Stated::Links => state_all(&mut cfg, &endpoint),
+            Stated::Protection => state_protection(&mut cfg),
         }
         cfg
     }
@@ -306,6 +328,42 @@ unsafe fn state_all(cfg: &mut z_owned_config_t, endpoint: &CStr) {
 #[cfg(all(feature = "link-tcp", not(feature = "link-tasks")))]
 unsafe fn state_all(_cfg: &mut z_owned_config_t, _endpoint: &CStr) {}
 
+/// State in `cfg` a catalog of two protected messages, one the node sends and one it receives and
+/// supervises, so its open makes every table a protected node has.
+#[cfg(all(feature = "link-tcp", feature = "config-e2e"))]
+unsafe fn state_protection(cfg: &mut z_owned_config_t) {
+    let document = c"{ zext: { e2e: { node: 'here', catalog: {
+        nodes: [{name: 'here'}, {name: 'there'}],
+        e2e_profiles: {
+          ev: {name: 'ev',
+               fields: [{name: 'crc', bytes: 1}, {name: 'counter', bytes: 1},
+                        {name: 'length', bytes: 1}],
+               crc: {field: 'crc', width: 8, poly: '0x2F', init: '0xFF', refin: false,
+                     refout: false, xorout: '0x00', cover: ['counter', 'length', '@payload']},
+               length: {field: 'length', counts: 'frame'},
+               counter: {field: 'counter', max_gap: 2, timeout_ms: 50},
+               frame: {max_bytes: 16}},
+        },
+        messages: [
+          {key_expr: 'demo/e2e/sent', id: 1, publishers: ['here'], subscribers: ['there'],
+           protection: {profile: 'ev', values: {}}},
+          {key_expr: 'demo/e2e/heard', id: 2, publishers: ['there'], subscribers: ['here'],
+           period_ms: 1000, protection: {profile: 'ev', values: {}}, supervision: {factor: 3}},
+        ],
+    } } } }";
+    assert_eq!(
+        wz_capi_pico::config_policy::zext_config_apply_document(
+            z_config_loan_mut(cfg),
+            document.as_ptr()
+        ),
+        Z_OK
+    );
+}
+
+/// No build without the member asks it (`HostOpen::is_built`).
+#[cfg(all(feature = "link-tcp", not(feature = "config-e2e")))]
+unsafe fn state_protection(_cfg: &mut z_owned_config_t) {}
+
 impl Call {
     const ALL: [Call; 6] = [
         Call::Open,
@@ -319,6 +377,12 @@ impl Call {
     /// Whether the call runs on a session already open, so takes what the open reserved.
     fn after_open(self) -> bool {
         !matches!(self, Call::Open | Call::OpenHost(_))
+    }
+
+    /// Whether no failed allocation of the call may end the process, in a heap build too: the open
+    /// of a node whose messages are protected, whose program is told that memory ran out.
+    fn answers_every_refusal(self) -> bool {
+        matches!(self, Call::OpenHost(open) if open.stated == Stated::Protection)
     }
 
     fn name(self) -> &'static str {
@@ -579,7 +643,7 @@ fn run_host_open(open: HostOpen, point: Option<Point>) {
         let mut listener = (open.way == HostWay::DialTcp).then(|| {
             let listens = HostOpen {
                 way: HostWay::ListenTcp,
-                stated: false,
+                stated: Stated::Nothing,
             };
             let mut cfg = listens.config(port);
             let mut session: z_owned_session_t = std::mem::zeroed();
@@ -995,7 +1059,7 @@ impl Tally {
         let mut broke = Vec::new();
         match outcome {
             Outcome::Broken(why) => broke.push(why),
-            Outcome::EndedInTheHandler if MEMORY_TAKEN_AT_OPEN => {
+            Outcome::EndedInTheHandler if MEMORY_TAKEN_AT_OPEN || call.answers_every_refusal() => {
                 broke.push("the process ended in the allocation-failure handler".to_owned());
             }
             Outcome::EndedInTheHandler => {
@@ -1746,7 +1810,10 @@ fn z_open_meets_a_failed_allocation_at_every_point_of_its_call() {
 }
 
 /// Every open the host's sockets are made in: a stream and a datagram listener, a dial, a group,
-/// each plain and with all a config states of its links.
+/// each plain and with all a config states of its links, and a listener and a dial of a node whose
+/// messages are protected end to end. Each refused open answers a named error or ends in the
+/// handler the sweep reports, leaves nothing past what a first open keeps, and the open after it
+/// opens.
 #[test]
 #[ignore = "a run of a process per failing allocation; Layer S runs via --ignored"]
 #[cfg(feature = "link-tcp")]

@@ -337,7 +337,12 @@ fn a_tls_link_of_a_pre_shared_key_carries_a_put() {
 fn a_tls_link_that_takes_tls12_meets_one_of_tls13_alone() {
     let default = psk_material(b"0123456789abcdef0123456789abcdef");
     let wider = {
-        let mut psk = default.psk.get().expect("a key").clone();
+        let mut psk = default
+            .psk
+            .get()
+            .expect("a key")
+            .try_clone()
+            .expect("the heap has room");
         psk.takes_tls12 = true;
         CapiTlsConfig {
             psk: wz_platform::tls_material::PskMaterial::of(psk),
@@ -358,7 +363,12 @@ fn a_tls_link_that_takes_tls12_meets_one_of_tls13_alone() {
 fn a_link_that_takes_tls12_is_refused_where_the_build_has_none() {
     let made = |takes_tls12| {
         let material = psk_material(b"0123456789abcdef0123456789abcdef");
-        let mut psk = material.psk.get().expect("a key").clone();
+        let mut psk = material
+            .psk
+            .get()
+            .expect("a key")
+            .try_clone()
+            .expect("the heap has room");
         psk.takes_tls12 = takes_tls12;
         let material = CapiTlsConfig {
             psk: wz_platform::tls_material::PskMaterial::of(psk),
@@ -556,8 +566,8 @@ fn a_channel_is_whole_or_refused_at_each_allocation_refused_alone() {
     };
     let of_endpoints = |tls: CapiTlsConfig| SessionTls {
         endpoints: vec![
-            own(TlsRole::Dial, tls.clone()),
-            own(TlsRole::Listen, tls.clone()),
+            own(TlsRole::Dial, tls.try_clone().expect("the heap has room")),
+            own(TlsRole::Listen, tls),
         ],
         ..SessionTls::default()
     };
@@ -629,7 +639,7 @@ fn a_found_nodes_dial_is_refused_alone() {
     let to = port.local_addr().expect("its address");
     let dialled = |session: &CapiTlsConfig, dial| {
         let tls = SessionTls {
-            session: session.clone(),
+            session: session.try_clone().expect("the heap has room"),
             dial,
             ..SessionTls::default()
         };

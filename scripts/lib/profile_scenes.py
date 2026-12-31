@@ -42,7 +42,7 @@ SCENES = ROOT / "deploy" / "profiles" / "scenes.toml"
 BENCH = ROOT / "scripts" / "host-bench"
 PROGRAM = BENCH / "profile_scene.c"
 #: The performance tables, each of which names its cells by row.
-CEILINGS = "pico_perf_ceiling*.json"
+CEILINGS = "deploy/pico_perf_ceiling*.json"
 TRANSPORTS = ("tcp", "multicast")
 #: The operations whose scenes carry no payload.
 UNSIZED = ("declare", "token", "open")
@@ -154,7 +154,7 @@ def program_findings(source: str) -> list[str]:
 
 def check() -> int:
     source = PROGRAM.read_text("utf-8")
-    ceilings = {path.name: path.read_text("utf-8") for path in sorted((ROOT / "deploy").glob(CEILINGS))}
+    ceilings = {path.name: path.read_text("utf-8") for path in sorted(ROOT.glob(CEILINGS))}
     scenes = read_scenes(SCENES.read_text("utf-8"))
     found = [*program_findings(source), *findings(scenes, program_operations(source), measured_sizes(ceilings))]
     for line in found:

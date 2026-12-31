@@ -179,26 +179,22 @@ at its reading, any other scaled from the tier sharing the most keys with it, by
 ratio over those keys (`--same-tier`: the tier's own readings alone, for a count of shards). The fold keeps every key and, of two values, the
 larger, which is the later reading: as with the names, order and repetition do not change it.
 
-## The census's jobs
+## The jobs of a sharded lane
 
-The census of Layer C1cn runs as one hosted job a shard, each dealt its units by measured cost
-(`census_shard_plan --units`), and how many there are is derived, never chosen:
-`deploy/test-sets/shards/C1cn.txt` holds the count, `"hosted-ubuntu22" = "<jobs>"`, and
-the landing queue writes it again (`COUNT_RUN`, the action `census-shards` of bx.toml) after the records
-are filed, in the same landing. The count
-is the least whose heaviest job, dealt as the jobs deal the units of the crates the legs and the record name,
-fits what a job holds (`CENSUS_BUDGET`); a unit no run has timed is planned at the largest of its
-kind, so a record that some units never reached does not give a count that leaves them unreached
-again. A count in force is kept while it lies between the least that fits the budget and the
-least that fits `CENSUS_SHRINK` of it, so a reading's jitter does not move it. The workflow states
-no count: its plan job reads the file of the commit it judges (`--census-shards --list --rev REV`,
-the shards as a JSON list) and the census job takes its matrix from that output and its
-`WZ_CENSUS_SHARDS` from its own rows (`strategy.job-total`), so a change that moves the count moves
-the file alone, which the landing queue derives on every candidate that moves the legs, the crate rows
-or a record. `--check` holds the file to that rule and the workflow's census job to that form and to
-the timeout the budget is of. A commit is asked it only of a count it writes itself (`--check --tree :`):
-until 2026-12-24 a commit that added a leg had to state the count too, which a lane may not write, and the
-queue ran the action for pending files alone.
+A lane too long for one hosted job runs as a job a shard, each dealt its pieces by measured cost, and how many
+there are is derived, never chosen: `deploy/test-sets/shards/<lane>.txt` holds the count,
+`"hosted-ubuntu22" = "<jobs>"`, and the landing queue writes it again (`COUNT_RUN`, the action `lane-shards` of
+bx.toml) after the records are filed, in the same landing. The count is the least whose heaviest job, dealt as the
+shards deal, carries no more than a job holds (`lane_times.jobs`): the lane's shards say it of the deal they make
+(`lane_times.plan_lines`), and the census's is asked of the units of the crates the legs and the record name. A
+count in force is kept while it is no more than the least that fits a tighter share, so a reading's jitter does not
+move it. `COUNTED` names the lanes. The workflow states no count: its
+plan job reads the file of the commit it judges (`--shards LANE --list --rev REV`, the shards as a JSON list), and
+the lane's job takes its matrix from that output and its `<stem>_SHARDS` from its own rows
+(`strategy.job-total`), so a change that moves the count moves the file alone, which the landing queue derives on
+every candidate that moves the legs, the crate rows or a record. `--check` holds the files to that rule and the workflows'
+jobs to that form and to the timeout the count is of. A commit is asked it only of a count it writes
+itself (`--check --tree :`), since a lane may not write one.
 
 Usage:
     test_sets.py --pend --log FILE [--log FILE...] --pending DIR
@@ -208,7 +204,7 @@ Usage:
     test_sets.py --carry --base REV [--ahead REV]...
     test_sets.py --pend-kept REV [--pending DIR]
     test_sets.py --timed LAYER --tier TIER [--same-tier]
-    test_sets.py --census-shards [--write | --list [--rev REV]]
+    test_sets.py --shards [LANE] [--write | --list [--rev REV]]
     test_sets.py --bootstrap LAYER [--plan]
     test_sets.py --run -- cargo test -p PACKAGE [CARGO WORDS] FILTER...
     test_sets.py --check [--tree :]
@@ -242,6 +238,7 @@ import row_table  # noqa: E402
 from test_legs import (CLOSED, RAN, SEP, _without_filters, binaries, binary_key, escape, leg_argv,  # noqa: E402
                        listed, package_of, ran_lines, read_legs, row_key, rows_digest)
 import census_shard_plan  # noqa: E402  (the deal a census job plans its units by)
+import lane_times  # noqa: E402  (what a sharded lane says of its time, and the count of jobs that gives)
 import runci_sandbox  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -260,7 +257,7 @@ REMOVED_HEADER = ("# A test a layer's record names and its legs no longer list: 
                   "# \"<layer> :: <package>|<target>|<test path>\" = \"<why it went>\"",
                   "# (scripts/lib/test_sets.py, close).")
 GONE_DIR = "gone"
-TIMED = "test-sets timed"
+TIMED = lane_times.TIMED
 # What a leg of a layer took, the latest reading a key: a row "<key>" = "<stamp> <seconds>", the
 # stamp ISO 8601 UTC to the second, so the larger value of two is the later reading.
 TIMES_DIR = RECORD_DIR / "times"
@@ -1111,52 +1108,83 @@ def weights(records: pathlib.Path, layer: str, tier: str, same_tier: bool = Fals
 
 def timed_report(records: pathlib.Path, layer: str, tier: str,
                  same_tier: bool = False) -> tuple[str, str]:
-    """`--timed`: a line a key, `<key> <whole seconds, rounded up>`, in key order (`weights`),
+    """`--timed`: a line a piece, `<key> <whole seconds, rounded up>`, in key order (`weights`),
     and a line for each ratio it scaled by, for stderr."""
     by_tier = timed(records, layer)
     rows = weights(records, layer, tier, same_tier, by_tier)
     said = "" if same_tier else "".join(
         f"test-sets: {layer}: {other} scaled to {tier} by {r:.3f} over {n} shared key(s)\n"
         for other, (r, n) in sorted(ratios(by_tier, tier).items()))
-    return "".join(f"{key} {math.ceil(seconds)}\n" for key, seconds in sorted(rows.items())), said
+    return "".join(f"{key} {math.ceil(seconds)}\n" for key, seconds in sorted(rows.items())
+                   if not key.startswith(lane_times.PLAN)), said
 
 
 # ---------------------------------------------------------------------------
-# the count of the census's jobs
+# the count of a sharded lane's jobs
 # ---------------------------------------------------------------------------
 
-#: The census whose count of jobs is derived: its layer, the tier its jobs run on (`hosted-$ImageOS`
-#: of the job's `runs-on: ubuntu-22.04`), the table of its legs and the crate rows it is weighed
-#: over (`census_weights` in nondefault-tests-census.sh).
-CENSUS_LAYER = "C1cn"
-CENSUS_TIER = "hosted-ubuntu22"
+
+class Counted(NamedTuple):
+    """A lane whose count of hosted jobs is derived from its record of times (`lane_times.jobs`): the stem of the
+    variables its shards are named by (`<stem>_SHARDS`, `<stem>_SHARD`), and the output of the plan job its matrix
+    reads. What a job of it may take is `lane_times.BUDGETS`'."""
+    lane: str
+    stem: str
+    output: str
+
+    @property
+    def budget(self) -> lane_times.Budget:
+        return lane_times.BUDGETS[self.lane]
+
+    @property
+    def path(self) -> str:
+        return f"{_SHARDS_DIR}{self.lane}.txt"
+
+    @property
+    def times(self) -> str:
+        return f"deploy/test-sets/times/{self.lane}.txt"
+
+    @property
+    def matrix(self) -> str:
+        return "${{ fromJSON(needs.plan.outputs.%s) }}" % self.output
+
+    @property
+    def list_call(self) -> str:
+        """What the plan job's step runs to write that output."""
+        return f"scripts/lib/test_sets.py --shards {self.lane} --list"
+
+
+_SHARDS_DIR = "deploy/test-sets/shards/"
+CENSUS_LANE = "C1cn"
+#: The lanes whose jobs are counted.
+COUNTED = (
+    Counted("C1bf", "WZ_ALLFEAT", "allfeat_shards"),
+    Counted("C1bnl", "WZ_LEGS", "legs_shards"),
+    Counted("C1bzr", "WZ_DOCS", "docs_shards"),
+    Counted(CENSUS_LANE, "WZ_CENSUS", "census_shards"),
+    Counted("Vmiri", "WZ_VMIRI", "miri_shards"),
+)
+
+
+def counted_lane(name: str) -> Counted:
+    return next(lane for lane in COUNTED if lane.lane == name)
+
+
+#: The tier those jobs run on: `hosted-$ImageOS` of their `runs-on: ubuntu-22.04`.
+SHARD_TIER = "hosted-ubuntu22"
+#: The table of the legs and the crate rows the census is weighed over (`census_weights` in
+#: nondefault-tests-census.sh).
 LEGS_TABLE = "scripts/lib/nondefault_test_legs.toml"
 CENSUS_WEIGHTS = "scripts/lib/c1cn_census_weights.tsv"
-#: What one census job holds: its timeout, less its own steps before the census lists anything (up
-#: to 391 s in run 48848967821), on a runner a third slower than the one the record measured.
-CENSUS_JOB_SECONDS = 1800
-CENSUS_SETUP_SECONDS = 400
-CENSUS_BUDGET = (CENSUS_JOB_SECONDS - CENSUS_SETUP_SECONDS) * 3 / 4
-#: A count in force is kept while it is no more than the least count that fits this share of the
-#: budget, so a reading's jitter does not move the count, and with it the workflow, at each filing.
-CENSUS_SHRINK = 0.85
-SHARDS_DIR = RECORD_DIR / "shards"
-SHARDS_HEADER = ("# How many jobs the census of a layer runs on a tier: \"<tier>\" = \"<jobs>\"",
-                 "# (scripts/lib/test_sets.py, \"The census's jobs\"). Written by the landing queue's",
-                 "# test-sets action; the workflow's plan job reads it for the census job's matrix.")
-_SHARDS_FILE = f"deploy/test-sets/shards/{CENSUS_LAYER}.txt"
-SHARDS_FILE = _SHARDS_FILE
-#: The census job's form: its matrix is the plan job's output `CENSUS_OUTPUT`, which the plan job's
-#: step writes with `CENSUS_LIST_CALL` from the commit it judges, and its count is its own rows'.
-CENSUS_OUTPUT = "census_shards"
-#: The command of the landing's action that writes the count.
-COUNT_RUN = "python3 -I scripts/lib/test_sets.py --census-shards --write"
-CENSUS_LIST_CALL = "scripts/lib/test_sets.py --census-shards --list"
-CENSUS_MATRIX = "${{ fromJSON(needs.plan.outputs.%s) }}" % CENSUS_OUTPUT
-CENSUS_COUNT = "${{ strategy.job-total }}"
+SHARDS_HEADER = ("# How many jobs a sharded lane runs as on a tier: \"<tier>\" = \"<jobs>\"",
+                 "# (scripts/lib/test_sets.py, \"The jobs of a sharded lane\"). Written by the landing queue's",
+                 "# lane-shards action; the workflow's plan job reads it for the matrix of the lane's job.")
+#: How many jobs a matrix has, as GitHub puts it in: the count its shards are given.
+JOB_TOTAL = "${{ strategy.job-total }}"
+#: The command of the landing's action that writes the counts.
+COUNT_RUN = "python3 -I scripts/lib/test_sets.py --shards --write"
 _WORKFLOWS = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$")
 _JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
-_CENSUS_COUNT = re.compile(r'^\s+WZ_CENSUS_SHARDS:\s*(.*?)\s*$')
 _SHARD_LIST = re.compile(r"^\s+shard:\s*(.*?)\s*$")
 
 
@@ -1164,7 +1192,7 @@ def census_units(legs_text: str, weights_text: str, timed_rows: dict[str, str]
                  ) -> tuple[list[tuple[str, str, list[str]]], dict[str, int]]:
     """The census's units and the weights a census job deals them by, as nondefault-tests-census.sh
     lists them (`census_units`) and weighs them (`census_weights`): a population a crate, each at
-    its time on CENSUS_TIER, rounded up, before the crate rows. The times of the legs, which the
+    its time on SHARD_TIER, rounded up, before the crate rows. The times of the legs, which the
     record holds from when the census listed them itself, are read by none of the two. The crates are
     those the legs, the record's populations and the crate rows name: the members are cargo's to say,
     and the one way a member is missed here is a crate with a non-default feature that none of the
@@ -1172,7 +1200,7 @@ def census_units(legs_text: str, weights_text: str, timed_rows: dict[str, str]
     crate_rows = census_shard_plan.read_weights(weights_text)
     population = census_shard_plan.POPULATION
     seconds = {key: math.ceil(value) for key, value in
-               weights(RECORD_DIR, CENSUS_LAYER, CENSUS_TIER, by_tier=tiers_of(timed_rows)).items()
+               weights(RECORD_DIR, CENSUS_LANE, SHARD_TIER, by_tier=tiers_of(timed_rows)).items()
                if key.endswith(population)}
     crates = ({leg.package for leg in row_table.legs(row_table.parse(legs_text))}
               | {key[:-len(population)] for key in seconds}
@@ -1180,42 +1208,14 @@ def census_units(legs_text: str, weights_text: str, timed_rows: dict[str, str]
     return [(f"pop-{crate}", crate, [f"{crate}{population}"]) for crate in sorted(crates)], {**crate_rows, **seconds}
 
 
-def census_count(units: list[tuple[str, str, list[str]]], rows: dict[str, int],
-                 held: int | None) -> tuple[int, float]:
-    """How many jobs the census runs, and the seconds its heaviest job is planned at, dealt as the
-    jobs deal (`census_shard_plan.plan_units`). The least count whose heaviest job fits a budget
-    is `least` of it, and when one unit alone is past the budget, the least that gives that unit a
-    job of its own, the most a count can do for it. `held`, the count in force, is kept while it
-    is no fewer than the least for CENSUS_BUDGET and no more than the least for CENSUS_SHRINK of
-    it; any other count gives way to the least for CENSUS_BUDGET."""
-    if not units:
-        return 1, 0.0
-    cost = census_shard_plan.unit_costs(units, rows, [])
-    alone = max(cost.values())
-
-    def heaviest(count: int) -> float:
-        return max(sum(cost[name] for name in part)
-                   for part in census_shard_plan.plan_units(units, rows, count, []))
-
-    def least(budget: float) -> int:
-        # No job of `count` carries less than their mean, so no count below this one fits.
-        count = max(1, math.ceil(sum(cost.values()) / max(budget, alone)))
-        while heaviest(count) > max(budget, alone):
-            count += 1
-        return count
-
-    fits = least(CENSUS_BUDGET)
-    count = held if held and fits <= held <= least(CENSUS_SHRINK * CENSUS_BUDGET) else fits
-    return count, heaviest(count)
-
-
-def census_jobs(path: str, text: str) -> list[tuple[str, str, int | None, str | None, int]]:
-    """The jobs of a workflow that state a census count: (job, its `WZ_CENSUS_SHARDS` as written,
+def shard_jobs(path: str, text: str, stem: str) -> list[tuple[str, str, int | None, str | None, int]]:
+    """The jobs of a workflow that state a lane's count of shards: (job, its `<stem>_SHARDS` as written,
     its `timeout-minutes`, its matrix's `shard` as written, its first line), read from the text."""
     lines = text.split("\n")
+    count = re.compile(rf"^\s+{stem}_SHARDS:\s*(.*?)\s*$")
     out = []
     for number, line in enumerate(lines):
-        stated = _CENSUS_COUNT.match(line)
+        stated = count.match(line)
         if not stated:
             continue
         start = next((n for n in range(number, -1, -1) if _JOB.match(lines[n])), 0)
@@ -1230,22 +1230,22 @@ def census_jobs(path: str, text: str) -> list[tuple[str, str, int | None, str | 
     return out
 
 
-def stated_census_count(text: str) -> int | None:
-    """The count the shards file `text` states, or None when it is not in its form: one row,
-    `"<CENSUS_TIER>" = "<jobs>"`, a count of at least one."""
+def stated_count(text: str) -> int | None:
+    """The count a shards file `text` states, or None when it is not in its form: one row,
+    `"<SHARD_TIER>" = "<jobs>"`, a count of at least one."""
     try:
         table = row_table.parse(text)
     except ValueError:
         return None
-    stated = table.values().get(CENSUS_TIER, "")
-    if [row.key for row in table.rows] != [CENSUS_TIER] or not stated.isdigit() or not stated.isascii():
+    stated = table.values().get(SHARD_TIER, "")
+    if [row.key for row in table.rows] != [SHARD_TIER] or not stated.isdigit() or not stated.isascii():
         return None
     return int(stated) if int(stated) >= 1 else None
 
 
-def census_rows(text: str) -> list[int] | None:
-    """The shards the census job's matrix takes from the shards file `text`: 0 to its count less one."""
-    count = stated_census_count(text)
+def shard_rows(text: str) -> list[int] | None:
+    """The shards a lane's matrix takes from its shards file `text`: 0 to its count less one."""
+    count = stated_count(text)
     return None if count is None else list(range(count))
 
 
@@ -1255,116 +1255,152 @@ def git_show(root: pathlib.Path, rev: str, rel: str) -> tuple[str | None, str]:
     return (shown.stdout if shown.returncode == 0 else None), shown.stderr.strip()
 
 
-def census_rows_at(root: pathlib.Path, rev: str | None,
-                   show: Callable[[pathlib.Path, str, str], tuple[str | None, str]]) -> list[int] | str:
-    """`census_rows` of the shards file of commit `rev`, read by `show` (`git_show`), or of the
-    checkout's file for None, or why it cannot be read."""
-    if rev is None:
-        path = root / _SHARDS_FILE
-        if not path.is_file():
-            return f"{_SHARDS_FILE} is not there"
+def git_holds(root: pathlib.Path, rev: str, rel: str) -> bool | None:
+    """Whether commit `rev` holds the file `rel`; None where git cannot read the commit."""
+    listed = subprocess.run(["git", "ls-tree", "--name-only", rev, "--", rel], cwd=root, capture_output=True,
+                            text=True, check=False)
+    return bool(listed.stdout.strip()) if listed.returncode == 0 else None
+
+
+def shard_rows_at(root: pathlib.Path, lane: Counted, rev: str | None,
+                  show: Callable[[pathlib.Path, str, str], tuple[str | None, str]] = git_show,
+                  holds: Callable[[pathlib.Path, str, str], bool | None] = git_holds) -> list[int] | str:
+    """`shard_rows` of the lane's shards file of commit `rev`, read by `show`, or of the checkout's for None, or
+    why it cannot be read. A commit from before the lane was counted holds no file (`holds`), and its shards are
+    the checkout's: a count decides how many jobs share the pieces, never which run."""
+    path = root / lane.path
+    where = lane.path
+    if rev is not None and holds(root, rev, lane.path) is not False:
+        text, why = show(root, rev, lane.path)
+        where = f"{lane.path} of {rev}"
+        if text is None:
+            return f"{where} does not read: {why}"
+    elif path.is_file():
         text = path.read_text(encoding="utf-8")
     else:
-        text, why = show(root, rev, _SHARDS_FILE)
-        if text is None:
-            return f"{_SHARDS_FILE} of {rev} does not read: {why}"
-    rows = census_rows(text)
-    return rows if rows is not None else f"{_SHARDS_FILE}: its one row is not \"{CENSUS_TIER}\" = \"<jobs>\""
+        return f"{lane.path} is not there"
+    rows = shard_rows(text)
+    return rows if rows is not None else f"{where}: its one row is not \"{SHARD_TIER}\" = \"<jobs>\""
 
 
-def census_shards_of(files: dict[str, str]) -> tuple[int, float, int] | str:
-    """(the count derived, its heaviest job's seconds, the number of units) from the texts `files`
-    holds, held to the count the shards file states; or why it cannot be derived."""
-    for rel in (LEGS_TABLE, CENSUS_WEIGHTS):
-        if rel not in files:
-            return f"{rel} is not there to derive the census's count from"
-    held = stated_census_count(files[_SHARDS_FILE]) if _SHARDS_FILE in files else None
-    timed_rows = fold_times(*(times_rows(text) for rel, text in sorted(files.items())
-                              if rel == f"deploy/test-sets/times/{CENSUS_LAYER}.txt"
-                              or (rel.startswith(f"deploy/test-sets/pending/times/{CENSUS_LAYER}.")
-                                  and rel.endswith(".txt"))))
-    try:
-        units, rows = census_units(files[LEGS_TABLE], files[CENSUS_WEIGHTS], timed_rows)
-    except ValueError as err:
-        return f"the census's units do not read: {err}"
-    count, heaviest = census_count(units, rows, held)
-    return count, heaviest, len(units)
+def lane_times_rows(files: dict[str, str], lane: Counted) -> dict[str, str]:
+    """The lane's rows of times `files` holds, its record's and its pending files' folded."""
+    pending = f"deploy/test-sets/pending/times/{lane.lane}."
+    return fold_times(*(times_rows(text) for rel, text in sorted(files.items())
+                        if rel == lane.times or (rel.startswith(pending) and rel.endswith(".txt"))))
+
+
+def lane_count(files: dict[str, str], lane: Counted) -> int | str | None:
+    """The count of the lane's jobs, from the texts `files` holds, held to the count its shards file states
+    (`lane_times.kept`); why no count fits it; or None where no run on the tier has said one, and the count its
+    shards file states is the one it starts from. The census's units are the tree's to say, so its count moves with the
+    change that adds one. Any other lane's pieces are listed by a program that asks cargo, so its shards say how many
+    jobs the deal they make takes (`lane_times.plan_lines`)."""
+    rows = lane_times_rows(files, lane)
+    if lane.lane == CENSUS_LANE:
+        for rel in (LEGS_TABLE, CENSUS_WEIGHTS):
+            if rel not in files:
+                return f"{rel} is not there to derive the census's count from"
+        try:
+            units, seconds = census_units(files[LEGS_TABLE], files[CENSUS_WEIGHTS], rows)
+        except ValueError as err:
+            return f"the census's units do not read: {err}"
+        cost = census_shard_plan.unit_costs(units, seconds, [])
+        fits, roomy = (lane_times.jobs(list(cost.values()), lambda count: census_shard_plan.heaviest(cost, count),
+                                       lane.budget.holds * share) or 0 for share in (1, lane_times.SHRINK))
+    else:
+        said = [rows.get(f"{SHARD_TIER}/{key}", "").partition(" ")[2] for key in (lane_times.JOBS, lane_times.ROOMY)]
+        if not all(said):
+            return None
+        fits, roomy = (int(float(value)) for value in said)
+    if not fits:
+        return (f"a piece of the lane is past the {lane.budget.holds:.0f} s a job of it holds, and no count of jobs fits "
+                "it: cut the piece")
+    return lane_times.kept(fits, roomy, stated_count(files[lane.path]) if lane.path in files else None)
 
 
 def render_shards(count: int) -> str:
-    return row_table.render(row_table.Table(SHARDS_HEADER, (row_table.Row(CENSUS_TIER, str(count)),)))
+    return row_table.render(row_table.Table(SHARDS_HEADER, (row_table.Row(SHARD_TIER, str(count)),)))
 
 
-def census_shard_findings(files: dict[str, str], owed: bool = False) -> list[str]:
-    """The census's count of jobs: the shards file states the count its derivation keeps
-    (`census_count`, held to the count it states), and the one workflow job that states a census
-    count takes its shards from the plan job's reading of that file and its count from its own
-    rows, and has the timeout the budget is of. `owed` says the queue writes the count again before
-    anything reads it, so one the legs have moved past is no finding."""
+def shard_findings(files: dict[str, str], lane: Counted, owed: bool = False) -> list[str]:
+    """The lane's count of jobs: its shards file states the count its record gives (`lane_count`), and the one
+    workflow job that states a count of its shards takes them from the plan job's reading of that file and the
+    count from its own rows, and has the timeout the count is of. `owed` says the queue writes the count again
+    before anything reads it, so one the record has moved past is no finding."""
     jobs = [(rel, *job) for rel in sorted(files) if _WORKFLOWS.match(rel)
-            for job in census_jobs(rel, files[rel])]
-    if _SHARDS_FILE not in files and not jobs:
+            for job in shard_jobs(rel, files[rel], lane.stem)]
+    if lane.path not in files and not jobs:
         return []
-    write = "run `python3 scripts/lib/test_sets.py --census-shards --write`"
-    if _SHARDS_FILE not in files:
-        return [f"{jobs[0][0]}:{jobs[0][5]}: the census job {jobs[0][1]} states a count of shards and "
-                f"{_SHARDS_FILE} derives none: {write}"]
-    findings = []
-    count = stated_census_count(files[_SHARDS_FILE])
+    write = "run `python3 scripts/lib/test_sets.py --shards --write`"
+    if lane.path not in files:
+        return [f"{jobs[0][0]}:{jobs[0][5]}: the job {jobs[0][1]} states a count of shards of {lane.lane} and "
+                f"{lane.path} derives none: {write}"]
+    count = stated_count(files[lane.path])
     if count is None:
-        return [f"{_SHARDS_FILE}: its one row is \"{CENSUS_TIER}\" = \"<jobs>\", a count of at least one: "
-                f"{write}"]
-    derived = census_shards_of(files)
+        return [f"{lane.path}: its one row is \"{SHARD_TIER}\" = \"<jobs>\", a count of at least one: {write}"]
+    findings = []
+    derived = lane_count(files, lane)
     if isinstance(derived, str):
-        findings.append(f"{_SHARDS_FILE}: {derived}")
-    else:
-        want, heaviest, units = derived
-        if want != count and not owed:
-            findings.append(f"{_SHARDS_FILE}: states {count} census job(s), and the record and the legs "
-                            f"derive {want}, the heaviest planned at {heaviest:.0f} s of the "
-                            f"{CENSUS_BUDGET:.0f} s a job holds ({units} units): {write}")
-        if heaviest > CENSUS_BUDGET:
-            findings.append(f"{_SHARDS_FILE}: a census unit alone is planned at {heaviest:.0f} s, past the "
-                            f"{CENSUS_BUDGET:.0f} s a job holds, and no count of jobs fits it: split its legs")
+        findings.append(f"{lane.path}: {derived}")
+    elif derived is not None and derived != count and not owed:
+        findings.append(f"{lane.path}: states {count} job(s), and the record gives {derived}, "
+                        f"{lane.budget.holds:.0f} s of pieces to a job: {write}")
     if len(jobs) != 1:
-        findings.append(f"{len(jobs)} workflow job(s) state a census count (WZ_CENSUS_SHARDS), and "
-                        f"{_SHARDS_FILE} is the count of one")
+        findings.append(f"{len(jobs)} workflow job(s) state a count of {lane.lane}'s shards ({lane.stem}_SHARDS), and "
+                        f"{lane.path} is the count of one")
     for rel, job, shards, minutes, listed, line in jobs:
-        where = f"{rel}:{line}: the census job {job}"
+        where = f"{rel}:{line}: the job {job}"
         # A count or a list written in the workflow is a second copy of the file's, which two
-        # changes of the legs each move, and then neither merges.
-        if shards != CENSUS_COUNT:
-            findings.append(f"{where} states WZ_CENSUS_SHARDS {shards!r}, not {CENSUS_COUNT}: the count is "
-                            f"its own rows', which the plan job reads from {_SHARDS_FILE}")
-        if listed != CENSUS_MATRIX:
+        # changes that move the count each move, and then neither merges.
+        if shards != JOB_TOTAL:
+            findings.append(f"{where} states {lane.stem}_SHARDS {shards!r}, not {JOB_TOTAL}: the count is "
+                            f"its own rows', which the plan job reads from {lane.path}")
+        if listed != lane.matrix:
             shown = "no shards" if listed is None else f"its shards as {listed}"
-            findings.append(f"{where} lists {shown}, not {CENSUS_MATRIX}: the plan job's reading of "
-                            f"{_SHARDS_FILE} ({CENSUS_LIST_CALL})")
-        if minutes is None or minutes * 60 != CENSUS_JOB_SECONDS:
+            findings.append(f"{where} lists {shown}, not {lane.matrix}: the plan job's reading of "
+                            f"{lane.path} ({lane.list_call})")
+        if minutes is None or minutes * 60 != lane.budget.limit:
             findings.append(f"{where} has timeout-minutes {minutes}, and the count is derived for a job "
-                            f"of {CENSUS_JOB_SECONDS // 60} minutes (CENSUS_JOB_SECONDS)")
+                            f"of {lane.budget.limit // 60} minutes (lane_times.BUDGETS)")
     return findings
 
 
-def census_texts(root: pathlib.Path) -> dict[str, str]:
-    """The files the census's count is derived from, as the checkout at `root` holds them."""
-    paths = [root / LEGS_TABLE, root / CENSUS_WEIGHTS, root / _SHARDS_FILE,
-             root / "deploy" / "test-sets" / "times" / f"{CENSUS_LAYER}.txt",
-             *sorted((root / "deploy" / "test-sets" / "pending" / "times").glob(f"{CENSUS_LAYER}.*.txt"))]
+def shard_texts(root: pathlib.Path) -> dict[str, str]:
+    """The files the counts are derived from, as the checkout at `root` holds them."""
+    pending = root / "deploy" / "test-sets" / "pending" / "times"
+    paths = [root / LEGS_TABLE, root / CENSUS_WEIGHTS]
+    for lane in COUNTED:
+        paths += [root / lane.path, root / lane.times, *sorted(pending.glob(f"{lane.lane}.*.txt"))]
     return {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8") for p in paths if p.is_file()}
 
 
-def write_census_shards(root: pathlib.Path) -> str:
-    """Write the census's count of jobs, derived from the checkout at `root`; what was written."""
-    derived = census_shards_of(census_texts(root))
-    if isinstance(derived, str):
-        raise ValueError(derived)
-    count, heaviest, units = derived
-    target = root / _SHARDS_FILE
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(render_shards(count), encoding="utf-8")
-    return (f"{CENSUS_LAYER}: {count} census job(s) on {CENSUS_TIER}, the heaviest planned at "
-            f"{heaviest:.0f} s of {CENSUS_BUDGET:.0f} s ({units} units)")
+def write_shards(root: pathlib.Path) -> list[str]:
+    """Write each lane's count of jobs, derived from the checkout at `root`; what was written. A lane no count fits
+    keeps the one in force, which `shard_findings` names: a landing that files a time does not wait on it."""
+    files = shard_texts(root)
+    said = []
+    for lane in COUNTED:
+        derived = lane_count(files, lane)
+        if isinstance(derived, str):
+            said.append(f"{lane.lane}: its count stays as it is: {derived}")
+            continue
+        if derived is not None:
+            target = root / lane.path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(render_shards(derived), encoding="utf-8")
+        said.append(count_said(lane, derived))
+    return said
+
+
+#: Why a lane's count is the one it started from.
+UNSAID = f"no run on {SHARD_TIER} has said how many jobs it takes ({lane_times.JOBS})"
+
+
+def count_said(lane: Counted, count: int | None) -> str:
+    if count is None:
+        return f"{lane.lane}: its count stays as it is: {UNSAID}"
+    return f"{lane.lane}: {count} job(s) on {SHARD_TIER}, {lane.budget.holds:.0f} s of pieces to a job"
 
 
 def file_pending(pending: pathlib.Path, records: pathlib.Path) -> tuple[list[str], list[str]]:
@@ -2436,10 +2472,14 @@ def hand_command(form, filters: list[str]) -> str:
                        *(["--features", ",".join(form.features)] if form.features else []), *filters])
 
 
-def run_by_hand(argv: list[str], here: Path, door: Callable[[list[str]], HandRun] = through_the_door,
-                stands: Callable[..., tuple[list[Standing], int]] = standing) -> int:
+def run_by_hand(argv: list[str], here: Path, door: Callable[[list[str]], HandRun] | None = None,
+                stands: Callable[..., tuple[list[Standing], int]] | None = None) -> int:
     """Runs a test command typed by a person through the door of the legs; 0 when it passed there and every filter
-    of it selected a test."""
+    of it selected a test.
+
+    `door` and `stands` are `through_the_door` and `standing` where none are given: named here and by no default,
+    which whoever imports this module reads, and with it the records this module names as a program (lane_digest.py)."""
+    door, stands = door or through_the_door, stands or standing
     package = package_of(argv)
     cargo = next((n for n, w in enumerate(argv) if w == "cargo"), len(argv))
     if package is None or argv[cargo + 1:cargo + 2] != ["test"]:
@@ -2771,17 +2811,17 @@ def batch_texts(wanted: list[str], blob: bytes) -> dict[str, str]:
     return out
 
 
-def shards_owed(root: pathlib.Path, texts: dict[str, str]) -> bool:
-    """Whether the census's count in `texts`, what a commit carries, is a commit's it stands on: the
+def shards_owed(root: pathlib.Path, texts: dict[str, str]) -> frozenset[str]:
+    """The lanes whose count in `texts`, what a commit carries, is a commit's it stands on: the
     landing queue derives the file on the candidate (`COUNT_RUN`), so only a count the commit writes
     itself is judged by it."""
-    held = texts.get(_SHARDS_FILE)
-    return held is not None and any(git_show(root, rev, _SHARDS_FILE)[0] == held for rev in ("HEAD", "MERGE_HEAD"))
+    return frozenset(lane.lane for lane in COUNTED if (held := texts.get(lane.path)) is not None
+                     and any(git_show(root, rev, lane.path)[0] == held for rev in ("HEAD", "MERGE_HEAD")))
 
 
-def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None, owed: bool = False) -> list[str]:
+def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None, owed: frozenset[str] = frozenset()) -> list[str]:
     """The findings over the checked files: `texts` (path -> text) when given, else the checkout's.
-    `owed` is `census_shard_findings`'s.
+    `owed` are the lanes whose count the queue owes (`shards_owed`).
     The test binaries of the workspace are read from git apart (`alike_findings`)."""
     files = worktree_texts(root) if texts is None else texts
     findings = []
@@ -2807,7 +2847,8 @@ def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None, owed: 
         findings += _table_findings("deploy/test-sets/removed.toml",
                                     files["deploy/test-sets/removed.toml"], True)
     findings += unjudged_findings(files)
-    findings += census_shard_findings(files, owed)
+    for lane in COUNTED:
+        findings += shard_findings(files, lane, lane.lane in owed)
     return findings
 
 
@@ -3125,6 +3166,16 @@ def selftest() -> int:
                and said == ("test-sets: C1cn: o scaled to t by 2.000 over 3 shared key(s)\n"
                             "test-sets: C1cn: p scaled to t by 10.000 over 1 shared key(s)\n"),
                (rows, said))
+        # Red if the time a run of legs says is not read, or the plan of its shards does not weigh by what comes back of it.
+        import nondefault_legs  # noqa: PLC0415 -- what says a leg's time and weighs by it; no other mode needs it
+
+        told = "".join(lane_times.line("C1bnl", "t", piece, seconds, 0.0) for piece, seconds in (("build/k", 41), ("k", 7)))
+        told += lane_times.plan_lines("C1bnl", "t", [48], lambda _count: 48, {"k": 7}, 0.0)
+        write_times_pending(base / "t4" / "pending" / "times", times_from_log(told))
+        given = base / "seconds"
+        given.write_text(timed_report(base / "t4", "C1bnl", "t")[0], encoding="utf-8")
+        expect("what a run of the legs says of its times comes back to it from the record",
+               told.count(TIMED) == 4 and nondefault_legs.times_of(given) == {"build/k": 41, "k": 7}, told)
         expect("--same-tier weighs the tier's own readings alone",
                timed_report(base / "t3", "C1cn", "t", True) == ("a 10\nb 20\nc 90\n", ""),
                timed_report(base / "t3", "C1cn", "t", True))
@@ -3262,93 +3313,110 @@ def selftest() -> int:
         ("wz-a:x:::00000002", "wz-a|hook|x::|"), ("wz-a:x:::00000002 f1", ""),
         ("wz-b:*:00000004", "wz-b|hook||"), ("wz-b:*:00000004 g", "")))))
     at = "2026-12-08T10:00:00Z "
-    census_times = {f"{CENSUS_TIER}/wz-a:population": at + "600", f"{CENSUS_TIER}/wz-d:population": at + "1000",
-                    f"{CENSUS_TIER}/wz-e:population": at + "499.2", f"{CENSUS_TIER}/wz-a:*:00000001": at + "1700"}
+    census = counted_lane(CENSUS_LANE)
+    census_times = {f"{SHARD_TIER}/wz-a:population": at + "300", f"{SHARD_TIER}/wz-d:population": at + "500",
+                    f"{SHARD_TIER}/wz-e:population": at + "199.2", f"{SHARD_TIER}/wz-a:*:00000001": at + "1700"}
     units, rows = census_units(legs_text, "wz-c 30\n", census_times)
     # Red if a leg is a unit again, which C1bnl builds and names, or its old time moves the plan.
     expect("the census's units are a population a crate the legs, the record or the crate rows name, "
            "and no leg",
            units == [(f"pop-wz-{crate}", f"wz-{crate}", [f"wz-{crate}:population"]) for crate in "abcde"]
-           and rows == {"wz-a:population": 600, "wz-d:population": 1000, "wz-e:population": 500, "wz-c": 30},
+           and rows == {"wz-a:population": 300, "wz-d:population": 500, "wz-e:population": 200, "wz-c": 30},
            (units, rows))
-    # 1000 for each population no run measured, wz-b's and wz-c's, the largest of its kind, and for
-    # wz-d's, 600 and 500: four jobs load one with 1100 s, past the 1050 s, and five hold a 1000 s
-    # unit alone, which no more jobs can lighten.
-    counted = [census_count(units, rows, held) for held in (None, 4, 5, 9)]
-    expect("the census's count is the least whose heaviest job fits the budget, and a count past the "
-           "least that fits the tighter share gives way to it",
-           counted == [(5, 1000.0)] * 4, counted)
-    even = [(f"u{n}", "c", [f"c:k{n}"]) for n in range(10)]
-    even_rows = {f"c:k{n}": 300 for n in range(10)}
-    held_counts = [census_count(even, even_rows, held)[0] for held in (None, 3, 4, 5, 6)]
-    expect("a count in force is kept from the least that fits the budget (4 jobs, 900 s) to the least "
-           "that fits its tighter share (5); any other gives way to the least",
-           held_counts == [4, 4, 4, 5, 4], held_counts)
     workflow = ("jobs:\n  census:\n    name: census\n    timeout-minutes: 30\n    strategy:\n      matrix:\n"
-                f"        shard: {CENSUS_MATRIX}\n    env:\n      WZ_CENSUS_SHARDS: {CENSUS_COUNT}\n"
+                f"        shard: {census.matrix}\n    env:\n      WZ_CENSUS_SHARDS: {JOB_TOTAL}\n"
                 "      WZ_CENSUS_SHARD: ${{ matrix.shard }}\n  other:\n    runs-on: x\n")
-    census_files = {LEGS_TABLE: legs_text, CENSUS_WEIGHTS: "wz-c 30\n",
-                    f"deploy/test-sets/times/{CENSUS_LAYER}.txt": render_times(census_times),
-                    _SHARDS_FILE: render_shards(5), ".github/workflows/n.yml": workflow}
-    expect("a census count its derivation keeps, stated alike by its one job, is no finding",
-           census_shard_findings(census_files) == [], census_shard_findings(census_files))
-    expect("a tree with no census count and no job that states one has nothing to hold",
-           census_shard_findings({LEGS_TABLE: legs_text}) == [])
+    # The populations no run measured, wz-b's and wz-c's, weigh the largest of their kind, 500 s: with wz-d's three
+    # of 500, and 300 and 200 deal to two jobs of 1,000 s each, where one holds 1,050.
+    census_files = {LEGS_TABLE: legs_text, CENSUS_WEIGHTS: "wz-c 30\n", census.times: render_times(census_times),
+                    census.path: render_shards(2), ".github/workflows/n.yml": workflow}
+    expect("a census count its record gives, stated alike by its one job, is no finding",
+           lane_count(census_files, census) == 2 and shard_findings(census_files, census) == [],
+           (lane_count(census_files, census), shard_findings(census_files, census)))
+    expect("a tree with no count of a lane and no job that states one has nothing to hold",
+           all(shard_findings({LEGS_TABLE: legs_text}, lane) == [] for lane in COUNTED))
+    # Any other lane's count is of what its shards said of the whole deal.
+    docs = next(lane for lane in COUNTED if lane.lane != CENSUS_LANE)
+    of_runs = {docs.times: render_times({f"{SHARD_TIER}/{lane_times.JOBS}": at + "10",
+                                         f"{SHARD_TIER}/{lane_times.ROOMY}": at + "12",
+                                         f"hosted-other/{lane_times.JOBS}": "2026-12-09T10:00:00Z 1"})}
+    newer = {f"deploy/test-sets/pending/times/{docs.lane}.0.txt": render_times(
+        {f"{SHARD_TIER}/{key}": "2026-12-09T10:00:00Z 20" for key in (lane_times.JOBS, lane_times.ROOMY)})}
+    none = {f"{SHARD_TIER}/{key}": at + "0" for key in (lane_times.JOBS, lane_times.ROOMY)}
+    counts = [lane_count(files, docs) for files in (of_runs, of_runs | newer, of_runs | {docs.path: render_shards(11)},
+                                                    {docs.times: render_times(none)}, {})]
+    # Red if another tier's reading, or an older one, counts the jobs, a count in force between the two moves, or a
+    # lane with a piece no job holds, or none of whose runs has said, is given some count.
+    expect("a lane's count is what its latest run on the tier said of the whole deal, and none where it cannot be",
+           counts[:3] == [10, 20, 11] and "cut the piece" in str(counts[3])
+           and counts[4] is None and shard_findings({docs.path: render_shards(7)}, docs) == [
+               f"0 workflow job(s) state a count of {docs.lane}'s shards ({docs.stem}_SHARDS), and "
+               f"{docs.path} is the count of one"], counts)
     # Red if the workflow may state the count again (a literal count or shard list, the copy two
-    # changes of the legs each moved), or if a count the derivation does not keep, another timeout or
+    # changes of the legs each moved), or if a count the record does not give, another timeout or
     # a second job passes.
-    literal = workflow.replace(CENSUS_MATRIX, "[0, 1, 2, 3, 4]").replace(CENSUS_COUNT, '"5"')
-    past = dict(census_files, **{_SHARDS_FILE: render_shards(4)})
+    literal = workflow.replace(census.matrix, "[0, 1, 2, 3, 4]").replace(JOB_TOTAL, '"5"')
+    past = dict(census_files, **{census.path: render_shards(1)})
     # Red if a commit that adds a leg is refused for the count the queue derives on its candidate, or
     # if what the queue does not write is let past with it.
     expect("a count the legs moved past is no finding where the queue still owes it, and the rest is",
-           census_shard_findings(past, True) == []
-           and len(census_shard_findings(dict(past, **{".github/workflows/n.yml": literal}), True)) == 2,
-           census_shard_findings(past, True))
+           shard_findings(past, census, True) == []
+           and len(shard_findings(dict(past, **{".github/workflows/n.yml": literal}), census, True)) == 2,
+           shard_findings(past, census, True))
     with tempfile.TemporaryDirectory() as scratch:
         tree = pathlib.Path(scratch)
-        for rel, text in dict(past, **{LEGS_TABLE: legs_text}).items():
+        for rel, text in (past | {docs.path: render_shards(7)}).items():
             (tree / rel).parent.mkdir(parents=True, exist_ok=True)
             (tree / rel).write_text(text, encoding="utf-8")
-        write_census_shards(tree)
-        # Red if the landing's action needs a pending file to count again what a leg alone moved.
-        expect("the count the legs moved past is written again with nothing pending",
-               census_shard_findings(census_files | {_SHARDS_FILE: (tree / _SHARDS_FILE).read_text(encoding="utf-8")}) == []
-               and stated_census_count((tree / _SHARDS_FILE).read_text(encoding="utf-8")) == 5)
-    drifted = [census_shard_findings(dict(census_files, **change)) for change in (
-        {_SHARDS_FILE: render_shards(4)},
+        said_written = write_shards(tree)
+        # Red if the landing's action needs a pending file to count again what a leg alone moved, or moves or
+        # refuses the count of a lane no run has weighed.
+        expect("the count the legs moved past is written again with nothing pending, and a lane with none keeps its own",
+               stated_count((tree / census.path).read_text(encoding="utf-8")) == 2
+               and stated_count((tree / docs.path).read_text(encoding="utf-8")) == 7
+               and any(line.startswith(f"{docs.lane}: its count stays") for line in said_written), said_written)
+    drifted = [shard_findings(dict(census_files, **change), census) for change in (
+        {census.path: render_shards(1)},
         {".github/workflows/n.yml": literal},
         {".github/workflows/n.yml": workflow.replace("timeout-minutes: 30", "timeout-minutes: 20")},
-        {".github/workflows/n.yml": workflow + f"  again:\n    env:\n      WZ_CENSUS_SHARDS: {CENSUS_COUNT}\n"})]
-    expect("a count the derivation does not keep, a literal count or shard list in the workflow, another "
+        {".github/workflows/n.yml": workflow + f"  again:\n    env:\n      WZ_CENSUS_SHARDS: {JOB_TOTAL}\n"})]
+    expect("a count the record does not give, a literal count or shard list in the workflow, another "
            "timeout and a second job are each named",
-           len(drifted[0]) == 1 and "derive 5" in drifted[0][0]
+           len(drifted[0]) == 1 and "the record gives 2" in drifted[0][0]
            and len(drifted[1]) == 2 and "states WZ_CENSUS_SHARDS '5'" in drifted[1][0]
            and "lists its shards as [0, 1, 2, 3, 4]" in drifted[1][1]
            and len(drifted[2]) == 1 and "timeout-minutes 20" in drifted[2][0]
            and any(f.startswith("2 workflow job(s)") for f in drifted[3]), drifted)
-    # Red if the plan job's reading of a commit is not that commit's file, or a commit it cannot
-    # read gives some count rather than why.
-    commits = {("c", _SHARDS_FILE): render_shards(4), ("odd", _SHARDS_FILE): "x\n"}
+    # Red if the plan job's reading of a commit is not that commit's file, if a commit it cannot
+    # read gives some count rather than why, or if one from before the lane was counted stops the plan.
+    commits = {("c", census.path): render_shards(4), ("odd", census.path): "x\n"}
 
     def show(_root: pathlib.Path, rev: str, rel: str) -> tuple[str | None, str]:
         text = commits.get((rev, rel))
         return text, "" if text is not None else f"fatal: bad object {rev}"
 
-    at = [census_rows_at(ROOT, rev, show) for rev in ("c", "odd", "gone")]
-    expect("the plan job reads a commit's shards file, and says why of a commit it cannot read",
-           at[0] == [0, 1, 2, 3] and isinstance(at[1], str) and "its one row is not" in at[1]
-           and isinstance(at[2], str) and at[2].endswith("of gone does not read: fatal: bad object gone"), at)
+    held_here = {"c": True, "odd": True, "gone": None, "before": False}
+    with tempfile.TemporaryDirectory() as scratch:
+        tree = pathlib.Path(scratch)
+        (tree / census.path).parent.mkdir(parents=True)
+        (tree / census.path).write_text(render_shards(2), encoding="utf-8")
+        at_rev = [shard_rows_at(tree, census, rev, show, lambda _root, rev, _rel: held_here[rev])
+                  for rev in ("c", "odd", "gone", "before")]
+    expect("the plan job reads a commit's shards file, says why of a commit it cannot read, and takes the "
+           "checkout's of one from before the lane had a count",
+           at_rev[0] == [0, 1, 2, 3] and isinstance(at_rev[1], str) and "its one row is not" in at_rev[1]
+           and isinstance(at_rev[2], str) and at_rev[2].endswith("of gone does not read: fatal: bad object gone")
+           and at_rev[3] == [0, 1], at_rev)
     # Red if the plan job's reading names other shards than the count in force, or reads a file out
     # of its form as some count.
     expect("the shards the plan job reads are 0 to the count less one, and a file out of its form none",
-           census_rows(render_shards(3)) == [0, 1, 2] and census_rows("x\n") is None
-           and census_rows(render_shards(3).replace('"3"', '"0"')) is None, census_rows(render_shards(3)))
-    unwritten = {k: v for k, v in census_files.items() if k != _SHARDS_FILE}
-    expect("a job that states a census count with no count derived is named, with the command",
-           len(census_shard_findings(unwritten)) == 1
-           and "--census-shards --write" in census_shard_findings(unwritten)[0],
-           census_shard_findings(unwritten))
+           shard_rows(render_shards(3)) == [0, 1, 2] and shard_rows("x\n") is None
+           and shard_rows(render_shards(3).replace('"3"', '"0"')) is None, shard_rows(render_shards(3)))
+    unwritten = {k: v for k, v in census_files.items() if k != census.path}
+    expect("a job that states a lane's count with no count derived is named, with the command",
+           len(shard_findings(unwritten, census)) == 1
+           and "--shards --write" in shard_findings(unwritten, census)[0],
+           shard_findings(unwritten, census))
 
     stamp = "2026-12-09T07:00:00.1234567Z "
 
@@ -3918,14 +3986,14 @@ def main(argv: list[str]) -> int:
     p.add_argument("--apply", action="store_true", help="with --gather: set each run's status on its commit")
     mode.add_argument("--bootstrap", metavar="LAYER",
                       help="write a pending record of LAYER from its legs' listings, the layer not run")
-    mode.add_argument("--census-shards", action="store_true",
-                      help="print the count of jobs the census derives, held to the count in force")
+    mode.add_argument("--shards", nargs="?", const="", metavar="LANE", choices=["", *(lane.lane for lane in COUNTED)],
+                      help="print the count of jobs each sharded lane's record gives, held to the count in force, or LANE's")
     p.add_argument("--write", action="store_true",
-                   help="with --census-shards: write that count to its file")
+                   help="with --shards: write each count to its file")
     p.add_argument("--list", action="store_true",
-                   help="with --census-shards: print the shards of the count in force, a JSON list "
-                        "(the census job's matrix, which the plan job writes)")
-    p.add_argument("--rev", help="with --census-shards --list: read the count of this commit")
+                   help="with --shards LANE: print the shards of the count in force, a JSON list "
+                        "(the matrix of the lane's job, which the plan job writes)")
+    p.add_argument("--rev", help="with --shards LANE --list: read the count of this commit")
     p.add_argument("--plan", action="store_true",
                    help="with --bootstrap: print each leg's listing command and list nothing")
     p.add_argument("--tier", help="with --timed: the class of machine the seconds are of")
@@ -3988,32 +4056,32 @@ def main(argv: list[str]) -> int:
         return harvest(args.harvest, args.base, args.pending or PENDING_DIR)
     if args.bootstrap:
         return bootstrap(args.bootstrap, plan=args.plan)
-    if args.census_shards and args.list:
-        if args.write:
-            print("test-sets: --list prints the count in force and writes nothing; drop --write",
-                  file=sys.stderr)
-            return 2
-        rows = census_rows_at(ROOT, args.rev, git_show)
+    if args.shards and args.list and not args.write:
+        rows = shard_rows_at(ROOT, counted_lane(args.shards), args.rev)
         if isinstance(rows, str):
             print(f"test-sets: FAIL {rows}", file=sys.stderr)
             return 1
         print(json.dumps(rows, separators=(",", ":")))
         return 0
     if args.list or args.rev:
-        print("test-sets: --list and --rev go with --census-shards", file=sys.stderr)
+        print("test-sets: --list and --rev go with --shards LANE and without --write", file=sys.stderr)
         return 2
-    if args.census_shards:
-        derived = census_shards_of(census_texts(ROOT))
-        if isinstance(derived, str):
-            print(f"test-sets: FAIL {derived}", file=sys.stderr)
-            return 1
-        if args.write:
-            print(f"test-sets: {write_census_shards(ROOT)}, written to {_SHARDS_FILE}")
-        else:
-            count, heaviest, units = derived
-            print(f"test-sets: {CENSUS_LAYER}: {count} census job(s) on {CENSUS_TIER}, the heaviest "
-                  f"planned at {heaviest:.0f} s of {CENSUS_BUDGET:.0f} s ({units} units)")
+    if args.shards is not None and args.write:
+        if args.shards:
+            print("test-sets: --shards --write writes every lane's count; name none", file=sys.stderr)
+            return 2
+        for said_of in write_shards(ROOT):
+            print(f"test-sets: {said_of}")
         return 0
+    if args.shards is not None:
+        files, rc = shard_texts(ROOT), 0
+        for lane in COUNTED:
+            if args.shards in ("", lane.lane):
+                derived = lane_count(files, lane)
+                print(f"test-sets: {lane.lane}: FAIL {derived}" if isinstance(derived, str)
+                      else f"test-sets: {count_said(lane, derived)}")
+                rc |= isinstance(derived, str)
+        return int(rc)
     if args.file_pending is not None:
         said, findings = file_pending(args.file_pending, RECORD_DIR)
         for line in said:
@@ -4029,7 +4097,7 @@ def main(argv: list[str]) -> int:
         return check_range(ROOT, base, head)
     if args.check:
         texts = index_texts(ROOT) if args.tree == ":" else None
-        findings = check(ROOT, texts, texts is not None and shards_owed(ROOT, texts)) + alike_findings(ROOT, args.tree)
+        findings = check(ROOT, texts, shards_owed(ROOT, texts) if texts is not None else frozenset()) + alike_findings(ROOT, args.tree)
         for line in findings:
             print(f"test-sets: FAIL {line}")
         if findings:

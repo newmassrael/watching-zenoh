@@ -54,14 +54,24 @@ pub const ZEXT_CONFIG_LIMITS_KEY: u8 = 0xC0;
 /// What an open composes from a config: the limits of the session it opens and, where the build
 /// has process pools, the counts of the values a program holds apart from any session. The value of
 /// a door that composes one and opens nothing: an open keeps the two apart ([`StatedAt`]).
-#[cfg(any(test, feature = "config-limits", feature = "device-requires"))]
+#[cfg(any(
+    test,
+    feature = "config-limits",
+    feature = "device-requires",
+    feature = "open-table-tool"
+))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Stated {
     pub(crate) limits: SessionLimits,
     pub(crate) held: crate::process_pool::Held,
 }
 
-#[cfg(any(test, feature = "config-limits", feature = "device-requires"))]
+#[cfg(any(
+    test,
+    feature = "config-limits",
+    feature = "device-requires",
+    feature = "open-table-tool"
+))]
 impl Stated {
     /// `limits`, and the held values an open asks that states none, before the key states any.
     pub(crate) const fn over(limits: SessionLimits) -> Self {

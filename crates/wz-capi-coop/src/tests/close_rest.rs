@@ -209,12 +209,30 @@ fn speaks_on(sim: &Sim, at: SocketAddr, every_ms: u64) -> Beside {
     })
 }
 
-/// What the line of a close says of a peer it stopped waiting for that lived and had not read all.
-#[cfg(feature = "link-facts")]
-fn unread_line() -> String {
+/// What the line of a close says, of a peer it stopped waiting for that lived, where nothing tells what
+/// that peer's host has.
+#[cfg(all(feature = "link-facts", wz_peer_progress))]
+fn untold_line() -> String {
     format!(
-        "the peer did not read to the end within {LINGER_MS} ms: what it had not read may be lost"
+        "nothing tells what the peer's host has acknowledged within {LINGER_MS} ms; \
+         what it did acknowledge, its program may not have read"
     )
+}
+
+/// The bytes the one line of `told`, which says nothing else, says the host of a peer that lived had not
+/// acknowledged.
+#[cfg(feature = "link-facts")]
+fn said_unacknowledged(told: &[String]) -> u32 {
+    let [told] = told else {
+        panic!("one line: {told:?}");
+    };
+    let rest = format!(
+        " bytes the stream took were not acknowledged by the peer's host within {LINGER_MS} ms: \
+         whether they reach it is not known; \
+         what it did acknowledge, its program may not have read"
+    );
+    let bytes = told.strip_suffix(&rest).unwrap_or_else(|| panic!("{told}"));
+    bytes.parse().unwrap_or_else(|_| panic!("{told}"))
 }
 
 /// The messages and the bytes the one line of `told` says never left.
@@ -684,26 +702,45 @@ fn ends_so(sim: &Sim, ends: WaitEnds) -> Option<Beside> {
     }
 }
 
-/// A close whose link's stack took every put says in one line that the peer did not read to the end
-/// where its linger ended with a peer that lives and reads nothing, though no message is counted as
-/// never left. One whose peer read all, fell silent for its lease or lost its stream says nothing.
-/// The CONTROL is that the peer reads each put, where it reads. Turned red by a line said for a count
-/// alone (`EngineState::say_never_left`), by a last turn that cannot tell a limit from a wait of
-/// nothing (`CLOSE_OVER` in `wz-runtime-coop`), or by one that says it of each wait that ended.
+/// What this end's stack hears of the bytes the peer's took.
+#[cfg(feature = "link-facts")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Acknowledged {
+    /// Each is acknowledged as it comes.
+    All,
+    /// None is.
+    Nothing,
+    /// The stack counts none of it.
+    #[cfg(wz_peer_progress)]
+    Untold,
+}
+
+/// A close whose link's stack took every put, and whose linger ended with a peer that lives and reads
+/// nothing, says what this end can tell and calls nothing lost: nothing where the peer's host
+/// acknowledged every byte, though its program read none; how many bytes it did not acknowledge, where
+/// it did not; and that nothing tells, where the stack counts none. No message is counted as never left.
+/// One whose peer read all, fell silent for its lease or lost its stream says nothing. The CONTROL is
+/// that the peer reads each put, where it reads. Turned red by a close that takes a peer that did not
+/// end its stream for one that lost something (`StreamFlow::unacknowledged` in `wz-runtime-coop`), by a
+/// line said for a count of messages alone (`EngineState::say_never_left`), or by a last turn that
+/// cannot tell a limit from a wait of nothing (`CLOSE_OVER_US` in `wz-runtime-coop`).
 #[cfg(feature = "link-facts")]
 #[test]
-fn a_close_says_that_a_living_peer_did_not_read_to_the_end() {
+fn a_close_says_of_a_living_peer_what_its_host_did_not_acknowledge() {
     const LEASE_MS: u64 = 4_000;
     const PUTS: usize = 8;
     let ways = [
-        Some(WaitEnds::Linger),
-        Some(WaitEnds::Lease),
-        Some(WaitEnds::Stream),
-        None,
+        (Some(WaitEnds::Linger), Acknowledged::All),
+        (Some(WaitEnds::Linger), Acknowledged::Nothing),
+        #[cfg(wz_peer_progress)]
+        (Some(WaitEnds::Linger), Acknowledged::Untold),
+        (Some(WaitEnds::Lease), Acknowledged::All),
+        (Some(WaitEnds::Stream), Acknowledged::All),
+        (None, Acknowledged::All),
     ];
-    for (driven, ends) in [false, true]
+    for (driven, (ends, hears)) in [false, true]
         .into_iter()
-        .flat_map(|driven| ways.map(|ends| (driven, ends)))
+        .flat_map(|driven| ways.map(|way| (driven, way)))
     {
         warnings::keep();
         let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
@@ -713,6 +750,13 @@ fn a_close_says_that_a_living_peer_did_not_read_to_the_end() {
             engine.driven_by_program();
         }
         router.freeze();
+        if hears != Acknowledged::All {
+            sim.lose_acknowledgements();
+        }
+        #[cfg(wz_peer_progress)]
+        if hears == Acknowledged::Untold {
+            sim.count_nothing_of_peers();
+        }
         for n in 0..PUTS {
             assert!(put(&engine, n, 700, &blocking()), "CONTROL: put {n}");
         }
@@ -722,15 +766,26 @@ fn a_close_says_that_a_living_peer_did_not_read_to_the_end() {
         let from = sim.clock().now_us();
         let (told, counted) = closed_and_told(&sim, &engine);
         let took_ms = (sim.clock().now_us() - from) / 1_000;
-        let of = format!("driven {driven}, {ends:?}: closed in {took_ms} ms, told {told:?}");
+        let of = format!(
+            "driven {driven}, {ends:?}, acknowledged {hears:?}: closed in {took_ms} ms, told {told:?}"
+        );
         assert_eq!(counted, 0, "{of}");
-        let (ends_ms, said) = match ends {
-            Some(WaitEnds::Linger) => (LINGER_MS, vec![unread_line()]),
-            Some(WaitEnds::Lease) => (LEASE_MS, vec![]),
-            Some(WaitEnds::Stream) => (500, vec![]),
-            None => (1_000, vec![]),
+        let ends_ms = match ends {
+            Some(WaitEnds::Linger) => LINGER_MS,
+            Some(WaitEnds::Lease) => LEASE_MS,
+            Some(WaitEnds::Stream) => 500,
+            None => 1_000,
         };
-        assert_eq!(told, said, "{of}");
+        match hears {
+            Acknowledged::All => assert_eq!(told, Vec::<String>::new(), "{of}"),
+            // The puts in their frames, and the Close behind them.
+            Acknowledged::Nothing => assert!(
+                (PUTS as u32 * 700..PUTS as u32 * 800).contains(&said_unacknowledged(&told)),
+                "{of}"
+            ),
+            #[cfg(wz_peer_progress)]
+            Acknowledged::Untold => assert_eq!(told, vec![untold_line()], "{of}"),
+        }
         assert!(
             (ends_ms - SPARE_MS..ends_ms + SPARE_MS).contains(&took_ms),
             "{of}"
@@ -742,9 +797,10 @@ fn a_close_says_that_a_living_peer_did_not_read_to_the_end() {
 
 /// A close says in one line what never left, the puts its link took and the tokens the session held
 /// alike, each one message, as many as its books count lost with it, whatever ended its wait, and in the
-/// same line that a peer that lived did not read to the end. Turned red by a link that ends within a close and says so apart (`Ending::end`), by a declaration owed that is
-/// counted nowhere (`Session::count_what_stays`) or twice, as a stream that ended refused it as well
-/// (`Reach::send`), or by the line said before the last link went.
+/// same line, apart from it, what the host of a peer that lived did not acknowledge of what did leave.
+/// Turned red by a link that ends within a close and says so apart (`Ending::end`), by a declaration
+/// owed that is counted nowhere (`Session::count_what_stays`) or twice, as a stream that ended refused
+/// it as well (`Reach::send`), or by the line said before the last link went.
 #[cfg(all(feature = "link-facts", feature = "liveliness"))]
 #[test]
 fn a_close_says_once_what_never_left_however_its_wait_ends() {
@@ -753,6 +809,7 @@ fn a_close_says_once_what_never_left_however_its_wait_ends() {
         for ends in [WaitEnds::Lease, WaitEnds::Stream, WaitEnds::Linger] {
             warnings::keep();
             let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+            sim.lose_acknowledgements();
             let (router, engine, took) =
                 tokens_behind_a_full_link(&sim, LEASE_MS, PUT_WAIT_MS, driven);
             let _runs = read_again(&sim, vec![], 0);
@@ -766,7 +823,12 @@ fn a_close_says_once_what_never_left_however_its_wait_ends() {
             assert_eq!(tokens_told(&router), 0, "CONTROL: {of}");
             let (messages, bytes) = said_left(&told);
             let lived = matches!(ends, WaitEnds::Linger);
-            assert_eq!(told[0].contains(&unread_line()), lived, "{of}");
+            let unacknowledged = told[0].split_once("their link ended first; ");
+            assert_eq!(unacknowledged.is_some(), lived, "{of}");
+            if let Some((_, line)) = unacknowledged {
+                let left = u64::from(said_unacknowledged(&[line.to_owned()]));
+                assert!((1..took.len() as u64 * 800).contains(&left), "{of}");
+            }
             assert_eq!(counted, messages, "{of}");
             let (took, tokens) = (took.len() as u64, TOKENS as u64);
             let reached = WINDOW as u64 / 700 + 1;
@@ -780,11 +842,11 @@ fn a_close_says_once_what_never_left_however_its_wait_ends() {
 }
 
 /// A session is closed by its program, by the drop of its handle and by the engine's last holder: only
-/// the first writes what its links hold, one that owes them nothing looks at them no further, and what
+/// the first does anything, one that owes its links nothing looks at them no further, and what
 /// stays of a link is counted once. The CONTROL is the put and the Close the peer reads.
-/// Turned red by a close that writes for a session released before it, by one that looks at links
-/// owed nothing (`Session::write_rows_left`), or by a row's close that counts beside the loss it makes
-/// (`Session::close_row`).
+/// Turned red by a close that does not return at its door from a session that is over
+/// (`Standing::OVER`), by one that looks at links owed nothing (`Session::write_rows_left`), or by a
+/// row's close that counts beside the loss it makes (`Session::close_row`).
 #[cfg(feature = "link-facts")]
 #[test]
 fn a_session_closed_three_times_pays_for_its_links_once() {
@@ -802,9 +864,14 @@ fn a_session_closed_three_times_pays_for_its_links_once() {
         assert_eq!(heard(&router), [0], "CONTROL: driven {driven}");
         assert!(router.read_a_close(), "CONTROL: driven {driven}");
         let takes = &engine.takes;
-        let paid = [&takes.last_offers, &takes.last_looks, &takes.stays_counted]
-            .map(|count| count.load(Ordering::Relaxed));
-        assert_eq!(paid, [usize::from(driven), 0, 1], "driven {driven}");
+        let paid = [
+            &takes.closes_run,
+            &takes.last_offers,
+            &takes.last_looks,
+            &takes.stays_counted,
+        ]
+        .map(|count| count.load(Ordering::Relaxed));
+        assert_eq!(paid, [1, usize::from(driven), 0, 1], "driven {driven}");
     }
 }
 
@@ -845,7 +912,7 @@ fn a_token_an_ended_stream_refused_its_program_is_counted_lost_once() {
 /// Turned red by a line that the close alone says (`Session::read_out`).
 #[cfg(all(feature = "link-facts", wz_reads_out_beside))]
 #[test]
-fn a_close_read_out_by_another_session_says_that_its_peer_did_not_read_to_the_end() {
+fn a_close_read_out_by_another_session_says_what_its_peers_host_did_not_acknowledge() {
     const LOOK_MS: u64 = 100;
     warnings::keep();
     let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
@@ -853,21 +920,25 @@ fn a_close_read_out_by_another_session_says_that_its_peer_did_not_read_to_the_en
     let (_peers, other) = listening(&sim, queued);
     let (router, engine) = dialled(&sim, 4_000);
     router.freeze();
+    sim.lose_acknowledgements();
     assert!(put(&engine, 0, 700, &blocking()), "CONTROL: the put");
     let _ = warnings::take_of_links();
     let took_ms = closed_in_ms(&sim.clock(), &engine);
     drop(engine);
     assert!(took_ms < LOOK_MS, "CONTROL: closed in {took_ms} ms");
-    let mut told = Vec::new();
+    let (mut told, mut at_ms) = (Vec::new(), Vec::new());
     for look in 0..2 * LINGER_MS / LOOK_MS {
         speak_beside(STAND_IN_AT);
         let _ = SessionDrive::step_once(&*other, 0);
         for line in warnings::take_of_links() {
-            told.push((look * LOOK_MS, line));
+            told.push(line);
+            at_ms.push(look * LOOK_MS);
         }
         sim.clock().advance_ms(LOOK_MS);
     }
-    assert_eq!(told, vec![(LINGER_MS, unread_line())]);
+    let left = said_unacknowledged(&told);
+    assert!((700..800).contains(&left), "{told:?}");
+    assert_eq!(at_ms, [LINGER_MS]);
 }
 
 /// Two peers that read nothing, beside one that reads: the close says what neither was sent in one

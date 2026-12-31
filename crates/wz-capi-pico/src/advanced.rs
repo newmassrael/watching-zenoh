@@ -2698,7 +2698,7 @@ pub(crate) unsafe fn advanced_subscriber_keyexpr(
     match unsafe { reach_block::<AdvSubState>(sub.cast()) } {
         // SAFETY: the engine held keeps the state's place standing for the call; the borrow lies
         // in the place, which stands while the subscriber does.
-        Reached::Live(state, engine) if !engine.is_closed() => unsafe {
+        Reached::Live(state, engine) if !engine.has_ended() => unsafe {
             core::ptr::addr_of!((*state).loaned_keyexpr)
         },
         _ => core::ptr::null(),

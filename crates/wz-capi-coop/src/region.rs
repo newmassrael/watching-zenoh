@@ -97,15 +97,21 @@ pub struct StateRegion<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCal
 }
 
 /// The bytes from the end of what lies ahead of the registry to the next page of the session's
-/// block. The end of what lies ahead is the seats of the faces' changes, as many as the build's
-/// limits make them, which the open leaves unwritten: from the registry on it writes one run of
-/// fields, the engine's and the arena's rows after it, which takes a page more where it starts
-/// inside one. Counted for the port's callbacks, the ones a session is built of.
+/// block: none where that end is on the block's first page, which the open writes anyway. Past it the
+/// end is the places of the faces' rooms and the plain tables' rows, as many as the build's limits make
+/// them, which the open leaves unwritten: from the registry on it writes one run of fields, the
+/// engine's and the arena's rows after it, which takes a page more where it starts inside one.
+/// Counted for the port's callbacks, the ones a session is built of.
 #[cfg(wz_rows_apart)]
 const TO_THE_PAGE: usize = {
     type Ported = Ahead<crate::engine::LinklessParts, wz_capi_port::PortCallbacks>;
+    let page = wz_host_sync::pages::ALIGN;
     let end = crate::image::state_from::<Ported>() + core::mem::size_of::<Ported>();
-    end.next_multiple_of(wz_host_sync::pages::ALIGN) - end
+    if end <= page {
+        0
+    } else {
+        end.next_multiple_of(page) - end
+    }
 };
 
 /// What lies ahead of the registry, laid out as declared (`repr(C)`), the key space's state first:
@@ -195,7 +201,7 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StateRegio
     pub(crate) const REGISTRY_AT: usize = core::mem::offset_of!(Self, registry);
 
     /// How far into a region the places of the state's own values lie.
-    #[cfg(all(test, feature = "std", wz_rows_apart, feature = "connectivity"))]
+    #[cfg(all(test, feature = "std", wz_rows_apart))]
     pub(crate) const PLACES_AT: usize =
         core::mem::offset_of!(Self, ahead) + core::mem::offset_of!(Ahead<Rec, Abi>, places);
 

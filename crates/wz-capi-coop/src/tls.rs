@@ -281,20 +281,6 @@ pub struct HostTls<D, C, H: HostChannel = DefaultChannel> {
     own_listens: Vec<EndpointOwn<Option<OwnListen<D, C, H>>>>,
 }
 
-// By hand, as a derive would ask `H`, a marker no value of which is held, to be `Clone` too.
-impl<D: Clone, C: Clone, H: HostChannel> Clone for HostTls<D, C, H> {
-    fn clone(&self) -> Self {
-        Self {
-            dialer: self.dialer.clone(),
-            dial_roots: self.dial_roots,
-            listener: self.listener.clone(),
-            listen_roots: self.listen_roots,
-            own_dials: self.own_dials.clone(),
-            own_listens: self.own_listens.clone(),
-        }
-    }
-}
-
 /// A dial of the channel `H` over the streams `D` connects.
 type RoleDial<D, H> = TlsDial<D, <H as HostChannel>::Policy>;
 
@@ -310,7 +296,6 @@ type DialHalf<D, H> = (Option<RoleDial<D, H>>, Option<RootsOf<H>>);
 
 /// What the material one endpoint of the session's own stated for itself makes: how a `tls/`, a
 /// `quic/` or a `dtls/` link, dialled or listened on, finds what is its endpoint's alone.
-#[derive(Clone)]
 pub(crate) struct EndpointOwn<T> {
     /// The endpoint's row among those of its role.
     row: usize,

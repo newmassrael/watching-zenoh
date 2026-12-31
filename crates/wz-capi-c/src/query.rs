@@ -38,6 +38,7 @@
 use std::cell::UnsafeCell;
 use std::ffi::{c_int, c_void};
 
+use wz_session_core::bounded::{heap_box, heap_text_copy, push_heap_row};
 use wz_session_core::query_sink::{QueryRef, ReplyMeta, ReplyOut};
 
 use crate::abi::{
@@ -46,7 +47,7 @@ use crate::abi::{
     z_moved_closure_query_t, z_moved_query_t, z_moved_queryable_t, z_owned_closure_query_t,
     z_owned_query_t, z_owned_queryable_t, z_view_string_t, Handle,
 };
-use crate::bytes::{BytesState, Outbound, Payload};
+use crate::bytes::{BytesState, LentBytes, Outbound, Payload};
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::{keyexpr_str, KeyexprState};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
@@ -161,7 +162,7 @@ enum PendingReply {
         /// crate was passing `None` into it, which is why a queryable that set
         /// an encoding was answering with `zenoh/bytes` on the wire.
         encoding: Option<wz_session_core::sample::EncodingHint>,
-        attachment: Option<Vec<u8>>,
+        attachment: Option<Payload>,
         /// R311y563 — the reply's timestamp (the inner body T-flag).
         timestamp: Option<wz_session_core::sample::TimestampHint>,
         /// R311y563 — the reply's `(zid, eid, sn)` (the body ext 0x01). Owned,
@@ -182,7 +183,7 @@ enum PendingReply {
     /// `z_query_reply_del_options_t` agrees — it declares no encoding either.
     Del {
         keyexpr: String,
-        attachment: Option<Vec<u8>>,
+        attachment: Option<Payload>,
         timestamp: Option<wz_session_core::sample::TimestampHint>,
         source_info: Option<wz_session_core::sample::SourceInfo>,
         /// R2947 — `z_query_reply_del_options_t::is_express`, as on the Put arm.
@@ -200,7 +201,7 @@ enum PendingReply {
     /// `zenoh_protocol::zenoh::Err` whose value has its own encoding field, and
     /// `z_query_reply_err_options_t` declares exactly that one field.
     Err {
-        payload: Vec<u8>,
+        payload: Payload,
         encoding: Option<wz_session_core::sample::EncodingHint>,
     },
 }
@@ -441,15 +442,16 @@ fn admitted_at_the_abi(staged: Result<(), wz_session_core::query_sink::ReplyErro
 
 /// The owned marshal behind a borrowed `z_loaned_query_t`.
 ///
-/// Owns copies of everything the accessors read, so it outlives the wz
-/// [`QueryRef`] borrow, and accumulates the replies the callback asks for.
+/// It lends what the session holds of the query, its key, its parameters, its value and its
+/// attachment, for the length of the callback, and accumulates the replies the callback asks for.
+/// A query that is kept past the callback is a copy of it ([`Self::deep_copy_deferred`]).
 #[repr(C)]
 pub(crate) struct QueryMarshal {
     /// This marshal's own address, set by [`Self::bind`]: the first word a loaned pointer
     /// names (`crate::loan_at`), so a pointer to the marshal and a pointer to an owned query
     /// that holds it both read back as this marshal.
     me: usize,
-    parameters: Vec<u8>,
+    parameters: Payload,
     anyke: bool,
     /// The query's VALUE payload, `None` when it carried no value ext.
     ///
@@ -492,8 +494,10 @@ pub(crate) struct QueryMarshal {
     /// zenoh-c 1.10.0 retired the owned/loaned split.
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     source_info_c: crate::source_info::z_source_info_t,
-    /// The query's key: what [`z_query_keyexpr`] lends and what a reply's key is held to.
+    /// The query's key of an escaped copy, which owns it; empty on a marshal that lends the
+    /// session's ([`Self::key`]).
     keyexpr: KeyexprState,
+    /// The key [`z_query_keyexpr`] lends.
     loaned_keyexpr: z_loaned_keyexpr_t,
     loaned_payload: z_loaned_bytes_t,
     loaned_attachment: z_loaned_bytes_t,
@@ -538,24 +542,32 @@ impl QueryMarshal {
     /// Build the marshal with its cached views still UNBOUND. [`Self::bind`]
     /// must run once the value sits at its final address — see
     /// [`crate::sample::SampleMarshal::bind`] for why that split is
-    /// load-bearing.
-    fn new(query: &QueryRef<'_>) -> Self {
-        let parameters = query.parameters.map(<[u8]>::to_vec).unwrap_or_default();
+    /// load-bearing. What the session holds of the query is lent, so nothing is asked of the
+    /// heap for it.
+    ///
+    /// # Safety
+    /// The marshal goes before `query`'s borrow ends.
+    unsafe fn lending(query: &QueryRef<'_>) -> Self {
+        // SAFETY: the caller's contract, for each of the three.
+        let lent = |bytes: &[u8]| Payload::Lent(unsafe { LentBytes::of(bytes) });
+        let parameters = query.parameters.unwrap_or_default();
         Self {
             me: 0,
-            anyke: parameters_has_anyke(&parameters),
-            parameters,
+            anyke: parameters_has_anyke(parameters),
+            parameters: lent(parameters),
             // R3061 -- a value the session delivered as a chunk of shared memory stays
             // that chunk: the marshal holds a second reference to it for the callback,
             // and a C program that escapes the query keeps it, so
             // `z_bytes_as_loaned_shm(z_query_payload(..))` answers for a value a peer
-            // sent through shared memory, as it does for a sample's payload. Only a view
-            // with nothing shareable (a plain wire value, a test's) is copied.
+            // sent through shared memory, as it does for a sample's payload. A view with
+            // nothing shareable (a plain wire value, a test's) is lent.
             payload: match query.payload_shared {
                 Some(shared) => Some(BytesState::of(Payload::Shared(shared.clone()))),
-                None => query.payload.map(|p| BytesState::whole(p.to_vec())),
+                None => query.payload.map(|value| BytesState::of(lent(value))),
             },
-            attachment: query.attachment.map(|a| BytesState::whole(a.to_vec())),
+            attachment: query
+                .attachment
+                .map(|attachment| BytesState::of(lent(attachment))),
             encoding: query.encoding.map_or_else(
                 crate::encoding::default_encoding,
                 wz_session_core::sample::EncodingHint::of,
@@ -565,8 +577,8 @@ impl QueryMarshal {
                 .map(wz_session_core::sample::SourceRef::to_info),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
             source_info_c: crate::source_info::z_source_info_t::empty(),
-            keyexpr: KeyexprState::new(query.keyexpr.to_owned()),
-            loaned_keyexpr: z_loaned_keyexpr_t::null_value(),
+            keyexpr: KeyexprState::new(String::new()),
+            loaned_keyexpr: z_loaned_keyexpr_t::alias(query.keyexpr),
             loaned_payload: z_loaned_bytes_t::null_value(),
             loaned_attachment: z_loaned_bytes_t::null_value(),
             loaned_encoding: crate::abi::z_loaned_encoding_t::null_value(),
@@ -584,8 +596,12 @@ impl QueryMarshal {
     /// Point every cached view at this marshal's own fields.
     fn bind(&mut self) {
         self.me = self as *const QueryMarshal as usize;
-        self.loaned_keyexpr =
-            z_loaned_keyexpr_t::from_handle(&self.keyexpr as *const KeyexprState as *mut c_void);
+        // A key lent for the callback is a view of the session's text, not this marshal's field.
+        if !crate::abi::is_view_alias_handle(self.loaned_keyexpr.handle) {
+            self.loaned_keyexpr = z_loaned_keyexpr_t::from_handle(
+                &self.keyexpr as *const KeyexprState as *mut c_void,
+            );
+        }
         self.loaned_payload = match self.payload.as_ref() {
             Some(state) => z_loaned_bytes_t::from_handle(state as *const BytesState as *mut c_void),
             None => z_loaned_bytes_t::null_value(),
@@ -610,6 +626,14 @@ impl QueryMarshal {
         }
     }
 
+    /// The query's key, which a reply's key is held to: the session's while it is lent, this
+    /// marshal's own on an escaped copy.
+    fn key(&self) -> &str {
+        // SAFETY: the view is this marshal's, live while it is, and names what `lending`'s caller
+        // keeps for as long.
+        unsafe { keyexpr_str(&self.loaned_keyexpr) }.unwrap_or_else(|| self.keyexpr.text())
+    }
+
     /// Bind what the engine handed the call, and the session the query is kept on, so this
     /// marshal can be escaped. Called only by the dispatch; a marshal without them is
     /// un-escapable by construction.
@@ -623,19 +647,19 @@ impl QueryMarshal {
     /// back. The reply accumulator starts EMPTY rather than copied: replies the
     /// callback already asked for belong to the borrowed marshal's flush, and
     /// duplicating them here would send each one twice.
-    fn deep_copy_deferred(&self, held: KeptQuery) -> Self {
-        Self {
+    ///
+    /// `None` when the heap has no room for what the copy keeps; the query is then not kept.
+    fn deep_copy_deferred(&self, held: KeptQuery) -> Option<Self> {
+        let kept = |state: Option<&BytesState>| match state {
+            Some(state) => state.payload.kept().map(|copy| Some(BytesState::of(copy))),
+            None => Some(None),
+        };
+        Some(Self {
             me: 0,
-            parameters: self.parameters.clone(),
+            parameters: self.parameters.kept()?,
             anyke: self.anyke,
-            payload: self
-                .payload
-                .as_ref()
-                .map(|s| BytesState::of(s.payload.clone())),
-            attachment: self
-                .attachment
-                .as_ref()
-                .map(|s| BytesState::of(s.payload.clone())),
+            payload: kept(self.payload.as_ref())?,
+            attachment: kept(self.attachment.as_ref())?,
             encoding: self.encoding.clone(),
             // R2261 — the ESCAPED copy keeps the querier's identity. A query
             // escaped into a `z_owned_query_t` outlives the callback, and the
@@ -645,7 +669,7 @@ impl QueryMarshal {
             source_info: self.source_info.clone(),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
             source_info_c: crate::source_info::z_source_info_t::empty(),
-            keyexpr: KeyexprState::new(self.keyexpr.text().to_owned()),
+            keyexpr: KeyexprState::new(heap_text_copy(self.key())?),
             loaned_keyexpr: z_loaned_keyexpr_t::null_value(),
             loaned_payload: z_loaned_bytes_t::null_value(),
             loaned_attachment: z_loaned_bytes_t::null_value(),
@@ -662,7 +686,7 @@ impl QueryMarshal {
             // A reply to the escaped copy is copied as one made in the callback is.
             promotion: self.promotion.clone(),
             replies: UnsafeCell::new(Vec::new()),
-        }
+        })
     }
 
     /// Bind what the queryable copies a large reply by. Called only by the dispatch.
@@ -681,20 +705,21 @@ impl QueryMarshal {
     }
 
     /// Record one reply, routing it to the deferred seam when this marshal is
-    /// an escaped one.
-    fn push_reply(&self, reply: PendingReply) {
+    /// an escaped one: the code the door answers, `Z_EUNAVAILABLE` when the heap has no room to
+    /// keep the reply until the callback returns.
+    fn push_reply(&self, reply: PendingReply) -> ZResult {
         match self.deferred.as_ref() {
-            Some(held) => emit_kept(
-                held,
-                self.keyexpr.text(),
-                self.qos,
-                reply,
-                self.promotion.as_ref(),
-            ),
-            // SAFETY: see the `replies` field docs — the accumulator is touched
-            // only from the callback's own thread.
-            None => unsafe { (*self.replies.get()).push(reply) },
+            Some(held) => emit_kept(held, self.key(), self.qos, reply, self.promotion.as_ref()),
+            None => {
+                // SAFETY: see the `replies` field docs — the accumulator is touched
+                // only from the callback's own thread.
+                let replies = unsafe { &mut *self.replies.get() };
+                if push_heap_row(replies, reply).is_err() {
+                    return Z_EUNAVAILABLE;
+                }
+            }
         }
+        Z_OK
     }
 
     /// This marshal viewed as the borrowed query the C side gets.
@@ -734,13 +759,14 @@ fn queryable_sink(
             let Some(call) = closure.callback() else {
                 return;
             };
-            let mut marshal = QueryMarshal::new(view)
+            // SAFETY: the marshal goes with this call, inside the borrow of `view`.
+            let mut marshal = unsafe { QueryMarshal::lending(view) }
                 .with_call(
                     QueryCall { row, queryable },
                     reach_again::<EngineHold>(&engine),
                 )
                 .with_promotion(promotion.clone());
-            // Bind AFTER the move out of `new` — final address only here.
+            // Bind AFTER the move out of `lending` — final address only here.
             marshal.bind();
             let query_ptr = marshal.as_loaned();
             let ctx = closure.context();
@@ -770,7 +796,8 @@ fn queryable_sink(
 /// row was built outside a dispatch (or is an escaped copy already) and would
 /// produce an owned query with no way to answer, and a query the engine does not
 /// keep (its session closed or gone, or not the query this thread's handler
-/// answers) cannot be answered later either.
+/// answers) cannot be answered later either. So is one the heap has no room for,
+/// whose keep is let go of.
 ///
 /// # Safety
 /// `src` must be null or a pointer this crate handed to a query callback.
@@ -809,7 +836,12 @@ fn escaped(
         row,
         queryable,
     };
-    let mut boxed = Box::new(marshal.deep_copy_deferred(held));
+    let Some(copy) = marshal.deep_copy_deferred(held) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(mut boxed) = heap_box(|| copy) else {
+        return std::ptr::null_mut();
+    };
     boxed.bind();
     Box::into_raw(boxed) as Handle
 }
@@ -1027,6 +1059,11 @@ pub(crate) unsafe fn declare_queryable_on(
             Err(refusal) => return refusal,
         };
 
+        // The place the queryable's state stands on is taken first, so a heap with no room for it
+        // refuses while nothing is declared.
+        let Ok(place) = heap_box(std::mem::MaybeUninit::<QueryableState>::uninit) else {
+            return Z_EUNAVAILABLE;
+        };
         // One declaration through the port, whichever engine holds the session: the registry
         // fans it out to every face and replays it onto each that comes up, a node hosts it on its
         // data plane. A set of links an engine cannot honour, and a session that has handed out
@@ -1058,7 +1095,7 @@ pub(crate) unsafe fn declare_queryable_on(
                 &*engine, declared,
             ))
         };
-        let handle = Box::into_raw(Box::new(QueryableState {
+        let state = QueryableState {
             engine,
             row: declared,
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
@@ -1066,7 +1103,8 @@ pub(crate) unsafe fn declare_queryable_on(
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
             eid,
             keyexpr,
-        })) as Handle;
+        };
+        let handle = Box::into_raw(Box::write(place, state)) as Handle;
         // SAFETY: the caller's contract.
         unsafe { *queryable = z_owned_queryable_t::from_handle(handle) };
         Z_OK
@@ -1553,7 +1591,7 @@ fn reply_is_refused(
     ke: &str,
     timestamp: Option<&wz_session_core::sample::TimestampHint>,
 ) -> bool {
-    !reply_keyexpr_is_covered(query.keyexpr.text(), ke, query.anyke)
+    !reply_keyexpr_is_covered(query.key(), ke, query.anyke)
         || timestamp.is_some_and(|stamp| !stamp.zid.names_a_clock())
 }
 
@@ -1623,16 +1661,18 @@ pub unsafe extern "C" fn z_query_reply(
         // applies it only inside its `if let Some(options)`.
         // SAFETY: the caller's contract — null or a valid options struct.
         let express = (!options.is_null()).then(|| unsafe { (*options).is_express });
+        let Some(keyexpr) = heap_text_copy(ke) else {
+            return Z_EUNAVAILABLE;
+        };
         marshal.push_reply(PendingReply::Put {
-            keyexpr: ke.to_owned(),
+            keyexpr,
             payload,
             encoding,
             attachment,
             timestamp,
             source_info,
             express,
-        });
-        Z_OK
+        })
     })
 }
 
@@ -1758,8 +1798,7 @@ pub unsafe extern "C" fn z_query_reply_err(
         let Some(payload) = taken else {
             return Z_ENULL;
         };
-        marshal.push_reply(PendingReply::Err { payload, encoding });
-        Z_OK
+        marshal.push_reply(PendingReply::Err { payload, encoding })
     })
 }
 
@@ -1835,14 +1874,16 @@ pub unsafe extern "C" fn z_query_reply_del(
         // applies it only inside its `if let Some(options)`.
         // SAFETY: the caller's contract — null or a valid options struct.
         let express = (!options.is_null()).then(|| unsafe { (*options).is_express });
+        let Some(keyexpr) = heap_text_copy(ke) else {
+            return Z_EUNAVAILABLE;
+        };
         marshal.push_reply(PendingReply::Del {
-            keyexpr: ke.to_owned(),
+            keyexpr,
             attachment,
             timestamp,
             source_info,
             express,
-        });
-        Z_OK
+        })
     })
 }
 
@@ -2004,6 +2045,12 @@ mod tests {
         wz_capi_coop::EngineHandle::vacant()
     }
 
+    /// The marshal of `view`, which the test keeps for longer than it.
+    fn lent_marshal(view: &QueryRef<'_>) -> QueryMarshal {
+        // SAFETY: each caller's record borrows what outlives the marshal it asks for.
+        unsafe { QueryMarshal::lending(view) }
+    }
+
     /// A keep of no session, for a test that reads only what an escaped copy carries.
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     fn detached_keep() -> KeptQuery {
@@ -2038,7 +2085,7 @@ mod tests {
             rid: 3,
         };
         let view = sourced(None);
-        let mut marshal = QueryMarshal::new(&view).with_call(call, detached_engine());
+        let mut marshal = lent_marshal(&view).with_call(call, detached_engine());
         marshal.bind();
         for (answer, escapes) in [
             (Ok(Some(kept)), true),
@@ -2071,7 +2118,7 @@ mod tests {
             unsafe { escape_query(marshal.as_loaned()) }.is_null(),
             "the call's session is gone"
         );
-        let mut bare = QueryMarshal::new(&view);
+        let mut bare = lent_marshal(&view);
         bare.bind();
         // SAFETY: as above.
         assert!(
@@ -2289,13 +2336,15 @@ mod tests {
             messages: PromotedMessages::ALL,
         });
         let view = sourced(None);
-        let mut marshal = QueryMarshal::new(&view).with_promotion(Some(promotion));
-        marshal.push_reply(plain_put_reply(128));
+        let mut marshal = lent_marshal(&view).with_promotion(Some(promotion));
+        assert_eq!(marshal.push_reply(plain_put_reply(128)), Z_OK);
         let mut tap = SharedTap::default();
         marshal.flush(&mut tap);
         assert_eq!(tap.seen, vec![Some(vec![3u8; 128])]);
 
-        let escaped = marshal.deep_copy_deferred(detached_keep());
+        let escaped = marshal
+            .deep_copy_deferred(detached_keep())
+            .expect("room for the copy");
         assert!(
             escaped.promotion.is_some(),
             "the escaped copy must copy its replies as the borrowed one does"
@@ -2409,7 +2458,7 @@ mod tests {
     #[test]
     fn a_reply_stamped_by_an_id_that_names_no_clock_is_refused_at_the_door() {
         let view = QueryRef::new(11, "demo/**", wz_session_core::sample::QosLevel::DEFAULT);
-        let mut marshal = QueryMarshal::new(&view);
+        let mut marshal = lent_marshal(&view);
         marshal.bind();
         let key = std::ffi::CString::new("demo/a").unwrap();
         let mut ke = crate::abi::z_view_keyexpr_t::null_value();
@@ -2473,7 +2522,7 @@ mod tests {
     /// R2261 — a query whose source info is whatever the test hands it.
     ///
     /// Written here rather than reused from the pico side because the point is
-    /// the SEAM: `QueryMarshal::new` reads the record's `source_info`.
+    /// the SEAM: `QueryMarshal::lending` reads the record's `source_info`.
     ///
     /// Gated with the three tests below: the accessor they grade does not exist
     /// on the no-unstable arms, so neither can a fixture built to reach it.
@@ -2491,7 +2540,7 @@ mod tests {
     #[test]
     fn a_reply_outside_the_querys_key_is_refused_as_zenoh_c_refuses_it() {
         let view = QueryRef::new(11, "demo/**", wz_session_core::sample::QosLevel::DEFAULT);
-        let mut marshal = QueryMarshal::new(&view);
+        let mut marshal = lent_marshal(&view);
         marshal.bind();
         let loaned = &marshal as *const QueryMarshal as *const z_loaned_query_t;
         // SAFETY: `loaned` aims at a live, bound marshal on this frame; the key and the payload
@@ -2537,7 +2586,7 @@ mod tests {
     fn a_querys_source_info_reaches_the_c_accessor() {
         let source = wz_session_core::sample::SourceInfo::new(&[9u8; 16], 5, 77);
         let view = sourced(Some(&source));
-        let mut marshal = QueryMarshal::new(&view);
+        let mut marshal = lent_marshal(&view);
         marshal.bind();
         let loaned = &marshal as *const QueryMarshal as *const z_loaned_query_t;
         // SAFETY: `loaned` aims at a live, bound marshal on this frame.
@@ -2562,7 +2611,7 @@ mod tests {
     #[test]
     fn a_query_without_source_info_reports_null() {
         let view = sourced(None);
-        let mut marshal = QueryMarshal::new(&view);
+        let mut marshal = lent_marshal(&view);
         marshal.bind();
         let loaned = &marshal as *const QueryMarshal as *const z_loaned_query_t;
         // SAFETY: as above.
@@ -2581,7 +2630,7 @@ mod tests {
             encoding: Some((text_plain | 1, Some(&b"utf8"[..]))),
             ..sourced(None)
         };
-        let mut marshal = QueryMarshal::new(&view);
+        let mut marshal = lent_marshal(&view);
         marshal.bind();
         let loaned = &marshal as *const QueryMarshal as *const z_loaned_query_t;
         // SAFETY: `loaned` aims at a live, bound marshal on this frame.
@@ -2599,8 +2648,10 @@ mod tests {
     fn an_escaped_query_keeps_its_source_info() {
         let source = wz_session_core::sample::SourceInfo::new(&[4u8; 16], 1, 2);
         let view = sourced(Some(&source));
-        let borrowed = QueryMarshal::new(&view);
-        let mut escaped = borrowed.deep_copy_deferred(detached_keep());
+        let borrowed = lent_marshal(&view);
+        let mut escaped = borrowed
+            .deep_copy_deferred(detached_keep())
+            .expect("room for the copy");
         escaped.bind();
         let loaned = &escaped as *const QueryMarshal as *const z_loaned_query_t;
         // SAFETY: `loaned` aims at a live, bound marshal on this frame.
@@ -2621,9 +2672,11 @@ mod tests {
     fn a_querys_key_is_lent_and_held_to_by_its_marshal_and_its_escaped_copy() {
         const KEY: &str = "demo/held/**";
         let view = QueryRef::new(11, KEY, wz_session_core::sample::QosLevel::DEFAULT);
-        let mut marshal = QueryMarshal::new(&view);
+        let mut marshal = lent_marshal(&view);
         marshal.bind();
-        let mut escaped = marshal.deep_copy_deferred(detached_keep());
+        let mut escaped = marshal
+            .deep_copy_deferred(detached_keep())
+            .expect("room for the copy");
         escaped.bind();
         let lent = |m: &QueryMarshal| {
             let loaned = m as *const QueryMarshal as *const z_loaned_query_t;

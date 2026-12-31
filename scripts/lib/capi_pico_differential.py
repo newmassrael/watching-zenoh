@@ -60,6 +60,11 @@ parameter counted from 1 (0 for `call`). The verdicts:
         by <path>::<test>         zenoh-pico is the defective side, at that place, and breaks that
                                   promise; and where a session's policy decides it, then
         switched by `<policy>` = `<value>`   that policy and the value that keeps the promise
+    policy `<id>` = `<value>` beside `vendor/zenoh-pico/<path>` @ `<text>`
+        by <path>::<test>         zenoh-pico breaks no promise there, and the owner gave that policy a
+                                  default apart from zenoh-pico's own; the place says what it does
+    wz-defect `crates/<path>` @ `<text>` against `<path>` @ `<text>`
+        by <path>::<test>         wz is the defective side, at that place, and breaks that promise
     exempt <reason>               not compared, and why
 
 A test's file is a path of this tree that names the test and the function. A zenoh-pico place is
@@ -79,6 +84,29 @@ A `pico-defect` row that a policy switches (`switched by`) states the policy's d
 runs: `--check` holds the policy's `default` in deploy/wz-config.toml to it, and the policy's `defect`
 to the row, both ways, so no policy defaults to a judged defect and none departs from zenoh-pico's own
 value unjudged (`wz_config.py` refuses the latter for want of a `defect`).
+
+A default the owner ruled apart from zenoh-pico's with no defect behind it (`owner_default` of the
+declaration) has a `policy` row, held both ways too: a ruled default no row says is red, and so is a row
+of a policy with no ruling or of another value than its default. What such a policy decides is often a
+matter of time or of which thread holds a lock, which two processes side by side do not hold still, so
+its evidence is a test of wz under the simulated clock, whose file names the policy. A row is no licence
+for a defect of wz's: `wz-defect` says that wz is wrong today, its test holds the wrong answer, and the
+repair turns that test red and the row `compared`. Such a row may break a promise as zenoh-pico's may, or
+part from what zenoh-pico does where nothing is promised, and `--check` counts them.
+
+## The contract
+
+The rows say where the two answer alike or apart, a cell at a time; `docs/pico-contract` says of what
+promise each cell is a case. A document there takes a group of functions and values and states their
+promises as clauses, each with its evidence in one order (zenoh's protocol, zenoh-pico's documents and
+its own tests, its source; its README.md has the form) and with the cells that judge it. A clause's class
+is its cells' verdicts, printed and written nowhere, so the contract is no second place of judgement.
+`--check` refuses a cell of a document's subject that is of no clause or of two, a pattern that meets no
+cell, a tier of evidence that neither cites nor says it is silent, and a citation of zenoh-pico whose
+text is gone. A clause no cell judges says so with its reason and is counted.
+
+That order says what was promised. Which promise decides, where two disagree, is the arbiter's order
+above, and only a row states that.
 
 ## The scenes
 
@@ -100,7 +128,8 @@ a difference and names no cell is counted, and `--added` refuses a range that ra
 A test that holds the two libraries to answers of their own names the cell that says so, as a literal
 where it holds them: `JudgedCell::named("<row key>")`, which the door of
 `crates/wz-integration-tests/src/two_libraries.rs` asks for. `--check` refuses a name that is no
-literal, one no row has and one whose row does not judge two answers (`stronger`, `pico-defect`), and
+literal, one no row has and one whose row does not judge two answers (every verdict but `compared` and
+`exempt`), and
 a scene whose row judges two answers where its evidence holds them under no such name. A test that
 runs the two libraries and judges them through neither those doors nor `--compare` is counted by its
 file, and `--added` refuses a range that raises the count: what such a test holds apart is not read.
@@ -126,7 +155,7 @@ that has no list judges nothing: the list is born in the range.
 
 ## The record of an answer that parts from zenoh-pico's (--added)
 
-A cell judged `compared` at one end of the range and `stronger` or `pico-defect` at the other says
+A cell judged `compared` at one end of the range and as two answers at the other says
 that an answer of the public interface came to differ from zenoh-pico's, or to be its own again. A
 consumer reads that in the interface's record and not in these tables, so `--added` refuses a range
 that moves such a verdict and writes no record: a pending record of the pico family
@@ -145,6 +174,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fnmatch
 import functools
 import io
 import json
@@ -167,7 +197,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 #: What `--check` reads of the tree (changed_gate_selftests.py): a row's evidence and a test's cell are
 #: each held to the other, so a change of either is judged before it lands.
 ARM_READS = {"--check": ("crates/**/*.rs", "crates/wz-zenoh/DEFAULT_CONFIG.json5", "deploy/capi-pico-differential/**",
-                         "deploy/wz-config.toml", "vendor/zenoh-pico")}
+                         "deploy/wz-config.toml", "docs/pico-contract/**", "vendor/zenoh-pico")}
 REFERENCE = "deploy/capi-pico-differential/reference.json"
 FAMILIES = "deploy/capi-pico-differential/families.toml"
 CELLS = "deploy/capi-pico-differential/cells.toml"
@@ -193,6 +223,18 @@ OPTION_HEADERS = "include/zenoh-pico/api"
 #: Where zenoh-pico states what it promises: its public headers and its documents, never a body.
 PROMISES = (PICO_ROOT + "include/", PICO_ROOT + "docs/")
 
+#: The contract of zenoh-pico in clauses, a document a group of functions; README.md states their form.
+CONTRACT = "docs/pico-contract"
+#: The evidence of a clause in the order it is asked for, each with where zenoh-pico states it; the
+#: protocol is zenoh's, and zenoh-pico states none of it.
+EVIDENCE = {"protocol": (), "documents": (*PROMISES, PICO_ROOT + "tests/"), "source": (PICO_ROOT,)}
+#: What a clause says where a tier of its evidence says nothing of it, and where no cell judges it.
+SILENT, NOT_JUDGED = "silent", "not judged"
+_CITED = re.compile(r"(\x60([\w./-]+)\x60 @ \x60([^\x60]+)\x60)")
+_TICKED = re.compile(r"\x60([^\x60]+)\x60")
+_CLAUSE = re.compile(r"[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*")
+_ENTRY = re.compile(r"- ([a-z]+): (.+)")
+
 #: The class of the one cell of a function of no parameter.
 CALL = "call"
 #: The one cell of a function wz does not export, at parameter 0; only an exemption judges it.
@@ -210,6 +252,14 @@ VERDICTS = {
         rf"pico-defect \x60(?P<place>{re.escape(PICO_ROOT)}[\w./-]+)\x60 @ \x60(?P<text>[^\x60]+)\x60 "
         rf"against (?P<promise>\x60(?P<source>[\w./-]+)\x60 @ \x60(?P<promised>[^\x60]+)\x60) by {_EVIDENCE}"
         r"(?: switched by \x60(?P<policy>[a-z0-9-]+)\x60 = \x60(?P<value>[a-z0-9-]+)\x60)?"
+    ),
+    "policy": re.compile(
+        rf"policy \x60(?P<policy>[a-z0-9-]+)\x60 = \x60(?P<value>[a-z0-9-]+)\x60 beside "
+        rf"\x60(?P<place>{re.escape(PICO_ROOT)}[\w./-]+)\x60 @ \x60(?P<text>[^\x60]+)\x60 by {_EVIDENCE}"
+    ),
+    "wz-defect": re.compile(
+        rf"wz-defect \x60(?P<place>crates/[\w./-]+)\x60 @ \x60(?P<text>[^\x60]+)\x60 "
+        rf"against (?P<promise>\x60(?P<source>[\w./-]+)\x60 @ \x60(?P<promised>[^\x60]+)\x60) by {_EVIDENCE}"
     ),
     "exempt": re.compile(r"exempt (?P<reason>\S+(?: \S+){2,})"),
 }
@@ -235,7 +285,7 @@ _CELL_NAMED = re.compile(r"\bcell \x60([A-Za-z_]\w* \d+ [a-z0-9-]+)\x60")
 COMMENTED = "crates"
 
 #: The verdicts that hold the two libraries to two answers.
-APART = ("stronger", "pico-defect")
+APART = ("stronger", "policy", "pico-defect", "wz-defect")
 #: Where a range records what changed in the public interface: the records a lane declares, and the
 #: register a landing numbers the pico family's into (abi_register.py).
 PENDING_RECORDS = "docs/abi/pending"
@@ -253,10 +303,20 @@ _JUDGES = re.compile(r'\btwo_libraries::|"--compare"')
 
 
 @dataclass(frozen=True)
+class Policy:
+    """What the declaration says of a policy that a row may answer for: its default, the cell its
+    `defect` names, and whether the owner ruled the default apart from zenoh-pico's own value."""
+
+    default: str
+    defect: str | None = None
+    ruled: bool = False
+
+
+@dataclass(frozen=True)
 class Inputs:
     """What the check judges: the inventory (name to prototype), the three tables' rows, the
     functions of the inventory wz's library does not export, the values of the options' enums
-    (value to its enum), and the declared policies (id to its default and the cell its `defect` names)."""
+    (value to its enum), the declared policies by their ids, and the contract's documents by their paths."""
 
     inventory: dict[str, str]
     families: dict[str, str]
@@ -264,7 +324,8 @@ class Inputs:
     not_compared: dict[str, str]
     lacks: frozenset[str] = frozenset()
     values: dict[str, str] = field(default_factory=dict)
-    policies: dict[str, tuple[str, "str | None"]] = field(default_factory=dict)
+    policies: dict[str, Policy] = field(default_factory=dict)
+    contract: dict[str, str] = field(default_factory=dict)
 
 
 def reference_findings(doc: object, version: int = REFERENCE_VERSION) -> list[str]:
@@ -548,30 +609,34 @@ def row_findings(key: str, value: str, read: Reader) -> list[str]:
         return [f"{CELLS}: {key}: {value!r} is not in the form of a {verdict} row (an exemption gives a reason of three words at least)"]
     found = []
     if "path" in m.groupdict():
+        named = m["policy"] if verdict == "policy" else fn
         text = read(m["path"])
         if text is None:
             found.append(f"{CELLS}: {key}: the evidence {m['path']} is no file of the tree")
-        elif m["test"] not in text or fn not in text:
-            found.append(f"{CELLS}: {key}: {m['path']} does not name both the test {m['test']} and {fn}")
-        elif verdict in APART and key.split(" ")[2].startswith(SCENE) and key not in {held for _, held in cells_held(text)}:
+        elif m["test"] not in text or named not in text:
+            found.append(f"{CELLS}: {key}: {m['path']} does not name both the test {m['test']} and {named}")
+        elif verdict in APART and verdict != "policy" and key.split(" ")[2].startswith(SCENE) and key not in {held for _, held in cells_held(text)}:
             found.append(f"{CELLS}: {key}: {m['path']} holds each library to its own answer in no cell of that name "
                          f"(JudgedCell::named)")
     if "place" in m.groupdict():
         text = read(m["place"])
         if text is None or m["text"] not in text:
-            found.append(f"{CELLS}: {key}: the text {m['text']!r} is not in {m['place']} at the pin")
-        found.extend(f"{CELLS}: {key}: {why}" for why in promise_findings(m["promise"], m["source"], m["promised"], read))
+            found.append(f"{CELLS}: {key}: the text {m['text']!r} is not in {m['place']}")
+    if "promise" in m.groupdict():
+        places = PROMISES if verdict == "pico-defect" else (PICO_ROOT,)
+        found.extend(f"{CELLS}: {key}: {why}"
+                     for why in promise_findings(m["promise"], m["source"], m["promised"], read, places))
     return found
 
 
-def promise_findings(cited: str, source: str, promised: str, read: Reader) -> list[str]:
-    """What is wrong with the promise a `pico-defect` row cites as `cited`, the text `promised` of
-    `source`: a body of zenoh-pico, a text its header or document does not hold, or a citation of the
-    other two places the gate that looks those up would not read as one."""
+def promise_findings(cited: str, source: str, promised: str, read: Reader, places: tuple[str, ...]) -> list[str]:
+    """What is wrong with the promise a row cites as `cited`, the text `promised` of `source`: a file of
+    zenoh-pico outside the `places` of it that promise, a text its file does not hold, or a citation of
+    the other two places the gate that looks those up would not read as one."""
     import upstream_citation_anchor_gate as citations
 
     if source.startswith(PICO_ROOT):
-        if not source.startswith(PROMISES):
+        if not source.startswith(places):
             return [f"{source} promises nothing: zenoh-pico's promises are its public headers and its documents"]
         text = read(source)
         return [] if text is not None and promised in text else [f"the promise {promised!r} is not in {source} at the pin"]
@@ -630,40 +695,55 @@ def check(inputs: Inputs, read: Reader) -> tuple[list[str], int]:
             findings.append(f"NEW: {fn} is exported and compared with zenoh-pico nowhere: give each of its cells a row "
                             f"in {CELLS}, or, when the drawn list gained it in the same commit, a line in {NOT_COMPARED}")
     findings.extend(policy_findings(inputs.cells, inputs.policies))
+    findings.extend(contract_findings(inputs, read))
     not_compared = sum(1 for fn in subjects if fn not in rowed and fn not in inputs.lacks)
     return findings, not_compared
 
 
-def policy_findings(cells: dict[str, str], policies: dict[str, tuple[str, str | None]]) -> list[str]:
+def policy_findings(cells: dict[str, str], policies: dict[str, Policy]) -> list[str]:
     """Where a policy and the cell that judges zenoh-pico's value of it a defect do not name each other,
-    or the policy's default is not the value the cell says keeps the promise."""
-    found, switched = [], {}
+    a default the owner ruled and the cell that says it do not answer for each other, or the policy's
+    default is not the value the cell says wz runs."""
+    found, switched, ruled = [], {}, set()
     for key, value in sorted(cells.items()):
-        m = VERDICTS["pico-defect"].fullmatch(value)
+        form = VERDICTS.get(verdict := value.split(" ", 1)[0])
+        m = form.fullmatch(value) if form is not None and "policy" in form.groupindex else None
         if m is None or m["policy"] is None:
             continue
-        switched[key] = m["policy"]
+        if verdict == "policy":
+            ruled.add(m["policy"])
+        else:
+            switched[key] = m["policy"]
         if m["policy"] not in policies:
             found.append(f"{CELLS}: {key}: the policy {m['policy']} is not declared")
             continue
-        default, defect = policies[m["policy"]]
-        if default != m["value"]:
-            found.append(f"{CELLS}: {key}: the policy {m['policy']} defaults to {default!r}, and the row says "
-                         f"{m['value']!r} keeps the promise zenoh-pico breaks: the default is the row's")
-        if defect != key:
-            found.append(f"{CELLS}: {key}: the policy {m['policy']} names {defect or 'no cell'} as its defect")
-    found.extend(f"{CELLS}: the policy {pid} names the cell {defect!r} as its defect, and no pico-defect row "
+        policy = policies[m["policy"]]
+        if policy.default != m["value"]:
+            why = "is the owner's ruling" if verdict == "policy" else "keeps the promise zenoh-pico breaks"
+            found.append(f"{CELLS}: {key}: the policy {m['policy']} defaults to {policy.default!r}, and the row says "
+                         f"{m['value']!r} {why}: the default is the row's")
+        if verdict == "policy" and not policy.ruled:
+            found.append(f"{CELLS}: {key}: no ruling of the owner's parts the default of the policy {m['policy']} from "
+                         f"zenoh-pico's own value")
+        if verdict != "policy" and policy.defect != key:
+            found.append(f"{CELLS}: {key}: the policy {m['policy']} names {policy.defect or 'no cell'} as its defect")
+    found.extend(f"UNCLASSIFIED: the owner ruled the default of the policy {pid} apart from zenoh-pico's own value, and "
+                 f"no policy row of {CELLS} says where a program meets the difference"
+                 for pid, policy in sorted(policies.items()) if policy.ruled and pid not in ruled)
+    found.extend(f"{CELLS}: the policy {pid} names the cell {policy.defect!r} as its defect, and no pico-defect row "
                  f"of that key is switched by it"
-                 for pid, (_, defect) in sorted(policies.items()) if defect is not None and switched.get(defect) != pid)
+                 for pid, policy in sorted(policies.items())
+                 if policy.defect is not None and switched.get(policy.defect) != pid)
     return found
 
 
-def declared_policies(root: pathlib.Path) -> dict[str, tuple[str, str | None]]:
-    """The policies the declaration of the tree at `root` has: each one's default and its defect's cell."""
+def declared_policies(root: pathlib.Path) -> dict[str, Policy]:
+    """The policies the declaration of the tree at `root` has."""
     import wz_config
 
     decl = wz_config.load_decl(root / "deploy" / "wz-config.toml")
-    return {pol["id"]: (pol["default"], pol.get(wz_config.DEFECT_KEY)) for pol in decl["policies"]}
+    return {pol["id"]: Policy(pol["default"], pol.get(wz_config.DEFECT_KEY), wz_config.OWNER_DEFAULT_KEY in pol)
+            for pol in decl["policies"]}
 
 
 def table_rows(text: str, path: str) -> dict[str, str]:
@@ -713,7 +793,9 @@ def load(root: pathlib.Path, pin_of: Callable[[pathlib.Path], str | None] | None
     findings = reference_findings(doc)
     if findings:
         return Inputs({}, *tables), findings
-    inputs = Inputs(dict(doc["functions"]), *tables, lacks=frozenset(doc["wz_lacks"]), values=dict(doc["option_values"]))
+    inputs = Inputs(dict(doc["functions"]), *tables, lacks=frozenset(doc["wz_lacks"]), values=dict(doc["option_values"]),
+                    contract={f"{CONTRACT}/{at.name}": at.read_text(encoding="utf-8")
+                              for at in sorted((root / CONTRACT).glob("*.md")) if at.name != "README.md"})
     findings.extend(f"{REFERENCE} {line}, by the headers of {PICO_PIN}: draw it again at the pin"
                     for line in drawn_differences({"option_values": inputs.values}, {"option_values": header_values(root)}))
     if pin_of is None:
@@ -726,6 +808,121 @@ def load(root: pathlib.Path, pin_of: Callable[[pathlib.Path], str | None] | None
         findings.append(f"{REFERENCE}: drawn at {PICO_PIN} {doc['pin'][:12]} and the tree pins {(pin or 'none')[:12]}: "
                         f"draw it again at the pin")
     return inputs, findings
+
+
+@dataclass(frozen=True)
+class Clause:
+    """One promise of the contract: its name, where it stands, what each tier of its evidence says and
+    the patterns of the cells that judge it."""
+
+    name: str
+    at: str
+    said: dict[str, str]
+    cells: tuple[str, ...]
+
+
+def contract_clauses(path: str, text: str) -> tuple[set[str], list[Clause], list[str]]:
+    """The subjects and the clauses of the document `text` at `path`, and what is not in its form."""
+    subjects: set[str] = set()
+    clauses, found, entries = [], [], None
+    # A line that begins with a space goes on with the one before it.
+    joined: list[tuple[int, str]] = []
+    for at, line in enumerate(text.splitlines(), 1):
+        if joined and line.startswith(" ") and line.strip():
+            joined[-1] = (joined[-1][0], joined[-1][1] + " " + line.strip())
+        else:
+            joined.append((at, line))
+    for at, line in joined:
+        if line.startswith("Subjects: "):
+            subjects |= set(_TICKED.findall(line))
+        elif line.startswith("## "):
+            name, entries = line[3:].strip(), {}
+            if _CLAUSE.fullmatch(name) is None or name.split(".")[0] != pathlib.PurePosixPath(path).stem:
+                found.append(f"{path}:{at}: {name!r} is no name of a clause of this document (<document>.<name>)")
+            if name in {clause.name for clause in clauses}:
+                found.append(f"{path}:{at}: the clause {name} is stated twice")
+            clauses.append(Clause(name, f"{path}:{at}", entries, ()))
+        elif entries is not None and (m := _ENTRY.fullmatch(line)) is not None:
+            if m[1] not in (*EVIDENCE, "cells") or m[1] in entries:
+                found.append(f"{path}:{at}: {m[1]!r} is stated twice, or is none of {', '.join(EVIDENCE)} and cells")
+            entries[m[1]] = m[2].strip()
+    if not subjects:
+        found.append(f"{path}: no line 'Subjects:' names the functions and values the document is about")
+    for i, clause in enumerate(clauses):
+        if list(clause.said) != [*EVIDENCE, "cells"]:
+            found.append(f"{clause.at}: {clause.name} states {', '.join(clause.said) or 'nothing'}, and a clause states "
+                         f"{', '.join(EVIDENCE)} and cells, in that order")
+        judged = clause.said.get("cells", "")
+        clauses[i] = replace(clause, cells=() if judged.startswith(NOT_JUDGED) else tuple(_TICKED.findall(judged)))
+        if judged and not judged.startswith(NOT_JUDGED + ": ") and not clauses[i].cells:
+            found.append(f"{clause.at}: {clause.name} names no cell, nor says '{NOT_JUDGED}: <why>'")
+    return subjects, clauses, found
+
+
+def evidence_findings(clause: Clause, read: Reader) -> list[str]:
+    """What is wrong with the evidence `clause` states: a tier that neither cites nor says it is
+    silent, a source that is silent, a text its file does not hold, or a citation of another tier's
+    place."""
+    import upstream_citation_anchor_gate as citations
+
+    found = []
+    for tier, places in EVIDENCE.items():
+        said = clause.said.get(tier, "")
+        cited = _CITED.findall(said)
+        if not cited and (said != SILENT or tier == "source"):
+            found.append(f"{clause.at}: {clause.name}: its {tier} cites nothing"
+                         + ("" if tier == "source" else f" and does not say {SILENT!r}"))
+        for whole, path, text in cited:
+            if not places:
+                if citations.ANCHOR_CITE.fullmatch(whole) is None:
+                    found.append(f"{clause.at}: {clause.name}: {whole} is no citation of zenoh, whose protocol it is")
+            elif not path.startswith(places):
+                found.append(f"{clause.at}: {clause.name}: {path} is no place of its {tier}")
+            elif (held := read(path)) is None or text not in held:
+                found.append(f"{clause.at}: {clause.name}: the text {text!r} is not in {path} at the pin")
+    return found
+
+
+def contract_classes(contract: dict[str, str], cells: dict[str, str]) -> tuple[dict[str, list[str]], set[str], list[str]]:
+    """The classes of each clause of `contract`, which are the verdicts of its cells, the subjects the
+    documents name, and where cells and clauses do not answer for each other: a cell of a subject is of
+    one clause, so no difference of a subject stands outside the contract."""
+    classes: dict[str, list[str]] = {}
+    subjects: dict[str, str] = {}
+    found = []
+    for path, text in sorted(contract.items()):
+        named, clauses, wrong = contract_clauses(path, text)
+        found += wrong
+        for subject in sorted(named):
+            if subject in subjects:
+                found.append(f"{path}: {subject} is a subject of {subjects[subject]} too")
+            subjects[subject] = path
+        keys = [key for key in cells if key.split(" ", 1)[0] in named]
+        found += [f"{path}: {subject} has no row in {CELLS}"
+                  for subject in sorted(named - {key.split(" ", 1)[0] for key in keys})]
+        holders: dict[str, list[str]] = {key: [] for key in keys}
+        for clause in clauses:
+            taken = []
+            for pattern in clause.cells:
+                met = fnmatch.filter(keys, pattern)
+                if not met:
+                    found.append(f"{clause.at}: {clause.name}: no cell of the document's subjects is {pattern!r}")
+                taken += met
+            for key in dict.fromkeys(taken):
+                holders[key].append(clause.name)
+            classes[clause.name] = sorted({cells[key].split(" ", 1)[0] for key in taken}) or [NOT_JUDGED]
+        for key, names in sorted(holders.items()):
+            if len(names) != 1:
+                found.append(f"{path}: the cell {key!r} ({cells[key].split(' ', 1)[0]}) is of "
+                             + (f"{len(names)} clauses: {', '.join(names)}" if names else "no clause of the contract"))
+    return classes, set(subjects), found
+
+
+def contract_findings(inputs: Inputs, read: Reader) -> list[str]:
+    """What is wrong with the contract's documents, against the tables and the places they cite."""
+    return [*contract_classes(inputs.contract, inputs.cells)[2],
+            *(line for path, text in sorted(inputs.contract.items())
+              for clause in contract_clauses(path, text)[1] for line in evidence_findings(clause, read))]
 
 
 def tree_reader(root: pathlib.Path) -> Reader:
@@ -945,6 +1142,12 @@ def run_check(root: pathlib.Path) -> int:
           f"{sum(len(judging_comments(text)) for text in texts.values())} comment(s) say wz and zenoh-pico differ and "
           f"name no cell; {sum(map(judges_by_itself, texts.values()))} source(s) of tests judge the two libraries by "
           f"themselves")
+    classes, stated, _ = contract_classes(inputs.contract, inputs.cells)
+    said = [cls for of in classes.values() for cls in of]
+    print(f"capi-pico-differential: the contract states {len(classes)} clause(s) of {len(stated)} of the "
+          f"{total + len(inputs.values)} functions and values, whose cells are "
+          + ", ".join(f"{cls} in {said.count(cls)}" for cls in (*VERDICTS, NOT_JUDGED) if cls in said)
+          + f"; {sum(value.startswith('wz-defect ') for value in inputs.cells.values())} cell(s) are a defect of wz's own")
     if findings:
         print(f"capi-pico-differential: FAIL ({len(findings)} finding(s))")
         return 1
@@ -2891,8 +3094,8 @@ def compare(reference: str, wz: str, rows: dict[str, str]) -> tuple[list[str], l
                           if STOPPED in actual else f"its world was not made: {no_world[0]}"))
         elif verdict == "compared" and not same:
             failed.append(f"{key}: its row says compared and the records differ")
-        elif verdict == "pico-defect" and same:
-            failed.append(f"{key}: its row says pico-defect and the records are equal: the row is stale")
+        elif verdict in APART and verdict != "stronger" and same:
+            failed.append(f"{key}: its row says {verdict} and the records are equal: the row is stale")
         elif verdict == "stronger":
             why = _stronger(actual, key.split(" ", 1)[0], key.rsplit(" ", 1)[1], got_own, expected)
             if why:
@@ -2952,8 +3155,11 @@ _FIXTURE_VALUES = {"Z_MODE_LATEST": "z_mode_t"}
 _FIXTURE_FILES = {
     "t/bytes.rs": "fn bytes_len_cells() { z_bytes_len Z_MODE_LATEST zp_tick }",
     "t/held.rs": 'fn ticks() { each_its_own(&[JudgedCell::named("zp_tick 0 scene-late")], pico, wz) }',
+    "t/told.rs": "fn told_late() { /* told */ }",
+    "crates/x/src/lib.rs": "fn x() {}",
     PICO_ROOT + "include/api" + ".h": "/* The length of the bytes. */",
     # Spelled in parts, so the citation gate does not read the fixture's file as a cited one.
+    PICO_ROOT + "tests/len_test" + ".c": "assert(len == 0);",
     PICO_ROOT + "src/api/api" + ".c": "size_t z_bytes_len(const z_loaned_bytes_t *b) {",
 }
 
@@ -3060,18 +3266,101 @@ def selftest() -> int:
            "not in the form of a pico-defect row")
 
     # A defect a policy switches: the row and the policy name each other, and the default keeps the promise.
-    def switched(policies: dict[str, tuple[str, str | None]], says: str = "on") -> Inputs:
+    def switched(policies: dict[str, Policy], says: str = "on") -> Inputs:
         row = "pico-defect " + place("size_t z_bytes_len(") + f" switched by \x60told\x60 = \x60{says}\x60"
         return _with(base, cells={**base.cells, "z_bytes_len 1 typical": row}, policies=policies)
 
-    expect("a defect and the policy that switches it", switched({"told": ("on", "z_bytes_len 1 typical")}), None, 1)
-    expect("a policy that defaults to a judged defect", switched({"told": ("off", "z_bytes_len 1 typical")}),
+    expect("a defect and the policy that switches it", switched({"told": Policy("on", "z_bytes_len 1 typical")}), None, 1)
+    expect("a policy that defaults to a judged defect", switched({"told": Policy("off", "z_bytes_len 1 typical")}),
            "the default is the row's")
-    expect("a judged defect its policy does not name", switched({"told": ("on", None)}), "names no cell as its defect")
+    expect("a judged defect its policy does not name", switched({"told": Policy("on")}), "names no cell as its defect")
     expect("a defect switched by a policy no one declared", switched({}), "the policy told is not declared")
-    expect("a policy whose defect no row judges", _with(base, policies={"told": ("on", "z_bytes_len 1 typical")}),
+    expect("a policy whose defect no row judges", _with(base, policies={"told": Policy("on", "z_bytes_len 1 typical")}),
            "no pico-defect row of that key is switched by it")
-    expect("a policy of no defect", _with(base, policies={"told": ("off", None)}), None, 1)
+    expect("a policy of no defect", _with(base, policies={"told": Policy("off")}), None, 1)
+
+    # A default the owner ruled: the ruling and a policy row answer for each other, and the test's file
+    # names the policy.
+    late = "zp_tick 0 scene-late"
+
+    def ruling(policies: dict[str, Policy], says: str = "on", test: str = "t/told.rs::told_late",
+               text: str = "size_t z_bytes_len(") -> Inputs:
+        row = f"policy \x60told\x60 = \x60{says}\x60 beside \x60{fixture_place}\x60 @ \x60{text}\x60 by {test}"
+        return _with(base, cells={**base.cells, late: row}, policies=policies)
+
+    ruled = {"told": Policy("on", ruled=True)}
+    expect("a ruled default and its row", ruling(ruled), None, 1)
+    expect("a ruled default no row says", _with(base, policies=ruled), "UNCLASSIFIED: the owner ruled the default of the policy told")
+    expect("a row of another value than the ruled default", ruling(ruled, "off"), "is the owner's ruling: the default is the row's")
+    expect("a policy row with no ruling", ruling({"told": Policy("on")}), "no ruling of the owner's")
+    expect("a policy row of a policy no one declared", ruling({}), "the policy told is not declared")
+    expect("a policy row whose test's file does not name the policy", ruling(ruled, test="t/bytes.rs::bytes_len_cells"),
+           "does not name both the test bytes_len_cells and told")
+    expect("a policy row whose place is gone", ruling(ruled, text="gone("), "is not in " + fixture_place)
+
+    # The contract: each cell of a subject in one clause, each clause with its evidence in order.
+    at = f"{CONTRACT}/len.md"
+    own_test = f"\x60{PICO_ROOT}tests/len_test" + ".c\x60 @ \x60assert(len == 0)\x60"
+    stated = {"protocol": "silent", "documents": f"{header},\n  {own_test}",
+              "source": f"\x60{fixture_place}\x60 @ \x60size_t z_bytes_len(\x60", "cells": "\x60z_bytes_len 1 [nt]*\x60"}
+
+    def contract(entries: dict[str, str] = stated, name: str = "len.counts", more: str = "",
+                 subjects: str = "Subjects: \x60z_bytes_len\x60\n", **change: dict[str, str]) -> Inputs:
+        text = f"# Len\n\n{subjects}\n## {name}\n\nThe length.\n\n" + "".join(f"- {k}: {v}\n" for k, v in entries.items())
+        return _with(base, contract={at: text + more}, **change)
+
+    said_of = lambda **entries: contract({**stated, **entries})  # noqa: E731  one word a case below
+    twice = "\n## len.again\n\n" + "".join(f"- {k}: {v}\n" for k, v in stated.items())
+    expect("a contract that holds every cell of its subject", contract(), None, 1)
+    expect("a clause of zenoh's protocol", said_of(protocol="\x60zenoh" + "/src/x.rs\x60 @ \x60a text\x60"), None, 1)
+    for what, inputs, needle in (
+        ("a cell of a subject in no clause", said_of(cells="\x60z_bytes_len 1 null\x60"),
+         "the cell 'z_bytes_len 1 typical' (compared) is of no clause of the contract"),
+        ("a cell of a subject in two clauses", contract(more=twice), "is of 2 clauses: len.counts, len.again"),
+        ("a new difference of a subject", contract(cells={**base.cells, "z_bytes_len 0 scene-late": "exempt a reason of words"}),
+         "the cell 'z_bytes_len 0 scene-late' (exempt) is of no clause"),
+        ("a pattern that meets no cell", said_of(cells="\x60z_bytes_len 1 [nt]*\x60, \x60z_bytes_len 2 *\x60"),
+         "no cell of the document's subjects is 'z_bytes_len 2 *'"),
+        ("a clause that names no cell", said_of(cells="none"), "names no cell, nor says 'not judged"),
+        ("a clause without its reason not to be judged", said_of(cells="not judged"), "names no cell, nor says 'not judged"),
+        ("a clause that skips a tier", contract({k: v for k, v in stated.items() if k != "protocol"}), "in that order"),
+        ("a clause whose tiers are out of order", contract(dict(sorted(stated.items()))), "in that order"),
+        ("a clause of an unknown entry", contract({**stated, "class": "compared"}),
+         "'class' is stated twice, or is none of"),
+        ("a clause stated twice", contract(more=twice.replace("len.again", "len.counts")), "the clause len.counts is stated twice"),
+        ("a clause of another document's name", contract(name="put.counts"), "is no name of a clause of this document"),
+        ("a tier that cites nothing", said_of(documents="the header says so"), "its documents cites nothing and does not say 'silent'"),
+        ("a source that is silent", said_of(source="silent"), "its source cites nothing"),
+        ("a document's text that is gone", said_of(documents=header.replace("The length", "The width")), "is not in " + PICO_ROOT + "include/"),
+        ("a body cited as a document", said_of(documents=stated["source"]), "is no place of its documents"),
+        ("zenoh-pico cited for the protocol", said_of(protocol=header), "is no citation of zenoh, whose protocol it is"),
+        ("a document of no subjects", contract(subjects=""), "no line 'Subjects:' names"),
+        ("a subject no row has", contract(subjects="Subjects: \x60z_bytes_len\x60, \x60z_string_copy_from_str\x60\n"),
+         "z_string_copy_from_str has no row in"),
+    ):
+        expect(what, inputs, needle)
+    both = contract()
+    expect("a subject of two documents",
+           _with(both, contract={**both.contract, f"{CONTRACT}/two.md": both.contract[at].replace("len.counts", "two.counts")}),
+           "z_bytes_len is a subject of " + at + " too")
+    classes, _, _ = contract_classes(both.contract, both.cells)
+    unjudged, _, _ = contract_classes(said_of(cells="not judged: no scene is written").contract, both.cells)
+    if classes != {"len.counts": ["compared", "stronger"]} or unjudged != {"len.counts": [NOT_JUDGED]}:
+        failures.append(f"a clause's classes are not its cells' verdicts: {classes}, {unjudged}")
+
+    # A defect of wz's own: at a place of this tree, against a promise or what zenoh-pico does, held by a
+    # test under its cell's name.
+    def own_defect(test: str = "t/held.rs::ticks", place: str = "crates/x/src/lib.rs", text: str = "fn x() {",
+                   promise: str = f"\x60{fixture_place}\x60 @ \x60size_t z_bytes_len(\x60") -> Inputs:
+        row = f"wz-defect \x60{place}\x60 @ \x60{text}\x60 against {promise} by {test}"
+        return _with(base, cells={**base.cells, late: row})
+
+    expect("a defect of wz's against what zenoh-pico does", own_defect(), None, 1)
+    expect("a defect of wz's against a promise", own_defect(promise=header), None, 1)
+    expect("a defect of wz's no test holds", own_defect(test="t/bytes.rs::bytes_len_cells"), "in no cell of that name")
+    expect("a defect of wz's whose place is repaired", own_defect(text="fn y() {"), "is not in crates/x/src/lib.rs")
+    expect("a defect of wz's against nothing said", own_defect(promise="\x60crates/x/src/lib.rs\x60 @ \x60fn x\x60"),
+           "is no promise of")
 
     # The scenes: the one cell of an option's value, and those a function has beside its cells.
     expect("a value of an option in neither table", _with(base, cells=_drop(base.cells, "Z_MODE_LATEST 0 scene")),
@@ -3246,9 +3535,13 @@ def selftest() -> int:
     # The record of an answer that parts from zenoh-pico's, or comes back to it (--added).
     same, stronger, defect, exempt = ("compared a::b", "stronger a::b", "pico-defect `p` @ `t` against x by a::b",
                                       "exempt it is not reachable")
+    policy, own = "policy `p` = `on` beside `p` @ `t` by a::b", "wz-defect `c` @ `t` against x by a::b"
     for what, was, now, recorded, red in (
         ("an answer that parts", same, stronger, False, True),
         ("an answer judged zenoh-pico's defect", same, defect, False, True),
+        ("an answer the owner ruled apart", same, policy, False, True),
+        ("an answer found to be wz's defect", same, own, False, True),
+        ("wz's defect repaired", own, same, False, True),
         ("an answer that comes back", defect, same, False, True),
         ("one that comes back from stronger", stronger, same, False, True),
         ("an answer that parts, recorded", same, defect, True, False),
@@ -3425,6 +3718,8 @@ def _runner_selftest() -> list[str]:
         ("two worlds that were not made", run((k, "harness=no-reply 2")), run((k, "harness=no-reply 2")), {k: "compared t::x"},
          "its world was not made: harness=no-reply 2"),
         ("a call zenoh-pico alone never returns from", run((k, STOPPED)), run((k, "rc=-127")), {k: "stronger t::x"}, None),
+        ("a policy row whose records are equal", run((k, "rc=0")), run((k, "rc=0")), {k: "policy x"}, "the row is stale"),
+        ("a repaired defect of wz's", run((k, "rc=0")), run((k, "rc=0")), {k: "wz-defect x"}, "the row is stale"),
         ("a pico-defect row whose records are equal", run((k, "rc=0")), run((k, "rc=0")), {k: "pico-defect x"},
          "the row is stale"),
         ("a stronger row wz holds", run((k, "signal=11")), run((k, "rc=-127"), (k, "a1.check=0")), {k: "stronger t::x"}, None),

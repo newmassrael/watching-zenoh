@@ -1,0 +1,10 @@
+summary = '''
+Two capabilities, both off by default. `open-table`: `zext_open_from` opens a session from
+`zext_open_table_t`, constant bytes that hold what a config states, with what one device brings
+(`zext_open_device_t`, `zext_open_value_t`) handed beside them; the owner approved this function on
+2026-12-31. `open-table-tool`, for a program of the build and not for a device's:
+`zext_open_table_from_config` makes such bytes of a config, and refuses one that states a password or a
+private key; the owner approved this function on 2026-12-31. A library with neither has no name of theirs.
+'''
+change = "addition"
+adds = ["open-table", "open-table-tool"]
