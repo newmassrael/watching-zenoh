@@ -53,7 +53,7 @@ const COUNT_MASK: u64 = (1 << COUNT_BITS) - 1;
 const _: () = {
     assert!(PUT_BYTES < 1 << AT_BITS, "an offset names every byte");
     assert!(
-        (1usize << COUNT_BITS) % PUT_ROWS == 0,
+        (1usize << COUNT_BITS).is_multiple_of(PUT_ROWS),
         "a count runs over whole rounds of the rows"
     );
     assert!(
@@ -235,8 +235,8 @@ impl Row {
 
 impl LaidPuts {
     fn row(&self, count: u64) -> &Row {
-        // Within the rows, whose count a round of the counts is a multiple of.
-        &self.rows[count as usize % PUT_ROWS]
+        // SAFETY: a remainder by the count of the rows is the place of one of them.
+        unsafe { self.rows.get_unchecked(count as usize % PUT_ROWS) }
     }
 
     /// Claim a row and `len` bytes for a put to be written there: `None` where the ring has none.
@@ -439,7 +439,11 @@ impl InHand<'_> {
         // SAFETY: as above; the writer let go of the bytes as it published the row.
         unsafe {
             let (start, end) = *self.row.at.get();
-            let len = self.put().written.len.min((end - start) as usize);
+            let len = self
+                .put()
+                .written
+                .len
+                .min(end.saturating_sub(start) as usize);
             core::slice::from_raw_parts(self.ring.bytes.get().cast::<u8>().add(start as usize), len)
         }
     }
