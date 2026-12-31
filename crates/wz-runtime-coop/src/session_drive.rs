@@ -1463,13 +1463,6 @@ pub trait LinkWaits: Send + Sync {
         false
     }
 
-    /// Run `write`, which writes the session's word beside the calls counted in it
-    /// ([`SessionLinks::lend_word`]), with none counted meanwhile. The provided form counts none.
-    #[cfg(feature = "app-link")]
-    fn between_calls(&self, write: &mut dyn FnMut()) {
-        write();
-    }
-
     /// The datagrams the session's links lost since this was last asked, each made on a thread the
     /// program may not be called on for its link, which does not keep it: counted anew from here.
     /// The provided form calls no program.

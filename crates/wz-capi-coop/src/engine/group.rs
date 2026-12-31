@@ -3684,6 +3684,8 @@ impl<
 
     /// Say what this session declares in answer to `ask`, one of its own
     /// ([`Self::asks_for_all`]). Under the row's send place and the session's lock.
+    // Out of line: the answers to an ask's tokens and to the rest of it are written by this one body.
+    #[inline(never)]
     pub(super) fn answer_own(
         &self,
         push: &GroupTx<K, C>,
