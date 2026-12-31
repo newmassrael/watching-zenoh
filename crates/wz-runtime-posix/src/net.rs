@@ -1563,6 +1563,8 @@ impl DatagramSocket for PosixUdpSocket {
 
     // A send never waits in the kernel, which bounds no send of a socket that blocks: one that
     // finds no room is told so (`EAGAIN`), and its link waits for that as long as its sender may.
+    // In its caller's frame, the one a datagram's send ends in, the group's puts and gets among them.
+    #[inline(always)]
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), PosixNetError> {
         let dest = RawAddr::of(to);
         let send = || {
