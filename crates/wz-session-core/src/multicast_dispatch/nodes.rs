@@ -1138,7 +1138,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             let most_ms = NextAsk::apart_ms(self.members, beat_ms);
             let drawn = crate::text_hash::hash(now_ms, own.as_slice());
             let apart_ms = drawn % core::num::NonZeroU64::MIN.saturating_add(most_ms);
-            let at_ms = from_ms.max(now_ms).saturating_add(apart_ms);
+            let met_ms = self.owes_join.met_by_ms();
+            let at_ms = from_ms.max(now_ms).max(met_ms).saturating_add(apart_ms);
             self.ask_ms.store(at_ms, Ordering::Relaxed);
             next.has(NextAsk::SET, true);
         }
@@ -1226,7 +1227,8 @@ mod said_life_tests;
 #[cfg(test)]
 mod tests {
     use super::super::tests::{
-        frame_head, heard, running_with, sn0, NO_LINK_DUTY, OPEN_LINK, SRC_A, SRC_B, ZID_A, ZID_B,
+        frame_head, heard, running_with, sn0, NO_LINK_DUTY, OPEN_LINK, SRC_A, SRC_B, SRC_C, ZID_A,
+        ZID_B,
     };
     use super::*;
     use crate::sn::RxAdmit;
@@ -1532,6 +1534,46 @@ mod tests {
         assert_eq!(told(end), [Duty::SweepAsked]);
         let mut later = asked_ms..asked_ms + LEASE_MS;
         assert!(!later.any(|now_ms| d.takes_ask(now_ms, &own)), "answered");
+    }
+
+    /// The nodes that stood as the session opened answer its JOIN one after another, and one ask is for
+    /// them all. One met later is asked at once. Turned red by an ask as the first is met
+    /// (`JoinDebt::met_by_ms`).
+    #[test]
+    fn the_nodes_that_answer_an_opening_are_asked_by_one_ask() {
+        let mut d = table::<4>();
+        d.note_joined(1_000, true);
+        let own = ZID_B;
+        let mut asked = Vec::new();
+        for now_ms in 1_000..2_000 {
+            let met = match now_ms {
+                1_001 => Some((ZID_A, SRC_A)),
+                1_004 => Some((SessionZid::from_array([7; 16]), SRC_B)),
+                1_500 => Some((SessionZid::from_array([8; 16]), SRC_C)),
+                _ => None,
+            };
+            if let Some(node) = met {
+                let met = joins(&mut d, node, None, 3, now_ms);
+                assert_eq!(told(met.duties), [Duty::Came]);
+                let _ = d.take_owed_join();
+                d.note_joined(now_ms, true);
+            }
+            if d.takes_ask(now_ms, &own) {
+                let mut from = 0;
+                let mut nodes = 0;
+                while let Some((next, duties)) = d.asks_node(from, now_ms) {
+                    assert_eq!(told(duties), [Duty::SayAsk]);
+                    let _ = d.answer_end(duties.sender, REST, now_ms);
+                    (from, nodes) = (next, nodes + 1);
+                }
+                d.note_asked(now_ms);
+                asked.push((now_ms, nodes));
+            }
+        }
+        assert!(
+            matches!(asked[..], [(first, 2), (later, 1)] if (1_010..1_030).contains(&first) && (1_500..1_530).contains(&later)),
+            "{asked:?}"
+        );
     }
 
     /// A node that does not answer is asked again a part of its lease later, for which the table is
