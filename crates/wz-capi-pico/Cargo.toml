@@ -2595,6 +2595,10 @@ name = "wz_capi_pico_tls_handshake_drop_event"
 path = "tests/system/tls_handshake_drop_event.rs"
 
 [[test]]
+name = "wz_capi_pico_dialled_datagram_reads"
+path = "tests/system/dialled_datagram_reads.rs"
+
+[[test]]
 name = "wz_capi_pico_open_takes_no_clock_bound_from_the_environment"
 path = "tests/system/open_takes_no_clock_bound_from_the_environment.rs"
 
