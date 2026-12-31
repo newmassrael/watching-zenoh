@@ -294,10 +294,11 @@ pub(super) fn said_by_node<
     }
     let said = news.sample();
     let taken_back = said.kind == LivelinessSampleKind::Delete;
+    let token = core.faces.said_token((at, said.token_id));
     let mut from = (0, None);
     while from.0 < core.faces.places() {
         let other = from.0;
-        let Some(id) = core.faces.token_beside((at, said.token_id), from) else {
+        let Some(id) = core.faces.token_beside(&token, from) else {
             from = (other.saturating_add(1), None);
             continue;
         };
