@@ -112,9 +112,13 @@
  * -128 to -65 (the _z_res_t of zenoh-pico/utils/result.h), and -8 to -1 are
  * its key expression canon statuses (zp_keyexpr_canon_status_t of
  * zenoh-pico/api/constants.h), which z_keyexpr_is_canon and the canonizing
- * functions answer as a z_result_t. Each domain holds a band of eight; a new
- * code takes the next free value of its domain's band, and a new domain the
- * next free band:
+ * functions answer as a z_result_t. A code above 0 of this library's own lies
+ * from 64 up; zenoh-pico's are Z_CHANNEL_DISCONNECTED and Z_CHANNEL_NODATA.
+ *
+ * Each domain holds a band, and a new code takes the next free value of one of
+ * its domain's bands. The bands help the reader and are no promise: a domain
+ * whose bands are full goes on from any free value, so a program tells the
+ * codes apart by their names and never by their bands:
  *
  *     -1 to  -8   zenoh-pico's key expression canon statuses; never a code here
  *     -9 to -16   what any function answers
@@ -122,8 +126,10 @@
  *    -25 to -32   the program's transport (transport.h)
  *    -33 to -40   a closed key set (routing.h)
  *    -41 to -48   a catalog message's payload (payload.h)
- *    -49 to -56   the library's log (node.h)
- *    -57 to -64   the process's instruments (node.h)
+ *    -49 to -52   the library's log (node.h)
+ *    -53 to -56   a session's open, scout, drive and step, continued
+ *    -57 to -60   the process's instruments (node.h)
+ *    -61 to -64   what any function answers, continued
  */
 
 /* ---- -9 to -16: what any function answers ------------------------------ */
@@ -260,14 +266,14 @@
 #define ZEXT_ERR_PAYLOAD_WIRE (-45)   /* the bytes are not a message of the
                                          schema; the payload is as it was */
 
-/* ---- -49 to -56: the library's log -------------------------------------- */
+/* ---- -49 to -52: the library's log -------------------------------------- */
 
 /* The functions of the library's log (node.h). */
 #define ZEXT_ERR_LOG_REENTERED (-49) /* called from inside the program's sink,
                                         its write or its drop: nothing
                                         changed */
 
-/* ---- -57 to -64: the process's instruments ------------------------------ */
+/* ---- -57 to -60: the process's instruments ------------------------------ */
 
 /* The functions of the event log and of the clock registry (node.h), which the
  * process's first object opens over the block it reserves, and
