@@ -1422,7 +1422,9 @@ const _: () = {
 /// One never met before is answered at once, whenever the last answer left: its first ask ends
 /// with no answer where the members it would ask are not known to it yet. One met again, at an
 /// address or under an id already known, waits [`JOIN_AGAIN_MS`] after the last answer, twice as
-/// long at each, up to [`JOIN_APART_MS`], until the session answered none for twice that.
+/// long at each, up to [`JOIN_APART_MS`], until the session answered none for twice that: so where the
+/// session says nothing meanwhile. What it says next, it says behind that JOIN, as the member would
+/// drop it, and so at most one leaves for each time a member is met.
 struct JoinDebt {
     /// Whether it is owed, and when: a word shared for writes, as a member's return is.
     owes: AtomicU8,
@@ -1454,12 +1456,14 @@ impl JoinDebt {
     const LATER: u8 = 2;
     /// Beside either: the host is yet to be told of it ([`MulticastDispatcher::tells_owed_join`]).
     const UNTOLD: u8 = 4;
+    /// Beside either: a member that was met waits for it, and not an ask alone.
+    const MET: u8 = 8;
 
     const AGAIN_MS: u8 = JOIN_AGAIN_MS as u8;
     const APART_MS: u8 = JOIN_APART_MS as u8;
 
     fn is(&self, when: u8) -> bool {
-        self.owes.load(Ordering::Relaxed) & !Self::UNTOLD == when
+        self.owes.load(Ordering::Relaxed) & !(Self::UNTOLD | Self::MET) == when
     }
 
     fn none() -> Self {
@@ -1483,11 +1487,6 @@ impl JoinDebt {
     fn answered_by(&self, next: u64, now_ms: u64) -> bool {
         const AS_IT_OPENS: u64 = 1_024;
         now_ms < self.opening_ms && (1..AS_IT_OPENS).contains(&next)
-    }
-
-    /// Whether the debt is no debt of members met again whose answers are kept further apart.
-    fn soon(&self) -> bool {
-        !self.is(Self::LATER) || self.apart_ms == Self::AGAIN_MS
     }
 
     /// When a debt that waits leaves.
@@ -1533,7 +1532,7 @@ impl JoinDebt {
         let again = again || self.soon_left == 0;
         let waits = again && now_ms < self.due_ms();
         let owes = if waits { Self::LATER } else { Self::NOW };
-        *self.owes.get_mut() = owes | Self::UNTOLD;
+        *self.owes.get_mut() = owes | Self::UNTOLD | Self::MET;
         if waits {
             return;
         }
@@ -4368,14 +4367,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// Whether a member was met since the last such ask that drops what this session sends until a
     /// JOIN of it, which a holder that takes one ahead of its own sends marks: `Some(true)` where it
-    /// takes it ahead of the next, `Some(false)` where every such member was met again and again and
-    /// it keeps those apart ([`JOIN_APART_MS`]).
+    /// takes it ahead of the next, however lately the last left, `Some(false)` where no member waits for
+    /// it but an ask, which it keeps apart ([`JOIN_APART_MS`]).
     pub fn tells_owed_join(&self) -> Option<bool> {
         let owes = &self.owes_join.owes;
         let held = owes.load(Ordering::Relaxed);
         (held & JoinDebt::UNTOLD != 0).then(|| {
             owes.store(held & !JoinDebt::UNTOLD, Ordering::Relaxed);
-            self.owes_join.soon()
+            held & JoinDebt::MET != 0
         })
     }
 
@@ -8523,7 +8522,7 @@ mod tests {
                 opens(&mut d, now_ms);
             }
             assert_eq!(apart, [5, 10, 20, 40, 80, 100, 100], "{renamed}");
-            assert_eq!(d.tells_owed_join(), Some(false), "no put takes it ahead");
+            assert_eq!(d.tells_owed_join(), Some(true), "a put takes it ahead");
 
             d.ingest_join(ZID_B, SRC_B, sn0(), now_ms + 1);
             assert_eq!(d.join_due_ms(), 0, "one never met");
