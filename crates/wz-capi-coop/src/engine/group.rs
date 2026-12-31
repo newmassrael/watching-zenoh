@@ -2482,6 +2482,7 @@ fn group_list<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: Engi
     row: usize,
 ) -> Option<GroupList> {
     use wz_session_core::policy::{GroupKeyForm, KeyWireForm};
+    use wz_session_core::policy_binding::PolicyValue;
     use wz_session_core::shared_key_ids::GroupForms;
     use wz_session_core::transport_refusal::EndpointAt;
     let ids = super::tables(&state.app).shared_key_ids()?;
@@ -2489,7 +2490,7 @@ fn group_list<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: Engi
     let names = state.engine.policy.group_key_form() == GroupKeyForm::Shared;
     let forms = GroupForms {
         names,
-        vouched: names || form == KeyWireForm::Shared,
+        vouched: names || form.in_build() == KeyWireForm::Shared,
     };
     let holders = state.engine.transport.key_forms.holders().clone();
     Some(GroupList::new(ids.clone(), forms).held_by(holders))
