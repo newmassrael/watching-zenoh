@@ -344,6 +344,8 @@ pub(crate) use table_rows::{FIRST_PREPARED, QUEUE_FRONT_BYTES};
 // What the program runs once the Final of an answer left.
 #[cfg(feature = "replay-cache")]
 mod answered;
+#[cfg(all(test, wz_keeps_puts))]
+mod laid;
 mod owed;
 #[cfg(all(feature = "group", wz_owes_answers))]
 pub(crate) mod owed_finals;

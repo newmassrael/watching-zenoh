@@ -1,0 +1,575 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The puts laid for whoever holds a link's send place ([`LaidPuts`]): a ring with any number of
+//! writers and one reader, none of which waits for another. A put whose link's place another thread
+//! holds is written here whole, and the holder sends it before it lets the place go or whoever takes
+//! the place next does, so a holder the system runs no more keeps no other thread's put out.
+//!
+//! It is the claim and publish ring of Agrona's many-producer buffer: a writer claims a row and its
+//! bytes by one compare-and-swap of the ring's one word, writes them, and publishes the row; the
+//! reader takes the published rows in the order they were claimed. A row claimed and not published yet
+//! is passed by, as its writer has not answered: whatever that writer or one it told of its put lays
+//! after is claimed after. The order of what is taken is so the order in which the puts were made, for
+//! each thread and for threads that wait for each other.
+//!
+//! The one reader is who holds the place of a link, or, of a place that holds none, the session's
+//! lock. A writer that finds the session over once it published takes its put back
+//! ([`LaidRow::take_back`]) where the reader has not taken it, so each put is answered by one of the
+//! two.
+
+use super::owed::{PUT_BYTES, PUT_ROWS};
+use crate::atomic::portable::{AtomicU32, AtomicU64};
+use crate::atomic::Ordering;
+use core::cell::UnsafeCell;
+use core::mem::MaybeUninit;
+use wz_session_core::query_plane::UnsentFinal;
+use wz_session_core::session_actions::WrittenPut;
+
+/// The bits of a byte offset in the ring's word.
+const AT_BITS: u32 = 20;
+/// The bits of a row's count, which runs on past the rows.
+const COUNT_BITS: u32 = 12;
+const AT_MASK: u64 = (1 << AT_BITS) - 1;
+const COUNT_MASK: u64 = (1 << COUNT_BITS) - 1;
+
+const _: () = {
+    assert!(PUT_BYTES < 1 << AT_BITS, "an offset names every byte");
+    assert!(
+        (1usize << COUNT_BITS) % PUT_ROWS == 0,
+        "a count runs over whole rounds of the rows"
+    );
+    assert!(
+        2 * PUT_ROWS <= 1 << COUNT_BITS,
+        "a full ring differs from an empty one"
+    );
+    assert!(2 * (AT_BITS + COUNT_BITS) == u64::BITS);
+};
+
+/// The ring's word read: the rows from `head` to `tail` are claimed, and the bytes from `from` to
+/// `to`, past the ring's end where `to` is no further than `from`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Span {
+    head: u64,
+    tail: u64,
+    from: usize,
+    to: usize,
+}
+
+impl Span {
+    const fn of(word: u64) -> Self {
+        Self {
+            head: word & COUNT_MASK,
+            tail: (word >> COUNT_BITS) & COUNT_MASK,
+            from: ((word >> (2 * COUNT_BITS)) & AT_MASK) as usize,
+            to: ((word >> (2 * COUNT_BITS + AT_BITS)) & AT_MASK) as usize,
+        }
+    }
+
+    const fn word(self) -> u64 {
+        self.head
+            | (self.tail << COUNT_BITS)
+            | ((self.from as u64) << (2 * COUNT_BITS))
+            | ((self.to as u64) << (2 * COUNT_BITS + AT_BITS))
+    }
+
+    const fn rows(self) -> usize {
+        (self.tail.wrapping_sub(self.head) & COUNT_MASK) as usize
+    }
+
+    /// The span with `len` bytes more claimed in one row past the last, and where they start: `None`
+    /// where no row or no run of so many bytes is free.
+    fn claimed(self, len: usize) -> Option<(Self, usize)> {
+        let rows = self.rows();
+        if len == 0 || rows >= PUT_ROWS {
+            return None;
+        }
+        let (from, start) = if rows == 0 {
+            (0, 0)
+        } else if self.to > self.from {
+            if len <= PUT_BYTES.saturating_sub(self.to) {
+                (self.from, self.to)
+            } else {
+                (self.from, 0)
+            }
+        } else {
+            (self.from, self.to)
+        };
+        let to = start.checked_add(len)?;
+        let most = if rows == 0 || start > from {
+            PUT_BYTES
+        } else {
+            from
+        };
+        (to <= most).then_some((
+            Self {
+                tail: self.tail.wrapping_add(1) & COUNT_MASK,
+                from,
+                to,
+                ..self
+            },
+            start,
+        ))
+    }
+
+    /// The span with its first row, which ends at `end`, let go of.
+    const fn passed(self, end: usize) -> Self {
+        Self {
+            head: self.head.wrapping_add(1) & COUNT_MASK,
+            from: end,
+            ..self
+        }
+    }
+}
+
+/// The bits of a row's state that say what it holds; the rounds of the row are counted past them, so a
+/// writer that names its put by the state it published names no put another writer lays there after.
+const HOLDS: u32 = 0b11;
+/// One round of a row.
+const ROUND: u32 = HOLDS + 1;
+/// A row no put lies in, or one claimed whose writer has not published it.
+const EMPTY: u32 = 0;
+/// A put lies in the row, for the reader to take.
+const READY: u32 = 1;
+/// The reader has the row's put in hand.
+const TAKEN: u32 = 2;
+/// The row's put is no one's any more: the reader lets the row go once it is the first.
+const VOID: u32 = 3;
+
+/// A put laid: the link it was made for, by its generation, and what its writer said of it.
+#[derive(Clone, Copy)]
+pub(super) struct LaidPut {
+    pub(super) to: UnsentFinal,
+    pub(super) written: WrittenPut,
+}
+
+struct Row {
+    state: AtomicU32,
+    /// Where the row's bytes start and end.
+    at: UnsafeCell<(u32, u32)>,
+    put: UnsafeCell<MaybeUninit<LaidPut>>,
+}
+
+/// The ring of one place. Memory of all zero bytes is a ring that holds none.
+pub(super) struct LaidPuts {
+    word: AtomicU64,
+    rows: [Row; PUT_ROWS],
+    bytes: UnsafeCell<[u8; PUT_BYTES]>,
+}
+
+// SAFETY: a row's cells and its bytes are its writer's from the claim to the publish, which one thread
+// alone makes, and the reader's from there until the row is let go of; the word and the row's state
+// order each hand over.
+unsafe impl Sync for LaidPuts {}
+
+// SAFETY: a word of no rows, rows that are empty, and plain bytes are each all zero.
+unsafe impl wz_session_core::bounded::ZeroEmpty for LaidPuts {}
+
+impl Row {
+    fn holds(&self) -> u32 {
+        self.state.load(Ordering::Acquire) & HOLDS
+    }
+
+    /// Have the row hold `to` in the round it is in, by the one thread it is in the hand of.
+    fn set(&self, to: u32) -> u32 {
+        let state = (self.state.load(Ordering::Relaxed) & !HOLDS) | to;
+        self.state.store(state, Ordering::Release);
+        state
+    }
+
+    /// Have the row, which stands at `state`, hold `to`: whether it stood so.
+    fn turn(&self, state: u32, to: u32) -> bool {
+        let to = (state & !HOLDS) | to;
+        self.state
+            .compare_exchange(state, to, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+}
+
+impl LaidPuts {
+    fn row(&self, count: u64) -> &Row {
+        // Within the rows, whose count a round of the counts is a multiple of.
+        &self.rows[count as usize % PUT_ROWS]
+    }
+
+    /// Claim a row and `len` bytes for a put to be written there: `None` where the ring has none.
+    pub(super) fn claim(&self, len: usize) -> Option<Claim<'_>> {
+        let mut word = self.word.load(Ordering::Acquire);
+        loop {
+            let span = Span::of(word);
+            let (next, start) = span.claimed(len)?;
+            // Nothing of a claim is read off the ring but its word, so one that finds the word as it
+            // was, whatever went between, claims what is free.
+            match self.word.compare_exchange_weak(
+                word,
+                next.word(),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    let row = self.row(span.tail);
+                    // SAFETY: the claim made the row and its bytes this writer's.
+                    unsafe { *row.at.get() = (start as u32, next.to as u32) };
+                    return Some(Claim {
+                        ring: self,
+                        row,
+                        start,
+                        len,
+                    });
+                }
+                Err(now) => word = now,
+            }
+        }
+    }
+
+    /// The first put published, in the reader's hand until it says what became of it
+    /// ([`InHand::sent`]); one let go of with nothing said stays the first.
+    pub(super) fn first(&self) -> Option<InHand<'_>> {
+        self.pass_void();
+        // The rows are looked at as far as this read of the word names them, so of two puts one of
+        // which was published before the other was claimed the first is found whenever the second is.
+        let span = Span::of(self.word.load(Ordering::Acquire));
+        let mut count = span.head;
+        while count != span.tail {
+            let row = self.row(count);
+            let state = row.state.load(Ordering::Acquire);
+            if state & HOLDS == READY && row.turn(state, TAKEN) {
+                return Some(InHand {
+                    ring: self,
+                    row,
+                    sent: false,
+                });
+            }
+            count = count.wrapping_add(1) & COUNT_MASK;
+        }
+        None
+    }
+
+    /// Whether a put lies in the ring published, or one is in hand.
+    pub(super) fn holds_any(&self) -> bool {
+        let span = Span::of(self.word.load(Ordering::Acquire));
+        let mut count = span.head;
+        while count != span.tail {
+            if matches!(self.row(count).holds(), READY | TAKEN) {
+                return true;
+            }
+            count = count.wrapping_add(1) & COUNT_MASK;
+        }
+        false
+    }
+
+    /// Let go of the first rows whose puts are no one's any more, by the one reader.
+    fn pass_void(&self) {
+        loop {
+            let span = Span::of(self.word.load(Ordering::Acquire));
+            if span.rows() == 0 {
+                return;
+            }
+            let row = self.row(span.head);
+            if row.holds() != VOID {
+                return;
+            }
+            // SAFETY: a void row's cells are the reader's until its head moves past it.
+            let end = unsafe { (*row.at.get()).1 } as usize;
+            let round = row.state.load(Ordering::Relaxed).wrapping_add(ROUND);
+            row.state.store((round & !HOLDS) | EMPTY, Ordering::Relaxed);
+            // Writers move the tail beside this, so the head moves by the word as it is found.
+            let _ = self
+                .word
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                    Some(Span::of(word).passed(end).word())
+                });
+        }
+    }
+
+    /// The `len` bytes from `start`.
+    ///
+    /// # Safety
+    /// They are a claim's, held by the caller, and lent to nothing else meanwhile.
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn bytes_mut(&self, start: usize, len: usize) -> &mut [u8] {
+        // SAFETY: a claim lies within the ring's bytes (`Span::claimed`), and is the caller's alone.
+        unsafe { core::slice::from_raw_parts_mut(self.bytes.get().cast::<u8>().add(start), len) }
+    }
+}
+
+/// A row and its bytes a writer claimed. Let go of unpublished it leaves nothing for the reader but the
+/// room to pass.
+pub(super) struct Claim<'r> {
+    ring: &'r LaidPuts,
+    row: &'r Row,
+    start: usize,
+    len: usize,
+}
+
+impl<'r> Claim<'r> {
+    /// The bytes to write.
+    pub(super) fn bytes(&mut self) -> &mut [u8] {
+        // SAFETY: the claim is held here alone, and its bytes lent for its own borrow.
+        unsafe { self.ring.bytes_mut(self.start, self.len) }
+    }
+
+    /// Publish the put written, whose bytes are the first `put.written.len` of the claim's.
+    pub(super) fn publish(self, put: LaidPut) -> LaidRow<'r> {
+        debug_assert!(put.written.len <= self.len, "no more than was claimed");
+        let row = self.row;
+        // SAFETY: the row is this writer's until its state is stored below.
+        unsafe { (*row.put.get()).write(put) };
+        let state = row.set(READY);
+        core::mem::forget(self);
+        LaidRow { row, state }
+    }
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.row.set(VOID);
+    }
+}
+
+/// A put published, as its writer names it: the row and what its state was made.
+pub(super) struct LaidRow<'r> {
+    row: &'r Row,
+    state: u32,
+}
+
+impl LaidRow<'_> {
+    /// Take the put back: whether the reader had not taken it, so its writer answers for it.
+    pub(super) fn take_back(self) -> bool {
+        self.row.turn(self.state, VOID)
+    }
+}
+
+/// The first put of the ring, in the reader's hand.
+pub(super) struct InHand<'r> {
+    ring: &'r LaidPuts,
+    row: &'r Row,
+    sent: bool,
+}
+
+impl InHand<'_> {
+    pub(super) fn put(&self) -> LaidPut {
+        // SAFETY: the row was published, which wrote it, and is the reader's while it is in hand.
+        unsafe { (*self.row.put.get()).assume_init() }
+    }
+
+    pub(super) fn bytes(&self) -> &[u8] {
+        // SAFETY: as above; the writer let go of the bytes as it published the row.
+        unsafe {
+            let (start, end) = *self.row.at.get();
+            let len = self.put().written.len.min((end - start) as usize);
+            core::slice::from_raw_parts(self.ring.bytes.get().cast::<u8>().add(start as usize), len)
+        }
+    }
+
+    /// The put is no longer the ring's: it left, or its link is gone.
+    pub(super) fn sent(mut self) {
+        self.sent = true;
+    }
+}
+
+impl Drop for InHand<'_> {
+    fn drop(&mut self) {
+        self.row.set(if self.sent { VOID } else { READY });
+        if self.sent {
+            self.ring.pass_void();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::boxed::Box;
+    use alloc::vec::Vec;
+    use wz_session_core::sample::QosLevel;
+    use wz_session_core::session_actions::SendAs;
+    use wz_session_core::stats::NetworkStatsClass;
+
+    fn ring() -> Box<LaidPuts> {
+        // SAFETY: a ring of all zero bytes holds none (`ZeroEmpty`).
+        unsafe { Box::<LaidPuts>::new_zeroed().assume_init() }
+    }
+
+    fn put_of(len: usize) -> LaidPut {
+        LaidPut {
+            to: UnsentFinal::of(1, 0, 0, QosLevel::DEFAULT),
+            written: WrittenPut {
+                len,
+                send: SendAs {
+                    reliable: true,
+                    express: false,
+                    priority: wz_session_core::qos::Priority::Data,
+                },
+                qos: QosLevel::DEFAULT,
+                class: NetworkStatsClass::unread(),
+            },
+        }
+    }
+
+    /// Lay a put of `len` bytes, each `byte`: whether the ring had room for it.
+    fn lay(ring: &LaidPuts, len: usize, byte: u8) -> bool {
+        let Some(mut claim) = ring.claim(len) else {
+            return false;
+        };
+        claim.bytes().fill(byte);
+        let _ = claim.publish(put_of(len));
+        true
+    }
+
+    /// Take the first put: the byte it is made of and its length, every byte of it that one.
+    fn take(ring: &LaidPuts) -> Option<(u8, usize)> {
+        let first = ring.first()?;
+        let bytes = first.bytes();
+        let byte = *bytes.first()?;
+        assert!(bytes.iter().all(|of| *of == byte), "one put's bytes alone");
+        let taken = (byte, bytes.len());
+        first.sent();
+        Some(taken)
+    }
+
+    /// Puts are taken in the order they were laid, whole, over many rounds of the rows and bytes, those
+    /// whose bytes did not fit before the ring's end laid from its start. CONTROL: a round that did.
+    /// Turned red by a claim over bytes a put still lies in (`Span::claimed`), or by bytes let go of
+    /// other than the first row's (`Span::passed`).
+    #[test]
+    fn puts_are_taken_whole_in_the_order_they_were_laid() {
+        let ring = ring();
+        let (mut laid, mut taken) = (0u32, 0u32);
+        let mut from_the_start = 0;
+        let len = |n: u32| 1 + (n as usize * 7_919) % (PUT_BYTES / 3);
+        while taken < 5_000 {
+            while lay(&ring, len(laid), laid as u8) {
+                let span = Span::of(ring.word.load(Ordering::Relaxed));
+                from_the_start += usize::from(span.rows() > 1 && span.to <= span.from);
+                laid += 1;
+            }
+            assert!(ring.holds_any());
+            for _ in 0..=taken % 3 {
+                if taken < laid {
+                    assert_eq!(take(&ring), Some((taken as u8, len(taken))));
+                    taken += 1;
+                }
+            }
+        }
+        assert!(from_the_start > 0, "CONTROL: a put laid from the start");
+        while taken < laid {
+            assert_eq!(take(&ring), Some((taken as u8, len(taken))));
+            taken += 1;
+        }
+        assert_eq!(take(&ring), None);
+        assert!(!ring.holds_any());
+    }
+
+    /// The ring takes one put of all its bytes and as many as its rows, and no more, and a put of no
+    /// bytes not at all; what is refused leaves it as it was. Turned red by a bound off by one.
+    #[test]
+    fn a_full_ring_takes_no_more_and_an_empty_one_takes_its_most() {
+        let ring = ring();
+        assert!(!lay(&ring, 0, 1), "no bytes");
+        assert!(!lay(&ring, PUT_BYTES + 1, 1), "past every byte");
+        assert!(lay(&ring, PUT_BYTES, 1), "every byte");
+        assert!(!lay(&ring, 1, 2), "no byte is free");
+        assert_eq!(take(&ring), Some((1, PUT_BYTES)));
+        for n in 0..PUT_ROWS {
+            assert!(lay(&ring, 1, n as u8), "row {n}");
+        }
+        assert!(!lay(&ring, 1, 0xff), "no row is free");
+        for n in 0..PUT_ROWS {
+            assert_eq!(take(&ring), Some((n as u8, 1)));
+        }
+        assert_eq!(take(&ring), None);
+    }
+
+    /// A put in hand that is not sent stays the first; one claimed and not published yet is passed by
+    /// and taken once it is; one let go of unpublished, or taken back, is no one's, and its room comes
+    /// back. Turned red by a reader that stops at an unpublished row, that loses a put it kept, or that
+    /// never lets a void row go (`LaidPuts::pass_void`), or by a put taken back in place of another
+    /// laid in its row since (`ROUND`).
+    #[test]
+    fn a_row_unpublished_kept_or_taken_back_holds_no_other_up() {
+        let ring = ring();
+        let mut slow = ring.claim(1).expect("the ring is empty");
+        slow.bytes().fill(1);
+        assert!(!ring.holds_any(), "nothing is published");
+        assert!(lay(&ring, 1, 2));
+        drop(ring.first().expect("the put behind the claim"));
+        assert_eq!(take(&ring), Some((2, 1)), "kept, it is the first still");
+        let _ = slow.publish(put_of(1));
+        assert_eq!(take(&ring), Some((1, 1)));
+        for _ in 0..2 * PUT_ROWS {
+            drop(ring.claim(PUT_BYTES).expect("the room came back"));
+            assert_eq!(take(&ring), None);
+            let mut claim = ring.claim(1).expect("the room came back");
+            claim.bytes().fill(3);
+            assert!(claim.publish(put_of(1)).take_back());
+            assert_eq!(take(&ring), None);
+        }
+        let mut claim = ring.claim(1).expect("the room came back");
+        claim.bytes().fill(4);
+        let row = claim.publish(put_of(1));
+        assert_eq!(take(&ring), Some((4, 1)));
+        for _ in 1..PUT_ROWS {
+            assert!(lay(&ring, 1, 5));
+            assert_eq!(take(&ring), Some((5, 1)));
+        }
+        assert!(lay(&ring, 1, 6), "another put in the row of the first");
+        assert!(!row.take_back(), "the reader took it");
+        assert_eq!(take(&ring), Some((6, 1)));
+    }
+
+    /// The orders of writers and the reader, searched by the model checker.
+    #[cfg(feature = "model")]
+    mod searches {
+        use super::*;
+        use wz_host_sync::model::{check, scope};
+
+        /// Two writers beside the reader: every put is taken once, each writer's in the order it laid
+        /// them, in every order of the three. Turned red by a row handed over with a relaxed state, by a
+        /// reader that reads the word anew at each row (`LaidPuts::first`), or by a head moved over
+        /// another's claim.
+        #[test]
+        fn each_writers_puts_are_taken_once_in_its_order() {
+            check(|| {
+                let ring = ring();
+                let mut seen: Vec<u8> = Vec::new();
+                scope(|threads| {
+                    let one = threads.spawn(|| assert!(lay(&ring, 1, 10) && lay(&ring, 2, 11)));
+                    let other = threads.spawn(|| assert!(lay(&ring, 3, 20)));
+                    seen.extend(take(&ring).map(|(byte, _)| byte));
+                    seen.extend(take(&ring).map(|(byte, _)| byte));
+                    one.join();
+                    other.join();
+                });
+                while let Some((byte, _)) = take(&ring) {
+                    seen.push(byte);
+                }
+                let ones: Vec<u8> = seen.iter().copied().filter(|byte| *byte < 20).collect();
+                assert_eq!(ones, [10, 11], "{seen:?}");
+                assert_eq!(seen.len(), 3, "{seen:?}");
+            });
+        }
+
+        /// A put its writer takes back beside the reader is one of the two's, in every order. Turned red
+        /// by a take that does not exclude the other.
+        #[test]
+        fn a_put_taken_back_beside_the_reader_is_one_of_theirs() {
+            check(|| {
+                let ring = ring();
+                let mut taken = None;
+                let back = scope(|threads| {
+                    let writer = threads.spawn(|| {
+                        let mut claim = ring.claim(1).expect("the ring is empty");
+                        claim.bytes().fill(1);
+                        claim.publish(put_of(1)).take_back()
+                    });
+                    taken = take(&ring);
+                    writer.join()
+                });
+                let left = take(&ring);
+                assert_eq!(left, None, "taken back or taken");
+                assert_eq!(back, taken.is_none());
+            });
+        }
+    }
+}

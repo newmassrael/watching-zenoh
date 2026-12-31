@@ -60,11 +60,11 @@ use wz_session_core::{
 
 /// The puts a link's store keeps at most beside the replies (`Session::keep_put`).
 #[cfg(wz_keeps_puts)]
-const PUT_ROWS: usize = 64;
+pub(super) const PUT_ROWS: usize = 64;
 /// The bytes those puts share: one value of 65,535 bytes with its head, or as many shorter ones as
 /// that holds.
 #[cfg(wz_keeps_puts)]
-const PUT_BYTES: usize = 65_535 + MESSAGE_HEAD;
+pub(super) const PUT_BYTES: usize = 65_535 + MESSAGE_HEAD;
 
 /// What a link's store holds: the replies its link had no room for, and the puts that wait for the
 /// end of the declarations it is told as it comes up, in the order they were made.
