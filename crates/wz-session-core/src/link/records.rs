@@ -161,10 +161,11 @@ impl<F: CellFlag> TxRegion<F> {
     /// (`wz_runtime_coop::link_storage::PipelineBuffers`). `None` where the heap has no
     /// room for the book.
     pub fn lanes(record_len: usize) -> Option<Self> {
+        let lanes = TxLanes::new(record_len)?;
         Some(Self {
             ring: TxRing::over(&mut []),
             record_len,
-            bytes: RegionBytes::Lanes(Box::new(TxLanes::new(record_len)?)),
+            bytes: RegionBytes::Lanes(crate::bounded::heap_box(|| lanes).ok()?),
             #[cfg(any(test, feature = "test-doors", wz_link_parks))]
             parked: F::new(false),
         })
