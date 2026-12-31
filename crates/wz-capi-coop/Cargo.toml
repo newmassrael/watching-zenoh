@@ -298,7 +298,7 @@ driven-reader = ["threads", "reader-never-waits"]
 # same name (deploy/wz-config.toml) carries it, which the zenoh-pico preset leaves off. Only a build
 # with a read task beside the program's calls reads from two threads, so it asks for `threads`.
 concurrent-reads = ["threads", "wz-session-core/carries-concurrent-reads"]
-# `thread-names`: the threads the engine starts (its read task, a team's owners) named by their
+# `thread-names`: the threads the engine starts (its read task, its paths' tasks, a team's owners) named by their
 # role and their count (`wz-platform`'s `thread-names`), as zenoh names each thread of its
 # runtimes. On in this crate's own build and named by the C ABIs' capability of the same name
 # (deploy/wz-config.toml), which the zenoh-pico preset leaves off: without it a thread keeps the

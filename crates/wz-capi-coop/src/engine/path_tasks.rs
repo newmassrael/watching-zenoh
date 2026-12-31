@@ -68,7 +68,8 @@ use super::FaceWires;
 #[cfg(feature = "task-attributes")]
 use super::TaskAttributesRefused;
 use super::{
-    lock, ClockSource, CoopLinks, EngineCallbacks, ProgramTaskRefused, Session, StopEnded, Timing,
+    lock, roles, ClockSource, CoopLinks, EngineCallbacks, ProgramTaskRefused, Session, StopEnded,
+    Timing,
 };
 #[cfg(feature = "link-tasks")]
 use crate::arena::MAX_FACE_SETS;
@@ -108,11 +109,7 @@ const EVERY_LINK: u8 = u8::MAX - 1;
 /// The name of a path's lease task below the path's own, and of the session's own lease task.
 const LEASE_TASK: &str = "lease";
 
-/// The thread of the session's own lease task.
-#[cfg(feature = "lease-beside-read")]
-static LEASE: os::ThreadRole = os::ThreadRole::new("zext-lease");
-
-/// The stack of that thread, where the program states no other: the host reserves these bytes and
+/// The stack of the thread of the session's own lease task, where the program states no other: the host reserves these bytes and
 /// gives a page as the thread first touches it. The task calls no callback of a subscriber, a
 /// queryable or a get, so its deepest calls are a link's send and what a program puts under one
 /// (its transport, its time base, its log sink).
@@ -576,6 +573,18 @@ impl PathTaskTable {
         let dispatches = 0;
         self.tasks.len().saturating_sub(dispatches)
     }
+
+    /// What the task `index` is for, which names the library's thread of it.
+    fn role_of(&self, index: usize) -> &'static os::ThreadRole {
+        if index < self.reads {
+            return &roles::READ;
+        }
+        #[cfg(feature = "link-dispatch")]
+        if index >= self.leases_end() {
+            return &roles::DISPATCH;
+        }
+        &roles::LEASE
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -731,26 +740,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 engine.run_task(index, run);
             })
         };
-        // A path's task is named by its path at the session's task doors alone; the session's own
-        // lease task is a thread of the library's own kind, as its read task is.
-        #[cfg(feature = "lease-beside-read")]
-        let role = (task.path == EVERY_LINK).then_some(&LEASE);
-        #[cfg(not(feature = "lease-beside-read"))]
-        let role = None;
+        let role = self.paths.role_of(index);
         #[cfg(all(feature = "task-attributes", not(feature = "task-deadlines")))]
         let started = os::spawn_attributed(role, &held.attributes, body).map_err(start_refusal);
         #[cfg(feature = "task-deadlines")]
         let started =
             os::spawn_attributed_by(role, &held.attributes, start_by, body).map_err(start_refusal);
-        #[cfg(not(feature = "task-attributes"))]
-        let started = match role {
-            #[cfg(feature = "lease-beside-read")]
-            Some(role) => os::spawn_sized_as(role, LEASE_STACK_BYTES, body),
-            #[cfg(not(feature = "lease-beside-read"))]
-            Some(role) => os::spawn_as(role, body),
-            None => os::spawn(body),
-        }
-        .map_err(start_refusal);
+        #[cfg(all(not(feature = "task-attributes"), feature = "lease-beside-read"))]
+        let started = {
+            let stack_bytes = if task.path == EVERY_LINK {
+                LEASE_STACK_BYTES
+            } else {
+                0
+            };
+            os::spawn_sized_as(role, stack_bytes, body).map_err(start_refusal)
+        };
+        #[cfg(not(any(feature = "task-attributes", feature = "lease-beside-read")))]
+        let started = os::spawn_as(role, body).map_err(start_refusal);
         let (thread, id) = started?;
         held.run = Some(PathRun::Own(thread, id));
         Ok(())

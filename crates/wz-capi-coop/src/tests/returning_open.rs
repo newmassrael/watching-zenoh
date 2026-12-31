@@ -291,8 +291,8 @@ fn a_replay_whose_datagram_is_lost_is_told_again_on_its_link() {
     }
 }
 
-/// The steps that open a session, the first and those that complete the handshake and the first
-/// replay, take nothing of the heap but what a link takes whenever it comes up
+/// The steps that open a session that declared nothing, the first and those that complete the
+/// handshake and the replay of nothing, take nothing of the heap but what a link takes whenever it comes up
 /// (`listener_heap::link_blocks`: none, but in a build whose links' batches are its pipeline's).
 /// Turned red by an opening that makes its memory at the step rather than at the open. The CONTROL
 /// is the link those steps brought up.
@@ -300,13 +300,13 @@ fn a_replay_whose_datagram_is_lost_is_told_again_on_its_link() {
 #[test]
 fn the_steps_that_open_a_session_allocate_nothing_of_their_own() {
     use super::listener_heap::{link_blocks, FACES_LIE_IN_THE_OPENS_MEMORY};
-    use super::redial_heap::{counted, FIRST_MESSAGE_BLOCKS};
+    use super::redial_heap::counted;
     if !FACES_LIE_IN_THE_OPENS_MEMORY {
         return;
     }
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
+        let router = sim.stand_in(CatchAll::None);
         let engine = sim.assembled_ip(sim.config());
         engine.hold_links_to_first_step();
         let mut taken = counted(|| {
@@ -324,8 +324,13 @@ fn the_steps_that_open_a_session_allocate_nothing_of_their_own() {
             "CONTROL: seed {seed:#x}: the steps brought the link up"
         );
         assert_eq!(
+            router.seen(|s| s.declared_kinds.len()),
+            0,
+            "CONTROL: seed {seed:#x}: the router was told a declaration"
+        );
+        assert_eq!(
             taken,
-            link_blocks(false) + FIRST_MESSAGE_BLOCKS,
+            link_blocks(false),
             "seed {seed:#x}: the opening's steps allocated"
         );
         SessionDrive::close(&*engine);

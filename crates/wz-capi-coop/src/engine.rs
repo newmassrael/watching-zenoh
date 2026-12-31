@@ -63,6 +63,11 @@ use crate::form::{LinkCount, LockForm, SessionLock, SharedCount, StateLock};
 use crate::image::{ImageState, Taken};
 use crate::RowPolicy;
 use wz_runtime_coop::kept::SharedClaim;
+#[cfg(all(
+    feature = "threads",
+    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+))]
+use wz_runtime_coop::kept::{HeldWake, Shared};
 use wz_session_core::bounded::left_empty;
 #[cfg(any(wz_told_at_once, test))]
 use wz_session_core::bounded::KeyBacking;
@@ -488,6 +493,27 @@ mod held_close;
 // from the pool, and its lease task; and the session's own lease task.
 #[cfg(wz_path_tasks)]
 mod path_tasks;
+/// What the threads a session starts are for, each kind one role whatever starts the thread: the
+/// process numbers the threads of a kind in one count, in the order its sessions start them, so no
+/// two of them bear one name.
+#[cfg(any(
+    feature = "threads",
+    wz_path_tasks,
+    all(feature = "paced-window", feature = "std")
+))]
+mod roles {
+    use wz_platform::os::ThreadRole;
+
+    /// Reads links.
+    #[cfg(any(feature = "threads", wz_path_tasks))]
+    pub(super) static READ: ThreadRole = ThreadRole::new("zext-read");
+    /// Sends keep-alives beside the read.
+    #[cfg(any(wz_path_tasks, all(feature = "paced-window", feature = "std")))]
+    pub(super) static LEASE: ThreadRole = ThreadRole::new("zext-lease");
+    /// Runs the callbacks of what a path's links deliver, beside its read.
+    #[cfg(feature = "link-dispatch")]
+    pub(super) static DISPATCH: ThreadRole = ThreadRole::new("zext-disp");
+}
 #[cfg(feature = "held-close")]
 pub use held_close::{CloseRefusing, CloseWithin, HeldClose, HoldCloseRefused};
 #[cfg(wz_owners)]
@@ -2281,12 +2307,8 @@ struct PortWakers {
     feature = "threads",
     any(feature = "quic", all(feature = "listen", feature = "serial-host"))
 ))]
-impl alloc::task::Wake for PortWake {
-    fn wake(self: alloc::sync::Arc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
+impl HeldWake for PortWake {
+    fn wake_held(&self) {
         let wakers = self.0.lock();
         if let Some(seat) = &wakers.seat {
             seat.wake_by_ref();
@@ -2303,28 +2325,29 @@ impl alloc::task::Wake for PortWake {
     feature = "threads",
     any(feature = "quic", all(feature = "listen", feature = "serial-host"))
 ))]
-struct PortWakeOwner(alloc::sync::Arc<PortWake>);
+struct PortWakeOwner(Shared<PortWake>);
 
 #[cfg(all(
     feature = "threads",
     any(feature = "quic", all(feature = "listen", feature = "serial-host"))
 ))]
 impl PortWakeOwner {
-    /// The cell of `wake`'s waker.
+    /// The cell of `wake`'s waker, or `None` where the heap refuses its memory: an open takes it
+    /// where it may still be refused ([`open::reserve_session`]).
     ///
     /// # Safety
     /// The owner is dropped before `wake` (a field of the session's declared before it).
-    unsafe fn of(wake: &impl SessionWake) -> Self {
+    unsafe fn of(wake: &impl SessionWake) -> Option<Self> {
         // SAFETY: the clone is let go of as the owner is dropped, before `wake` (the caller's
         // contract), and is woken only while it is held.
         let waker = unsafe { wake.waker() };
-        Self(alloc::sync::Arc::new(PortWake(
-            wz_host_sync::in_place::Mutex::new(PortWakers {
-                seat: Some(waker),
-                #[cfg(all(wz_owners, feature = "quic"))]
-                owners: None,
-            }),
-        )))
+        let wakers = PortWakers {
+            seat: Some(waker),
+            #[cfg(all(wz_owners, feature = "quic"))]
+            owners: None,
+        };
+        let cell = PortWake(wz_host_sync::in_place::Mutex::new(wakers));
+        Shared::try_boxed(cell).ok().map(Self)
     }
 
     /// Have a port's wake reach the owners of the session's faces through `owners` as well, or
@@ -2337,7 +2360,7 @@ impl PortWakeOwner {
 
     /// A waker of the cell, which any port may keep past the session.
     fn waker(&self) -> core::task::Waker {
-        core::task::Waker::from(alloc::sync::Arc::clone(&self.0))
+        Shared::into_waker(self.0.clone())
     }
 }
 
@@ -20000,17 +20023,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_leaders)]
         let entropy =
             unsafe { SessionEntropy::<SharedCount>::placed_drawn_beside(entropy, entropy_at) };
-        // SAFETY: the owner is a field of the session's state declared before its wake
-        // (`EngineHalf::port_wake`), and a local declared after it until it is written there.
-        #[cfg(all(
-            feature = "threads",
-            any(feature = "quic", all(feature = "listen", feature = "serial-host"))
-        ))]
-        let port_wake = unsafe {
-            // The reserve kept the wake where the engine keeps it, for its life.
-            let wake = (*at).engine.wake.as_ref();
-            wake.map(|wake| PortWakeOwner::of(wake))
-        };
         // SAFETY: `at` is the place of the state beside the lock, valid for writes of a state that
         // stays there, and so is each field below, written once, here, and read by nothing before the
         // build (`Self::build_over`).
@@ -20034,11 +20046,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*transport).peer_links).write(peer_links);
             #[cfg(wz_runtime_transport_shm)]
             addr_of_mut!((*transport).shm).write(shm);
-            #[cfg(all(
-                feature = "threads",
-                any(feature = "quic", all(feature = "listen", feature = "serial-host"))
-            ))]
-            addr_of_mut!((*at).engine.port_wake).write(port_wake);
             #[cfg(feature = "scout-answer")]
             addr_of_mut!((*at).engine.scout_answer).write(scout_answer);
             #[cfg(feature = "routing-namespace")]
@@ -33332,9 +33339,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// span current where the task is started, as the session's work does wherever it crosses.
     #[cfg(feature = "threads")]
     pub fn start_read_task(&self) -> Result<(), ReadTaskStartRefused> {
-        // Every session's read threads are one role: the process numbers them in the order the
-        // sessions start them.
-        static READ_TASK: os::ThreadRole = os::ThreadRole::new("zext-read");
         #[cfg(feature = "task-attributes")]
         let attributes = *lock(&self.read_attributes);
         #[cfg(feature = "task-attributes")]
@@ -33348,16 +33352,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let run = move || caller.in_scope(|| body.run());
             #[cfg(all(feature = "task-attributes", not(feature = "task-deadlines")))]
             {
-                os::spawn_attributed(Some(&READ_TASK), &attributes, run).map_err(start_refusal)
+                os::spawn_attributed(&roles::READ, &attributes, run).map_err(start_refusal)
             }
             #[cfg(feature = "task-deadlines")]
             {
-                os::spawn_attributed_by(Some(&READ_TASK), &attributes, start_by, run)
+                os::spawn_attributed_by(&roles::READ, &attributes, start_by, run)
                     .map_err(start_refusal)
             }
             #[cfg(not(feature = "task-attributes"))]
             {
-                os::spawn_as(&READ_TASK, run).map_err(start_refusal)
+                os::spawn_as(&roles::READ, run).map_err(start_refusal)
             }
         });
         if started == Err(ReadTaskStartRefused::NoThread) {
@@ -36540,7 +36544,7 @@ mod port_wake_tests {
 
     /// A port's wake ends the wait of the seat and, once the session gave them, of the owners of
     /// its faces, and neither once the session takes it back: a port may keep its waker past the
-    /// session. Turned red by a wake that leaves the owners out (`PortWake::wake_by_ref`), whose
+    /// session. Turned red by a wake that leaves the owners out (`PortWake::wake_held`), whose
     /// link then waits for its socket's next input, or by one that keeps what it was given
     /// (`PortWakeOwner::wake_owners_with`, the owner's drop).
     #[test]
@@ -36552,12 +36556,12 @@ mod port_wake_tests {
                 owners.0.load(Ordering::SeqCst),
             )
         };
-        let held = PortWakeOwner(Arc::new(PortWake(wz_host_sync::in_place::Mutex::new(
-            PortWakers {
-                seat: Some(seat.clone().into()),
-                owners: None,
-            },
-        ))));
+        let wake = wz_runtime_coop::session_drive::StackWake {
+            on: WaitOn::Wake(0),
+            waker: seat.clone().into(),
+        };
+        // SAFETY: the owner is let go of before `wake`, below.
+        let held = unsafe { PortWakeOwner::of(&wake) }.expect("the heap has room for the cell");
         let port = held.waker();
         port.wake_by_ref();
         assert_eq!(woken(), (1, 0), "CONTROL: the seat alone before the owners");
@@ -36571,6 +36575,7 @@ mod port_wake_tests {
         drop(held);
         port.wake_by_ref();
         assert_eq!(woken(), (3, 1), "a wake after the session reaches nothing");
+        drop(wake);
         assert_eq!(Arc::strong_count(&seat), 1, "the seat's waker let go of");
     }
 }
