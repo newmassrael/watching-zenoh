@@ -12442,8 +12442,7 @@ mod link_held_tests {
         assert!(!word.end(), "waits hold it still");
         assert!(!word.hold(), "ended");
         assert!(word.parts_went() && word.waits_alone() && !word.is_free());
-        let last: std::vec::Vec<bool> = (0..held).map(|_| word.let_go()).collect();
-        assert_eq!(last.iter().position(|&last| last), Some(held - 1));
+        assert!((1..=held).all(|nth| word.let_go() == (nth == held)));
         word.free();
         assert!(word.is_free());
     }
@@ -26838,6 +26837,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether a link of the session keeps a chain of a reply, its program's to come back with or held.
     #[cfg(all(
         test,
+        feature = "std",
         wz_owes_answers,
         any(
             wz_runtime_link_owes,
@@ -33515,7 +33515,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// what a test hands [`Self::legs_of_take`], none where the session is closed.
     #[cfg(all(
         wz_reached_faces,
-        all(test, feature = "std", any(wz_face_places, wz_send_lock))
+        all(test, feature = "std", any(wz_face_writes, wz_send_lock))
     ))]
     pub(crate) fn faces_reached_on(
         &self,
@@ -33529,14 +33529,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How many legs the walk of the faces a take read as `reached` hands out now
     /// (`Self::on_face_legs`).
-    #[cfg(all(wz_reached_faces, all(test, feature = "std", wz_face_places)))]
+    #[cfg(all(test, feature = "std", wz_face_writes))]
     pub(crate) fn legs_of_take(&self, reached: &DroppedOn) -> usize {
         self.legs_of_pass(reached, None)
     }
 
     /// How many legs a pass of the walk over the faces a take read as `reached` hands out now,
     /// offered again to `again` where a pass before chose them (`Self::on_face_legs`).
-    #[cfg(all(wz_reached_faces, all(test, feature = "std", wz_face_places)))]
+    #[cfg(all(test, feature = "std", wz_face_writes))]
     pub(crate) fn legs_of_pass(&self, reached: &DroppedOn, again: Option<&DroppedOn>) -> usize {
         let legs = core::cell::Cell::new(0);
         let _ = self.on_face_legs(
