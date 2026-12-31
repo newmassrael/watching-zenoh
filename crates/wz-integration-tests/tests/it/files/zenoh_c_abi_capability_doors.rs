@@ -123,9 +123,10 @@ const CAPABILITIES: &[Capability] = &[
             "wz_capi_c_transport_failed",
             "wz_capi_c_transport_loan",
             "wz_capi_c_transport_move",
-            "wz_capi_c_transport_new",
+            "wz_capi_c_transport_new_in",
             "wz_capi_c_transport_received",
             "wz_capi_c_transport_received_meta",
+            "wz_capi_c_transport_storage_size",
         ],
     },
     Capability {
@@ -333,7 +334,8 @@ const CAPABILITIES: &[Capability] = &[
             "wz_capi_c_time_base_drop",
             "wz_capi_c_time_base_loan",
             "wz_capi_c_time_base_move",
-            "wz_capi_c_time_base_new",
+            "wz_capi_c_time_base_new_in",
+            "wz_capi_c_time_base_storage_size",
         ],
     },
     Capability {

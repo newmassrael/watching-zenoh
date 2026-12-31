@@ -20,8 +20,7 @@
 
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex};
-use std::thread::ThreadId;
+use std::sync::Mutex;
 
 use wz_capi_pico::app_transport::{
     zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
@@ -43,7 +42,7 @@ use wz_capi_pico::{
     z_config_move, z_open, z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan_mut,
     z_session_move, zp_config_insert, ZResult, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
-use wz_host_test_support::program_storage::{ProgramStorage, SizeCall};
+use wz_host_test_support::program_storage::{LentStorage, ProgramStorage};
 
 /// zenoh-pico's `Z_CONFIG_MULTICAST_SCOUTING_KEY`
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_MULTICAST_SCOUTING_KEY 0x45`).
@@ -56,82 +55,9 @@ const REFUSED: &CStr = c"tcp/192.0.2.1:7448";
 /// Whether the program's tables have a drop: each test runs once of either.
 const TOLD: [bool; 2] = [true, false];
 
-/// One object's storage and what became of it; the context of its table, so it outlives the object.
-struct Lent {
-    storage: ProgramStorage,
-    told: bool,
-    /// How many times the storage became the program's, and on which thread last.
-    back: AtomicUsize,
-    by: Mutex<Option<ThreadId>>,
-    told_so: Condvar,
-}
-
-impl Lent {
-    fn new(size: SizeCall, told: bool) -> Self {
-        Self {
-            storage: ProgramStorage::closed_when_taken_back(size),
-            told,
-            back: AtomicUsize::new(0),
-            by: Mutex::new(None),
-            told_so: Condvar::new(),
-        }
-    }
-
-    fn context(&self) -> *mut c_void {
-        core::ptr::from_ref(self).cast_mut().cast()
-    }
-
-    /// The table's drop, where the program has one.
-    fn drop_call(&self) -> Option<unsafe extern "C" fn(*mut c_void)> {
-        self.told.then_some(dropped)
-    }
-
-    /// The program takes its storage back, whose pages are closed from here on.
-    ///
-    /// # Safety
-    /// No object lies in the storage any more.
-    unsafe fn goes_back(&self) {
-        // SAFETY: the caller's.
-        unsafe { self.storage.take_back() };
-        self.back.fetch_add(1, Ordering::SeqCst);
-        *self.by.lock().unwrap() = Some(std::thread::current().id());
-        self.told_so.notify_all();
-    }
-
-    /// The thread the storage went back on, waited for until it did.
-    #[cfg(feature = "multi-thread")]
-    fn went_back(&self) -> ThreadId {
-        let mut by = self.by.lock().unwrap();
-        loop {
-            match *by {
-                Some(thread) => return thread,
-                None => by = self.told_so.wait(by).unwrap(),
-            }
-        }
-    }
-
-    fn backs(&self) -> usize {
-        self.back.load(Ordering::SeqCst)
-    }
-}
-
-/// The table's drop: the storage is the program's from here on, so it closes it at once.
-unsafe extern "C" fn dropped(context: *mut c_void) {
-    // SAFETY: the object's `Lent`, which outlives it; the library says the storage is free.
-    unsafe { (*context.cast_const().cast::<Lent>()).goes_back() };
-}
-
-/// The object's `Lent`, for a call the library makes of its table: none comes once the storage went
-/// back, or the process ends here.
-unsafe fn called(context: *mut c_void) {
-    // SAFETY: as in `dropped`.
-    let lent = unsafe { &*context.cast_const().cast::<Lent>() };
-    assert_eq!(lent.backs(), 0, "a call of a table that was let go of");
-}
-
 unsafe extern "C" fn now_ns(context: *mut c_void) -> u64 {
     // SAFETY: the table's context.
-    unsafe { called(context) };
+    unsafe { LentStorage::called(context) };
     1_000_000_000
 }
 
@@ -139,7 +65,7 @@ unsafe extern "C" fn fill(context: *mut c_void, buf: *mut u8, len: usize) -> ZRe
     static DRAWN: AtomicU64 = AtomicU64::new(1);
     // SAFETY: the table's context, and `len` bytes at `buf` for the call.
     unsafe {
-        called(context);
+        LentStorage::called(context);
         for at in 0..len {
             // Each draw differs, so no two sessions of the process share a name.
             let drawn = DRAWN.fetch_add(1, Ordering::Relaxed);
@@ -162,7 +88,7 @@ unsafe extern "C" fn on_open(
 ) -> zext_link_result_t {
     // SAFETY: the table's context, and a C string valid for the call.
     let locator = unsafe {
-        called(context);
+        LentStorage::called(context);
         CStr::from_ptr(locator)
     };
     if locator == REFUSED {
@@ -181,7 +107,7 @@ unsafe extern "C" fn on_send(
 ) -> zext_link_result_t {
     // SAFETY: the table's context and the session's out-parameter.
     unsafe {
-        called(context);
+        LentStorage::called(context);
         *written = len;
     }
     ZEXT_LINK_OK
@@ -189,14 +115,14 @@ unsafe extern "C" fn on_send(
 
 unsafe extern "C" fn on_close(context: *mut c_void, _link: zext_link_t) {
     // SAFETY: the table's context.
-    unsafe { called(context) };
+    unsafe { LentStorage::called(context) };
 }
 
 /// A program's time base, entropy source and transport, each in storage of its own, and the
 /// program's own handles of them.
 struct Supplied {
     /// The storages of the time base, the entropy source and the transport, in that order.
-    lent: [Lent; 3],
+    lent: [LentStorage; 3],
     time_base: zext_owned_time_base_t,
     source: zext_owned_entropy_t,
     transport: zext_owned_transport_t,
@@ -210,9 +136,9 @@ impl Supplied {
         unsafe {
             let mut this = Box::new(Self {
                 lent: [
-                    Lent::new(zext_time_base_storage_size, told),
-                    Lent::new(zext_entropy_storage_size, told),
-                    Lent::new(zext_transport_storage_size, told),
+                    LentStorage::new(zext_time_base_storage_size, told),
+                    LentStorage::new(zext_entropy_storage_size, told),
+                    LentStorage::new(zext_transport_storage_size, told),
                 ],
                 time_base: core::mem::zeroed(),
                 source: core::mem::zeroed(),
@@ -245,8 +171,7 @@ impl Supplied {
                 datagram_facts: 0,
                 reserved: 0,
             };
-            let [time, source, links] =
-                [time, source, links].map(|lent| (lent.storage.at(), lent.storage.bytes()));
+            let [time, source, links] = [time, source, links].map(LentStorage::place);
             assert_eq!(
                 zext_time_base_new_in(&mut this.time_base, time.0, time.1, &time_calls),
                 Z_OK
@@ -317,26 +242,16 @@ impl Supplied {
     /// Of a program that is told, exactly the objects `held` names are held still.
     fn are_held(&self, held: [bool; 3], when: &str) {
         for (at, (lent, held)) in self.lent.iter().zip(held).enumerate() {
-            let back = usize::from(lent.told && !held);
-            assert_eq!(lent.backs(), back, "object {at}, {when}");
+            lent.check_held(held, &format!("object {at}, {when}"));
         }
     }
 
     /// Every storage is the program's: it was told so once, by this thread and so inside the call
     /// that let go last, or it takes it now, having no drop to be told by.
     fn are_free(&self) {
-        for (at, lent) in self.lent.iter().enumerate() {
-            if lent.told {
-                assert_eq!(lent.backs(), 1, "object {at}: its drop, once");
-                assert_eq!(
-                    *lent.by.lock().unwrap(),
-                    Some(std::thread::current().id()),
-                    "object {at}: on the thread that let go last"
-                );
-            } else {
-                // SAFETY: the calls the header names returned, which is what the test asks.
-                unsafe { lent.goes_back() };
-            }
+        for lent in &self.lent {
+            // SAFETY: the calls the header names returned, which is what the test asks.
+            unsafe { lent.check_free() };
         }
     }
 }
@@ -597,6 +512,8 @@ fn a_refused_close_and_what_outlives_the_session_keep_no_storage() {
 #[cfg(feature = "multi-thread")]
 #[test]
 fn a_session_dropped_in_its_own_callback_holds_them_until_its_thread_left() {
+    use std::sync::Condvar;
+
     use wz_capi_pico::{
         z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move,
         z_declare_subscriber, z_loaned_sample_t, z_owned_bytes_t, z_owned_subscriber_t, z_put,
@@ -622,7 +539,7 @@ fn a_session_dropped_in_its_own_callback_holds_them_until_its_thread_left() {
         // SAFETY: as above; the storages are the test's until it saw all three go back.
         let backs = unsafe { &(*ends.supplied).lent }
             .each_ref()
-            .map(Lent::backs);
+            .map(LentStorage::backs);
         *ends.inside.lock().unwrap() = Some(backs);
         ends.ran.notify_all();
     }

@@ -3,7 +3,7 @@
 
 //! A time base the program supplies, made from the calls a C ABI's door is handed: the read of
 //! the program's time and the program's drop of its context. Both C ABIs make theirs here (the
-//! pico ABI's `zext_time_base_new_in`, the zenoh-c ABI's `wz_capi_c_time_base_new`) and name only
+//! pico ABI's `zext_time_base_new_in`, the zenoh-c ABI's `wz_capi_c_time_base_new_in`) and name only
 //! their types and result codes; what a time base is and how a session runs on it are the
 //! enclosing module's. The calls are the time base's program as they are, so a reading calls the
 //! program's read and nothing between.

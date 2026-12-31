@@ -2311,6 +2311,7 @@
 "C1g :: wz-session-core|src/lib.rs|app_transport::tests::only_the_binding_thread_may_call_a_bound_transport" = "a_driven_session_leaves_the_librarys_beside_it_as_it_was: a transport is bound to no thread"
 "C1g :: wz-session-core|src/lib.rs|app_transport::tests::sends_not_made_are_counted_until_taken" = "a session's links count what they lose, not their transport: wz-runtime-coop's a_group_datagram_off_the_drive_thread_is_counted_where_it_is_lost"
 "C1g :: wz-session-core|src/lib.rs|app_transport::tests::the_last_release_of_the_binding_makes_what_was_left_due" = "the_end_of_a_drive_makes_what_was_left_due: a transport is bound to no thread"
+"C1g :: wz-session-core|src/lib.rs|app_transport::tests::the_storage_is_the_room_of_the_transport" = "a transport lies in what its layout says: no size of a storage is written down"
 "C1g :: wz-session-core|src/lib.rs|cache_arena::tests::a_sessions_bytes_are_its_caches_and_a_block_for_each_subscriber" = "a_span_is_whole_granules_that_hold_a_block_or_nothing: a subscriber's block is no longer its session's caches'"
 "C1g :: wz-session-core|src/lib.rs|declare::lent_tests::a_lent_answer_to_an_interest_is_read_as_the_owned_one_is" = "no peer is learnt to answer: tests::plain_put::the_end_of_one_filters_answer_leaves_the_others_open of wz-capi-coop"
 "C1g :: wz-session-core|src/lib.rs|declare::liveliness_subscriber::tests::a_tokens_news_tells_a_retraction_no_table_held_apart_from_one_it_held" = "replaced by a_tokens_news_is_a_put_as_it_comes_and_a_delete_however_it_goes of the same module"

@@ -32,6 +32,44 @@
  * are the ordinary zenoh-c ownership: you own them, release them with
  * z_string_drop, and they hold a gravestone on any error return.
  *
+ * STORAGE OF THE PROGRAM'S. A time base and a transport of the program's
+ * (wz_capi_c_time_base_new_in, wz_capi_c_transport_new_in) each lie in
+ * storage the program gives, and the library takes no memory of its own
+ * for one. The object's wz_capi_c_*_storage_size answers how many bytes:
+ * one number for as long as the process runs, which another library may
+ * answer otherwise, so ask it at run time. The storage may start at any
+ * address and hold anything. Nothing it holds is read, so an object that
+ * lies there still is written over and not refused: give storage again
+ * only once it is free. The handle is the object's address, so moving the
+ * handle moves nothing in the storage.
+ *
+ * The storage is free, to release or to give again, once the program's own
+ * handle went with wz_capi_c_time_base_drop or wz_capi_c_transport_drop
+ * and nothing else holds the object, whether its table has a drop or not.
+ * Nothing of the library's reads the storage, calls the table's functions
+ * or passes its context after that. What may hold an object, each until
+ * the call named here has returned:
+ *   a config given it, a clone of one too
+ *                      z_config_drop, or the call that took the config: an
+ *                      open leaves the hold to the session it opened, and
+ *                      to nothing where it was refused
+ *   a session on it    z_session_drop, called outside every callback of
+ *                      the session's. z_close is not enough
+ *   what else is named at the object, by the text of its WHO OWNS WHAT.
+ * A session dropped inside a callback that a thread of the library's runs
+ * holds the object until that thread has left the session. The table's
+ * drop tells it, on that thread, and nothing does where the drop is NULL.
+ *
+ * The table's drop(context), a member of the table and not the handle's
+ * wz_capi_c_*_drop, tells the same moment. Where it is not NULL it is
+ * called once, by the thread whose call let go last and inside that call,
+ * which may be any call named above or at the object. The storage and the
+ * context are the program's from that call on, so it may release both
+ * itself, or give the storage to another wz_capi_c_*_new_in. It calls no
+ * other function of the library, and the program holds no lock it takes
+ * around a call that may let go last. A wz_capi_c_*_new_in that was
+ * refused does not call it.
+ *
  * THREADS: every function here is safe to call from any thread. They
  * read immutable tables or borrow a config the caller is responsible
  * for not mutating concurrently.
@@ -1938,11 +1976,14 @@ z_result_t wz_capi_c_liveliness_get_ext(const z_loaned_session_t *session,
  * time the time moves on.
  *
  * WHO OWNS WHAT. The program makes the time base
- * (wz_capi_c_time_base_new) and holds it. A config given it holds a
- * reference, and so do its clones and a session opened from it, for as
- * long as the session runs; the program's own reference goes with
- * wz_capi_c_time_base_drop. The program's drop(context), when it is not
- * NULL, runs once, after the last read, when the last reference goes.
+ * (wz_capi_c_time_base_new_in) in storage of its own and holds it until
+ * wz_capi_c_time_base_drop. STORAGE OF THE PROGRAM'S, at the head of this
+ * file, says where it may lie, what holds it beside the program and when
+ * the storage is free. Beside a config and a session, a bound transfer
+ * endpoint holds a time base given to it, until
+ * wz_capi_c_transfer_endpoint_drop has returned. The table's
+ * drop(context), when it is not NULL, runs once, after the last read, when
+ * the last of them let go.
  *
  * NOT A NODE'S. A config that opens a node forwarding between its links
  * (a router, or a peer that keeps its south apart) is not timed by a
@@ -1963,29 +2004,21 @@ typedef struct wz_capi_c_owned_time_base_t { void *_handle; } wz_capi_c_owned_ti
 typedef struct wz_capi_c_loaned_time_base_t { void *_handle; } wz_capi_c_loaned_time_base_t;
 typedef struct wz_capi_c_moved_time_base_t { wz_capi_c_owned_time_base_t _this; } wz_capi_c_moved_time_base_t;
 
-/* Where a time base lies: storage of the program's, which it gives
- * wz_capi_c_time_base_new. It is all zero when first given (a static, or
- * WZ_CAPI_C_TIME_BASE_STORAGE_INIT), and the program never frees it nor uses
- * it for anything else while it runs: a session may read the time base after
- * its last reference went, and reads it then as past every deadline. Once
- * the time base's drop(context) ran, the program may give the storage to
- * wz_capi_c_time_base_new again. The same size on every target; the handle
- * is the time base's address, so moving the handle moves no time base. */
-#define WZ_CAPI_C_TIME_BASE_STORAGE_SIZE 120
-typedef struct wz_capi_c_time_base_storage_t {
-  uint64_t _opaque[WZ_CAPI_C_TIME_BASE_STORAGE_SIZE / 8];
-} wz_capi_c_time_base_storage_t;
-#define WZ_CAPI_C_TIME_BASE_STORAGE_INIT {{0}}
+/* The bytes of storage a time base takes, wherever the storage starts,
+ * written to out (WHO OWNS WHAT). Z_OK; Z_ENULL for a NULL out. Since
+ * revision @abi-revision(storage-told-its-length-c). */
+z_result_t wz_capi_c_time_base_storage_size(size_t *out);
 
-/* A time base over the calls in time_base, which are copied, lying in
- * storage. this_ holds a gravestone on every error. Z_OK; Z_ENULL for a
- * NULL this_, storage or time_base, or a NULL now_ns; Z_EINVAL for a
- * struct_size short of now_ns, or a storage whose time base a reference
- * still holds; WZ_CAPI_C_E_UNSUPPORTED for a call set that this library does
- * not have. */
-z_result_t wz_capi_c_time_base_new(wz_capi_c_owned_time_base_t *this_,
-                                   wz_capi_c_time_base_storage_t *storage,
-                                   const wz_capi_c_time_base_t *time_base);
+/* A time base over the calls in time_base, which are copied, lying in the
+ * len bytes at storage (WHO OWNS WHAT). this_ holds a gravestone on every
+ * error, and storage is then untouched. Z_OK; Z_ENULL for a NULL this_,
+ * storage or time_base, or a NULL now_ns; Z_EINVAL for a struct_size short
+ * of now_ns, or a len short of what wz_capi_c_time_base_storage_size says;
+ * WZ_CAPI_C_E_UNSUPPORTED for a call set that this library does not have.
+ * Since revision @abi-revision(storage-told-its-length-c). */
+z_result_t wz_capi_c_time_base_new_in(wz_capi_c_owned_time_base_t *this_,
+                                      void *storage, size_t len,
+                                      const wz_capi_c_time_base_t *time_base);
 
 /* The session opened from config times its deadlines by time_base; a
  * second call replaces the first. The config holds a reference of its
@@ -2029,11 +2062,15 @@ bool wz_capi_c_internal_time_base_check(
  * before open is called. A handle is never reused; 0 names none.
  *
  * WHO OWNS WHAT. The program makes the transport
- * (wz_capi_c_transport_new) and holds it, and the calls it makes name
- * it. A config given it (wz_capi_c_config_transport) holds a reference,
- * and so does a session opened from it; the program's own goes with
- * wz_capi_c_transport_drop. drop(context), when it is not NULL, runs
- * once, when the last reference goes.
+ * (wz_capi_c_transport_new_in) in storage of its own, holds it until
+ * wz_capi_c_transport_drop, and names it in every call it makes, so it can
+ * hand in bytes while z_open is still running the handshake of a dial.
+ * STORAGE OF THE PROGRAM'S, at the head of this file, says where it may
+ * lie, what holds it beside the program and when the storage is free: a
+ * config (wz_capi_c_config_transport) and a session hold a transport, and
+ * nothing else does. The table's drop(context), when it is not NULL, runs
+ * once, after the last call of open, send and close, when the last of them
+ * let go.
  *
  * WHAT IT CARRIES. A session over the transport opens every connect and
  * listen locator of its config over it. z_open of a config that scouts,
@@ -2180,30 +2217,26 @@ typedef struct wz_capi_c_link_cause_t {
   int32_t native;
 } wz_capi_c_link_cause_t;
 
-/* Where a transport lies: storage of the program's, which it gives
- * wz_capi_c_transport_new. The program keeps it where it is and uses it
- * for nothing else until the transport's drop(context) ran; from that call
- * on it is the program's again, to free or to give again. Its bytes are the
- * library's to write; it needs no initial value. The same size on every
- * target. */
-#define WZ_CAPI_C_TRANSPORT_STORAGE_SIZE 200
-typedef struct wz_capi_c_transport_storage_t {
-  uint64_t _opaque[WZ_CAPI_C_TRANSPORT_STORAGE_SIZE / 8];
-} wz_capi_c_transport_storage_t;
-
 typedef struct wz_capi_c_owned_transport_t { void *_handle; } wz_capi_c_owned_transport_t;
 typedef struct wz_capi_c_loaned_transport_t { void *_handle; } wz_capi_c_loaned_transport_t;
 typedef struct wz_capi_c_moved_transport_t { wz_capi_c_owned_transport_t _this; } wz_capi_c_moved_transport_t;
 
+/* The bytes of storage a transport takes, wherever the storage starts,
+ * written to out (WHO OWNS WHAT). Z_OK; Z_ENULL for a NULL out. Since
+ * revision @abi-revision(storage-told-its-length-c). */
+z_result_t wz_capi_c_transport_storage_size(size_t *out);
+
 /* A transport over the calls in transport, read no further than its
- * struct_size, lying in storage. this_ holds the gravestone on every error,
- * and storage is then untouched. Z_ENULL for a NULL this_, storage,
- * transport, open, send or close; Z_EINVAL for a size short
- * of close or an unnamed fact; WZ_CAPI_C_E_UNSUPPORTED for a reserved
- * that is not 0. */
-z_result_t wz_capi_c_transport_new(wz_capi_c_owned_transport_t *this_,
-                                   wz_capi_c_transport_storage_t *storage,
-                                   const wz_capi_c_transport_t *transport);
+ * struct_size, lying in the len bytes at storage (WHO OWNS WHAT). this_
+ * holds the gravestone on every error, and storage is then untouched. Z_OK;
+ * Z_ENULL for a NULL this_, storage, transport, open, send or close;
+ * Z_EINVAL for a size short of close, an unnamed fact, or a len short of
+ * what wz_capi_c_transport_storage_size says; WZ_CAPI_C_E_UNSUPPORTED for a
+ * reserved that is not 0. Since revision
+ * @abi-revision(storage-told-its-length-c). */
+z_result_t wz_capi_c_transport_new_in(wz_capi_c_owned_transport_t *this_,
+                                      void *storage, size_t len,
+                                      const wz_capi_c_transport_t *transport);
 
 /* The session opened from config opens its links over transport. The
  * config holds a reference. */
