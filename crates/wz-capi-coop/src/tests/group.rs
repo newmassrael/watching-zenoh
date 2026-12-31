@@ -9157,6 +9157,68 @@ mod alive_now {
         });
     }
 
+    /// A member that let go of the asker drops the ask of a liveliness get, and is asked again by the
+    /// same Interest behind the asker's next JOIN, by which it knows the asker again: its token answers
+    /// the get, which ends. The member that heard the first ask answers both, and is handed and counted
+    /// once. A get whose members all answered is asked no more. The CONTROL is the get owed the end of
+    /// the member that did not hear it, with the other's token handed. Turned red by a get asked once
+    /// (`direct::ask_tokens_again`), or by the second answer of a member handed
+    /// (`LegColumn::answered_again`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_liveliness_get_a_member_did_not_hear_is_asked_again_behind_the_next_join() {
+        use super::super::group_wire::walk_datagram;
+        use wz_session_core::network_message::NetworkMessage;
+        /// Past the lease of a member, and past the JOINs of two beacons.
+        const PAST_LEASE_MS: u64 = 11_000;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let open = |member: u8| {
+                turns
+                    .open(&network, member, member_config(member, GROUP))
+                    .expect("the member joins")
+            };
+            let members = [open(1), open(2), open(3)];
+            hold(&members[1], "demo/now/two");
+            hold(&members[2], "demo/now/three");
+            until_each_lists_the_others(&turns, &members);
+            *network.unheard.lock().unwrap() = vec![(1, 3)];
+            turns.until("the third to let go of the asker", || {
+                members[2].group_member_zids().len() == 1
+            });
+            let said = network.datagrams.lock().unwrap().len();
+            let asks = || {
+                let mut ids = Vec::new();
+                for (from, datagram) in &network.datagrams.lock().unwrap()[said..] {
+                    walk_datagram(datagram, |message| match message {
+                        Some(NetworkMessage::Interest(asked)) if *from == 1 => {
+                            ids.push(asked.interest_id);
+                        }
+                        _ => {}
+                    });
+                }
+                ids
+            };
+            network.unheard.lock().unwrap().clear();
+            let (issued, leg) = ask(&members[0], "demo/now/**", 0, None);
+            assert_eq!(issued, Ok(1), "one leg: the group's");
+            turns.until("CONTROL: the token of the member that heard", || {
+                keys(&leg) == ["demo/now/two"]
+            });
+            assert!(!leg.lock().ended, "CONTROL: owed by the one that did not");
+            assert_eq!(asks().len(), 1, "CONTROL: asked once by then");
+
+            turns.until("the get to end", || leg.lock().ended);
+            assert_eq!(keys(&leg), ["demo/now/three", "demo/now/two"]);
+            turns.for_ms(PAST_LEASE_MS);
+            let asked = asks();
+            assert_eq!(asked, [asked[0]; 2], "asked again once, by one id");
+            for member in &members {
+                SessionDrive::close(&**member);
+            }
+        });
+    }
+
     /// A token a node holds in the group and at the end of a link answers a get once, whether the get
     /// asks the link (a peer) or reads what the session knows of it (a client). The node is two
     /// sessions of one zid, one in the group and one at the end of the link, whose first entity is the
