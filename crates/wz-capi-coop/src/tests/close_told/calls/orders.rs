@@ -15,7 +15,7 @@ use wz_host_sync::{Mutex, Parker};
 use wz_platform::os;
 
 use super::super::super::sim::{in_one_order, SetClock, Sim};
-use super::{on_scene, Act, Call, Names, Over, Scene, Told};
+use super::{on_scene, Act, Call, Names, Over, Scene, Told, CALLS};
 use crate::engine::ReaderBody;
 use crate::{CoopLinks, Session};
 
@@ -75,7 +75,7 @@ fn by_door_and_after<L: CoopLinks + 'static>(
 ) -> Told {
     let told = by_door(engine, call, names);
     if told == Told::Closed {
-        for after in CALLS {
+        for &after in CALLS {
             assert_eq!(
                 by_door(engine, after, names),
                 Told::Closed,
@@ -216,19 +216,6 @@ impl Act for InOrder {
     }
 }
 
-/// The calls whose orders with a close are named here.
-const CALLS: [Call; 9] = [
-    Call::Put,
-    Call::Delete,
-    Call::PublishersPut,
-    Call::Get,
-    Call::Reply,
-    Call::Subscriber,
-    Call::Token,
-    Call::Key,
-    Call::Retraction,
-];
-
 /// The forms of a session the named orders are walked over.
 const FORMS: &[Over] = &[
     Over::Tcp,
@@ -242,7 +229,7 @@ const FORMS: &[Over] = &[
 /// `walk` of each call over each form.
 fn each_form(walk: impl Fn(Over, Call)) {
     for over in FORMS {
-        CALLS.into_iter().for_each(|call| walk(*over, call));
+        CALLS.iter().for_each(|&call| walk(*over, call));
     }
 }
 
@@ -301,7 +288,7 @@ fn a_call_that_ends_amid_the_close_of_the_programs_datagrams_is_heard_or_told_of
 /// Each call of a session over `over` that goes on to its end amid the close, wherever it stands and
 /// at every `stride`th step of the close.
 fn amid_its_close(over: Over, stride: usize) {
-    for call in CALLS {
+    for &call in CALLS {
         for at in 0.. {
             let mut stood = false;
             for close_at in (at % stride..).step_by(stride) {

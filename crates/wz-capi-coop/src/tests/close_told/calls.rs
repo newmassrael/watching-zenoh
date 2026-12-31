@@ -123,6 +123,31 @@ enum Call {
     KeyRelease,
 }
 
+/// Every call.
+const CALLS: &[Call] = &[
+    Call::Put,
+    Call::Delete,
+    Call::PublishersPut,
+    Call::Get,
+    Call::Reply,
+    Call::Subscriber,
+    Call::Token,
+    Call::Key,
+    Call::Retraction,
+    Call::QueriersGet,
+    Call::Queryable,
+    Call::WriteFilter,
+    Call::LivelinessSubscriber,
+    #[cfg(feature = "key-matching-listener")]
+    Call::MatchingListener,
+    #[cfg(feature = "liveliness-get")]
+    Call::TokensGet,
+    Call::Redeclaration,
+    #[cfg(feature = "entity-change")]
+    Call::Change,
+    Call::KeyRelease,
+];
+
 impl Call {
     fn make<L: CoopLinks + 'static>(self, engine: &Session<L, SetClock>, names: Names) -> Told {
         match self {
@@ -710,12 +735,11 @@ impl Act for PastTheMark {
     }
 }
 
-/// A declaration, a key's, or a retraction made of a session its close marked, and did not let go of
-/// yet, is told the close. Turned red by a retraction whose row leaves the tables there, told no one,
+/// A call of a session its close marked, and did not let go of yet, is told the close. Turned red by a retraction whose row leaves the tables there, told no one,
 /// and is answered retracted (`Session::undeclare_row_as`).
 #[test]
-fn a_declaration_past_the_closes_mark_is_told_the_close() {
-    for call in [Call::Subscriber, Call::Token, Call::Key, Call::Retraction] {
+fn a_call_past_the_closes_mark_is_told_the_close() {
+    for &call in CALLS {
         every_schedule(move |sim| on_scene(sim, Over::Tcp, PastTheMark(call)));
     }
 }
@@ -779,14 +803,14 @@ impl Act for BehindAHolder {
     }
 }
 
-/// A declaration, a key's, or a retraction that waits for its link's place as the close marks the
-/// session is told the close, as its peer hears none of it from then on. Turned red, within the
+/// A call that waits for its link's place as the close marks the session is told the close, as its
+/// peer hears none of it from then on. Turned red, within the
 /// search's bound and not by its samples, by one answered taken there (`AtWrite::Closed` in
 /// `Session::finish_plan`, and in each of its three readers).
 #[cfg(all(wz_face_places, wz_close_waits_place, debug_assertions))]
 #[test]
-fn a_declaration_behind_a_holder_the_close_outwaits_is_told_the_close() {
-    for call in [Call::Subscriber, Call::Token, Call::Key, Call::Retraction] {
+fn a_call_behind_a_holder_the_close_outwaits_is_told_the_close() {
+    for &call in CALLS {
         let act = BehindAHolder {
             call,
             told: Arc::default(),
