@@ -368,6 +368,8 @@ pub mod ext_interface {
                 >,
                 context: *mut core::ffi::c_void,
             ) -> crate::result::ZResult;
+            #[cfg(feature = "call-cause")]
+            pub fn zext_interface_short_storage(need: usize, len: usize) -> crate::result::ZResult;
             #[cfg(feature = "time-base")]
             pub fn zext_interface_time_base_hold(
                 time_base: *const super::time_base::zext_loaned_time_base_t,

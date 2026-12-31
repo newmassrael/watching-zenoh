@@ -1014,6 +1014,17 @@ pub unsafe extern "C" fn zext_interface_call(
     }
 }
 
+/// `Z_EINVAL`, the answer of a function over `len` bytes of the program's of which it takes `need`,
+/// for the function to answer: the record of why a call failed (`zext_call_get_cause`) tells of the
+/// call that answers it storage that many bytes short. It is asked in the body [`zext_interface_call`]
+/// runs as the program's call, and is no failure of its own.
+#[cfg(feature = "call-cause")]
+#[no_mangle]
+pub extern "C" fn zext_interface_short_storage(need: usize, len: usize) -> ZResult {
+    // Not `guarded`, which would count this call beside the one it is asked for.
+    crate::ffi::short_storage(need, len)
+}
+
 /// A struct that stands for a link over a session of the simulated world.
 #[cfg(all(
     test,

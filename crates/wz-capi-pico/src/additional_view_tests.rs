@@ -47,6 +47,18 @@ fn a_door_built_apart_counts_an_export_with_its_call() {
     );
 }
 
+/// A door built apart that is refused for storage too short tells the bytes it lacks, as the one
+/// library's does. Turned red by a helper that answers the code and tells the core nothing, or by
+/// one counted as a call of its own.
+#[cfg(feature = "call-cause")]
+#[test]
+fn a_door_built_apart_tells_how_many_bytes_its_storage_lacks() {
+    crate::call_cause::tests::a_short_storage_is_told_by_its_bytes(
+        |body| doors_ffi::guarded(body),
+        doors_ffi::short_storage,
+    );
+}
+
 /// What a type of the view is in the core: the type it stands for, and a compound type (a pointer,
 /// an `Option`, a function pointer) made of the core's types where the view's are.
 trait InCore {

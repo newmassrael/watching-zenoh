@@ -301,6 +301,15 @@ zext_interface_run_in_callback(void (ZEXT_CALL *body)(void *context),
 ZEXT_API z_result_t ZEXT_CALL
 zext_interface_call(zext_interface_call_role_t role,
                     z_result_t (ZEXT_CALL *body)(void *context), void *context);
+
+/* Z_EINVAL, for a function over len bytes of the program's of which it takes
+ * need to answer: zext_call_get_cause then tells of the call that answers it
+ * ZEXT_CAUSE_SHORT_STORAGE and how many bytes the storage lacks. Asked in the
+ * body zext_interface_call runs as ZEXT_INTERFACE_CALL_PROGRAM, and no failure
+ * of its own. In a build with ZEXT_FEATURE_CALL_CAUSE. Since revision
+ * @abi-revision(apart-doors-tell-their-cause). */
+ZEXT_API z_result_t ZEXT_CALL zext_interface_short_storage(size_t need,
+                                                           size_t len);
 #endif
 
 /* The major version, as the name of a function that answers it: a library of
@@ -564,6 +573,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_interface_run_in_callback_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_call_t)(
     zext_interface_call_role_t role,
     z_result_t (ZEXT_CALL *body)(void *context), void *context);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_short_storage_t)(size_t need,
+                                                                   size_t len);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_declare_history_queryable_t)(
     const z_loaned_session_t *session, z_owned_queryable_t *queryable,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,

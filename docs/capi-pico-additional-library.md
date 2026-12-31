@@ -120,7 +120,9 @@ state, allocator and runtime.
    (`zext_call_get_cause`, with `call-cause`) is the core's. A door built apart has the core run its
    body as the program's call, and each core function it calls as a step of that call or aside from
    it (`zext_interface_call`), so a refusal inside a door is told as in the one library: of the
-   door's call where the door answers its code, and of no call otherwise.
+   door's call where the door answers its code, and of no call otherwise. A door that finds the
+   storage a program gave it too short has the core note how many bytes it lacks
+   (`zext_interface_short_storage`), so that is told alike too.
 6. **A get a door asks ends with the door.** A replay subscriber asks its queries under a
    cancellation token the core makes for it (`zext_interface_cancellation_token_new`), none of those
    the program's pools state for itself, and cancels it as it goes, inside

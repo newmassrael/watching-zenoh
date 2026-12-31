@@ -150,6 +150,16 @@ static void check_one_failure(uint32_t before, z_result_t code, const char *what
           (unsigned)(now - before), (int)told, (int)code);
 }
 
+/* The last call that failed on this thread was refused for storage `bytes` short: what the door's
+ * library found is told by the core as the core tells its own. */
+static void check_short_storage(int32_t bytes, const char *what) {
+    zext_call_cause_t cause = {.struct_size = sizeof(zext_call_cause_t)};
+    CHECK(zext_call_get_cause(&cause) == Z_OK, "the library does not tell why a call failed");
+    CHECK(cause.kind == ZEXT_CAUSE_SHORT_STORAGE && cause.native == bytes,
+          "%s: the cause is %u of %d, not storage %d byte(s) short", what, (unsigned)cause.kind, (int)cause.native,
+          (int)bytes);
+}
+
 /* The replay query the publishing session keeps and does not answer, so that it stands until the one
  * who asked it ends it, and how often the program's time base was let go of. */
 static struct {
@@ -372,6 +382,7 @@ int main(int argc, char **argv) {
         CHECK(rc == Z_EINVAL, "a cache over storage one byte short was not refused (rc %d)", (int)rc);
         CHECK(!drop_refusal(&refusal), "the code says it, and no refusal is written");
         check_one_failure(failed, Z_EINVAL, "the refused cache");
+        check_short_storage(1, "the refused cache");
         zext_replay_publisher_drop(zext_replay_publisher_move(&short_cache));
         rc = zext_replay_publisher_new_in(&cache, storage, storage_len, z_session_loan(&pub_session),
                                           z_publisher_loan(&publisher), &shape, &refusal);

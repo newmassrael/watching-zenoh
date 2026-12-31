@@ -479,19 +479,30 @@ pub(crate) mod tests {
         });
     }
 
-    /// Storage a byte short is told as that, and storage short of more bytes than the number holds as the
-    /// most it does. Turned red by the bytes told being the storage's or the object's, or by a number
-    /// that wraps.
-    #[test]
-    fn short_storage_is_told_with_how_many_bytes_it_lacks() {
+    /// Holds `answers` and `short` of a library, by which the body of its export runs and answers for
+    /// storage too short, to the record: one failure of the call, told as storage a byte short where a
+    /// byte is missing, and short of more bytes than the number holds as the most it does.
+    pub(crate) fn a_short_storage_is_told_by_its_bytes(
+        answers: Runs,
+        short: fn(usize, usize) -> ZResult,
+    ) {
         in_callback(|| {
-            for (need, len, told) in [(64, 63, 1), (64, 0, 64), (usize::MAX, 0, i32::MAX)] {
-                assert_eq!(guarded(|| short_storage(need, len)), Z_EINVAL);
-                let why = last().why;
-                assert_eq!(why.kind, LinkCauseKind::ShortStorage);
-                assert_eq!(why.native, told, "{len} bytes of {need}");
+            for (at, (need, len, told)) in
+                (1..).zip([(64, 63, 1), (64, 0, 64), (usize::MAX, 0, i32::MAX)])
+            {
+                assert_eq!(answers(&mut || short(need, len)), Z_EINVAL);
+                let failure = last();
+                assert_eq!((failure.result, failure.serial), (Z_EINVAL, at));
+                assert_eq!(failure.why.kind, LinkCauseKind::ShortStorage);
+                assert_eq!(failure.why.native, told, "{len} bytes of {need}");
             }
         });
+    }
+
+    /// Turned red by the bytes told being the storage's or the object's, or by a number that wraps.
+    #[test]
+    fn short_storage_is_told_with_how_many_bytes_it_lacks() {
+        a_short_storage_is_told_by_its_bytes(|body| guarded(body), short_storage);
     }
 
     /// The core's own calls count an export with the call it is called for. Turned red by a step

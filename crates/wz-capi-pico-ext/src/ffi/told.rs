@@ -7,7 +7,8 @@
 //! ends. A door built apart is an export of this library, and what it calls of the core is an export
 //! of the core: so each door's body, and each call a door makes of the core as a step of its own or
 //! aside from it, runs inside `zext_interface_call`, by which the core counts it as it counts a door
-//! of its own.
+//! of its own. What a refusal's code does not say is noted there too: storage of the program's too
+//! short, by `zext_interface_short_storage`.
 //!
 //! The core's tests compile this file too (`crates/wz-capi-pico/src/additional_view_tests.rs`), over
 //! the core's `zext_interface_call`.
@@ -16,8 +17,8 @@ use core::ffi::c_void;
 use core::ptr::addr_of_mut;
 
 use crate::ext_interface::{
-    zext_interface_call, zext_interface_call_role_t, ZEXT_INTERFACE_CALL_ASIDE,
-    ZEXT_INTERFACE_CALL_PROGRAM, ZEXT_INTERFACE_CALL_STEP,
+    zext_interface_call, zext_interface_call_role_t, zext_interface_short_storage,
+    ZEXT_INTERFACE_CALL_ASIDE, ZEXT_INTERFACE_CALL_PROGRAM, ZEXT_INTERFACE_CALL_STEP,
 };
 use crate::result::{ZResult, Z_EINVAL};
 
@@ -39,6 +40,15 @@ pub(crate) fn step(call: impl FnOnce() -> ZResult) -> ZResult {
 #[inline(always)]
 pub(crate) fn aside(call: impl FnOnce() -> ZResult) -> ZResult {
     run_as(ZEXT_INTERFACE_CALL_ASIDE, call)
+}
+
+/// `Z_EINVAL`, the answer of a door over `len` bytes of the program's of which it takes `need`, the
+/// two told to the core's record.
+#[cold]
+#[inline(never)]
+pub(crate) fn short_storage(need: usize, len: usize) -> ZResult {
+    // SAFETY: a function of the core that takes two numbers.
+    unsafe { zext_interface_short_storage(need, len) }
 }
 
 /// Run `call` in the core as `role` and answer what it answered.
