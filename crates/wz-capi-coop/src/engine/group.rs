@@ -6396,22 +6396,24 @@ pub(super) fn member_tag(row: usize) -> Option<u64> {
     u64::try_from(row).ok()?.checked_add(1)
 }
 
-/// Whether a member of `table` may leave the group for an ask of the tokens that stand
-/// (`MulticastDispatcher::next_shy`): one that is not known to hold a token. `holds` answers of a
-/// member, by its tag, whether it is held to hold one, or with `true` one it said since the group was
-/// asked last: what a member of which something was lost said before may be taken back by now.
+/// Whether a member of `table`, or one it let go of that may stand in the group still, may leave the
+/// group for an ask of the tokens that stand (`MulticastDispatcher::next_shy`): one that is not known
+/// to hold a token, or that no row remembers. `holds` answers of a member, by its tag, whether it is
+/// held to hold one, or with `true` one it said since the group was asked last: what a member of which
+/// something was lost said before may be taken back by now, as may all a member let go of said.
 #[cfg(feature = "liveliness")]
 #[cold]
 fn may_leave(table: &MemberTable, holds: impl Fn(u64, bool) -> bool) -> bool {
     let shy = |after: Option<usize>| table.next_shy(after.map_or(0, |row| row.wrapping_add(1)));
     let mut shy = core::iter::successors(shy(None), |row| shy(Some(*row)));
-    shy.any(|row| {
+    let leaves = |row| {
         let holds = |at| member_tag(at).is_some_and(|member| holds(member, table.gapped_at(row)));
         // Its token may be one its node said at another of its addresses.
         let beside = |at: Option<usize>| table.row_beside(row, at);
         let mut others = core::iter::successors(beside(None), |at| beside(Some(*at)));
         table.may_have_said_at(row) || !(holds(row) || others.any(holds))
-    })
+    };
+    table.forgets_one() || shy.any(leaves)
 }
 
 /// What a group's read notes each event of the group's session against before it is handed out,

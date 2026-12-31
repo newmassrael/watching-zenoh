@@ -1114,10 +1114,15 @@ impl NodeDebt {
     /// Whether an ask of the tokens that stand may have it leave the group while it holds none: it began
     /// past 0, and ended no answer to an ask no such node reads.
     fn is_shy(&self) -> bool {
+        Self::shy(self.shown())
+    }
+
+    /// Whether a node that showed `shown` ([`Self::shown`]) is one such ([`Self::is_shy`]).
+    const fn shy(shown: u8) -> bool {
         #[cfg(feature = "liveliness-subscriber")]
-        let shy = self.has_word(Self::LATE) && !self.has_word(Self::KNOWS);
+        let shy = shown & Self::KIND == Self::LATE;
         #[cfg(not(feature = "liveliness-subscriber"))]
-        let shy = false;
+        let shy = shown != 0;
         shy
     }
 
@@ -4915,11 +4920,25 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// The first row from `from` on of a member that may leave the group for an ask of the tokens that
     /// stand while it holds none: a zenoh node does, by which nothing on the wire tells it from any other
-    /// that began past 0. One that began at 0 is a zenoh-pico or of this crate.
+    /// that began past 0. One that began at 0 is a zenoh-pico or of this crate. One let go of with no
+    /// Close said is read by what it had shown, as it may stand in the group still and hears each ask
+    /// made there: for as long as its row remembers it, since nothing says that it went.
     pub fn next_shy(&self, from: usize) -> Option<usize> {
         let mut rows = self.peers.iter().enumerate().skip(from);
-        rows.find(|(_, peer)| peer.stands() && self.debt_of(peer).is_shy())
-            .map(|(row, _)| row)
+        rows.find(|(_, peer)| {
+            if peer.stands() {
+                self.debt_of(peer).is_shy()
+            } else {
+                peer.rx.zid().is_some() && NodeDebt::shy(peer.standing.shown())
+            }
+        })
+        .map(|(row, _)| row)
+    }
+
+    /// Whether a member that may stand in the group still is remembered by no row, a new member having
+    /// taken the one it was let go of in: what it showed ([`Self::next_shy`]) is not known any more.
+    pub fn forgets_one(&self) -> bool {
+        self.forgotten != 0
     }
 
     /// The first row from `from` on of a member whose loss told gone tokens that only a word of it
@@ -10232,10 +10251,10 @@ mod tests {
     }
 
     /// A member may leave the group for an ask of the tokens that stand by the number of its first JOIN
-    /// alone, however far it counts since and past a loss it goes on after, till it answers an ask no
-    /// zenoh node reads; begun again, by the first of that life. The CONTROL is one met at 0. Turned red
-    /// by a number read of each JOIN (`NodeDebt::shows`), by one forgotten with a loss
-    /// (`NodeDebt::shows_as`), or by a member that answers held to leave (`NodeDebt::is_shy`).
+    /// alone, however far it counts since, while it is let go of and past a loss it goes on after, till
+    /// it answers an ask no zenoh node reads; begun again, by the first of that life. The CONTROL is one
+    /// met at 0. Turned red by a number read of each JOIN (`NodeDebt::shows`), by one forgotten with a
+    /// loss (`NodeDebt::shows_as`), or by a member that answers held to leave (`NodeDebt::is_shy`).
     #[cfg(feature = "liveliness-subscriber")]
     #[test]
     fn a_member_may_leave_the_group_by_the_number_it_was_met_by() {
@@ -10256,7 +10275,7 @@ mod tests {
         let _ = d.ingest_join(ZID_B, SRC_B, at(7), 1_000);
         assert_eq!(shy(&d), [second], "it counts on");
         assert_eq!(d.sweep(100_000), 2, "their leases ran out");
-        assert!(shy(&d).is_empty(), "none stands");
+        assert_eq!(shy(&d), [second], "let go of, it may stand there still");
         let _ = d.ingest_join(ZID_A, SRC_A, at(6), 100_000);
         let _ = d.ingest_join(ZID_B, SRC_B, at(8), 100_000);
         assert_eq!(
@@ -10271,6 +10290,81 @@ mod tests {
         let _ = d.ingest_join(ZID_A, SRC_A, at(3), 101_000);
         assert!(d.began_anew(), "CONTROL: another life");
         assert_eq!(shy(&d), [first], "met at 3");
+    }
+
+    /// A member let go of may leave the group for an ask of the tokens that stand as one that stands may,
+    /// by what it had shown: past its own lease and past the end of the session's link, and where it lost
+    /// its lease before that end. One that said Close may not, nor one that met the group at 0 or reads
+    /// the ask no such node does. Once a new member took its row, one is forgotten until a node comes
+    /// back. The CONTROL is each while it stands. Turned red by a row read while a member stands in it
+    /// alone (`MulticastDispatcher::next_shy`), by a release that forgets what its members showed
+    /// (`MulticastDispatcher::session_duties`), or by a row taken with nothing said of it
+    /// (`MulticastDispatcher::forgets_one`).
+    #[cfg(feature = "liveliness-subscriber")]
+    #[test]
+    fn a_member_let_go_of_may_leave_the_group_until_it_said_close() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Ends {
+            Lease,
+            Link,
+            LeaseThenLink,
+            Close,
+        }
+        let at = |next| JoinBaseline {
+            next_sn_reliable: next,
+            ..sn0()
+        };
+        for ends in [Ends::Lease, Ends::Link, Ends::LeaseThenLink, Ends::Close] {
+            for (first, knows) in [(0, false), (7, false), (7, true)] {
+                let case = alloc::format!("{ends:?}, met at {first}, reads {knows}");
+                let mut d = running_dispatcher::<1>(5_000);
+                let _ = d.ingest_join(ZID_A, SRC_A, at(first), 0);
+                if knows {
+                    d.note_asked(false);
+                    d.note_tokens_asked();
+                    d.note_tokens_told(0);
+                }
+                let shy = first != 0 && !knows;
+                assert_eq!(d.next_shy(0).is_some(), shy, "CONTROL: {case}");
+                if ends == Ends::Close {
+                    assert!(d.close_by_src(SRC_A));
+                }
+                if matches!(ends, Ends::Lease | Ends::LeaseThenLink) {
+                    assert_eq!(d.sweep(100_000), 1);
+                }
+                if matches!(ends, Ends::Link | Ends::LeaseThenLink) {
+                    assert_eq!(d.notify_link_lost(), RELEASE_LINK);
+                    d.renew(MulticastConfig::new(5_000));
+                    assert_eq!(d.create(), OPEN_LINK);
+                    assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+                }
+                let shy = shy && ends != Ends::Close;
+                assert_eq!(d.next_shy(0).is_some(), shy, "{case}");
+                assert!(!d.forgets_one(), "{case}");
+
+                let met = d.ingest_join(ZID_B, SRC_B, at(0), 100_000);
+                assert_eq!(met, JoinOutcome::Admitted, "{case}");
+                assert_eq!(d.next_shy(0), None, "the row is another's, {case}");
+                assert_eq!(d.forgets_one(), ends != Ends::Close, "{case}");
+                if d.forgets_one() {
+                    assert!(d.close_by_src(SRC_B));
+                    let _ = d.ingest_join(ZID_A, SRC_A, at(first), 100_000);
+                    assert!(!d.forgets_one(), "it came back, {case}");
+                }
+            }
+        }
+
+        // Met again in another row and from 0, it is read in the one it left no more.
+        let mut d = running_dispatcher::<2>(5_000);
+        let _ = d.ingest_join(ZID_B, SRC_B, at(0), 0);
+        let _ = d.ingest_join(ZID_A, SRC_A, at(7), 0);
+        let left = d.row_of(SRC_A);
+        assert!(d.close_by_src(SRC_B));
+        assert_eq!(d.sweep(100_000), 1);
+        assert_eq!(d.next_shy(0), left, "CONTROL");
+        let _ = d.ingest_join(ZID_A, SRC_C, at(0), 100_000);
+        assert_ne!(d.row_of(SRC_C), left, "CONTROL");
+        assert_eq!(d.next_shy(0), None);
     }
 
     /// Of a node at two addresses whose leases both ran out before the session's next step, the one it
