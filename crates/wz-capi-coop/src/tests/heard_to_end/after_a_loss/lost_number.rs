@@ -58,8 +58,26 @@ impl Two {
         roles: (WhatAmI, WhatAmI),
         hears_dials: bool,
     ) -> Self {
+        Self::open_stated(sim, policy, roles, hears_dials, |config| config)
+    }
+
+    /// [`Self::open_under`], the one that hears stated by `hears_as` beside.
+    fn open_stated(
+        sim: &Sim,
+        policy: SessionPolicy,
+        roles: (WhatAmI, WhatAmI),
+        hears_dials: bool,
+        hears_as: impl Fn(super::super::super::Stated) -> super::super::super::Stated,
+    ) -> Self {
+        const HEARS: u8 = 0xb1;
         let node = |host: IpAddr, zid: u8, whatami: WhatAmI, dials: bool| {
-            let config = client_config()
+            let stated = client_config();
+            let stated = if zid == HEARS {
+                hears_as(stated)
+            } else {
+                stated
+            };
+            let config = stated
                 .with(|config| crate::CoopConfig { whatami, ..config })
                 .asking(|asks| crate::OpenAsks {
                     zid: super::super::super::config_zid(zid),
@@ -78,7 +96,7 @@ impl Two {
             (engine, turned)
         };
         let (listener, dialler) = if hears_dials { (1, 0) } else { (0, 1) };
-        let of = [(0xb1, roles.0), (0xc7, roles.1)];
+        let of = [(HEARS, roles.0), (0xc7, roles.1)];
         let listens = node(SESSION_HOST, of[listener].0, of[listener].1, false);
         let dials = node(DIALLER, of[dialler].0, of[dialler].1, true);
         let ((hears, hears_turned), (says, says_turned)) = if hears_dials {
@@ -368,6 +386,172 @@ fn what_is_declared_or_asked_by_a_lost_number_is_known_after_the_ask() {
                 assert_eq!(asked.load(Ordering::SeqCst), heard, "{what}");
             }
             two.close(vec![held, second]);
+        }
+    });
+}
+
+/// A subscriber a peer declared by a number whose key the link lost is judged by the ingress rules once
+/// the key is known: one they deny is known to nobody, and one on a key no rule names is known, though
+/// no rule could judge it as it came. The CONTROL is the same pair under no rule, which knows both.
+/// Turned red by a declaration taken past the rules as its key comes, or by one the rules refused for
+/// its number alone that is not asked for again (`Session::refused_unread`).
+#[cfg(all(
+    feature = "interceptors",
+    feature = "interest-answer",
+    feature = "remote-declaration-watch"
+))]
+#[test]
+fn a_subscriber_ahead_of_its_key_is_judged_by_the_rules_once_the_key_is_known() {
+    use super::super::super::access_rules::{denying, policy_of as rules};
+    use wz_capi_port::DeclWatchSink;
+    use wz_router_core::interceptor::{AclFlow, AclMessage, SubjectSelector};
+    use wz_session_core::decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchKey};
+    use wz_session_core::policy::InterestAnswer;
+    const SECRET: &str = "demo/secret";
+    const OPEN: &str = "demo/open";
+    each_seed(|seed| {
+        for (denied, hears_dials) in [(false, false), (true, false), (false, true), (true, true)] {
+            let what = format!("denied {denied}, dials {hears_dials} (seed {seed:#x})");
+            let sim = Sim::new(seed);
+            let mut policy = policy_of(ReliableGapReconnect::Off);
+            policy
+                .select_interest_answer(InterestAnswer::On)
+                .expect("a test build carries every value");
+            let two = Two::open_stated(
+                &sim,
+                policy,
+                (WhatAmI::Peer, WhatAmI::Peer),
+                hears_dials,
+                |stated| {
+                    stated.with(|config| crate::CoopConfig {
+                        traffic_policy: denied.then(|| {
+                            let (any, flow) = (SubjectSelector::Any, AclFlow::Ingress);
+                            rules(denying(any, flow, AclMessage::DeclareSubscriber, SECRET))
+                        }),
+                        ..config
+                    })
+                },
+            );
+            let known: Arc<Mutex<Vec<String>>> = Arc::default();
+            let into = Arc::clone(&known);
+            two.hears
+                .declare_decl_watch(
+                    DeclPlane::Subscribers,
+                    DeclWatchKey { keyexpr: None },
+                    DeclWatchSink::Shared(Arc::new(move |event: DeclWatchEvent<'_>| {
+                        if let DeclWatchEvent::Declared { keyexpr, .. } = event {
+                            into.lock().unwrap().push(keyexpr.to_owned());
+                        }
+                    })),
+                )
+                .expect("a watch of a kind this build hears");
+            sim.turns_to_rest();
+            let mut held = Vec::new();
+            for key in [SECRET, OPEN] {
+                let (key_held, id) = two.loses_the_number_of(&sim, key);
+                two.says
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::aliased(id, None),
+                        None,
+                        wz_capi_port::ListenerAsk::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                        ),
+                    )
+                    .expect("a row is free");
+                held.push(key_held);
+            }
+            world_passes(&sim, LONG_MS);
+            let mut told = known.lock().unwrap().clone();
+            told.sort();
+            let both: &[&str] = if denied { &[OPEN] } else { &[OPEN, SECRET] };
+            assert_eq!(told, both, "{what}");
+            assert_eq!(two.hears.faces_up(), 1, "{what}");
+            two.close(held);
+        }
+    });
+}
+
+/// The tokens a session holds of its peer stand through an ask its rules let it make for no tokens, as
+/// the answer says nothing of them, and the log says once over the link that none are asked for. The
+/// CONTROL is the same pair under no rule, which asks for them and says no such thing. Turned red by an
+/// answer read as one that names the tokens too (`Session::turn_reask`), which lets go of them, and by
+/// a line for each such ask (`Reask::asks_anew`).
+#[cfg(all(feature = "interceptors", feature = "interest-answer"))]
+#[test]
+fn the_tokens_held_stand_through_an_ask_the_rules_let_name_none() {
+    use super::super::super::access_rules::{denying, policy_of as rules};
+    use wz_router_core::interceptor::{AclFlow, AclMessage, SubjectSelector};
+    use wz_session_core::policy::InterestAnswer;
+    const TOKEN: &str = "demo/alive";
+    each_seed(|seed| {
+        for ruled in [false, true] {
+            let what = format!("ruled {ruled} (seed {seed:#x})");
+            let sim = Sim::new(seed);
+            let mut policy = policy_of(ReliableGapReconnect::Off);
+            policy
+                .select_interest_answer(InterestAnswer::On)
+                .expect("a test build carries every value");
+            let two = Two::open_stated(
+                &sim,
+                policy,
+                (WhatAmI::Peer, WhatAmI::Peer),
+                false,
+                |stated| {
+                    stated.with(|config| crate::CoopConfig {
+                        traffic_policy: ruled.then(|| {
+                            let (any, flow) = (SubjectSelector::Any, AclFlow::Ingress);
+                            rules(denying(any, flow, AclMessage::Put, "demo/secret"))
+                        }),
+                        ..config
+                    })
+                },
+            );
+            let tokens: Arc<Mutex<Vec<(LivelinessSampleKind, String)>>> = Arc::default();
+            let into = Arc::clone(&tokens);
+            let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                let told = (sample.kind, sample.keyexpr.to_owned());
+                into.lock().unwrap().push(told);
+            });
+            two.hears
+                .declare_entity_on_wire(
+                    "demo/**",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::liveliness_subscriber(false, sink),
+                )
+                .expect("a row is free");
+            two.says
+                .declare_entity_on_wire(TOKEN, WireKey::literal(), None, ListenerAsk::token(()))
+                .expect("a row is free");
+            sim.turns_to_rest();
+            let held = [(LivelinessSampleKind::Put, TOKEN.to_owned())];
+            assert_eq!(*tokens.lock().unwrap(), held, "CONTROL: {what}");
+
+            warnings::keep();
+            let _ = warnings::take();
+            let mut keys = Vec::new();
+            for key in ["demo/first", "demo/second"] {
+                let (key_held, id) = two.loses_the_number_of(&sim, key);
+                let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+                two.says
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::aliased(id, None),
+                        None,
+                        ListenerAsk::subscriber(Locality::Any, sink),
+                    )
+                    .expect("a row is free");
+                world_passes(&sim, LONG_MS);
+                keys.push(key_held);
+            }
+            assert_eq!(*tokens.lock().unwrap(), held, "{what}");
+            let warned = warnings::take();
+            let said = warned.iter().filter(|line| line.contains("no tokens"));
+            assert_eq!(said.count(), usize::from(ruled), "{what}: {warned:?}");
+            assert_eq!(two.hears.faces_up(), 1, "{what}");
+            two.close(keys);
         }
     });
 }

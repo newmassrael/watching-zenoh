@@ -209,7 +209,14 @@ IMAGES = (
         # `read_control_in_place` 176, `read_control` 528, the OAM's view 64, the walk of its chain
         # 224, `judge_entry_body` 176 and the reads beneath it. The commits that moved it were not
         # separated.
-        peak=4920,
+        #
+        # 2026-12-31 -- 4,512 bytes over 14 frames (-408), read by Layer Q at the integration tree
+        # 50d6396, 2 calls through a register on the path not followed. The same read of an OAM's
+        # extensions with a shorter way to it: `wz_task` 2,992 (2,888) calls `no_unit` 40 and
+        # `control_unit` 160 (136), and `PumpRx::take_held` 152, `StreamFlow::receive` 88 and the call
+        # of a unit 296 are off it; the chain's walk is 160 (224). The commits that moved it were not
+        # separated.
+        peak=4512,
     ),
     Image(
         key="frt2",
