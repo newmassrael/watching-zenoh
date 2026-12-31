@@ -33,10 +33,6 @@ pub const OF_ZENOH: [&str; 4] = ["zenoh", "wz-zenoh", "zenoh-c", "wz-zenoh-c"];
 /// What a library is said to do where its answers to the PICS do not select the test case.
 pub const EXCLUDED: &str = "excluded";
 
-/// What a run on a library ends with where octets it sent are no message its codec reads. The test
-/// runtime sets it, so no branch of the test case judges them.
-pub const UNREAD: &str = "error";
-
 /// The verdicts a run is expected to end with, as the executor names them.
 const VERDICTS: [&str; 3] = ["pass", "fail", "inconc"];
 
@@ -47,7 +43,7 @@ pub struct Expected {
     pub format: String,
     pub format_version: u32,
     /// The verdict on each library, by the id of its upper tester; [`EXCLUDED`] where its answers
-    /// do not select the case, and [`UNREAD`] where it sends what no codec reads.
+    /// do not select the case.
     pub libraries: BTreeMap<String, String>,
     /// Why the libraries that do not pass do not.
     #[serde(default)]
@@ -85,8 +81,7 @@ impl Expected {
             out.push(format!("{id} is no library the cases are run on"));
         }
         for (id, verdict) in &self.libraries {
-            let of_library = [EXCLUDED, UNREAD].contains(&verdict.as_str());
-            if !of_library && !VERDICTS.contains(&verdict.as_str()) {
+            if verdict != EXCLUDED && !VERDICTS.contains(&verdict.as_str()) {
                 out.push(format!("{id}: {verdict} is no verdict"));
             }
         }
@@ -230,9 +225,6 @@ DialsAsPeer = "fail"
     #[test]
     fn a_file_that_holds_is_read_and_a_missing_or_a_strange_one_is_refused() {
         assert_eq!(refused(&[("TP-A-1.toml", HELD)]), [""; 0]);
-        let unread = HELD.replace("wz-zenoh-c = \"inconc\"", "wz-zenoh-c = \"error\"");
-        assert_ne!(unread, HELD);
-        assert_eq!(refused(&[("TP-A-1.toml", &unread)]), [""; 0]);
         let missing = refused(&[]);
         assert!(missing[0].starts_with("TP-A-1: "), "{missing:?}");
         let strange = refused(&[("TP-A-1.toml", HELD), ("TP-A-2.toml", HELD)]);
@@ -249,6 +241,11 @@ DialsAsPeer = "fail"
                 "wz-pico = \"pass\"",
                 "wz-pico = \"passes\"",
                 "passes is no verdict",
+            ),
+            (
+                "wz-zenoh-c = \"inconc\"",
+                "wz-zenoh-c = \"error\"",
+                "error is no verdict",
             ),
             (
                 "Silent = \"inconc\"",
