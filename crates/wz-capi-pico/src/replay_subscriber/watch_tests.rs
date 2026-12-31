@@ -81,6 +81,22 @@ unsafe extern "C" fn keep_sample(
     });
 }
 
+/// What a sample said of its judgment, with the verdict it pointed at; `None` of one that pointed
+/// at none.
+type Judged = Mutex<Option<(bool, zext_e2e_verdict_t)>>;
+
+unsafe extern "C" fn keep_verdict(
+    sample: *const crate::closures::zext_replay_sample_t,
+    context: *mut c_void,
+) {
+    let judged = &*context.cast_const().cast::<Judged>();
+    let sample = &*sample.cast::<zext_replay_sample_t>();
+    *judged.lock().expect("no test failed in it") = sample
+        .verdict
+        .as_ref()
+        .map(|verdict| (sample.judged, *verdict));
+}
+
 /// The listening session of `world`, its config stating `policy` as `value`.
 #[cfg(feature = "config-policy")]
 fn listening_under(
@@ -464,6 +480,30 @@ impl Watched {
         }
         self.world.end(nodes);
     }
+}
+
+/// A sample of a stream the receiver judges none of points at a verdict of zeros that states its size,
+/// so a program reads one whatever `judged` says. Turned red by a sample that points at none.
+#[test]
+fn a_sample_no_judge_judged_points_at_a_verdict_of_zeros() {
+    let judged = Judged::default();
+    let world = World::new();
+    let node = world.listening();
+    let context = core::ptr::from_ref(&judged).cast_mut().cast();
+    // SAFETY: the function reads a `Judged`, which outlives the subscriber.
+    let callback = unsafe { hands_to(keep_verdict, context) };
+    let watched = Watched::over(world, node, 1, |_| core::ptr::null(), callback);
+    {
+        let mut state = locked(&watched.shared().state);
+        // The receiver was made with one stream, the first.
+        state.stream = 1;
+        state.hand_on(b"a frame", None, None);
+    }
+    watched.end([]);
+    assert_eq!(
+        *judged.lock().expect("no test failed in it"),
+        Some((false, zext_e2e_verdict_t::default()))
+    );
 }
 
 /// A publisher whose declaration the watch lost is asked once the watch tells of the loss, one asked

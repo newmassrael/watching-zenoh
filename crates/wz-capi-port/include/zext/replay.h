@@ -336,10 +336,13 @@ typedef struct zext_replay_publisher_slot_t {
   uint64_t _opaque[4];
 } zext_replay_publisher_slot_t;
 
-/* One sample handed to the program: 136 bytes on a 64-bit target. It and the
- * frame it points to are valid only for the call; struct_size states the
- * bytes the library filled (THE STRUCTS A CALLBACK IS HANDED, at
- * zext_declaration_event_t in routing.h). */
+/* One sample handed to the program: 56 bytes on a 64-bit target, 44 on a 32-bit
+ * one, with no padding. It, the frame and the verdict it points to are valid
+ * only for the call; struct_size states the bytes the library filled (THE
+ * STRUCTS A CALLBACK IS HANDED, at zext_declaration_event_t in routing.h), and
+ * the verdict's own states the verdict's.
+ * @abi-revision(replay-verdict-pointed-at) verdict is a pointer: it was the
+ * struct itself, whose growth would move every member after it. */
 typedef struct zext_replay_sample_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -347,7 +350,8 @@ typedef struct zext_replay_sample_t {
 #endif
   const uint8_t *frame;
   size_t len;
-  zext_e2e_verdict_t verdict; /* zero but its struct_size when judged is 0 */
+  const zext_e2e_verdict_t *verdict; /* never NULL; zero but its struct_size
+                                        when judged is false */
   bool from_replay;             /* a reply; false for a live sample */
   bool judged;                  /* false when stream is none the receiver
                                    has */

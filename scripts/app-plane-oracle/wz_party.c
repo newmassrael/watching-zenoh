@@ -597,9 +597,9 @@ static void on_replay(const zext_replay_sample_t *sample, void *context) {
     (void)context;
     int wanted = record_live ? sample->from_replay == 0 : sample->from_replay == 1;
     if (!wanted) return;
-    if (sample->judged == 1 && sample->verdict.payload_offset + sample->verdict.payload_len <= sample->len) {
-        seen_add(class_of(sample->verdict.status), sample->frame + sample->verdict.payload_offset,
-                 sample->verdict.payload_len);
+    if (sample->judged == 1 && sample->verdict->payload_offset + sample->verdict->payload_len <= sample->len) {
+        seen_add(class_of(sample->verdict->status), sample->frame + sample->verdict->payload_offset,
+                 sample->verdict->payload_len);
     } else {
         seen_add("other", sample->frame, 0);
     }

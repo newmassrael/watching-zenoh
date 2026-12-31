@@ -96,14 +96,14 @@ static void on_frame(const zext_replay_sample_t *sample, void *context) {
     if (handed.count < HANDED) {
         int n = handed.count++;
         char expected[32];
-        int len = payload_of((unsigned long long)sample->verdict.counter, expected, sizeof expected);
+        int len = payload_of((unsigned long long)sample->verdict->counter, expected, sizeof expected);
         handed.from_replay[n] = sample->from_replay;
         handed.judged[n] = sample->judged;
-        handed.status[n] = sample->verdict.status;
-        handed.counter[n] = sample->verdict.counter;
-        handed.payload_ok[n] = sample->judged && len > 0 && sample->verdict.payload_len == (size_t)len &&
-                               sample->verdict.payload_offset + sample->verdict.payload_len <= sample->len &&
-                               memcmp(sample->frame + sample->verdict.payload_offset, expected, (size_t)len) == 0;
+        handed.status[n] = sample->verdict->status;
+        handed.counter[n] = sample->verdict->counter;
+        handed.payload_ok[n] = sample->judged && len > 0 && sample->verdict->payload_len == (size_t)len &&
+                               sample->verdict->payload_offset + sample->verdict->payload_len <= sample->len &&
+                               memcmp(sample->frame + sample->verdict->payload_offset, expected, (size_t)len) == 0;
     } else {
         handed.extra++;
     }

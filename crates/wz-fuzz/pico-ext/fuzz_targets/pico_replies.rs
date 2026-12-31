@@ -443,6 +443,15 @@ unsafe extern "C" fn on_replayed(sample: *const Lent, context: *mut c_void) {
         "a replayed sample of {} bytes at null",
         sample.len
     );
+    let verdict = sample
+        .verdict
+        .as_ref()
+        .expect("a replayed sample with no verdict");
+    assert_eq!(
+        verdict.struct_size,
+        core::mem::size_of_val(verdict),
+        "a replayed sample's verdict states a size other than its struct's"
+    );
     let len = usize::from(sample.zid_len);
     assert!(
         len <= sample.zid.len(),

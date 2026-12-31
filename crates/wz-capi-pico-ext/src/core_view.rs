@@ -1211,18 +1211,17 @@ pub mod closures {
 
     /// The bytes of a sample the core states (`REPLAY_SAMPLE_BYTES`).
     #[cfg(feature = "replay-cache")]
-    pub const REPLAY_SAMPLE_BYTES: usize = 4 * core::mem::size_of::<usize>() + 104;
+    pub const REPLAY_SAMPLE_BYTES: usize = 3 * core::mem::size_of::<usize>() + 32;
     /// The alignment of a sample the core states (`REPLAY_SAMPLE_ALIGN`).
     #[cfg(feature = "replay-cache")]
-    pub const REPLAY_SAMPLE_ALIGN: usize = core::mem::align_of::<u64>();
+    pub const REPLAY_SAMPLE_ALIGN: usize = core::mem::align_of::<usize>();
 
     /// A sample a replay subscriber hands on (`zext_replay_sample_t`), storage of the core's
-    /// size: the door builds the sample whole and hands the program a pointer to it. Words of 64
-    /// bits, the alignment of the verdict's counters on every target.
+    /// size: the door builds the sample whole and hands the program a pointer to it.
     #[cfg(feature = "replay-cache")]
     #[repr(C)]
     pub struct zext_replay_sample_t {
-        _opaque: [u64; REPLAY_SAMPLE_BYTES / 8],
+        _opaque: [usize; REPLAY_SAMPLE_BYTES / core::mem::size_of::<usize>()],
     }
 
     #[cfg(feature = "replay-cache")]

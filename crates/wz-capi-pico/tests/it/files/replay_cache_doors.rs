@@ -46,7 +46,7 @@ use wz_capi_pico::closures::{
 use wz_capi_pico::e2e_receiver::{
     zext_e2e_receiver_move, zext_e2e_receiver_new, zext_owned_e2e_receiver_t,
 };
-use wz_capi_pico::e2e_verdict::{ZEXT_E2E_FIRST, ZEXT_E2E_OK};
+use wz_capi_pico::e2e_verdict::{zext_e2e_verdict_t, ZEXT_E2E_FIRST, ZEXT_E2E_OK};
 use wz_capi_pico::replay_publisher::*;
 use wz_capi_pico::replay_subscriber::*;
 use wz_capi_pico::result::{ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE};
@@ -120,11 +120,20 @@ unsafe extern "C" fn on_sample(sample: *const SampleEvent, context: *mut c_void)
         sample.struct_size,
         std::mem::size_of::<zext_replay_sample_t>()
     );
+    // Never null, judged or not, and it states its own size.
+    let verdict = sample
+        .verdict
+        .as_ref()
+        .expect("a sample points at its verdict");
+    assert_eq!(
+        verdict.struct_size,
+        std::mem::size_of::<zext_e2e_verdict_t>()
+    );
     seen.lock().unwrap().push(Got {
         from_replay: sample.from_replay,
         judged: sample.judged,
-        counter: sample.verdict.counter,
-        status: sample.verdict.status,
+        counter: verdict.counter,
+        status: verdict.status,
         zid_len: sample.zid_len,
     });
 }

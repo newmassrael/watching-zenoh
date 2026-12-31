@@ -165,7 +165,7 @@ const _: () = assert!(
             == core::mem::align_of::<PublisherSlot>()
 );
 
-/// One sample handed to the program. 136 bytes on a 64-bit target. `struct_size` states the bytes
+/// One sample handed to the program: 56 bytes on a 64-bit target. `struct_size` states the bytes
 /// the library filled, so a program built against a later struct reads a field only when it lies
 /// under it.
 #[repr(C)]
@@ -180,8 +180,9 @@ pub struct zext_replay_sample_t {
     pub frame: *const u8,
     /// Its length.
     pub len: usize,
-    /// The judge's verdict; zero but its `struct_size` when `judged` is false.
-    pub verdict: zext_e2e_verdict_t,
+    /// The judge's verdict, valid only for the call and never null; zero but its `struct_size` when
+    /// `judged` is false. Pointed at, so a member it grows by moves none of this struct's.
+    pub verdict: *const zext_e2e_verdict_t,
     /// True for a reply of a replay, false for a live sample.
     pub from_replay: bool,
     /// True when the judge judged it; false when the stream the subscriber was made with is not
@@ -203,13 +204,13 @@ const _: () = {
     assert!(offset_of!(zext_replay_sample_t, frame) == 8);
     assert!(offset_of!(zext_replay_sample_t, len) == 8 + W);
     assert!(offset_of!(zext_replay_sample_t, verdict) == 8 + 2 * W);
-    assert!(offset_of!(zext_replay_sample_t, from_replay) == 80 + 4 * W);
-    assert!(offset_of!(zext_replay_sample_t, judged) == 81 + 4 * W);
-    assert!(offset_of!(zext_replay_sample_t, zid_len) == 82 + 4 * W);
-    assert!(offset_of!(zext_replay_sample_t, reserved) == 83 + 4 * W);
-    assert!(offset_of!(zext_replay_sample_t, zid) == 84 + 4 * W);
-    assert!(offset_of!(zext_replay_sample_t, reserved_tail) == 100 + 4 * W);
-    assert!(size_of::<zext_replay_sample_t>() == 104 + 4 * W);
+    assert!(offset_of!(zext_replay_sample_t, from_replay) == 8 + 3 * W);
+    assert!(offset_of!(zext_replay_sample_t, judged) == 9 + 3 * W);
+    assert!(offset_of!(zext_replay_sample_t, zid_len) == 10 + 3 * W);
+    assert!(offset_of!(zext_replay_sample_t, reserved) == 11 + 3 * W);
+    assert!(offset_of!(zext_replay_sample_t, zid) == 12 + 3 * W);
+    assert!(offset_of!(zext_replay_sample_t, reserved_tail) == 28 + 3 * W);
+    assert!(size_of::<zext_replay_sample_t>() == 32 + 3 * W);
 };
 
 // The size and alignment the core states for the doors' library, whose view holds a sample as
@@ -577,7 +578,7 @@ impl State {
             struct_size: core::mem::size_of::<zext_replay_sample_t>(),
             frame: frame.as_ptr(),
             len: frame.len(),
-            verdict,
+            verdict: &verdict,
             from_replay: from.is_some(),
             judged,
             zid_len: 0,
@@ -1669,12 +1670,12 @@ mod tests {
     fn the_sample_has_the_layout_the_header_declares() {
         use core::mem::{offset_of, size_of};
         assert_eq!(size_of::<zext_e2e_verdict_t>(), 88);
-        assert_eq!(size_of::<zext_replay_sample_t>(), 136);
+        assert_eq!(size_of::<zext_replay_sample_t>(), 56);
         assert_eq!(offset_of!(zext_replay_sample_t, struct_size), 0);
         assert_eq!(offset_of!(zext_replay_sample_t, verdict), 24);
-        assert_eq!(offset_of!(zext_replay_sample_t, from_replay), 112);
-        assert_eq!(offset_of!(zext_replay_sample_t, judged), 113);
-        assert_eq!(offset_of!(zext_replay_sample_t, zid), 116);
+        assert_eq!(offset_of!(zext_replay_sample_t, from_replay), 32);
+        assert_eq!(offset_of!(zext_replay_sample_t, judged), 33);
+        assert_eq!(offset_of!(zext_replay_sample_t, zid), 36);
         assert_eq!(size_of::<zext_replay_publisher_slot_t>(), 32);
     }
 

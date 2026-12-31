@@ -98,8 +98,8 @@ static void on_frame(const zext_replay_sample_t *sample, void *context) {
     if (handed.count < HANDED) {
         int n = handed.count++;
         handed.from_replay[n] = sample->from_replay;
-        handed.status[n] = sample->judged ? sample->verdict.status : 0xFF;
-        handed.counter[n] = sample->verdict.counter;
+        handed.status[n] = sample->judged ? sample->verdict->status : 0xFF;
+        handed.counter[n] = sample->verdict->counter;
     } else {
         handed.extra++;
     }
