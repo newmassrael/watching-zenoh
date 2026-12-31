@@ -6,16 +6,13 @@ Thirteen structs of `wz_capi_c.h` that a program hands a door or has one fill ta
 `wz_capi_c_event_t`, `wz_capi_c_lifecycle_words_t`, `wz_capi_c_lifecycle_read_t`, `wz_capi_c_identity_t`,
 `wz_capi_c_entity_ext_t`, `wz_capi_c_publish_ext_t`, `wz_capi_c_query_ext_t`, `wz_capi_c_offload_options_t`,
 `wz_capi_c_offload_stats_t` and `wz_capi_c_time_base_t`; the owner approved this change on 2026-12-31.
-A door reads such a struct no further than its
-`struct_size` and writes one no further, setting `struct_size` to the bytes it wrote, and a `_default`
-function writes no further than the size it is handed. A `struct_size` short of the base, the members the
-struct has now, is `Z_EINVAL` with nothing written, and one past this build's struct with a byte of its
-tail set, or a reserved member that is not zero, is `WZ_CAPI_C_E_UNSUPPORTED`. The base of
-`wz_capi_c_time_base_t` ends with `now_ns`: its `drop` may be left out. No byte of a struct is padding: what
-was is a `reserved` member, and the members of `wz_capi_c_lifecycle_words_t`, `wz_capi_c_lifecycle_read_t`
-and `wz_capi_c_identity_t` lie in an order that leaves none. A program built with an earlier header is built
-again, setting `struct_size` where it calls.
+A door reads such a struct no further than its `struct_size` and writes one no further, setting
+`struct_size` to the bytes it wrote, and a `_default` function writes no further than the size it is
+handed. A `struct_size` short of the base, the members the struct has now, is `Z_EINVAL` with nothing
+written, and one past this build's struct with a byte of its tail set is `WZ_CAPI_C_E_UNSUPPORTED`. The
+base of `wz_capi_c_time_base_t` ends with `now_ns`: its `drop` may be left out. A program built with an
+earlier header that uses one of them is built again, setting `struct_size` where it calls.
 '''
 change = "break"
-reason = '''a struct whose size the program states can take a member later and break no program built before it; `struct_size` is the first member so that a function reads it whatever the program's struct holds after it, as in every other struct a program sizes, and what was padding is a member so that a byte set there is refused and can be given a meaning.'''
+reason = '''a struct whose size the program states can take a member later and break no program built before it; `struct_size` is the first member so that a function reads it whatever the program's struct holds after it, as in every other struct a program sizes.'''
 approved_by = "the owner, 2026-12-31"
