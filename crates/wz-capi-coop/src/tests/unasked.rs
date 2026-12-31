@@ -1217,7 +1217,8 @@ fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
                 }
                 let mut left: Vec<_> = stalled
                     .iter()
-                    .map(|&n| config_zid([0xc1, 0xc2][n]))
+                    // Named where a get may be asked of one node (`Session::node_after`).
+                    .map(|&n| config_zid([0xc1, 0xc2][n]).filter(|_| cfg!(feature = "get-to-peer")))
                     .collect();
                 came.sort_by_key(|node| node.map(|zid| zid.to_padded()));
                 left.sort_by_key(|node| node.map(|zid| zid.to_padded()));
