@@ -2961,7 +2961,7 @@ fn a_link_is_told_it_ends_once_and_only_while_it_takes_sends() {
 
 /// An established session of `params` over a link of `kind` to a peer that says it is `role`, which
 /// dialled it where `accepted`.
-#[cfg(wz_close_asks)]
+#[cfg(all(wz_close_asks, feature = "codec-init-body"))]
 fn bundle_beside(
     params: SessionInitParams,
     kind: crate::link::LinkKind,
@@ -2994,7 +2994,7 @@ fn bundle_beside(
 /// nobody reads an answer for, is asked nothing. Turned red by a question made of what the tell
 /// moves (`SessionLinkActions::end_question`), one behind the Close, or an end that asks
 /// (`SessionLinkActions::end_link_beside_others`).
-#[cfg(wz_close_asks)]
+#[cfg(all(wz_close_asks, feature = "codec-init-body"))]
 #[test]
 fn a_question_goes_ahead_of_the_close_the_link_is_told() {
     use crate::close_reason::CloseReason;
@@ -3033,7 +3033,7 @@ fn a_question_goes_ahead_of_the_close_the_link_is_told() {
 /// whose ids are narrower than the question's, one of a session that says nothing at its links' ends
 /// or states nothing of `close-confirm`, and one of a transport of another form. The CONTROL is the peer
 /// that is. Turned red by `SessionLinkActions::end_question` leaving any of them out.
-#[cfg(wz_close_asks)]
+#[cfg(all(wz_close_asks, feature = "codec-init-body"))]
 #[test]
 fn a_question_is_asked_of_no_other_peer() {
     use crate::link::LinkKind::{Tcp, Udp};
@@ -3075,7 +3075,7 @@ fn a_question_is_asked_of_no_other_peer() {
 }
 
 /// The parameters of a session that asks at its links' ends (`close-confirm`).
-#[cfg(wz_close_asks)]
+#[cfg(all(wz_close_asks, feature = "codec-init-body"))]
 fn params_asking() -> SessionInitParams {
     let mut params = params();
     params
@@ -16967,15 +16967,16 @@ mod group_tx_tests {
     /// A message whose datagram the group's socket had no room for is answered congested, as
     /// zenoh-pico's group send answers the write its socket refused
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`): its number is spent,
-    /// the gate stays open for the next message, which leaves on the number after it, and the
-    /// message is its sender's to count, not one the link lost. Turned red by a send that answers
-    /// the socket's refusal for room as pushed, or by a place that counts the answered message
-    /// lost as well. Only a build that sends to groups (`session-multicast`) holds what a route is
-    /// to a group (`RouteGroup`), and so a give-up of a frame its socket let go.
+    /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). It takes no
+    /// number, the gate stays open for the next message, which leaves on the one it would have had,
+    /// and the message is its sender's to count, not one the link lost. Turned red by a send that
+    /// answers the socket's refusal for room as pushed, by a number taken for a frame that did not
+    /// leave, or by a place that counts the answered message lost as well. Only a build that sends to
+    /// groups (`session-multicast`) holds what a route is to a group (`RouteGroup`), and so a
+    /// give-up of a frame its socket let go.
     #[cfg(feature = "session-multicast")]
     #[test]
-    fn a_message_its_socket_has_no_room_for_is_congested_and_spends_its_number() {
+    fn a_message_its_socket_has_no_room_for_is_congested_and_takes_no_number() {
         let (group, socket) = group();
         socket.full.store(true, Ordering::SeqCst);
         assert!(matches!(
@@ -17003,8 +17004,8 @@ mod group_tx_tests {
         ));
         assert_eq!(
             socket.sent(),
-            [vec![0x25, 0x08, 0xAA, 0xBB]],
-            "a reliable Frame of the number after the refused one's"
+            [vec![0x25, 0x07, 0xAA, 0xBB]],
+            "a reliable Frame of the number the refused one did not take"
         );
     }
 
@@ -18272,10 +18273,11 @@ mod room_ask {
     /// A put that may be dropped, whose frame its link's stream took no byte of for the link's whole
     /// wait, is a drop and no expiry: under either expiry policy no close is ordered, one drop is
     /// counted, its sender is told where the queue tells one and its owner reads it, once, where the
-    /// queue tells none, and the next put leaves on the number
-    /// after it. CONTROL: the put was handed over. Turned red by such a put settled as a blocking
-    /// one's expiry (`SessionLinkActions::settle_lost`), which closes the session or answers
-    /// `Expired`, or by a drop told to neither (`SessionLinkActions::note_untold_drop`).
+    /// queue tells none, and the next put leaves on the number it did not take. CONTROL: the put was
+    /// handed over. Turned red by such a put settled as a blocking one's expiry
+    /// (`SessionLinkActions::settle_lost`), which closes the session or answers `Expired`, by a drop
+    /// told to neither (`SessionLinkActions::note_untold_drop`), or by a number taken for it
+    /// (`PlaceState::left`).
     #[test]
     fn a_droppable_put_its_stream_took_nothing_of_is_dropped_and_closes_nothing() {
         for keeps in [true, false] {
@@ -18300,17 +18302,20 @@ mod room_ask {
                 let sent = link.sent();
                 assert_eq!(sent.len(), 1, "the put behind it left");
                 // The second byte of a frame is its SN while it is below 128.
-                assert_eq!(sent[0][1], 1, "on the number after the dropped frame's");
+                assert_eq!(
+                    sent[0][1], 0,
+                    "on the number the dropped frame did not take"
+                );
             }
         }
     }
 
     /// A blocking put whose frame its link's stream took no byte of for the link's whole wait costs
     /// what one its link had no room for costs, as the expiry policy says. Kept, the message is dropped and
-    /// its sender told, no close is ordered, and the next put leaves; its number is the one after
-    /// the dropped frame's, which is spent as zenoh-pico's is. Not kept, a close for congestion is
-    /// ordered. CONTROL: the put was handed over. Turned red by a put answered sent under the
-    /// policy that tells its sender, by a close it did not ask for, or by a number used twice.
+    /// its sender told, no close is ordered, and the next put leaves on the number the dropped frame
+    /// did not take. Not kept, a close for congestion is ordered. CONTROL: the put was handed over.
+    /// Turned red by a put answered sent under the policy that tells its sender, by a close it did
+    /// not ask for, or by a number taken for a frame that did not leave (`PlaceState::left`).
     #[cfg(feature = "pubsub-qos")]
     #[test]
     fn a_put_its_stream_took_nothing_of_is_settled_by_the_expiry_policy() {
@@ -18334,7 +18339,10 @@ mod room_ask {
             let sent = link.sent();
             assert_eq!(sent.len(), 1, "the put behind it left");
             // The second byte of a frame is its SN while it is below 128.
-            assert_eq!(sent[0][1], 1, "on the number after the dropped frame's");
+            assert_eq!(
+                sent[0][1], 0,
+                "on the number the dropped frame did not take"
+            );
         }
     }
 
@@ -18447,7 +18455,7 @@ mod room_ask {
     /// call: the place gives the frame up as one its link had no room for, which a group drops and
     /// never closes for, and the message is its sender's to count, once, not one the link lost.
     /// Its room is asked with a wait, as every send of such a session asks it. CONTROL: the frame
-    /// was handed over, and the next message leaves on the number after it. Turned red by a
+    /// was handed over, and the next message leaves on the number it did not take. Turned red by a
     /// group's message answered pushed, by a close ordered for it, by the message counted lost on
     /// the link as well, by its frame counted dropped beside the message, by a group's send counted
     /// as a unicast one, or by one sent at once that asks with no wait.
@@ -18524,7 +18532,10 @@ mod room_ask {
                 let sent = link.sent();
                 assert_eq!(sent.len(), 1, "the message behind it left");
                 // The second byte of a frame is its SN while it is below 128.
-                assert_eq!(sent[0][1], 1, "on the number after the dropped frame's");
+                assert_eq!(
+                    sent[0][1], 0,
+                    "on the number the dropped frame did not take"
+                );
             }
         }
     }

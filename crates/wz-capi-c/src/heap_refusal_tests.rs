@@ -8,15 +8,14 @@
 //! where the heap has no room for it, which ends the test executable.
 
 use std::ffi::{c_char, c_void};
-use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 use wz_host_test_support::heap_count::refused_at;
 
 use crate::abi::{
     z_loaned_bytes_t, z_moved_bytes_t, z_moved_bytes_writer_t, z_moved_slice_t, z_moved_string_t,
-    z_owned_bytes_t, z_owned_bytes_writer_t, z_owned_slice_t, z_owned_string_t,
-    ze_moved_serializer_t, ze_owned_serializer_t,
+    z_owned_bytes_t, z_owned_bytes_writer_t, z_owned_slice_t, ze_moved_serializer_t,
+    ze_owned_serializer_t,
 };
 use crate::bytes::{
     z_bytes_clone, z_bytes_copy_from_buf, z_bytes_copy_from_slice, z_bytes_copy_from_str,
@@ -665,7 +664,7 @@ mod declared {
                         &mut *made,
                         key,
                         closure,
-                        null_mut(),
+                        std::ptr::null_mut(),
                     );
                     (code, z_internal_subscriber_check(&*made))
                 },
@@ -677,7 +676,7 @@ mod declared {
             let asked = each_refused(|given| {
                 let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
                 let (code, reached) = refused_at(given, || {
-                    z_liveliness_declare_token(session, &mut token, key, null())
+                    z_liveliness_declare_token(session, &mut token, key, std::ptr::null())
                 });
                 assert_eq!(
                     (code, z_internal_liveliness_token_check(&token)),
@@ -697,7 +696,11 @@ mod declared {
     }
 
     /// A get of data, with a selector, a value and an attachment another payload shares, and a get
-    /// of the tokens: a refused one lets its closure go within the call.
+    /// of the tokens, each of a session with nobody to ask, take none of the heap: what the program
+    /// hands in is read where it lies (`crate::get::Carried`) and the closure lies in the callback
+    /// (`crate::get::reply_callback`), so there is no allocation for a full heap to refuse, and the
+    /// get is over within the call with its closure let go of once. Turned red by a get that copies
+    /// its key, its selector or a value, or that boxes its closure.
     #[cfg(feature = "query")]
     #[test]
     #[cfg_attr(
@@ -705,7 +708,7 @@ mod declared {
         ignore = "the test opens a session on the host's network, a free port and its \
                   sockets, which the interpreter does not have"
     )]
-    fn a_full_heap_is_answered_by_the_gets() {
+    fn a_get_asks_a_full_heap_for_nothing() {
         use crate::abi::{z_moved_closure_reply_t, z_owned_closure_reply_t};
         use crate::get::{z_get, z_get_options_default, z_get_options_t};
 
@@ -721,7 +724,7 @@ mod declared {
                     drop: Some(count_in_context),
                 },
             };
-            let of_data = |given: usize, dropped: &AtomicUsize| {
+            let of_data = |dropped: &AtomicUsize| {
                 let mut closure = closure_in(dropped);
                 let shared = || {
                     let mut shared = z_owned_bytes_t::null_value();
@@ -734,38 +737,36 @@ mod declared {
                 options.payload = &mut value;
                 options.attachment = &mut attachment;
                 options.timeout_ms = 1;
-                let answer = refused_at(given, || {
+                let answer = refused_at(0, || {
                     z_get(session, key, c"a=1".as_ptr(), &mut closure, &mut options)
                 });
                 assert!(value._this.handle.is_null() && attachment._this.handle.is_null());
                 answer
             };
             #[cfg(feature = "liveliness-get")]
-            let of_tokens = |given: usize, dropped: &AtomicUsize| {
+            let of_tokens = |dropped: &AtomicUsize| {
                 let mut closure = closure_in(dropped);
-                refused_at(given, || {
-                    crate::liveliness::z_liveliness_get(session, key, &mut closure, null_mut())
+                refused_at(0, || {
+                    crate::liveliness::z_liveliness_get(
+                        session,
+                        key,
+                        &mut closure,
+                        std::ptr::null_mut(),
+                    )
                 })
             };
-            type Get<'a> = &'a dyn Fn(usize, &AtomicUsize) -> (ZResult, bool);
+            type Get<'a> = &'a dyn Fn(&AtomicUsize) -> (ZResult, bool);
             let gets: &[Get<'_>] = &[
                 &of_data,
                 #[cfg(feature = "liveliness-get")]
                 &of_tokens,
             ];
             for (at, get) in gets.iter().enumerate() {
-                let asked = each_refused(|given| {
-                    let dropped = AtomicUsize::new(0);
-                    let (code, reached) = get(given, &dropped);
-                    assert_eq!(
-                        code,
-                        if reached { Z_EUNAVAILABLE } else { Z_OK },
-                        "get {at}: allocation {given}"
-                    );
-                    assert_eq!(dropped.load(SeqCst), 1, "get {at}: over within the call");
-                    reached
-                });
-                assert!(asked > 0, "get {at}: a get of no memory");
+                let dropped = AtomicUsize::new(0);
+                let (code, reached) = get(&dropped);
+                assert!(!reached, "get {at}: a get that took memory");
+                assert_eq!(code, Z_OK, "get {at}");
+                assert_eq!(dropped.load(SeqCst), 1, "get {at}: over within the call");
             }
             drop_payload(source);
         });
@@ -830,7 +831,7 @@ mod declared {
                 &mut subscriber,
                 key,
                 &mut closure,
-                null_mut(),
+                std::ptr::null_mut(),
             );
             assert_eq!(declared, Z_OK);
             let on = ze_advanced_subscriber_loan(&subscriber);
@@ -890,7 +891,7 @@ mod declared {
                         on,
                         &mut *made,
                         closure,
-                        null_mut(),
+                        std::ptr::null_mut(),
                     );
                     (code, z_internal_subscriber_check(&*made))
                 },
@@ -931,8 +932,8 @@ mod declared {
                         &mut *made,
                         key,
                         closure,
-                        null_mut(),
-                        null(),
+                        std::ptr::null_mut(),
+                        std::ptr::null(),
                     );
                     (code, z_internal_subscriber_check(&*made))
                 },

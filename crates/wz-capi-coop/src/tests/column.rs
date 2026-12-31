@@ -874,17 +874,71 @@ mod searches {
     }
 }
 
-/// A side row, walked through another row's column, is not handed its sample alone, so no call of it is
-/// told it is the last to read the payload: the machine hands the sample on to whom it will.
-/// CONTROL: a plain row is. Turned red by a row that reads no route.
-#[cfg(feature = "transport-shm")]
+/// The machine of a column is told of the call it is walked in as a callback is: that it is the last
+/// that reads the payload where no subscriber is called after it, and not where one is, so what it
+/// hands the sample on to holds a buffer of shared memory alone in the first case. The CONTROL is the
+/// row called after the machine's, which is told so in its place. Turned red by a walk that keeps the
+/// last call from a row with a column.
+#[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
 #[test]
-fn a_row_walked_through_a_column_is_not_handed_its_sample_alone() {
-    type Row = crate::engine::SubscriberRow<wz_capi_port::PortCallbacks>;
-    unsafe fn hears_nothing(_: *mut core::ffi::c_void, _: &SampleRef<'_>) {}
-    // SAFETY: the function reads nothing, and no context or drop is given.
-    let sink = unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
-    assert!(Row::new(sink, false).is_handed_alone(), "CONTROL");
-    let side = SubscriberSink::column(EntityRow::from_bits(1), Side::Heartbeat);
-    assert!(!Row::new(side, false).is_handed_alone());
+fn a_columns_machine_is_told_the_last_call_of_a_sample() {
+    use std::sync::Arc;
+
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::LastCall;
+    use wz_shm_host::shm_buffer::IssuedBuffer;
+
+    type Told = Mutex<Vec<(&'static str, LastCall)>>;
+    static TOLD: Told = Mutex::new(Vec::new());
+    unsafe fn note(_at: *mut core::ffi::c_void, entry: Entry<'_>, _now_ms: u64) {
+        if let Entry::Sample(sample) = entry {
+            TOLD.lock().push(("the machine", sample.last_call));
+        }
+    }
+
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open_delivering();
+    let subscribed = |sink: SubscriberSink| {
+        let ask = wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink);
+        engine
+            .declare_entity_on_wire("demo/last", WireKey::literal(), None, ask)
+            .expect("the session declares the subscriber")
+            .id
+    };
+    let walked = subscribed(SubscriberSink::shared(|_: &SampleRef<'_>| {}));
+    let (life, _) = counted_life();
+    // SAFETY: the walk reads no place, and the life is leaked.
+    unsafe {
+        let column = Column::new(core::ptr::NonNull::from(&TOLD).cast(), note);
+        engine.attach_column(walked, column, life)
+    }
+    .expect("a subscriber of the session holds a column");
+    let after = subscribed(SubscriberSink::shared(|sample: &SampleRef<'_>| {
+        TOLD.lock().push(("the row after it", sample.last_call));
+    }));
+    let own = PublishOptions::put().with_locality(Locality::SessionLocal);
+    let put = || {
+        let mut issued = IssuedBuffer::alloc(3).expect("the host gives a buffer");
+        issued.write(b"own");
+        engine
+            .publish_shm_on_wire_all(
+                "demo/last",
+                &WireKey::literal(),
+                IssuedBuffer::into_send_handle(Arc::new(issued)),
+                &own,
+            )
+            .expect("the publish is accepted");
+        core::mem::take(&mut *TOLD.lock())
+    };
+    assert_eq!(
+        put(),
+        [
+            ("the machine", LastCall::ToCome),
+            ("the row after it", LastCall::Now)
+        ],
+        "CONTROL: a row is called after the machine's"
+    );
+    engine.undeclare_entity(after);
+    assert_eq!(put(), [("the machine", LastCall::Now)]);
 }

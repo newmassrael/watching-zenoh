@@ -3730,6 +3730,23 @@ fn with_qos(
     Ok(msg)
 }
 
+/// Whether `link` takes a frame of `class` and `priority` now, with nothing waited for: a driver answers
+/// it by the room of its own, whether or not it promises any.
+#[cfg(any(
+    feature = "transport-keepalive",
+    wz_requests_stay,
+    all(wz_data_send, feature = "alloc")
+))]
+#[inline]
+fn takes_frame_now<D: BoxedLinkDriver + ?Sized>(
+    link: &D,
+    class: crate::reliability::Reliability,
+    priority: Priority,
+) -> bool {
+    let now = crate::link::RoomWait::Drop { wait_us: 0 };
+    link.wait_for_room_for(class, priority, now).room != crate::link::LinkRoom::Congested
+}
+
 /// What a send of `msg` the link's egress gate refused answers: a request's sender waits for its
 /// Final, which never comes, so it is told ([`SendWireError::EgressRefused`]); any other message
 /// is consumed as one the link sent.
@@ -12948,7 +12965,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The link did not take the calling thread's write, whose send failed on it: noted for the
     /// cause the link ended for ([`Self::lost_for`]), the one its stack gave the send where the link
-    /// stands, and `otherwise` where neither says why. A send the link refuses once an
+    /// stands or its end names none ([`crate::link::LinkCause::met_by_a_send`]), and `otherwise` where neither says why. A send the link refuses once an
     /// earlier one ended it is told what that one met.
     #[cfg(feature = "call-cause")]
     #[cold]
@@ -12965,7 +12982,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         let lost = self.lost_for();
         self.note_unsent(if lost.is_stated() {
-            lost
+            refused.map_or(lost, |said| lost.met_by_a_send(said))
         } else {
             refused.unwrap_or(LinkCause::new(otherwise, 0))
         });
@@ -13877,9 +13894,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(feature = "tx-lend-only")]
             Pushed::Written(Err(refused @ SendWireError::LinkRefused(_))) => Err(refused),
             // A frame its link's stream took nothing of for the whole wait is a message that found no
-            // room ([`Self::lost_for_room`]), whose number is spent, as zenoh-pico's is, which takes
-            // it before it writes (`vendor/zenoh-pico/src/transport/common/tx.c` @
-            // `sn = _z_transport_tx_get_sn(ztc, reliability);`).
+            // room ([`Self::lost_for_room`]), and its number is the next one's.
             // One that may be dropped is dropped there, as one no room was found for before it was
             // written is: no expiry of a blocking message, whatever the expiry policy. The write
             // its link refused was counted as the drop it is (`TransportTx::count_wire`).
@@ -14168,12 +14183,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         params: &crate::multicast_params::MulticastParams,
         #[cfg(feature = "group-key-form")] list: Option<u64>,
     ) -> bool {
-        // No handshake offers a group's compression: its members read every datagram of the link
-        // as the group's parameters say, the JOIN that establishes it among them.
-        #[cfg(feature = "transport-compression")]
+        // No handshake offers a group's compression or its conduits: its members read every
+        // datagram of the link as the group's parameters say, the JOIN that establishes it among
+        // them.
+        #[cfg(any(feature = "transport-compression", feature = "transport-qos"))]
         if !self.is_established() {
-            self.fact_is_compression(|compresses| *compresses = params.compression);
-            self.link.tx.settle_compression(params.compression);
+            #[cfg(feature = "transport-compression")]
+            {
+                self.fact_is_compression(|compresses| *compresses = params.compression);
+                self.link.tx.settle_compression(params.compression);
+            }
+            #[cfg(feature = "transport-qos")]
+            self.fact_is_qos(|conduits| *conduits = params.is_qos);
         }
         let route = self.route();
         let mut next = crate::sn::MulticastTxConduits::new(self.negotiated_sn_mask());
@@ -15854,6 +15875,31 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 Some(driver) => driver.try_reserve_rooms_for(reliability, priority, frames),
                 None => Some(crate::link::RoomPermit::trivial()),
             }))
+    }
+
+    /// Whether the link a message of `reliable` and `priority` leaves on takes a frame of it now, nothing
+    /// waited for and nothing promised: what a sender asks that comes back for the room a send of its
+    /// did not find. Every link answers it, where one that keeps no promises answers
+    /// [`Self::try_reserve_wire_frames`] with room whatever it holds. Not of a session that sends
+    /// nothing now.
+    #[cfg(wz_data_send)]
+    #[cfg(feature = "alloc")]
+    pub fn takes_message_now(&self, reliable: bool, priority: Priority) -> bool {
+        if self.congestion_close_ordered() || !self.session_send_available() {
+            return false;
+        }
+        #[cfg(feature = "codec-linkstate")]
+        if self.sends_held() {
+            return false;
+        }
+        let priority = self.conduit_priority(priority);
+        let reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
+        self.route()
+            .with_conduit_link(reliability, priority, |link| {
+                // The send reports what became of a retired link.
+                link.hold()
+                    .is_none_or(|driver| takes_frame_now(&*driver, reliability, priority))
+            })
     }
 
     /// `msg` as the link's egress gate leaves it, asked as `ask` says, with the express flag and
@@ -21953,14 +21999,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn takes_answer_now(&self) -> bool {
         #[cfg(wz_requests_stay)]
         {
-            use crate::link::{LinkRoom, RoomWait};
             self.link.tx.hold().is_none_or(|link| {
-                let now = RoomWait::Drop { wait_us: 0 };
-                let (class, priority) = (
-                    crate::reliability::Reliability::Reliable,
-                    crate::qos::Priority::Data,
-                );
-                link.wait_for_room_for(class, priority, now).room != LinkRoom::Congested
+                let class = crate::reliability::Reliability::Reliable;
+                takes_frame_now(&*link, class, crate::qos::Priority::Data)
             })
         }
         #[cfg(not(wz_requests_stay))]
@@ -21974,15 +22015,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "transport-keepalive")]
     #[inline(always)]
     fn link_has_room_now(&self) -> bool {
-        use crate::link::{LinkRoom, RoomWait};
         !R::SENDS_END_IN_CALL
             || self.link.tx.hold().is_none_or(|link| {
-                let now = RoomWait::Drop { wait_us: 0 };
-                let (class, priority) = (
-                    crate::reliability::Reliability::Reliable,
-                    crate::qos::Priority::Control,
-                );
-                link.wait_for_room_for(class, priority, now).room != LinkRoom::Congested
+                let class = crate::reliability::Reliability::Reliable;
+                takes_frame_now(&*link, class, crate::qos::Priority::Control)
             })
     }
 

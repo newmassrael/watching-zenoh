@@ -18,7 +18,12 @@ use std::ffi::{c_char, c_int};
 use wz_host_sync::Mutex;
 
 use wz_session_core::bounded::heap_box;
-use wz_session_core::query_options::{QueryOptions, QueryOptionsOf};
+use wz_session_core::query_options::QueryOptions;
+#[cfg(all(
+    feature = "zenoh-c-shared-memory",
+    not(feature = "zenoh-c-no-unstable-api")
+))]
+use wz_session_core::query_options::QueryOptionsOf;
 
 use crate::abi::{
     z_loaned_keyexpr_t, z_loaned_querier_t, z_loaned_session_t, z_moved_bytes_t,

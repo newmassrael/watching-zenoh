@@ -270,7 +270,6 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_room_asks)");
     println!("cargo:rustc-check-cfg=cfg(wz_session_tries)");
     println!("cargo:rustc-check-cfg=cfg(wz_held_waits)");
-    println!("cargo:rustc-check-cfg=cfg(wz_held_rooms)");
     println!("cargo:rustc-check-cfg=cfg(wz_program_writes)");
     println!("cargo:rustc-check-cfg=cfg(wz_filter_matches)");
     println!("cargo:rustc-check-cfg=cfg(wz_row_reaches)");
@@ -436,6 +435,15 @@ fn main() {
     let takes_faces = set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP");
     if takes_faces {
         println!("cargo:rustc-cfg=wz_face_spans");
+    }
+    // Whether what a peer writes by its own choice lies in pools of the session's arena, held to the
+    // bounds its open was given: wherever the faces share them, and where the block is the host's
+    // pages, of which a row nothing took is an address, for the dial role's face alone too. Elsewhere
+    // a session of that face alone holds a few rows of each kind in the face's own tables, each of
+    // them memory from the open on.
+    println!("cargo:rustc-check-cfg=cfg(wz_peer_pools)");
+    if takes_faces || set("CARGO_FEATURE_HOST_PAGES") {
+        println!("cargo:rustc-cfg=wz_peer_pools");
     }
     // Whether a row says what it holds (`FaceMarks`): a session of the dial role's face alone has
     // one row, which holds a face, and keeps no word of it.
@@ -935,11 +943,6 @@ fn main() {
     // other holds anything from.
     if set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link {
         println!("cargo:rustc-cfg=wz_held_waits");
-        // Where it asks them itself, by the waits the table of rooms names (`LinkRooms::within`):
-        // not where it waits for its turn on the send lock, whose holder waits for no room.
-        if !lock_turns {
-            println!("cargo:rustc-cfg=wz_held_rooms");
-        }
     }
     // A try of the session's lock that waits for nothing (`Session::try_lock`): a droppable put's
     // take where another send may hold the session and no send lock is tried before it, and in
@@ -1143,8 +1146,7 @@ fn main() {
     }
     // The tables of the engine's own whose rows no open writes (`src/engine/table_rows.rs`): the
     // gated publishers, the queries held (where the rows lie apart alone), the periodic jobs, the
-    // queries waited for, the lists published, the plans, the marks of the faces' owners and what the
-    // write filters keep.
+    // queries waited for, the plans, the marks of the faces' owners and what the write filters keep.
     // Their rows lie apart from the fields the open writes where the session's block is the system's
     // pages and an arena is reserved in it, which leaves them no page of a session that uses none.
     println!("cargo:rustc-check-cfg=cfg(wz_rows_apart)");
@@ -1152,7 +1154,6 @@ fn main() {
     // filters keep are not.
     println!("cargo:rustc-check-cfg=cfg(wz_row_tables)");
     let row_tables = plans
-        || pushes_apart
         || set("CARGO_FEATURE_TICKER")
         || set("CARGO_FEATURE_REPLAY_CACHE")
         || set("CARGO_FEATURE_LINK_HISTORY_GATE");

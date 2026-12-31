@@ -9,12 +9,11 @@
 //! `z_fifo_channel_reply_new(&callback, &handler, cap)` hands back BOTH halves
 //! of one object: a closure the C side moves into `z_get`, and a handler it
 //! keeps. The closure's `call` runs on the drive thread with a BORROWED value
-//! whose lifetime ends when it returns, so the channel must ESCAPE it — copy it
-//! onto the heap — before queueing. Every plane's escape is the same shape and
-//! lives with that plane (`crate::sample::escape_sample`,
-//! `crate::query::escape_query`, `crate::get::escape_reply`), because what an
-//! escape has to preserve is plane-specific: a query escape also takes a
-//! `ResponseFinal` hold.
+//! whose lifetime ends when it returns, so the channel must TAKE it onto the heap
+//! before queueing. Every plane's taking is the same shape and lives with that plane
+//! (`crate::sample::take_sample`, `crate::query::escape_query`,
+//! `crate::get::take_reply`), because what has to outlive the call is plane-specific: a
+//! query's also takes a `ResponseFinal` hold.
 //!
 //! ## FIFO blocks and RING drops, which is the whole difference
 //!
@@ -287,8 +286,8 @@ unsafe extern "C" fn ring_sample_call(sample: *const z_loaned_sample_t, context:
     let Some(producer) = (unsafe { producer(context) }) else {
         return;
     };
-    // SAFETY: `sample` is live for this call.
-    let escaped = unsafe { crate::sample::escape_sample(sample) };
+    // SAFETY: `sample` is live for this call, and lent to it alone.
+    let escaped = unsafe { crate::sample::take_sample(sample.cast_mut()) };
     if !escaped.is_null() {
         producer.channel.push(escaped, producer.free);
     }
@@ -452,8 +451,8 @@ unsafe extern "C" fn fifo_reply_call(reply: *mut z_loaned_reply_t, context: *mut
     let Some(producer) = (unsafe { producer(context) }) else {
         return;
     };
-    // SAFETY: `reply` is live for this call.
-    let escaped = unsafe { crate::get::escape_reply(reply) };
+    // SAFETY: `reply` is live for this call, and lent to it alone.
+    let escaped = unsafe { crate::get::take_reply(reply) };
     if !escaped.is_null() {
         producer.channel.push(escaped, producer.free);
     }

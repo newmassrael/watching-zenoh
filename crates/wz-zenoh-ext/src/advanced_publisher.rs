@@ -862,6 +862,8 @@ impl Wait for AdvancedPublisherPutBuilder<'_> {
         let sample = Sample::from(&self.builder);
         let payload = sample.payload().to_bytes();
         let attachment = sample.attachment().map(ZBytes::to_bytes);
+        let (mut failed, given) = (None, self.given);
+        let kept = given.flatten().as_ref().map(timestamp_hint);
         let mut options = AdvancedPutOptions::default();
         if let Some(encoding) = encoding_hint(sample.encoding()) {
             options = options.with_encoding(encoding);
@@ -872,10 +874,9 @@ impl Wait for AdvancedPublisherPutBuilder<'_> {
         // The caller's timestamp is the one the cache keeps too, as upstream's cache keeps the
         // builder's sample. A timestamp set to none sends the sample unstamped, and the cache,
         // whose every sample is stamped, keeps it with the publisher's stamp.
-        if let Some(Some(given)) = &self.given {
-            options = options.with_timestamp(timestamp_hint(given));
+        if let Some(kept) = &kept {
+            options = options.with_timestamp(kept);
         }
-        let (mut failed, given) = (None, self.given);
         let builder = self.builder;
         let sent = self.stamps.block.put_with(
             SessionClock(&self.stamps.host),
@@ -895,12 +896,11 @@ impl Wait for AdvancedPublisherDeleteBuilder<'_> {
         let (mut failed, given) = (None, self.given);
         let kept = given.flatten().as_ref().map(timestamp_hint);
         let builder = self.builder;
-        let sent = self
-            .stamps
-            .block
-            .delete_at(SessionClock(&self.stamps.host), kept, |_, wire| {
-                send(builder, &wire, given, &mut failed)
-            });
+        let sent = self.stamps.block.delete_at(
+            SessionClock(&self.stamps.host),
+            kept.as_ref(),
+            |_, wire| send(builder, &wire, given, &mut failed),
+        );
         outcome(sent, failed)
     }
 }

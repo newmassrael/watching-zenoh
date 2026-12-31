@@ -345,7 +345,7 @@ impl SessionPublisher {
     /// publisher's stamp where it does not.
     pub(crate) fn delete_at(
         &self,
-        timestamp: Option<TimestampHint>,
+        timestamp: Option<&TimestampHint>,
     ) -> Result<usize, SampleRefused> {
         told(|refused| {
             self.block
