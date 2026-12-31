@@ -3232,9 +3232,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         let (sender, said) = (declare.sender(), declare.view());
         let named = said.interest_id.as_option().copied();
-        if named.is_none() {
-            group.notes.change_heard(sender);
-        }
         if let Some(id) = ended_interest(said) {
             let held = super::group::lock_held(core);
             #[cfg(feature = "liveliness")]
@@ -3252,7 +3249,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             }
             return NodeSaid::Taken;
         }
-        match named_entity(said) {
+        let told = match named_entity(said) {
             Some((_, _, true)) => {
                 let word = group.notes.word_end(sender);
                 if word.duties.has(Duty::EndLine) {
@@ -3265,15 +3262,23 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "liveliness")]
             Some((DeclKind::Token, _, false)) => {
                 let held = super::group::lock_held(core);
-                let word = group.notes.word_token(held, (sender, named)).duties;
-                if word.has(Duty::StandOld) {
+                let word = group.notes.word_token(held, (sender, named));
+                if word.duties.has(Duty::StandOld) || word.duties.has(Duty::StandFormer) {
                     NodeSaid::Old
-                } else {
+                } else if word.duties.has(Duty::StandLine) {
                     NodeSaid::Taken
+                } else {
+                    group.put_off(word);
+                    NodeSaid::Spent
                 }
             }
             _ => NodeSaid::Taken,
+        };
+        // One not read is counted by no JOIN as heard, so the next one tells that it is missing.
+        if named.is_none() && told != NodeSaid::Spent {
+            group.notes.change_heard(sender);
         }
+        told
     }
 
     /// Do for the lines of the node whose frame was just read what the ends of its answers and its words

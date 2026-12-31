@@ -89,8 +89,19 @@ pub struct Lapsed {
 /// The end of an answer a node said, as `group_member.scxml` reads it (`member_answer_schema.scxml`).
 pub type AnswerEnd = GroupMemberAnswerEndRef;
 
-/// How a node said a token, as the same document reads it (`member_token_schema.scxml`).
-pub type TokenSaid = GroupMemberWordTokenRef;
+/// How a node said a token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TokenSaid {
+    /// In an answer to the last ask this session made, by that ask's id.
+    pub ours: bool,
+    /// In an answer, to whoever asked.
+    pub asked: bool,
+}
+
+/// Whether the word of the node of the tag `sender` came from the address it was met at last.
+fn is_here(sender: u64) -> bool {
+    sender & crate::wire_id::MET_ELSEWHERE_SINCE == 0
+}
 
 /// A row's number in the 16 bits a row names another by.
 fn short(row: usize) -> u16 {
@@ -532,7 +543,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// Meet the JOIN of a member that stands or is to: `found` the row it stands in, `here` the row of the
     /// JOIN's address where its node is known there, and `left` what the going of another node that had the
-    /// address came to: that address is free, so none of this node's makes room for it.
+    /// address came to: that address is free, so none of this node's makes room for it. What it says of its
+    /// node's life is read under either rule; under zenoh's the numbers held of a member stand but where
+    /// that life is another, a JOIN of its being no more than a message heard from it.
     pub(super) fn meet_node(
         &mut self,
         join: &HeardJoin,
@@ -667,8 +680,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         // One that states what it did before may have begun again too, neither life having sent anything
         // reliably: the numbers of its best-effort channel are those it states now.
         let anew = doubted || restates;
+        let stands_on = found.is_some() && ZENOH_JOIN_RULE_BUILT && join.judges_rejoin;
         if let Some(slot) = self.peers.get_mut(row) {
-            slot.seed_from_join(baseline, qos_next_sns, anew);
+            if doubted || !stands_on {
+                slot.reseed(ring, &baseline, qos_next_sns, anew);
+            }
+            slot.states(sent, baseline.lease_ms);
         }
         #[cfg(feature = "group-key-form")]
         if let Some(slot) = self.peers.get(row) {
@@ -716,26 +733,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         rows.filter(|(_, slot)| slot.stands() && !slot.told.holds())
             .min_by_key(|(_, slot)| slot.rx.lapse_due_ms())
             .map(|(at, _)| at)
-    }
-
-    /// A member's JOIN that seeds nothing, under zenoh's rule, was heard in row `row`: a number of its
-    /// reliable channel passed over is a hole all the same.
-    pub(super) fn hears_join(&mut self, row: usize, sent: sn::Sn, now_ms: u64) -> NodeDuties {
-        let Some(slot) = self.peers.get(row) else {
-            return NodeDuties::NONE;
-        };
-        slot.rx.heard(now_ms);
-        let (lost, anew) = {
-            let gates = slot.rx.gates();
-            (gates.lost_before(sent), gates.numbers_anew(sent))
-        };
-        if anew {
-            self.owes_join.owe(now_ms, true);
-        }
-        if lost && self.is_met_last(row) {
-            return self.holes(row, now_ms);
-        }
-        NodeDuties::NONE
     }
 
     /// Something the node of row `row` said was not heard.
@@ -976,12 +973,16 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// The node of the tag `sender` said a token.
     pub fn word_token(&self, sender: u64, said: TokenSaid, now_ms: u64) -> NodeDuties {
-        self.given(sender, now_ms, |node| node.process_word_token_with(said))
+        let TokenSaid { ours, asked } = said;
+        let here = is_here(sender);
+        self.given(sender, now_ms, |node| {
+            node.process_word_token_with(GroupMemberWordTokenRef { ours, asked, here });
+        })
     }
 
     /// The node of the tag `sender` took back something it declared.
     pub fn word_end(&self, sender: u64, now_ms: u64) -> NodeDuties {
-        let here = sender & crate::wire_id::MET_ELSEWHERE_SINCE == 0;
+        let here = is_here(sender);
         self.given(sender, now_ms, |node| {
             node.process_word_end_with(GroupMemberWordEndRef { here });
         })
@@ -991,8 +992,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// say: a declaration lost, as one is that goes with its datagram.
     #[cold]
     pub fn word_unread(&self, sender: u64, now_ms: u64) -> NodeDuties {
-        let row = self.row_tagged(sender);
-        row.map_or(NodeDuties::NONE, |row| self.holes(row, now_ms))
+        #[cfg(feature = "group-key-form")]
+        if let Some(slot) = (self.row_tagged(sender)).and_then(|row| self.peers.get(row)) {
+            slot.list.missed();
+        }
+        self.given(sender, now_ms, |node| {
+            node.process_event(GroupMemberEvent::WordUnread);
+        })
     }
 
     /// The node of the tag `sender` ended an answer.
@@ -1417,6 +1423,50 @@ mod tests {
             told(d.word_token(tag, said(true), 1_000)),
             [Duty::StandLine]
         );
+    }
+
+    /// A word of a node that says the number of its life, from an address it was met elsewhere since, is
+    /// read neither as a token nor as the end of one, and the node is to be asked; of one that does not,
+    /// the token stands as the life before may have said it, till that address falls silent. A word no row
+    /// could read is asked for of either. The CONTROL is the word from where it was met last. Turned red
+    /// by such a word read as one of the life held (`is_here`).
+    #[test]
+    fn a_word_from_an_address_left_is_of_no_life_known() {
+        let says = SaidLife {
+            number: 7,
+            changes: 0,
+        };
+        for life in [None, Some(says)] {
+            let stands = || {
+                let mut d = table::<4>();
+                let _ = joins(&mut d, (ZID_A, SRC_A), life, 0, 1_000);
+                let _ = joins(&mut d, (ZID_A, SRC_B), life, 0, 1_000);
+                (d.sender_at(0), d)
+            };
+            let said = TokenSaid {
+                ours: false,
+                asked: false,
+            };
+            let (tag, d) = stands();
+            let control = told(d.word_token(tag, said, 1_000));
+            assert_eq!(control, [Duty::StandLine], "CONTROL: {life:?}");
+            assert_eq!(told(d.word_end(tag, 1_000)), [Duty::EndLine], "CONTROL");
+            let left = tag | crate::wire_id::MET_ELSEWHERE_SINCE;
+            let (_, d) = stands();
+            let token = told(d.word_token(left, said, 1_000));
+            if life.is_some() {
+                assert!(token.is_empty());
+                assert_eq!(d.ask_due(1_000), Some(true));
+            } else {
+                assert_eq!(token, [Duty::StandFormer]);
+            }
+            let (_, d) = stands();
+            assert_eq!(told(d.word_end(left, 1_000)), [Duty::LinesUnsure]);
+            assert_eq!(d.ask_due(1_000), Some(true));
+            let (_, d) = stands();
+            assert_eq!(told(d.word_unread(tag, 1_000)), [Duty::LinesUnsure]);
+            assert_eq!(d.ask_due(1_000), Some(true));
+        }
     }
 
     /// A node a word of was lost is asked behind the JOIN it is owed, once, and the ask ends as the node's
