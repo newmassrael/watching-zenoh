@@ -454,6 +454,11 @@ pub(super) trait FaceLeg<C: ClockSource + 'static, D: ?Sized + DynSink, P: ?Size
     #[inline(always)]
     fn no_link(&mut self, _at: usize) {}
 
+    /// The publish is dropped on the face at place `at`, behind another send there. Nothing by
+    /// default: its sender is told by what the walk answers.
+    #[inline(always)]
+    fn dropped_at(&mut self, _at: usize) {}
+
     /// The publish is judged on all of its faces together, and dropped on one of them was dropped on
     /// every one. Nothing by default: its sender is told by what the walk answers.
     #[inline(always)]
@@ -28867,6 +28872,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_behind_waiters)]
         if self.dropped_behind(&mut walk.behind, at) {
+            leg.dropped_at(at);
             return None;
         }
         #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
@@ -28882,6 +28888,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Err(told) => {
                 let dropped = self.dropped_on_face(at, told);
+                leg.dropped_at(at);
                 if walk.whole {
                     leg.dropped_as_one();
                     return Some(dropped);
