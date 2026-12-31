@@ -777,7 +777,7 @@ pub(in crate::engine) struct Retried<'r> {
     /// The passes it states.
     retry: AdmissionRetry,
     /// The faces the put goes to, where those are not all it reaches (`Session::put_goes_to`).
-    #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+    #[cfg(wz_put_narrows)]
     to: Option<&'r DroppedOn>,
     /// Whether the put goes on past a face that failed, as one sent to a list of nodes does.
     #[cfg(feature = "publish-reached-targets")]
@@ -787,7 +787,7 @@ pub(in crate::engine) struct Retried<'r> {
     reported: Option<&'r link_report::ReportedLegs<'r>>,
     /// A build whose retried put states its passes alone borrows nothing.
     #[cfg(not(any(
-        all(feature = "replay-cache", wz_owes_answers),
+        wz_put_narrows,
         all(wz_write_reports, feature = "publish-reached-targets")
     )))]
     borrows: core::marker::PhantomData<&'r ()>,
@@ -3367,11 +3367,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 asked.answer_first(Answer::Through(keyexpr));
                 let retried = Retried {
                     retry,
-                    #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+                    #[cfg(wz_put_narrows)]
                     to: to.as_ref(),
                     #[cfg(feature = "publish-reached-targets")]
                     listed: put.by.listed(),
-                    #[cfg(not(all(feature = "replay-cache", wz_owes_answers)))]
+                    #[cfg(not(wz_put_narrows))]
                     borrows: core::marker::PhantomData,
                 };
                 return self.retry_on_links(core, publication, retried, wait);
@@ -4673,14 +4673,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(retry) = opts.admission_retry {
                 let retried = Retried {
                     retry,
-                    #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+                    #[cfg(wz_put_narrows)]
                     to,
                     #[cfg(feature = "publish-reached-targets")]
                     listed: put.by.listed(),
                     #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
                     reported: reported.as_ref(),
                     #[cfg(not(any(
-                        all(feature = "replay-cache", wz_owes_answers),
+                        wz_put_narrows,
                         all(wz_write_reports, feature = "publish-reached-targets")
                     )))]
                     borrows: core::marker::PhantomData,
@@ -6582,7 +6582,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<usize, FanoutError> {
         let Retried {
             retry,
-            #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+            #[cfg(wz_put_narrows)]
             to,
             #[cfg(feature = "publish-reached-targets")]
             listed,
