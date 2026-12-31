@@ -7,8 +7,10 @@
   What a JOIN of a node says to group_member.scxml.
 
     life   what it says of the life held (../../algorithms/member_join.scxml)
-    was    the same, asked with the numbers held before the last JOIN read as unknown, and unknown
-           where none are. It is read till a frame goes on from that JOIN (`proved`)
+    was    the same, asked with other numbers that are held of it, and unknown where none are. At
+           the address it was met at last they are those held before the last JOIN read as unknown,
+           till a frame goes on from that JOIN (`proved`). At another they are that address's own:
+           `life` is unknown there of a node that says no number of its life
     far    the node stood at more than one address
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
