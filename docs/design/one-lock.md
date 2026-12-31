@@ -746,7 +746,7 @@ design:
 | `LinkRooms::rooms` | a send that waits for room, made with nothing held (`room_wait.rs` @ `fn sleep_for_room`), and a put that found the session held |
 | `Session::handed` (the one-lock form) | a put that found the session held, which is why the table is there |
 | `OwedAnswers::held` | the send of an owed answer, made under the face's send place (`owed.rs` @ `fn send_first_at`) |
-| `KeptRequests::kept` | the walk's look before it reads on, and a lent Request let go of after its dispatch (`parked.rs` @ `impl Drop for LentRequest`) |
+| `KeptRecords::kept` | the walk's look before it reads on, and a lent record let go of after its hand (`parked.rs` @ `impl Drop for LentOfLine`) |
 | `DeclWatches::table`, `Cell::slot` | the hand-out of a watch's call, which runs the program's code with no lock held |
 | `PathTask::held` | the task's own thread, which waits on the condition paired with it |
 | `Deliveries::others`, `deferred`, the let-go's gate | a thread inside a callback, with nothing of the session held |

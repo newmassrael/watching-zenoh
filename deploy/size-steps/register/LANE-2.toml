@@ -1,0 +1,13 @@
+title = "what waits for a link lies in one lane of chunks, without a sequence number"
+design = "docs/design/link-send-lane.md"
+section = "5"
+status = "branch"
+branch = "send-lane-2-1231"
+change = "Icba6bfb1380652bd09aa9ea4a50a58a15c3be475"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "send-lane-1231"
+# Replacement send-lane, step 2 of 7, its first part: the lane on its own, which no link lays in. The
+# bodies named here go as the links turn to it. Bytes, instructions a put, stack and RAM: not measured
+# yet.
+deletes = ["TxRing", "BatchLend", "KeptChain", "RingBatch", "OwnBatch", "RoomAsk", "LinkWire", "LinkLend", "TxHalf", "TxHold"]

@@ -245,19 +245,24 @@ pub(super) fn drawn_schedules_of_the_host(test: impl Fn() + Sync + Send + 'stati
 
 /// Run `test` in a world once, its threads' turns in the one order it names
 /// (`wz_host_sync::model::stand_back_after`): what it answered.
-/// Built where its one user is (`close_told::calls::orders`).
+/// Built where its users are (`close_told::calls::orders`, `local_query::searches`).
 #[cfg(all(
-    feature = "app-transport",
-    feature = "declare",
-    feature = "interest-answer",
-    feature = "lease-beside-read",
     feature = "listen",
-    feature = "liveliness",
     feature = "model",
-    feature = "push",
     feature = "query",
     feature = "queryable",
-    feature = "threads"
+    feature = "threads",
+    any(
+        feature = "local-queryable",
+        all(
+            feature = "app-transport",
+            feature = "declare",
+            feature = "interest-answer",
+            feature = "lease-beside-read",
+            feature = "liveliness",
+            feature = "push"
+        )
+    )
 ))]
 pub(super) fn in_one_order<T: Send + 'static>(test: impl FnOnce(&Sim) -> T + Send + 'static) -> T {
     use wz_host_test_support::seeds::SEEDS;
@@ -842,7 +847,16 @@ struct NetState {
     relay: Option<Relay>,
     /// How many datagrams were sent, lost ones among them, and the bytes of them all
     /// ([`Sim::datagrams_sent`]).
-    #[cfg(all(feature = "push", feature = "udp-listen", feature = "liveliness"))]
+    #[cfg(all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity",
+        feature = "liveliness",
+        feature = "interest-answer",
+        feature = "lost-declarations-asked"
+    ))]
     datagrams: (usize, usize),
     /// Every datagram sent since the test asked for them, as it was sent ([`Sim::keep_datagrams`]).
     #[cfg(any(
@@ -2011,7 +2025,16 @@ impl Net {
         let mut state = self.state();
         state.moves += 1;
         *state.addressed.entry(to).or_default() += 1;
-        #[cfg(all(feature = "push", feature = "udp-listen", feature = "liveliness"))]
+        #[cfg(all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity",
+            feature = "liveliness",
+            feature = "interest-answer",
+            feature = "lost-declarations-asked"
+        ))]
         {
             state.datagrams.0 += 1;
             state.datagrams.1 += bytes.len();
@@ -7074,7 +7097,8 @@ impl Sim {
         feature = "queryable",
         feature = "connectivity",
         feature = "liveliness",
-        feature = "interest-answer"
+        feature = "interest-answer",
+        feature = "lost-declarations-asked"
     ))]
     pub(super) fn datagrams_sent(&self) -> (usize, usize) {
         self.net.state().datagrams

@@ -15,6 +15,9 @@ use wz_session_core::publish_options::{QosLevels, WriteAsks, WriteOwn};
 use super::super::DoorPut;
 use super::*;
 
+#[cfg(feature = "router")]
+mod node;
+
 /// The ways a door makes a put through a write filter.
 #[derive(Clone, Copy, Debug)]
 enum Door {

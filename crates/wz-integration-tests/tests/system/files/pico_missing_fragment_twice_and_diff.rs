@@ -26,7 +26,7 @@ use super::pico_node_lists_twice_and_diff::compiled;
 
 /// A client that says over its link that its subscriber stands, and then that the subscriber was
 /// handed a sample, of so many bytes, or a delete, beside an attachment of so many.
-const PROBE: &str = r#"#include <stdatomic.h>
+pub(super) const PROBE: &str = r#"#include <stdatomic.h>
 #include <stdio.h>
 #include "zenoh-pico.h"
 

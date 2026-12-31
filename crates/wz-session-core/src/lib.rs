@@ -1687,6 +1687,11 @@ pub mod tx_lease;
 #[cfg(feature = "storage-profile")]
 pub mod tx_ring;
 
+// The send lanes of a session (docs/design/link-send-lane.md): what waits for each link or group, in
+// records laid in chunks of one store and written by one writer at a time.
+#[cfg(feature = "storage-profile")]
+pub mod send_lane;
+
 // Outbound `T_MID_FRAME` envelope encoders (`encode_frame_envelope` +
 // the `encode_frame_with_*` family) hoisted from
 // `wz-runtime-tokio::session_glue` so the session action layer shares
@@ -2248,6 +2253,16 @@ pub mod extkeytable;
 #[cfg(all(feature = "storage-profile", feature = "datagram-close-tag"))]
 pub mod link_tag;
 
+// How several divide a store of a fixed size, a floor to each and the rest lent: the chunks of a session's
+// send lanes, and the windows a receiver gives its senders.
+#[cfg(any(feature = "storage-profile", feature = "receiver-credit"))]
+pub mod lent_share;
+
+// How far each receiver of a link or a group lets its sender write, as the sender counts it and as
+// the receiver gives it, and the `0xD` extension the two say it by (`receiver-credit`).
+#[cfg(feature = "receiver-credit")]
+pub mod receiver_ledger;
+
 // SSOT for the `0x7` REMOTE-BOUND ext on the OPEN messages and for the region
 // a unicast session lands in — `sessions[].region` in `local_data`. Added by
 // the pin with its gateway plane; zenoh is its only reference.
@@ -2440,6 +2455,11 @@ pub mod reply_pass;
 // on the heap, or the rows of the session's one table of held replies, with no allocation.
 #[cfg(feature = "storage-profile")]
 pub mod reply_hold;
+
+// The line the links wait in whose reads stopped for want of room in a session: who has what comes
+// free, and who is told.
+#[cfg(feature = "storage-profile")]
+pub mod answer_line;
 
 // Fixed-memory step S9a — every table a PEER writes, or that is owed to one
 // peer, for ONE session: its keyexpr aliases, the declarations it made to us, its

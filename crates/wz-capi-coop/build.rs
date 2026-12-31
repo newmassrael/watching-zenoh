@@ -351,11 +351,13 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_tx_coalesce");
     }
-    // The listening host's tests (`tests::listen_host`) are built where the build listens, gets,
-    // answers gets, puts and runs threads of its own. Stated once here: the bodies those tests
-    // alone read follow it, so none is built in a form that builds no reader of it.
+    // The listening host's tests (`tests::listen_host`) are built where the build is a host's
+    // (`std`), as every test of the crate is, and listens, gets, answers gets, puts and runs threads
+    // of its own. Stated once here: the bodies those tests alone read follow it, so none is built in
+    // a form that builds no reader of it.
     println!("cargo:rustc-check-cfg=cfg(wz_host_listen_tests)");
     if [
+        "CARGO_FEATURE_STD",
         "CARGO_FEATURE_LISTEN",
         "CARGO_FEATURE_QUERY",
         "CARGO_FEATURE_QUERYABLE",
@@ -424,8 +426,17 @@ fn main() {
     }
     println!("cargo:rustc-check-cfg=cfg(wz_links_lent)");
     println!("cargo:rustc-check-cfg=cfg(wz_link_pipeline)");
+    // Whether the receive buffers the links share past the first lie past the transmit rings
+    // (`src/arena.rs`, `TransportRows::rx_rest_at`), so what commits a block in parts may leave them
+    // out: lent buffers, where the block's untouched pages are the system's to keep.
+    println!("cargo:rustc-check-cfg=cfg(wz_buffers_apart)");
     match link_supply() {
-        LinkSupply::Lent => println!("cargo:rustc-cfg=wz_links_lent"),
+        LinkSupply::Lent => {
+            println!("cargo:rustc-cfg=wz_links_lent");
+            if set("CARGO_FEATURE_HOST_PAGES") {
+                println!("cargo:rustc-cfg=wz_buffers_apart");
+            }
+        }
         LinkSupply::Pipeline => println!("cargo:rustc-cfg=wz_link_pipeline"),
     }
     // Where the faces' places lie: lent as one run of the session's arena wherever the faces come

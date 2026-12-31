@@ -481,8 +481,10 @@ fn a_link_that_loses_a_number_each_time_is_opened_again_less_and_less_often() {
             &[0, 1, 2, 4, 8, 16, 20, 20, 20],
         ),
     ];
+    // Two keep-alives a lease keep one only where each goes an interval after the last send.
+    let cases = &cases[..1 + usize::from(cfg!(feature = "keep-alive-after-send"))];
     each_seed(|seed| {
-        for (lease_ms, keep_alive, mores) in cases {
+        for &(lease_ms, keep_alive, mores) in cases {
             let what = format!("a lease of {lease_ms} (seed {seed:#x})");
             let stated = client_config().with(|config| crate::CoopConfig {
                 lease_ms,
