@@ -5041,12 +5041,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         room.news.heard(tables.hears_tokens());
         #[cfg(feature = "group")]
         {
-            let named = declare.view().interest_id.as_option().copied();
-            let said = declare.declared_parts().and(named);
-            if let Some((id, group)) = said.zip(self.group.as_ref()) {
-                let held = super::group::lock_held(&core.0);
+            let said = declare.declared_parts();
+            if let Some((_, group)) = said.zip(self.group.as_ref()) {
                 let sender = declare.sender();
-                group.notes.note_said_in_answer(held, sender, id);
+                if let Some(id) = declare.view().interest_id.as_option() {
+                    let held = super::group::lock_held(&core.0);
+                    group.notes.note_said_in_answer(held, sender, *id);
+                }
+                group.notes.note_token_stands(tables, sender);
             }
             (room.owed, room.returned) = self.answers_a_return(declare);
             room.news
