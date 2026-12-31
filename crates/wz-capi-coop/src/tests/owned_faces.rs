@@ -561,6 +561,32 @@ fn a_reply_waiting_in_the_last_owner_looks_at_no_clock() {
     });
 }
 
+/// A link whose read slot another thread holds is looked at again in a while, but where that thread is an
+/// owner whose callback waits: the slot is its own until the call returns, and it reads the link on
+/// itself, so the last owner's wait sleeps on the rest. The CONTROLS are the same holder in no call that
+/// waits, and one that is no owner. Turned red by a wait that looks every so often at a link another
+/// waiting owner holds (`Session::held_apart`).
+#[cfg(wz_reads_on)]
+#[test]
+fn a_link_a_waiting_owner_holds_is_left_to_it() {
+    /// The words of an owner's thread and of another's, which no thread here has.
+    const OWNER: usize = 1;
+    const OTHER: usize = 2;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listening_team(&sim, 2, ConcurrentReads::On);
+        let _client = world_client(&sim, &endpoint, 3, 0xd3);
+        sim.turns_until("CONTROL: the face owned", || owned(&listener) == 1);
+        let looks_again = |by| listener.looks_again_at_row_held_by(0, by);
+        assert!(looks_again(OWNER), "CONTROL: held by nobody that waits");
+        listener.pool().marked_as(0, OWNER, || {
+            assert!(!looks_again(OWNER));
+            assert!(looks_again(OTHER), "CONTROL: another thread's");
+        });
+        assert!(looks_again(OWNER), "the call returned");
+    });
+}
+
 /// A room asked for in one owner's turn on the link another owner reads wakes the reader of that link,
 /// whose wait looks for no room of it yet; asked for again before that link was looked at, it wakes no
 /// one. The CONTROL is that each face had an owner. Turned red by an ask on a reader's thread that wakes

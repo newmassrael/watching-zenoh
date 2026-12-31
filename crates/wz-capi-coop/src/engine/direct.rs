@@ -28674,6 +28674,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         next(NextRead::LOOK);
     }
 
+    /// Whether a wait that finds the read slot of row `at` held by the thread `by` names looks at the row
+    /// again in a while (`Self::held_apart`).
+    #[cfg(all(
+        test,
+        wz_owners,
+        wz_reads_on,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "std",
+        feature = "threads"
+    ))]
+    pub(crate) fn looks_again_at_row_held_by(&self, at: usize, by: usize) -> bool {
+        let claims = self
+            .claim_room
+            .claimed_by(at)
+            .expect("the row has a claim's place");
+        let was = claims.swap(by, Ordering::AcqRel);
+        let mut looks = false;
+        self.held_apart(at, &mut |next| {
+            looks |= matches!((next, NextRead::LOOK), (NextRead::Within(us), NextRead::Within(look)) if us == look)
+        });
+        claims.store(was, Ordering::Release);
+        looks
+    }
+
     /// What a read of a link beside its steps, and a KeepAlive sent beside them, takes before the link's
     /// send place, as every send takes it: one that holds what the faces share finds no place held then.
     /// `None` while a send holds it, which the read does not wait for.
