@@ -4577,7 +4577,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "group")]
         if came.names_unknown_number() {
             cold_path();
-            self.word_unread(declare);
+            self.word_unread(declare.sender());
         }
         if came.names_unknown_number() {
             cold_path();
@@ -4706,14 +4706,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         DeclareCame::moving(moved)
     }
 
-    /// The member `declare` is of declared something by the number of a key it was not heard to say, which
+    /// The member tagged `sender` declared something by the number of a key it was not heard to say, which
     /// its machine is told. Under the session's lock.
     #[cfg(feature = "group")]
     #[cold]
-    fn word_unread(&self, declare: LentDeclare<'_, '_, '_>) {
+    fn word_unread(&self, sender: u64) {
         if let Some(group) = &self.group {
-            let token = DeclKind::named_by(&declare.view().body) == Some(DeclKind::Token);
-            group.put_off(group.notes.word_unread(declare.sender(), token));
+            group.put_off(group.notes.word_unread(sender));
         }
     }
 

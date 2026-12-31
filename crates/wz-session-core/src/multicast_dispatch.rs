@@ -4649,14 +4649,14 @@ mod tests {
         // Every node is to end an answer once something of a member was dropped that was asked or lost.
         let d = doubted();
         assert!(!d.asks_keys_of_all(), "nothing it named is owed");
-        d.number_unread(d.sender_at(0), 1);
+        d.number_unread(d.sender_at(0));
         assert!(d.asks_keys_of_all());
         d.keys_asked();
         assert!(d.asks_keys_of_all(), "it is yet to answer");
         d.keys_told(d.sender_at(0));
         assert!(reads(&d) && !d.asks_keys_of_all());
         let late = met(40);
-        late.number_unread(late.sender_at(0), 1);
+        late.number_unread(late.sender_at(0));
         assert!(!reads(&late) && late.asks_keys() && !late.asks_keys_of_all());
         late.keys_asked();
         assert!(late.asks_keys_of_all(), "it is yet to answer");
