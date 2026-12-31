@@ -175,7 +175,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_instance_keyer_storage_size(
  * description; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY (-78), refusal left null, when the
  * heap has no room for the keyer or for the reason.
  * Since revision @abi-revision(keyer-storage-told-its-length). */
-ZEXT_API z_result_t ZEXT_CALL zext_instance_keyer_from_descriptor_set(
+ZEXT_API z_result_t ZEXT_CALL zext_instance_keyer_from_descriptor_set_in(
     zext_owned_instance_keyer_t *this_, void *storage, size_t storage_len,
     const uint8_t *bytes, size_t len, const char *description,
     const zext_instance_keyer_options_t *options, z_owned_string_t *refusal);
@@ -534,7 +534,7 @@ typedef void (ZEXT_CALL *zext_pfn_instance_keyer_options_default_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_storage_size_t)(
     size_t instances, const zext_instance_keyer_options_t *options,
     size_t *out);
-typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_from_descriptor_set_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_from_descriptor_set_in_t)(
     zext_owned_instance_keyer_t *this_, void *storage, size_t storage_len,
     const uint8_t *bytes, size_t len, const char *description,
     const zext_instance_keyer_options_t *options, z_owned_string_t *refusal);

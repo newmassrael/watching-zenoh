@@ -980,7 +980,7 @@ mod additional {
             // SAFETY: the set is readable for its length, the description a C string, the storage
             // longer-lived than the keyer, and the slot null or writable.
             unsafe {
-                zext_instance_keyer_from_descriptor_set(
+                zext_instance_keyer_from_descriptor_set_in(
                     this,
                     at,
                     len,

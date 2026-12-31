@@ -520,6 +520,18 @@ pub unsafe extern "C" fn zext_transfer_endpoint_options_default(
     unsafe { write_defaults(this_.cast(), ENDPOINT_DEFAULTS) };
 }
 
+/// Fill in the default send options: no key.
+///
+/// # Safety
+/// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than.
+#[no_mangle]
+pub unsafe extern "C" fn zext_transfer_send_options_default(
+    this_: *mut zext_transfer_send_options_t,
+) {
+    // SAFETY: the caller's.
+    unsafe { write_defaults(this_.cast(), SEND_DEFAULTS) };
+}
+
 /// An endpoint of the transfer protocol `protocol_json` describes, holding as much at once as
 /// `shape` says, the messages it receives in the `len` bytes at `storage`, made as `options` says
 /// (null: the defaults). `this_` holds the gravestone on every error; `refusal` may be null, and
@@ -608,19 +620,21 @@ pub unsafe extern "C" fn zext_transfer_endpoint_receive(
 /// receivers at `recipients`; `out_message` (may be null) receives the number its events name it
 /// by. The endpoint reads the bytes until the event that says the message is over, or the drop.
 /// `refusal` may be null; when it is not it holds the gravestone on success and the reason
-/// otherwise. A protocol whose messages state a key sends with `zext_transfer_endpoint_send_keyed`.
+/// otherwise. `options` (null: no key) names the instance of the message, for a protocol whose messages
+/// state a key: transfers of one target under two keys are two transfers, under way at once.
 ///
 /// Returns `Z_ERR_NULL` for a null endpoint, the gravestone, or a null message or recipients with a
 /// length; `Z_EINVAL` for a message with no bytes or more than the protocol moves, no receiver, one
-/// receiver named twice, a number that does not fit its place in the protocol, or a protocol whose
-/// messages state a key; `Z_ERR_OVERFLOW` while the endpoint holds as many messages or receivers
+/// receiver named twice, a number that does not fit its place in the protocol, a key for a
+/// protocol whose messages state none, or none for one whose messages do, or a `struct_size` of
+/// `options` short of the base; `ZEXT_ERR_UNSUPPORTED` for a reserved byte of `options` set; `Z_ERR_OVERFLOW` while the endpoint holds as many messages or receivers
 /// as its shape does, or a protocol with no id moves the same message already; `Z_OK` otherwise.
 /// Nothing is sent on a refusal.
 ///
 /// # Safety
 /// `this_` is null or a loaned endpoint; `message` is readable for `len` bytes and left as it is
-/// until the message is over; `recipients` is readable for `count` of them; `out_message` and
-/// `refusal` are null or writable.
+/// until the message is over; `recipients` is readable for `count` of them; `options` is null or a
+/// struct of its `struct_size`; `out_message` and `refusal` are null or writable.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn zext_transfer_endpoint_send(
@@ -630,6 +644,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_send(
     target: u64,
     recipients: *const zext_transfer_recipient_t,
     count: usize,
+    options: *const zext_transfer_send_options_t,
     out_message: *mut u32,
     refusal: *mut z_owned_string_t,
 ) -> ZResult {
@@ -638,42 +653,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_send(
         word(this_),
         (message, len),
         target,
-        None,
         to,
-        out_message,
-        refusal,
-    )
-}
-
-/// `zext_transfer_endpoint_send` of the instance of the message `key` names, for a protocol whose
-/// messages state a key: transfers of one target under two keys are two transfers, under way at
-/// once.
-///
-/// Returns as `zext_transfer_endpoint_send` does, and `Z_EINVAL` for a protocol whose messages
-/// state no key.
-///
-/// # Safety
-/// As `zext_transfer_endpoint_send`.
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn zext_transfer_endpoint_send_keyed(
-    this_: *const zext_loaned_transfer_endpoint_t,
-    message: *const u8,
-    len: usize,
-    target: u64,
-    key: u64,
-    recipients: *const zext_transfer_recipient_t,
-    count: usize,
-    out_message: *mut u32,
-    refusal: *mut z_owned_string_t,
-) -> ZResult {
-    let to = (recipients, count);
-    body::send_message(
-        word(this_),
-        (message, len),
-        target,
-        Some(key),
-        to,
+        options,
         out_message,
         refusal,
     )
@@ -872,11 +853,14 @@ pub unsafe extern "C" fn zext_transfer_endpoint_admit(
 /// The program's word, at `now_ms`, on the message received whole in `place` that a
 /// `ZEXT_TRANSFER_EVENT_RECEIVED` that asks told: `ZEXT_TRANSFER_ABORT_REASON_NONE` keeps it, and
 /// its sender is told it is there; any other reason rejects it, it fails
-/// (`ZEXT_TRANSFER_FAILURE_REJECTED`) and its sender is told that reason. An endpoint bound to a
+/// (`ZEXT_TRANSFER_FAILURE_REJECTED`) and its sender is told that reason, or `stated` for
+/// `ZEXT_TRANSFER_ABORT_REASON_STATED`: a value of the protocol's own, whether its description names it
+/// or not. `stated` is read with that reason alone. An endpoint bound to a
 /// session acts at its binding's time, `now_ms` unread.
 ///
 /// Returns `Z_ERR_NULL` for a null endpoint or the gravestone; `Z_EINVAL` for a value no
-/// `ZEXT_TRANSFER_ABORT_REASON_*` is, or a reason the protocol names no value for;
+/// `ZEXT_TRANSFER_ABORT_REASON_*` is, a reason the protocol names no value for,
+/// or a stated one its place in the protocol's abort does not hold, the message still to be judged;
 /// `ZEXT_ERR_NOT_FOUND` for a place no message awaits the program's word in (none is received
 /// there, it is not judged, the program has said, or its time is over); `Z_OK` otherwise.
 ///
@@ -887,31 +871,10 @@ pub unsafe extern "C" fn zext_transfer_endpoint_judge(
     this_: *const zext_loaned_transfer_endpoint_t,
     place: u32,
     reason: zext_transfer_abort_reason_t,
+    stated: u64,
     now_ms: u64,
 ) -> ZResult {
-    body::judge(word(this_), place, reason, now_ms)
-}
-
-/// The program's word, at `now_ms`, on the message received whole in `place`, which a
-/// `ZEXT_TRANSFER_EVENT_RECEIVED` that asks told: it is rejected, it fails
-/// (`ZEXT_TRANSFER_FAILURE_REJECTED`) and its sender is told `reason`, a value of the protocol's
-/// own, whether its description names it or not. An endpoint bound to a session acts at its
-/// binding's time, `now_ms` unread.
-///
-/// Returns `Z_ERR_NULL` for a null endpoint or the gravestone; `Z_EINVAL` for a reason its place in
-/// the protocol's abort does not hold, the message still to be judged; `ZEXT_ERR_NOT_FOUND` for a
-/// place no message awaits the program's word in; `Z_OK` otherwise.
-///
-/// # Safety
-/// `this_` is null or a loaned endpoint.
-#[no_mangle]
-pub unsafe extern "C" fn zext_transfer_endpoint_reject(
-    this_: *const zext_loaned_transfer_endpoint_t,
-    place: u32,
-    reason: u64,
-    now_ms: u64,
-) -> ZResult {
-    body::reject(word(this_), place, reason, now_ms)
+    body::judge(word(this_), place, reason, stated, now_ms)
 }
 
 /// Give back, at `now_ms`, the message received whole in `place`: its bytes are the endpoint's
@@ -1167,6 +1130,25 @@ mod tests {
         r#""results":{"accepted":1,"busy":2,"no_room":3,"invalid_size":5},"#,
         r#""reasons":{"broken":7,"lease":8},"#,
         r#""target":{"keys":"targets"},"total_max":1024}}"#,
+        "\0"
+    );
+
+    /// Every message says which message it moves and under which key: a protocol whose sends name one.
+    const KEYED: &str = concat!(
+        r#"{"name":"keyed","transfer":{"layouts":{"#,
+        r#""control":{"record":[{"name":"op","bytes":1},{"name":"about","bytes":2},"#,
+        r#"{"name":"key","bytes":2},{"name":"bytes","bytes":2}]},"#,
+        r#""chunk":{"record":[{"name":"about","bytes":2},{"name":"key","bytes":2},"#,
+        r#"{"name":"at","bytes":2}]}},"#,
+        r#""channels":{"control":{"layout":"control","classes":{"#,
+        r#""offer":{"when":{"op":1},"roles":{"target":"about","key":"key","total":"bytes"}},"#,
+        r#""answer":{"when":{"op":2},"roles":{"target":"about","key":"key","result":"bytes"}},"#,
+        r#""end":{"when":{"op":3},"roles":{"target":"about","key":"key"}},"#,
+        r#""end_answer":{"when":{"op":4},"roles":{"target":"about","key":"key","#,
+        r#""result":"bytes"}}}},"#,
+        r#""pieces":{"layout":"chunk","classes":{"#,
+        r#""piece":{"roles":{"target":"about","key":"key","offset":"at"}}}}},"#,
+        r#""results":{"accepted":1,"busy":2},"target":{"keys":"targets"}}}"#,
         "\0"
     );
 
@@ -1489,10 +1471,23 @@ mod tests {
             }
         }
 
-        /// The program's word on the message received whole at `place` of the high end, now.
+        /// The program's word on the message received whole at `place` of the high end, now. A value
+        /// no abort of the protocol holds is stated beside it, which no reason but
+        /// `ZEXT_TRANSFER_ABORT_REASON_STATED` reads.
         fn judge(&self, place: u32, reason: zext_transfer_abort_reason_t) -> ZResult {
+            self.judge_stated(place, reason, u64::MAX)
+        }
+
+        /// As [`Self::judge`], `stated` beside the reason.
+        fn judge_stated(
+            &self,
+            place: u32,
+            reason: zext_transfer_abort_reason_t,
+            stated: u64,
+        ) -> ZResult {
+            let this = self.peers[1].loan();
             // SAFETY: the peer's endpoint.
-            unsafe { zext_transfer_endpoint_judge(self.peers[1].loan(), place, reason, self.now) }
+            unsafe { zext_transfer_endpoint_judge(this, place, reason, stated, self.now) }
         }
 
         /// The messages the high end was told were received whole, to judge.
@@ -1529,6 +1524,7 @@ mod tests {
                     TARGET,
                     to.as_ptr(),
                     to.len(),
+                    core::ptr::null(),
                     &mut number,
                     core::ptr::null_mut(),
                 )
@@ -1834,6 +1830,7 @@ mod tests {
                     TARGET,
                     to.as_ptr(),
                     to.len(),
+                    core::ptr::null(),
                     core::ptr::null_mut(),
                     &mut refusal,
                 );
@@ -1862,6 +1859,7 @@ mod tests {
                 TARGET,
                 core::ptr::null(),
                 1,
+                core::ptr::null(),
                 core::ptr::null_mut(),
                 core::ptr::null_mut(),
             )
@@ -2000,6 +1998,7 @@ mod tests {
                     TARGET,
                     to.as_ptr(),
                     to.len(),
+                    core::ptr::null(),
                     core::ptr::null_mut(),
                     refusal,
                 )
@@ -2216,14 +2215,12 @@ mod tests {
             |at| unsafe { endpoint_options(at) }.map_or_else(|code| code, |_| Z_OK),
         );
         let defaults = zext_transfer_endpoint_options_t::default();
-        // A program built before `put_bytes`, `stall_ms`, `decide_ms` and `judge_ms`, or one that
-        // leaves them 0, has the defaults; one built before `decides` and `judges` judges nothing.
+        // A program that leaves `put_bytes`, `stall_ms`, `decide_ms` and `judge_ms` 0 has the
+        // defaults, and one that leaves `decides` and `judges` false judges nothing.
         let unset = zext_transfer_endpoint_options_t {
             put_bytes: 0,
             stall_ms: 0,
-            decides: 0,
             decide_ms: 0,
-            judges: 0,
             judge_ms: 0,
             ..defaults
         };
@@ -2242,7 +2239,7 @@ mod tests {
         // SAFETY: a live struct of this build's size.
         let read = unsafe { endpoint_options(&judges) }.map(|o| (o.decides, o.judges));
         assert_eq!(read, Ok((true, true)), "any value but 0");
-        // A program built before `continues` keeps a quiet time, as the default does.
+        // The default keeps a quiet time.
         // SAFETY: a live struct of this build's size.
         let read = unsafe { endpoint_options(&defaults) }.map(|o| o.continues);
         assert_eq!(read, Ok(false));
@@ -2253,13 +2250,13 @@ mod tests {
         // SAFETY: a live struct of this build's size.
         let read = unsafe { endpoint_options(&continues) }.map(|o| o.continues);
         assert_eq!(read, Ok(true), "any value but 0");
-        let reserved = zext_transfer_endpoint_options_t {
-            reserved: 1,
-            ..defaults
-        };
-        // SAFETY: a live struct of this build's size.
-        let read = unsafe { endpoint_options(&reserved) };
-        assert_eq!(read, Err(ZEXT_ERR_UNSUPPORTED));
+        for at in 0..defaults.reserved.len() {
+            let mut reserved = defaults;
+            reserved.reserved[at] = 1;
+            // SAFETY: a live struct of this build's size.
+            let read = unsafe { endpoint_options(&reserved) };
+            assert_eq!(read, Err(ZEXT_ERR_UNSUPPORTED), "reserved byte {at}");
+        }
     }
 
     /// A link lost ends the transfer under way at once for both ends, and only once. Turned red by a door that does not reach
@@ -2299,41 +2296,94 @@ mod tests {
         assert_eq!(link.ended(number), (ZEXT_TRANSFER_END_GONE, Some(1)));
     }
 
-    /// A key is refused by a protocol whose messages have no place for one. Turned red by a keyed
-    /// send that reaches the endpoint without its key.
+    /// The offer a send with `options` puts first, on a sender of `protocol`; or the code the send is
+    /// refused by, and the reason told.
+    unsafe fn offered_with(
+        protocol: &str,
+        options_: *const zext_transfer_send_options_t,
+    ) -> Result<Vec<u8>, (ZResult, String)> {
+        let whole = message(30);
+        let to = [zext_transfer_recipient_t {
+            number: 2,
+            node: zid(2),
+        }];
+        let mut owned =
+            made(&mut [], &shape(1, 0), protocol.as_ptr().cast(), &options(1)).expect("made");
+        let this = zext_transfer_endpoint_loan(&owned);
+        let mut refusal: z_owned_string_t = core::mem::zeroed();
+        let code = zext_transfer_endpoint_send(
+            this,
+            whole.as_ptr(),
+            whole.len(),
+            TARGET,
+            to.as_ptr(),
+            to.len(),
+            options_,
+            core::ptr::null_mut(),
+            &mut refusal,
+        );
+        let said = take_text(&mut refusal);
+        let offered = if code == Z_OK {
+            let mut put = zext_transfer_put_t::default();
+            assert_eq!(zext_transfer_endpoint_next_put(this, &mut put), Z_OK);
+            Ok(core::slice::from_raw_parts(put.bytes, put.len).to_vec())
+        } else {
+            Err((code, said))
+        };
+        zext_transfer_endpoint_drop(zext_transfer_endpoint_move(&mut owned));
+        offered
+    }
+
+    /// The options of a send name its key: the offer states it, for a protocol whose messages do;
+    /// null options, the defaults and a key under a false `has_key` name none, which that protocol
+    /// refuses as it did, and as one with no place for a key refuses one named. Turned red by an
+    /// option the send does not reach the endpoint with, or a key read where `has_key` is false.
     #[test]
     #[cfg_attr(
         all(miri, wz_additional_library),
         ignore = "the door reaches a C import of the core library here, which the \
                   interpreter does not call"
     )]
-    fn a_keyed_send_needs_a_protocol_with_keys() {
-        let link = Link::new();
-        let whole = message(30);
-        let one = [zext_transfer_recipient_t {
-            number: 2,
-            node: zid(2),
-        }];
-        // SAFETY: the link's endpoint and live locals.
+    fn the_options_of_a_send_name_its_key() {
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            SEND_DEFAULTS,
+            &zext_transfer_send_options_t::default(),
+            |a, b| a == b,
+            // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
+            |at| unsafe { zext_transfer_send_options_default(at) },
+        );
+        let none = zext_transfer_send_options_t::default();
+        let keyed = |has_key| zext_transfer_send_options_t {
+            key: 0x0104,
+            has_key,
+            ..none
+        };
+        let unread = keyed(0);
+        // SAFETY: live options, or null.
         unsafe {
-            let mut refusal: z_owned_string_t = core::mem::zeroed();
-            let code = zext_transfer_endpoint_send_keyed(
-                link.peers[0].loan(),
-                whole.as_ptr(),
-                whole.len(),
-                TARGET,
-                4,
-                one.as_ptr(),
-                1,
-                core::ptr::null_mut(),
-                &mut refusal,
-            );
-            assert_eq!(code, Z_EINVAL);
-            assert_eq!(
-                take_text(&mut refusal),
-                "a key is named and the protocol has no place for one, or the other way"
-            );
+            // Any value of the byte but 0 is true, so no program's bool is read as another's.
+            for has_key in [1, 0x80] {
+                let offer = [1, 0, TARGET as u8, 1, 4, 0, 30];
+                assert_eq!(offered_with(KEYED, &keyed(has_key)), Ok(offer.to_vec()));
+            }
+            let mismatch = "a key is named and the protocol has no place for one, or the other way";
+            let mismatched = Err((Z_EINVAL, mismatch.to_string()));
+            for options in [core::ptr::null(), &none, &unread] {
+                assert_eq!(offered_with(KEYED, options), mismatched);
+                let offer = offered_with(PROTOCOL, options).expect("sent with no key");
+                assert_eq!(
+                    offer,
+                    offered_with(PROTOCOL, core::ptr::null()).expect("sent")
+                );
+            }
+            assert_eq!(offered_with(PROTOCOL, &keyed(1)), mismatched);
         }
+        crate::sized_in::the_size_rule_holds::<zext_transfer_send_options_t>(
+            &keyed(1),
+            Z_OK,
+            // SAFETY: the rule's buffers hold their `struct_size` bytes.
+            |at| unsafe { offered_with(KEYED, at) }.map_or_else(|(code, _)| code, |_| Z_OK),
+        );
     }
 
     /// Every door answers a null endpoint and the gravestone without touching either, and a second
@@ -2371,17 +2421,7 @@ mod tests {
                         0,
                         one.as_ptr(),
                         1,
-                        core::ptr::null_mut(),
-                        core::ptr::null_mut(),
-                    ),
-                    zext_transfer_endpoint_send_keyed(
-                        this,
-                        byte.as_ptr(),
-                        1,
-                        0,
-                        0,
-                        one.as_ptr(),
-                        1,
+                        core::ptr::null(),
                         core::ptr::null_mut(),
                         core::ptr::null_mut(),
                     ),
@@ -2395,8 +2435,8 @@ mod tests {
                     zext_transfer_endpoint_next_event(this, &mut event),
                     zext_transfer_endpoint_get_counts(this, &mut counts),
                     zext_transfer_endpoint_admit(this, 0, ZEXT_TRANSFER_ANSWER_ACCEPTED, 0, 0),
-                    zext_transfer_endpoint_judge(this, 0, ZEXT_TRANSFER_ABORT_REASON_NONE, 0),
-                    zext_transfer_endpoint_reject(this, 0, 7, 0),
+                    zext_transfer_endpoint_judge(this, 0, ZEXT_TRANSFER_ABORT_REASON_NONE, 0, 0),
+                    zext_transfer_endpoint_judge(this, 0, ZEXT_TRANSFER_ABORT_REASON_STATED, 7, 0),
                     zext_transfer_endpoint_give_back(this, 0, 0),
                 ];
                 assert!(codes.iter().all(|code| *code == Z_ERR_NULL), "{codes:?}");
@@ -2471,7 +2511,7 @@ mod tests {
 
     /// A message the program judges is rejected for a value of the protocol's own, which its sender
     /// hears; a value the abort's reason does not hold is turned away and the message still judged,
-    /// and a place with no message to judge is not found. Turned red by the reject door giving
+    /// and a place with no message to judge is not found. Turned red by the door giving
     /// another reason than it was handed, or taking one no abort could say.
     #[test]
     #[cfg_attr(
@@ -2486,9 +2526,8 @@ mod tests {
         };
         let mut link = Link::of(&judges);
         let (_, number) = link.send(30);
-        let reject = |link: &Link, place: u32, reason: u64| {
-            // SAFETY: the peer's endpoint.
-            unsafe { zext_transfer_endpoint_reject(link.peers[1].loan(), place, reason, link.now) }
+        let reject = |link: &Link, place: u32, stated: u64| {
+            link.judge_stated(place, ZEXT_TRANSFER_ABORT_REASON_STATED, stated)
         };
         assert_eq!(reject(&link, 0, 42), ZEXT_ERR_NOT_FOUND, "none is there");
         link.settle();

@@ -140,12 +140,13 @@ struct_bases! {
     zext_transfer_counts_t: 88, 88;
     zext_transfer_endpoint_counts_t: 16, 16;
     zext_transfer_endpoint_event_t: 112, 104;
-    zext_transfer_endpoint_options_t: 72, 72;
+    zext_transfer_endpoint_options_t: 96, 96;
     zext_transfer_endpoint_shape_t: 40, 20;
     zext_transfer_put_t: 56, 40;
     zext_transfer_receipt_t: 72, 56;
     zext_transfer_receiver_options_t: 16, 12;
     zext_transfer_result_t: 32, 24;
+    zext_transfer_send_options_t: 24, 24;
     zext_transfer_sender_options_t: 32, 24;
     zext_transfer_shape_t: 32, 16;
     // Up to its last required call, `close`: `drained` and `drop` may be absent.

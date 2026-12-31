@@ -949,7 +949,7 @@ serialize-quota = ["wz-session-core/serialize-quota"]
 # runs (`zext_payload_schema_new`, `zext_instance_keyer_new_in`, `zext_proto_file_t`), over the
 # text reader of `wz-app-frame` (its tokenizer, parser and linker). Without it a schema is read
 # only from the `FileDescriptorSet` `protoc` compiled the files into when the program was built
-# (`zext_payload_schema_from_descriptor_set`, `zext_instance_keyer_from_descriptor_set`) and
+# (`zext_payload_schema_from_descriptor_set`, `zext_instance_keyer_from_descriptor_set_in`) and
 # no text reader is linked, so it is off as the reference build is and in the package; a
 # build that reads the text a person hands over turns it on. wz's own, part of the unstable
 # surface. It adds doors only beside `message-payload` or `instance-key` and turns neither on;

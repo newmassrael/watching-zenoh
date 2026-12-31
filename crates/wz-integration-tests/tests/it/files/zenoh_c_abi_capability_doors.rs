@@ -359,11 +359,10 @@ const CAPABILITIES: &[Capability] = &[
             "wz_capi_c_transfer_endpoint_options_default",
             "wz_capi_c_transfer_endpoint_poll",
             "wz_capi_c_transfer_endpoint_receive",
-            "wz_capi_c_transfer_endpoint_reject",
             "wz_capi_c_transfer_endpoint_send",
-            "wz_capi_c_transfer_endpoint_send_keyed",
             "wz_capi_c_transfer_endpoint_settle",
             "wz_capi_c_transfer_endpoint_storage_size",
+            "wz_capi_c_transfer_send_options_default",
         ],
     },
 ];
