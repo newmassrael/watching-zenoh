@@ -63,3 +63,18 @@ stays, and is asked for as row 1 has it. It is told gone with the last address.
 9. **What a member may have taken back unheard stands** until it says so, its answer is whole, or its
    life ends. No rule keeps both every token that stands and none that was taken back, for a member
    that never answers whole.
+
+## What stays open
+
+A member of zenoh-pico that takes its last token back unheard, and never said one in answer to rule 3,
+ends that answer as a node with a list does. Its token stands by rule 9 until its life ends. Asked for
+`**` once as its first token stands it would show what it says, but each such ask has the third node of
+rule 6 open its transport anew, with nothing lost, and tell its program that tokens that stand are gone.
+
+To be measured, before it is made a rule: the same ask on the key of that one token. It has said again
+what the group just heard, which a node that holds tokens by their number alone takes for the one it has.
+It is not to be made where two nodes are known to give one number to two keys.
+
+The ask of rule 3 after a loss does that harm still, at each ask. It is made where a member may have
+said something unheard, and again, further apart, until that member ends its answer (row 10). A node that
+begins again at it has none made for that (rule 6).
