@@ -6912,7 +6912,7 @@ pub(super) struct SessionDue<L: CoopLinks + 'static, C: ClockSource + 'static, A
     clock_reads: crate::atomic::AtomicUsize,
     /// What a hold writes as it lets go, bound by the open, whose bounds of the session's types
     /// the reading needs and a hold's drop does not have.
-    due_of: fn(&EngineState<L, C, Abi>) -> u64,
+    due_of: fn(&EngineState<L, C, Abi>, super::JobsHanded) -> u64,
 }
 
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -6921,7 +6921,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
     pub(super) fn new(
         clock: C,
         #[cfg(wz_keeps_between)] kept_beside: bool,
-        due_of: fn(&EngineState<L, C, Abi>) -> u64,
+        due_of: fn(&EngineState<L, C, Abi>, super::JobsHanded) -> u64,
     ) -> Self {
         Self {
             word: RowWord(<LinkWord as wz_session_core::runtime_cell::WordCell>::new(
@@ -7031,14 +7031,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
         self.clock_reads.load(Ordering::Relaxed)
     }
 
-    /// Write the due and the links up `core` leaves, under the hold that lets it go.
+    /// Write the due and the links up `core` leaves, under the hold that lets it go, the due without
+    /// the jobs `handed` on.
     #[inline]
-    pub(super) fn leave(&self, core: &EngineState<L, C, Abi>) {
+    pub(super) fn leave(&self, core: &EngineState<L, C, Abi>, handed: super::JobsHanded) {
         #[cfg(test)]
         core.engine
             .due_readings
             .set(core.engine.due_readings.get() + 1);
-        wz_session_core::due_word::hold_own(&self.word.0, (self.due_of)(core));
+        wz_session_core::due_word::hold_own(&self.word.0, (self.due_of)(core, handed));
         self.links
             .store(core.engine.standing.count() as u16, Ordering::Release);
     }
@@ -7046,11 +7047,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
     /// Whether the word and the links up hold what a hold that lets `core` go would write now
     /// ([`Self::leave`]): what a let-go that writes nothing must leave, which the tests check.
     #[cfg(all(test, feature = "std"))]
-    pub(super) fn holds_left_by(&self, core: &EngineState<L, C, Abi>) -> bool {
+    pub(super) fn holds_left_by(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        handed: super::JobsHanded,
+    ) -> bool {
         use core::sync::atomic::Ordering;
         use wz_session_core::runtime_cell::WordCell;
         let left = <LinkWord as WordCell>::new(0);
-        wz_session_core::due_word::hold_own(&left, (self.due_of)(core));
+        wz_session_core::due_word::hold_own(&left, (self.due_of)(core, handed));
         WordCell::load(&left, Ordering::Relaxed) == WordCell::load(&self.word.0, Ordering::Acquire)
             && usize::from(self.links.load(Ordering::Acquire)) == core.engine.standing.count()
     }
@@ -16940,18 +16945,73 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The calls `calls` a pass left that this thread makes: none where an owner of the pool takes
-    /// them (`Self::give_calls`); else these, with any the session's record notes still, left by
-    /// an owe whose entry a stop took back (`OwnerPool::reclaim`) or by a give an owner refused.
+    /// them (`Self::give_calls`), and with them any the session's record notes still; else these and
+    /// those noted. The jobs among several calls an owner makes go to the first owner free of a turn,
+    /// which may be this one after its own: a call made before them may last.
     #[cfg(wz_owners)]
     fn owe_calls(&self, calls: SeatCalls) -> SeatCalls {
-        if !calls.is_empty() {
-            if self.give_calls(calls) {
-                return SeatCalls::default();
-            }
-        } else if !self.owners.owes() {
-            return calls;
+        if (calls.is_empty() && !self.owners.owes()) || self.give_calls(calls) {
+            return SeatCalls::default();
         }
-        calls.with(self.owners.take_owed())
+        let calls = calls.with(self.owners.take_owed());
+        let beside = SeatCalls {
+            jobs_due_ms: None,
+            ..calls
+        };
+        if calls.jobs_due_ms.is_some() && !beside.is_empty() && self.owner_turns_here() {
+            let _ = self.jobs_noted(calls);
+            if self.owe_to_pool(SeatCalls::default()) {
+                return beside;
+            }
+        }
+        calls
+    }
+
+    /// `calls` with the periodic jobs among them noted as handed on, under the session's lock, so
+    /// from the let-go on they bound no wait of the seat's (`Timing::own_timers_us`): the calls left
+    /// to note.
+    #[cfg(wz_owners)]
+    fn jobs_noted(&self, calls: SeatCalls) -> SeatCalls {
+        #[cfg(feature = "ticker")]
+        if calls.jobs_due_ms.is_some() {
+            if let Some(mut core) = self.live() {
+                self.owners.owe(SeatCalls {
+                    jobs_due_ms: calls.jobs_due_ms,
+                    ..SeatCalls::default()
+                });
+                core.0.engine.tickers.dues_read_anew();
+            }
+        }
+        SeatCalls {
+            jobs_due_ms: None,
+            ..calls
+        }
+    }
+
+    /// The session's periodic jobs handed on that no thread runs yet.
+    #[inline(always)]
+    pub(super) fn jobs_handed(&self) -> super::JobsHanded {
+        super::JobsHanded {
+            #[cfg(all(wz_owners, feature = "ticker"))]
+            due_by_ms: self.owners.jobs_handed_ms(),
+        }
+    }
+
+    /// What the seat left noted for an owner is the session's again, a stop having taken it back
+    /// (`OwnerPool::reclaim`): the jobs are due as any other, and the session is owed a turn, which
+    /// makes the other calls.
+    #[cfg(wz_owners)]
+    fn take_back_owed(&self) {
+        if !self.owners.owes() {
+            return;
+        }
+        if let Some(mut core) = self.live() {
+            #[cfg(feature = "ticker")]
+            if self.owners.take_jobs() {
+                core.0.engine.tickers.dues_read_anew();
+            }
+            core.0.engine.ledger.owe();
+        }
     }
 
     /// Note `calls` in the session's record and have an owner of the pool make them
@@ -16968,6 +17028,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.team_follows() {
             return false;
         }
+        let calls = self.jobs_noted(calls);
         let reader = super::lock(&self.reader);
         let run = self.run_now();
         if !reader.as_ref().is_some_and(|task| task.gives_faces(run)) || self.shut().is_some() {
@@ -17185,6 +17246,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .pool()
             .reclaim(self.pooled_at(), run, &self.owners, waits);
         self.back_owned(back);
+        self.take_back_owed();
     }
 
     /// Take the session's faces of the run `run`, of every run with `None`, back from the pool
@@ -17203,7 +17265,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .pool()
             .reclaim(self.pooled_at(), run, &self.owners, waits, by);
         self.back_owned(back);
+        self.take_back_owed();
         ended
+    }
+
+    /// Take back what the session left to the pool's owners, as a stop of its read does, with no
+    /// wait for an owner in a turn.
+    // Called by the owned faces' tests alone (`tests::owned_faces`), built where they are.
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_owners,
+        feature = "driven-reader",
+        feature = "ticker",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(crate) fn take_back_from_owners(&self) {
+        #[cfg(not(feature = "task-deadlines"))]
+        self.reclaim_owned(None, false);
+        #[cfg(feature = "task-deadlines")]
+        let _ = self.reclaim_owned(None, false, None);
     }
 
     /// How many owners hold a face of the session now.
@@ -19310,7 +19394,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 matching: core.matching.take_owed(),
                 #[cfg(all(feature = "advanced", feature = "query"))]
                 get_room,
-                jobs_due_ms: core.jobs_due_at(now_us),
+                jobs_due_ms: core.jobs_due_at(now_us, self.jobs_handed()),
             },
             // A port whose time to be listened on again came is listened on where ports are asked.
             #[cfg(feature = "listen")]
@@ -19370,7 +19454,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.serve_ledger(core, now_us);
         let matching = core.matching.take_owed();
         let gets_ended = self.ended_gets(core);
-        let jobs_due_ms = core.jobs_due_at(now_us);
+        let jobs_due_ms = core.jobs_due_at(now_us, self.jobs_handed());
         drop(held);
         self.end_gets(gets_ended);
         self.tell_matching(matching);
@@ -21359,7 +21443,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             held.0.engine.ledger.owes(now_us, held.0.links_moves())
                 || held.0.matching.owed()
-                || held.0.jobs_due_at(now_us).is_some()
+                || held.0.jobs_due_at(now_us, self.jobs_handed()).is_some()
         }
     }
 
@@ -32645,7 +32729,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let left_us = {
             let held = self.lock();
             let core = &held.0;
-            core.engine.ledger.next_due_us().min(core.own_timers_us())
+            core.engine
+                .ledger
+                .next_due_us()
+                .min(core.own_timers_us(self.jobs_handed()))
         };
         (left_us, self.due.due_us(self.epoch_us), self.epoch_us)
     }
