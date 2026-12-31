@@ -11146,7 +11146,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.handle_inbound_consuming(bytes).map(|(frame, _)| frame)
     }
 
-    /// R311ke — seed the RX SN gate baselines of `peer` from the peer's announced
+    /// R311ke — take what the admitted Open of `peer` says: seed the RX SN gate baselines from its announced
     /// `initial_sn` (peer.c:212-214: both channels one before, so the first
     /// frame at `initial_sn` passes), on the ring the capabilities in `facts` give, set on the
     /// gates here, before any frame of the link is judged.
@@ -11157,6 +11157,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// The rule the peer's fragments are staged under is written with the seed, from the patch
     /// level the Init exchange settled in `facts`, so a fragment reads it off the receive state.
+    ///
+    /// The peer is held for `lease`, the one its Open says, on the side that dialled and on the side
+    /// that accepted alike. A shorter lease than this end's own brings both deadlines earlier, so
+    /// the link's due is read anew.
     // Under the condition of `admit_open_ack`, which holds wherever `admit_open_syn`'s does.
     #[cfg(all(
         feature = "codec-open-body",
@@ -11165,11 +11169,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             all(test, feature = "alloc", not(feature = "session-slot"))
         )
     ))]
-    fn seed_rx_sn(
+    // Out of line, the one body of both admissions.
+    #[inline(never)]
+    fn take_peer_open(
         &self,
         peer: &crate::peer_row::PeerCommon<R::Word>,
         facts: &mut SessionFacts,
         initial_sn: u64,
+        lease: u64,
     ) {
         let gates = peer.gates();
         gates.set_ring(self.sn_mask_for(facts.handshake.inbound_peer_init_caps));
@@ -11181,19 +11188,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .negotiated_patch
                 .unwrap_or(crate::extpatch::NO_PATCH),
         );
-    }
-
-    /// Hold the peer for `lease`, the one its admitted Open says, on the side that dialled and on
-    /// the side that accepted alike. A shorter lease than this end's own brings both deadlines
-    /// earlier, so the link's due is read anew.
-    #[cfg(all(
-        feature = "codec-open-body",
-        any(
-            wz_frame_admission,
-            all(test, feature = "alloc", not(feature = "session-slot"))
-        )
-    ))]
-    fn take_peer_lease(&self, lease: u64) {
         self.fact_peer_open_lease_ms(|slot| *slot = Some(lease));
         self.link.rearm();
     }
@@ -11241,8 +11235,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             f.cookie_nonce = None;
             // R311ke — the peer's announced initial_sn seeds the RX gate on the
             // ring the restored caps give (peer.c:212-214).
-            self.seed_rx_sn(peer, f, initial_sn);
-            self.take_peer_lease(lease);
+            self.take_peer_open(peer, f, initial_sn, lease);
         });
         // A peer that knows the tag said it on the OpenSyn this end just took.
         #[cfg(feature = "datagram-close-tag")]
@@ -11502,8 +11495,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             f.handshake.peer_remote_bound = bound;
             // R311ke — pico captures `_initial_sn_rx` from either Open body
             // (transport.c:196/270).
-            self.seed_rx_sn(peer, f, initial_sn);
-            self.take_peer_lease(lease);
+            self.take_peer_open(peer, f, initial_sn, lease);
             true
         })
     }
