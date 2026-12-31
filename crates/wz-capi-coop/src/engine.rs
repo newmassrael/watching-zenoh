@@ -15493,6 +15493,12 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     where
         C: Clone;
 
+    /// Keep what the join of the group at place `at` received and counted with what the links that
+    /// ended had, for every reader, once for each join: a join of the group again places its cells in
+    /// the group's row, the ended join's own let go of.
+    #[cfg(feature = "group")]
+    fn retire_join(&mut self, at: usize);
+
     /// Whether a group took a datagram its next step reads: the input the session holds beside
     /// what each face's read told its row (`Session::faces_hold_input`), which makes a read's
     /// wait none (`Session::seat_wait`).
@@ -15904,30 +15910,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             return;
         }
         let id = group.id();
-        // What the join received is retired as its end is read: a join of the group again
-        // places its cells in the group's row, the ended join's own let go of.
-        #[cfg(feature = "resource-snapshot")]
-        self.engine
-            .transport
-            .links
-            .retire_reading(&group.ended_reading());
-        // The messages it lost are kept with those of the links that ended, for every reader.
-        #[cfg(feature = "link-facts")]
-        self.engine
-            .transport
-            .links
-            .retire_lost(group.messages_lost_this_life());
-        #[cfg(feature = "session-counts")]
-        self.engine
-            .transport
-            .links
-            .retire_totals(&group.ended_totals());
+        self.retire_join(at);
         // The join's transports in the session's registry close with what it last counted,
         // read before a join again places fresh counters in the group's row.
         #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
-        if let (Some(stats), Some(last)) =
-            (self.engine.face_stats.as_mut(), group.registry_partitions())
-        {
+        if let (Some(stats), Some(last)) = (
+            self.engine.face_stats.as_mut(),
+            group_at(&self.faces, at).and_then(|group| group.registry_partitions()),
+        ) {
             stats.group_closed(at, last, now_us / 1000);
         }
         #[cfg(not(all(feature = "transport-stats", feature = "admin-space")))]
@@ -15938,6 +15928,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         if let Some(group) = group_at(&self.faces, at) {
             group.members_went(&self.watchers, at);
         }
+    }
+
+    #[cfg(feature = "group")]
+    fn retire_join(&mut self, at: usize) {
+        #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
+        if let Some(group) = group_at(&self.faces, at) {
+            let links = &mut self.engine.transport.links;
+            #[cfg(feature = "resource-snapshot")]
+            links.retire_reading(&group.ended_reading());
+            #[cfg(feature = "link-facts")]
+            links.retire_lost(group.messages_lost_this_life());
+            #[cfg(feature = "session-counts")]
+            links.retire_totals(&group.ended_totals());
+        }
+        #[cfg(not(any(feature = "resource-snapshot", feature = "link-facts")))]
+        let _ = at;
     }
 
     #[cfg(feature = "group")]

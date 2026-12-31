@@ -1269,6 +1269,17 @@ mod row_guard {
             written
         }
 
+        /// The join is let go of with no end written, by the holder of the session's lock, who holds
+        /// the read slot too: whether it ran until here.
+        #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
+        pub(super) fn give_up(&self, _: Hold<'_>) -> bool {
+            let ran = !self.came();
+            if ran {
+                self.0.store(OVER, Ordering::Relaxed);
+            }
+            ran
+        }
+
         /// The join is let go of: over where its session left no end to read.
         pub(super) fn let_go(&self, _: ReadSlot<'_>) {
             if !self.came() {
@@ -3247,6 +3258,13 @@ impl<
     /// members it held go with it.
     pub(super) fn take_end(&self) -> bool {
         self.cells().end.take(self.held())
+    }
+
+    /// The join is let go of by a look, which holds the row's read slot: whether it is one whose end
+    /// none read, so what it counted is the session's to keep yet (`EngineState::retire_join`).
+    #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
+    pub(super) fn give_up(&self) -> bool {
+        self.cells().end.give_up(self.held())
     }
 
     /// The group's address and the port its socket was bound on, where its stack named them.
