@@ -7787,6 +7787,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     // The process's snapshot, which `zext_runtime_limits_apply_document` states before the first
     // machine and this open takes.
     let process_rows = purpose.process_rows();
+    let interfaces = wz_session_core::link::InterfaceBounds::of(&process_rows);
     #[cfg(any(feature = "advanced", feature = "clock-source"))]
     let node_clock = coop_node_clock_ask(policy, &process_rows);
     #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
@@ -7833,7 +7834,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         clock_moves: None,
         // The clock pico's session stamps with, whatever its role, in the engine's place.
         node_clock,
-        process_rows,
+        interfaces,
         // zenoh-pico has no namespace.
         namespace: None,
         // zenoh-pico compresses no batch.
@@ -8156,17 +8157,38 @@ impl<'cfg> CountedOpen<'cfg> {
 /// What the first step of an open ([`place_in`]) holds of its config while the session is assembled,
 /// each a place it writes: they lie where `wz_capi_coop::open_ahead` has room for them, in the
 /// session's block or a frame, and in no frame the assembly runs under where it is the block. Each
-/// value's borrows end with the step, whatever they are; its place is as long.
+/// value's borrows end with the step, whatever they are; its place is as long. The room is held to
+/// [`Self::MOST`].
 struct OpenRoom {
     endpoints: core::mem::MaybeUninit<ReadEndpoints<'static>>,
     reading: core::mem::MaybeUninit<OpenReading<'static, 'static>>,
     judged: core::mem::MaybeUninit<JudgedOpen<'static, 'static>>,
+    beside: core::mem::MaybeUninit<OpenBeside<'static>>,
+    stated: core::mem::MaybeUninit<OpenStated<'static, 'static>>,
+    engine: core::mem::MaybeUninit<EngineRoom>,
+}
+
+impl OpenRoom {
+    /// The most bytes of it: one batch as zenoh-pico states it (`BATCH_UNICAST_SIZE` in
+    /// `vendor/zenoh-pico/CMakeLists.txt`), which the buffer of a session's first link holds in every
+    /// build that states no shorter one. A longer room lies in no such buffer
+    /// (`wz_capi_coop::Session::take_ahead`), and each open would hold it, its config and its limits
+    /// in a frame.
+    const MOST: usize = 2048;
+}
+
+// Asked of every build, those whose open holds the room in a frame among them.
+const _: () = assert!(
+    core::mem::size_of::<OpenRoom>() <= OpenRoom::MOST,
+    "what an open holds beside its config is longer than its first link's buffer"
+);
+
+/// What a session's engine is prepared of, and, in the same bytes, the engine prepared
+/// ([`prepare_stated`]): the first is over as the second is written.
+struct EngineRoom {
     input: core::mem::MaybeUninit<wz_capi_coop::open_source::OpenInput<'static>>,
     parts: core::mem::MaybeUninit<LinkParts<'static>>,
-    beside: core::mem::MaybeUninit<OpenBeside<'static>>,
     making: core::mem::MaybeUninit<EngineMaking<'static, 'static>>,
-    stated: core::mem::MaybeUninit<OpenStated<'static, 'static>>,
-    prepared: core::mem::MaybeUninit<PreparedSession>,
 }
 
 /// A session of this build whose engine is still to be made.
@@ -8250,15 +8272,6 @@ impl AssembledOpen<'_> {
 pub(crate) mod open_ahead_tests {
     use super::*;
     use crate::config::Z_CONFIG_CONNECT_KEY;
-
-    /// The session's block has room for what the open holds beside its config: a receive buffer of
-    /// the build's batch does. Turned red by a value of the open's as long as a batch, which every
-    /// open would then hold in a frame.
-    #[test]
-    fn the_first_links_buffer_has_room_for_what_the_open_holds() {
-        let batch = opening_limits().pico_unicast_batch_bytes();
-        assert!(size_of::<OpenRoom>() <= batch);
-    }
 
     std::thread_local! {
         /// Whether each reading of a config the opens of the thread made was into a block taken
@@ -8507,6 +8520,11 @@ unsafe fn place_in<'a>(
     let mut listed = Vec::new();
     #[cfg(feature = "config-e2e")]
     let mut e2e = None;
+    let engine_at = core::ptr::NonNull::from(&mut room.engine);
+    // SAFETY: the room's own place, borrowed as long as the room is; its three parts are places, none
+    // of which promises a value. Nothing reaches it but through these three until the engine is
+    // prepared of them (`prepare_stated`).
+    let engine = unsafe { (*engine_at.as_ptr()).assume_init_mut() };
     let (making, mut stated) = state_open(
         options,
         OpenStatement {
@@ -8516,8 +8534,8 @@ unsafe fn place_in<'a>(
             start_later,
             limits,
             config,
-            input: &mut room.input,
-            parts: &mut room.parts,
+            input: &mut engine.input,
+            parts: &mut engine.parts,
             beside: &mut beside,
             #[cfg(feature = "session-groups")]
             listed: &mut listed,
@@ -8526,15 +8544,11 @@ unsafe fn place_in<'a>(
         #[cfg(feature = "config-e2e")]
         &mut e2e,
         (
-            ValuePlace::new(place_within(&mut room.making)),
+            ValuePlace::new(place_within(&mut engine.making)),
             ValuePlace::new(place_within(&mut room.stated)),
         ),
     )?;
-    let prepared = prepare_stated(
-        making,
-        &stated,
-        ValuePlace::new(place_within(&mut room.prepared)),
-    )?;
+    let prepared = prepare_stated(making, &stated, engine_at)?;
     Ok(assemble_stated(
         zs,
         &mut stated,
@@ -8545,15 +8559,18 @@ unsafe fn place_in<'a>(
 }
 
 /// The engine of what the open `stated`, prepared of `making` in the session's arena with its links
-/// held back and answered at `place`: the last step of the open that refuses. A frame of its own
-/// where the values lie in the session's block, so the open's deepest step runs over none of the
-/// assembly's ([`assemble_stated`]).
+/// held back and answered at `place`, where `making` and what it names lay: the last step of the open
+/// that refuses. A frame of its own where the values lie in the session's block, so the open's deepest
+/// step runs over none of the assembly's ([`assemble_stated`]).
+///
+/// # Safety
+/// `place` is borrowed for `'a`, and nothing but `making` reaches it.
 #[cfg_attr(wz_open_ahead, inline(never))]
 #[cfg_attr(not(wz_open_ahead), inline(always))]
-fn prepare_stated<'a>(
+unsafe fn prepare_stated<'a>(
     making: ValueWritten<'_, EngineMaking<'_, '_>>,
     stated: &OpenStated<'_, '_>,
-    place: ValuePlace<'a, PreparedSession>,
+    place: core::ptr::NonNull<core::mem::MaybeUninit<EngineRoom>>,
 ) -> Result<ValueWritten<'a, PreparedSession>, ZResult> {
     let EngineMaking {
         clocked,
@@ -8564,7 +8581,12 @@ fn prepare_stated<'a>(
     } = ValueWritten::into_value(making);
     let policy = stated.under.snapshots.policy();
     match Engine::prepare_timed(clocked, entropy, input, policy, key_ids, storage) {
-        Ok(prepared) => Ok(place.write(prepared)),
+        Ok(prepared) => {
+            // SAFETY: the caller's contract; `making` was taken out of the place, and the input and
+            // the links' parts it named went into the engine, whose type borrows nothing of them.
+            let place = unsafe { &mut *place.as_ptr() };
+            Ok(ValuePlace::new(place_within(place)).write(prepared))
+        }
         // Read where the answer holds it: a refusal is never moved out of it to be read.
         Err(ref refused) => Err(stated.opening.purpose.refused(refused)),
     }
@@ -8763,6 +8785,8 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
         );
         material_refused(refused.is_out_of_memory(), refused)
     })?;
+    #[cfg(feature = "transport-link-quic")]
+    let quic = alloc::boxed::Box::new(quic);
     // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
     // links the config chose, or over both, whose cells hold a link of either.
     #[cfg(feature = "app-transport")]
@@ -9172,8 +9196,10 @@ struct LinkSources<'a> {
     ))]
     tls: &'a wz_platform::tls_material::SessionTls,
     /// The TLS the `quic/` links run under.
+    // Behind a pointer: rustls' configs of the two roles are longer than all else the parts hold, which
+    // lie in the open's room (`OpenRoom::MOST`).
     #[cfg(feature = "transport-link-quic")]
-    quic: wz_capi_coop::quic::QuicTls,
+    quic: alloc::boxed::Box<wz_capi_coop::quic::QuicTls>,
     /// The session's policies, under which its `tcp/` sockets are kept alive and its groups are
     /// joined.
     policy: &'a SessionPolicy,
@@ -9545,7 +9571,7 @@ fn session_links(
             #[cfg(feature = "transport-link-ws")]
             accept_pending,
             #[cfg(feature = "transport-link-quic")]
-            quic,
+            *quic,
         );
     };
     #[cfg(not(feature = "app-transport"))]
