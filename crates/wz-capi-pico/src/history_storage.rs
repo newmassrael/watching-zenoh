@@ -29,6 +29,8 @@
 //! publisher or the subscriber is undeclared, after any answer or hand-out still reading them
 //! finished.
 
+#[cfg(feature = "advanced-lent-storage")]
+use core::alloc::Layout;
 use core::ffi::c_void;
 
 #[cfg(feature = "advanced-lent-storage")]
@@ -61,9 +63,17 @@ pub const ZEXT_HISTORY_EVICT_OLDEST: zext_history_overflow_t = 0;
 #[cfg(feature = "advanced-lent-storage")]
 pub const ZEXT_HISTORY_REFUSE_NEW: zext_history_overflow_t = 1;
 
-/// What the library may read lent bytes on: their first byte's address is a multiple of this.
+/// The alignment a history lies on in lent bytes; no longer asked of their first.
 #[cfg(feature = "advanced-lent-storage")]
 pub const ZEXT_HISTORY_STORAGE_ALIGN: usize = 8;
+
+/// The bytes a program is told to lend for a history of `span` bytes, wherever they start: `None`
+/// past the address space.
+#[cfg(feature = "advanced-lent-storage")]
+fn told(span: Option<usize>) -> Option<usize> {
+    let laid = Layout::from_size_align(span?, ZEXT_HISTORY_STORAGE_ALIGN);
+    laid.ok().map(Lent::told)
+}
 
 /// Bytes a program lends a history, and how they come back: a bundle of the advanced options
 /// (rule N1), with no `struct_size` of its own. Null `bytes` lends nothing.
@@ -71,7 +81,7 @@ pub const ZEXT_HISTORY_STORAGE_ALIGN: usize = 8;
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct zext_history_storage_t {
-    /// The first byte, on `ZEXT_HISTORY_STORAGE_ALIGN`; null for none.
+    /// The first byte, at any address; null for none.
     pub bytes: *mut c_void,
     /// How many bytes, at least `zext_history_storage_size` of one sample of no bytes.
     pub len: usize,
@@ -223,7 +233,8 @@ unsafe impl crate::sized_in::SizedIn for zext_advanced_subscriber_options_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-/// Bytes a program lent, read from its storage bundle and checked, and what gives them back.
+/// Bytes a program lent, read from its storage bundle and checked, from their first address on
+/// [`ZEXT_HISTORY_STORAGE_ALIGN`], and what gives them all back.
 #[cfg(feature = "advanced-lent-storage")]
 pub(crate) struct HistoryStorage {
     pub(crate) lent: Lent<'static>,
@@ -234,7 +245,7 @@ pub(crate) struct HistoryStorage {
 /// The bytes `storage` lends: `None` when its `bytes` is null and every other member zero, and
 /// `Z_EINVAL` when one is not, with no release run, since nothing was lent. Once `bytes` is
 /// not null, its release runs on every refusal here and later: `Z_EINVAL` for an overflow this
-/// build does not name, bytes off their alignment, or fewer than one record takes. Either way
+/// build does not name, or fewer bytes than one record takes. Either way
 /// `ZEXT_ERR_UNSUPPORTED` for a reserved byte set.
 ///
 /// # Safety
@@ -272,9 +283,8 @@ pub(crate) unsafe fn take(
         ZEXT_HISTORY_REFUSE_NEW => Overflow::RefuseNew,
         _ => return Err(Z_EINVAL),
     };
-    if lent_span_bytes(1, 0)
-        .is_none_or(|least| lent.fits(ZEXT_HISTORY_STORAGE_ALIGN, least).is_err())
-    {
+    let lent = lent.aligned(ZEXT_HISTORY_STORAGE_ALIGN).ok_or(Z_EINVAL)?;
+    if lent_span_bytes(1, 0).is_none_or(|least| lent.span().len() < least) {
         return Err(Z_EINVAL);
     }
     Ok(Some(HistoryStorage {
@@ -362,7 +372,7 @@ pub unsafe extern "C" fn zext_advanced_subscriber_options_default(
 ///
 /// `Z_OK`; every code `ze_declare_advanced_publisher` answers; `Z_EINVAL` for an `ext` whose
 /// `struct_size` is short of the struct, a storage with no bytes and another member set, an
-/// unknown overflow, bytes off `ZEXT_HISTORY_STORAGE_ALIGN` or too few, or
+/// unknown overflow, too few bytes, or
 /// options that enable no cache, or a link gate asked of options that enable no cache;
 /// `ZEXT_ERR_UNSUPPORTED` for a longer `ext` with a member this build lacks, a reserved byte
 /// set, a gate asked of a build without `link-history-gate`, or a gate the session's
@@ -469,7 +479,7 @@ pub unsafe extern "C" fn zext_history_storage_size(
     out: *mut usize,
 ) -> ZResult {
     // SAFETY: the caller's.
-    crate::ffi::guarded(|| unsafe { size_into(out, lent_span_bytes(samples, sample_bytes)) })
+    crate::ffi::guarded(|| unsafe { size_into(out, told(lent_span_bytes(samples, sample_bytes))) })
 }
 
 /// Declare an advanced subscriber as `ze_declare_advanced_subscriber` does, which holds the
@@ -495,7 +505,7 @@ pub unsafe extern "C" fn zext_history_storage_size(
 ///
 /// `Z_OK`; every code `ze_declare_advanced_subscriber` answers; `Z_EINVAL` for an `ext` whose
 /// `struct_size` is short of the struct, a storage with no bytes and another member set, an
-/// unknown overflow, bytes off `ZEXT_HISTORY_STORAGE_ALIGN` or fewer than
+/// unknown overflow, fewer bytes than
 /// `zext_advanced_subscriber_storage_size` answers for one sample of no bytes, a `link_history`
 /// other than 0 and 1, or a link gate asked of options that ask no history;
 /// `ZEXT_ERR_UNSUPPORTED` for a longer `ext` with a member this build lacks, a reserved byte
@@ -614,7 +624,7 @@ pub unsafe extern "C" fn zext_advanced_subscriber_storage_size(
     out: *mut usize,
 ) -> ZResult {
     // SAFETY: the caller's.
-    crate::ffi::guarded(|| unsafe { size_into(out, hold_back_bytes(samples, sample_bytes)) })
+    crate::ffi::guarded(|| unsafe { size_into(out, told(hold_back_bytes(samples, sample_bytes))) })
 }
 
 /// Set the clock the advanced publishers of `session` stamp their samples' times from, in place of
@@ -704,19 +714,23 @@ mod tests {
 
     /// Storage the door can use is taken whole, and its release runs once, when what took it is
     /// let go of; a refused one is released before the refusal answers: an unknown overflow, a
-    /// reserved byte set, bytes off their alignment, fewer than one record. Turned red by a
-    /// refusal that leaves the program's bytes unreleased, or one that releases twice.
+    /// reserved byte set, fewer bytes than one record. Bytes at any address hold as many. Turned red
+    /// by a refusal that leaves the program's bytes unreleased, one that releases twice, or one
+    /// that hangs on where the bytes start.
     #[cfg(feature = "advanced-lent-storage")]
     #[test]
     fn storage_is_taken_or_refused_and_released_once_either_way() {
         let released = Released(AtomicUsize::new(0));
         let mut words = vec![0u64; 64];
-        assert_eq!(Some(least()), lent_span_bytes(1, 0));
+        assert_eq!(Some(least()), told(lent_span_bytes(1, 0)));
         assert!(least() <= 512, "the bytes below hold one sample");
         let whole = storage(&mut words, 0, 512, ZEXT_HISTORY_REFUSE_NEW, &released);
         // SAFETY: the bundle and its bytes are live.
         let taken = unsafe { take(&whole) }.expect("taken").expect("lent");
-        assert_eq!(taken.lent.span().len(), 512);
+        assert_eq!(
+            taken.lent.span().len(),
+            512 - (ZEXT_HISTORY_STORAGE_ALIGN - 1)
+        );
         assert_eq!(taken.overflow, Overflow::RefuseNew);
         assert_eq!(released.0.load(Ordering::SeqCst), 0, "held while taken");
         drop(taken);
@@ -727,8 +741,8 @@ mod tests {
         let refused = [
             (storage(&mut words, 0, 512, 2, &released), Z_EINVAL),
             (reserved, crate::result::ZEXT_ERR_UNSUPPORTED),
-            (storage(&mut words, 4, 256, 0, &released), Z_EINVAL),
-            (storage(&mut words, 0, least() - 8, 0, &released), Z_EINVAL),
+            (storage(&mut words, 4, least() - 1, 0, &released), Z_EINVAL),
+            (storage(&mut words, 0, least() - 1, 0, &released), Z_EINVAL),
         ];
         for (at, (bundle, code)) in refused.iter().enumerate() {
             // SAFETY: as above.
@@ -738,6 +752,21 @@ mod tests {
                 2 + at,
                 "released at {at}"
             );
+        }
+        for from in 0..ZEXT_HISTORY_STORAGE_ALIGN {
+            let anywhere = storage(&mut words, from, least(), 0, &released);
+            let before = released.0.load(Ordering::SeqCst);
+            // SAFETY: as above.
+            let taken = unsafe { take(&anywhere) }.expect("taken").expect("lent");
+            let start = taken.lent.span().cast::<u8>().as_ptr() as usize;
+            assert!(start.is_multiple_of(ZEXT_HISTORY_STORAGE_ALIGN), "{from}");
+            assert_eq!(
+                Some(taken.lent.span().len()),
+                lent_span_bytes(1, 0),
+                "{from}"
+            );
+            drop(taken);
+            assert_eq!(released.0.load(Ordering::SeqCst), before + 1, "{from}");
         }
     }
 
@@ -1071,9 +1100,10 @@ mod tests {
         // SAFETY: `out` is a live local, or null as the case under test.
         unsafe {
             assert_eq!(zext_history_storage_size(2, 14, &mut out), Z_OK);
-            assert_eq!(Some(out), lent_span_bytes(2, 14));
+            assert_eq!(Some(out), told(lent_span_bytes(2, 14)));
             assert_eq!(zext_history_storage_size(0, 14, &mut out), Z_OK);
-            assert_eq!(Some(out), lent_span_bytes(1, 14), "one sample at least");
+            let one = told(lent_span_bytes(1, 14));
+            assert_eq!(Some(out), one, "one sample at least");
             assert_eq!(
                 zext_history_storage_size(usize::MAX, 1, &mut out),
                 Z_ERR_SYSTEM_OUT_OF_MEMORY
@@ -1085,7 +1115,7 @@ mod tests {
             );
             out = 7;
             assert_eq!(zext_advanced_subscriber_storage_size(3, 40, &mut out), Z_OK);
-            assert_eq!(Some(out), hold_back_bytes(3, 40));
+            assert_eq!(Some(out), told(hold_back_bytes(3, 40)));
             assert_eq!(
                 zext_advanced_subscriber_storage_size(usize::MAX, 1, &mut out),
                 Z_ERR_SYSTEM_OUT_OF_MEMORY

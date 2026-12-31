@@ -73,10 +73,11 @@ pub struct zext_config_plan_t {
     pub session_bytes: usize,
     /// The alignment it asks the block on.
     pub session_align: usize,
-    /// The bytes of a region of the program's that holds the session, the library's head among
-    /// them, 0 in a build without `object-pool-region`.
+    /// The bytes of a region of the program's that holds the session wherever it starts, the
+    /// library's head among them, 0 in a build without `object-pool-region`.
     pub region_bytes: usize,
-    /// The alignment the region's base is handed on for those bytes to hold it.
+    /// The alignment the library lays the head and the session on in the region, whose base need not
+    /// be on it.
     pub region_align: usize,
     /// What the process pools take, reserved by the program or by its first object.
     pub object_pool_bytes: usize,

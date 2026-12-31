@@ -1,0 +1,12 @@
+summary = '''
+`zext_scout_in`, `zext_object_pool_place`, `zext_config_set_session_region` and the bytes a program lends a
+history (`zext_history_storage_t`) take storage that starts at any address. Storage not aligned to 16, or to 8 for
+a history, was refused with `Z_EINVAL`. `zext_object_pool_storage_size`, `asked_bytes` and `held_bytes` of a
+region's state and `region_bytes` of a plan answer up to 15 bytes more, `zext_history_storage_size` and
+`zext_advanced_subscriber_storage_size` up to 7, which hold what the alignment may skip. A region's record lies
+from the region's first address on 16, which its address alone finds again, and a region of 79 bytes or fewer is
+refused where one of 64 was. `ZEXT_SESSION_REGION_ALIGN` and `ZEXT_HISTORY_STORAGE_ALIGN` keep their values.
+'''
+change = "meaning"
+reason = '''that a storage is not refused for the address it starts at, which a program's allocator chooses, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"

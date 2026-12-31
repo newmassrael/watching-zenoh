@@ -522,14 +522,29 @@ fn region(a: &mut Reader) {
             after.held_bytes
         );
     }
-    // SAFETY: a misaligned base is refused before it is read.
+    // The head of a region a byte further on lies 16 bytes past this one's, in bytes left zero.
+    let skipped = ZEXT_SESSION_REGION_ALIGN - 1;
+    let holds = len > 1 + skipped + ZEXT_SESSION_REGION_HEAD_BYTES;
+    if blank && rc == Z_OK && holds {
+        // SAFETY: the region is the fuzzer's and no session lies in it; its head is written over.
+        unsafe { core::ptr::write_bytes(base, 0, len) };
+    }
+    // SAFETY: `len - 1` writable bytes; a length that may not hold a head is refused unread.
     let off = unsafe {
         zext_config_set_session_region(z_config_loan_mut(&mut config), base.add(1).cast(), len - 1)
     };
-    assert_eq!(
-        off, Z_EINVAL,
-        "config_session_region took a base off its alignment"
-    );
+    let taken = if blank && holds {
+        &[Z_OK][..]
+    } else {
+        &[Z_OK, Z_EINVAL][..]
+    };
+    stated("config_session_region", off, taken);
+    if !holds {
+        assert_eq!(
+            off, Z_EINVAL,
+            "config_session_region took a length a head may fill"
+        );
+    }
     drop_config(config);
     drop(memory);
 }

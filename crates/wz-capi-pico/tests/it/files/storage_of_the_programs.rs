@@ -5,6 +5,9 @@
 //! again (STORAGE OF THE PROGRAM'S in `zext.h`): once its own handle went and the last holder's call
 //! returned, for each thing that may hold one, whether the table has a drop or not.
 //!
+//! So does the storage a program lends a session's arena or a history, from an address no alignment is
+//! asked of.
+//!
 //! Each object lies in pages of its own, closed as soon as the storage is the program's: a read or a
 //! write of the library's past that ends the test process. With a drop the pages are closed inside
 //! it, and the test counts it; without one the program closes them once the calls the header names
@@ -33,6 +36,8 @@ use wz_capi_pico::entropy::{
     zext_config_set_entropy, zext_entropy_drop, zext_entropy_loan, zext_entropy_move,
     zext_entropy_new_in, zext_entropy_storage_size, zext_entropy_t, zext_owned_entropy_t,
 };
+#[cfg(feature = "advanced-lent-storage")]
+use wz_capi_pico::result::Z_EINVAL;
 use wz_capi_pico::time_base::{
     zext_config_set_time_base, zext_loaned_time_base_t, zext_owned_time_base_t,
     zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new_in,
@@ -756,6 +761,217 @@ fn a_lent_place_holds_its_transport_until_the_last_commit() {
         }
         supplied.are_free();
     }
+}
+
+/// A session's region starts at any address, takes the session in exactly what an open asked of it
+/// there and refuses a byte less, and is the program's once the session's drop returned, though
+/// `z_close` did before. Turned red by a region that asks an alignment, a length that hangs on the
+/// address, or an arena reached after its session's drop.
+#[cfg(feature = "object-pool-region")]
+#[test]
+fn a_sessions_region_starts_anywhere_and_is_free_after_its_drop() {
+    use wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    use wz_capi_pico::session_region::{
+        zext_config_set_session_region, zext_session_region_get_state, zext_session_region_state_t,
+        ZEXT_SESSION_REGION_ALIGN, ZEXT_SESSION_REGION_HEAD_BYTES,
+    };
+    /// The bytes of the region: too few for a session, then what an open asked.
+    static BYTES: AtomicUsize = AtomicUsize::new(4096);
+    unsafe extern "C" fn bytes(out: *mut usize) -> ZResult {
+        // SAFETY: the storage's own count.
+        unsafe { out.write(BYTES.load(Ordering::SeqCst)) };
+        Z_OK
+    }
+    fn state(region: &ProgramStorage) -> zext_session_region_state_t {
+        let mut state = zext_session_region_state_t {
+            struct_size: size_of::<zext_session_region_state_t>(),
+            ..Default::default()
+        };
+        // SAFETY: a region a config was handed.
+        let read = unsafe { zext_session_region_get_state(region.at(), &mut state) };
+        assert_eq!(read, Z_OK);
+        state
+    }
+    /// The session `supplied` opens over the first `len` bytes of `region`, whose head is zero.
+    fn over(
+        supplied: &Supplied,
+        region: &ProgramStorage,
+        len: usize,
+    ) -> Result<z_owned_session_t, ZResult> {
+        let mut config = supplied.config(LISTEN);
+        // SAFETY: a config of this frame and `len` bytes of the test's.
+        let named = unsafe {
+            zext_config_set_session_region(z_config_loan_mut(&mut config), region.at(), len)
+        };
+        assert_eq!(named, Z_OK);
+        opened(config)
+    }
+    fn zeroed(from: usize) -> ProgramStorage {
+        let region = ProgramStorage::closed_from(bytes, from);
+        let start = region.at().cast::<u8>();
+        let skipped = start.align_offset(ZEXT_SESSION_REGION_ALIGN);
+        // SAFETY: a region's head lies in it.
+        unsafe {
+            start
+                .add(skipped)
+                .write_bytes(0, ZEXT_SESSION_REGION_HEAD_BYTES)
+        };
+        region
+    }
+    let _program = crate::programs::admit();
+    let supplied = Supplied::new(true);
+    let short = zeroed(1);
+    let refused = over(&supplied, &short, short.bytes()).err();
+    assert_eq!(refused, Some(Z_ERR_SYSTEM_OUT_OF_MEMORY));
+    let asked = state(&short).asked_bytes;
+    BYTES.store(asked, Ordering::SeqCst);
+    for from in [1, 8] {
+        let region = zeroed(from);
+        let refused = over(&supplied, &region, asked - 1).err();
+        assert_eq!(refused, Some(Z_ERR_SYSTEM_OUT_OF_MEMORY), "from {from}");
+        assert_eq!(state(&region).asked_bytes, asked, "from {from}");
+        let mut session = over(&supplied, &region, asked).expect("what an open asked holds it");
+        assert_eq!(state(&region).held_bytes, asked, "from {from}");
+        // SAFETY: a live session.
+        let closed = unsafe { z_close(z_session_loan_mut(&mut session), core::ptr::null()) };
+        assert_eq!(closed, Z_OK);
+        assert_eq!(
+            state(&region).held_bytes,
+            asked,
+            "a closed session holds on"
+        );
+        drop_session(session);
+        assert_eq!(state(&region).held_bytes, 0, "from {from}");
+        // SAFETY: nothing lies in the region.
+        unsafe { region.take_back() };
+    }
+}
+
+/// Bytes lent a history start at any address, hold a sample in what the size call answers there,
+/// and are the program's from the call of its release on: during the publisher's or the subscriber's
+/// undeclare, and before the refusal of a byte fewer returned. Turned red by a history that asks an
+/// alignment, or that reaches the bytes it gave back.
+#[cfg(feature = "advanced-lent-storage")]
+#[test]
+fn a_historys_bytes_start_anywhere_and_are_free_from_their_release() {
+    use wz_capi_pico::advanced::{
+        ze_advanced_publisher_loan, ze_advanced_publisher_move,
+        ze_advanced_publisher_options_default, ze_advanced_publisher_options_t,
+        ze_advanced_publisher_put, ze_advanced_subscriber_move,
+        ze_advanced_subscriber_options_default, ze_advanced_subscriber_options_t,
+        ze_owned_advanced_publisher_t, ze_owned_advanced_subscriber_t,
+        ze_undeclare_advanced_publisher, ze_undeclare_advanced_subscriber,
+    };
+    use wz_capi_pico::history_storage::{
+        zext_advanced_publisher_options_t, zext_advanced_subscriber_options_t,
+        zext_advanced_subscriber_storage_size, zext_declare_advanced_publisher,
+        zext_declare_advanced_subscriber, zext_history_storage_size, zext_history_storage_t,
+        ZEXT_HISTORY_EVICT_OLDEST,
+    };
+    use wz_capi_pico::{
+        z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move,
+        z_loaned_sample_t, z_owned_bytes_t, z_session_loan, z_view_keyexpr_from_str,
+        z_view_keyexpr_loan, z_view_keyexpr_t,
+    };
+    use wz_host_test_support::program_storage::lies_in_what_it_was_told;
+    unsafe extern "C" fn published(out: *mut usize) -> ZResult {
+        // SAFETY: the storage's own count.
+        unsafe { zext_history_storage_size(1, 0, out) }
+    }
+    unsafe extern "C" fn held_back(out: *mut usize) -> ZResult {
+        // SAFETY: as above.
+        unsafe { zext_advanced_subscriber_storage_size(1, 0, out) }
+    }
+    unsafe extern "C" fn released(_: *mut c_void, context: *mut c_void) {
+        // SAFETY: the test's count, which outlives the history.
+        unsafe { (*context.cast_const().cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst) };
+    }
+    unsafe extern "C" fn hears(_: *const z_loaned_sample_t, _: *mut c_void) {}
+    let _program = crate::programs::admit();
+    let supplied = Supplied::new(true);
+    let session = supplied.session();
+    let releases = AtomicUsize::new(0);
+    let lent = |bytes, len| zext_history_storage_t {
+        bytes,
+        len,
+        release: Some(released),
+        release_context: core::ptr::from_ref(&releases).cast_mut().cast(),
+        overflow: ZEXT_HISTORY_EVICT_OLDEST,
+        reserved: [0; 7],
+    };
+    // SAFETY: a live session, values of this frame, and lent bytes that stand until their release.
+    unsafe {
+        let mut key: z_view_keyexpr_t = core::mem::zeroed();
+        let named = z_view_keyexpr_from_str(&mut key, c"demo/storage/history".as_ptr());
+        assert_eq!(named, Z_OK);
+        lies_in_what_it_was_told(published, Z_EINVAL, |bytes, len| {
+            releases.store(0, Ordering::SeqCst);
+            let mut options: ze_advanced_publisher_options_t = core::mem::zeroed();
+            ze_advanced_publisher_options_default(&mut options);
+            options.cache.is_enabled = true;
+            let ext = zext_advanced_publisher_options_t {
+                storage: lent(bytes, len),
+                ..zext_advanced_publisher_options_t::DEFAULT
+            };
+            let mut publisher: ze_owned_advanced_publisher_t = core::mem::zeroed();
+            let declared = zext_declare_advanced_publisher(
+                z_session_loan(&session),
+                &mut publisher,
+                z_view_keyexpr_loan(&key),
+                &options,
+                &ext,
+            );
+            if declared == Z_OK {
+                let mut payload: z_owned_bytes_t = core::mem::zeroed();
+                assert_eq!(z_bytes_copy_from_str(&mut payload, c"".as_ptr()), Z_OK);
+                let put = ze_advanced_publisher_put(
+                    ze_advanced_publisher_loan(&publisher),
+                    z_bytes_move(&mut payload),
+                    core::ptr::null_mut(),
+                );
+                assert_eq!(put, Z_OK);
+                assert_eq!(releases.load(Ordering::SeqCst), 0, "held while declared");
+                let undeclared =
+                    ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher));
+                assert_eq!(undeclared, Z_OK);
+            }
+            assert_eq!(releases.load(Ordering::SeqCst), 1, "answered {declared}");
+            declared
+        });
+        lies_in_what_it_was_told(held_back, Z_EINVAL, |bytes, len| {
+            releases.store(0, Ordering::SeqCst);
+            let mut options: ze_advanced_subscriber_options_t = core::mem::zeroed();
+            ze_advanced_subscriber_options_default(&mut options);
+            let ext = zext_advanced_subscriber_options_t {
+                storage: lent(bytes, len),
+                ..zext_advanced_subscriber_options_t::DEFAULT
+            };
+            let mut closure = core::mem::zeroed();
+            let none = core::ptr::null_mut();
+            assert_eq!(
+                z_closure_sample(&mut closure, Some(hears), None, none),
+                Z_OK
+            );
+            let mut subscriber: ze_owned_advanced_subscriber_t = core::mem::zeroed();
+            let declared = zext_declare_advanced_subscriber(
+                z_session_loan(&session),
+                &mut subscriber,
+                z_view_keyexpr_loan(&key),
+                z_closure_sample_move(&mut closure),
+                &mut options,
+                &ext,
+            );
+            if declared == Z_OK {
+                assert_eq!(releases.load(Ordering::SeqCst), 0, "held while declared");
+                let undeclared =
+                    ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber));
+                assert_eq!(undeclared, Z_OK);
+            }
+            assert_eq!(releases.load(Ordering::SeqCst), 1, "answered {declared}");
+            declared
+        });
+    }
+    drop_session(session);
 }
 
 /// A stream supervisor holds the time base it judges by until its drop. Turned red by a supervisor

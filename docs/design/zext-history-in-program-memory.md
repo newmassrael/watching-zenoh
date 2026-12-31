@@ -59,16 +59,16 @@ other member of the bundle must then be zero.
 
 ### 4.1 Lent bytes
 
-- `bytes` lies on 8 bytes and `len` is at least `zext_history_storage_size(1, 0)`: the table's head
-  and two chunks, one for the cache's queue and one for a sample of no bytes.
+- `bytes` starts at any address and `len` is at least `zext_history_storage_size(1, 0)`: the table's
+  head and two chunks, one for the cache's queue and one for a sample of no bytes.
   `zext_history_storage_size(n, b)` is the table's head plus one chunk for the queue and `n` chains
   of the chunks a sample's header and `b` bytes of payload, encoding schema and attachment take
-  (`lent_span_bytes` in `advanced_cache/memory.rs`). The key is not kept: every sample of a cache is
+  (`lent_span_bytes` in `advanced_cache/memory.rs`), and the 7 bytes the table's alignment may skip. The key is not kept: every sample of a cache is
   on its publisher's key, which the answer is handed.
 - The library zeroes the bytes and owns them from the call until it calls `release(bytes,
   release_context)`, once, on every path once the options were read: before the door returns when it
   refuses (no cache asked, a null handle, no place, a refused key, an unknown overflow, a reserved
-  byte set, bytes off alignment or too few), and during `ze_undeclare_advanced_publisher` otherwise,
+  byte set, too few bytes), and during `ze_undeclare_advanced_publisher` otherwise,
   after any cache answer still reading them has finished (the cache's lock orders the two). NULL
   options, options the sized-struct rule refuses, and a bundle with no bytes but another member set
   (refused with `Z_EINVAL`) are not taken and not released.
@@ -178,7 +178,7 @@ other member of the bundle must then be zero.
 - The bytes are the library's from the call until the subscriber's part is gone: the release runs in
   the give-back of the part's place (`give_back_core` in `advanced.rs`), before the hold of the
   place goes, so no walk or hand-out still reads them. A refusal releases them before the door
-  returns: an unknown overflow, bytes off alignment or too few, no place, a refused key. A null handle
+  returns: an unknown overflow, too few bytes, no place, a refused key. A null handle
   releases them and leaves the closure the caller's, as `ze_declare_advanced_subscriber` does; every
   other refusal consumes the closure.
 

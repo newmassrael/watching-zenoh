@@ -154,9 +154,12 @@ typedef struct zext_session_region_state_t {
 z_result_t zext_session_region_get_state(const void *base, zext_session_region_state_t *out);
 ```
 
-The session opened from the config reserves its arena in the region at `base`. The library keeps
-its record of the region in the region's first `ZEXT_SESSION_REGION_HEAD_BYTES` and lays the arena
-after it. The region is the session's from the open until the arena is given back, which is when
+The session opened from the config reserves its arena in the region at `base`, which may start at
+any address. The library keeps its record of the region in the region's head, the
+`ZEXT_SESSION_REGION_HEAD_BYTES` from its first address on `ZEXT_SESSION_REGION_ALIGN`, and lays the
+arena after it. The head's place hangs on `base` alone, so whoever names the base again finds the
+record there, and what lies before the head is neither read nor written. The bytes a region is asked
+count what the alignment may skip, so whether a length holds a session never hangs on the address. The region is the session's from the open until the arena is given back, which is when
 the session and every entity of it are dropped; `held_bytes` says when that has happened.
 
 **Sizing.** The bytes an arena takes depend on the config's limits and endpoints, which the open
@@ -170,12 +173,11 @@ earlier use: the head is the library's from the first config that names the regi
 one region are refused while one holds it.
 
 **Answers.** `zext_config_set_session_region`: `Z_OK`; `Z_ERR_NULL` for a NULL config or base;
-`Z_EINVAL` for a base not aligned to `ZEXT_SESSION_REGION_ALIGN`, a `len` not past the head, or a
-head that holds no record of the library's; `ZEXT_ERR_UNSUPPORTED` on the tokio engine, whose
+`Z_EINVAL` for a `len` a head may fill, or a head that holds no record of the library's; `ZEXT_ERR_UNSUPPORTED` on the tokio engine, whose
 session lies in no arena. A second call replaces the first. `z_open`: as today, and
 `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a region too short or held by another session.
 `zext_session_region_get_state`: `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a short
-struct, a base not aligned, or a head that holds no record.
+struct, or a head that holds no record.
 
 **The record's word.** The head holds a mark and two bits: an open is under way (from its claim
 until it ends, opened or refused) and an arena lies there (from its reserve until it is given
@@ -186,8 +188,8 @@ when neither is set.
 **Tests.** An open over a region of exactly what an open asked lays its arena in it (`held_bytes`
 is what it asked, the head included); the arena goes back when the session is dropped
 (`held_bytes` 0) and the region opens again; a region one byte short refuses the open with what it
-asked written; a region a session holds refuses a second open; a misaligned base, a length within
-the head and a head that is neither zero nor the library's are refused, the last left as it was;
+asked written; a region a session holds refuses a second open; a region is found again and asked
+the same from every address; a length a head may fill and a head that is neither zero nor the library's are refused, the last left as it was;
 the region is free only once both its open has ended and its arena is given back, in either order;
 the tokio engine refuses the door.
 

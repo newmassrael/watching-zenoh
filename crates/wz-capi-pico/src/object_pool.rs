@@ -56,8 +56,8 @@
 //! were reserved with bounds the opens no more. The next object reserves the build's
 //! pools again, unless the program reserves its own first.
 
-#[cfg(feature = "object-pool-region")]
-use crate::lent::{Lent, Unfit};
+use crate::lent::Lent;
+use core::alloc::Layout;
 #[cfg(feature = "object-pool-region")]
 use core::ffi::c_void;
 use core::mem::{offset_of, size_of};
@@ -446,8 +446,9 @@ unsafe fn planned(counts: *const zext_object_pool_counts_t) -> Result<(Plan, usi
     Ok((plan, stated.sessions))
 }
 
-/// The bytes the pools of `counts` take with the library's context at their head, in `out` (zero
-/// on every error): what memory a program hands `zext_object_pool_place`. With the event log (`event-ring`) or the clock registry
+/// The bytes the pools of `counts` take with the library's context at their head, wherever the memory
+/// starts, in `out` (zero on every error): what memory a program hands `zext_object_pool_place`.
+/// With the event log (`event-ring`) or the clock registry
 /// (`clock-source`) the region holds, after the pools, the slots of the process's event log and the
 /// places of its registry as many as the process's runtime limits lend them now
 /// (`EVENT_RING_SLOTS`, `CLOCK_SOURCES`, which `zext_runtime_limits_apply_document` states before
@@ -466,7 +467,13 @@ pub unsafe extern "C" fn zext_object_pool_storage_size(
         }
         *out = 0;
         let region = |(plan, _): (Plan, usize)| {
-            process_pool::region_bytes(&plan, process_pool::Tail::held()).map_err(code_of)
+            let bytes = process_pool::region_bytes(&plan, process_pool::Tail::held());
+            let laid = bytes.map(|bytes| Layout::from_size_align(bytes, process_pool::SLOT_ALIGN));
+            match laid {
+                Ok(Ok(laid)) => Ok(Lent::told(laid)),
+                Ok(Err(_)) => Err(Z_ERR_SYSTEM_OUT_OF_MEMORY),
+                Err(unplanned) => Err(code_of(unplanned)),
+            }
         };
         match planned(counts).and_then(region) {
             Ok(bytes) => {
@@ -495,11 +502,11 @@ pub unsafe extern "C" fn zext_object_pool_reserve(
     })
 }
 
-/// Reserve the pools of `counts` over the `len` bytes the program hands over at `base`, which
-/// the library uses until `zext_object_pool_release` and the program must not touch meanwhile.
+/// Reserve the pools of `counts` over the `len` bytes the program hands over at `base`, any address,
+/// which the library uses until `zext_object_pool_release` and the program must not touch meanwhile.
 /// `Z_OK`; `Z_ERR_NULL` for a NULL argument; `_Z_ERR_CONFIG_INVALID_VALUE` for counts that make
-/// no pool; `Z_EINVAL` for a `base` not aligned to 16 bytes, when pools are reserved already, or
-/// for a `struct_size` short of the counts up to `encodings`;
+/// no pool; `Z_EINVAL` when pools are reserved already, or for a `struct_size` short of the counts
+/// up to `encodings`;
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a `len` under what `zext_object_pool_storage_size` answers. A
 /// refused call writes nothing at `base`.
 #[cfg(feature = "object-pool-region")]
@@ -517,15 +524,11 @@ pub unsafe extern "C" fn zext_object_pool_place(
             Ok(planned) => planned,
             Err(code) => return code,
         };
-        // More bytes than the address space holds fit in no memory.
-        let bytes = process_pool::region_bytes(&plan, process_pool::Tail::held());
-        match lent.fits(process_pool::SLOT_ALIGN, bytes.unwrap_or(usize::MAX)) {
-            Ok(()) => {}
-            Err(Unfit::Misaligned) => return Z_EINVAL,
-            Err(Unfit::Short) => return Z_ERR_SYSTEM_OUT_OF_MEMORY,
-        }
-        let base = lent.span().cast();
-        // SAFETY: the program hands the `len` bytes over, aligned, for the region alone.
+        let Some(region) = lent.aligned(process_pool::SLOT_ALIGN) else {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        };
+        let (base, len) = (region.span().cast(), region.span().len());
+        // SAFETY: the program hands the bytes over, aligned here, for the region alone.
         process_pool::place(base, len, &plan, sessions).map_or_else(refused_code, |()| Z_OK)
     })
 }
