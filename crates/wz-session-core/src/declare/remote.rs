@@ -3117,6 +3117,18 @@ impl RowSaid {
 
     /// The same token, marked unheard as a group was asked for its members' tokens on keys of which one
     /// meets its own (`asked`) or none does. One told gone carries no mark.
+    #[cfg(any(
+        test,
+        all(
+            feature = "session-multicast",
+            feature = "alloc",
+            feature = "codec-declare",
+            feature = "codec-frame",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        )
+    ))]
     fn asked_for(self, asked: bool) -> Self {
         if self.is_gone() {
             return self;
