@@ -25000,12 +25000,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Answers the word the row is named by and where its key is lent, at one address while the
     /// row stands. Refused, a listener's ask stays in the caller's place, which lets its callback
     /// go past the session's lock.
-    // Out of line: the declarations of every door and every kind are this one call.
-    #[inline(never)]
+    #[inline]
     pub fn declare_row<'k>(
         &self,
         key: &'k str,
         stated: KeyStated,
+        links: EntityLinks,
+        entity: RowAsk<'k, '_, BuiltCallback<Abi>>,
+    ) -> Result<
+        (
+            EntityRow,
+            NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
+        ),
+        DeclareRefusal,
+    > {
+        self.declare_row_ruled(key, stated, None, links, entity)
+    }
+
+    /// [`Self::declare_row`], the key's statement read by the session's `entity-key-declaration` for
+    /// an entity of the kind `ruled` (`KeyStated::ruled`), under the hold that declares it.
+    // Out of line: the declarations of every door and every kind are this one call.
+    #[inline(never)]
+    fn declare_row_ruled<'k>(
+        &self,
+        key: &'k str,
+        // As the caller states it, which is what a refusal before the hold is told by: only a caller
+        // that reads a refusal at the key and at the entity alike has the policy rule it.
+        stated: KeyStated,
+        ruled: Option<ListenerKind>,
         // The links the entity is limited to: its row keeps them, and only the faces they admit
         // are told it, and no group but where they reach the groups (`link_sets`). The key its own
         // declaration names is declared on them, the row made of them once, with the rule they are
@@ -25077,6 +25099,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 cold_path();
                 return Err(DeclareRefusal::Unlinked);
             }
+            let by_policy;
+            let stated = match ruled {
+                None => stated,
+                Some(kind) => {
+                    by_policy = stated.ruled(core.engine.policy.entity_key_declaration(), kind);
+                    &by_policy
+                }
+            };
             // What the row's making reads of the session, read before the tables are taken.
             let exposed = exposed_by(&core.engine.policy);
             // The aggregate the entity stands on, whose declaration is told for it, as the
@@ -30209,17 +30239,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         retraction: Option<RetractionKey>,
         order: wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback<Abi>>,
     ) -> Result<Declared<EntityRow>, Declined> {
-        // The policy is fixed for the session's life, so it is read under a hold of its own; a
-        // closed session refuses the declaration below whatever its key is stated as.
-        let keys = self.live().map_or_else(Default::default, |core| {
-            core.0.engine.policy.entity_key_declaration()
-        });
-        let stated = KeyStated::ruled(keys, order.kind(), wire.declared(), retraction.is_some());
+        let stated = KeyStated::on_callers(wire.declared(), retraction.is_some());
+        let kind = order.kind();
         // A kind this build keeps no row of leaves the place empty, which the tables refuse.
         let mut place = built_ask::<Abi>(order);
-        self.declare_row(keyexpr, stated, links, RowAsk::Listener(&mut place))
-            .map(|(id, _)| Declared { id })
-            .map_err(declined)
+        self.declare_row_ruled(
+            keyexpr,
+            stated,
+            Some(kind),
+            links,
+            RowAsk::Listener(&mut place),
+        )
+        .map(|(id, _)| Declared { id })
+        .map_err(declined)
     }
 
     /// The session's [`SessionApi::filter_key_loan`].
