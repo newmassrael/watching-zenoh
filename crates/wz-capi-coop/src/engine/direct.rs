@@ -117,9 +117,11 @@ use wz_runtime_coop::faces::PortsFound;
 #[cfg(wz_place_waits)]
 use wz_runtime_coop::faces::SitePlacing;
 #[cfg(any(
+    not(wz_one_lock),
     wz_transmit_hold,
     wz_face_writes,
     feature = "group",
+    feature = "app-transport",
     wz_owes_answers,
     not(any(feature = "listen", wz_send_lock))
 ))]
@@ -562,12 +564,14 @@ fn places_below(left: usize) -> u64 {
     }
 }
 
-pub(super) use row_site::{PlaceKey, RowSite};
 #[allow(
     unused_imports,
     reason = "a form with one thread and no group waits for no place"
 )]
-pub(super) use row_site::{Waiter, Waits};
+pub(super) use row_site::Waiter;
+#[cfg(any(feature = "group", wz_lends_actions))]
+use row_site::Waits;
+pub(super) use row_site::{PlaceKey, RowSite};
 
 #[cfg(feature = "queryable")]
 use wz_session_core::driver_loop::{AskPlace, AskRoom};
@@ -1408,6 +1412,8 @@ fn answer_awaited<
         }
         if awaited & super::group::AWAITS_TELLING != 0 {
             notes.owe_newcomers();
+            #[cfg(feature = "liveliness")]
+            notes.say_tokens_owed(tx);
         }
     }
     // Such a build keeps no rest of an answer.
@@ -2842,20 +2848,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// to its end (`Self::heard_returned`), and the last ask ended at one once none is owed. Behind the JOIN its arrival is
     /// answered with (`Self::answer_arrival`), which the member admits this session by where it
     /// had let go of it too; under the row's send place and then the session's lock, as a member's
-    /// Interest is answered (`Self::answer_member`).
+    /// Interest is answered (`Self::answer_member`). The end of the last ask goes to no member, so it
+    /// is noted under the step's hold, which waits behind no sender.
     // Out of line: a return is never a record's path.
     #[cfg(feature = "group")]
     #[inline(never)]
     fn ask_returned(&mut self) {
-        let Some(take) = self.group.as_ref().map(|group| group.notes.ask_take()) else {
+        #[cfg(feature = "threads")]
+        self.hold();
+        let Some(group) = &self.group else {
             return;
         };
+        if group.notes.end_ask() {
+            return;
+        }
         // Until the JOIN it is owed leaves, the member may take nothing of this session.
-        if let Some(group) = &self.group {
-            if take == super::group::PlaceTake::Read && group.notes.awaits_join() {
-                group.notes.await_join(super::group::AWAITS_OWN_ASK);
-                return;
-            }
+        if group.notes.awaits_join() {
+            group.notes.await_join(super::group::AWAITS_OWN_ASK);
+            return;
         }
         #[cfg(feature = "threads")]
         self.let_go();
@@ -2865,8 +2875,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let at = self.records.face.at();
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
-        let _lent = group.notes.lend_row(
-            take,
+        let _lent = group.notes.read_row(
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(mut held) = session.live() {
@@ -2875,7 +2884,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             }),
         );
         #[cfg(wz_read_leaves)]
-        if !_lent && take == super::group::PlaceTake::Read {
+        if !_lent {
             group.notes.leave_own_ask();
         }
     }
@@ -20235,7 +20244,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // group due again within its tick (`group::GroupPump::due_us`).
         let owes = pump.owes_sends(now_us, most.is_none());
         // Ahead of the place and the lock, so no sender waits for what the system is asked.
-        let laid_again = pump.look_at_interface(now_us);
+        let (met_again, laid_again) = pump.look_at_interface(now_us);
         #[cfg(test)]
         if owes {
             self.takes.group_step_waits.fetch_add(1, Ordering::Relaxed);
@@ -20287,6 +20296,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(feature = "connectivity"))]
         let _ = laid_again;
+        #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+        if met_again {
+            pump.notes().owe_tokens();
+        }
+        #[cfg(not(all(feature = "interest-answer", feature = "liveliness")))]
+        let _ = met_again;
         // SAFETY: in the one-lock form the session's lock is held from here until the first
         // record the step read is handed out or the first wait in the group's receive, and the
         // step lets go of the hold taken with this key before either: its own sends are made, and
