@@ -444,7 +444,6 @@ impl Group {
                     node.before.clear();
                     node.let_go.clear();
                     node.shows = false;
-                    node.kept = [false; 2];
                 }
             }
             Does::Lapse(deaf) => {
