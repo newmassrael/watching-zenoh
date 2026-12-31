@@ -6557,7 +6557,8 @@ mod tests {
     /// asks nothing, a host with no room has the JOIN refused with no row grown, and a row grown
     /// again after the grown ones were let go of asks nothing, the host's room for it kept. Turned
     /// red by a growth that asks no room (`MulticastDispatcher::free_row`), one that asks it for a
-    /// fixed row, or one that asks it again for a row it had room for.
+    /// fixed row, or one that asks it again for a row it had room for. The grown row's member said that
+    /// it goes, as the row stays with one it remembers.
     #[cfg(feature = "alloc")]
     #[test]
     fn a_row_grown_past_the_most_the_table_grew_to_asks_the_host_for_room() {
@@ -6590,6 +6591,7 @@ mod tests {
         assert_eq!(join(&mut d, ZID_B, SRC_B, true), JoinOutcome::Admitted);
         assert_eq!((asked.get(), d.rows()), (2, 2), "the grown row had room");
 
+        assert!(d.close_by_src(SRC_B));
         assert!(d.stop().release());
         assert_eq!(d.rows(), 1, "CONTROL: the grown row was let go of");
         d.renew(config);
@@ -7502,8 +7504,10 @@ mod tests {
 
     /// A table of spare rows admits as many members as it lays rows out for with no cap stated, turns
     /// away and counts the one past them, finds each by the address it sends from, and gives the row of
-    /// one that left to the next. Turned red by a cap that reads the fixed rows alone, or by a member
-    /// admitted without its rows being linked.
+    /// one that left to the next. A row stays past the link for the member it remembers, turns none of the
+    /// next link's away for that, and goes once it remembers none. Turned red by a cap that reads the
+    /// fixed rows alone, by a member admitted without its rows being linked, or by a member kept out of
+    /// a row that remembers another (`MulticastDispatcher::free_row`).
     #[test]
     fn a_table_of_spare_rows_holds_every_row_and_turns_the_next_member_away() {
         use crate::table_growth::SpareTable;
@@ -7537,7 +7541,21 @@ mod tests {
         );
         assert_eq!(d.peer_index_by_src(src(8)), Some(8));
         assert_eq!(d.stop(), RELEASE_LINK);
-        assert_eq!(d.rows(), 0, "no row outlives the link");
+        let rows = usize::from(ROWS);
+        assert_eq!(d.rows(), rows, "each stays for the one it remembers");
+        d.renew(MulticastConfig::new(5_000));
+        assert_eq!(d.create(), OPEN_LINK);
+        assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+        let others = ROWS + 1..=2 * ROWS;
+        for n in others.clone() {
+            assert_eq!(join(&mut d, n), JoinOutcome::Admitted, "member {n}");
+        }
+        assert_eq!((d.active_peers(), d.rows()), (rows, rows));
+        for n in others {
+            assert!(d.close_by_src(src(n)));
+        }
+        assert_eq!(d.stop(), RELEASE_LINK);
+        assert_eq!(d.rows(), 0, "no row outlives the link and its memory");
     }
 
     /// A cap stated past the spare rows is refused by the table's rows, and one of as many holds.
@@ -7626,8 +7644,11 @@ mod tests {
     }
 
     /// A table that grows takes members past its fixed rows up to the stated cap, refuses the one
-    /// past it, reuses a freed grown row under its index, and lets the grown rows go with the
-    /// link.
+    /// past it, and reuses a freed grown row under its index. A grown row outlives the link for the
+    /// member it remembers: other members on each link after hold no more rows than the most that stood
+    /// at once, and the grown rows go with the link that finds them remembering none. Turned red by a
+    /// row grown beside one that remembers another (`MulticastDispatcher::free_row`), or by a release
+    /// that keeps a row that remembers none (`MulticastDispatcher::session_duties`).
     #[cfg(feature = "alloc")]
     #[test]
     fn a_growing_table_admits_past_its_rows_to_the_stated_cap() {
@@ -7667,7 +7688,29 @@ mod tests {
 
         assert_eq!(d.stop(), RELEASE_LINK);
         assert_eq!(d.active_peers(), 0);
-        assert_eq!(d.peers.len(), 1, "the grown rows went with the link");
+        assert_eq!(d.peers.len(), 3, "each stays for the one it remembers");
+        for link in 1..=20u8 {
+            d.renew(MulticastConfig::new(5_000).with_max_sessions(Some(3)));
+            assert_eq!(d.create(), OPEN_LINK);
+            assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+            for n in 0..3u8 {
+                let other = 0x10 + 4 * link + n;
+                assert_eq!(
+                    d.ingest_join([other].into(), member_src(u16::from(other)), sn0(), 0),
+                    JoinOutcome::Admitted,
+                    "member {n} of link {link}"
+                );
+            }
+            assert_eq!(d.peers.len(), 3, "no row past the most that stood");
+            if link == 20 {
+                for n in 0..3 {
+                    let other = 0x10 + 4 * link + n;
+                    assert!(d.close_by_src(member_src(u16::from(other))));
+                }
+            }
+            assert_eq!(d.stop(), RELEASE_LINK);
+        }
+        assert_eq!(d.peers.len(), 1, "the grown rows went with what they held");
     }
 
     /// A table that may grow holds no more than its rows while no cap is stated: it grows only
@@ -10582,8 +10625,8 @@ mod tests {
         }
 
         /// A member let go of at its lease gives its row's buffers back, and a session that ends
-        /// empties every row that holds one, the grown ones with their rows: what the rows held
-        /// may be claimed again once the chains are told (`MemberRejoin::let_go_every`). Turned red
+        /// empties every row that holds one, one that stays for the member it remembers too: what the
+        /// rows held may be claimed again once the chains are told (`MemberRejoin::let_go_every`). Turned red
         /// by a sweep that does not hand the row's buffers (`sweep_one`), by a release that leaves
         /// one in a row (`PeerSlot::leave`), or by a `let_go_every` that leaves one counted.
         #[cfg(feature = "alloc")]
@@ -10610,10 +10653,14 @@ mod tests {
                 "CONTROL: it came back and holds one"
             );
             assert!(d.stop().release());
-            assert_eq!(d.peers.len(), 1, "the grown row went with the session");
-            assert!(d
-                .member_chains_mut(0)
-                .is_some_and(|bufs| !bufs.holds(true, crate::qos::Priority::DEFAULT)));
+            assert_eq!(d.peers.len(), 2, "each stays for the one it remembers");
+            for row in 0..2 {
+                let bufs = d.member_chains_mut(row);
+                assert!(
+                    bufs.is_some_and(|bufs| !bufs.holds(true, crate::qos::Priority::DEFAULT)),
+                    "row {row}"
+                );
+            }
             chains.let_go_every();
             assert_eq!(claims_left(&chains), 4);
         }
