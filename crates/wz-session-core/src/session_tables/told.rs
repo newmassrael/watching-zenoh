@@ -1455,45 +1455,54 @@ fn after(went: u32) -> u32 {
 /// that order splits into its pass and its slot by a shift.
 const ENTITY_PASS_PLACES: usize = (ENTITY_PLACE_WORDS * 64).next_power_of_two();
 
-/// Where the entities' passes start in the order of every told row: past the key expressions'.
-const ENTITIES_AT: usize = KEYEXPR_PLACE_WORDS * 64;
+/// Where the write filters' places start in the order of every told row: past the key expressions'.
+const FILTERS_AT: usize = KEYEXPR_PLACE_WORDS * 64;
+
+/// Where the entities' passes start in the order of every told row: past the write filters'.
+const ENTITIES_AT: usize = FILTERS_AT + FILTER_PLACE_WORDS * 64;
 
 /// The pass of the key expressions, the first ([`told_pass`]).
 const KEYEXPRS_PASS: usize = 0;
 
-/// The pass of the write filters, the last, past the four of the one table of entities
+/// The pass of the write filters, the second ([`told_pass`]).
+const FILTERS_PASS: usize = 1;
+
+/// The pass of the liveliness subscribers, the first of the four of the one table of entities
 /// ([`told_pass`]).
-const FILTERS_PASS: usize = 5;
+const ENTITIES_PASS: usize = 2;
+
+/// The pass of the tokens, the last ([`told_pass`]).
+const TOKENS_PASS: usize = 5;
 
 /// The first place of `pass` in the order of every told row.
 const fn pass_starts(pass: usize) -> usize {
-    match pass.checked_sub(1) {
-        None => 0,
+    match pass.checked_sub(ENTITIES_PASS) {
+        None if pass == KEYEXPRS_PASS => 0,
+        None => FILTERS_AT,
         Some(before) => ENTITIES_AT.saturating_add(before.saturating_mul(ENTITY_PASS_PLACES)),
     }
 }
 
 /// The pass of the walk of every told row in which a face is told a row of `table`: the key
-/// expressions, then the one table of entities one kind to a pass, then the write filters. Of the
-/// entities, every subscriber, then every queryable, then every token, as zenoh-pico pushes its
-/// declarations to a new peer (`vendor/zenoh-pico/src/session/interest.c` @
-/// `_Z_RETURN_IF_ERR(_z_interest_send_decl_queryable(zn, 0, peer, NULL));`) and answers an
-/// Interest (`vendor/zenoh-pico/src/session/interest.c` @
-/// `ret = _z_interest_send_decl_queryable(zn, id, NULL, restr_key_opt);`), so the kinds reach
-/// the wire in that order whatever order they were declared in. A liveliness subscriber's ask
-/// follows them, as the Interests the write filters hold follow every declaration. `None` for a
-/// table no row of which is told.
+/// expressions, which every other may name, then what the session asks its peer, then what it
+/// offers it. The asks are the write filters' Interests and the liveliness subscribers', and the
+/// offers every subscriber, then every queryable, then every token: the order zenoh tells a new
+/// face in (`zenoh/src/net/routing/hat/client/mod.rs` @
+/// `self.repropagate_interests(ctx.reborrow(), &other_hats);`). The asks go first since a peer sends
+/// to a subscriber as soon as it reads it: one that asked for the peer's tokens before it hears of
+/// a publisher that came again before what that publisher puts. A group is told the asks last
+/// ([`ToldPasses::OFFERS`]). `None` for a table no row of which is told.
 const fn told_pass(table: DeclaredTable) -> Option<usize> {
     match table {
         DeclaredTable::Keyexprs => Some(KEYEXPRS_PASS),
-        DeclaredTable::Subscribers => Some(1),
+        DeclaredTable::Interests => Some(FILTERS_PASS),
+        DeclaredTable::LivelinessSubscribers => Some(ENTITIES_PASS),
+        DeclaredTable::Subscribers => Some(3),
         // An aggregate's row is told as a subscriber on the aggregate.
         #[cfg(feature = "declaration-aggregation")]
-        DeclaredTable::Aggregates => Some(1),
-        DeclaredTable::Queryables => Some(2),
-        DeclaredTable::Tokens => Some(3),
-        DeclaredTable::LivelinessSubscribers => Some(4),
-        DeclaredTable::Interests => Some(FILTERS_PASS),
+        DeclaredTable::Aggregates => Some(3),
+        DeclaredTable::Queryables => Some(4),
+        DeclaredTable::Tokens => Some(TOKENS_PASS),
         DeclaredTable::MatchingListeners => None,
     }
 }
@@ -1509,7 +1518,17 @@ impl ToldPasses {
     pub const NONE: Self = Self(0);
 
     /// Every table: what a face that came up is told.
-    pub const EVERY: Self = Self((1 << (FILTERS_PASS + 1)) - 1);
+    pub const EVERY: Self = Self((1 << (TOKENS_PASS + 1)) - 1);
+
+    /// What the session offers its peers, with the key expressions it names: every table but those
+    /// of its asks ([`Self::TOKEN_ASKS`], [`Self::FILTER_ASKS`]).
+    pub const OFFERS: Self = Self(Self::EVERY.0 & !(Self::TOKEN_ASKS.0 | Self::FILTER_ASKS.0));
+
+    /// The liveliness subscribers, each an ask for the peers' tokens.
+    pub const TOKEN_ASKS: Self = Self(1 << ENTITIES_PASS);
+
+    /// The write filters, each an ask for the peers' subscribers or queryables.
+    pub const FILTER_ASKS: Self = Self(1 << FILTERS_PASS);
 
     /// These, and `table` where `read`. An aggregate is read with the subscribers, as it is told
     /// among them.
@@ -1956,7 +1975,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// another; the retractions in the order the rows went, so an entity's goes before that of the
     /// key expression its key was named by, which its going let go of; then the declarations in
     /// the replay's order, the key expressions first, since an entity or an Interest may name one,
-    /// then the entities, then the write filters' Interests. A retraction is owed where a row the
+    /// then the write filters' Interests, then the entities. A retraction is owed where a row the
     /// face was told went; a declaration where its row stands, is told to the face
     /// ([`ToldFace::hears`]) and the face was not told it. What it tells the face, in the caller's form of it ([`OwedAs`]), is
     /// written into `said`, the writer's own place for it, where it is made, as `telling` says
@@ -2110,8 +2129,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The first row of the tables `read` at or after place `from` that stands, that `reaches`
     /// those it is told to and is `wanted`, what its declaration tells written into `said`, `from`
     /// moved past it. The places
-    /// are the key expressions' first, since an entity or an Interest may name one, then the
-    /// entities', one kind to a pass (`told_pass`), then the write filters': the one walk of
+    /// are the key expressions' first, since an entity or an Interest may name one, then the write
+    /// filters', then the entities', one kind to a pass (`told_pass`): the one walk of
     /// what a peer is told of the rows that stand, a face's replay and an Interest's answer alike,
     /// whether it is told each again or the one that was declared, as `telling` says. `None` past
     /// the last, with `said` emptied.
@@ -2124,20 +2143,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         wanted: impl Fn(ToldTable, RawHandle) -> bool,
         said: &mut Option<X>,
     ) -> Option<DeclaredRow> {
-        const ENTITIES: usize = ENTITIES_AT;
-        const FILTERS: usize = pass_starts(FILTERS_PASS);
         loop {
             *said = None;
-            let row = if *from < ENTITIES {
+            let row = if *from < FILTERS_AT {
                 if !read.reads(KEYEXPRS_PASS) {
-                    *from = ENTITIES;
+                    *from = FILTERS_AT;
                     continue;
                 }
                 let Some(found) = self
                     .keyexprs
                     .next_headed_from_in(self.keyexprs_lend(), from)
                 else {
-                    *from = ENTITIES;
+                    *from = FILTERS_AT;
                     continue;
                 };
                 let (handle, row) = super::KeyexprRow::of(found);
@@ -2145,11 +2162,31 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     continue;
                 }
                 DeclaredRow::of(handle)
-            } else if *from < FILTERS {
-                let into = from.saturating_sub(ENTITIES);
-                let before = into.checked_div(ENTITY_PASS_PLACES).unwrap_or(FILTERS_PASS);
-                let first = ENTITIES.saturating_add(before.saturating_mul(ENTITY_PASS_PLACES));
-                let pass = before.saturating_add(1);
+            } else if *from < ENTITIES_AT {
+                let mut at = from.saturating_sub(FILTERS_AT);
+                let filters = match read.reads(FILTERS_PASS) {
+                    true => self.kept_write_filters(),
+                    false => None,
+                };
+                let Some((handle, row)) = filters.and_then(|rows| rows.next_from(&mut at)) else {
+                    *from = ENTITIES_AT;
+                    continue;
+                };
+                *from = FILTERS_AT.saturating_add(at);
+                if !row.told_links().is_some_and(|links| reaches(links.into()))
+                    || !wanted(ToldTable::Filters, handle.erase())
+                {
+                    continue;
+                }
+                DeclaredRow::of(handle)
+            } else {
+                let into = from.saturating_sub(ENTITIES_AT);
+                let before = into.checked_div(ENTITY_PASS_PLACES).unwrap_or(TOKENS_PASS);
+                let first = ENTITIES_AT.saturating_add(before.saturating_mul(ENTITY_PASS_PLACES));
+                let pass = before.saturating_add(ENTITIES_PASS);
+                if pass > TOKENS_PASS {
+                    return None;
+                }
                 if !read.reads(pass) {
                     *from = first.saturating_add(ENTITY_PASS_PLACES);
                     continue;
@@ -2171,19 +2208,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     table,
                     row: handle.to_bits(),
                 }
-            } else {
-                if !read.reads(FILTERS_PASS) {
-                    return None;
-                }
-                let mut at = from.saturating_sub(FILTERS);
-                let (handle, row) = self.kept_write_filters()?.next_from(&mut at)?;
-                *from = FILTERS.saturating_add(at);
-                if !row.told_links().is_some_and(|links| reaches(links.into()))
-                    || !wanted(ToldTable::Filters, handle.erase())
-                {
-                    continue;
-                }
-                DeclaredRow::of(handle)
             };
             self.say_declared(row, telling, said);
             if said.is_some() {
