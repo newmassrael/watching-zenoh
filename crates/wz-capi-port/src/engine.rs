@@ -1158,7 +1158,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// have found: a machine that asked the nodes reached as it was declared asks each of these
     /// too, once, and none that comes later. With [`Comers::Later`] a node that comes once the opening
     /// is over is one of them, for a machine whose get ran out of its time: one may always come. A
-    /// machine whose get a node was not asked by ([`crate::GetOutcome::Unasked`]) asks of
+    /// machine whose get a node was not asked by ([`crate::GetOutcome::UNASKED`]) asks of
     /// [`Comers::Roomed`]. Read and noted at one instant. The provided answer is that none comes, for an
     /// engine that holds no machine.
     fn node_after(&self, since: u32, of: Comers) -> NextNode {

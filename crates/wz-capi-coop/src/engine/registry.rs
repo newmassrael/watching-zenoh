@@ -145,15 +145,13 @@ pub(super) const DIAL_FACE: FaceId = 1 << 62;
 pub(super) const LEG_PLACES: usize = FACE_SETS;
 
 /// The places of a get's column: each place of the face table and, where the session answers its
-/// own gets, the session itself ([`LOCAL_PLACE`]), in the router role, the router, in a build whose
-/// subscribers' columns ask again, the links that had no room ([`ROOM_PLACE`]), and, in a build
+/// own gets, the session itself ([`LOCAL_PLACE`]), in the router role, the router, and, in a build
 /// that joins groups or whose request waits for its links' room, the get's own issue
 /// ([`ISSUE_PLACE`]).
 #[cfg(feature = "query")]
 pub(super) const LEG_FACES: usize = LEG_PLACES
     + cfg!(any(feature = "local-queryable", wz_own_snapshot)) as usize
     + cfg!(feature = "router") as usize
-    + cfg!(wz_asks_again) as usize
     + cfg!(any(feature = "group", wz_issue_waits)) as usize;
 
 /// The place of a get's leg on the router the engine owns (`router`): one past the session's own,
@@ -169,12 +167,6 @@ pub(super) const ROUTER_PLACE: usize =
 /// alone. The last place of the column, which no face takes, so no loss ends the leg.
 #[cfg(all(feature = "query", any(feature = "group", wz_issue_waits)))]
 pub(super) const ISSUE_PLACE: usize = LEG_FACES - 1;
-
-/// The place of the leg a column's get is owed by the links that had no room for it, until one of
-/// them has some or is lost (`unasked`): before the issue's own, which no face takes.
-#[cfg(wz_asks_again)]
-pub(super) const ROOM_PLACE: usize =
-    LEG_FACES - 1 - cfg!(any(feature = "group", wz_issue_waits)) as usize;
 
 /// The place of a get's leg on the session itself in the get's column, a query's on its own
 /// queryables and a snapshot's on its own tokens: one past every place of the face table, which no
@@ -5492,12 +5484,6 @@ mod leg_tests {
             Some(1),
             "the router the engine owns"
         );
-        #[cfg(wz_asks_again)]
-        assert_eq!(
-            owed.owe(ROOM_PLACE, LegOwes::Final),
-            Some(1),
-            "the links that had no room"
-        );
         #[cfg(any(feature = "group", wz_issue_waits))]
         assert_eq!(
             owed.owe(ISSUE_PLACE, LegOwes::Final),
@@ -5507,7 +5493,6 @@ mod leg_tests {
         let past = LEG_PLACES
             + usize::from(cfg!(any(feature = "local-queryable", wz_own_snapshot)))
             + usize::from(cfg!(feature = "router"))
-            + usize::from(cfg!(wz_asks_again))
             + usize::from(cfg!(any(feature = "group", wz_issue_waits)));
         assert!(
             past >= LEG_FACES && !owed.owes(past),

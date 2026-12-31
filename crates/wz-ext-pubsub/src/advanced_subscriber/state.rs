@@ -58,7 +58,7 @@ use crate::sync::Mutex;
 #[cfg(feature = "advanced-recovery")]
 pub use wz_capi_port::column::{Job, JobOut};
 #[cfg(feature = "engine-host")]
-use wz_capi_port::GetOutcome;
+use wz_capi_port::{GetOutcome, ShortOf};
 #[cfg(all(
     feature = "advanced-recovery",
     any(
@@ -869,7 +869,7 @@ impl Attempt {
 
     /// A get of the need ended as `end` says with `out` of it counted, itself among them: how many
     /// are to be counted as the machine takes the end, `None` where the others out still answer for
-    /// it. An answer that may have a hole ([`GetOutcome::Holed`]) leaves the need to them, but where it
+    /// it. An answer that may have a hole ([`GetOutcome::HOLED`]) leaves the need to them, but where it
     /// is asked for again ([`State::takes_end`]).
     fn ended(&mut self, out: usize, end: GetOutcome) -> Option<usize> {
         if self.0 & Self::ANY == 0 {
@@ -6052,16 +6052,18 @@ impl State {
     /// every publisher is out for as long as one node of them all is not heard to the end.
     #[cfg(feature = "engine-host")]
     pub(super) fn takes_end(&mut self, of: Option<SourceTag>, need: u8, end: GetOutcome) -> bool {
+        // What one out of its time left is its second's, a hole of it among that.
+        let short = end.short();
+        let holed = short.has(ShortOf::HOLED) && !short.has(ShortOf::TIMED_OUT);
         let Some(tag) = of else {
             if self.every_attempt.need() != need {
                 return false;
             }
             #[cfg(feature = "advanced-history")]
             self.note_ends(None, end);
-            let end = end.holed();
             let debt = usize::from(self.marks.has(Self::HISTORY_OWED));
             let out = self.global_pending_queries.saturating_sub(debt);
-            let left = end == GetOutcome::Holed && self.every_attempt.step() != 0;
+            let left = holed && self.every_attempt.step() != 0;
             let takes = if left {
                 self.every_attempt.left_by_the_others();
                 Some(1)
@@ -6080,7 +6082,6 @@ impl State {
         if (self.sources.tagged_mut(tag)).is_some_and(|(_, state)| state.attempt.need() == need) {
             self.note_ends(of, end);
         }
-        let end = end.holed();
         let Some((source, state)) = self.sources.tagged_mut(tag) else {
             return true;
         };
@@ -6088,12 +6089,17 @@ impl State {
         if state.attempt.need() != need {
             return false;
         }
-        if watched && matches!(end, GetOutcome::Answered | GetOutcome::Holed) {
+        if watched
+            && matches!(
+                end,
+                GetOutcome::Answered | GetOutcome::HOLED | GetOutcome::HOLED_EARLIER
+            )
+        {
             state.marks.set(SourceState::GOES_ON, true);
         }
         let out = usize::from(state.pending_queries);
         // What it left is asked for at once, but for a hole the get beside it may fill.
-        let left = end == GetOutcome::Holed
+        let left = holed
             && state.attempt.step() != 0
             && (!is_numbered || !state.delivers() || state.went.has(SourceState::BRINGS));
         let takes = if left {
@@ -6277,7 +6283,7 @@ impl State {
             (Self::OWN_LOSS, SourceState::OWN_SPEAKS)
         };
         let heard = !self.losses.take(loss)
-            && matches!(end, GetOutcome::Answered | GetOutcome::HoledEarlier)
+            && matches!(end, GetOutcome::Answered | GetOutcome::HOLED_EARLIER)
             && (!every || self.every_out() <= 1);
         let mut slot = 0;
         while let Some((tag, _, state)) = self.sources.next_held(&mut slot) {
@@ -6343,7 +6349,7 @@ impl State {
     }
 
     /// A get of a history ended whose answer may lack a sample no number tells
-    /// ([`GetOutcome::Holed`]), of the source `of` names or of every publisher's for none: whether the
+    /// ([`GetOutcome::HOLED`]), of the source `of` names or of every publisher's for none: whether the
     /// history is asked for again, as it is once and then for as long as the answers bring a new sample,
     /// each losing others of a burst. One that brought none is counted as one that came short. Not for
     /// a hole of a source with numbers, which they tell. The gets of more than one need are given up for
