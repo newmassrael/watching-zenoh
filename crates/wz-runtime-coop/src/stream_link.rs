@@ -14652,17 +14652,19 @@ mod tests {
         }
     }
 
-    /// What a session asks the peer of a link, its bytes, and what it is answered by; `None` in a build that asks nothing, which has none of these to write.
+    /// What a session asks the peer of a link, its bytes, and what it is answered by; `None` in a
+    /// build that asks nothing, which has none of these to write.
     #[cfg(feature = "close-tells-peers")]
     fn question() -> Option<(CloseQuestion, Vec<u8>, CloseAnswer)> {
-        let answer = CloseAnswer::of(&[0xa1; 16])?;
-        let question = CloseQuestion::of(answer, 0);
+        let answer = CloseAnswer::of(&[0xa1; 16]);
+        // Made in the option: where a build asks nothing, neither type has a value.
+        let question = answer.map(|answer| CloseQuestion::of(answer, 0))?;
         let mut room = [0; CloseQuestion::MAX_BYTES];
         let bytes = question
             .write(&mut room)
             .expect("the room holds it")
             .to_vec();
-        Some((question, bytes, answer))
+        Some((question, bytes, answer?))
     }
 
     /// [`trying`] of an established session: its close waits, and listens to its peer for a lease.
