@@ -157,6 +157,10 @@ fn request(rid: wz_session_core::wire_id::RequestId) -> NetworkMessage {
     ))
 }
 
+/// How many queries whose `Final`s are owed each hold a row: all but the last, which is left to the
+/// `Final`s of the queries refused from then on.
+const ANSWERED: usize = caps::MAX_PENDING_FINALS - 1;
+
 /// The number of the `nth` of queries numbered so far apart that no row of the table says of two how
 /// they end, so each needs one of its own while its `Final` is owed.
 fn apart(nth: u32) -> wz_session_core::wire_id::RequestId {
@@ -262,7 +266,7 @@ fn a_payload_past_reply_payload_bytes_is_refused_not_truncated() {
 
 #[test]
 fn the_request_past_pending_finals_never_reaches_a_queryable_and_is_counted() {
-    let n = caps::MAX_PENDING_FINALS;
+    let n = ANSWERED;
     let (mut reg, seen) = registry(Vec::new());
     // The queryable answers nothing: a writer that takes no reply serves.
     let mut replies = wz_session_core::reply_pass::NoReplyUnderLock;
@@ -344,7 +348,7 @@ fn one_session_with_full_tables_leaves_the_other_sessions_replies_and_finals_alo
     let mut quiet_finals =
         wz_session_core::query_rows::FinalHolds::<wz_session_core::bounded::Static>::new_static();
     written(|pass| {
-        for rid in 1..=(caps::MAX_PENDING_FINALS as u32 + 4) {
+        for rid in 1..=(ANSWERED as u32 + 4) {
             QueryPeer::default().dispatch_messages(
                 &mut reg,
                 &[request(apart(rid))],
@@ -376,7 +380,7 @@ fn one_session_with_full_tables_leaves_the_other_sessions_replies_and_finals_alo
             runs_after_quiet - runs_after_flood
         ),
         (
-            caps::MAX_PENDING_FINALS,
+            ANSWERED,
             4,
             1,
             0,
