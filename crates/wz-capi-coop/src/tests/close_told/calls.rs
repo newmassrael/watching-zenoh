@@ -30,7 +30,7 @@ use super::super::get::{ask, remote_get};
 use super::super::sim::{every_schedule, SetClock, Sim, StandIn, STAND_IN_AT};
 #[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
 use super::super::sim::{host, SESSION_HOST};
-use super::super::{put_by_door, CatchAll, Command, Seen, ROUTER_ZID};
+use super::super::{put_by_door, CatchAll, Command, Seen, Stated, ROUTER_ZID};
 #[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
 use crate::CoopConfig;
 use crate::{CoopLinks, EngineHold, Session};
@@ -330,13 +330,22 @@ trait Act {
     fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, over: Over) -> Self::Out;
 }
 
+/// The config of a session that holds one link and no more: its open lays out what each face it
+/// admits is lent, and writes all of it, so one that admits the build's own number spends a run on
+/// links no scene has.
+fn of_one_link(sim: &Sim) -> Stated {
+    let mut config = sim.config();
+    config.max_faces = 1;
+    config
+}
+
 /// `act` on the scene of a session over `over`.
 fn on_scene<A: Act>(sim: &Sim, over: Over, act: A) -> A::Out {
     #[cfg(feature = "app-transport")]
     if matches!(over, Over::Program | Over::ProgramDatagrams) {
         return program::on_scene(sim, over, act);
     }
-    let config = sim.config();
+    let config = of_one_link(sim);
     #[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
     if matches!(over, Over::TcpListened) {
         let config = config
