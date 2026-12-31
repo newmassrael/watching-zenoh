@@ -737,7 +737,9 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
 
     /// Whether no other row of any token says the key of the peer's token `id`
     /// ([`TokenNews::said_alone`]).
+    // Out of line: a walk of the tokens asks it of each it stands at, on two ways to it.
     #[cfg(feature = "storage-profile")]
+    #[inline(never)]
     pub fn said_alone(self, id: u64) -> bool {
         let (table, keys) = self.parts();
         table

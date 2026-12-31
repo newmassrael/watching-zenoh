@@ -1777,6 +1777,11 @@ session-counts = [
     "wz-capi-coop?/session-counts",
     "wz-ext-pubsub?/history-counts",
 ]
+# `send-wait`: `zext_session_send_wait`, a program's wait until what it had its session send was written
+# to the links' sockets, for a time it states, and what the session lost of it since the program last
+# looked (`src/send_wait.rs`). Off by default, as zenoh-pico has no such call; it reads the counts of
+# `session-counts`, so it names it.
+send-wait = ["session-counts", "wz-capi-coop?/send-wait"]
 # `session-state`: `zext_session_get_state`, where a session is in its life (prepared, starting,
 # open, closing, closed) and whether it still owes its program a get's end or a query's Final,
 # read with no callback, and `zext_close`'s `ZEXT_CLOSE_STAY_CLOSING` (with `open-declared`),
@@ -2167,6 +2172,7 @@ pinning-lock = [
     "query-request-id",
     "entity-settings",
     "session-counts",
+    "send-wait",
     "session-state",
     "multicast-transport",
     "multicast-declarations",
@@ -2369,6 +2375,11 @@ pinning-lock = [
 [[test]]
 name = "log_sink"
 required-features = ["log-sink"]
+
+# The pools released beside that log: a process of its own, as whether they can be is the process's.
+[[test]]
+name = "log_sink_pools"
+required-features = ["log-sink", "object-pool"]
 
 # In a simulation of the model checker, whose clock the supervisor reads (`model`).
 [[test]]

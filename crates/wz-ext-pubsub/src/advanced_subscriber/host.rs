@@ -2069,7 +2069,9 @@ fn is_of_own<E: SubscriberHost>(shared: &Shared<E>, on: GetOn<'_>) -> bool {
     E::upgrade(&shared.engine).is_some_and(|engine| {
         let own = engine.session_zid();
         match on {
-            GetOn::Of { source, .. } => source.node() == own.as_slice(),
+            GetOn::Of { source, .. } => {
+                wz_session_core::peer_target::names_node(source.node(), own.as_slice())
+            }
             // A token whose node its key does not say.
             GetOn::History | GetOn::Token(_) | GetOn::Peer(_) => false,
         }
@@ -3563,8 +3565,34 @@ unsafe fn walk_reply<E: SubscriberHost>(shared: &Shared<E>, reply: &ReplyRef<'_>
     let by = 0;
     // SAFETY: the caller's.
     let run = unsafe { step_of(shared, Delivery::of(&sample), Came::Answer(by), now) };
+    #[cfg(feature = "advanced-history")]
+    if let Some(tag) = run.begins() {
+        // SAFETY: the caller's.
+        unsafe { read_caches(shared, tag) };
+    }
     // SAFETY: the caller's.
     unsafe { hand_run(shared, run, Some(Delivery::of(&sample)), now) };
+}
+
+/// Read whether the node of the source `tag` names has one cache alone to answer the history with, as
+/// the first sample of its answer came ([`State::note_alone`]).
+///
+/// # Safety
+/// As [`decide`]'s.
+#[cfg(feature = "advanced-history")]
+#[cold]
+#[inline(never)]
+unsafe fn read_caches<E: SubscriberHost>(shared: &Shared<E>, tag: SourceTag) {
+    let mut key = FixedKey::new();
+    // SAFETY: the caller's.
+    let source = unsafe { decide(shared, |state| state.source_at(tag)) };
+    let alone = source.is_some_and(|source| {
+        let every = get_key(&mut key, shared.contract, shared.base(), GetOn::History);
+        let engine = E::upgrade(&shared.engine);
+        every.is_ok_and(|key| engine.is_some_and(|engine| engine.one_answers(source.node(), key)))
+    });
+    // SAFETY: the caller's.
+    unsafe { decide(shared, |state| state.note_alone(tag, alone)) };
 }
 
 /// `step` with the machine of `shared` borrowed for it alone: no call the program runs is made inside

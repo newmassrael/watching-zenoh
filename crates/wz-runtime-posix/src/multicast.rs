@@ -31,8 +31,6 @@ use core::fmt;
 use core::marker::PhantomData;
 #[cfg(feature = "host-multicast")]
 use core::mem::ManuallyDrop;
-#[cfg(feature = "host-multicast")]
-use core::net::Ipv4Addr;
 use core::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 #[cfg(feature = "host-multicast")]
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -462,8 +460,11 @@ fn hop_limit(cfg: &SocketConfig<'_>) -> Result<Option<u8>, PlanError> {
         .transpose()
 }
 
-/// The widest scope of an IPv6 group (RFC 4291, section 2.7) that is of one interface.
-const LINK_LOCAL_SCOPE: u8 = 2;
+/// Whether an IPv6 group is of a scope no wider than a link's own (RFC 4291, section 2.7), which
+/// is of one interface.
+fn of_one_link(group: Ipv6Addr) -> bool {
+    group.octets()[1] & 0xf <= 2
+}
 
 impl<'a> Plan<'a> {
     /// Resolve `#iface=` and `#join=` against the group's family, the interface first. An
@@ -534,6 +535,25 @@ impl<'a> Plan<'a> {
         }
     }
 
+    /// The plan of a socket that hears the Scouts of `group` on `named`, or on the system's choice.
+    /// A socket bound to an IPv6 group of a link's own scope needs the zone of an interface, so
+    /// with none named it takes the one an unpinned link sends on.
+    #[cfg(feature = "host-multicast")]
+    fn scouting(group: IpAddr, named: Option<MulticastInterface>) -> Self {
+        let iface = match group {
+            IpAddr::V6(own)
+                if cfg!(unix) && of_one_link(own) && named.is_none_or(|on| on.index == 0) =>
+            {
+                interfaces::link_interface(true).ok().flatten()
+            }
+            _ => named,
+        };
+        Self {
+            iface,
+            ..Self::unpinned(group)
+        }
+    }
+
     /// The `multicast-link-requires-iface` rule for a link, read on the plan [`Self::resolve`]
     /// made and before the link takes the host's interface, since the default is the choice
     /// nobody made; before any socket, so a refusal leaves no membership behind.
@@ -553,23 +573,33 @@ impl<'a> Plan<'a> {
     /// so a datagram sent to an address of this host reaches the socket that listens there and never
     /// the link; and the family's wildcard elsewhere, and for a link of several groups, as zenoh's
     /// link binds to read from each (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
-    /// `from multiple multicast groups.`). An IPv6 group of a link's own scope names an interface
-    /// only with its zone, so a link of none binds the wildcard too.
+    /// `from multiple multicast groups.`). A group whose zone the plan does not know is heard on the
+    /// wildcard too.
     fn link_bind_addr(&self, port: u16) -> SocketAddr {
         let binds_a_group = cfg!(any(target_os = "linux", target_os = "android"));
         // An address that is no group is left to the join, which says so.
         if !binds_a_group || !self.joins.is_empty() || !self.group.is_multicast() {
             return self.wildcard(port);
         }
-        match self.group {
-            IpAddr::V6(group) if group.octets()[1] & 0xf <= LINK_LOCAL_SCOPE => {
-                match self.iface.map_or(0, |on| on.index) {
-                    0 => self.wildcard(port),
-                    zone => SocketAddr::V6(SocketAddrV6::new(group, port, 0, zone)),
-                }
+        match self.group_in_its_zone(port) {
+            SocketAddr::V6(group) if of_one_link(*group.ip()) && group.scope_id() == 0 => {
+                self.wildcard(port)
             }
-            _ => self.peer(port),
+            group => group,
         }
+    }
+
+    /// The group as a socket binds it: an IPv6 one of a link's own scope in the zone of the plan's
+    /// interface, by which alone such a group names one, and in none where the plan has no
+    /// interface, which the host refuses to bind.
+    fn group_in_its_zone(&self, port: u16) -> SocketAddr {
+        let mut at = self.peer(port);
+        if let SocketAddr::V6(group) = &mut at {
+            if of_one_link(*group.ip()) {
+                group.set_scope_id(self.iface.map_or(0, |on| on.index));
+            }
+        }
+        at
     }
 
     /// Where a datagram is written: the group itself.
@@ -577,9 +607,10 @@ impl<'a> Plan<'a> {
         SocketAddr::new(self.group, port)
     }
 
-    /// What a scouting socket binds: the group itself where the platform lets a socket be bound
-    /// to one, and the family's wildcard on Windows, which binds no multicast address; a socket so
-    /// bound keeps its group's datagrams by their destinations ([`ScoutGroupSocket`]).
+    /// What a scouting socket binds: its group ([`Self::group_in_its_zone`]) where the platform
+    /// lets a socket be bound to one, and the family's wildcard on Windows, which binds no
+    /// multicast address; a socket so bound keeps its group's datagrams by their destinations
+    /// ([`ScoutGroupSocket`]).
     ///
     /// Upstream's scouting socket binds the IPv4 wildcard on Windows whatever the family
     /// (`zenoh/src/net/runtime/orchestrator.rs` @ `std::net::Ipv4Addr::UNSPECIFIED.into()`), which
@@ -587,7 +618,7 @@ impl<'a> Plan<'a> {
     #[cfg(feature = "host-multicast")]
     fn scout_bind_addr(&self, port: u16) -> SocketAddr {
         if cfg!(unix) {
-            self.peer(port)
+            self.group_in_its_zone(port)
         } else {
             self.wildcard(port)
         }
@@ -1636,30 +1667,31 @@ pub fn bind_scout_group<S: MulticastSocket>(
     group: IpAddr,
     port: u16,
 ) -> Result<ScoutGroupSocket<S>, S::Error> {
-    let plan = Plan::unpinned(group);
+    let plan = Plan::scouting(group, None);
     scout_joined::<S>(&plan, plan.scout_bind_addr(port), None)
 }
 
-/// Where a node that answers Scouts hears its group ([`bind_scout_answer`]), by an IPv4 address
-/// of each interface.
+/// Where a node that answers Scouts hears its group ([`bind_scout_answer`]).
 #[cfg(feature = "host-multicast")]
 #[derive(Debug, Clone, Copy)]
 pub enum AnswerOn<'a> {
     /// The interfaces the config names (`scouting/multicast/interface`): the membership and the
     /// egress on the first, and the group joined on each of the rest beside it. None named is the
     /// system's choice, as an unnamed one is.
-    Named(&'a [Ipv4Addr]),
-    /// Every interface that can carry multicast: the membership on the system's choice, and the
-    /// group joined on each of these beside it.
-    Every(&'a [Ipv4Addr]),
+    Named(&'a [MulticastInterface]),
+    /// Every interface that can carry multicast: the membership on the system's choice, and an
+    /// IPv4 group joined on each of these beside it. An IPv6 one is joined once, as upstream joins
+    /// it.
+    Every(&'a [MulticastInterface]),
 }
 
 /// The socket a node answers the Scouts of `group` on `port` by: bound as a window's group
 /// socket is, joined where `on` says, as zenoh's scouting socket is joined on every interface it
-/// scouts on, the Hellos it sends to the group with `hops` for their hop limit, non-blocking. An
-/// IPv6 group is joined once, on the system's choice of interface. A refused IPv4 membership (an
-/// interface the first already holds, or one gone since it was listed) is passed over, as
-/// upstream's scouting socket goes on past a join it is refused.
+/// scouts on, the Hellos it sends to the group with `hops` for their hop limit, non-blocking. A
+/// membership refused beside the first (an interface the first already holds, or one gone since it
+/// was listed) is passed over, as upstream's scouting socket goes on past a join it is refused. A
+/// socket bound to an IPv6 group of a link's own scope is of one zone, and hears the group on the
+/// first alone.
 #[cfg(feature = "host-multicast")]
 pub fn bind_scout_answer<S: MulticastSocket>(
     group: IpAddr,
@@ -1667,25 +1699,15 @@ pub fn bind_scout_answer<S: MulticastSocket>(
     on: AnswerOn<'_>,
     hops: Option<u8>,
 ) -> Result<ScoutGroupSocket<S>, S::Error> {
-    let plan = Plan::unpinned(group);
-    let (plan, beside) = match (group, on) {
-        (IpAddr::V4(_), AnswerOn::Named([first, rest @ ..])) => (
-            Plan {
-                iface: Some(MulticastInterface::from(*first)),
-                ..plan
-            },
-            rest,
-        ),
-        (_, AnswerOn::Named(_)) => (plan, &[][..]),
-        (_, AnswerOn::Every(all)) => (plan, all),
+    let (named, beside) = match on {
+        AnswerOn::Named([first, rest @ ..]) => (Some(*first), rest),
+        AnswerOn::Every(all) if group.is_ipv4() => (None, all),
+        AnswerOn::Named([]) | AnswerOn::Every(_) => (None, &[][..]),
     };
+    let plan = Plan::scouting(group, named);
     let joined = scout_joined::<S>(&plan, plan.scout_bind_addr(port), hops)?;
-    if let IpAddr::V4(group) = group {
-        for iface in beside {
-            let _ = joined
-                .socket
-                .join_group(IpAddr::V4(group), GroupInterface::V4(*iface));
-        }
+    for iface in beside {
+        let _ = joined.socket.join_group(group, called(*iface));
     }
     Ok(joined)
 }
@@ -2048,6 +2070,8 @@ impl<S: MulticastSocket, L: RxBytes> HostGroupTransport<S, L> {
 impl<S: MulticastSocket, L: RxBytes> Drop for HostGroupReceive<S, L> {
     #[inline(never)]
     fn drop(&mut self) {
+        // Before the joined socket, to which a host may be telling one now.
+        self.notices = None;
         // SAFETY: each is dropped once, here, and nothing reads it after.
         unsafe {
             ManuallyDrop::drop(&mut self.read);
@@ -2153,7 +2177,7 @@ impl<S: MulticastSocket, L: RxBytes> HostGroupReceive<S, L> {
     /// the group is quiet and the host gives notices: how the read goes on, `None` where the wait
     /// ended with no input to read.
     fn waits_for(&mut self, ms: c_int) -> Option<Awaited> {
-        let part = match &self.notices {
+        let part = match self.notices.as_mut().filter(|_| Notices::WAITED_FOR) {
             Some(notices) if self.quiet_us >= QUIET_MS.unsigned_abs() * 1_000 => {
                 let (noticed, input) = notices.wait(ms);
                 self.changed |= noticed;
@@ -2183,12 +2207,15 @@ impl<S: MulticastSocket, L: RxBytes> HostGroupReceive<S, L> {
     }
 
     /// A read that waited for nothing found the joined socket empty. The first after a datagram says
-    /// that its burst is read out, and is asked nothing more; one after it was made for something
-    /// else, as a notice is, whose wait stays ready until it is taken.
+    /// that its burst is read out, and is asked nothing more where a notice keeps the wait ready
+    /// until it is taken; one after it was made for something else, as a notice is.
     fn found_empty(&mut self) {
-        if self.quiet_us == 0 {
-            self.quiet_us = 1;
-        } else if (self.notices.as_ref()).is_some_and(Notices::came) {
+        let read_out = self.quiet_us == 0;
+        self.quiet_us = self.quiet_us.max(1);
+        if Notices::WAITED_FOR && read_out {
+            return;
+        }
+        if self.notices.as_mut().is_some_and(Notices::came) {
             self.changed = true;
         }
     }
@@ -2748,10 +2775,9 @@ wz_runtime_coop::with_heap_link_seams! {
 
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
             let read = self.read.as_ref()?;
-            match &self.notices {
-                Some(notices) => notices.wait_on(),
-                None => read.input_wait(),
-            }
+            (self.notices.as_ref())
+                .and_then(Notices::wait_on)
+                .or_else(|| read.input_wait())
         }
 
         fn interfaces_changed(&self) -> bool {
@@ -2801,8 +2827,9 @@ wz_runtime_coop::with_heap_link_seams! {
 
         // Closing the joined socket is leaving the group: the host drops its memberships with it.
         fn close(&mut self) {
-            *self.read = None;
+            // As the half's drop orders them.
             self.notices = None;
+            *self.read = None;
             self.held = None;
             self.kept = false;
             #[cfg(feature = "group-rx-burst")]
@@ -3017,6 +3044,7 @@ mod tests {
     use super::*;
     use crate::net::{PosixNetError, PosixUdpSocket};
     use core::ffi::c_int;
+    use core::net::Ipv4Addr;
     // The tests open concrete sockets, whose datagram methods are the trait's; the code above
     // reaches them through the `MulticastSocket` bound alone.
     use wz_runtime_coop::udp_link::DatagramSocket;
@@ -4519,7 +4547,7 @@ mod tests {
     /// left on the system's choice of either.
     #[test]
     fn a_scout_answer_leaves_by_its_first_interface_with_its_hop_limit() {
-        let on = [Ipv4Addr::LOCALHOST];
+        let on = [Ipv4Addr::LOCALHOST.into()];
         let answer = |hops| {
             bind_scout_answer::<PosixUdpSocket>(IpAddr::V4(GROUP), 0, AnswerOn::Named(&on), hops)
                 .expect("an answer socket on the loopback")
@@ -4896,14 +4924,14 @@ mod tests {
             assert!(PlanError::UnsizedStack.lasts());
         }
 
-        /// A node hears the Scouts of an IPv4 group on each interface its config names, the first of
-        /// them the one its socket leaves by, and on every interface of the host beside the system's
-        /// choice where it names none, a membership refused on one costing the others nothing. An
-        /// IPv6 group is joined once, on the system's choice, whatever the config names, as upstream
-        /// joins it. Turned red by an answer socket that joins on its first interface alone, stops at
-        /// a refused one, or joins an IPv6 group by the addresses of an IPv4 one.
+        /// A node hears the Scouts of a group on each interface its config names, the first of them
+        /// the one its socket leaves by, a membership refused on one costing the others nothing.
+        /// Where the config names none, an IPv4 group is joined on every interface of the host beside
+        /// the system's choice, and an IPv6 one on the system's choice alone, as upstream joins it.
+        /// Turned red by an answer socket that joins on its first interface alone, stops at a refused
+        /// one, or leaves an IPv6 group to the system where the config names an interface.
         #[test]
-        fn a_scout_answer_is_heard_on_each_interface_and_an_ipv6_group_on_the_systems() {
+        fn a_scout_answer_is_heard_on_each_interface_the_config_names() {
             let (first, second) = (Ipv4Addr::new(192, 0, 2, 7), Ipv4Addr::new(198, 51, 100, 9));
             let heard = |group: IpAddr, on: AnswerOn<'_>| {
                 let socket = bind_scout_answer::<NoHost>(group, 7446, on, None)
@@ -4917,8 +4945,9 @@ mod tests {
                     .collect()
             };
             let named = [first, NoHost::GONE, second];
+            let on = named.map(MulticastInterface::from);
             assert_eq!(
-                heard(IpAddr::V4(GROUP), AnswerOn::Named(&named)),
+                heard(IpAddr::V4(GROUP), AnswerOn::Named(&on)),
                 (v4(&named), Some(GroupInterface::V4(first)))
             );
             assert_eq!(
@@ -4926,15 +4955,29 @@ mod tests {
                 (v4(&[Ipv4Addr::UNSPECIFIED]), None),
                 "a text that names no IPv4 interface leaves the choice to the system"
             );
+            let every = [first, second].map(MulticastInterface::from);
             assert_eq!(
-                heard(IpAddr::V4(GROUP), AnswerOn::Every(&[first, second])),
+                heard(IpAddr::V4(GROUP), AnswerOn::Every(&every)),
                 (v4(&[Ipv4Addr::UNSPECIFIED, first, second]), None)
             );
-            for on in [AnswerOn::Named(&[first]), AnswerOn::Every(&[first])] {
+            let v6 = |on: &[u32]| -> Vec<(IpAddr, GroupInterface)> {
+                on.iter()
+                    .map(|on| (IpAddr::V6(GROUP_V6), GroupInterface::Index(*on)))
+                    .collect()
+            };
+            let on = [4, 7].map(|index| MulticastInterface {
+                index,
+                address: IpAddr::V6(Ipv6Addr::LOCALHOST),
+            });
+            assert_eq!(
+                heard(IpAddr::V6(GROUP_V6), AnswerOn::Named(&on)),
+                (v6(&[4, 7]), Some(GroupInterface::Index(4)))
+            );
+            for unnamed in [AnswerOn::Named(&[]), AnswerOn::Every(&on)] {
                 assert_eq!(
-                    heard(IpAddr::V6(GROUP_V6), on),
-                    (Vec::from([(IpAddr::V6(GROUP_V6), GroupInterface::Index(0))]), None),
-                    "{on:?}"
+                    heard(IpAddr::V6(GROUP_V6), unnamed),
+                    (v6(&[0]), None),
+                    "{unnamed:?}"
                 );
             }
         }
@@ -5245,6 +5288,42 @@ mod tests {
             bound(v6(0xff02).into(), &[v6(0xff05).into()], on(3)),
             any_v6
         );
+    }
+
+    /// A scouting socket binds its group, one of a link's own scope in the zone of the interface it
+    /// is told or, told none or the system's choice, of the one an unpinned link sends on; a wider group and an IPv4 one keep what they are told. Turned red by a zone left
+    /// out or taken in place of the one told.
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's interfaces, which the interpreter does not have"
+    )]
+    fn a_scouting_socket_binds_its_group_in_the_zone_of_its_interface() {
+        let on = |index| MulticastInterface {
+            index,
+            address: IpAddr::V6(Ipv6Addr::LOCALHOST),
+        };
+        let bound =
+            |group: Ipv6Addr, named| Plan::scouting(IpAddr::V6(group), named).scout_bind_addr(7446);
+        let zoned = |group, zone| SocketAddr::V6(SocketAddrV6::new(group, 7446, 0, zone));
+        let own = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x4321);
+        assert_eq!(bound(own, Some(on(3))), zoned(own, 3));
+        let hosts = interfaces::link_interface(true).ok().flatten();
+        let expected = zoned(own, hosts.map_or(0, |found| found.index));
+        for unnamed in [None, Some(on(0))] {
+            assert_eq!(bound(own, unnamed), expected, "{unnamed:?}");
+        }
+        for told in [None, Some(on(3))] {
+            assert_eq!(bound(GROUP_V6, told), zoned(GROUP_V6, 0), "{told:?}");
+            assert_eq!(Plan::scouting(IpAddr::V6(GROUP_V6), told).iface, told);
+        }
+        let v4 = Plan::scouting(IpAddr::V4(GROUP), None);
+        assert_eq!(
+            v4.scout_bind_addr(7446),
+            SocketAddr::new(GROUP.into(), 7446)
+        );
+        assert_eq!(v4.iface, None);
     }
 
     /// An IPv6 link pinned by the name of an interface joins its group on that interface, by its

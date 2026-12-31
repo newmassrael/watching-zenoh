@@ -1113,14 +1113,15 @@ fn a_key_expression_declaration_names_its_row() {
 }
 
 /// The session a hold of these tests is given back to: it counts the holds that reach it, each the
-/// last of its declaration, which the tables let go of.
+/// last of its declaration, which the tables let go of, and answers each as a link that took no
+/// retraction does, an answer a hold makes of itself for none.
 #[derive(Default)]
 pub(super) struct GivenBack(core::sync::atomic::AtomicUsize);
 
 impl KeyHolds for GivenBack {
-    fn release_keyexpr(&self, _: KeyexprHandle) -> bool {
+    fn release_keyexpr(&self, _: KeyexprHandle) -> crate::declare_refusal::Retraction {
         self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        false
+        crate::declare_refusal::Retraction::Unsent
     }
 
     fn declared_prefix(&self, _: KeyexprHandle, _: &str) -> Option<(ExprId, usize)> {
@@ -1181,8 +1182,13 @@ fn a_hold_kept_across_the_tables_writes<P: crate::bounded::Storage>(
     let held = unsafe { SessionTables::<Calls, P>::row_held(first.at) };
     assert_eq!(held.key(), "demo/held", "the key read at the row's address");
     let session = GivenBack::default();
-    copy.release(&session);
-    hold.release(&session);
+    for held in [copy, hold] {
+        assert_eq!(
+            held.release(&session),
+            crate::declare_refusal::Retraction::Retracted,
+            "a hold that is not the last leaves nothing untold"
+        );
+    }
     assert_eq!(
         session.0.load(core::sync::atomic::Ordering::Relaxed),
         0,
@@ -4448,6 +4454,31 @@ fn a_matching_listener_is_declared_by_where_it_listens() {
     }
 }
 
+/// The listeners declared on one matching filter are one Interest, each told what it counts, and all
+/// go with it, whichever was declared first. Turned red by a filter that goes and leaves a listener
+/// of its own standing, or by a second listener that takes the first's place.
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_matching_filter_takes_every_listener_on_it() {
+    let mut tables = of_build::<Calls>();
+    let filter = tables
+        .declare_matching_filter(Plane::Subscribers, "m", false, true)
+        .expect("room for a matching filter");
+    assert_eq!(filter.interest, Some(filter.handle), "it asks the peers");
+    for callback in [3, 4] {
+        let on = tables
+            .declare_matching(MatchingOn::Filter(filter.handle), callback, &mut None)
+            .expect("room for a listener");
+        assert_eq!(on.interest, None, "its listeners ask nothing more");
+    }
+    let mut gone = Vec::new();
+    let ended = tables.undeclare_write_filter(filter.handle, |_, taken| gone.push(taken));
+    assert!(ended.is_some_and(|ended| ended.interest_final.is_some()));
+    gone.sort();
+    assert_eq!(gone, [Some(3), Some(4)]);
+    assert!(tables.matching_listeners().iter().next().is_none());
+}
+
 /// A write filter declared to count no peer, an entity's that sends to its own session alone, is
 /// opened by nothing the peers declared and asks them nothing, on either plane, and its listener
 /// is told of none; the session's own entity opens it where the build delivers to the entities of
@@ -5720,7 +5751,7 @@ fn a_count_of_abandoned_ids_at_its_end_goes_with_its_link_alone() {
     // The block 0x07xx, counted with the id 7.
     let ids = || (0x0701..=0x07FF).chain([7]);
     for id in ids().take(0xFE) {
-        abandoned.count(LINKS, id, &owed);
+        abandoned.count(LINKS, id, &owed, &[]);
     }
     for id in ids().take(0xFE) {
         assert!(abandoned.holds(LINKS, id.into()), "{id:#x}");
@@ -5728,7 +5759,7 @@ fn a_count_of_abandoned_ids_at_its_end_goes_with_its_link_alone() {
     }
     assert!(!abandoned.holds(LINKS, 7), "CONTROL: counted down to none");
     for id in ids() {
-        abandoned.count(LINKS, id, &owed);
+        abandoned.count(LINKS, id, &owed, &[]);
     }
     for id in ids() {
         abandoned.answered(LINKS, id.into(), 8);

@@ -24,6 +24,7 @@ use alloc::vec::Vec;
 use core::ops::Deref;
 
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
+use wz_session_core::declare_refusal::Retraction;
 use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkTexts};
 use wz_session_core::link_restriction::{EntityLinks, LinkRestriction, LinkSlot};
 use wz_session_core::locality::Locality;
@@ -126,41 +127,6 @@ pub enum ChangeRefusal {
     NotOfKind,
     /// The session had no room for what the change declares to the peers on the entity's behalf.
     NoRoom,
-}
-
-/// What an undeclaration found of the entity it was asked to retract
-/// ([`SessionApi::undeclare_entity`]), which an ABI answers its caller with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Retraction {
-    /// The entity stood, and this undeclaration ended it.
-    Retracted,
-    /// The entity stood and this undeclaration ended it, but the one link of a client's session
-    /// took no retraction of it: refused, ended, or with no room within the wait of a message that
-    /// may not be dropped. Its peer may hold it still, as zenoh-pico's undeclaration whose send
-    /// fails takes the entity out and answers the failure
-    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
-    Unsent,
-    /// A close of the session had ended it, or came before a peer was told that this undeclaration
-    /// did: the call returns as one that ended it does, once its last call has returned and its
-    /// callback has been let go of.
-    Closed,
-    /// The session holds no such entity on an open session: one already retracted, or never
-    /// declared.
-    Unknown,
-}
-
-impl Retraction {
-    /// The answer of an undeclaration that ended the entity (`ended`), or found none of it: on a
-    /// session `closed` says is closed, one a close let go of ([`Self::Closed`]).
-    pub fn found(ended: bool, closed: impl FnOnce() -> bool) -> Self {
-        if ended {
-            Self::Retracted
-        } else if closed() {
-            Self::Closed
-        } else {
-            Self::Unknown
-        }
-    }
 }
 
 /// The periodic jobs a session runs ([`crate::Ticker`]). Apart from [`SessionApi`] for the
@@ -440,6 +406,22 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         filter: FilterId,
         sink: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Matching,
     ) -> Result<EntityRow, Refusal>;
+
+    /// Declare the write filter that counts what [`Self::matching_status`] of `plane`, `keyexpr` and
+    /// `locality` reads, and holds no write back: what an entity whose own filter counts otherwise
+    /// declares its matching listeners on ([`Self::declare_filter_matching_listener`]), so its
+    /// holder keeps this one id for all of them. [`Self::undeclare_write_filter`] ends it and them.
+    /// [`Refusal::NotBuilt`] from an engine with no such filter in this build, which is the
+    /// provided answer.
+    fn declare_matching_filter(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        locality: Locality,
+    ) -> Result<FilterId, Refusal> {
+        let _ = (plane, keyexpr, locality);
+        Err(Refusal::NotBuilt)
+    }
 
     /// Stop the matching listener `id` declared on a key ([`Self::declare_matching_listener`]).
     fn undeclare_matching_listener(&self, id: MatchId);
@@ -1211,6 +1193,16 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// it.
     fn may_declare(&self, node: &[u8], since: u64) -> bool {
         let _ = (node, since);
+        false
+    }
+
+    /// Whether one queryable alone of the node `node` answers a get on `keyexpr`, as that node told this
+    /// session: a link reaches it, it ended its initial declarations and tells each queryable by a
+    /// declaration of its own, and one of those meets `keyexpr`. What it answers is then all its
+    /// answer to the get, in the order that queryable gives it. The provided answer is no, for an
+    /// engine that does not know it: its machine takes any node for one of several.
+    fn one_answers(&self, node: &[u8], keyexpr: &str) -> bool {
+        let _ = (node, keyexpr);
         false
     }
 

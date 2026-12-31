@@ -782,6 +782,77 @@ fn a_step_reports_its_due_from_the_end_of_a_gets_callback() {
     });
 }
 
+/// Gets asked at once whose ends come one after another, or together, end in time for a program that
+/// makes one read after another, by whichever door it reads: each read waits for the next end and no
+/// longer, though the callback of one end lasted past the next's limit. The CONTROL is the first
+/// get, ended at its own limit.
+#[cfg(all(feature = "query", not(feature = "threads")))]
+#[test]
+fn gets_asked_at_once_end_in_time_under_every_read_of_one_thread() {
+    use std::sync::Mutex;
+
+    use super::get::{ask_running, remote_get, settle, Inside};
+
+    const FIRST_MS: u32 = 300;
+    const GETS: u32 = 4;
+    const READS: usize = 256;
+    #[derive(Clone, Copy, Debug)]
+    enum Door {
+        Read,
+        SingleRead,
+        Spin,
+    }
+    for door in [Door::Read, Door::SingleRead, Door::Spin] {
+        for (apart_ms, call_ms) in [(0, 0), (0, 40), (8, 0), (8, 40), (60, 40_u32)] {
+            each_seed(|seed| {
+                let case = format!("{door:?}, {apart_ms} apart, {call_ms} a call, seed {seed:#x}");
+                let sim = Sim::new(seed);
+                let router = sim.stand_in(CatchAll::None);
+                let engine = sim.open(sim.config());
+                settle(&sim, &router, &engine, super::Command::Silence);
+                sim.advance_ms(1);
+                let asked_us = sim.clock().now_us();
+                let ends = Arc::new(Mutex::new(Vec::new()));
+                let mut legs = Vec::new();
+                for get in 0..GETS {
+                    let mut opts = remote_get();
+                    opts.timeout_ms = FIRST_MS + get * apart_ms;
+                    let (clock, ends) = (sim.clock(), ends.clone());
+                    let inside: Inside = Arc::new(move || {
+                        ends.lock().unwrap().push(clock.now_us() - asked_us);
+                        clock.advance_ms(u64::from(call_ms));
+                    });
+                    let (issued, leg) =
+                        ask_running(&engine, "demo/g/silent", &opts, None, Some(inside));
+                    assert_eq!(issued, Ok(1));
+                    legs.push(leg);
+                }
+                sim.spend_idle_waits();
+                for _ in 0..READS {
+                    match door {
+                        Door::Read => assert!(engine.read_took(false).is_ok(), "{case}"),
+                        Door::SingleRead => assert!(engine.read_took(true).is_ok(), "{case}"),
+                        Door::Spin => assert!(engine.spin_once(), "{case}"),
+                    }
+                    if ends.lock().unwrap().len() == legs.len() {
+                        break;
+                    }
+                }
+                // Each end is due at its limit, or as the call of the one before it returns.
+                let mut due = Vec::new();
+                let mut returned_us = 0;
+                for get in 0..GETS {
+                    let limit_us = u64::from(FIRST_MS + get * apart_ms) * 1_000;
+                    let at_us = limit_us.max(returned_us);
+                    due.push(at_us);
+                    returned_us = at_us + u64::from(call_ms) * 1_000;
+                }
+                assert_eq!(*ends.lock().unwrap(), due, "{case}");
+            });
+        }
+    }
+}
+
 /// As above of a sample's callback: a get whose limit passed while it ran is due at once. The CONTROL
 /// is the sample, handed out by that step, and the get, not due before it. Turned red by a look that
 /// is left standing over the step's turns and reported by the clock they began by.

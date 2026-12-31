@@ -18942,6 +18942,10 @@ layer_c2_cargo_clippy() {
     # an item only they use stands unused in no other form.
     _runci_leg windows-slot-clippy -- \
         _c2_cargo clippy -p wz-runtime-posix --all-features --target x86_64-pc-windows-msvc --all-targets --quiet -- -D warnings
+    # The host's sockets on Android, whose C library the `libc` crate declares less of than Linux's.
+    # Layer C1sp builds them where an NDK is alone; a lint links nothing, so it needs none.
+    _runci_leg android-sockets-clippy -- \
+        _c2_cargo clippy -p wz-runtime-posix --all-features --target aarch64-linux-android --all-targets --quiet -- -D warnings
     _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
         --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
         -- -D warnings
@@ -20913,8 +20917,11 @@ _layer_g_target() {
     # so session-unicast no longer needs `target_has_atomic = "ptr"` and
     # cross-compiles on ARMv6-M. This IS the no-alloc M0 session reach the
     # prior rounds deferred; M3/M4/M7/M33 + RISC-V IMAC keep building too.
-    if (cd crates && cargo build -p wz-runtime-coop \
-        --target "$t" --features alloc,wz-session-core/alloc,session-unicast --quiet); then
+    # Its features are a row of scripts/lib/lane_forms.toml, which a landing compiles for thumbv6m too.
+    local _coop_unicast _coop_unicast_read=1
+    _runci_form_of _coop_unicast coop-unicast-image alloc || _coop_unicast_read=0
+    if [[ "$_coop_unicast_read" == 1 ]] && (cd crates && cargo build -p wz-runtime-coop \
+        --target "$t" --features "$_coop_unicast" --quiet); then
         echo "  G.10 session-unicast MCU $t OK"
     else
         echo "  G.10 session-unicast MCU $t FAIL" >&2
@@ -21106,15 +21113,18 @@ _layer_g_target() {
     # portable-atomic: G.12 and G.13 name no keepalive, so a read-modify-write on core's
     # atomics there was red only in the image. A resolution that names no feature is a FAIL,
     # as a build of the crate's defaults would not be the image's.
-    # The row of scripts/lib/lane_forms.toml for the triple is what is built, and cargo's resolution
-    # is held to it, so the row cannot say one list while cargo resolves another.
-    local _pico_core _pico_core_resolved _pico_core_read=1
-    _runci_form_of _pico_core pico-image-session-core "$t" || _pico_core_read=0
+    # The image's row of scripts/lib/lane_forms_derived.toml, one for every triple, is what is built,
+    # and cargo's resolution on this one is held to it. A landing compiles that row for thumbv6m
+    # before main takes it (scripts/lib/land_compiles.py); the other triples are read here alone.
+    local _pico_ask _pico_core _pico_core_resolved _pico_core_read=1
+    _runci_form_of _pico_ask image-selection zephyr-capi-pico || _pico_core_read=0
+    _runci_form_of _pico_core image-session-core zephyr-capi-pico || _pico_core_read=0
     _pico_core_resolved="$(cargo tree --manifest-path deploy/zephyr-capi-pico/rust/Cargo.toml \
-        --target "$t" -i wz-session-core --edges normal --depth 0 --format '{f}' \
+        --target "$t" --no-default-features --features "$_pico_ask" \
+        -i wz-session-core --edges normal --depth 0 --format '{f}' \
         --prefix none 2>/dev/null)" || _pico_core_resolved=""
     _pico_core_resolved="${_pico_core_resolved%%$'\n'*}"
-    if [[ "$_pico_core_read" != 1 ]] || ! _runci_form_holds pico-image-session-core "$t" \
+    if [[ "$_pico_core_read" != 1 ]] || ! _runci_form_holds image-session-core zephyr-capi-pico \
         "$_pico_core_resolved" "cargo's resolution of wz-session-core for deploy/zephyr-capi-pico on $t"; then
         echo "  G.18 pico image session core $t FAIL" >&2
         fail=1
@@ -21150,22 +21160,24 @@ _layer_g_target() {
 # item gated on `alloc` that a slot-profile caller names is red here, where only the kit lane's
 # west build (Layer Qzk, a night run on hosted CI) saw it before. The selection is the one the
 # image's CMake gives cargo under the overlays scripts/kit-lane.sh builds it with
-# (deploy/zephyr-admin-node/CMakeLists.txt and wz_axes.cmake). The row of
-# scripts/lib/lane_forms.toml is what is checked, and cargo's resolution is held to it.
+# (deploy/zephyr-admin-node/CMakeLists.txt and wz_axes.cmake), which the set `image-selection` of
+# scripts/lib/lane_forms.toml holds. The image's row of scripts/lib/lane_forms_derived.toml is what is
+# checked, and cargo's resolution is held to it.
 _layer_g_kit_image_core() {
-    local triple=thumbv7em-none-eabi _kit_core _kit_core_resolved _kit_core_read=1
+    local triple=thumbv7em-none-eabi _kit_ask _kit_core _kit_core_resolved _kit_core_read=1
     if ! grep -qxF "$triple" <<<"$(rustup target list --installed 2>/dev/null)"; then
         _runci_skip environment "  G.19 kit image session core SKIP (rustup target not installed; add: rustup target add $triple)"
         return 0
     fi
-    _runci_form_of _kit_core kit-image-session-core zephyr-client-fixed || _kit_core_read=0
+    _runci_form_of _kit_ask image-selection zephyr-client-fixed || _kit_core_read=0
+    _runci_form_of _kit_core image-session-core zephyr-client-fixed || _kit_core_read=0
     _kit_core_resolved="$(cargo tree --manifest-path deploy/zephyr-admin-node/rust/Cargo.toml \
         --target "$triple" --no-default-features \
-        --features fixed-client,net-zephyr-sockets,single-context,initial-sn-compact,mac-cyt4bf,zeth-driver \
+        --features "$_kit_ask" \
         -i wz-session-core --edges normal --depth 0 --format '{f}' \
         --prefix none 2>/dev/null)" || _kit_core_resolved=""
     _kit_core_resolved="${_kit_core_resolved%%$'\n'*}"
-    if [[ "$_kit_core_read" != 1 ]] || ! _runci_form_holds kit-image-session-core \
+    if [[ "$_kit_core_read" != 1 ]] || ! _runci_form_holds image-session-core \
         zephyr-client-fixed "$_kit_core_resolved" \
         "cargo's resolution of wz-session-core for deploy/zephyr-admin-node as zephyr-client-fixed"; then
         echo "  G.19 kit image session core zephyr-client-fixed FAIL" >&2
@@ -23087,10 +23099,11 @@ PY
     # the test makes in a network of its own. With `connectivity`, whose links say which address
     # each member is known by, and `config-policy` and `listen-in-background`, by which a session
     # opens before its group has a device, and `group-interface-auto`, by which one is left to the
-    # host. Serial, for the devices' names.
+    # host, and `log-sink`, by which a host that gives no notices is seen to be said so once.
+    # Serial, for the devices' names.
     wz_test_args wz-capi-pico group_device_returns
     _runci_leg a-pico-c-abi-session-follows-its-group-s-device -- _runci_guarded_test "M a pico C ABI session follows its group's device" \
-        cargo test -p wz-capi-pico --features connectivity,config-policy,group-interface-auto,link-settings,listen-in-background "${WZ_TEST_ARGS[@]}" \
+        cargo test -p wz-capi-pico --features connectivity,config-policy,group-interface-auto,link-settings,listen-in-background,log-sink "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
     # A scout by a device the host has not, has down, or gives no descriptor to ask by: a link that
     # did not open, its cause in the thread's record (`call-cause`), and not a wrong locator; and one

@@ -11,7 +11,7 @@
 
 use core::ffi::{c_char, c_void};
 
-use wz_capi_port::{HeldKey, KeyAsk, KeyHold, KeyNotHeld, SessionKeys, WireKey};
+use wz_capi_port::{HeldKey, KeyAsk, KeyHold, KeyNotHeld, Retraction, SessionKeys, WireKey};
 use wz_session_core::keyexpr_canon::{
     canon_status, canonize_parts_as, CanonBytes, KeyexprCanonError, KeyexprDialect, PartsForm,
     PartsRefusal,
@@ -30,7 +30,7 @@ use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded};
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION, Z_ERR_NULL,
-    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+    Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::{engine_held, engine_ref, session_handle, z_loaned_session_t, Engine};
 
@@ -162,14 +162,29 @@ pub(crate) unsafe fn wire_key_on(
 /// row's count, or to the session when it is the last, as pico's refcount retracts the
 /// declaration with its last holder
 /// (`vendor/zenoh-pico/src/session/keyexpr.c` @ `void _z_keyexpr_wire_declaration_clear(`). A hold
-/// with no engine went with its session. Whether a retraction it made was taken by no link.
-fn give_back(hold: KeyHold, engine: Option<&Engine>) -> bool {
+/// with no engine went with its session. What a retraction it made came to.
+fn give_back(hold: KeyHold, engine: Option<&Engine>) -> Retraction {
     match engine {
         Some(engine) => hold.release(engine),
         None => {
             hold.outlived_its_session();
-            false
+            Retraction::Retracted
         }
+    }
+}
+
+/// The code a key's undeclaration answers for what its retraction came to. One no link took is
+/// zenoh-pico's failed send (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `ret = _Z_ERR_TRANSPORT_TX_FAILED;`), and one the session's close came before is answered as an
+/// entity's is. On a session whose close was `over` as the call was made there is nothing to
+/// retract, which is `Z_OK` as zenoh-pico's is there (`vendor/zenoh-pico/src/session/keyexpr.c` @
+/// `_z_session_rc_t session_rc = _z_session_weak_upgrade_if_open(&declaration->_session);`), where
+/// an entity's undeclaration is refused; and so is one of a declaration that went before.
+fn undeclare_code(came_to: Retraction, over: bool) -> ZResult {
+    match came_to {
+        Retraction::Unsent => Z_ERR_TRANSPORT_TX_FAILED,
+        Retraction::Closed if !over => Z_ERR_SESSION_CLOSED,
+        Retraction::Closed | Retraction::Retracted | Retraction::Unknown => Z_OK,
     }
 }
 
@@ -573,19 +588,16 @@ impl Drop for DeclaredKeyexpr {
 }
 
 impl DeclaredKeyexpr {
-    /// Let go of the key as its drop does, answering what its undeclaration answers: a retraction no
-    /// link took is zenoh-pico's failed send
-    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
+    /// Let go of the key as its drop does, answering what its undeclaration answers
+    /// ([`undeclare_code`]).
     fn undeclare(self) -> ZResult {
         let mut key = core::mem::ManuallyDrop::new(self);
+        // Read first: a close that ends while the key is let go of is one the call was beside.
+        let over = key.engine.as_deref().is_some_and(Engine::close_is_over);
         // SAFETY: the key is let go of once, here, its own drop never run, and the engine it holds
         // stands until it is dropped below.
-        let unsent = unsafe { key.let_go(key.engine.as_deref()) };
-        let code = if unsent {
-            Z_ERR_TRANSPORT_TX_FAILED
-        } else {
-            Z_OK
-        };
+        let came_to = unsafe { key.let_go(key.engine.as_deref()) };
+        let code = undeclare_code(came_to, over);
         let told = key
             .engine
             .as_deref()
@@ -595,8 +607,8 @@ impl DeclaredKeyexpr {
     }
 
     /// Give back the hold of the declaration and the text the key keeps, to `engine`, the engine
-    /// of the session it was made on, or to no session for a copy of its own. Whether a retraction
-    /// it made was taken by no link.
+    /// of the session it was made on, or to no session for a copy of its own. What a retraction it
+    /// made came to.
     ///
     /// # Safety
     /// Called once, with the key read no more after; `engine` is the engine the key was made on,
@@ -604,11 +616,11 @@ impl DeclaredKeyexpr {
     // Out of line: every drop of a declared key reaches it, and each copy inlined would carry the
     // release of the hold and of the text.
     #[inline(never)]
-    unsafe fn let_go(&self, engine: Option<&Engine>) -> bool {
+    unsafe fn let_go(&self, engine: Option<&Engine>) -> Retraction {
         let at_row = self.reads_its_row();
         // SAFETY: the parts are the hold this key keeps apart, given back here once, and the engine
         // it was taken of stands for the call, held by the caller.
-        let unsent = give_back(
+        let came_to = give_back(
             unsafe { KeyHold::from_parts(self.row, self.row_address()) },
             engine,
         );
@@ -617,7 +629,7 @@ impl DeclaredKeyexpr {
             // it is a copy of its own (`Self::keeping`).
             unsafe { release_text(core::ptr::read(&self.text), engine) }
         }
-        unsent
+        came_to
     }
 }
 
@@ -1185,7 +1197,9 @@ pub(crate) unsafe fn declare_keyexpr_on(
 /// (`strong_count == 1`), because an entity declared on the same key shares
 /// the declaration and still needs it. Here that last-holder rule is the
 /// refcount's own: dropping the key retracts exactly when nothing else holds
-/// the declaration. A null session pointer, which zenoh-pico reads through,
+/// the declaration. A retraction the session's close came before, on another
+/// thread, answers `Z_ERR_SESSION_CLOSED`; one made after the close answers
+/// `Z_OK`, as zenoh-pico's. A null session pointer, which zenoh-pico reads through,
 /// answers `Z_ERR_NULL`.
 #[no_mangle]
 pub unsafe extern "C" fn z_undeclare_keyexpr(
@@ -3382,7 +3396,7 @@ mod arena_key_tests {
                 Z_EINVAL,
                 "a key with no declaration, on a null session"
             );
-            let [mut own, mut kept] = [(); 2].map(|()| {
+            let [mut own, mut late, mut kept] = [(); 3].map(|()| {
                 let mut declared: z_owned_keyexpr_t = core::mem::zeroed();
                 assert_eq!(
                     z_declare_keyexpr(
@@ -3399,6 +3413,18 @@ mod arena_key_tests {
                 Z_OK,
                 "CONTROL: a declared key on its own session"
             );
+            assert_eq!(
+                crate::session::z_close(
+                    crate::session::z_session_loan_mut(&mut session),
+                    core::ptr::null()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&session), z_keyexpr_move(&mut late)),
+                Z_OK,
+                "a declared key once its session's close is over"
+            );
             z_session_drop(z_session_move(&mut session));
             assert_eq!(
                 z_undeclare_keyexpr(z_session_loan(&session), z_keyexpr_move(&mut kept)),
@@ -3407,6 +3433,23 @@ mod arena_key_tests {
             );
             drop(engine);
         }
+    }
+
+    /// A key's undeclaration answers the close it was beside, and not one that was over before it.
+    #[test]
+    fn a_keys_undeclaration_answers_a_close_that_overtook_it_alone() {
+        let answers = |over| {
+            [
+                Retraction::Retracted,
+                Retraction::Unsent,
+                Retraction::Closed,
+                Retraction::Unknown,
+            ]
+            .map(|came_to| undeclare_code(came_to, over))
+        };
+        let beside = [Z_OK, Z_ERR_TRANSPORT_TX_FAILED, Z_ERR_SESSION_CLOSED, Z_OK];
+        assert_eq!(answers(false), beside);
+        assert_eq!(answers(true), [Z_OK, Z_ERR_TRANSPORT_TX_FAILED, Z_OK, Z_OK]);
     }
 
     /// The one word of a program's owned struct past the key's five says that the struct holds a key

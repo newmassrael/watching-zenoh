@@ -570,7 +570,7 @@ fn gets_that_may_be_dropped_count_on_in_their_peers_wait_too() {
 /// A long request its link took the first fragments of is given up with its get: the message after it
 /// waits behind nothing of it. Turned red by a chain the link keeps for a sender that comes back no
 /// more (`RequestLeg::send_on`).
-#[cfg(all(wz_request_waits, wz_owes_answers))]
+#[cfg(wz_request_waits)]
 #[test]
 fn a_long_request_its_get_ended_before_holds_no_message_after_it() {
     each_seed(|seed| {

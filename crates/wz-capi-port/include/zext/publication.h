@@ -5,7 +5,8 @@
  * zext/publication.h -- how a write is made and what it states: segmented
  * sending, the options of a write and of a publisher's declaration (a QoS,
  * links, a bounded retry, a destination, an attachment, a report), a live
- * publisher's settings, a locality's reach and an encoding's parts.
+ * publisher's settings, a locality's reach, an encoding's parts and a wait for
+ * what a session was given to send.
  *
  * Part of zext.h, whose opening comment states the rules every declaration
  * here follows; a program includes zext.h after zenoh-pico.h.
@@ -300,11 +301,17 @@ typedef uint8_t zext_send_outcome_t;
 /* Dropped for congestion: no link that was there had room for it, nor any
  * group. The code is ZEXT_ERR_TRANSPORT_TX_FAILED in a client, in a session the
  * program drives (zext_session_step), and in a peer whose peer-drop-told policy
- * is on. In any other peer it is Z_OK, and the session's own subscribers are
+ * is on. In any other peer it is that code too where no link was there for the
+ * write and a group had no room for it, as zenoh-pico's peer in a group answers.
+ * Where a link was there for it, it is Z_OK, whether a group had no room beside
+ * that link or none was joined, and the session's own subscribers are
  * handed the write: this report, in a build with publication-fallback, and
  * messages_lost_this_life (zext/links.h) on each link tell of the drop there.
  * Before revision @abi-revision(peer-put-past-full-links) every peer's write
- * was answered as under that policy. */
+ * was answered as under that policy. A write that may not be dropped
+ * (Z_CONGESTION_CONTROL_BLOCK) and whose wait for room is spent in a session
+ * whose tx-expiry-keeps-session policy is off answers Z_OK in every mode, as
+ * its link is closed for it: the code tells no drop, and this report does. */
 #define ZEXT_SEND_DROPPED ((zext_send_outcome_t)3)
 /* Refused, as the code says; nothing sent. Where the code says the links took
  * none, link_report tells a lack of room (an entry reads ZEXT_SEND_DROPPED)
@@ -412,7 +419,7 @@ typedef uint8_t zext_send_reason_t;
  * result: the code of a send that came to outcome, as its function answers it
  * for an operation refused for it: Z_OK for _SENT;
  * ZEXT_ERR_TRANSPORT_TX_FAILED for a send no link took, _NO_ROUTE and
- * _DROPPED, though a peer's write whose every link had no room answers Z_OK
+ * _DROPPED, though a peer's write whose every link had no room may answer Z_OK
  * (ZEXT_SEND_DROPPED, above); for _REFUSED, ZEXT_ERR_UNSUPPORTED where the link cannot carry
  * the send out as stated and ZEXT_ERR_GENERIC otherwise (a message too large,
  * the egress gate's, a cause not kept). A peer's get is taken though its link
@@ -977,6 +984,149 @@ zext_publisher_get_capacity(const z_loaned_publisher_t *publisher,
                             zext_publisher_capacity_t *out);
 #endif
 
+/* ================================================ waiting for what was sent
+ *
+ * Waits until everything the session was handed before this call, by any of its
+ * threads and entities (puts, deletes, replies, queries, declarations), got as
+ * far as options->level says, at every receiver it was meant for: the far end
+ * of each link, and each group. So it waits behind another thread's large value
+ * too; it is no wait for one put. What is sent after the call began is not asked
+ * for; where a link keeps it among the rest, the call may wait for some of it
+ * too. A program that never calls it is served as before: no send waits for
+ * more, and none is answered otherwise.
+ *
+ *   zext_send_wait_options_t o = {.struct_size = sizeof o, .timeout_ms = 500};
+ *   zext_send_wait_report_t r = {.struct_size = sizeof r};
+ *   if (zext_session_send_wait(z_loan(session), &o, &r) == Z_OK) {
+ *       // all of it is written, and nothing was lost
+ *   }
+ *   o.messages_lost_seen = r.messages_lost;  // told once, not again
+ *
+ * ZEXT_SEND_WAIT_WRITTEN: the last byte was taken by the link's socket (or by
+ * the program's own transport). It says nothing of the peer.
+ * ZEXT_SEND_WAIT_TAKEN: the program at the receiver took it, its callback back
+ * or the memory lent to it given up. A router there took it itself: what lies
+ * past the router is not told. That the program did its work is not told
+ * either: a query and its answer tell that. In a group the receivers are the
+ * members the session knew as the call began, all of them; one that leaves, or
+ * whose lease ends, is waited for no more. One that listens and never said it
+ * is there is no member, and nothing is told of it.
+ *
+ * TAKEN needs a receiver that tells how far its program read, which one of
+ * another library or of an older revision does not. Where any does not, one
+ * member of a group being enough, the call waits for nothing and answers
+ * ZEXT_ERR_SEND_NOT_TOLD, receivers_not_told saying how many; or, with
+ * where_not_told = ZEXT_SEND_WAIT_NOT_TOLD_WRITTEN, each of those is waited for
+ * as WRITTEN and the others as TAKEN, and receivers_not_told still counts them.
+ * It never answers Z_OK for a level it does not know was reached.
+ *
+ * Z_OK             all of it got there and nothing was lost.
+ * ZEXT_ERR_SEND_LOST
+ *                  some of it, or of what was sent before, was lost since the
+ *                  program last looked: messages_lost is above
+ *                  options->messages_lost_seen, or, for TAKEN,
+ *                  messages_not_taken above options->messages_not_taken_seen.
+ *                  The wait went on to its end all the same: receivers_waiting
+ *                  is 0 where nothing waits any more, and above it where
+ *                  timeout_ms went by first.
+ * ZEXT_ERR_SEND_NOT_YET
+ *                  timeout_ms went by first, and nothing was lost:
+ *                  receivers_waiting receivers still wait for some of it. It
+ *                  stays where it is and may still leave: a program that sends
+ *                  it again sends it twice.
+ * ZEXT_ERR_SEND_NOT_TOLD as above, nothing waited for.
+ * ZEXT_ERR_NULL for a NULL session or a NULL options: there is no wait of a
+ * default length. Z_EINVAL for a struct_size short of its struct, or a level or
+ * a where_not_told no name below is the value of. ZEXT_ERR_UNSUPPORTED for a
+ * reserved byte set, or an options longer than this library's with a byte set
+ * past it. ZEXT_ERR_SESSION_CLOSED for a session closed before the call. A
+ * session closed during it, by another thread, ends the wait as each of its
+ * links ends: Z_OK or ZEXT_ERR_SEND_LOST, as they wrote what they held or not.
+ *
+ * What is NOT lost: a write its publisher's filter held back, nothing matching
+ * it (ZEXT_SEND_HELD_BACK), and one with no route (ZEXT_SEND_NO_ROUTE): neither
+ * was handed to a link. A write that may be dropped and was, for want of room,
+ * is lost, and counted, whatever its call answered.
+ *
+ * THE WAIT ENDS, for each receiver, once it got there, once the link or the
+ * member ended (what the link had not written is lost), or once timeout_ms went
+ * by. A message dropped as its own time was up ends its part of the wait too. A
+ * receiver that lives and reads nothing ends none of these but the last.
+ *
+ * INSIDE A CALLBACK of the library's, of any session, it never waits, whatever
+ * timeout_ms says: the thread that would hear the receiver is the one it runs
+ * on. It looks once and answers as with a timeout_ms of 0.
+ * @arm(multi-threaded)
+ * A session the program steps (no read task) is stepped by the wait: callbacks
+ * run inside it, on the thread that called. Under ZEXT_DRIVE_APPLICATION a
+ * call from another thread than the drive thread answers
+ * ZEXT_ERR_NOT_DRIVE_THREAD, unless its timeout_ms is 0.
+ * @arm-end
+ * @arm(single-threaded)
+ * The wait steps the session, as zext_session_step does: callbacks run inside
+ * it.
+ * @arm-end
+ * A batch the program holds open (zp_batch_start) is sent by the call, as
+ * zp_batch_flush sends it, and stays open.
+ *
+ * Since revision @abi-revision(send-wait). Requires: send-wait. Stable. */
+
+/* How far (options->level). */
+typedef uint8_t zext_send_wait_level_t;
+#define ZEXT_SEND_WAIT_WRITTEN ((zext_send_wait_level_t)0)
+#define ZEXT_SEND_WAIT_TAKEN ((zext_send_wait_level_t)1)
+
+/* What to do about a receiver that does not tell it (where_not_told). */
+typedef uint8_t zext_send_wait_not_told_t;
+#define ZEXT_SEND_WAIT_NOT_TOLD_REFUSE ((zext_send_wait_not_told_t)0)
+#define ZEXT_SEND_WAIT_NOT_TOLD_WRITTEN ((zext_send_wait_not_told_t)1)
+
+/* Read by the library, under the SIZED STRUCTS rule: every member's zero is its
+ * default. */
+typedef struct zext_send_wait_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  zext_send_wait_level_t level; /* how far; 0: ZEXT_SEND_WAIT_WRITTEN */
+  zext_send_wait_not_told_t where_not_told; /* 0: ..._NOT_TOLD_REFUSE */
+  uint8_t reserved[2];    /* zero */
+  uint32_t timeout_ms;    /* on the session's clock; 0: look once */
+  uint64_t messages_lost_seen;      /* the two counts of the program's last */
+  uint64_t messages_not_taken_seen; /* report: what they hold is not told again */
+} zext_send_wait_options_t;
+
+/* Written by the library with every answer but ZEXT_ERR_NULL, Z_EINVAL,
+ * ZEXT_ERR_UNSUPPORTED, ZEXT_ERR_NOT_DRIVE_THREAD and ZEXT_ERR_SESSION_CLOSED,
+ * under the SIZED STRUCTS rule. NULL where the program wants none. No message is
+ * in both counts. */
+typedef struct zext_send_wait_report_t {
+  size_t struct_size; /* set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  uint64_t messages_lost; /* the number zext_session_get_counts reports under
+                           * this name (zext/links.h), read as the call ends */
+  uint64_t messages_not_taken; /* since the open: messages a link or a group
+                                * wrote that a receiver that tells did not take,
+                                * once for each such receiver: lost on the way of
+                                * a datagram, or not told of as the receiver
+                                * ended, and then perhaps taken */
+  uint32_t receivers_waiting;  /* that the call left waiting; a group is one for
+                                * WRITTEN, and each member one for TAKEN */
+  uint32_t receivers_not_told; /* that do not tell TAKEN; 0 for WRITTEN */
+} zext_send_wait_report_t;
+
+#if defined(ZEXT_FEATURE_SEND_WAIT) && ZEXT_FEATURE_SEND_WAIT == 1
+/* Waits until what session was handed before this call got as far as options
+ * says, for options->timeout_ms at most, and writes what it came to to report,
+ * which may be NULL: the wait and each answer are told above.
+ * Since revision @abi-revision(send-wait). Requires: send-wait. Stable. */
+ZEXT_API z_result_t ZEXT_CALL zext_session_send_wait(
+    const z_loaned_session_t *session, const zext_send_wait_options_t *options,
+    zext_send_wait_report_t *report);
+#endif
+
 /* ================================================ pointer types of the functions */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_segment_sender_new_t)(
@@ -1064,6 +1214,9 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_get_metadata_t)(
     const z_loaned_publisher_t *publisher, zext_publisher_metadata_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_get_capacity_t)(
     const z_loaned_publisher_t *publisher, zext_publisher_capacity_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_send_wait_t)(
+    const z_loaned_session_t *session, const zext_send_wait_options_t *options,
+    zext_send_wait_report_t *report);
 
 #ifdef __cplusplus
 }

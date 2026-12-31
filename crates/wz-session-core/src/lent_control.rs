@@ -556,8 +556,8 @@ pub fn interest_or_final<'a>(
 
 /// An `Interest` with no keyexpr: every declaration of `kinds` is asked for
 /// (`R`, `N` and `M` clear).
-/// `crate::interest_build::build_interest_propagated` without a keyexpr, but
-/// with no `ext_qos` (see [`interest_propagated`]).
+/// `crate::interest_build::build_interest_propagated` of `kinds` and the key
+/// expressions, without a keyexpr, but with no `ext_qos` (see [`interest_propagated`]).
 pub fn interest_unrestricted<'a>(
     interest_id: u64,
     kinds: InterestKinds,
@@ -2576,7 +2576,7 @@ mod tests {
                             owned_interest(
                                 &ibuild::build_interest_propagated(
                                     interest_id,
-                                    kind,
+                                    ibuild::InterestKinds::KEYEXPRS | kind,
                                     aggregate,
                                     current_future,
                                     Some((4, Some("p/**")))
@@ -2596,7 +2596,7 @@ mod tests {
                             owned_interest(
                                 &ibuild::build_interest_propagated(
                                     interest_id,
-                                    kind,
+                                    ibuild::InterestKinds::KEYEXPRS | kind,
                                     aggregate,
                                     current_future,
                                     None
