@@ -17,6 +17,7 @@
  * What it exercises, each across the boundary of the split form:
  *   - the interface version, asked of the core (zext_interface_version) and of the doors
  *     (zext_additional_interface), which agree;
+ *   - why a call failed (zext_call_get_cause), told alike of what a door refuses in either form;
  *   - an end-to-end sender protecting each frame, and a receiver judging it;
  *   - a replay cache over storage the program allocates and frees itself, refused first over
  *     storage one byte short: the refusal is a string the core made, which the program drops with
@@ -128,6 +129,23 @@ static int drop_refusal(z_owned_string_t *refusal) {
     return 1;
 }
 
+/* How many calls failed on this thread, and what the last one answered. */
+static uint32_t failures_told(z_result_t *result) {
+    zext_call_cause_t cause = {.struct_size = sizeof(zext_call_cause_t)};
+    CHECK(zext_call_get_cause(&cause) == Z_OK, "the library does not tell why a call failed");
+    if (result != NULL) *result = cause.result;
+    return cause.serial;
+}
+
+/* The calls since `before` were one failure, of `code`: a door's refusal is counted once, as the
+ * program's call, and what the door calls of the core is not. */
+static void check_one_failure(uint32_t before, z_result_t code, const char *what) {
+    z_result_t told = Z_OK;
+    uint32_t now = failures_told(&told);
+    CHECK(now - before == 1 && told == code, "%s: %u failure(s) were told, the last %d, not one of %d", what,
+          (unsigned)(now - before), (int)told, (int)code);
+}
+
 static void close_session(z_owned_session_t *session) {
     z_close(z_session_loan_mut(session), NULL);
     z_session_drop(z_session_move(session));
@@ -228,6 +246,7 @@ int main(int argc, char **argv) {
          * core's over it: read here and dropped by the core. */
         uint8_t frame[FRAME_MAX];
         size_t written = 0;
+        uint32_t failed = failures_told(NULL);
         rc = zext_e2e_sender_protect(zext_e2e_sender_loan(&sender), 9, NULL, 0, frame, sizeof frame, &written, NULL,
                                      &refusal);
         CHECK(rc == Z_EINVAL, "a stream the sender has not was not refused (rc %d)", (int)rc);
@@ -235,6 +254,7 @@ int main(int argc, char **argv) {
         CHECK(why != NULL && strlen(why) == z_string_len(z_string_loan(&refusal)) && strlen(why) > 0,
               "the refusal is no C string");
         CHECK(drop_refusal(&refusal), "the refused frame wrote no refusal");
+        check_one_failure(failed, Z_EINVAL, "the refused frame");
     }
 
     zext_replay_shape_t shape = {.struct_size = sizeof(zext_replay_shape_t)};
@@ -250,11 +270,13 @@ int main(int argc, char **argv) {
     zext_internal_replay_publisher_null(&cache);
     if (storage != NULL) {
         zext_owned_replay_publisher_t short_cache;
+        uint32_t failed = failures_told(NULL);
         rc = zext_replay_publisher_new(&short_cache, z_session_loan(&pub_session), z_publisher_loan(&publisher),
                                          storage, storage_len - 1, &shape, &refusal);
         CHECK(rc == _Z_ERR_CONFIG_INVALID_VALUE, "a cache over storage one byte short was not refused (rc %d)",
               (int)rc);
         CHECK(drop_refusal(&refusal), "the refused cache wrote no refusal");
+        check_one_failure(failed, _Z_ERR_CONFIG_INVALID_VALUE, "the refused cache");
         zext_replay_publisher_drop(zext_replay_publisher_move(&short_cache));
         rc = zext_replay_publisher_new(&cache, z_session_loan(&pub_session), z_publisher_loan(&publisher), storage,
                                          storage_len, &shape, &refusal);

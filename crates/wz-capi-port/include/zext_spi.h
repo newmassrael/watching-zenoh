@@ -18,8 +18,9 @@
  * the query plane or a transfer endpoint's binding to a session,
  * zext_interface_declare_history_queryable,
  * zext_interface_after_answer and
- * zext_interface_tell_subscriber_first the replay cache, and the
- * zext_interface_time_base_* functions the time base.
+ * zext_interface_tell_subscriber_first the replay cache, the
+ * zext_interface_time_base_* functions the time base, and
+ * zext_interface_call the record of why a call failed.
  *
  * Each struct but zext_after_answer_t and zext_after_answer_link_t, whose
  * sizes are fixed for good, is
@@ -72,7 +73,16 @@ extern "C" {
  * a field always at the end of its struct: a caller written against major M
  * and minor N runs over a library of major M and minor N or later. */
 #define ZEXT_INTERFACE_MAJOR 2
-#define ZEXT_INTERFACE_MINOR 0
+#define ZEXT_INTERFACE_MINOR 1
+
+/* role of zext_interface_call, since revision
+ * @abi-revision(apart-doors-tell-their-cause). */
+/* the body is a call the program made */
+#define ZEXT_INTERFACE_CALL_PROGRAM 0u
+/* the body is a step of the program's call */
+#define ZEXT_INTERFACE_CALL_STEP 1u
+/* the body is a call whose answer is not the program's */
+#define ZEXT_INTERFACE_CALL_ASIDE 2u
 
 /* awaits of zext_after_answer_t, what zext_interface_after_answer waits for
  * of a query. The values are plain literals, which an #if reads; their type
@@ -258,6 +268,33 @@ zext_interface_bytes_view(const z_loaned_bytes_t *bytes, const uint8_t **data,
 ZEXT_API z_result_t ZEXT_CALL
 zext_interface_run_in_callback(void (ZEXT_CALL *body)(void *context),
                                void *context);
+
+/* Run body(context) on the calling thread as one role of a call, for the
+ * record of why a call failed (zext_call_get_cause), which is the core's: a
+ * library built apart from it runs the body of each of its own functions so,
+ * and each call of the core a function of it makes. body runs once.
+ *
+ *   ZEXT_INTERFACE_CALL_PROGRAM  body is a call the program made: an error it
+ *                                answers is the thread's last failure, counted
+ *                                once, with the reason a step inside it gave
+ *                                for the same code
+ *   ZEXT_INTERFACE_CALL_STEP     body calls a function of the core as a step
+ *                                of the program's call: a refusal is no
+ *                                failure of its own, and its reason is told
+ *                                where the program's call answers its code
+ *   ZEXT_INTERFACE_CALL_ASIDE    body calls a function of the core whose
+ *                                answer is not the program's: a refusal leaves
+ *                                the record as it was
+ *
+ * What body answered, as it is. ZEXT_ERR_NULL for a NULL body and Z_EINVAL for
+ * a role that is none of these, each a refusal of the program's call that runs
+ * nothing. In a build with ZEXT_FEATURE_CALL_CAUSE. Since revision
+ * @abi-revision(apart-doors-tell-their-cause). */
+#if defined(ZEXT_FEATURE_CALL_CAUSE) && ZEXT_FEATURE_CALL_CAUSE == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_call(uint8_t role, z_result_t (ZEXT_CALL *body)(void *context),
+                    void *context);
+#endif
 
 /* The major version, as the name of a function that answers it: a library of
  * the additional features built apart from this one calls it, so the system's
@@ -503,6 +540,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_interface_bytes_view_t)(
     const z_loaned_bytes_t *bytes, const uint8_t **data, size_t *len);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_run_in_callback_t)(
     void (ZEXT_CALL *body)(void *context), void *context);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_call_t)(
+    uint8_t role, z_result_t (ZEXT_CALL *body)(void *context), void *context);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_declare_history_queryable_t)(
     const z_loaned_session_t *session, z_owned_queryable_t *queryable,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,

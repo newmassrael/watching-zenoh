@@ -7619,7 +7619,8 @@
 # declarations (`additional_view_tests`, behind any door capability): the replay cache's leg
 # above runs its replay half; these run the event log's constants the instance keys report with
 # (`event-ring`), the local queryable's field of the get options the replay subscriber sets
-# (`locality-options-query`), and the door that asks the interface's version (`additional`).
+# (`locality-options-query`), the door that asks the interface's version (`additional`), and the
+# record of why a call failed, which the doors built apart tell as the core does (`call-cause`).
 "wz-capi-pico:additional_view_tests:::337b72eb" = "wz-capi-pico|hook|additional_view_tests::|"
 "wz-capi-pico:additional_view_tests:::337b72eb event-ring" = ""
 "wz-capi-pico:additional_view_tests:::337b72eb instance-key" = ""
@@ -7630,6 +7631,7 @@
 "wz-capi-pico:additional_view_tests:::89c4c275 time-base" = ""
 "wz-capi-pico:additional_view_tests:::89c4c275 transfer-receiver" = ""
 "wz-capi-pico:additional_view_tests:::fc6e5d0e" = "wz-capi-pico|hook|additional_view_tests::|"
+"wz-capi-pico:additional_view_tests:::fc6e5d0e call-cause" = ""
 "wz-capi-pico:additional_view_tests:::fc6e5d0e transfer-receiver" = ""
 
 # What a transfer endpoint's binding imports of the core, and the put's options and reports it lays
@@ -8270,6 +8272,11 @@
 "wz-capi-pico:ext_interface::link_struct_tests:::4e1d8056 replay-cache" = ""
 "wz-capi-pico:ext_interface::link_struct_tests:::4e1d8056 session-step" = ""
 "wz-capi-pico:ext_interface::link_struct_tests:::4e1d8056 time-base" = ""
+
+# The roles the doors built apart have the core run a call in (`call-cause`).
+"wz-capi-pico:ext_interface::tests::a_call_runs_its_body_once_in_each_role_and_in_no_other:599bc739" = "wz-capi-pico|hook|ext_interface::tests::a_call_runs_its_body_once_in_each_role_and_in_no_other|"
+"wz-capi-pico:ext_interface::tests::a_call_runs_its_body_once_in_each_role_and_in_no_other:599bc739 call-cause" = ""
+"wz-capi-pico:ext_interface::tests::a_call_runs_its_body_once_in_each_role_and_in_no_other:599bc739 e2e-receiver" = ""
 
 # The extension interface's hold of the time base (`e2e-sender` with `time-base`).
 "wz-capi-pico:ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds:735ff22f" = "wz-capi-pico|hook|ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds|"
