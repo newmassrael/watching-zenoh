@@ -1884,7 +1884,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(compared, IDS.len() * 3 * 3);
+        assert_eq!(compared, IDS.len() * 3 * 4);
         let past = "k".repeat(usize::from(u16::MAX) + 1);
         let reply = LentDeclaration::TokenReply {
             token_id: 1,

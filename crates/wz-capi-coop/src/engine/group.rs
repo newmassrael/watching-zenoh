@@ -6384,8 +6384,11 @@ fn may_leave(table: &MemberTable, holds: impl Fn(u64, bool) -> bool) -> bool {
     let shy = |after: Option<usize>| table.next_shy(after.map_or(0, |row| row + 1));
     let mut shy = core::iter::successors(shy(None), |row| shy(Some(*row)));
     shy.any(|row| {
-        let holds = |member| holds(member, table.gapped_at(row));
-        table.may_have_said_at(row) || !member_tag(row).is_some_and(holds)
+        let holds = |at| member_tag(at).is_some_and(|member| holds(member, table.gapped_at(row)));
+        // Its token may be one its node said at another of its addresses.
+        let beside = |at: Option<usize>| table.row_beside(row, at);
+        let mut others = core::iter::successors(beside(None), |at| beside(Some(*at)));
+        table.may_have_said_at(row) || !(holds(row) || others.any(holds))
     })
 }
 
@@ -6514,7 +6517,6 @@ impl<
 
     /// Whether the node of the member tagged `sender` stands at another address too. Under the session's
     /// lock.
-    #[cfg(feature = "liveliness")]
     #[inline(always)]
     pub(super) fn stands_beside(&self, sender: u64) -> bool {
         self.next_beside(sender, 0).is_some()
@@ -6526,6 +6528,15 @@ impl<
     pub(super) fn next_beside(&self, sender: u64, after: u64) -> Option<u64> {
         let table = self.member_table()?;
         member_tag(table.row_beside(member_row(sender)?, member_row(after))?)
+    }
+
+    /// Whether the node of the member tagged `sender` was met last at the address it says this from
+    /// (`MulticastDispatcher::is_met_last`). Under the session's lock.
+    #[cold]
+    pub(super) fn is_met_last(&self, sender: u64) -> bool {
+        member_row(sender)
+            .zip(self.member_table())
+            .is_none_or(|(row, table)| table.is_met_last(row))
     }
 
     /// The tag of the member that sends from `addr`. Under the session's lock.
@@ -6767,9 +6778,9 @@ impl<
     }
 
     /// The member whose records are handed under the tag `sender` declared a token by the id of
-    /// another it held: it is asked as [`Self::note_handed_on`] says, where nothing is asked of it
-    /// yet (`MulticastDispatcher::note_owed`). Under the session's lock.
-    #[cfg(feature = "liveliness")]
+    /// another it held, or named what its node said elsewhere at an address that is not its last: it is
+    /// asked as [`Self::note_handed_on`] says, where nothing is asked of it yet
+    /// (`MulticastDispatcher::note_owed`). Under the session's lock.
     #[cold]
     pub(super) fn note_owed(&self, sender: u64) {
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {

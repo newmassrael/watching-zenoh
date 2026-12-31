@@ -639,3 +639,47 @@ behaviour it guards, the counter kept where the behaviour is the row's (`face_tu
   place, then the session's lock, `engine/direct.rs`'s module doc) without a change of its own:
   GK2 reads it on S1's branch first and says so in its commit.
 - The work form (`wz_round`) keeps its task-driven join until GK3's tip says how it builds.
+
+## 10. What a member declares is its node's (member-rows-by-node)
+
+Status: design and code, 2026-12-31, on no build yet: nothing of this section was compiled, run or
+measured. A structural replacement for one rule in one body, not for bytes: what it deletes is small
+(`hand_over` 1,535 B, of which a part, and the walks of the group's notes, 639 B, of which a part).
+
+A node may stand at more than one address of a group: it moved, it started again within the lease of
+the address it left, or it is heard from two. A number names one entity in all a node's life, wherever
+it says it, and so does the key of an entity it numbers by 0. Nothing on the wire names the life. What a
+session can tell apart at most is the address, so the address is no part of the key an entity is held
+by, and stays as a value of its row: where the node said it last.
+
+| what | whose | where |
+|---|---|---|
+| a subscriber, a queryable, a token | the node's, by its number or its key | one row, under the address that said it last (`engine/registry.rs` @ `fn name_entity<`) |
+| the number of a key | the address's | the rows of that address, read by what comes from it |
+| what the node owes an answer for | the node's | one row of the member table for as long as the node stands (`NodeDebt`) |
+| when a life or an address is over | the address's | the row of the address (`Standing`) |
+
+What a word does, the first that fits:
+
+| the word | what it does |
+|---|---|
+| names what the same address said | that row alone |
+| an answer to an ask made since | the entity is said there from now on |
+| from the address the node was met at last, or began again at: a declaration on the same key | the entity is said there from now on |
+| from there, a declaration of the number on another key | the entity before ends with its address, or a token at once where no answer is awaited |
+| from there, a retraction | the entity ends at whichever address it was said; a token taken back by a number alone that is not held there is left to an answer |
+| from any other, a declaration | it is held as said there, and the node is asked |
+| from any other, a retraction of what stands elsewhere | nothing ends, and the node is asked |
+
+The last two are the words of the life the node is in, said by turns from two addresses, or those of a
+life before that came late. The wire says the same of both, so neither is guessed.
+
+Kept as it was: a row that remembers a member let go of keeps the numbers of its channels, by which the
+JOIN of one that comes back counts what was lost; a row that remembers one is cleared before another is
+seated in it; what a node says under no name it gave is asked for, and is over by the lease of the life
+that said it; one coming and one going are told of a token for each node.
+
+The bodies deleted: the row a node's second address held of each subscriber and queryable, with the
+collision of two of them as an address ends; the debt handed from row to row as one ends, and the look
+for a row of the node that holds none; the look for a free number from the top down; a rename of its own
+for tokens.
