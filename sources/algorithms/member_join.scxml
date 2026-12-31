@@ -13,12 +13,15 @@
     held    the number of the life the row holds, 0 of a node whose JOINs said none
     counted how many of its changes were heard, and stated by the JOINs before this one
     last    the number of the life held before that one, 0 of none
+    met     the row holds a number heard of the node
     sent, heard, stated, ring
             as member_life.scxml takes them. Asked with the numbers held before a JOIN of a node that
             says no life, it answers whether that JOIN came late
 
     - A node says the number of its life in each JOIN of it or in none, so a JOIN with one of a row
       without, or one without of a row with one, is of another life. Which lines are its is not known.
+    - Of a node that says none, one that does not go on in the life held is unknown. Where the last
+      number heard is the one ahead of what the last JOIN stated, no frame went on from that JOIN.
     - The number of the life before is of a JOIN that came late: it says nothing of the node now.
     - Any other number but the one held is another life.
     - In the life held, a count past the one heard is a change that was not heard. No other number
@@ -41,6 +44,7 @@
     <sce:param name="held" type="uint32"/>
     <sce:param name="counted" type="uint32"/>
     <sce:param name="last" type="uint32"/>
+    <sce:param name="met" type="bool"/>
     <sce:param name="sent" type="uint32"/>
     <sce:param name="heard" type="uint32"/>
     <sce:param name="stated" type="uint32"/>
@@ -48,11 +52,18 @@
     <sce:return type="enum:Verdict"/>
   </sce:signature>
   <sce:body>
-    <sce:if cond="life === 0 &amp;&amp; held === 0">
-      <sce:return expr="member_life(sent, heard, stated, ring)"/>
+    <sce:if cond="life !== 0 &amp;&amp; held === 0">
+      <sce:return expr="Verdict.unknown_named"/>
     </sce:if>
-    <sce:if cond="life === 0 || held === 0">
-      <sce:return expr="Verdict.unknown"/>
+    <sce:if cond="life === 0">
+      <sce:if cond="!met || held !== 0">
+        <sce:return expr="Verdict.unknown"/>
+      </sce:if>
+      <sce:var name="goes_on" type="enum:Verdict" init="member_life(sent, heard, stated, ring)"/>
+      <sce:if cond="goes_on === Verdict.unknown &amp;&amp; (wrappingSub(stated, heard) &amp; ring) === 1">
+        <sce:return expr="Verdict.unknown_again"/>
+      </sce:if>
+      <sce:return expr="goes_on"/>
     </sce:if>
     <sce:if cond="life !== held">
       <sce:if cond="life === last">

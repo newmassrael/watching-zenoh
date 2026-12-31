@@ -27,11 +27,12 @@
     adrift  - no frame of the node is read before its next JOIN
     asks    - the asks of the beat that were made, which the time of the next is reckoned by
 
-  Words go one way. Life raises what Knowledge is to know, in these eight:
+  Words go one way. Life raises what Knowledge is to know, in these nine:
     known.hole    - a number of the node's was not heard, and may have been a declaration's
     known.skipped - one was not heard, and no declaration was it, or the next JOIN will say
     known.back    - the node is heard again in the life it was suspected in
     known.unknown - the node may be in another life than the one held, or is met first
+    known.unproved - the same, behind a JOIN that no word went on from
     known.other   - it is in another life than the one held
     known.former  - the JOIN the life held is of came late: the node is in the one before it
     known.joined  - a JOIN was heard of the life held: what was said before it is of that life
@@ -87,7 +88,7 @@
   What the engine does for Knowledge, each a duty:
     lines_unsure     - no line of the node's is confirmed any more; what the program was told stands
     doubt_life       - the same, and the lines are given the lease the held life had. The numbers
-                       held before the JOIN are those `was` is read by
+                       held before the JOIN are those `was` is read by from here on
     doubt_life_again - the same behind a JOIN no word went on from: the lines keep the lease that
                        doubt gave them, and the numbers held before it stay those `was` is read by
     keep_former      - the lines the last doubt gave a lease are the life's that goes on, and no lease
@@ -134,8 +135,10 @@
     <data id="adrift" sce:type="bool" expr="false" sce:direction="out"/>
     <data id="named" sce:type="bool" expr="false"/>
     <data id="before" sce:type="bool" expr="false"/>
-    <!-- A word went on from the JOIN the life held before the last known.unknown was of. -->
+    <!-- A JOIN went on from the one the life held is of. A frame that did shows in its numbers. -->
     <data id="proved" sce:type="bool" expr="false"/>
+    <!-- Life is in Here, for Knowledge to read. -->
+    <data id="here" sce:type="bool" expr="false"/>
     <!-- Knowledge's. -->
     <data id="answers" sce:type="bool" expr="false"/>
     <data id="wants" sce:type="uint8" expr="0"/>
@@ -169,11 +172,20 @@
 
       <!-- The row holds no node. -->
       <state id="None">
-        <transition event="node.join" target="Here">
-          <assign location="proved" expr="_event.data.proved"/>
-          <assign location="named" expr="_event.data.named"/>
+        <transition event="node.join"
+                    cond="_event.data.life === Verdict.unknown_named"
+                    target="Here">
+          <assign location="named" expr="true"/>
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
+          <assign location="proved" expr="false"/>
+          <raise event="known.unknown"/>
+        </transition>
+        <transition event="node.join" target="Here">
+          <assign location="named" expr="false"/>
+          <assign location="before" expr="false"/>
+          <assign location="adrift" expr="false"/>
+          <assign location="proved" expr="false"/>
           <raise event="known.unknown"/>
         </transition>
       </state>
@@ -181,9 +193,11 @@
       <!-- Heard within its lease. -->
       <state id="Here">
         <onentry>
+          <assign location="here" expr="true"/>
           <sce:action name="came" effect="duty"/>
         </onentry>
         <onexit>
+          <assign location="here" expr="false"/>
           <sce:action name="went" effect="duty"/>
         </onexit>
         <!-- One of the life before that came late. -->
@@ -198,21 +212,45 @@
         <!-- The life before may stand yet: a JOIN that came late reads so too. No line is told gone
              by it. -->
         <transition event="node.join"
-                    cond="_event.data.life === Verdict.unknown
-                          &amp;&amp; _event.data.was === Verdict.unknown">
-          <assign location="proved" expr="_event.data.proved"/>
-          <assign location="named" expr="_event.data.named"/>
+                    cond="_event.data.life === Verdict.unknown_named">
+          <assign location="named" expr="true"/>
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
+          <assign location="proved" expr="false"/>
           <raise event="known.unknown"/>
         </transition>
         <transition event="node.join"
-                    cond="_event.data.life === Verdict.unknown
+                    cond="_event.data.life === Verdict.unknown_again &amp;&amp; !proved
+                          &amp;&amp; _event.data.was !== Verdict.same
+                          &amp;&amp; _event.data.was !== Verdict.same_missed">
+          <assign location="named" expr="false"/>
+          <assign location="before" expr="false"/>
+          <assign location="adrift" expr="false"/>
+          <assign location="proved" expr="false"/>
+          <raise event="known.unproved"/>
+        </transition>
+        <transition event="node.join"
+                    cond="(_event.data.life === Verdict.unknown
+                           || _event.data.life === Verdict.unknown_again)
+                          &amp;&amp; _event.data.was !== Verdict.same
+                          &amp;&amp; _event.data.was !== Verdict.same_missed">
+          <assign location="named" expr="false"/>
+          <assign location="before" expr="false"/>
+          <assign location="adrift" expr="false"/>
+          <assign location="proved" expr="false"/>
+          <raise event="known.unknown"/>
+        </transition>
+        <transition event="node.join"
+                    cond="(_event.data.life === Verdict.unknown
+                           || _event.data.life === Verdict.unknown_again)
                           &amp;&amp; _event.data.was === Verdict.same">
+          <assign location="proved" expr="true"/>
           <raise event="known.former"/>
         </transition>
         <transition event="node.join"
-                    cond="_event.data.life === Verdict.unknown">
+                    cond="_event.data.life === Verdict.unknown
+                          || _event.data.life === Verdict.unknown_again">
+          <assign location="proved" expr="true"/>
           <raise event="known.former"/>
           <raise event="known.hole"/>
         </transition>
@@ -220,6 +258,7 @@
                     cond="_event.data.life === Verdict.same_missed">
           <assign location="adrift" expr="false"/>
           <raise event="known.hole"/>
+          <assign location="proved" expr="true"/>
           <raise event="known.joined"/>
         </transition>
         <!-- Nothing it declared was missed. What it answers now may be missing in its answer. -->
@@ -227,9 +266,11 @@
                     cond="adrift || _event.data.life === Verdict.same_skipped">
           <assign location="adrift" expr="false"/>
           <raise event="known.skipped"/>
+          <assign location="proved" expr="true"/>
           <raise event="known.joined"/>
         </transition>
         <transition event="node.join">
+          <assign location="proved" expr="true"/>
           <raise event="known.joined"/>
         </transition>
 
@@ -251,11 +292,13 @@
                     cond="_event.data.life === Verdict.unknown
                           &amp;&amp; _event.data.was === Verdict.same">
           <assign location="reads" expr="true"/>
+          <assign location="proved" expr="true"/>
           <raise event="known.former"/>
         </transition>
         <transition event="node.frame"
                     cond="_event.data.life === Verdict.unknown">
           <assign location="reads" expr="true"/>
+          <assign location="proved" expr="true"/>
           <raise event="known.former"/>
           <raise event="known.hole"/>
         </transition>
@@ -295,25 +338,51 @@
           <raise event="known.other"/>
         </transition>
         <transition event="node.join"
-                    cond="_event.data.life === Verdict.unknown
-                          &amp;&amp; _event.data.was === Verdict.unknown"
+                    cond="_event.data.life === Verdict.unknown_named"
                     target="Here">
-          <assign location="proved" expr="_event.data.proved"/>
-          <assign location="named" expr="_event.data.named"/>
+          <assign location="named" expr="true"/>
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
+          <assign location="proved" expr="false"/>
           <raise event="known.unknown"/>
         </transition>
         <transition event="node.join"
-                    cond="_event.data.life === Verdict.unknown
+                    cond="_event.data.life === Verdict.unknown_again &amp;&amp; !proved
+                          &amp;&amp; _event.data.was !== Verdict.same
+                          &amp;&amp; _event.data.was !== Verdict.same_missed"
+                    target="Here">
+          <assign location="named" expr="false"/>
+          <assign location="before" expr="false"/>
+          <assign location="adrift" expr="false"/>
+          <assign location="proved" expr="false"/>
+          <raise event="known.unproved"/>
+        </transition>
+        <transition event="node.join"
+                    cond="(_event.data.life === Verdict.unknown
+                           || _event.data.life === Verdict.unknown_again)
+                          &amp;&amp; _event.data.was !== Verdict.same
+                          &amp;&amp; _event.data.was !== Verdict.same_missed"
+                    target="Here">
+          <assign location="named" expr="false"/>
+          <assign location="before" expr="false"/>
+          <assign location="adrift" expr="false"/>
+          <assign location="proved" expr="false"/>
+          <raise event="known.unknown"/>
+        </transition>
+        <transition event="node.join"
+                    cond="(_event.data.life === Verdict.unknown
+                           || _event.data.life === Verdict.unknown_again)
                           &amp;&amp; _event.data.was === Verdict.same &amp;&amp; !_event.data.far"
                     target="Here">
+          <assign location="proved" expr="true"/>
           <raise event="known.former"/>
           <raise event="known.back"/>
         </transition>
         <transition event="node.join"
-                    cond="_event.data.life === Verdict.unknown"
+                    cond="_event.data.life === Verdict.unknown
+                          || _event.data.life === Verdict.unknown_again"
                     target="Here">
+          <assign location="proved" expr="true"/>
           <raise event="known.former"/>
           <raise event="known.back"/>
           <raise event="known.hole"/>
@@ -324,6 +393,7 @@
           <assign location="adrift" expr="false"/>
           <raise event="known.back"/>
           <raise event="known.hole"/>
+          <assign location="proved" expr="true"/>
           <raise event="known.joined"/>
         </transition>
         <transition event="node.join"
@@ -332,10 +402,12 @@
           <assign location="adrift" expr="false"/>
           <raise event="known.back"/>
           <raise event="known.skipped"/>
+          <assign location="proved" expr="true"/>
           <raise event="known.joined"/>
         </transition>
         <transition event="node.join" target="Here">
           <raise event="known.back"/>
+          <assign location="proved" expr="true"/>
           <raise event="known.joined"/>
         </transition>
 
@@ -355,6 +427,7 @@
                           &amp;&amp; _event.data.was === Verdict.same &amp;&amp; !_event.data.far"
                     target="Here">
           <assign location="reads" expr="true"/>
+          <assign location="proved" expr="true"/>
           <raise event="known.former"/>
           <raise event="known.back"/>
         </transition>
@@ -362,6 +435,7 @@
                     cond="_event.data.life === Verdict.unknown"
                     target="Here">
           <assign location="reads" expr="true"/>
+          <assign location="proved" expr="true"/>
           <raise event="known.former"/>
           <raise event="known.back"/>
           <raise event="known.hole"/>
@@ -404,9 +478,7 @@
       <transition event="known.back" target="ToAsk" type="internal">
         <sce:action name="tell_held" effect="duty"/>
       </transition>
-      <transition event="known.unknown"
-                  cond="proved"
-                  target="ToAsk" type="internal">
+      <transition event="known.unknown" target="ToAsk" type="internal">
         <sce:action name="doubt_life" effect="duty"/>
         <assign location="answers" expr="named"/>
         <assign location="asks" expr="0"/>
@@ -414,7 +486,7 @@
         <assign location="wants" expr="0"/>
         <assign location="recent" expr="false"/>
       </transition>
-      <transition event="known.unknown" target="ToAsk" type="internal">
+      <transition event="known.unproved" target="ToAsk" type="internal">
         <sce:action name="doubt_life_again" effect="duty"/>
         <assign location="answers" expr="named"/>
         <assign location="asks" expr="0"/>
@@ -518,7 +590,7 @@
       <!-- A snapshot is wanted, and goes as the beat says, or as the next one begins. -->
       <state id="ToAsk">
         <transition event="ask.due"
-                    cond="In('Here') &amp;&amp; asks &lt; 4 &amp;&amp; wants === 0"
+                    cond="here &amp;&amp; asks &lt; 4 &amp;&amp; wants === 0"
                     target="Waiting">
           <sce:action name="lines_unsure" effect="duty"/>
           <sce:action name="say_ask" effect="duty"/>
@@ -526,7 +598,7 @@
           <assign location="last" expr="false"/>
         </transition>
         <transition event="ask.due"
-                    cond="In('Here') &amp;&amp; asks &lt; 4"
+                    cond="here &amp;&amp; asks &lt; 4"
                     target="Waiting">
           <sce:action name="lines_unsure" effect="duty"/>
           <sce:action name="say_ask" effect="duty"/>
@@ -572,18 +644,18 @@
         <!-- One known to answer whole will answer again; so may one that said a token since the ask,
              or whose answer to it was not heard to its end. -->
         <transition event="window.over"
-                    cond="In('Here') &amp;&amp; wants !== 0"
+                    cond="here &amp;&amp; wants !== 0"
                     target="ToAsk">
           <assign location="last" expr="false"/>
           <assign location="wants" expr="1"/>
         </transition>
         <transition event="window.over"
-                    cond="In('Here') &amp;&amp; (answers || (asks &lt; 4 &amp;&amp; !last))"
+                    cond="here &amp;&amp; (answers || (asks &lt; 4 &amp;&amp; !last))"
                     target="ToAsk">
           <assign location="last" expr="false"/>
         </transition>
         <transition event="window.over"
-                    cond="In('Here')"
+                    cond="here"
                     target="NoWay">
           <assign location="last" expr="false"/>
         </transition>
