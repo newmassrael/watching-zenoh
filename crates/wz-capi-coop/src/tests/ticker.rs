@@ -531,7 +531,8 @@ fn a_value_put_in_a_jobs_run_waits_for_no_heartbeats_turn() {
             .expect("the engine runs periodic jobs");
         told
     };
-    let beats = values.clone();
+    let mut beats = values.clone();
+    beats.restates = true;
     let beaten = job(BEAT_MS, b"beat", beats);
     let told = job(VALUE_MS, b"value", values.clone());
 
@@ -559,6 +560,89 @@ fn a_value_put_in_a_jobs_run_waits_for_no_heartbeats_turn() {
         "CONTROL: told once there was room"
     );
     assert_eq!(router.seen(|s| s.pushes), 3, "the one held and both");
+}
+
+/// In one run a heartbeat and the values a callback puts each go by their own rule, whichever is put
+/// first: the values on a link that has room, the heartbeat not before the one of another job that is owed
+/// the link, whose turn the link's room brings. Each beat is told once and no value twice. Turned red by a
+/// run weighed as one, whose values then wait with its heartbeat, or whose heartbeat goes with its values.
+#[cfg(all(wz_beats_wait, feature = "push"))]
+#[test]
+fn a_heartbeat_and_the_values_of_its_run_each_go_by_their_own_rule() {
+    use super::sim::STAND_IN_AT;
+    use wz_capi_port::FanoutError::NoRoom;
+
+    const OWED_MS: u64 = 60;
+    const MIXED_MS: u64 = 100;
+    let sim = Sim::new(SEED);
+    let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::Held);
+    let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+    sim.rest(&engine);
+    let values = PublishOptions::put();
+    let mut beats = values.clone();
+    beats.restates = true;
+    let put = |engine: &super::sim::IpEngine, value: &[u8], options: &PublishOptions<'_>| {
+        engine
+            .publish_on_wire_all("demo/value", &WireKey::literal(), value, options)
+            .map(|_| ())
+    };
+    let owed = Arc::new(Mutex::new(Vec::new()));
+    let (session, slot, of_owed) = (EngineHold::downgrade(&engine), owed.clone(), beats.clone());
+    engine
+        .start_ticker(
+            OWED_MS,
+            Tick::shared(move || {
+                let engine = session.upgrade().expect("the session of its job");
+                slot.lock().unwrap().push(put(&engine, b"owed", &of_owed));
+                true
+            }),
+        )
+        .expect("the engine runs periodic jobs");
+    // Each run's puts, in order; the values are the callback's, handed one sample.
+    let mixed = Arc::new(Mutex::new(Vec::new()));
+    let (session, slot, of_values) = (
+        EngineHold::downgrade(&engine),
+        mixed.clone(),
+        values.clone(),
+    );
+    engine
+        .start_ticker(
+            MIXED_MS,
+            Tick::shared(move || {
+                let engine = session.upgrade().expect("the session of its job");
+                let first = slot.lock().unwrap().is_empty();
+                let mut run = Vec::new();
+                if first {
+                    run.push(put(&engine, b"before", &of_values));
+                }
+                run.push(put(&engine, b"beat", &beats));
+                if first {
+                    run.push(put(&engine, b"after", &of_values));
+                }
+                slot.lock().unwrap().push(run);
+                true
+            }),
+        )
+        .expect("the engine runs periodic jobs");
+
+    sim.withhold_room(STAND_IN_AT);
+    assert_eq!(put(&engine, b"held", &values), Ok(()), "CONTROL: one kept");
+    sim.advance_ms(OWED_MS + 1);
+    SessionDrive::read(&*engine, false).expect("the session is open");
+    assert_eq!(*owed.lock().unwrap(), [Err(NoRoom)], "CONTROL: owed");
+    sim.advance_ms(MIXED_MS - OWED_MS + 5);
+    sim.give_room(STAND_IN_AT);
+    sim.rest(&engine);
+    assert_eq!(*owed.lock().unwrap(), [Err(NoRoom), Ok(())]);
+    assert_eq!(
+        *mixed.lock().unwrap(),
+        [vec![Ok(()), Err(NoRoom), Ok(())], vec![Ok(())]]
+    );
+    assert_eq!(
+        router.seen(|s| s.pushes),
+        5,
+        "the one held, two values, two beats"
+    );
 }
 
 /// A close lets go of each job waiting for its run, once, with the session's lock free, before it

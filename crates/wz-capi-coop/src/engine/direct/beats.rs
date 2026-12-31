@@ -25,10 +25,11 @@ use wz_session_core::periodic_jobs::ToLink;
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// Whether `put` may be a job's: one a delivery of this thread's makes by options, as every job's is.
+    /// Whether `put` restates the present, as it says itself: the run of a job may hand a callback a
+    /// sample, whose puts say something new and go as any other's.
     #[inline(always)]
-    fn may_be_a_jobs(&self, put: &PutOn<'_>) -> bool {
-        matches!(put.by, PutBy::Options(_)) && self.deliveries.delivers_here()
+    pub(in crate::engine) fn restates(put: &PutOn<'_>) -> bool {
+        matches!(put.by, PutBy::Options(opts) if opts.restates)
     }
 
     /// Leave out of `reached`, the faces `put` goes to, each the periodic job that makes it on this
@@ -40,7 +41,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &PutOn<'_>,
         reached: &mut DroppedOn,
     ) -> bool {
-        self.may_be_a_jobs(put) && self.beat_goes_to(core, reached)
+        Self::restates(put) && self.beat_goes_to(core, reached)
     }
 
     #[cold]
@@ -79,7 +80,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::beat_passes`] of the dial role's one face, asked before anything is taken for `put`.
     #[cfg(any(wz_dial_alone, wz_one_link))]
     pub(in crate::engine) fn beat_passes_dial(&self, put: &PutOn<'_>) -> bool {
-        if !self.may_be_a_jobs(put) {
+        if !Self::restates(put) {
             return false;
         }
         let mut reached = DroppedOn::none(0);
@@ -92,7 +93,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// with nothing of the session held and of its router; none where it goes wherever it reaches.
     #[cfg(feature = "router")]
     pub(in crate::engine) fn beat_faces(&self, put: &PutOn<'_>) -> Option<DroppedOn> {
-        if !self.may_be_a_jobs(put) {
+        if !Self::restates(put) {
             return None;
         }
         let mut faces = self.linked_faces();
@@ -110,7 +111,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         made: FilteredPut,
     ) -> FilteredPut {
         if self.beats_owed.load(Ordering::Acquire)
-            && self.may_be_a_jobs(put)
+            && Self::restates(put)
             && matches!(made, FilteredPut::Sent(Ok(_)))
             && self.passed_over_here()
         {

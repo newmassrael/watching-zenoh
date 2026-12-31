@@ -2500,8 +2500,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let asks = self.answered.asks();
         #[cfg(not(feature = "replay-cache"))]
         let asks = false;
-        // A periodic job's put is made by options (`Self::beat_passes`).
-        let beats = cfg!(wz_beats_wait) && matches!(put.by, PutBy::Options(_));
+        #[cfg(wz_beats_wait)]
+        let beats = Self::restates(put);
+        #[cfg(not(wz_beats_wait))]
+        let beats = false;
         if asks || beats {
             self.put_narrowed(core, put, asks)
         } else {
@@ -2509,7 +2511,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// [`Self::put_goes_to`] of a put the nodes are asked of, where `asks`, or a periodic job may make.
+    /// [`Self::put_goes_to`] of a put the nodes are asked of, where `asks`, or one that restates.
     #[cfg(all(
         wz_put_narrows,
         not(any(wz_face_places, wz_send_lock, wz_dial_alone, wz_one_link))
