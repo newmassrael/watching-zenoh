@@ -109,7 +109,8 @@ and holds the DLL and its import library to what `--build` refuses a package's f
 (`linked_findings`): an import of Visual Studio's C runtime, an import of an API set of the C runtime
 by a name the set does not export, a DLL that does not take part in Control Flow Guard
 (`guard_findings`), a mapped path of the build or an
-internal name, a name of the core in its strings, and what tells how the release image is made
+internal name, a directory of the build in its symbols (`shipped_names.symbol_findings`), a name of
+the core in its strings, and what tells how the release image is made
 (`shipped_names.release_image_findings`), and the link's map to naming every function the
 DLL exports (`map_findings`), since `--build` orders its second link by the map's names. With
 `--plans DIR` it holds each host profile's link to the plan `DIR/<ID>.json` as well, as `--build`
@@ -128,9 +129,9 @@ switch arm: what a landing that can break that link waits for (`land_compiles.py
 
 `--dll-repro ID [ID ...] [--arch x64|x86]` builds the link `--dll-check-release` makes of each
 registered profile for each width `--arch` names (both when it names none) twice, each from
-nothing in one target directory of its own (`pico-dll-repro`), and holds the DLL, its import
-library and its symbols of the second build to the first's byte for byte (`dll_repro`). A
-difference is printed with the first offset the bytes differ at and the field it lies in: a PE
+nothing in a target directory of its own (`dll_repro_places`), the two of other names and lengths,
+and holds the DLL, its import library and its symbols of the second build to the first's byte for
+byte (`dll_repro`). A difference is printed with the first offset the bytes differ at and the field it lies in: a PE
 image's header field, data directory, section row, debug directory entry or CodeView record (the
 symbols' GUID and age), a PDB's block. One verdict line a link; exit 1 when any differ.
 
@@ -457,9 +458,10 @@ on a finding.
   one rustc makes for each link under a name drawn at random) stands under a token, with the
   environment's linker variables ignored: the symbols record no path of the build, so their GUID,
   which is a digest of them, and the time stamps that follow it are the same for two builds of one
-  commit, wherever each was made. In the objects of Mbed TLS and its C side the packaging rule's
-  directories are named by the same tokens after `cl` wrote them, and a build whose C names one still
-  is refused (`wz_cdylib_build::target_c_names_by_token`), and every crate of it is
+  commit, wherever each was made. `cl` compiles Mbed TLS and its C side with the packaging rule's
+  directories mapped to the same tokens (`wz_cdylib_build::target_c_path_map_flags`), and a build
+  whose C names one still, as that of a `cl` that takes no such option does, is refused
+  (`wz_cdylib_build::target_c_names_by_token`), and every crate of it is
   compiled with the packaging rule of `build_normalization.py`: each source file of the library's
   graph maps to one neutral name, so no path of the build host, no crate and no file name is in a
   packaged file. Each packaged file (every DLL and import library, the headers and the
@@ -527,6 +529,7 @@ import hashlib
 import io
 import itertools
 import json
+import mmap
 import os
 import pathlib
 import posixpath
@@ -538,6 +541,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 import zipfile
 import zlib
 from collections.abc import Callable, Iterator, Mapping
@@ -562,6 +566,7 @@ import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a pa
 import abi_register  # noqa: E402  (what each ABI revision says, which no packaged text holds)
 import capi_headers  # noqa: E402  (a header as packaged: its notes' revisions, its arm's text)
 import build_inputs  # noqa: E402  (what a build reads, and the digest a package is keyed by)
+import pdb_facts  # noqa: E402  (the one reader of a PDB's streams)
 import jobs as wz_jobs  # noqa: E402  (the count every pool of the tools takes, from what a run was given)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -6179,15 +6184,16 @@ def linked_findings(linked: LinkedLibrary, rule: shipped_names.Rule, own: tuple[
     (`guard_findings`), a mapped path of the build or an internal name (`rule`), a name of the
     core (`shipped_names.core_name_findings`), the package's own words `own` apart, and what tells
     how the DLL is made (`shipped_names.release_image_findings`), since the DLL is a host
-    profile's, which asks for no panic's report formatted. Each finding names its file by its file
-    name."""
+    profile's, which asks for no panic's report formatted; and a directory of the build in its symbols
+    (`shipped_names.symbol_findings`), of which its identity is a digest. Each finding names its file by
+    its file name."""
     image = linked.dll.read_bytes()
     out = [f"{linked.dll.name}: {finding}" for finding in library_findings(image) + guard_findings(image)]
     out += shipped_names.release_image_findings(image, linked.dll.name)
     for path in (linked.dll, linked.implib):
         out += shipped_names.path_findings(path, rule, path.parent)
         out += shipped_names.core_name_findings(path.read_bytes(), path.name, own)
-    return out
+    return out + shipped_names.symbol_findings(linked.pdb, rule)
 
 
 # The widths `--dll-check-release` links the host profiles for: every width a package is made for.
@@ -6619,14 +6625,12 @@ def zip_field_at(data: bytes, offset: int) -> str:
 def first_difference(a: bytes, b: bytes) -> int | None:
     """The offset of the first byte `a` and `b` differ at, the shorter one's length where it is the
     start of the other; None for the same bytes."""
-    if a == b:
-        return None
     common, step = min(len(a), len(b)), 1 << 16
     for start in range(0, common, step):
         end = min(start + step, common)
         if a[start:end] != b[start:end]:
             return start + next(i for i, (x, y) in enumerate(zip(a[start:end], b[start:end])) if x != y)
-    return common
+    return None if len(a) == len(b) else common
 
 
 # The start of a PDB, the MSF container (`llvm/DebugInfo/MSF/MSFCommon.h`, `Magic`).
@@ -6640,10 +6644,10 @@ def field_at(data: bytes, offset: int) -> str:
         return pe_field_at(data, offset)
     if data[:4] == b"PK\x03\x04":
         return zip_field_at(data, offset)
-    if data.startswith(MSF_MAGIC) and len(data) >= 36:
+    if data[:len(MSF_MAGIC)] == MSF_MAGIC and len(data) >= 36:
         block = int.from_bytes(data[32:36], "little") or 1
         return f"MSF block {offset // block} +{offset % block:#x} of a PDB"
-    if data.startswith(b"!<arch>\n"):
+    if data[:8] == b"!<arch>\n":
         return "an archive's bytes"
     return "bytes of no known layout"
 
@@ -6671,12 +6675,29 @@ def difference_findings(name: str, a: bytes, b: bytes) -> list[str]:
     return out
 
 
+@contextlib.contextmanager
+def file_bytes(path: pathlib.Path) -> Iterator[bytes | mmap.mmap]:
+    """The bytes of a file, mapped and not held: the symbols of two builds are hundreds of megabytes."""
+    with path.open("rb") as file:
+        if not os.fstat(file.fileno()).st_size:
+            yield b""  # which no map is made of
+            return
+        with mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as held:
+            yield held
+
+
+def file_difference_findings(name: str, a: pathlib.Path, b: pathlib.Path) -> list[str]:
+    """`difference_findings` of the files `a` and `b`, which are `name` in their builds."""
+    with file_bytes(a) as one, file_bytes(b) as other:
+        return difference_findings(name, one, other)
+
+
 def compare_builds(a: pathlib.Path, b: pathlib.Path) -> list[str]:
     """`--compare-builds A B`: what two builds' files hold apart, `difference_findings` of each file
     of both: two files, or each file under two directories by its path there, a file under one of
     them only being a finding too. Anything else is refused."""
     if a.is_file() and b.is_file():
-        return difference_findings(a.name, a.read_bytes(), b.read_bytes())
+        return file_difference_findings(a.name, a, b)
     if not (a.is_dir() and b.is_dir()):
         raise Refusal(f"{a} and {b} are not two files or two directories")
     files = [{path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()} for root in (a, b)]
@@ -6685,12 +6706,20 @@ def compare_builds(a: pathlib.Path, b: pathlib.Path) -> list[str]:
         if rel not in files[0] or rel not in files[1]:
             out.append(f"{rel}: under {a if rel in files[0] else b} only")
             continue
-        out += difference_findings(rel, (a / rel).read_bytes(), (b / rel).read_bytes())
+        out += file_difference_findings(rel, a / rel, b / rel)
     return out
 
 
-# The target directory `--dll-repro` builds in, under the workspace's; emptied before each build.
+# The directory `--dll-repro` builds under, in the workspace's target directory.
 DLL_REPRO_DIR = "pico-dll-repro"
+
+
+def dll_repro_places(target_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+    """The two target directories of `--dll-repro`'s builds under `target_dir`: their paths differ in
+    their spelling and in their length, so what follows the directory a build is made in differs
+    between them. Each is given as cargo's own (`CARGO_TARGET_DIR`), as a package's build is moved."""
+    root = target_dir / DLL_REPRO_DIR
+    return root / "one", root / "another-place"
 
 
 def dll_repro_selection(words: list[str]) -> tuple[list[str], list[str]]:
@@ -6704,10 +6733,10 @@ def dll_repro_selection(words: list[str]) -> tuple[list[str], list[str]]:
 
 def dll_repro(profiles: list[str], arches: list[str]) -> int:
     """`--dll-repro`: each link `dll_check_commands` composes of each registered profile of
-    `profiles` for each width of `arches`, built twice from nothing in one target directory
-    (`DLL_REPRO_DIR`, emptied before each build), and the DLL, its import library and its symbols of
-    the second build held to the first's byte for byte (`difference_findings`), on any host the
-    target's standard library is installed on. One verdict line a link; 1 when any differ. The
+    `profiles` for each width of `arches`, built twice from nothing, each build in a target directory of
+    its own (`dll_repro_places`) the packaging rule names by the one token, and the DLL, its import
+    library and its symbols of the second build held to the first's byte for byte
+    (`difference_findings`), on any host the target's standard library is installed on. One verdict line a link; 1 when any differ. The
     profile is resolved as `build` resolves it, and an environment that states a limit or a policy
     is refused as there."""
     stated = stated_in_environment(dict(os.environ))
@@ -6724,20 +6753,22 @@ def dll_repro(profiles: list[str], arches: list[str]) -> int:
         except capi_library_build.Refusal as err:
             raise Refusal(str(err)) from err
         target_root = pathlib.Path(lib_crate.metadata["target_directory"])
-        root = target_root / DLL_REPRO_DIR
-        ship_config, ship_roots, _ = ship_rule(((LIB_CRATE, lib_crate.metadata),), target, root, (LIBRARY,))
-        stable = stable_link(target_root, ship_roots, os.environ)
+        places = []
+        for root in dll_repro_places(target_root):
+            metadata = {**lib_crate.metadata, "target_directory": str(root)}
+            ship_config, ship_roots, _ = ship_rule(((LIB_CRATE, metadata),), target, root, (LIBRARY,))
+            places.append((root, ship_config, stable_link(target_root, ship_roots, os.environ)))
         for name in profiles:
             plan = resolve_build(decl, "--profile", name)
             features = library_features(plan["features"], table)
             for at, (where, _) in enumerate(NOSTD_BUILDS):
                 builds = []
-                for _ in range(2):
+                for root, ship_config, stable in places:
                     shutil.rmtree(root / DLL_CHECK_DIR, ignore_errors=True)
                     linked, _, _ = dll_check_link(plan, features, target, root, ship_config, stable, at, where)
-                    builds.append({path.name: path.read_bytes() for path in (linked.dll, linked.implib, linked.pdb)})
-                found = [line for file in builds[0]
-                         for line in difference_findings(file, builds[0][file], builds[1].get(file, b""))]
+                    builds.append((linked.dll, linked.implib, linked.pdb))
+                found = [line for one, other in zip(*builds)
+                         for line in file_difference_findings(one.name, one, other)]
                 for finding in found:
                     print(f"  pico-dll-repro: {finding}", file=sys.stderr)
                 failed += bool(found)
@@ -6907,6 +6938,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         if told:
             raise Refusal(f"the {where} build's {file} tells how it is made: " + "; ".join(told))
         found = [finding for path in shipped for finding in shipped_names.path_findings(path, ship_check, stage)]
+        found += shipped_names.symbol_findings(linked.pdb, ship_check)
         if found:
             raise Refusal(f"the {where} build's {library} holds what a packaged file must not: " + "; ".join(found))
         if where == "release":
@@ -9433,6 +9465,8 @@ def repro_cases(expect: Callable[[str, bool], None]) -> None:
                len(moved) == 2 and "(local header of pkg/bin/wz.dll: CRC-32)" in moved[0]
                and moved[1].startswith("p.zip!pkg/bin/wz.dll: the bytes differ first at offset 0x88 "
                                        "(COFF header: TimeDateStamp)"))
+        expect("two zips' files differ as their bytes do", compare_builds(zips / "1.zip", zips / "4.zip")
+               == [finding.replace("p.zip", "1.zip") for finding in moved])
         (stage / "extra.txt").write_text("x", encoding="utf-8")
         with_extra = zipped("5.zip")
         expect("the same tree zipped twice holds nothing apart",
@@ -9453,6 +9487,26 @@ def repro_cases(expect: Callable[[str, bool], None]) -> None:
                and found[1] == f"z.txt: under {builds[1]} only")
         expect("a directory held to itself, and a file to itself, are no finding",
                compare_builds(builds[0], builds[0]) == [] and compare_builds(builds[0] / "x.dll", builds[0] / "x.dll") == [])
+        # Red where the two builds' symbols are held to compare them. The files have holes and take no disk.
+        size, pdbs = 64 << 20, [side / "w.pdb" for side in builds]
+        for last, pdb in enumerate(pdbs):
+            with pdb.open("wb") as file:
+                file.write(MSF_MAGIC + (4096).to_bytes(4, "little"))
+                file.seek(size - 1)
+                file.write(bytes([last]))
+        tracemalloc.start()
+        large = file_difference_findings("w.pdb", *pdbs)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        expect(f"symbols of {size >> 20} MiB that differ in their last byte are named by its block, with "
+               f"{peak >> 10} KiB held at the most ({large})",
+               large == [f"w.pdb: the bytes differ first at offset {size - 1:#x} (MSF block {size // 4096 - 1} +0xfff "
+                         f"of a PDB), {size} and {size} bytes"] and peak < size // 16)
+        (builds[0] / "none").write_bytes(b"")
+        expect("a file of no bytes is compared, with itself and with another",
+               compare_builds(builds[0] / "none", builds[0] / "none") == []
+               and compare_builds(builds[0] / "none", builds[1] / "z.txt")
+               == ["none: the bytes differ first at offset 0x0 (bytes of no known layout), 0 and 1 bytes"])
         try:
             compare_builds(builds[0], builds[0] / "x.dll")
             expect("a directory and a file are refused", False)
@@ -12234,9 +12288,18 @@ def selftest() -> int:
         own_words = package_own_words((LIBRARY,), DEFAULT_EXT_HEADER, LIB_CRATE, ())
         linked.implib.write_bytes(b"!<arch>\n" + f"{LIBRARY}.dll\0z_open\0__IMPORT_DESCRIPTOR_{LIBRARY}\0".encode())
         linked.dll.write_bytes(pe_with_tables(system, ["z_open"]) + f"\0{LIBRARY}.pdb\0link\0log\0".encode())
+        linked.pdb.write_bytes(pdb_facts.msf_file([b"_target\\release\\part.o\0"]))
         expect(f"a DLL and an import library that carry the library's own names alone hold nothing "
                f"({linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words)})",
                linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words) == [])
+        # Red where the symbols, of which the DLL's identity is a digest, are not read.
+        named_place = linked_findings(linked, shipped_names.Rule(forbidden=("/w/target",), own=(LIBRARY,)), own_words)
+        linked.pdb.write_bytes(pdb_facts.msf_file([b"/w/target/release/part.o\0"]))
+        expect("a directory of the build in the library's symbols is a finding of them",
+               named_place == [] and [finding.split(": ")[:2] for finding in linked_findings(
+                   linked, shipped_names.Rule(forbidden=("/w/target",), own=(LIBRARY,)), own_words)]
+               == [[linked.pdb.name, "a directory of the build in the symbols"]])
+        linked.pdb.write_bytes(pdb_facts.msf_file([]))
         linked.dll.write_bytes(pe_with_tables(system, ["z_open"]) + b"\0wz::link\0wz::log\0")
         found = [finding.split(": ")[:2] for finding in linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)),
                                                                         own_words)]
