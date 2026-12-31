@@ -59,6 +59,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             | Duty::AwaitEnd
             | Duty::StandLine
             | Duty::StandOld
+            | Duty::StandFormer
             | Duty::EndLine => {}
         }
     }

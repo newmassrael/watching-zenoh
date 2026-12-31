@@ -10161,22 +10161,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The node of the member `from` of the group at place `at` stands at the address of the member
-    /// `to` too, both by the tags their records are handed under: it says one Final, from either, so it
-    /// owes at `to` what it owes at `from`.
-    #[cfg(feature = "session-multicast")]
-    pub fn member_goes_on(&mut self, at: usize, from: u64, to: u64) {
-        use crate::get_legs::LegColumn;
-        let mut cursor = 0;
-        while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
-            if let Some(row) = self.kept_pending_get_mut(handle) {
-                if row.owed.is_first_group(at) && !row.members_over.has(from) {
-                    row.members_over.owe(to);
-                }
-            }
-        }
-    }
-
     /// The member of the group at place `at` whose records were handed under the tag `sender` left it,
     /// and says no Final there: whoever is met in its row next owes none of the gets asked before.
     /// What the group owes them without it is [`Self::end_left`]'s.

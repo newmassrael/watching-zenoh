@@ -1656,8 +1656,9 @@ fn leave_unheld_final(
 
 /// Whether `event` is one a face's records hand nothing for (`DirectSink::hand`): a verdict of the
 /// link's own timers (its lease, its keep-alive) and a unit that only stamped the lease (a peer's
-/// keep-alive), which carry no record, and the member a group's walk names ahead of each
-/// datagram's records, which none of the session's planes reads. Dispatched, each would count as a
+/// keep-alive), which carry no record, the member a group's walk names ahead of each
+/// datagram's records, which none of the session's planes reads, and what a node's machine has its
+/// lines do, but where its life is over and the gets asked of it wait for it no more. Dispatched, each would count as a
 /// write of the peers' tables (`MatchingRead::wrote`) and owe the session's bookkeeping at the
 /// face's next look, for every datagram of a stream of samples.
 fn passed_over(event: &IterationEvent<'_, '_>) -> bool {
@@ -1667,11 +1668,11 @@ fn passed_over(event: &IterationEvent<'_, '_>) -> bool {
             | IterationEvent::KeepAlive(_)
             | IterationEvent::Poll(DriverLoopOutcome::SideEffectOnly)
             | IterationEvent::MulticastSource(_)
-            | IterationEvent::MulticastNodeDuties(_)
             | IterationEvent::MulticastAskDue
             | IterationEvent::AnswerOverlong(_)
             | IterationEvent::AnswerComes(_)
-    )
+    ) || matches!(event, IterationEvent::MulticastNodeDuties(of)
+        if !of.duties.has(wz_session_core::member_duty::Duty::EndLife))
 }
 
 /// What the get of a reply that is not whole is told of it (`DirectSink::of_answered`).
@@ -3023,20 +3024,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(all(feature = "group", feature = "query"))]
         if let Some(group) = &self.group {
             let at = self.records.face.at();
-            let tables = tables_mut(&mut held.0.app);
-            match &event {
-                IterationEvent::MulticastPeerArrived(arrived) => {
-                    if let Some((to, from)) = group.notes.beside(arrived.addr) {
-                        tables.member_goes_on(at, from, to);
-                    }
-                }
-                IterationEvent::MulticastPeerLost(lost) => {
-                    if let Some(heir) = group.notes.heir_of(&lost.peer) {
-                        tables.member_goes_on(at, lost.sender, heir);
-                    }
-                    tables.member_left(at, lost.sender);
-                }
-                _ => {}
+            if let Some(member) = group.notes.owes_no_more(&event) {
+                tables_mut(&mut held.0.app).member_left(at, member);
             }
         }
         self.engine
@@ -3052,23 +3041,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
-    /// The node `lost` names left the group, where it stands at no other address: what it gave of its
-    /// answers came before, and no more of them does.
-    // Out of line: a departure is never a record's path.
-    #[cfg(all(feature = "group", feature = "advanced", feature = "query"))]
+    /// End what the gets asked of the group at place `at` waited for of members that left it, or began
+    /// again there, and hand out those that ends (`SessionTables::end_left`).
+    #[cfg(all(feature = "group", feature = "query"))]
     #[cold]
     #[inline(never)]
-    fn lose_answer(&mut self, lost: &wz_session_core::multicast_peer_lost::MulticastPeerLost) {
+    fn end_left(&mut self, at: usize) {
         #[cfg(feature = "threads")]
         self.let_go();
-        let at = self.records.face.at();
-        let Some(mut held) = self.engine.live() else {
+        let (Some(group), Some(mut held)) = (&self.group, self.engine.live()) else {
             return;
         };
-        let group = self.group.as_ref();
-        if !group.is_some_and(|group| group.notes.stands(lost.sender)) {
-            tables_mut(&mut held.0.app).lose_member(at, lost.sender, lost.peer.as_slice());
-        }
+        tables_mut(&mut held.0.app).end_left(at, |over| group.notes.nodes_owing(over));
         self.engine.end_held(held);
     }
 
@@ -5073,11 +5057,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(feature = "group")]
         let asks = matches!(event, IterationEvent::MulticastAskDue);
-        #[cfg(all(feature = "group", feature = "advanced", feature = "query"))]
-        let lost = match &event {
-            IterationEvent::MulticastPeerLost(lost) => Some(*lost),
-            _ => None,
-        };
+        #[cfg(all(feature = "group", feature = "query"))]
+        let ends =
+            (self.group.as_ref()).is_some_and(|group| group.notes.owes_no_more(&event).is_some());
         // Dispatched under the step's hold, which the dispatch lets go of before it calls out. One
         // no plane reads (`passed_over`) takes no session and calls nothing: the lock stays held
         // across it, so the member named ahead of each datagram's records costs no let-go and no
@@ -5098,9 +5080,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if asks {
             self.ask_returned();
         }
-        #[cfg(all(feature = "group", feature = "advanced", feature = "query"))]
-        if let Some(lost) = &lost {
-            self.lose_answer(lost);
+        // What it gave of its answers came before, and no more of them does.
+        #[cfg(all(feature = "group", feature = "query"))]
+        if ends {
+            self.end_left(self.records.face.at());
         }
         #[cfg(all(feature = "group", feature = "threads"))]
         self.hold();

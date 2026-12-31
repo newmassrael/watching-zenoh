@@ -3493,14 +3493,6 @@ impl<
         self.table().map_or(0, MemberTable::rows)
     }
 
-    /// The tag past `after` of another address the node of the member tagged `sender` stands at
-    /// (`MulticastDispatcher::row_beside`).
-    #[cfg(feature = "query")]
-    pub(super) fn tag_beside(&self, sender: u64, after: Option<u64>) -> Option<u64> {
-        let row = member_row(sender)?;
-        member_tag(self.table()?.row_beside(row, after.and_then(member_row))?)
-    }
-
     /// The member that stands at row `row` of the group's member table.
     pub(super) fn member(&self, row: usize) -> Option<wz_session_core::face_table::PeerFacts> {
         self.table()?.member_at(row)
@@ -6850,8 +6842,24 @@ impl<
         (0..table.rows()).filter_map(owes).count()
     }
 
+    /// The tag of the node `event` tells of that owes no Final asked of it before: it left, standing at
+    /// no other address, or is in another life, which was asked nothing. One that may have gone on
+    /// instead owes them. Under the session's lock.
+    #[cfg(feature = "query")]
+    pub(super) fn owes_no_more(&self, event: &IterationEvent<'_, '_>) -> Option<u64> {
+        match event {
+            IterationEvent::MulticastPeerLost(lost) => {
+                (!self.stands(lost.sender)).then_some(lost.sender)
+            }
+            IterationEvent::MulticastNodeDuties(of) => {
+                (of.duties.has(wz_session_core::member_duty::Duty::EndLife)).then_some(of.sender)
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the node tagged `sender` stands at any address. Under the session's lock.
-    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[cfg(feature = "query")]
     pub(super) fn stands(&self, sender: u64) -> bool {
         self.member_table().is_some_and(|table| {
             (0..table.rows())
