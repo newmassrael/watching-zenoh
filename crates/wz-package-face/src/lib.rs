@@ -207,7 +207,7 @@ mod tests {
     mod plugin_rule {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../out/wz-plugin-abi/abi_gate_verdict.rs"
+            "/../../out/wz-library-abi/abi_gate_verdict.rs"
         ));
     }
 

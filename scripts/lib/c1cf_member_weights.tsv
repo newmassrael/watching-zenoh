@@ -58,6 +58,8 @@ wz-host-sync 1
 wz-host-test-support 0
 wz-integration-tests 441
 wz-keyexpr-match 0
+wz-library-abi 1
+wz-library-host 1
 wz-link-cause 1
 wz-link-lwip 2
 wz-link-quic 9

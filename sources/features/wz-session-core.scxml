@@ -32,6 +32,7 @@
   <sce:feature name="carries-concurrent-reads"/>
   <sce:feature name="carries-connect-holds-endpoint"/>
   <sce:feature name="carries-connect-joins-group"/>
+  <sce:feature name="carries-datagram-close-tag"/>
   <sce:feature name="carries-declaration-sync-lose-link"/>
   <sce:feature name="carries-dial-address-reader"/>
   <sce:feature name="carries-ext-body-rules"/>
@@ -90,6 +91,7 @@
   <sce:feature name="codec-scout"/>
   <sce:feature name="commit-rows"/>
   <sce:feature name="connect-endpoints"/>
+  <sce:feature name="datagram-close-tag" requires="codec-close codec-frame codec-init-body codec-open-body session-unicast"/>
   <sce:feature name="declaration-aggregation"/>
   <sce:feature name="declaration-repeats-once" requires="alloc"/>
   <sce:feature name="declaration-sync-lose-link" requires="alloc"/>
@@ -120,6 +122,7 @@
   <sce:feature name="filter-listeners"/>
   <sce:feature name="filter-room"/>
   <sce:feature name="fragment-pacing"/>
+  <sce:feature name="group-interface-auto"/>
   <sce:feature name="group-key-form" requires="codec-declare session-multicast shared-key-ids"/>
   <sce:feature name="group-link-once" requires="codec-push"/>
   <sce:feature name="growing-chains" requires="alloc reassembly"/>
@@ -218,6 +221,7 @@
   <sce:feature name="received-loss-count"/>
   <sce:feature name="replay-cache"/>
   <sce:feature name="reply-egress-gate" requires="alloc"/>
+  <sce:feature name="reply-loss-marks" requires="storage-profile"/>
   <sce:feature name="reply-source-info"/>
   <sce:feature name="request-put-del" requires="rx-request"/>
   <sce:feature name="request-query" requires="codec-request"/>
