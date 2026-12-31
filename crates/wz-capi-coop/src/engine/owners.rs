@@ -78,9 +78,11 @@ use wz_runtime_coop::kept::{KeptHold, Shared};
 use wz_runtime_coop::session_drive::{AnySet, WaitOn};
 use wz_session_core::link::HeapRefused;
 
-#[cfg(wz_reads_on)]
-use super::direct::NextReads;
+#[cfg(wz_holds_reads)]
+use super::direct::ReadIn;
 use super::direct::SeatCalls;
+#[cfg(wz_reads_on)]
+use super::direct::{EachReads, ReadOf, RowReads};
 use super::leader_seat::LentSet;
 use super::runtime_variable::{self, RuntimeVariableRefused};
 #[cfg(any(test, feature = "callback-waits"))]
@@ -859,7 +861,16 @@ pub(crate) trait PooledSession: Send + Sync {
     /// their faces and handed to nobody (`OwnerPool::read_others_on`), `next` told what each says of its
     /// next read.
     #[cfg(wz_reads_on)]
-    fn read_on(&self, next: NextReads<'_>);
+    fn read_on(&self, next: RowReads<'_>);
+
+    /// Hold what `of` names of the session, told by its read, for the wait that names its input:
+    /// whether it is held (`Session::hold_read`).
+    #[cfg(wz_holds_reads)]
+    fn hold_read(&self, of: ReadIn) -> bool;
+
+    /// Let go of a hold [`Self::hold_read`] gave, once for each.
+    #[cfg(wz_holds_reads)]
+    fn let_go_read(&self, of: ReadIn);
 
     /// Have the sends that wait for the room of the session's links look again
     /// (`OwnerPool::ring_waiting`).
@@ -902,7 +913,14 @@ enum PoolCall<'a> {
     #[cfg(any(test, feature = "callback-waits", wz_replies_wait))]
     SharedBuffers(&'a mut Option<usize>),
     #[cfg(wz_reads_on)]
-    ReadOn(NextReads<'a>),
+    ReadOn(RowReads<'a>),
+    #[cfg(wz_holds_reads)]
+    HoldRead {
+        of: ReadIn,
+        held: &'a mut bool,
+    },
+    #[cfg(wz_holds_reads)]
+    LetGoRead(ReadIn),
     #[cfg(all(wz_reads_on, wz_behind_waiters))]
     Ring,
     #[cfg(test)]
@@ -941,6 +959,10 @@ unsafe fn calls<S: PooledSession>(session: NonNull<()>, call: PoolCall<'_>) {
         PoolCall::SharedBuffers(shared) => *shared = S::shared_buffers(session),
         #[cfg(wz_reads_on)]
         PoolCall::ReadOn(next) => S::read_on(session, next),
+        #[cfg(wz_holds_reads)]
+        PoolCall::HoldRead { of, held } => *held = S::hold_read(session, of),
+        #[cfg(wz_holds_reads)]
+        PoolCall::LetGoRead(of) => S::let_go_read(session, of),
         #[cfg(all(wz_reads_on, wz_behind_waiters))]
         PoolCall::Ring => S::ring(session),
         #[cfg(test)]
@@ -1077,9 +1099,26 @@ impl Reach {
 
     /// [`PooledSession::read_on`], in the span the session was opened in.
     #[cfg(wz_reads_on)]
-    fn read_on(&self, next: NextReads<'_>) {
+    fn read_on(&self, next: RowReads<'_>) {
         let opener = &self.owners().opener;
         opener.in_scope(|| self.call(PoolCall::ReadOn(next)));
+    }
+
+    /// [`PooledSession::hold_read`].
+    #[cfg(wz_holds_reads)]
+    pub(crate) fn hold_read(&self, of: ReadIn) -> bool {
+        let mut held = false;
+        self.call(PoolCall::HoldRead {
+            of,
+            held: &mut held,
+        });
+        held
+    }
+
+    /// [`PooledSession::let_go_read`].
+    #[cfg(wz_holds_reads)]
+    pub(crate) fn let_go_read(&self, of: ReadIn) {
+        self.call(PoolCall::LetGoRead(of));
     }
 
     /// [`PooledSession::ring`].
@@ -1966,7 +2005,7 @@ impl OwnerPool {
     #[cfg(wz_reads_on)]
     #[cold]
     #[inline(never)]
-    pub(crate) fn read_others_on(&'static self, session: usize, next: NextReads<'_>) {
+    pub(crate) fn read_others_on(&'static self, session: usize, next: EachReads<'_>) {
         let mut from = 0;
         loop {
             let other = self.lock().and_then(|state| {
@@ -1978,7 +2017,7 @@ impl OwnerPool {
             let Some((reach, number)) = other else {
                 return;
             };
-            reach.read_on(next);
+            reach.read_on(&mut |row, of| next(row.map(|row| ReadOf::Other(&reach, row)), of));
             from = number.saturating_add(1);
         }
     }
@@ -3734,10 +3773,18 @@ mod tests {
         }
 
         #[cfg(wz_reads_on)]
-        fn read_on(&self, next: super::NextReads<'_>) {
+        fn read_on(&self, next: super::RowReads<'_>) {
             let asks = self.read_on.fetch_add(1, Ordering::SeqCst);
-            next(NextRead::Within(asks as u64));
+            next(None, NextRead::Within(asks as u64));
         }
+
+        #[cfg(wz_holds_reads)]
+        fn hold_read(&self, _of: super::ReadIn) -> bool {
+            true
+        }
+
+        #[cfg(wz_holds_reads)]
+        fn let_go_read(&self, _of: super::ReadIn) {}
 
         #[cfg(all(wz_reads_on, wz_behind_waiters))]
         fn ring(&self) {
@@ -4644,7 +4691,7 @@ mod tests {
         };
         let reads_beside = |session: usize| {
             let mut told = Vec::new();
-            pool.read_others_on(sessions[session].at(), &mut |next| match next {
+            pool.read_others_on(sessions[session].at(), &mut |_, next| match next {
                 NextRead::Within(us) => told.push(us),
                 NextRead::Input(on) => panic!("{on:?} is no session's"),
             });
@@ -5642,7 +5689,15 @@ mod tests {
             }
 
             #[cfg(wz_reads_on)]
-            fn read_on(&self, _next: super::super::NextReads<'_>) {}
+            fn read_on(&self, _next: super::super::RowReads<'_>) {}
+
+            #[cfg(wz_holds_reads)]
+            fn hold_read(&self, _of: super::super::ReadIn) -> bool {
+                true
+            }
+
+            #[cfg(wz_holds_reads)]
+            fn let_go_read(&self, _of: super::super::ReadIn) {}
 
             #[cfg(all(wz_reads_on, wz_behind_waiters))]
             fn ring(&self) {}

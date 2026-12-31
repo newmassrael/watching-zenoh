@@ -318,6 +318,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_replies_by_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_reads_on)");
+    println!("cargo:rustc-check-cfg=cfg(wz_holds_reads)");
     println!("cargo:rustc-check-cfg=cfg(wz_peer_progress)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_end_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_drop_marks)");
@@ -900,11 +901,12 @@ fn main() {
     // the program's own thread (`Session::reply_lacks_room`), and each of that thread where the write
     // comes after it.
     let replies_wait = owes_answers && peer_progress;
+    let reads_on = replies_wait && stated(LINK_OWES) == Some(true);
     if replies_wait {
         println!("cargo:rustc-cfg=wz_replies_wait");
         // One made in its query's callback reads on the links nothing else reads meanwhile
         // (`Session::read_on`), where a link of the runtime is read ahead of its step.
-        if stated(LINK_OWES) == Some(true) {
+        if reads_on {
             println!("cargo:rustc-cfg=wz_reads_on");
         }
     }
@@ -1169,6 +1171,11 @@ fn main() {
             println!("cargo:rustc-cfg=wz_pushes_apart");
             pushes_apart = true;
         }
+    }
+    // A wait that reads on sleeps on the sockets of what is no link of its session too, each under a
+    // hold of what receives there (`HeldReads`): a group's, and another session's in the pool.
+    if reads_on && waits_beside && (set("CARGO_FEATURE_GROUP") || owners) {
+        println!("cargo:rustc-cfg=wz_holds_reads");
     }
     // A link's read keeps the keys its peer's ids name, each with the row it reached: with their texts
     // where a team's threads would meet on the session's lock for them, and else, in a build whose peers
