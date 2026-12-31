@@ -55,6 +55,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Duty::SweepFormer => self.retract_rows(MemberRows::former_of(member)),
             Duty::DropLines => self.retract_rows(MemberRows::of(member)),
             Duty::Came
+            | Duty::LeaseLines
             | Duty::SayAsk
             | Duty::AwaitEnd
             | Duty::StandLine

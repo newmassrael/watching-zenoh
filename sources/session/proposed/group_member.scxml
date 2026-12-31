@@ -129,6 +129,8 @@
                        held before the JOIN are those `was` is read by from here on
     doubt_life_again - the same behind a JOIN no frame went on from: the lines keep the lease that
                        doubt gave them, and the numbers held before it stay those `was` is read by
+    lease_lines      - the lines in doubt are given the lease the held life had, as are those held as of
+                       that life till it is over
     keep_former      - the lines the last doubt gave a lease are the life's that goes on, and no lease
                        ends them. Those of a doubt before it are of a life that is over: they end by
                        theirs. The numbers `was` was read by are the node's again
@@ -705,6 +707,23 @@
       </transition>
       <transition event="known.unknown" target="Right" type="internal">
         <sce:action name="doubt_life" effect="duty"/>
+        <assign location="answers" expr="named"/>
+        <assign location="asks" expr="0"/>
+        <assign location="last" expr="false"/>
+        <assign location="recent" expr="false"/>
+        <assign location="partial" expr="false"/>
+        <assign location="missing" expr="false"/>
+        <assign location="tokens" expr="false"/>
+        <assign location="owed" expr="false"/>
+        <assign location="apart" expr="true"/>
+        <assign location="doubted" expr="true"/>
+      </transition>
+      <!-- The life held is the one the node was met in: no doubt gave the lines a lease yet. -->
+      <transition event="known.unproved"
+                  cond="!apart"
+                  target="Right" type="internal">
+        <sce:action name="doubt_life_again" effect="duty"/>
+        <sce:action name="lease_lines" effect="duty"/>
         <assign location="answers" expr="named"/>
         <assign location="asks" expr="0"/>
         <assign location="last" expr="false"/>

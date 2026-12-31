@@ -31,6 +31,8 @@ duties! {
     DoubtLife,
     /// The same, behind a JOIN no frame went on from.
     DoubtLifeAgain,
+    /// The lines in doubt end with the lease the held life had.
+    LeaseLines,
     /// The lines the last doubt gave a lease are the life's that goes on.
     KeepFormer,
     /// The lines of the life before are over.
