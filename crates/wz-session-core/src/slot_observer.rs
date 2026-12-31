@@ -3555,6 +3555,58 @@ mod tests {
         );
     }
 
+    /// Of what a member did not say again as its group was asked, a walk takes the subscribers and the
+    /// queryables whatever its answer said of its tokens, and of those the ones on a key it was asked for on
+    /// where it said such, every one where it said all, and none where nothing says that it did. The
+    /// CONTROLs are a token said again and another member's. Turned red by a mark that reads no key
+    /// (`RemoteDeclPeer::mark_asked`), or by a walk that takes what no ask was for
+    /// (`MemberRows::next_in`).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "rx-control",
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-subscriber"
+    ))]
+    #[test]
+    fn an_answer_lets_go_of_the_tokens_it_was_the_end_of_alone() {
+        use crate::multicast_dispatch::TokensTold;
+        use crate::multicast_member_scope::MemberRows;
+        let token = |id, key| fx::stamped(fx::declare(fx::decl_token(id, 0, Some(key))));
+        let id = |id: u64| (1 << 32) | id;
+        let entities = [("subscriber", id(1), 1), ("queryable", id(2), 1)];
+        for (told, tokens) in [
+            (TokensTold::Unknown, &[][..]),
+            (TokensTold::Asked, &[("token", id(3), 1)]),
+            (
+                TokensTold::Every,
+                &[("token", id(3), 1), ("token", id(4), 1)],
+            ),
+        ] {
+            let mut f = fixture(false);
+            for declare in [
+                fx::stamped(fx::declare(fx::decl_subscriber(1, 0, Some("@home/sub")))),
+                fx::stamped(fx::declare(fx::decl_queryable(2, 0, Some("home/ask")))),
+                token(3, "home/alive"),
+                token(4, "home/@one/alive"),
+                token(5, "home/again"),
+            ] {
+                take_from_member(&mut f, 1, &declare);
+            }
+            take_from_member(&mut f, 2, &token(3, "home/alive"));
+            f.peers.remote_mut().mark_asked(&|key| !key.contains('@'));
+            take_from_member(&mut f, 1, &token(5, "home/again"));
+            let gone = retract(&mut f, MemberRows::unheard_of(1, told));
+            assert_eq!(gone, [&entities[..], tokens].concat(), "{told:?}");
+        }
+    }
+
     /// What a departed member still has declared is retracted kind by kind (its subscribers, its
     /// queryables, its tokens, its keyexprs), each kind's ids in ascending order, an id declared
     /// twice once and one it undeclared not at all; another member's stay, until the group's link

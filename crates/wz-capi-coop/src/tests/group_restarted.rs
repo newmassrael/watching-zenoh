@@ -62,7 +62,12 @@ enum Comes {
 
 /// The JOIN of the node, of the lease `lease_ms`, whose next number is `next`.
 fn join(lease_ms: u64, next: u64) -> Vec<u8> {
-    let mut stated = params(NODE);
+    join_of(NODE, lease_ms, next)
+}
+
+/// [`join`] of the node `id`.
+fn join_of(id: u8, lease_ms: u64, next: u64) -> Vec<u8> {
+    let mut stated = params(id);
     stated.lease_ms = lease_ms;
     let mask = wz_session_core::sn::mask_from_res(stated.seq_num_res);
     let conduits = wz_session_core::sn::MulticastTxConduits::new(mask);
@@ -318,7 +323,9 @@ fn judges_one(wrong: &mut Vec<String>, gone_ms: u64, run: Run) {
         && run.stated == 0
         && run.id != Some(1)
         && run.past_ms <= run.lease_ms + STEPLESS_MS;
-    let answers = run.reads && run.asked != Asked::Silent;
+    // It shows that by its answer to either ask: to the one for the tokens said again by its end, to the
+    // one for those that stand by a token of it.
+    let answers = run.asked != Asked::Silent && (run.reads || run.id.is_some());
     let gone_ms = if doubted {
         run.past_ms + run.lease_ms
     } else {
@@ -885,9 +892,13 @@ fn an_answer_to_anothers_ask_lets_go_of_nothing() {
 }
 
 /// A member that stood still past its lease, and is heard again in the life it said its token in, is
-/// told there again within a lease of it whatever of the asks is lost, and once; one that took the
-/// token back as it stood still is told gone, where it was told there, as soon as it answers. The
-/// CONTROL is its going, told as its lease ends. Turned red by a member asked at its JOINs
+/// told there again as it is heard, whatever of the asks is lost, and once. One that took the token back
+/// as it stood still is told there too, and gone as soon as it answers. That is the group's rule and no
+/// chance of its steps: what a lease told gone is told there again as its member comes back in the life
+/// that said it, as nothing but that life's own word, a whole answer or its end takes it back, and a
+/// member that ends no whole answer would else hide a token that stands (`PutAgain` of
+/// `docs/formal/group-tokens/GroupMemberKnowledge.tla`). The CONTROL is its going, told as its lease
+/// ends. Turned red by a member asked at its JOINs
 /// (`MulticastDispatcher::note_joined`), by one asked a number of times alone (`AskAgain::APART`), or
 /// by a loss that lets go of the rows (`TokenNews::keeps`).
 #[test]
@@ -922,22 +933,146 @@ fn what_a_member_heard_again_declared_is_there_again_within_a_lease() {
                 let answered = deaf.heard_by(lease_ms);
                 world.goes_on(&mut node, lease_ms, answered + 3 * lease_ms, deaf);
                 let told = world.takes_told();
-                let by = answered.min(lease_ms + GONE_MS);
-                let kinds: Vec<_> = told.iter().map(|(_, kind, _)| *kind).collect();
-                let right = if holds {
-                    kinds == [Put] && told[0].0 <= by
-                } else if answered <= lease_ms {
-                    kinds.is_empty()
-                } else {
-                    // Told by the lease where no answer came by then.
-                    (kinds.is_empty() || kinds == [Put, Delete])
-                        && told.last().is_none_or(|(at, ..)| *at <= answered)
-                };
+                let there = matches!(told.first(), Some((at, Put, _)) if *at <= SOON_MS);
+                let right = there
+                    && match &told[1..] {
+                        [] => holds,
+                        [(at, Delete, _)] => !holds && *at <= answered,
+                        _ => false,
+                    };
                 if !right {
-                    wrong.push(format!("{lease_ms} {deaf:?} {holds}: by {by}: {told:?}"));
+                    wrong.push(format!(
+                        "{lease_ms} {deaf:?} {holds}: by {answered}: {told:?}"
+                    ));
                 }
                 SessionDrive::close(&*world.session);
             }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// How a node that declared a token by its own word answers an ask for the tokens it holds. None
+/// reads the one made ahead of the rest ([`Ask::again`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    /// With each it holds, and the end of the answer, as zenoh-pico's do.
+    Tokens,
+    /// With the end alone, whatever it holds.
+    EndAlone,
+    Nothing,
+}
+
+/// A token a node said by its own word stands as long as the node does where no answer of the node
+/// ever held one: the end of such an answer reads as that of a node that took all of them back, so it
+/// lets go of nothing. A number of the node is lost, beside another let go of at its lease and met
+/// again, and the group is asked for its tokens. The CONTROLs are a node that was heard to answer with
+/// its token, whose next answer without it, the retraction lost, tells it gone, the ask made in the
+/// hearing of each, and the node's own word, which ends its token whatever it answers. Turned red by
+/// an answer's end that lets go of the tokens of a node that said none in one
+/// (`MulticastDispatcher::told_tokens`).
+#[test]
+fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {
+    const OTHER_AT: &str = "udp/198.51.100.9:40009";
+    const OTHER: u8 = 13;
+    /// The nodes of `stand`, each by its id, go on for `ms` and answer what they are asked: how many
+    /// asks were for tokens.
+    fn go_on(
+        world: &mut Hears,
+        stand: &mut [(u8, Shown, &mut Node)],
+        lease_ms: u64,
+        ms: u64,
+    ) -> usize {
+        let mut asked = 0;
+        for ms in 0..ms {
+            for (id, _, node) in stand.iter() {
+                if ms % JOIN_MS == 0 {
+                    world.hears(node, &join_of(*id, lease_ms, node.next));
+                } else if ms % 100 == 0 {
+                    world.hears(node, &[wz_session_core::wire_const::T_MID_KEEP_ALIVE]);
+                }
+            }
+            world.passes_heard(1);
+            for ask in world.takes_asked().into_iter().filter(|ask| !ask.again) {
+                asked += usize::from(ask.tokens);
+                for (_, shown, node) in stand.iter_mut() {
+                    let held = (node.holds).filter(|_| ask.tokens && *shown == Shown::Tokens);
+                    if let Some(held) = held {
+                        world.hears(node, &token(node.next, held, ask.named()));
+                        node.next += 1;
+                    }
+                    if *shown != Shown::Nothing {
+                        world.hears(node, &ends(node.next, ask.id));
+                        node.next += 1;
+                    }
+                }
+            }
+        }
+        asked
+    }
+    let mut wrong = Vec::new();
+    for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
+        for shown in [Shown::Tokens, Shown::EndAlone, Shown::Nothing] {
+            let case = format!("{lease_ms} {shown:?}");
+            let mut world = Hears::opens(lease_ms);
+            world.passes(1_500);
+            let stands = |at, held| Node {
+                at,
+                next: 0,
+                holds: Some((1, held)),
+            };
+            let (mut node, mut other) = (stands(OLD_AT, OLD), stands(OTHER_AT, NEW));
+            for (id, node) in [(NODE, &mut node), (OTHER, &mut other)] {
+                world.hears(node, &join_of(id, lease_ms, 0));
+                world.hears(node, &token(0, node.holds.expect("one"), None));
+                node.next = 1;
+            }
+            let goes = |world: &mut Hears, node: &mut Node, other: Option<&mut Node>, ms| {
+                let mut stand = vec![(NODE, shown, node)];
+                stand.extend(other.map(|other| (OTHER, Shown::Tokens, other)));
+                go_on(world, &mut stand, lease_ms, ms)
+            };
+            goes(&mut world, &mut node, Some(&mut other), 500);
+            assert_eq!(world.takes_told().len(), 2, "CONTROL: {case}: their tokens");
+            // One value of each is lost, and the other is silent past its lease.
+            node.next += 1;
+            other.next += 1;
+            goes(&mut world, &mut node, None, lease_ms * 3 / 2);
+            let told = world.takes_told();
+            let other_gone = matches!(&told[..], [(_, Delete, key)] if key == NEW);
+            assert!(other_gone, "CONTROL: {case}: {told:?}");
+            // And another of the node: its retraction, where it says its tokens as it is asked.
+            node.next += 1;
+            if shown == Shown::Tokens {
+                node.holds = None;
+            }
+            let asked = goes(&mut world, &mut node, Some(&mut other), 3 * lease_ms);
+            assert_ne!(asked, 0, "CONTROL: {case}: asked for tokens");
+            let of_node = |world: &Hears| {
+                let told = world.takes_told().into_iter();
+                let told = told.filter(|(.., key)| key == OLD).map(|(_, kind, _)| kind);
+                told.collect::<Vec<_>>()
+            };
+            let told = of_node(&world);
+            let right = if shown == Shown::Tokens {
+                told == [Delete]
+            } else {
+                told.is_empty()
+            };
+            if !right {
+                wrong.push(format!("{case}: {told:?}"));
+            }
+            if node.holds.is_some() {
+                let undeclares = fx::declare_envelope_undecl_token(fx::undecl_token(1));
+                let undeclares =
+                    encode_frame_with_declare(node.next, fx::stamped(undeclares), true);
+                world.hears(&node, &undeclares);
+                let told = of_node(&world);
+                if told != [Delete] {
+                    wrong.push(format!("{case}: by its own word {told:?}"));
+                }
+            }
+            SessionDrive::close(&*world.session);
         }
     }
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
@@ -961,9 +1096,10 @@ enum Met {
 /// lease and one met at another address are asked for their tokens as long as they are not heard to
 /// answer, and what each holds is told there soon after it can hear. So is one met first, which the
 /// subscriber's own history asks. What the life before said ends with that life and is never told there
-/// again, but where the new one had sent as many datagrams by the JOIN it is met by: nothing on the
-/// wire tells that JOIN from one of the life before, so its token is there again till the node's answer
-/// leaves it out. What a node said at another address and goes on holding stands, or, where that
+/// again, but where the new one had sent as many datagrams by the JOIN it is met by, or more: nothing on
+/// the wire tells that JOIN from one of the life before, and what a lease told gone is told there again
+/// as its member comes back in the life that said it, so its token is there till the node's answer leaves
+/// it out. What a node said at another address and goes on holding stands, or, where that
 /// address's lease ended before the node answered, is told gone by it and there by the answer. Turned
 /// red by an ask made a number of times (`AskAgain::APART`), by a node that came back asked for none
 /// where it states no loss (`NodeDebt::says_again`), by the rows of a life that is over told there
@@ -1019,8 +1155,11 @@ fn what_a_node_holds_is_asked_for_until_it_answers() {
                 let soon = |at: &[u64]| matches!(at, [at] if *at <= answered);
                 let right = match met {
                     Met::First => soon(&old) && gone.is_empty(),
-                    Met::Lost => old.is_empty() && gone.is_empty() && soon(&new),
-                    Met::Alike => old.len() == 1 && soon(&gone) && soon(&new) && old[0] <= gone[0],
+                    Met::Lost | Met::Alike => {
+                        matches!(old[..], [at] if at <= SOON_MS)
+                            && matches!(gone[..], [at] if at >= old[0] && at <= answered)
+                            && soon(&new)
+                    }
                     Met::Restarts => old.is_empty() && gone.len() == 1 && soon(&new),
                     Met::Moves if told.is_empty() => answered >= SOON_MS,
                     Met::Moves => {

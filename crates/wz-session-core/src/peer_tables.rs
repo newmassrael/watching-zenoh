@@ -144,7 +144,8 @@ impl<P: Storage> PeerTables<P> {
         self.remote.least_declared(&self.keys, kind, ids)
     }
 
-    /// The least of `ids` a declaration of `kind` marked unheard still is held under.
+    /// The least of `ids` a declaration of `kind` marked unheard still is held under, a token no ask was
+    /// for left out where not `apart` ([`crate::declare::remote::RowSaid::apart`]).
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",
@@ -158,8 +159,9 @@ impl<P: Storage> PeerTables<P> {
         &self,
         kind: crate::declare::remote::DeclKind,
         ids: core::ops::RangeInclusive<u64>,
+        apart: bool,
     ) -> Option<u64> {
-        self.remote.least_unheard(&self.keys, kind, ids)
+        self.remote.least_unheard(&self.keys, kind, ids, apart)
     }
 
     /// The least of `ids` a token its node took back by a word that may be late is held under
