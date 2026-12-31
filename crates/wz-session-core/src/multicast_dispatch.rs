@@ -10036,9 +10036,9 @@ mod tests {
             assert_eq!(join(&mut d, 550, 0), (false, true), "it is met");
             d.note_joined(0, true);
             for beat in 1..8 {
-                let sent = 549 + beat;
-                for reliable in [true, false] {
-                    let head = frame_head(reliable, sent);
+                let sent = 549 + 2 * beat;
+                for (number, reliable) in [(1, true), (1, false), (0, true), (0, false)] {
+                    let head = frame_head(reliable, sent - number);
                     let judged = d.admit_member_head(SRC_A, head, beat * 1_000).verdict();
                     assert_eq!(judged, Some(RxAdmit::Accept), "{sent} {judges_rejoin}");
                 }
@@ -10050,8 +10050,8 @@ mod tests {
                 }
             }
             if lost {
-                d.admit_member_head(SRC_A, frame_head(true, 558), 9_000);
-                assert_eq!(join(&mut d, 558, 10_000), (true, false), "CONTROL");
+                d.admit_member_head(SRC_A, frame_head(true, 565), 9_000);
+                assert_eq!(join(&mut d, 565, 10_000), (true, false), "CONTROL");
             }
         }
     }
