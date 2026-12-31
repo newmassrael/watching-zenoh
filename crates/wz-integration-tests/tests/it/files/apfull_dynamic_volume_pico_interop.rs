@@ -90,6 +90,7 @@ const LEGACY_MOUNT: &str = "demo/legacy/**";
 fn volume_so() -> PathBuf {
     wz_codegen_build::data_dir("crates/wz-volume-example");
     wz_codegen_build::data_dir("crates/wz-volume-abi");
+    wz_codegen_build::data_dir("crates/wz-library-abi");
     wz_codegen_build::data_dir("crates/wz-cdylib-build");
     wz_codegen_build::ensure_fixture("wz-volume-example")
 }

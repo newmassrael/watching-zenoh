@@ -40,7 +40,7 @@ struct EntryOfBefore {
 const _: () = {
     assert!(size_of::<TableOfBefore>() == 10 * size_of::<usize>());
     assert!(<VolumeTable as Table>::FIRST_SIZE as usize == 16 * size_of::<usize>());
-    assert!(10 * 8 < 16 * 8 && 10 * 4 < 16 * 4);
+    assert!(size_of::<TableOfBefore>() < <VolumeTable as Table>::FIRST_SIZE as usize);
     assert!(size_of::<EntryOfBefore>() >= size_of::<Entry<VolumeTable>>());
     assert!(align_of::<EntryOfBefore>() >= align_of::<Entry<VolumeTable>>());
 };
