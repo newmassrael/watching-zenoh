@@ -1711,10 +1711,10 @@ unsafe fn hears_counted(
 /// for its next answer and longer than an answer is silent for before it is asked again, gives all of
 /// it: each value is handed on once and in order, what is live after them, and nothing is counted.
 /// Every question is answered from the first value on, one asked again beside the one before it, or the
-/// first is not answered at all. Of a publisher that numbers its values and of one that gives them a
-/// time alone. The CONTROL is that the answers were asked for again. Turned red by an answer that comes
-/// and is waited on for no longer than one falls silent in (`State::brought_new`), or by a get asked
-/// again that waits on its answers for less than a get's time (`State::note_asking_every`).
+/// first is not answered at all, or the publisher is a late one and is asked alone. Of a publisher that
+/// numbers its values and of one that gives them a time alone. The CONTROL is that the answers were
+/// asked for again. Turned red by an answer asked again that is waited on for no longer than one falls
+/// silent in, of every publisher's history or of the late one's (`State::brought_new`).
 #[cfg(all(
     feature = "std",
     feature = "push",
@@ -1731,7 +1731,9 @@ unsafe fn hears_counted(
 fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
     use super::group_stack::{member_config, Network, Turns, GROUP};
     use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
-    use wz_capi_port::{PeerLists, SessionDrive, WireKey};
+    use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, WireKey};
+    use wz_ext_pubsub::advanced_contract::AdvancedContract;
+    use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::query_sink::{AnswerParts, ReplyFrom, ReplyMeta};
@@ -1745,14 +1747,21 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
         (1_000, 1_000, 400),
         (1_000, 1_000, 900),
     ];
-    let cases = [(true, true), (true, false), (false, true), (false, false)];
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Asked {
+        Every,
+        FirstUnanswered,
+        Late,
+    }
+    let ways = [Asked::Every, Asked::FirstUnanswered, Asked::Late];
+    let cases = [true, false].map(|numbered| ways.map(|way| (numbered, way)));
     let mut short = Vec::new();
-    for ((lease_ms, timeout_ms, apart_ms), (numbered, first)) in paces
+    for ((lease_ms, timeout_ms, apart_ms), (numbered, way)) in paces
         .into_iter()
-        .flat_map(|pace| cases.map(|case| (pace, case)))
+        .flat_map(|pace| cases.into_iter().flatten().map(move |case| (pace, case)))
     {
         let run = format!(
-            "lease {lease_ms}, a get's time {timeout_ms}, {apart_ms} apart, numbered {numbered}, first answered {first}"
+            "lease {lease_ms}, a get's time {timeout_ms}, {apart_ms} apart, numbered {numbered}, {way:?}"
         );
         let turns = Turns::new(60);
         let network = Arc::new(Network::default());
@@ -1772,17 +1781,35 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
         let lost = AtomicU64::new(0);
         let mut core = SubscriberCore::vacant();
         let options = AdvancedSubscriberOptions::default()
-            .with_history(HistoryConfig::new())
+            .with_history(HistoryConfig::new().detect_late_publishers())
             .with_query_timeout(Duration::from_millis(timeout_ms));
         // SAFETY: both places outlive the session, closed below.
         let (subscriber, heard) = unsafe { hears_counted(&members[1], &options, &mut core, &lost) };
         turns.until("the cache to be asked", || !kept.lock().unwrap().is_empty());
+        if way == Asked::Late {
+            let first = kept.lock().unwrap()[0];
+            members[0].release_query(first);
+            turns.for_ms(200);
+            let mut node = String::new();
+            AdvancedContract::default().write_zid(&[1; 4], &mut node);
+            let entity = if numbered { "7" } else { "uhlc" };
+            let token = publisher_adv_ke("demo/data", &node, entity, None);
+            members[0]
+                .declare_entity_on_wire(&token, WireKey::literal(), None, ListenerAsk::token(()))
+                .expect("the publisher declares its token");
+            turns.until("the late one to be asked", || {
+                kept.lock().unwrap().len() > 1
+            });
+        }
         let stamp = |number| TimestampHint::new(100 + u64::from(number), &[1; 4]).unwrap();
         let mut gives = Vec::new();
         for round in 0..2 * (KEPT + LIVE) {
             let rows = kept.lock().unwrap().clone();
             gives.resize(rows.len(), 0);
-            let answered = rows.iter().zip(&mut gives).skip(usize::from(!first));
+            let answered = rows
+                .iter()
+                .zip(&mut gives)
+                .skip(usize::from(way != Asked::Every));
             for (&row, number) in answered {
                 if *number < KEPT {
                     let (source, stamp) = (SourceInfo::new(&[1; 4], 7, *number), stamp(*number));
@@ -1814,7 +1841,8 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
             }
             turns.for_ms(apart_ms);
         }
-        assert!(gives.len() > 1, "CONTROL: {run}: asked again");
+        let least = if way == Asked::Late { 2 } else { 1 };
+        assert!(gives.len() > least, "CONTROL: {run}: asked again");
         let whole: Vec<u32> = (0..KEPT + LIVE).collect();
         let (heard, counted) = (heard.lock().unwrap().clone(), lost.load(SeqCst));
         if heard != whole || counted != 0 {
