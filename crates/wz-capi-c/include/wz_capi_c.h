@@ -1410,20 +1410,21 @@ uint32_t wz_capi_c_event_dropped(void);
  *
  * A program that must keep making progress starts a checkpoint with a
  * timeout and feeds it on every pass, and calls check on its own
- * cadence; check runs the hook once for each checkpoint whose deadline
- * has passed. The supervisor is healthy only while every supervised
+ * cadence; check runs the callback once for each checkpoint whose
+ * deadline has passed. The supervisor is healthy only while every supervised
  * checkpoint has been fed in time, so a node that feeds a hardware
  * watchdog feeds it from healthy and from nowhere else. Time is
  * milliseconds since the first call, in 32 bits that wrap, which the
  * comparison survives.
  *
- * The hook runs on the thread that called check, with no lock of the
- * library held, so it may call any of these functions; stop on the
- * checkpoint whose hook is running is refused until the hook returns.
+ * The callback runs on the thread that called check, with no lock of
+ * the library held, so it may call any of these functions; stop on the
+ * checkpoint whose callback is running is refused until it returns.
  * The expiry is written to the event log first, in a build that has it.
  */
 
-typedef void (*wz_capi_c_supervision_hook_fn)(void *context, uint8_t checkpoint);
+/* A checkpoint missed its deadline: its number. */
+typedef void (*wz_capi_c_supervision_callback_fn)(uint8_t checkpoint, void *context);
 
 typedef uint8_t wz_capi_c_supervision_state_t;
 #define WZ_CAPI_C_SUPERVISION_DISARMED ((wz_capi_c_supervision_state_t)0)
@@ -1432,9 +1433,16 @@ typedef uint8_t wz_capi_c_supervision_state_t;
 #define WZ_CAPI_C_SUPERVISION_EXPIRED ((wz_capi_c_supervision_state_t)3)
 #define WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT ((wz_capi_c_supervision_state_t)255)
 
-/* Clear the hook with a NULL `hook`. With none set an expired checkpoint
- * is still marked expired and makes the supervisor unhealthy. */
-z_result_t wz_capi_c_supervision_set_hook(wz_capi_c_supervision_hook_fn hook, void *context);
+/* Set the callback check calls, or clear it with a NULL `call`. With none set
+ * an expired checkpoint is still marked expired and makes the supervisor
+ * unhealthy. The library takes `call`, `drop` and `context` as one closure,
+ * as clock_source_register does: `drop`, which may be NULL, runs once with
+ * `context`, after the last call has returned, when another callback takes its
+ * place or it is cleared, and before this returns for a NULL `call`. A
+ * callback may set another, or clear itself, from inside its call. Since
+ * revision @abi-revision(supervision-callback-closure-c). */
+z_result_t wz_capi_c_supervision_set_callback(wz_capi_c_supervision_callback_fn call,
+                                              void (*drop)(void *context), void *context);
 /* A deadline `timeout_ms` after now and after each feed. Z_EINVAL for a
  * checkpoint the build does not have, or a timeout of 0 or past
  * 2147483647 ms. A checkpoint already supervised is left as it is. */
@@ -1442,7 +1450,7 @@ z_result_t wz_capi_c_supervision_start(uint8_t checkpoint, uint32_t timeout_ms);
 /* Start the deadline again; a checkpoint that is not armed ignores it.
  * Z_EINVAL for a checkpoint the build does not have. */
 z_result_t wz_capi_c_supervision_feed(uint8_t checkpoint);
-/* Z_EGENERIC when its hook is running; Z_EINVAL for a checkpoint the
+/* Z_EGENERIC when its callback is running; Z_EINVAL for a checkpoint the
  * build does not have. */
 z_result_t wz_capi_c_supervision_stop(uint8_t checkpoint);
 z_result_t wz_capi_c_supervision_check(void);

@@ -163,14 +163,19 @@ static void check_events(void) {
 
 /* ---- The supervisor ------------------------------------------------- */
 
-static int hook_calls = 0;
-static uint8_t hook_checkpoint = 255;
+typedef struct expiries_t {
+    int calls;
+    int drops;
+    uint8_t checkpoint;
+} expiries_t;
 
-static void count_an_expiry(void *context, uint8_t checkpoint) {
-    (void)context;
-    hook_calls++;
-    hook_checkpoint = checkpoint;
+static void count_an_expiry(uint8_t checkpoint, void *context) {
+    expiries_t *seen = context;
+    seen->calls++;
+    seen->checkpoint = checkpoint;
 }
+
+static void count_its_drop(void *context) { ((expiries_t *)context)->drops++; }
 
 static void sleep_ms(long ms) {
     struct timespec t;
@@ -185,7 +190,9 @@ static void check_supervision(void) {
           "it has no state");
     CHECK(!wz_capi_c_supervision_healthy(), "nothing supervised is not healthy");
 
-    CHECK(wz_capi_c_supervision_set_hook(count_an_expiry, NULL) == Z_OK, "the hook is set");
+    expiries_t seen = {0, 0, 255};
+    CHECK(wz_capi_c_supervision_set_callback(count_an_expiry, count_its_drop, &seen) == Z_OK,
+          "the callback is set");
     CHECK(wz_capi_c_supervision_start(0, 20) == Z_OK, "checkpoint 0 starts");
     CHECK(wz_capi_c_supervision_state(0) == WZ_CAPI_C_SUPERVISION_ARMED, "it is armed");
     CHECK(wz_capi_c_supervision_healthy(), "and the node is healthy");
@@ -194,8 +201,8 @@ static void check_supervision(void) {
     sleep_ms(60);
     CHECK(wz_capi_c_supervision_check() == Z_OK, "a check runs");
     CHECK(wz_capi_c_supervision_check() == Z_OK, "and runs again");
-    CHECK(hook_calls == 1, "the hook ran %d times for one expiry", hook_calls);
-    CHECK(hook_checkpoint == 0, "and was told checkpoint %u", (unsigned)hook_checkpoint);
+    CHECK(seen.calls == 1, "the callback ran %d times for one expiry", seen.calls);
+    CHECK(seen.checkpoint == 0, "and was told checkpoint %u", (unsigned)seen.checkpoint);
     CHECK(!wz_capi_c_supervision_healthy(), "an expired checkpoint is not healthy");
     uint64_t cursor = 0;
     uint64_t checkpoint = 255;
@@ -207,7 +214,9 @@ static void check_supervision(void) {
               event.level == WZ_CAPI_C_EVENT_LEVEL_LIBRARY && checkpoint == 0,
           "the expiry is in the log under the header's number");
     CHECK(wz_capi_c_supervision_stop(0) == Z_OK, "the program stops it");
-    CHECK(wz_capi_c_supervision_set_hook(NULL, NULL) == Z_OK, "the hook is cleared");
+    CHECK(seen.drops == 0, "a callback that is set is not dropped");
+    CHECK(wz_capi_c_supervision_set_callback(NULL, NULL, NULL) == Z_OK, "the callback is cleared");
+    CHECK(seen.drops == 1, "it was dropped %d times", seen.drops);
 }
 
 /* ---- The resource snapshot ------------------------------------------ */

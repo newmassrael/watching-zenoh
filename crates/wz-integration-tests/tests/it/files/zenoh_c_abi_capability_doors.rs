@@ -300,7 +300,7 @@ const CAPABILITIES: &[Capability] = &[
             "wz_capi_c_supervision_check",
             "wz_capi_c_supervision_feed",
             "wz_capi_c_supervision_healthy",
-            "wz_capi_c_supervision_set_hook",
+            "wz_capi_c_supervision_set_callback",
             "wz_capi_c_supervision_start",
             "wz_capi_c_supervision_state",
             "wz_capi_c_supervision_stop",

@@ -102,7 +102,7 @@ pub unsafe extern "C" fn zext_supervision_set_callback(
             >(call)
         });
         // SAFETY: the caller's contract is the closure's.
-        unsafe { supervisor::set_callback(call.map(ExpiryCall::ContextLast), drop, context) };
+        unsafe { supervisor::set_callback(call.map(ExpiryCall::Lent), drop, context) };
         Z_OK
     })
 }
