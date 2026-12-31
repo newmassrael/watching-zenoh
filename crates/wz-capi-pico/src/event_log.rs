@@ -54,13 +54,17 @@ pub const ZEXT_EVENT_LOST: zext_event_kind_t = 2;
 
 /// The level of every event the library writes (a program's own levels are its own).
 pub const ZEXT_EVENT_LEVEL_LIBRARY: u8 = events::LEVEL_LIBRARY;
+/// What wrote an event: a number of the program's own, or a `ZEXT_EVENT_SOURCE_*` of the library's.
+pub type zext_event_source_t = u16;
 /// The first source number the library uses; a program's sources are below it.
-pub const ZEXT_EVENT_SOURCE_LIBRARY: u16 = events::SOURCE_LIBRARY;
+pub const ZEXT_EVENT_SOURCE_LIBRARY: zext_event_source_t = events::SOURCE_LIBRARY;
 /// A supervised checkpoint missed its deadline. One integer: the checkpoint's number.
-pub const ZEXT_EVENT_SOURCE_SUPERVISION_EXPIRED: u16 = events::SOURCE_SUPERVISION_EXPIRED;
+pub const ZEXT_EVENT_SOURCE_SUPERVISION_EXPIRED: zext_event_source_t =
+    events::SOURCE_SUPERVISION_EXPIRED;
 /// A host's secure-channel listener ended a connection without a stream. Two integers: why
 /// (`ZEXT_EVENT_TLS_DROP_*`) and the channel's own code.
-pub const ZEXT_EVENT_SOURCE_TLS_HANDSHAKE_DROPPED: u16 = events::SOURCE_TLS_HANDSHAKE_DROPPED;
+pub const ZEXT_EVENT_SOURCE_TLS_HANDSHAKE_DROPPED: zext_event_source_t =
+    events::SOURCE_TLS_HANDSHAKE_DROPPED;
 /// The first integer of a dropped handshake: a peer that stalled past the accept budget.
 pub const ZEXT_EVENT_TLS_DROP_STALLED: u64 = events::TLS_DROP_STALLED;
 /// The first integer of a dropped handshake: the arena or the key store had no room.
@@ -70,7 +74,8 @@ pub const ZEXT_EVENT_TLS_DROP_OTHER: u64 = events::TLS_DROP_OTHER;
 /// An instance key reported the samples it dropped (`zext_instance_keyer_*`). Three integers:
 /// why the latest of them was dropped (`ZEXT_EVENT_INSTANCE_KEY_*`), which key field, and how
 /// many were dropped since the last report.
-pub const ZEXT_EVENT_SOURCE_INSTANCE_KEY_DROPPED: u16 = events::SOURCE_INSTANCE_KEY_DROPPED;
+pub const ZEXT_EVENT_SOURCE_INSTANCE_KEY_DROPPED: zext_event_source_t =
+    events::SOURCE_INSTANCE_KEY_DROPPED;
 /// The first integer of an instance key's report: the payload is not a message of the schema.
 pub const ZEXT_EVENT_INSTANCE_KEY_UNDECODABLE: u64 = events::INSTANCE_KEY_UNDECODABLE;
 /// The first integer of an instance key's report: a key field with presence is absent.
@@ -99,7 +104,7 @@ pub struct zext_event_t {
     pub arg_count: u8,
     pub reserved: u8,
     /// What said it, in the program's own numbering.
-    pub source: u16,
+    pub source: zext_event_source_t,
     pub reserved2: u16,
     /// The event's number in the log; for a `ZEXT_EVENT_LOST` read, how many events are gone.
     pub sequence: u64,
@@ -143,7 +148,7 @@ unsafe impl SizedOut for zext_event_t {
 #[no_mangle]
 pub unsafe extern "C" fn zext_event_emit(
     level: u8,
-    source: u16,
+    source: zext_event_source_t,
     args: *const u64,
     arg_count: usize,
 ) -> ZResult {

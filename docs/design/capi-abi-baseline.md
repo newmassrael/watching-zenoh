@@ -147,13 +147,17 @@ baseline falls into exactly one class.
 - a new macro;
 - a member added at the end of a sized struct, that is a struct whose first member is
   `size_t struct_size` (`docs/design/zext-abi-extensibility.md` section 1). The struct's size
-  grows, and the offset, size and type of every member it had stay as they were.
+  grows, and the offset, size and type of every member it had stay as they were;
+- a member, a parameter or a return spelled by another typedef of the same arithmetic type, as when a
+  family of constants held in a `uint8_t` is given a type of its own. A typedef is another name of a
+  type and no new one (C11 6.7.8), so a program built before calls and lays out as it did, and its
+  source compiles. A typedef moved to another type is a break.
 
 **Breaks** are every other change:
 - a name removed;
 - a prototype changed in any parameter or in the return type;
 - a type's size or alignment changed, except a sized struct that grew;
-- a member moved, resized, retyped or removed;
+- a member moved, resized, given another type or removed;
 - a member added anywhere but the end, or added to a struct that is not sized;
 - an enumerator's value changed or removed, or one added to a closed enum;
 - a macro's value changed or removed.

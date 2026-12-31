@@ -69,32 +69,36 @@ pub const ZEXT_TRANSFER_PUT_UNREACHABLE: zext_transfer_put_outcome_t = 1;
 pub const ZEXT_TRANSFER_PUT_LATER: zext_transfer_put_outcome_t = 2;
 
 /// What an event tells.
-pub type zext_transfer_event_kind_t = u8;
+pub type zext_transfer_endpoint_event_kind_t = u8;
+/// The name [`zext_transfer_endpoint_event_kind_t`] had first.
+pub type zext_transfer_event_kind_t = zext_transfer_endpoint_event_kind_t;
 /// No event: what a door that found none leaves.
-pub const ZEXT_TRANSFER_EVENT_NONE: zext_transfer_event_kind_t = 0;
+pub const ZEXT_TRANSFER_EVENT_NONE: zext_transfer_endpoint_event_kind_t = 0;
 /// A message was received whole; see the event's `asks`.
-pub const ZEXT_TRANSFER_EVENT_RECEIVED: zext_transfer_event_kind_t = 1;
+pub const ZEXT_TRANSFER_EVENT_RECEIVED: zext_transfer_endpoint_event_kind_t = 1;
 /// A message being received never became whole.
-pub const ZEXT_TRANSFER_EVENT_FAILED: zext_transfer_event_kind_t = 2;
+pub const ZEXT_TRANSFER_EVENT_FAILED: zext_transfer_endpoint_event_kind_t = 2;
 /// A message sent is over for one of its receivers.
-pub const ZEXT_TRANSFER_EVENT_RECEIVER_ENDED: zext_transfer_event_kind_t = 3;
+pub const ZEXT_TRANSFER_EVENT_RECEIVER_ENDED: zext_transfer_endpoint_event_kind_t = 3;
 /// A message sent is over for every receiver, and its bytes are the program's again.
-pub const ZEXT_TRANSFER_EVENT_OVER: zext_transfer_event_kind_t = 4;
+pub const ZEXT_TRANSFER_EVENT_OVER: zext_transfer_endpoint_event_kind_t = 4;
 /// A transfer is offered and holds `place`; see the event's `asks`.
-pub const ZEXT_TRANSFER_EVENT_OFFERED: zext_transfer_event_kind_t = 5;
+pub const ZEXT_TRANSFER_EVENT_OFFERED: zext_transfer_endpoint_event_kind_t = 5;
 
 /// How a receiver of a message sent came out.
-pub type zext_transfer_end_t = u8;
-pub const ZEXT_TRANSFER_END_RELEASED: zext_transfer_end_t = 0;
-pub const ZEXT_TRANSFER_END_SENT: zext_transfer_end_t = 1;
-pub const ZEXT_TRANSFER_END_UNCONFIRMED: zext_transfer_end_t = 2;
-pub const ZEXT_TRANSFER_END_REFUSED: zext_transfer_end_t = 3;
-pub const ZEXT_TRANSFER_END_UNANSWERED: zext_transfer_end_t = 4;
-pub const ZEXT_TRANSFER_END_ABORTED: zext_transfer_end_t = 5;
-pub const ZEXT_TRANSFER_END_GONE: zext_transfer_end_t = 6;
-pub const ZEXT_TRANSFER_END_CANCELLED: zext_transfer_end_t = 7;
+pub type zext_transfer_endpoint_end_t = u8;
+/// The name [`zext_transfer_endpoint_end_t`] had first.
+pub type zext_transfer_end_t = zext_transfer_endpoint_end_t;
+pub const ZEXT_TRANSFER_END_RELEASED: zext_transfer_endpoint_end_t = 0;
+pub const ZEXT_TRANSFER_END_SENT: zext_transfer_endpoint_end_t = 1;
+pub const ZEXT_TRANSFER_END_UNCONFIRMED: zext_transfer_endpoint_end_t = 2;
+pub const ZEXT_TRANSFER_END_REFUSED: zext_transfer_endpoint_end_t = 3;
+pub const ZEXT_TRANSFER_END_UNANSWERED: zext_transfer_endpoint_end_t = 4;
+pub const ZEXT_TRANSFER_END_ABORTED: zext_transfer_endpoint_end_t = 5;
+pub const ZEXT_TRANSFER_END_GONE: zext_transfer_endpoint_end_t = 6;
+pub const ZEXT_TRANSFER_END_CANCELLED: zext_transfer_endpoint_end_t = 7;
 /// Nothing it was owed could be put for as long as the endpoint allows.
-pub const ZEXT_TRANSFER_END_STALLED: zext_transfer_end_t = 8;
+pub const ZEXT_TRANSFER_END_STALLED: zext_transfer_endpoint_end_t = 8;
 
 /// What a receiver answered an offer, or the end of a transfer, by the protocol's word for it.
 pub type zext_transfer_answer_t = u8;
@@ -422,9 +426,9 @@ pub struct zext_transfer_endpoint_event_t {
     /// The place a message received whole lies in, until it is given back.
     pub place: u32,
     /// A `ZEXT_TRANSFER_EVENT_*`.
-    pub kind: zext_transfer_event_kind_t,
+    pub kind: zext_transfer_endpoint_event_kind_t,
     /// For `ZEXT_TRANSFER_EVENT_RECEIVER_ENDED`, a `ZEXT_TRANSFER_END_*`.
-    pub end: zext_transfer_end_t,
+    pub end: zext_transfer_endpoint_end_t,
     /// For `ZEXT_TRANSFER_EVENT_FAILED`, a `ZEXT_TRANSFER_FAILURE_*`.
     pub failure: zext_transfer_failure_t,
     /// The `ZEXT_TRANSFER_HAS_*` bits of the numbers a message said.
@@ -558,7 +562,7 @@ impl zext_transfer_endpoint_event_t {
     /// Say that `offer` holds `place`, and whether the program is asked of it.
     fn say_held(
         &mut self,
-        kind: zext_transfer_event_kind_t,
+        kind: zext_transfer_endpoint_event_kind_t,
         place: usize,
         offer: &Offer,
         asks: bool,
@@ -584,7 +588,7 @@ fn class_of(class: Class) -> zext_transfer_class_t {
 }
 
 /// The C value of a receiver's end.
-fn end_of(end: End) -> zext_transfer_end_t {
+fn end_of(end: End) -> zext_transfer_endpoint_end_t {
     match end {
         End::Released => ZEXT_TRANSFER_END_RELEASED,
         End::Sent => ZEXT_TRANSFER_END_SENT,

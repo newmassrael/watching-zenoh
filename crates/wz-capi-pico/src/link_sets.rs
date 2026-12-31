@@ -46,7 +46,7 @@ use crate::result::{
 use crate::session::{z_loaned_session_t, z_subscriber_options_t};
 use crate::sized_in::{judge_size, read_judged, SizedIn};
 
-pub use crate::link_slots::zext_link_set_t;
+pub use crate::link_slots::{zext_link_rule_t, zext_link_set_t};
 
 /// Write into `out` the set of the `count` slots `slots` names; a slot named twice is named
 /// once. `Z_ERR_NULL` for a null `out`, or a null `slots` with a count, and `Z_EINVAL`
@@ -124,7 +124,7 @@ struct StatedHead {
     struct_size: usize,
     reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     links: zext_link_set_t,
-    link_rule: u8,
+    link_rule: zext_link_rule_t,
     reserved_rule: [u8; 7],
 }
 
@@ -267,7 +267,7 @@ unsafe fn stated_on<T: DeclareOptions>(zs: *const z_loaned_session_t, ext: *cons
 pub(crate) unsafe fn ruled_on(
     zs: *const z_loaned_session_t,
     links: zext_link_set_t,
-    bits: u8,
+    bits: zext_link_rule_t,
     hears: bool,
 ) -> DoorLinks {
     if bits == 0 {
@@ -321,7 +321,7 @@ pub struct zext_subscriber_options_t {
     /// How the set is read (`ZEXT_LINK_RULE_*`, `entity-link-rules`): zero for the reading with
     /// no rule, either name of a link admitting it, which a struct of a program built before the
     /// member reads.
-    pub link_rule: u8,
+    pub link_rule: zext_link_rule_t,
     /// Zero.
     pub reserved_rule: [u8; 7],
 }
@@ -372,7 +372,7 @@ pub struct zext_queryable_options_t {
     /// How the set is read (`ZEXT_LINK_RULE_*`, `entity-link-rules`): zero for the reading with
     /// no rule, either name of a link admitting it, which a struct of a program built before the
     /// member reads.
-    pub link_rule: u8,
+    pub link_rule: zext_link_rule_t,
     /// Zero.
     pub reserved_rule: [u8; 7],
 }
@@ -423,7 +423,7 @@ pub struct zext_querier_options_t {
     /// How the set is read (`ZEXT_LINK_RULE_*`, `entity-link-rules`): zero for the reading with
     /// no rule, either name of a link admitting it, which a struct of a program built before the
     /// member reads.
-    pub link_rule: u8,
+    pub link_rule: zext_link_rule_t,
     /// Zero.
     pub reserved_rule: [u8; 7],
 }
@@ -474,7 +474,7 @@ pub struct zext_liveliness_token_options_t {
     /// How the set is read (`ZEXT_LINK_RULE_*`, `entity-link-rules`): zero for the reading with
     /// no rule, either name of a link admitting it, which a struct of a program built before the
     /// member reads.
-    pub link_rule: u8,
+    pub link_rule: zext_link_rule_t,
     /// Zero.
     pub reserved_rule: [u8; 7],
 }
@@ -1581,6 +1581,19 @@ pub(crate) mod tests {
                     ),
                     ZEXT_ERR_POLICY_OFF
                 );
+                #[cfg(feature = "publication-reached-targets")]
+                assert_eq!(
+                    crate::publication::zext_delete(
+                        zs,
+                        &key,
+                        core::ptr::null(),
+                        &crate::publication::zext_delete_options_t {
+                            links: one,
+                            ..crate::publication::zext_delete_options_t::default()
+                        },
+                    ),
+                    ZEXT_ERR_POLICY_OFF
+                );
 
                 let mut publisher: z_owned_publisher_t = core::mem::zeroed();
                 assert_eq!(
@@ -1631,7 +1644,9 @@ pub(crate) mod tests {
         /// reach the engine (`declare_by`'s `links`, `write_family`'s `opts.links`), or by a
         /// dialled link numbered other than slot 0. A publisher on each slot does the same for every
         /// put of it, turned red by a set its write filter does not keep
-        /// (`limit_write_filter_links`) or a put that does not read it (`link_sets::of_put`).
+        /// (`limit_write_filter_links`) or a put that does not read it (`link_sets::of_put`), and so
+        /// does a delete on each slot, turned red by a delete whose set is not read
+        /// (`zext_delete_options_t::members`).
         #[test]
         fn a_set_on_the_dialled_slot_reaches_the_peer_and_one_on_another_slot_does_not() {
             let world = World::new();
@@ -1756,6 +1771,54 @@ pub(crate) mod tests {
                     0,
                     "the put on a port's slot went nowhere"
                 );
+
+                // A delete is limited as a put is.
+                #[cfg(feature = "publication-reached-targets")]
+                {
+                    let (on_dialled, on_other) = (AtomicUsize::new(0), AtomicUsize::new(0));
+                    let mut deleted = [
+                        subscribe(
+                            z_session_loan(&*listener),
+                            &key("demo/links/del-dialled"),
+                            counter(&on_dialled),
+                            None,
+                        ),
+                        subscribe(
+                            z_session_loan(&*listener),
+                            &key("demo/links/del-other"),
+                            counter(&on_other),
+                            None,
+                        ),
+                    ];
+                    world.turns_until("the delete on slot 0 to reach the listener", || {
+                        for (target, links) in [
+                            ("demo/links/del-other", &slot_1),
+                            ("demo/links/del-dialled", &slot_0),
+                        ] {
+                            let sent = crate::publication::zext_delete(
+                                z_session_loan(&*dialler),
+                                &key(target),
+                                core::ptr::null(),
+                                &crate::publication::zext_delete_options_t {
+                                    links: *links,
+                                    ..crate::publication::zext_delete_options_t::default()
+                                },
+                            );
+                            if core::ptr::eq(links, &slot_0) {
+                                assert_eq!(sent, Z_OK);
+                            }
+                        }
+                        on_dialled.load(Ordering::SeqCst) > 0
+                    });
+                    assert_eq!(
+                        on_other.load(Ordering::SeqCst),
+                        0,
+                        "the delete on a port's slot went nowhere"
+                    );
+                    for subscriber in &mut deleted {
+                        z_subscriber_drop(z_subscriber_move(subscriber));
+                    }
+                }
 
                 // A publisher keeps its set for every put of it: the one on a port's slot reaches no
                 // subscriber of the listener, the one on slot 0, which puts after it, does.

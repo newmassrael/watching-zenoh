@@ -480,8 +480,8 @@ pub unsafe extern "C" fn zext_transport_event(
 /// `ZEXT_LINK_EVENT_CLOSED` closes it; the bytes the session has not read are still read first.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL transport or cause; Z_EINVAL for a `struct_size` short of the
-/// struct or a kind no `ZEXT_LINK_CAUSE_*` names; ZEXT_ERR_UNSUPPORTED for a longer struct with
-/// a byte set past this build's; ZEXT_ERR_LINK_UNKNOWN for a link the transport does not hold;
+/// struct or a kind no `ZEXT_LINK_CAUSE_*` names; ZEXT_ERR_UNSUPPORTED for a reserved byte set, and
+/// for a longer struct with a byte set past this build's; ZEXT_ERR_LINK_UNKNOWN for a link the transport does not hold;
 /// ZEXT_ERR_LINK_CLOSED for a link already closed and still held, whose cause is not taken.
 ///
 /// # Safety
@@ -501,6 +501,9 @@ pub unsafe extern "C" fn zext_transport_failed(
             Ok(cause) => cause,
             Err(code) => return code,
         };
+        if cause.reserved != [0; 3] {
+            return crate::result::ZEXT_ERR_UNSUPPORTED;
+        }
         let Some(cause) = cause.cause() else {
             return Z_EINVAL;
         };
@@ -865,7 +868,7 @@ mod tests {
         ZEXT_LINK_OK
     }
 
-    /// A link the program says failed is closed with the cause it said; a cause of no kind, a null
+    /// A link the program says failed is closed with the cause it said; a cause of no kind or with a reserved byte set, a null
     /// cause or transport, a link the transport does not hold and one already closed are refused,
     /// each leaving the link as it was; the struct is read no further than its size. Turned red by
     /// a door that drops the cause, or closes a link before the cause is read.
@@ -916,9 +919,17 @@ mod tests {
             Some(AppLinkState::Open)
         );
         let no_kind = zext_link_cause_t { kind: 9, ..cause };
+        let reserved = zext_link_cause_t {
+            reserved: [0, 0, 1],
+            ..cause
+        };
         // SAFETY: a live transport; each cause is a whole struct or null.
         unsafe {
             assert_eq!(zext_transport_failed(loan, link, &no_kind), Z_EINVAL);
+            assert_eq!(
+                zext_transport_failed(loan, link, &reserved),
+                ZEXT_ERR_UNSUPPORTED
+            );
             assert_eq!(
                 zext_transport_failed(loan, link, core::ptr::null()),
                 Z_ERR_NULL
