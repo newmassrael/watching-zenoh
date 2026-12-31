@@ -858,13 +858,32 @@ fn a_history_asked_for_before_the_first_link_is_asked_once_as_it_comes() {
 
 /// A publisher that starts again under its session's stated id, and puts before its link is up what its
 /// cache alone keeps, is heard in its order, each value once, though the one it puts as its link comes up
-/// overtakes the answer that begins its new life. Turned red by a sample held back for the history that
+/// overtakes the answer that begins its new life: numbered or not, and whether it puts fewer than its life
+/// before did, as many or more. Turned red by a sample held back for the history that
 /// is taken for one of the life before (`Life::Over` in `State::admit`).
 #[test]
 fn a_publisher_that_started_again_is_heard_in_its_order() {
+    let mut wrong = Vec::new();
+    for numbered in [true, false] {
+        for (before, kept) in [(6, 2), (4, 3), (2, 6), (2, 3), (3, 2)] {
+            // SAFETY: the handles are of that frame, over sessions of its world's.
+            let (heard, lost) = unsafe { heard_of_two_lives(numbered, before, kept) };
+            if (heard.as_slice(), lost) != (&(0..=before + kept).collect::<Vec<_>>(), 0) {
+                wrong.push(format!(
+                    "numbered {numbered}, {before} and then {kept} and one: {heard:?}, {lost} lost"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What a subscriber hears, and counts lost, of a publisher that puts `before` values, starts again under
+/// the same id, puts `kept` with no link and one more as its link comes up.
+unsafe fn heard_of_two_lives(numbered: bool, before: usize, kept: usize) -> (Vec<usize>, u64) {
     const STAMPED: usize = 64;
     let of = Late {
-        numbered: true,
+        numbered,
         kept: 8,
         ..Late::PLAIN
     };
@@ -921,27 +940,28 @@ fn a_publisher_that_started_again_is_heard_in_its_order() {
 
         let (node, first) = starts();
         world.turns_to_rest();
-        assert_eq!([0, 1].map(|nth| put(&first, nth)), [Z_OK; 2]);
+        assert!((0..before).all(|nth| put(&first, nth) == Z_OK));
         world.turns_to_rest();
         ends(node, first);
 
         let (node, second) = starts();
         // Said to have reached nobody, and kept.
-        let kept = [2, 3, 4].map(|nth| put(&second, nth));
-        assert_eq!(kept, [crate::result::Z_ERR_TRANSPORT_TX_FAILED; 3]);
+        let last = before + kept;
+        let unheard = crate::result::Z_ERR_TRANSPORT_TX_FAILED;
+        assert!((before..last).all(|nth| put(&second, nth) == unheard));
         let up = || {
             session_handle(z_session_loan(node.place()))
                 .map_or(0, |handle| engine_held(handle).faces_up())
         };
         world.turns_until("the publisher's link", || up() == 1);
-        assert_eq!(put(&second, 5), Z_OK);
+        assert_eq!(put(&second, last), Z_OK);
         world.turns_to_rest();
-        let nths: Vec<u64> = (heard.lock().expect("no test failed in it").iter())
-            .map(|bytes| u64::from_le_bytes(bytes[..8].try_into().expect("eight bytes")))
+        let nths: Vec<usize> = (heard.lock().expect("no test failed in it").iter())
+            .map(|bytes| u64::from_le_bytes(bytes[..8].try_into().expect("eight bytes")) as usize)
             .collect();
-        assert_eq!(nths, [0, 1, 2, 3, 4, 5]);
-        assert_eq!(lost_at_its_end(subscriber), 0);
+        let lost = lost_at_its_end(subscriber);
         ends(node, second);
         world.end([asking]);
+        (nths, lost)
     }
 }
