@@ -514,7 +514,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Meet the JOIN of a member that stands or is to: `found` the row it stands in, `here` the row of the
-    /// JOIN's address where its node is known there.
+    /// JOIN's address where its node is known there, and `left` what the going of another node that had the
+    /// address came to: that address is free, so none of this node's makes room for it.
     pub(super) fn meet_node(
         &mut self,
         join: &HeardJoin,
@@ -522,7 +523,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             JoinBaseline,
             Option<[sn::MulticastRxPair; crate::qos::Priority::NUM]>,
         ),
-        here: Option<usize>,
+        (here, left): (Option<usize>, Lapsed),
         leaves: Option<usize>,
         room: impl FnOnce() -> bool,
         on_evict: &mut impl FnMut(usize, &mut W::Chains),
@@ -538,7 +539,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             None => self.home_of(&zid),
         };
         let judged = self.judges_join((known, here), join.life, (sent, ring));
-        let mut met = JoinMet::of(JoinOutcome::Refreshed);
+        let mut met = JoinMet {
+            left: left.lost,
+            gone: left.duties,
+            ..JoinMet::of(JoinOutcome::Refreshed)
+        };
         if judged.life == MemberLife::Before {
             // Of a life that is over: a word of the member all the same, where one stands there.
             match found.and_then(|row| self.peers.get(row)) {

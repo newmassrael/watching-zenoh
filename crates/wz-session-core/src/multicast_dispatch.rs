@@ -3018,7 +3018,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.count_refusal();
             return refused(left, JoinRefuse::PeerTableFull);
         }
-        let mut met = match found.filter(|_| judges_rejoin) {
+        let met = match found.filter(|_| judges_rejoin) {
             // Under zenoh's rule a member's JOIN of its admission's terms is a message heard from it,
             // and seeds nothing.
             Some(idx) => JoinMet {
@@ -3032,16 +3032,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             None => self.meet_node(
                 &join,
                 (baseline, qos_next_sns),
-                here,
+                (here, left),
                 leaves,
                 room,
                 &mut on_evict,
             ),
         };
-        if left.lost.is_some() || !left.duties.duties.is_none() {
-            // Another node had the address, so none of this one's made room for it.
-            (met.left, met.gone) = (left.lost, left.duties);
-        }
         #[cfg(feature = "reassembly")]
         if let Some(slot) = self
             .find_by_src(src)
