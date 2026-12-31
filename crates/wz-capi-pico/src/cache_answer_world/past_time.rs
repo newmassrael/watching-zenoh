@@ -866,30 +866,66 @@ fn a_publisher_that_started_again_is_heard_in_its_order() {
     let mut wrong = Vec::new();
     for (numbered, own) in [(true, true), (true, false), (false, true), (false, false)] {
         for (before, kept) in [(6, 2), (4, 3), (2, 6), (2, 3), (3, 2)] {
-            // SAFETY: the handles are of that frame, over sessions of its world's.
-            let (heard, lost) = unsafe { heard_of_two_lives((numbered, own), before, kept) };
-            if (heard.as_slice(), lost) != (&(0..=before + kept).collect::<Vec<_>>(), 0) {
-                wrong.push(format!(
-                    "numbered {numbered}, own stamps {own}, {before} and then {kept} and one: {heard:?}, {lost} lost"
-                ));
+            for (live, takes, crashes) in [
+                (1, None, false),
+                (1, None, true),
+                (12, Some(16), false),
+                (12, Some(16), true),
+                (12, Some(64), true),
+            ] {
+                let of = Lives {
+                    numbered,
+                    own,
+                    before,
+                    kept,
+                    live,
+                    takes,
+                    crashes,
+                };
+                // SAFETY: the handles are of that frame, over sessions of its world's.
+                let (heard, lost) = unsafe { heard_of_two_lives(of) };
+                if (heard.as_slice(), lost) != (&(0..before + kept + live).collect::<Vec<_>>(), 0) {
+                    wrong.push(format!("{of:?}: {heard:?}, {lost} lost"));
+                }
             }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// What a subscriber hears, and counts lost, of a publisher that puts `before` values, starts again under
-/// the same id, puts `kept` with no link and one more as its link comes up: `numbered` or not, stamped by
-/// its own session or by the subscriber's.
-unsafe fn heard_of_two_lives(
-    (numbered, own): (bool, bool),
+/// Two lives of a publisher under one id ([`heard_of_two_lives`]).
+#[derive(Clone, Copy, Debug)]
+struct Lives {
+    /// Whether its samples are numbered, and stamped by its own session or by the subscriber's.
+    numbered: bool,
+    own: bool,
+    /// What the first life puts, what the second does with no link, and what it does once it has one, a
+    /// value at each turn of the world.
     before: usize,
     kept: usize,
-) -> (Vec<usize>, u64) {
+    live: usize,
+    /// The bytes a link takes at once from the second life on, where not all.
+    takes: Option<usize>,
+    /// The first life's link is reset, with nothing undeclared over it.
+    crashes: bool,
+}
+
+/// What a subscriber hears, and counts lost, of a publisher that starts again under the same id.
+unsafe fn heard_of_two_lives(lives: Lives) -> (Vec<usize>, u64) {
     const STAMPED: usize = 64;
+    let Lives {
+        numbered,
+        own,
+        before,
+        kept,
+        live,
+        takes,
+        crashes,
+    } = lives;
     let of = Late {
         numbered,
-        kept: 8,
+        kept: kept.max(before),
+        live,
         ..Late::PLAIN
     };
     // SAFETY: as above.
@@ -947,7 +983,13 @@ unsafe fn heard_of_two_lives(
 
         assert!((0..before).all(|nth| put(&first, nth) == Z_OK));
         world.turns_to_rest();
+        if crashes {
+            world.fault(&node, Fault::Reset);
+        }
         ends(node, first);
+        if let Some(takes) = takes {
+            world.pace_sends(takes, 0);
+        }
 
         let (node, second) = starts();
         // Said to have reached nobody, and kept.
@@ -959,7 +1001,15 @@ unsafe fn heard_of_two_lives(
                 .map_or(0, |handle| engine_held(handle).faces_up())
         };
         world.turns_until("the publisher's link", || up() == 1);
-        assert_eq!(put(&second, last), Z_OK);
+        for nth in last..last + live {
+            // One put before the subscriber is told of reaches nobody, and is kept.
+            let answer = put(&second, nth);
+            assert!([Z_OK, unheard].contains(&answer), "{answer}");
+            if live != 1 {
+                world.turn();
+            }
+        }
+        world.take_sends_whole();
         world.turns_to_rest();
         let nths: Vec<usize> = (heard.lock().expect("no test failed in it").iter())
             .map(|bytes| u64::from_le_bytes(bytes[..8].try_into().expect("eight bytes")) as usize)
