@@ -687,11 +687,26 @@ static int check_selection_since_door(void) {
     wz_dissect_string_free(doc);
     doc = NULL;
 
-    /* An empty selector is the identity: coordinates and no verdict. */
+    /* An empty selector is the identity: coordinates and no verdict. A null one
+     * is the same question. */
     rc = wz_dissect_live_selection_since(h, NULL, "", 0, &doc);
     CHECK(rc == WZ_DISSECT_OK && doc != NULL, "empty selector since rc=%d", rc);
     CHECK(strstr(doc, "\"selected\"") == NULL,
           "an empty selector asks nothing and says no word: %s", doc);
+    {
+        /* From the rows on: the window before them says whether the call was
+         * the first of its question. */
+        const char *rows = strstr(doc, "\"rows\":[{");
+        const char *null_rows = NULL;
+        char *null_selector = NULL;
+        rc = wz_dissect_live_selection_since(h, NULL, NULL, 0, &null_selector);
+        CHECK(rc == WZ_DISSECT_OK && null_selector != NULL,
+              "null selector since rc=%d", rc);
+        null_rows = strstr(null_selector, "\"rows\":[{");
+        CHECK(rows != NULL && null_rows != NULL && strcmp(null_rows, rows) == 0,
+              "a null selector is answered as an empty one: %s", null_selector);
+        wz_dissect_string_free(null_selector);
+    }
     wz_dissect_string_free(doc);
     doc = NULL;
 
@@ -703,8 +718,6 @@ static int check_selection_since_door(void) {
     /* Caller bugs. */
     rc = wz_dissect_live_selection_since(NULL, NULL, "bytes >= 0", 0, &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null handle rc=%d", rc);
-    rc = wz_dissect_live_selection_since(h, NULL, NULL, 0, &doc);
-    CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null selector rc=%d", rc);
     rc = wz_dissect_live_selection_since(h, NULL, "bytes >= 0", 0, NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out rc=%d", rc);
 
@@ -768,8 +781,6 @@ static int check_selection_since_door(void) {
               "a bad selector on the since door is ERR_SELECTOR, rc=%d", rc);
         rc = wz_dissect_live_selection(NULL, "", "bytes >= 0", &declaring);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null handle rc=%d", rc);
-        rc = wz_dissect_live_selection_since(h, "", NULL, 0, &declaring);
-        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null selector rc=%d", rc);
         rc = wz_dissect_live_selection_since(h, "", "bytes >= 0", 0, NULL);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out rc=%d", rc);
     }
@@ -3319,8 +3330,8 @@ static int check_transport_layout_e2e_door(void) {
           "a wrong checksum fails the CRC and nothing else: %s", doc);
     wz_dissect_string_free(doc);
 
-    /* A profile that does not read is a refusal at its place; a null one is a
-     * caller's bug. */
+    /* A profile that does not read is a refusal at its place; a null one asks
+     * for the transport rows alone. */
     doc = NULL;
     rc = wz_dissect_transport_layout(unit, payload_at + 9,
                                      WZ_DISSECT_FRAMING_DATAGRAM, NULL, "{",
@@ -3333,8 +3344,13 @@ static int check_transport_layout_e2e_door(void) {
     rc = wz_dissect_transport_layout(unit, payload_at + 9,
                                      WZ_DISSECT_FRAMING_DATAGRAM, NULL, NULL,
                                      &doc);
-    CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
-          "a null profile rc=%d", rc);
+    CHECK(rc == WZ_DISSECT_OK && doc != NULL &&
+              strstr(doc, "\"ok\":true") != NULL &&
+              strstr(doc, "\"name\":\"payload\"") != NULL &&
+              strstr(doc, "carried[") == NULL,
+          "a null profile writes the transport rows alone: rc=%d %s", rc,
+          doc ? doc : "(null)");
+    wz_dissect_string_free(doc);
     return 0;
 }
 
