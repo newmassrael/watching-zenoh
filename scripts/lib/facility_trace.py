@@ -1121,6 +1121,13 @@ def _selftest() -> int:
         expect(f"{drv.source} calls its door {drv.door_call} only under {DOOR_MACRO}",
                drv.door_call is not None and f"{drv.door_call}(" in source
                and unguarded_door_calls(source, drv.door_call) == [])
+        if shutil.which("cc") is not None:
+            for states in (False, True):
+                argv = driver_argv(drv, library, pathlib.Path("/w/d"), states)
+                read = subprocess.run([*argv[:argv.index(str(DRIVERS / drv.source)) + 1], "-fsyntax-only"],
+                                      capture_output=True, text=True)
+                expect(f"{drv.source} compiles against the tree's headers {'with' if states else 'without'} its door: "
+                       f"{read.stderr[:300]}", read.returncode == 0)
     expect("only what the shim brackets or a capability grants can be denied, and each is a facility",
            set(DENIABLE) <= set(wz_config.OS_FACILITIES)
            and not set(SHIM_DENIABLE) & set(CAPABILITY_DENIABLE))

@@ -21,7 +21,7 @@
 #include "errors.h"
 #include "handles.h"
 #include "links.h"
-#include "publication.h"
+#include "report.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -415,7 +415,7 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * asks nobody.
  *
  * link_report (link-report): where what became of each send of the get is
- * written, link by link (zext_link_report_t, zext/publication.h); NULL for
+ * written, link by link (zext_link_report_t, zext/report.h); NULL for
  * none. A report the call cannot fill refuses the get with the code its
  * reading answers, nothing asked; a library that cannot say what became of
  * each send apart answers ZEXT_ERR_UNSUPPORTED, nothing asked. A get that asked

@@ -16,7 +16,7 @@
 
 #include "api.h"
 #include "errors.h"
-#include "session.h"
+#include "open_table.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -214,7 +214,7 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * has it wait out of its own wait_before_drop. A put so dropped on every link of
  * a session is told to its caller in a client, and in a peer whose peer-drop-told
  * policy is on, and one dropped on a group where no link was there for it in any
- * peer (ZEXT_SEND_DROPPED, zext/publication.h). At a wait_before_drop of 0 such a
+ * peer (ZEXT_SEND_DROPPED, zext/report.h). At a wait_before_drop of 0 such a
  * message waits for nothing, not for another thread's put that is writing to
  * the same peer either, and may be dropped behind it though the peer has room,
  * as zenoh-pico's is in a client and on a group; a zenoh-pico peer's waits

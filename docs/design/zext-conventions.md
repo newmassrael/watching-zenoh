@@ -27,11 +27,13 @@ extra `-I` (H2).
 | `zext/api.h` | `ZEXT_API` and `ZEXT_CALL`, the marks of every door (H7); `zext.h` includes it first |
 | `zext/errors.h` | every result code a door answers, by name (E1, E3); unconditional |
 | `zext/version.h` | `ZEXT_ABI_REVISION`, `zext_version_info`, `ZEXT_CAP_*` and `zext_capability_present` (V1, V2, V4, D1); the numbers in the `zext/revision.h` it includes, generated from the register `docs/abi/capi-pico/register.toml` |
-| `zext/handles.h` | the generic `zext_loan` / `zext_loan_mut` / `zext_move` / `zext_drop`, the closure types, and `zext_time_base`'s types (L3, C1, C2) |
+| `zext/handles.h` | the generic `zext_loan` / `zext_loan_mut` / `zext_move` / `zext_drop`, the closure types, and the types of `zext_time_base`, of the entropy source and of the calendar clock (L3, C1, C2) |
+| `zext/open_table.h` | the constant bytes a session is opened from: their head and its flags |
 | `zext/config.h` | config policy, profile and document doors |
 | `zext/session.h` | the drive and the step of a session, open and close with declarations |
 | `zext/links.h` | link sets, link settings, link events, link facts |
 | `zext/transport.h` | the program's own transport (a vtable) |
+| `zext/report.h` | what became of a write or of a get: its outcome, and the report of each send link by link |
 | `zext/routing.h` | the declare verbs with their extension struct, the declaration listener, get, key sets and ids |
 | `zext/publication.h` | the put and delete verbs with their extension struct, the segment sender, publisher settings, encoding parts |
 | `zext/memory.h` | object pool, placed channels, TLS memory, session memory, history storage, session region |
@@ -758,6 +760,13 @@ all off (`zext_declaration_token_t` and `Z_FEATURE_LIVELINESS`).
 **Rule.** Every public header compiles on its own after `zenoh-pico.h`, in
 C99 and C++. The header check (each sub-header alone, all features on and
 off) is a gate step.
+
+A header includes a sibling for what a program that calls its functions needs
+of that sibling: the handle it lends, the options it fills in. A type two
+domains share that brings nothing else of either lives in a header of its own
+(`zext/open_table.h`, `zext/report.h`) or with the shared forms
+(`zext/handles.h`), so `zext/config.h` brings no declaration of
+`zext/session.h` for one flags type.
 
 ### H3. The SPI lives in `zext_spi.h`
 

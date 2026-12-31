@@ -21,7 +21,7 @@
 
 #include "api.h"
 #include "errors.h"
-#include "node.h"
+#include "handles.h"
 
 #ifdef __cplusplus
 extern "C" {

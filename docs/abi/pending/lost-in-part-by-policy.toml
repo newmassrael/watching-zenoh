@@ -1,5 +1,5 @@
 summary = '''
-What `zext/publication.h` says of `ZEXT_SEND_PARTIAL` names the session's policy: a write that one link
+What `zext/report.h` says of `ZEXT_SEND_PARTIAL` names the session's policy: a write that one link
 took and that another was lost under before it took it answers `ZEXT_ERR_TRANSPORT_TX_FAILED` with
 `ZEXT_SEND_PARTIAL` in a session whose `send-without-link` is `refuse`, the value where a program states
 none, and as sent (`Z_OK`, `ZEXT_SEND_SENT`) in one that states `accept`, as a write its one link was lost

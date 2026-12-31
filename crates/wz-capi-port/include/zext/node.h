@@ -130,17 +130,6 @@ typedef uint16_t zext_snapshot_parts_t;
 
 /* ================================================ types */
 
-/* A clock the program registers (zext_clock_source_register): it reads the
- * time since the Unix epoch as whole seconds and the nanoseconds within the
- * second (below 1000000000). It answers Z_OK with both written, or any other
- * code when the clock cannot say what time it is: not set, not yet
- * synchronised, its bus silent. It is called from whichever thread stamps,
- * possibly several at once and with no lock of the library held, and must be
- * safe to call that way. Since revision @abi-revision(zext-final-form). */
-typedef z_result_t ZEXT_CALL zext_clock_read_fn(uint64_t *secs,
-                                                uint32_t *nanos,
-                                                void *context);
-
 /* One event of the log, as zext_event_read writes it into a struct whose
  * struct_size the program set (zext.h, SIZED STRUCTS). 32 bytes on every
  * target: struct_size takes 8 on each. Since revision

@@ -4,8 +4,8 @@
  *
  * zext/handles.h -- the forms every handle and callback shares: how the
  * library calls a program's callbacks, the closures it calls again and
- * again, the time base's types, and the generic zext_loan / zext_loan_mut /
- * zext_move / zext_drop.
+ * again, the types of the time base, of the entropy source and of the calendar
+ * clock, and the generic zext_loan / zext_loan_mut / zext_move / zext_drop.
  *
  * Part of zext.h, whose opening comment states the rules every declaration
  * here follows; a program includes zext.h after zenoh-pico.h.
@@ -531,6 +531,23 @@ typedef struct zext_loaned_entropy_t {
 typedef struct zext_moved_entropy_t {
   zext_owned_entropy_t _this;
 } zext_moved_entropy_t;
+
+/* ================================================ the calendar clock
+ *
+ * The time since an epoch a program supplies, where a function takes one: the
+ * clock it registers for the process (zext/node.h) and the one it gives a
+ * session's advanced publishers (zext/memory.h). */
+
+/* A clock the program registers (zext_clock_source_register): it reads the
+ * time since the Unix epoch as whole seconds and the nanoseconds within the
+ * second (below 1000000000). It answers Z_OK with both written, or any other
+ * code when the clock cannot say what time it is: not set, not yet
+ * synchronised, its bus silent. It is called from whichever thread stamps,
+ * possibly several at once and with no lock of the library held, and must be
+ * safe to call that way. Since revision @abi-revision(zext-final-form). */
+typedef z_result_t ZEXT_CALL zext_clock_read_fn(uint64_t *secs,
+                                                uint32_t *nanos,
+                                                void *context);
 
 #ifdef __cplusplus
 }
