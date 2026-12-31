@@ -22,18 +22,18 @@ use crate::{CoopConfig, EngineHold};
 
 /// How long a message that may not be dropped waits for room, in microseconds: well inside the
 /// session's lease.
-pub(super) const WAIT_US: u64 = 50_000;
+const WAIT_US: u64 = 50_000;
 /// The most a closed link waits for its stream to take what it owes, its Close among it: the
 /// keep-alive interval of the lease the tests open with, in microseconds
 /// (`TxPipeline::close_wait_us`).
-pub(super) fn drain_us() -> u64 {
+fn drain_us() -> u64 {
     super::client_config().lease_ms * 1_000 / 3
 }
 
 /// A client rested on its link to a stand-in, which has room still; a spent wait settled as
 /// `keeps` says. A lane of its link holds one batch, as a link of the arena does whatever its queue
 /// says, so a blocking send finds no room where a link has lanes of its own (`link-pipeline`) too.
-pub(super) fn opened(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
+fn opened(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
     opened_holding(sim, keeps, false)
 }
 
@@ -815,4 +815,246 @@ fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
              {seed:#x})"
         );
     });
+}
+
+/// A program's close made on one thread while a send of another's waits for its link's room in its
+/// own call, holding the send lock the links' Close is written under.
+#[cfg(all(feature = "listen", wz_send_lock, not(wz_runtime_link_owes)))]
+mod beside_a_close {
+    use std::cell::RefCell;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::time::{Duration, Instant};
+
+    use wz_capi_port::FanoutError;
+
+    use super::*;
+
+    /// How long a send that may not be dropped waits for room in the tests of a close beside it, in
+    /// microseconds: three times the close's own ten seconds, within the lease they open with.
+    const LONG_WAIT_US: u64 = 3 * CLOSE_US;
+    /// The most a program's close waits, whatever the session's sends may: the limit it is told of
+    /// (`LINK_CLOSE_LINGER_US`), in microseconds.
+    const CLOSE_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
+
+    /// A session rested on its links to stand-ins listening on TCP at `ats`, whose sends may wait
+    /// [`LONG_WAIT_US`] for room, and the stand-ins.
+    fn opened_waiting(sim: &Sim, ats: &[SocketAddr]) -> (Vec<StandIn>, EngineHold<IpEngine>) {
+        const LEASE_MS: u64 = 12 * CLOSE_US / 1_000;
+        let peers = (ats.iter().zip(ROUTER_ZID..))
+            .map(|(&at, zid)| sim.tcp_stand_in_leasing(at, zid, LEASE_MS, CatchAll::Held))
+            .collect();
+        let client = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    whatami: wz_session_core::WhatAmI::Peer,
+                    lease_ms: LEASE_MS,
+                    tx_queue: TxQueueConf {
+                        wait_before_close_us: LONG_WAIT_US,
+                        no_progress_us: None,
+                        expiry_keeps_session: true,
+                        batching: false,
+                        sizes: [1; wz_session_core::qos::Priority::NUM],
+                        ..config.tx_queue
+                    },
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc1),
+                    dial_set: crate::DialSet::Every,
+                    ..asks
+                })
+                .dial(ats.iter().map(|at| format!("tcp/{at}"))),
+        );
+        sim.steps_until(&client, 0, "every link to be up", || {
+            client.faces_up() == ats.len()
+        });
+        sim.rest(&client);
+        (peers, client)
+    }
+
+    /// Run `send`, and close `client` on another thread inside the first wait for room it makes,
+    /// `after_us` of that wait spent: what `send` came to, and how long the close took by the world's
+    /// clock, in microseconds. CONTROL: a wait was made, and the close waited behind it.
+    fn closed_inside_the_wait_of<T>(
+        sim: &Sim,
+        client: &EngineHold<IpEngine>,
+        after_us: u64,
+        send: impl FnOnce() -> T,
+    ) -> (T, u64) {
+        /// The most the closing thread is waited for before the test fails rather than hangs.
+        const STALL: Duration = Duration::from_secs(30);
+        /// The turns a close that waits for nothing is given to return in.
+        const TURNS: usize = 1_000;
+        let closer = Rc::new(RefCell::new(None));
+        let (begun, session, clock) = (Rc::clone(&closer), client.clone(), sim.clock());
+        sim.beside_withheld_room(move || {
+            clock.advance_us(after_us);
+            let (closing, from_us) = (session.clone(), clock.now_us());
+            let thread = std::thread::spawn(move || {
+                SessionDrive::close(&*closing);
+                clock.now_us() - from_us
+            });
+            let deadline = Instant::now() + STALL;
+            while !SessionDrive::is_closed(&*session) {
+                assert!(Instant::now() < deadline, "the close never began");
+                std::thread::yield_now();
+            }
+            (0..TURNS).for_each(|_| std::thread::yield_now());
+            assert!(!thread.is_finished(), "the close waits behind the send");
+            *begun.borrow_mut() = Some(thread);
+        });
+        let sent = send();
+        let closer = closer.borrow_mut().take();
+        let closer = closer.expect("CONTROL: the close was made inside a wait");
+        (sent, closer.join().expect("the close returns"))
+    }
+
+    /// A blocking put of `payload` to the session's peers alone.
+    fn blocking_put(client: &EngineHold<IpEngine>, payload: &[u8]) -> Result<usize, FanoutError> {
+        use wz_session_core::publish_options::PublishOptions;
+        client.publish_on_wire_all(
+            "demo/stall",
+            &wz_capi_port::WireKey::literal(),
+            payload,
+            &PublishOptions::put()
+                .with_locality(wz_session_core::locality::Locality::Remote)
+                .with_congestion_control(CongestionControl::Block),
+        )
+    }
+
+    /// A close returns within its ten seconds though a put of the program's waits for its link's room
+    /// in its own call, however long that put may wait and however far into its wait the close is made:
+    /// the put gives its wait up as the close's time ends, and is told the session closed. Turned red
+    /// by a send whose wait reads no close, or that reads it as its wait starts alone.
+    #[test]
+    fn a_close_beside_a_put_in_its_call_ends_within_its_ten_seconds() {
+        for after_us in [0, CLOSE_US * 7 / 10] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let (_peers, client) = opened_waiting(&sim, &[STAND_IN_AT]);
+                sim.withhold_room(STAND_IN_AT);
+                let (sent, held_us) = closed_inside_the_wait_of(&sim, &client, after_us, || {
+                    blocking_put(&client, b"blocking")
+                });
+                assert!(
+                held_us <= CLOSE_US,
+                "the close took {held_us} us, {after_us} us into the put's wait (seed {seed:#x})"
+            );
+                assert_eq!(
+                    sent,
+                    Err(FanoutError::SessionClosed),
+                    "{after_us} us into the put's wait (seed {seed:#x})"
+                );
+            });
+        }
+    }
+
+    /// A put whose own wait ends first holds the close, which waits behind it for the send lock the
+    /// Close is written under, as zenoh-pico's waits for its transmit lock
+    /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+    /// `ret = _z_transport_tx_send_t_msg(&ztu->_common, &cm, NULL);`), and is taken off the close's
+    /// ten seconds, which a close beside a peer that does not end the stream takes whole. CONTROL: the
+    /// put waited its whole bound. Turned red by a close that counts its time from the put's end.
+    #[test]
+    fn a_close_beside_a_put_that_waits_takes_the_puts_wait_off_its_own_time() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (_router, client) = opened(&sim, true);
+            sim.withhold_room(STAND_IN_AT);
+            let from = sim.clock().now_us();
+            let (put_us, held_us) = closed_inside_the_wait_of(&sim, &client, 0, || {
+                let _ = blocking_put(&client, b"blocking");
+                sim.clock().now_us() - from
+            });
+            assert_eq!(put_us, WAIT_US, "CONTROL: the put's bound (seed {seed:#x})");
+            assert_eq!(held_us, CLOSE_US, "the close's one time (seed {seed:#x})");
+        });
+    }
+
+    /// A peer that takes a little of a long put now and then gives that put its whole wait again each
+    /// time, and the close beside it no second more than its ten. CONTROL: the stream took a write
+    /// before the close's time ended. Turned red by a close's time counted anew from a byte taken.
+    #[test]
+    fn a_peer_that_reads_a_little_at_a_time_keeps_no_close_past_its_ten_seconds() {
+        /// Fragments the put leaves in, one a write.
+        const WRITES: usize = 8;
+        const TAKES_EVERY_US: u64 = CLOSE_US * 2 / 5;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (_peers, client) = opened_waiting(&sim, &[STAND_IN_AT]);
+            sim.withhold_room(STAND_IN_AT);
+            let from_us = sim.clock().now_us();
+            for write in 1..=WRITES as u64 {
+                sim.room_for_one_write_at(STAND_IN_AT, from_us + write * TAKES_EVERY_US);
+            }
+            let given = sim.rooms_on_the_clock();
+            let long = vec![0x5a; WRITES * usize::from(super::super::client_config().batch_size)];
+            let (sent, held_us) =
+                closed_inside_the_wait_of(&sim, &client, 0, || blocking_put(&client, &long));
+            assert!(sim.rooms_on_the_clock() < given, "CONTROL");
+            assert!(
+                held_us <= CLOSE_US,
+                "the close took {held_us} us (seed {seed:#x})"
+            );
+            assert_eq!(sent, Err(FanoutError::SessionClosed), "seed {seed:#x}");
+        });
+    }
+
+    /// The waits of one put on several links that take nothing are no longer together than the close's
+    /// ten seconds. Turned red by a time counted for each link from its own wait's start.
+    #[test]
+    fn the_waits_of_several_links_are_one_ten_seconds_of_the_close() {
+        const BESIDE_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let ats = [STAND_IN_AT, BESIDE_AT];
+            let (_peers, client) = opened_waiting(&sim, &ats);
+            ats.iter().for_each(|&at| sim.withhold_room(at));
+            let (sent, held_us) =
+                closed_inside_the_wait_of(&sim, &client, 0, || blocking_put(&client, b"blocking"));
+            assert!(
+                held_us <= CLOSE_US,
+                "the close took {held_us} us (seed {seed:#x})"
+            );
+            assert_eq!(sent, Err(FanoutError::SessionClosed), "seed {seed:#x}");
+        });
+    }
+
+    /// The wait of an answer the read makes ends with the close's ten seconds as a put's does, and no
+    /// answer after it is told as sent. Turned red by a reader's send whose wait reads no close.
+    #[test]
+    fn a_close_beside_an_answer_the_read_makes_ends_within_its_ten_seconds() {
+        const REPLIES: usize = 3;
+        let blocking = QosLevel::from_parts(Priority::Data, CongestionControl::Block, false);
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (peers, client) = opened_waiting(&sim, &[STAND_IN_AT]);
+            let made: Arc<Mutex<Vec<bool>>> = Arc::default();
+            let into = made.clone();
+            declare(&client, "demo/late/**", move |engine, query, row| {
+                for _ in 0..REPLIES {
+                    let sent = reply_own(engine, query, row, b"one").is_ok();
+                    into.lock().unwrap().push(sent);
+                }
+            });
+            sim.rest(&client);
+            sim.withhold_room(STAND_IN_AT);
+            peers[0].send(Command::QueryOf(50, "demo/late/a", blocking));
+            let ((), held_us) = closed_inside_the_wait_of(&sim, &client, 0, || {
+                while made.lock().unwrap().is_empty() {
+                    sim.turn();
+                    let _ = SessionDrive::step_once(&*client, 0);
+                }
+            });
+            assert!(
+                held_us <= CLOSE_US,
+                "the close took {held_us} us (seed {seed:#x})"
+            );
+            assert_eq!(
+                *made.lock().unwrap(),
+                [false; REPLIES],
+                "no answer of a link that took nothing is told as sent (seed {seed:#x})"
+            );
+        });
+    }
 }

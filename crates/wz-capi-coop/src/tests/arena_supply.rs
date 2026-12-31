@@ -54,8 +54,9 @@ struct Reading {
     after: Blocks,
 }
 
-/// Run a client of `tx_queue` and `link_rx` in a world of `seed` to rest, then `traffic` and to
-/// rest again.
+/// Run a client of `tx_queue` and `link_rx` in a world of `seed` to rest, one put sent whole, then
+/// `traffic` and to rest again. The put has the lane of the traffic's puts make its first batch
+/// whatever the session's open sent there, so what a reading adds is what the traffic wanted beside.
 fn observe(
     seed: u64,
     tx_queue: TxQueueConf,
@@ -75,6 +76,8 @@ fn observe(
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
+        sim.rest(&engine);
+        put(&engine);
         sim.rest(&engine);
         let open = watched();
         traffic(&sim, &peer, &engine);
@@ -99,25 +102,29 @@ fn queue(allocation: QueueAllocation, wider: usize) -> TxQueueConf {
     queue
 }
 
-/// Droppable puts into a stream that takes nothing, so the first batch is still the link's when
-/// the next put wants one, then the room for what the link owes.
-fn stalled_puts(sim: &Sim, _peer: &StandIn, engine: &EngineHold<IpEngine>) {
+/// A droppable put of `engine`. Whether the link had room for it is not what a run reads.
+fn put(engine: &EngineHold<IpEngine>) {
     let options = PublishOptions::put()
         .with_locality(Locality::Remote)
         .with_congestion_control(CongestionControl::Drop);
+    let _ = engine.publish_on_wire_all(KEY, &WireKey::literal(), b"supply", &options);
+}
+
+/// Droppable puts into a stream that takes nothing, so the first batch is still the link's when
+/// the next put wants one, then the room for what the link owes.
+fn stalled_puts(sim: &Sim, _peer: &StandIn, engine: &EngineHold<IpEngine>) {
     sim.withhold_room(STAND_IN_AT);
     for _ in 0..PUTS {
-        // Whether the link had room for it is not what the run reads.
-        let _ = engine.publish_on_wire_all(KEY, &WireKey::literal(), b"supply", &options);
+        put(engine);
     }
     sim.give_room(STAND_IN_AT);
 }
 
 /// A session whose `transport/link/tx/queue/allocation/mode` is `init` makes its queue's batches
 /// when its link is established, one for each slot, and none after; one whose mode is `lazy` has
-/// made fewer by then and makes the next the first time a put wants it, never more than the
-/// `init` queue's. A link that keeps no rest of a frame has its batch back as each send returns, so
-/// none of these puts wants another and the `lazy` queue makes none. Turned red by a link that takes its batches of the session's arena, by a queue
+/// made fewer once a put was sent and makes the next the first time a put wants it, never more than
+/// the `init` queue's. A link that keeps no rest of a frame has its batch back as each send returns,
+/// so none of the puts after the first wants another and the `lazy` queue makes none. Turned red by a link that takes its batches of the session's arena, by a queue
 /// that makes no batch for a slot of its size (`TxLanes::shape`), or by one that makes a batch past
 /// those (`Book::free_for`).
 #[test]
