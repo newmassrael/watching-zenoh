@@ -117,9 +117,11 @@ use wz_runtime_coop::faces::PortsFound;
 #[cfg(wz_place_waits)]
 use wz_runtime_coop::faces::SitePlacing;
 #[cfg(any(
+    not(wz_one_lock),
     wz_transmit_hold,
     wz_face_writes,
     feature = "group",
+    feature = "app-transport",
     wz_owes_answers,
     not(any(feature = "listen", wz_send_lock))
 ))]
