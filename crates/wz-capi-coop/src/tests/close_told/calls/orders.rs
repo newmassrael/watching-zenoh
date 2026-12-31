@@ -217,7 +217,7 @@ impl Act for InOrder {
 }
 
 /// The calls whose orders with a close are named here.
-const CALLS: [Call; 7] = [
+const CALLS: [Call; 9] = [
     Call::Put,
     Call::Delete,
     Call::PublishersPut,
@@ -225,6 +225,8 @@ const CALLS: [Call; 7] = [
     Call::Reply,
     Call::Subscriber,
     Call::Token,
+    Call::Key,
+    Call::Retraction,
 ];
 
 /// The forms of a session the named orders are walked over.
