@@ -971,7 +971,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             // Of an address it stood at no more it was told by then.
             if lost.is_some() {
-                self.holes(row, now_ms)
+                self.give(home, now_ms, |node| {
+                    node.process_event(GroupMemberEvent::AddressOver);
+                })
             } else {
                 NodeDuties::NONE
             }
