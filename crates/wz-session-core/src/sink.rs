@@ -304,6 +304,28 @@ impl<'a> SampleRef<'a> {
         }
     }
 
+    /// The same sample as one read out of `reply` and handed in the call that hands it: the last call
+    /// that reads its payload where that is the reply's; the same sample in a build that says nothing
+    /// of a last call.
+    #[inline(always)]
+    pub fn in_the_call_of(self, reply: &crate::reply_sink::ReplyRef<'_>) -> Self {
+        #[cfg(feature = "transport-shm")]
+        let this = Self {
+            last_call: if reply.last_call {
+                LastCall::Now
+            } else {
+                LastCall::Unsaid
+            },
+            ..self
+        };
+        #[cfg(not(feature = "transport-shm"))]
+        let this = {
+            let _ = reply;
+            self
+        };
+        this
+    }
+
     /// The node at the far end of the link the sample came over, as its engine states it: none
     /// where it states none, and in a build whose samples carry none (`link-peer`). For a keeper
     /// of samples, which is built whether they carry one or not.

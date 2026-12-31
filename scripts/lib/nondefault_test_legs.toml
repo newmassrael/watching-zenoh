@@ -2742,6 +2742,13 @@
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68 model" = ""
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68 read-team" = ""
 
+# The machine of a column (`advanced`) told of the last call that reads a sample's payload, which a
+# build with shared memory says (`transport-shm`), of the session's own put (`local-subscriber`).
+"wz-capi-coop:tests::column::a_columns_machine_is_told_the_last_call_of_a_sample:71f2543f" = "wz-capi-coop|hook|tests::column::a_columns_machine_is_told_the_last_call_of_a_sample|"
+"wz-capi-coop:tests::column::a_columns_machine_is_told_the_last_call_of_a_sample:71f2543f advanced" = ""
+"wz-capi-coop:tests::column::a_columns_machine_is_told_the_last_call_of_a_sample:71f2543f local-subscriber" = ""
+"wz-capi-coop:tests::column::a_columns_machine_is_told_the_last_call_of_a_sample:71f2543f transport-shm" = ""
+
 # The batch compression (`transport-compression`): a link both ends of which offered it writes
 # each batch behind its header, and one whose ends did not both offer it runs bare.
 "wz-capi-coop:tests::compression:::259c0c9b" = "wz-capi-coop|hook|tests::compression::|"
