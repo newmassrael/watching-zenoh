@@ -825,7 +825,7 @@ ACCEPT_HANDSHAKE = r"accept_cookie::encode_accept_cookie"
 COOKIE_MAC = r"signing_key::compute_hmac|sha2::sha256::"
 # wz's own doors that judge, emit and cost a configuration without opening it (`config-verdict`,
 # on by default): the emitter and the validators behind them are linked through these alone.
-CONFIG_VERDICT = r"^wz_capi_c_config_(validate|to_json5|device_requires|verdict_)"
+CONFIG_VERDICT = r"^wz_capi_c_config_(validate|to_json5|get_device_requires|verdict_)"
 # The reader of the numbered key a config states its session's limits by (`config-limits`,
 # docs/c-abi-migration/base-doors.md W1): the one body the insert's judgement and the open's read
 # share, out of line by `#[inline(never)]`. Off, as in the zenoh-pico preset, the key is held
