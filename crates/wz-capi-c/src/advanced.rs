@@ -1025,7 +1025,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
 }
 
 /// What the options of a put state, held by the door for as long as the put runs, which reads it
-/// here ([`Self::lent`]): nothing of it is copied.
+/// here ([`Self::lent`]) and copies none of its bytes.
 #[derive(Default)]
 struct TakenPut {
     encoding: Option<EncodingHint>,
@@ -1060,7 +1060,7 @@ impl TakenPut {
         AdvancedPutOptions::lent(
             self.encoding.as_ref().map(EncodingHint::view),
             self.attachment.as_deref(),
-            self.timestamp,
+            self.timestamp.clone(),
         )
     }
 }
