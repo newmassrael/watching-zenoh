@@ -31,6 +31,10 @@ use wz_runtime_coop::session_drive::{CloseClock, LOOK_US};
 #[cfg(all(feature = "group", feature = "link-facts"))]
 use wz_session_core::link::NeverLeft;
 
+/// Whether the build's links may be owed something past their batches (`Session::face_is_owed`): not
+/// one that sends each declaration as it is made and keeps no answer.
+const LINKS_ARE_OWED: bool = !cfg!(all(wz_told_at_once, not(wz_owes_answers)));
+
 /// What the links that are owed something at the close came to, as one look at them finds.
 #[derive(Clone, Copy)]
 struct Owing {
@@ -266,7 +270,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn face_is_owed(face: &DirectFace<L, C, Abi>) -> bool {
         // Read of no word where a link is owed nothing past its batches: a read of one is made however
         // little is made of it.
-        if cfg!(all(wz_told_at_once, not(wz_owes_answers))) {
+        if !LINKS_ARE_OWED {
             return false;
         }
         #[cfg(feature = "group")]
@@ -288,7 +292,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The rows owed something (`Self::face_is_owed`), each with its place.
     fn owed_rows(&self) -> impl Iterator<Item = (usize, &DirectFace<L, C, Abi>)> + '_ {
-        let rows = self.direct.slots().enumerate();
+        // A look at a row reads its word, so none is looked at in a build whose links are owed nothing.
+        let looked_at = if LINKS_ARE_OWED { usize::MAX } else { 0 };
+        let rows = self.direct.slots().enumerate().take(looked_at);
         rows.filter_map(|(at, face)| Some((at, face.filter(|face| Self::face_is_owed(face))?)))
     }
 
@@ -365,15 +371,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// which is not waited for. One that failed takes and says nothing more, and holds the close no
     /// longer than the others do.
     fn owing_now(&self) -> Option<Owing> {
-        #[cfg(any(wz_reads_on, wz_keeps_between))]
-        let _turn = self.look_turn()?;
-        #[cfg(all(wz_one_lock, not(any(wz_reads_on, wz_keeps_between))))]
-        let _core = self.lock_called();
         let mut owing = Owing {
             frames: 0,
             heard: 0,
             lease_us: Some(0),
         };
+        if !LINKS_ARE_OWED {
+            return Some(owing);
+        }
+        #[cfg(any(wz_reads_on, wz_keeps_between))]
+        let _turn = self.look_turn()?;
+        #[cfg(all(wz_one_lock, not(any(wz_reads_on, wz_keeps_between))))]
+        let _core = self.lock_called();
         for (_, face) in self.owed_rows() {
             let mut held = match wz_runtime_coop::faces::hold_written(face, false) {
                 Lend::Lent(held) => held,
@@ -414,6 +423,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the room of a link that is owed something comes while the close waits: of its peer's
     /// reading alone, and of no call of the program's.
     fn room_comes(&self) -> bool {
+        if !LINKS_ARE_OWED {
+            return false;
+        }
         let held = self.lock_called();
         let comes = |at| {
             let link = &held.0.faces.face(at)?.link;
