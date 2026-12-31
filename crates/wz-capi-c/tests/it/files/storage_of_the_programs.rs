@@ -9,6 +9,7 @@
 #![cfg(all(feature = "app-transport", feature = "time-base", feature = "peer"))]
 
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use wz_capi_c::abi::{
     z_loaned_config_t, z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t,
@@ -39,10 +40,14 @@ const REFUSED: &str = "tcp/192.0.2.1:7448";
 /// Whether the program's tables have a drop: each test runs once of either.
 const TOLD: [bool; 2] = [true, false];
 
+/// The time every program of this file reads, which a test moves on where a session is to see it
+/// pass.
+static NOW_NS: AtomicU64 = AtomicU64::new(1_000_000_000);
+
 unsafe extern "C" fn now_ns(context: *mut c_void) -> u64 {
     // SAFETY: the table's context.
     unsafe { LentStorage::called(context) };
-    1_000_000_000
+    NOW_NS.load(Ordering::SeqCst)
 }
 
 unsafe extern "C" fn on_open(
@@ -336,6 +341,129 @@ fn a_declared_handle_holds_them_past_its_sessions_drop() {
         }
         supplied.are_free();
     }
+}
+
+/// A session dropped inside a callback of its own, on a thread of the library's, holds what it ran on
+/// until that thread left the session, which tells the program by the table's drop alone, on that
+/// thread. Turned red by a drop there that lets go at once, under the thread that reads by it, or
+/// one that never lets go.
+#[test]
+fn a_session_dropped_in_its_own_callback_holds_them_until_its_thread_left() {
+    use std::sync::{Condvar, Mutex};
+
+    use wz_capi_c::abi::{
+        z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_sample_t, z_owned_bytes_t,
+        z_owned_closure_sample_t, z_view_keyexpr_t,
+    };
+    use wz_capi_c::bytes::z_bytes_copy_from_str;
+    use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+    use wz_capi_c::put::z_put;
+    use wz_capi_c::session::z_session_loan;
+    use wz_capi_c::sub::{z_closure_sample, z_declare_background_subscriber};
+    use wz_capi_c::time_base::wz_capi_c_time_base_advanced;
+    /// How often the other session puts until it is heard, in milliseconds.
+    const AGAIN_MS: u64 = 10;
+    /// What the callback saw.
+    #[derive(Default)]
+    struct Seen {
+        heard: bool,
+        /// How often the time base's storage went back by the end of the drop in the callback.
+        inside: Option<usize>,
+    }
+    struct Ends {
+        /// The session, once a callback is to drop it.
+        session: Mutex<Option<z_owned_session_t>>,
+        time: *const LentStorage,
+        seen: Mutex<Seen>,
+        ran: Condvar,
+    }
+    unsafe extern "C" fn end(_: *const z_loaned_sample_t, context: *mut c_void) {
+        // SAFETY: the test's own, which outlives the session's threads.
+        let ends = unsafe { &*context.cast_const().cast::<Ends>() };
+        let session = ends.session.lock().unwrap().take();
+        let inside = session.map(|session| {
+            drop_session(session);
+            // SAFETY: as above; the storage is the test's until it saw it go back.
+            unsafe { &*ends.time }.backs()
+        });
+        let mut seen = ends.seen.lock().unwrap();
+        seen.heard = true;
+        seen.inside = seen.inside.or(inside);
+        ends.ran.notify_all();
+    }
+    let port = wz_host_test_support::kept_port::KeptPort::take();
+    let locator = format!("tcp/127.0.0.1:{}", port.port());
+    let mut supplied = Supplied::new(true);
+    let session = opened(supplied.config_on_the_host(&locator)).expect("the listener opens");
+    let other = opened(stating("connect/endpoints", &locator)).expect("the dialler opens");
+    // SAFETY: every pointer is to a live value of this frame, of the kind its door names.
+    unsafe {
+        let mut key: z_view_keyexpr_t = core::mem::zeroed();
+        assert_eq!(
+            z_view_keyexpr_from_str(&mut key, c"demo/storage/ends".as_ptr()),
+            Z_OK
+        );
+        let ends = Ends {
+            session: Mutex::new(None),
+            time: &supplied.lent[0],
+            seen: Mutex::new(Seen::default()),
+            ran: Condvar::new(),
+        };
+        let mut hears: z_owned_closure_sample_t = core::mem::zeroed();
+        z_closure_sample(
+            &mut hears,
+            Some(end),
+            None,
+            core::ptr::from_ref(&ends).cast_mut().cast(),
+        );
+        // In the background: a handle of the subscriber's would hold the time base too.
+        assert_eq!(
+            z_declare_background_subscriber(
+                z_session_loan(&session),
+                z_view_keyexpr_loan(&key),
+                core::ptr::from_mut(&mut hears).cast::<z_moved_closure_sample_t>(),
+                core::ptr::null_mut()
+            ),
+            Z_OK
+        );
+        // The other session puts until the callback saw what `done` asks, the program's time moving
+        // on by `moves` meanwhile.
+        let put_until = |done: fn(&Seen) -> bool, moves: &dyn Fn()| {
+            let mut seen = ends.seen.lock().unwrap();
+            while !done(&seen) {
+                let mut payload: z_owned_bytes_t = core::mem::zeroed();
+                assert_eq!(z_bytes_copy_from_str(&mut payload, c"end".as_ptr()), Z_OK);
+                // A put after the listener's end finds no peer, and says so or not.
+                let _ = z_put(
+                    z_session_loan(&other),
+                    z_view_keyexpr_loan(&key),
+                    core::ptr::from_mut(&mut payload).cast::<z_moved_bytes_t>(),
+                    core::ptr::null_mut(),
+                );
+                moves();
+                let again = std::time::Duration::from_millis(AGAIN_MS);
+                seen = ends.ran.wait_timeout(seen, again).unwrap().0;
+            }
+            seen.inside
+        };
+        put_until(|seen| seen.heard, &|| {
+            NOW_NS.fetch_add(AGAIN_MS * 1_000_000, Ordering::SeqCst);
+            let told = wz_capi_c_time_base_advanced(wz_capi_c_time_base_loan(&supplied.time_base));
+            assert_eq!(told, Z_OK);
+        });
+        supplied.let_go();
+        *ends.session.lock().unwrap() = Some(session);
+        let inside = put_until(|seen| seen.inside.is_some(), &|| ());
+        assert_eq!(inside, Some(0), "held by the thread in the callback");
+        let here = std::thread::current().id();
+        assert_ne!(
+            supplied.lent[0].went_back(),
+            here,
+            "told on the session's thread"
+        );
+    }
+    drop_session(other);
+    drop(port);
 }
 
 /// A bound transfer endpoint holds the time base it was given until its drop, whatever its session
