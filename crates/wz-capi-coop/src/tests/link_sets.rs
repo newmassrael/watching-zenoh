@@ -1481,7 +1481,7 @@ mod world {
     /// The slots of a node's ports, the port in row `n` of its list the `n`-th.
     const PORTS: core::ops::Range<u8> = wz_session_core::link_restriction::LISTENER_SLOTS;
 
-    /// Two slots a node's table of peers gives, past every slot the build numbers a link by.
+    /// Two of the slots a node's table of peers gives.
     const PEER_A: u8 = wz_session_core::link_restriction::LINK_SLOTS - 1;
     const PEER_B: u8 = wz_session_core::link_restriction::LINK_SLOTS - 2;
 
@@ -1513,7 +1513,8 @@ mod world {
 
     /// A node of the world on `at` under [`sets_policy`], dialling `endpoints` and listening on
     /// `ports` ports of `tcp/` the world's stack picks, handed to the world, with the endpoints it
-    /// is bound to in the order of its list: the faces the port in row `n` takes are slot `n + 1`.
+    /// is bound to in the order of its list: the faces the port in row `n` takes are the `n`-th of
+    /// [`PORTS`].
     fn node(
         sim: &Sim,
         at: std::net::IpAddr,
@@ -1636,14 +1637,15 @@ mod world {
         });
     }
 
-    /// An open whose table of peers gives a slot the session numbers a link of its own by is
-    /// refused, and one that names a node twice: the slot of the one port, the same node by two
-    /// rows. A slot past the ports is the CONTROL, and so is the first connect row's of a session
-    /// that dials none. Turned red by a judge that misses the session's own numbering, or by an open
-    /// that reads no table.
+    /// An open whose table of peers gives a node a slot of the session's own kinds of link is
+    /// refused, whatever rows of the kind the session has: a connect row's of a session that dials
+    /// none, a port's past its one, a group's. So is one that names a node twice. The first of the
+    /// nodes' slots is the CONTROL. Turned red by an open that reads no table, or that judges a slot
+    /// by the links the session has.
     #[test]
     fn a_table_naming_a_slot_of_the_session_or_a_node_twice_is_refused() {
         each_seed(|seed| {
+            use wz_session_core::link_restriction::{GROUP_SLOTS as GROUPS, NODE_SLOTS as NODES};
             let sim = Sim::new(seed);
             let refused = |peers: &'static [PeerSlotRow]| {
                 let config = client_config()
@@ -1665,28 +1667,21 @@ mod world {
                 )
                 .err()
             };
-            assert_eq!(
-                refused(named(0xc1, PORTS.start)),
-                Some(crate::OpenError::PeerSlots(PeerSlotError::SlotTaken(
-                    PORTS.start
-                )))
-            );
+            for own in [super::DIALLED, PORTS.start, PORTS.start + 1, GROUPS.start] {
+                assert_eq!(
+                    refused(named(0xc1, own)),
+                    Some(crate::OpenError::PeerSlots(PeerSlotError::SlotOutOfRange(
+                        own
+                    )))
+                );
+            }
             let twice: &'static [PeerSlotRow] =
                 Box::leak(Box::new([named(0xc1, PEER_A)[0], named(0xc1, PEER_B)[0]]));
             assert_eq!(
                 refused(twice),
                 Some(crate::OpenError::PeerSlots(PeerSlotError::ZidTwice))
             );
-            assert_eq!(
-                refused(named(0xc1, PORTS.start + 1)),
-                None,
-                "CONTROL: past the port"
-            );
-            assert_eq!(
-                refused(named(0xc1, super::DIALLED)),
-                None,
-                "a session that dials no row numbers no connect row"
-            );
+            assert_eq!(refused(named(0xc1, NODES.start)), None, "CONTROL");
         });
     }
 

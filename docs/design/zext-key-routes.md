@@ -11,7 +11,8 @@ call it extends and why its shape is the one that does not change.
 The links of a session are named as the doors of `switch-doors` name them already
 (`crates/wz-capi-pico/src/link_sets.rs`, `zext/links.h` section "The links an entity may use"): a
 `zext_link_set_t` of 64 slots, numbered by the row each link came from (`ZEXT_LINK_SLOT_DIAL(r)`,
-`ZEXT_LINK_SLOT_LISTENER(n)`, `ZEXT_LINK_SLOT_GROUP(k)`)
+`ZEXT_LINK_SLOT_LISTENER(n)`, `ZEXT_LINK_SLOT_GROUP(k)`) or by the node a table of peers names
+(`ZEXT_LINK_SLOT_NODE(n)`)
 (`docs/design/entity-link-sets.md` section 3). Nothing here adds a second way to name a link:
 every door below takes or answers that value. The 64 slots are fixed (the type is in the
 baseline since revision 7): a set of more links is a new type with doors of its own, as a stream's

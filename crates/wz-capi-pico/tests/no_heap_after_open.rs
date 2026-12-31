@@ -7842,7 +7842,7 @@ const LISTENERS_ID: &CStr = c"11111111-1111-1111-1111-111111111111";
     feature = "time-base",
     feature = "link-facts"
 ))]
-const LISTENERS_SLOT: u8 = 9;
+const LISTENERS_SLOT: u8 = wz_session_core::link_restriction::NODE_SLOTS.start;
 
 /// The table of peers, which names the node of `LISTENERS_ID`. A config borrows its rows for as
 /// long as a session opened from it stands.

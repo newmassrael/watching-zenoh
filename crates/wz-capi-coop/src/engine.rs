@@ -1228,7 +1228,7 @@ pub struct CoopConfig {
     /// The table that gives a node, by its zid, a slot of links besides the slot its face is
     /// numbered by, `None` for none: a set naming that slot reaches that node's face alone, on
     /// whichever port its link came in and whichever end dialled, each face named as it comes up.
-    /// Judged with the config against the slots the session numbers its own links by
+    /// Judged with the config: each slot one of `NODE_SLOTS`, each node named once
     /// ([`OpenError::PeerSlots`]). Always `None` in a build without `link-sets`, whose
     /// [`SessionPeerSlots`] has no value.
     pub peer_slots: Option<SessionPeerSlots>,
@@ -2927,15 +2927,7 @@ pub(crate) fn admit_config(
         return Err(OpenError::NamespaceKeyIds);
     }
     #[cfg(feature = "link-sets")]
-    judge_peer_slots(peer_rows(config), |slot| {
-        link_sets::numbered_by_session(
-            slot,
-            dial_rows(config, asks),
-            config.listen.count,
-            config.groups,
-        )
-    })
-    .map_err(OpenError::PeerSlots)?;
+    judge_peer_slots(peer_rows(config)).map_err(OpenError::PeerSlots)?;
     #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
     admit_carrier(config, asks)?;
     #[cfg(all(
@@ -3085,8 +3077,8 @@ pub enum OpenError {
     /// bound, joined or dialled.
     #[cfg(feature = "link-settings")]
     PathTasks(PathTaskRefused),
-    /// A table of peers ([`CoopConfig::peer_slots`]) giving a node a slot the session numbers a
-    /// link of its own by, or names one node twice: the slot would name two kinds of link.
+    /// A table of peers ([`CoopConfig::peer_slots`]) that gives a node a slot that is none of the
+    /// nodes', by which a set would name two kinds of link, or names one node twice.
     #[cfg(feature = "link-sets")]
     PeerSlots(PeerSlotError),
     /// A routing namespace on a session handed key ids every node of the deployment shares
@@ -14536,7 +14528,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
 
     /// What the session tells of the endpoint `slot` names ([`SessionApi::endpoint_facts`]), `up`
     /// being whether the faces hold a link to it or a join of its group: `None` for a slot no
-    /// endpoint of the session's is numbered by.
+    /// endpoint of the session's is numbered by, and for an endpoint past the rows the build holds,
+    /// of which nothing is kept.
     #[cfg(feature = "call-cause")]
     fn endpoint_facts(
         &self,
@@ -14557,9 +14550,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
                 (row < endpoints.listens()).then(|| self.port_listens(row))
             }
             SlotKind::Group(row) => (usize::from(row) < self.config.groups).then(|| up(kind)),
-            SlotKind::Unnumbered => None,
+            SlotKind::Node(_) => None,
         }?;
-        Some(self.tries.read(slot, stands))
+        self.tries.read(slot, stands)
     }
 
     /// Whether the dial role looks up the node it dials.

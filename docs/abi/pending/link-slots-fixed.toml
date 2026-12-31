@@ -1,0 +1,12 @@
+summary = '''
+The numbers of a set's link slots are fixed: 0 to 15 for the endpoints dialled, 16 to 23 for the
+ports, 24 to 31 for the groups and 32 to 63 for the nodes a table of peers names, the last with a
+macro of its own, `ZEXT_LINK_SLOT_NODE(n)`. They moved before with the library's limits, which the
+macros read. `zext_config_set_peer_slots` refuses a slot below 32 with `Z_EINVAL`, in place of an
+open that refused a slot the session numbered a link of its own by, and a library holds at most
+eight groups a session (`MAX_SESSION_GROUPS`, thirty-two before). A program that names a slot by a
+macro is built again; one that wrote a number, or gave a node a slot below 32, writes another.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31.'''
+approved_by = "the owner, 2026-12-31"
