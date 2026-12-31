@@ -37,6 +37,9 @@ use super::group_wire::{hand_in, hand_in_from, params, walk_datagram};
 use super::sim::each_seed;
 use crate::{BuiltCallback, EngineHold, KeyWireFormRefused, OpenError, OpenKeyIds};
 
+#[cfg(feature = "session-counts")]
+mod silent_member;
+
 /// A key of the list, the key beside it no list names, and the key another list numbers as this one
 /// numbers [`KEY`].
 const KEY: &str = "lab/listed/key";
@@ -822,11 +825,21 @@ fn a_group_joined_again_opens_again() {
 
 /// The beacon of member `member`, which says the digest `list` of its list, or none.
 fn beacon_of(member: u8, list: Option<u64>) -> Vec<u8> {
+    beacon_past(member, list, [0, 0])
+}
+
+/// [`beacon_of`] a member that sent as many messages as `sent` says on its reliable channel and on the
+/// other.
+fn beacon_past(member: u8, list: Option<u64>, sent: [u64; 2]) -> Vec<u8> {
     let params = params(member);
-    let mask = mask_from_res(params.seq_num_res);
+    let mut tx = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
+    for (sent, reliable) in sent.into_iter().zip([true, false]) {
+        for _ in 0..sent {
+            tx.mint(wz_session_core::qos::Priority::DEFAULT, reliable);
+        }
+    }
     let mut out = [0; JOIN_MAX_BYTES];
-    let len = encode_join_of_list(&params, &MulticastTxConduits::new(mask), list, &mut out)
-        .expect("the beacon fits");
+    let len = encode_join_of_list(&params, &tx, list, &mut out).expect("the beacon fits");
     out[..len].to_vec()
 }
 
@@ -909,12 +922,20 @@ enum Before {
     Declared,
 }
 
-/// The Interests member 1 of `world` asks the group for what stands by, on every key and since the
-/// last look, by their ids in the order they were made, and whether the last is for the key
-/// expressions too.
-fn asked_for(world: &World) -> (Vec<u64>, bool) {
+/// An ask member 1 made its group for what stands.
+#[derive(Clone, Copy, Debug)]
+struct Asked {
+    id: u64,
+    /// Whether for the key expressions, and whether on every key and not on one it names.
+    keys: bool,
+    every: bool,
+}
+
+/// The asks member 1 of `world` made its group for what stands since the last look, in the order they
+/// were made.
+fn asked_for(world: &World) -> Vec<Asked> {
     let mut datagrams = world.network.datagrams.lock().unwrap();
-    let (mut asks, mut keys) = (Vec::new(), false);
+    let mut asks = Vec::new();
     for (_, datagram) in datagrams.drain(..).filter(|(by, _)| *by == 1) {
         walk_datagram(&datagram, |message| {
             let Some(wz_session_core::network_message::NetworkMessage::Interest(ask)) = message
@@ -922,13 +943,16 @@ fn asked_for(world: &World) -> (Vec<u64>, bool) {
                 return;
             };
             let body = wz_session_core::interest_build::interest_body(&ask.header_c_or_f);
-            if let Some(body) = body.filter(|body| ask.c() && body.su()) {
-                asks.push(ask.interest_id);
-                keys = body.ke();
+            if let Some(body) = body.filter(|_| ask.c()) {
+                asks.push(Asked {
+                    id: ask.interest_id,
+                    keys: body.ke(),
+                    every: body.keyexpr.as_option().is_none(),
+                });
             }
         });
     }
-    (asks, keys)
+    asks
 }
 
 /// What a session that holds the list and states no form of its keys heard of [`KEY`] from member 9,
@@ -984,19 +1008,20 @@ fn heard_unstated(seed: u64, before: Before) -> Vec<(&'static str, String)> {
             // The member's next JOIN says that it sent one the session did not hear.
             says(&super::group_wire::beacon_at(NODE, 1));
             sn = 1;
-            let (mut asks, mut keys) = (Vec::new(), false);
+            let mut asks = Vec::new();
             world.turns.until("the group to be asked", || {
-                (asks, keys) = asked_for(&world);
+                asks = asked_for(&world);
                 !asks.is_empty()
             });
+            let keys = asks.iter().any(|ask| ask.keys);
             assert!(keys, "for the keys too (seed {seed:#x})");
-            if let Some((number, key)) = key {
-                let own = fx::declare(fx::decl_kexpr(number.into(), key));
-                declares(sn, fx::answering(own, asks[0]));
-                sn += 1;
-            }
             for ask in asks {
-                declares(sn, fx::answering(fx::declare(fx::decl_final()), ask));
+                if let Some((number, key)) = key.filter(|_| ask.keys) {
+                    let own = fx::declare(fx::decl_kexpr(number.into(), key));
+                    declares(sn, fx::answering(own, ask.id));
+                    sn += 1;
+                }
+                declares(sn, fx::answering(fx::declare(fx::decl_final()), ask.id));
                 sn += 1;
             }
         }
@@ -1035,6 +1060,8 @@ fn heard_unstated(seed: u64, before: Before) -> Vec<(&'static str, String)> {
         }
     }
     puts.lock().unwrap().clear();
+    tokens.lock().unwrap().clear();
+    asked.lock().unwrap().clear();
     #[cfg(feature = "session-counts")]
     let unread = || {
         let counts = SessionApi::session_counts(&*session).expect("the session is open");
@@ -1078,24 +1105,23 @@ fn heard_unstated(seed: u64, before: Before) -> Vec<(&'static str, String)> {
 }
 
 /// A session that was handed the list and states no form of its keys hears a member that says no list by
-/// the numbers of it, a put, a token and a query, whether it stood before the session joined or not, and
-/// whether or not it declared an entity, by a number or in full: how
-/// a node names what it sends says nothing of how it reads. A number the member may have declared as a
-/// key of its own names nothing: of one that declared the number, and of one whose first message was lost
-/// before it named any, while a loss after that takes nothing back. That one is asked for its keys with
-/// the rest, and read again once it ended its answer, by the keys it said in it; until then what it says
-/// is counted. Turned red by a reading that asks
-/// for the form (`MulticastDispatcher::member_sender`), by one that goes on past the declaration or
-/// the loss or ends at an entity (`PeerList::is_read`), by an ask for anything but the keys
-/// (`GroupFace::asks_keyexprs`), by its answer taken for nothing (`PeerList::heard_whole`), or by a
-/// member told of more than once (`PeerList::tells_unread`).
+/// the numbers of it, a put, a token and a query, from its first message on, and whether or not it
+/// declared an entity, by a number or in full: how a node names what it sends says nothing of how it
+/// reads. A number the member may have declared as a key of its own names nothing: of one that declared
+/// the number, of one that stood before the session joined, and of one whose message was lost before it
+/// named any, while a loss after that takes nothing back. The latter two are asked for their keys with
+/// the rest, and read once they ended their answer, by the keys they said in it; until then what they say
+/// is counted. Turned red by a reading that asks for the form (`MulticastDispatcher::member_sender`), by
+/// one that goes on past the declaration or the loss or ends at an entity (`PeerList::is_read`), by an
+/// ask for anything but the keys (`GroupFace::asks_keyexprs`), by its answer taken for nothing
+/// (`PeerList::heard_whole`), or by a member told of more than once (`PeerList::drops_number`).
 #[test]
 fn a_session_that_states_no_form_reads_a_member_by_the_list_it_holds() {
     each_seed(|seed| {
         for (before, reads) in [
             (Before::Nothing, true),
-            (Before::Stood, true),
-            (Before::StoodThenLost, true),
+            (Before::Stood, false),
+            (Before::StoodThenLost, false),
             (Before::NumberedThenLost, true),
             (Before::DeclaredByNumber, true),
             (Before::DeclaredInFull, true),

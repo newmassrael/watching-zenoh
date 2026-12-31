@@ -6979,9 +6979,9 @@ mod tests {
 
     /// Whether a member's numbers are read by the session's list follows what the last JOIN of the
     /// member said, and is said beside its tag, which stays the row's: the same list is read, whether the
-    /// session names its own keys by it or not, another is not, one that says none is by either session,
-    /// and one that was heard say nothing yet is not, the next member of its row among them. The CONTROL is the group with no list, whose tags carry no
-    /// mark. Turned red by a row that keeps what its last member said
+    /// session names its own keys by it or not, another is not, nor is one that says none in a life met
+    /// late, and one that was heard say nothing yet is not, the next member of its row among them. The
+    /// CONTROL is the group with no list, whose tags carry no mark. Turned red by a row that keeps what its last member said
     /// (`PeerSlot::leave`), or by a member read before it said (`Said::Unheard`).
     #[cfg(all(feature = "group-key-form", feature = "alloc", wz_group_frames))]
     #[test]
@@ -7010,7 +7010,8 @@ mod tests {
             for (told, reads) in [
                 (Some(digest), true),
                 (Some(digest ^ 1), false),
-                (None, true),
+                // Nothing it said since is known to be the first of its life.
+                (None, false),
                 (Some(digest), true),
             ] {
                 d.hear_list(SRC_A, told);
