@@ -827,7 +827,11 @@ mod watched {
             let first = watch(&engine, DeclPlane::Subscribers, &early);
             sim.rest(&engine);
             let held = Seen::Declared(1, "demo/w/a".to_owned());
-            assert_eq!(early.events(), [held.clone()], "CONTROL: none is missed");
+            assert_eq!(
+                early.events(),
+                core::slice::from_ref(&held),
+                "CONTROL: none is missed"
+            );
             router.send(Command::DeclareSubscriber(2, "demo/w/b"));
             sim.reads_until(&engine, "the refusal", || early.has(&Seen::Lost(1)));
             assert_ne!(engine.undeclare_entity(first), Retraction::Unknown);
