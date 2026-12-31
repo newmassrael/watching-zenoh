@@ -1024,6 +1024,9 @@ fn hand_unmet<M, F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
             if dispatcher.get(held.hold()).last_heard(row, priority) != Some(sn) {
                 continue;
             }
+            if priority == crate::qos::Priority::DEFAULT {
+                dispatcher.exclusive(held.hold()).said_ahead(row, now_ms);
+            }
             held.came_after(frame.given());
             let place = (true, crate::sn::to_wire(sn), priority);
             // Each was read whole as it was kept.

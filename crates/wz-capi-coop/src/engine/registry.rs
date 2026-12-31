@@ -4465,8 +4465,6 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         #[cfg(not(any(feature = "group", wz_issue_waits)))]
         let asking = false;
         let (at, id) = token;
-        // A link's one peer stands there once.
-        let once = entity_sender(id) == 0;
         // Read for the first place that may hold the token too, and by a get that keeps what it was told.
         let mut said = None;
         let mut from = 0;
@@ -4476,7 +4474,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             } else {
                 row.owed().next_owed(from)
             };
-            if once && other == Some(at) {
+            // A node has one tag at a face.
+            if other == Some(at) {
                 from = at.saturating_add(1);
                 continue;
             }
@@ -4487,7 +4486,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             let Some(other) = other else {
                 break false;
             };
-            if faces.token_beside(said, (other, None)).is_some() {
+            if faces.token_beside(said, other).is_some() {
                 break true;
             }
             from = other.saturating_add(1);
@@ -4737,14 +4736,10 @@ fn read_before<Abi: EngineCallbacks>(
 /// ([`FaceSets::token_beside`]).
 #[cfg(all(feature = "liveliness", wz_counts_others))]
 fn says_too(faces: &impl FaceSets, said: &SaidToken, token: (usize, u64)) -> bool {
-    use wz_session_core::wire_id::{entity_sender, sender_entity_id};
+    use wz_session_core::wire_id::sender_entity_id;
     let (place, id) = token;
-    // The tags of a place come in their order, so the one past the one before it is the row's own.
-    let before = entity_sender(id).checked_sub(1);
-    {
-        sender_entity_id(0, id) == sender_entity_id(0, said.token.1)
-            && faces.token_beside(said, (place, before)) == Some(id)
-    }
+    sender_entity_id(0, id) == sender_entity_id(0, said.token.1)
+        && faces.token_beside(said, place) == Some(id)
 }
 
 #[cfg(all(test, feature = "std", any(wz_counts_others, wz_own_snapshot)))]

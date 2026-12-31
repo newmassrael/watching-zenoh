@@ -1808,7 +1808,7 @@ impl AliasTable<crate::key_arena::LentKeys> for IdAliases {
 /// it at another of its addresses ([`crate::wire_id::at_address`]), each of `marks` a bit the number may
 /// be held with there: the one of the least id, and none of the address of `id` itself. A step for each
 /// address the member said something at.
-#[cfg(feature = "session-multicast")]
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 #[cold]
 #[inline(never)]
 pub(crate) fn said_elsewhere<'a, V: 'a>(
