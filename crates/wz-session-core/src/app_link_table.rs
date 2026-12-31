@@ -57,12 +57,14 @@ use alloc::vec::Vec;
 use core::hint::cold_path;
 use core::num::NonZeroU8;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::Waker;
 
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 use crate::app_link::{AppLinkActions, AppLinkEvent, AppLinkMachine, AppLinkPolicy, AppLinkState};
+use crate::atomic::{AtomicU32, Ordering};
+#[cfg(not(target_has_atomic = "ptr"))]
+use crate::atomic_update::TryUpdate;
 use crate::bounded::{push_heap_text, CapacityFull, PlacedText};
 
 mod rows;
@@ -1070,15 +1072,16 @@ const fn at_least_one(most: usize) -> usize {
 /// inside such a call finds that by the same read, and one that finds the word clear knows neither
 /// is so.
 ///
-/// Every write is a read and a write apart under the lock of the table the session's links lie in
-/// ([`crate::app_transport::AppTransport::with`]), the stage's as the calls': the lock is what a
-/// call's crossings hold already, so counting one takes no exclusive access of its own.
+/// Every write is one exchange, which leaves the parts beside its own as they are: threads that
+/// close the session, make calls for it and leave it something to do write the word at once, with
+/// nothing held between them. What was written before a stage, or before something was left, is
+/// there for whoever reads the word so, a call counted since or not: an exchange carries on the
+/// release it read (a release sequence, C11 5.1.2.4).
 #[derive(Debug)]
 pub struct LinkCallsWord(AtomicU32);
 
 /// The word a call is counted in for no session: a link no session opened, and what a program's own
-/// thread performs. Nothing reads it, so the counts several tables lose to each other there are
-/// nobody's.
+/// thread performs. Nothing reads it.
 static NOBODY: LinkCallsWord = LinkCallsWord::new();
 
 impl LinkCallsWord {
@@ -1120,27 +1123,26 @@ impl LinkCallsWord {
     }
 
     /// Raise the stage to `stage`, below 16, where it stands lower: what is written before is there
-    /// for whoever reads the word so with an acquire. Made in a hold of the table the session's links
-    /// lie in, or before any does.
+    /// for whoever reads the word so with an acquire.
     pub fn raise(&self, stage: u8) {
-        let word = self.0.load(Ordering::Relaxed);
-        let raised = u32::from(Self::stage(word).max(stage)) % Self::STAGES;
-        self.0
-            .store((word & Self::PAST_STAGE) | raised, Ordering::Release);
+        let _ = self
+            .0
+            .try_update(Ordering::Release, Ordering::Relaxed, |word| {
+                let raised = u32::from(Self::stage(word).max(stage)) % Self::STAGES;
+                Some((word & Self::PAST_STAGE) | raised)
+            });
     }
 
     /// Say that something is left to do, written before this for whoever takes it
-    /// ([`Self::take_left`]). Made in a hold of the table, as [`Self::raise`] is.
+    /// ([`Self::take_left`]).
     pub fn leave(&self) {
-        let word = self.0.load(Ordering::Relaxed);
-        self.0.store(word | Self::LEFT, Ordering::Release);
+        self.0.fetch_or(Self::LEFT, Ordering::Release);
     }
 
     /// Take the word that something is left to do back, before what is left is read: what is left
-    /// from here on says so again. Made in a hold of the table, as [`Self::raise`] is.
+    /// from here on says so again.
     pub fn take_left(&self) {
-        let word = self.0.load(Ordering::Relaxed);
-        self.0.store(word & !Self::LEFT, Ordering::Release);
+        self.0.fetch_and(!Self::LEFT, Ordering::Acquire);
     }
 }
 
@@ -1185,14 +1187,6 @@ impl<T> Default for LeftInCall<T> {
     }
 }
 
-/// How a count of calls is stored: a reader finds the session's stage in the word a call left there,
-/// so the store releases what the stage was raised with, where another thread reads it.
-const COUNTED: Ordering = if NAMES_CALLER {
-    Ordering::Release
-} else {
-    Ordering::Relaxed
-};
-
 /// Where the calls a link makes into the program are counted: the word of the session that opened
 /// the link ([`LinkCallsWord`]), or nobody's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1222,19 +1216,18 @@ impl CallsAt {
         unsafe { self.0.as_ref() }
     }
 
-    /// A call is out from here until [`Self::end`]. Both are made in a hold of the table.
+    /// A call is out from here until [`Self::end`]. A count publishes nothing of its own: whose
+    /// thread makes the call is read in a hold of the table ([`HeldTable::calls_for`]).
     #[inline(always)]
     pub(crate) fn begin(self) {
         let word = &self.word().0;
-        let out = word.load(Ordering::Relaxed);
-        word.store(out.wrapping_add(LinkCallsWord::CALL), COUNTED);
+        word.fetch_add(LinkCallsWord::CALL, Ordering::Relaxed);
     }
 
     #[inline(always)]
     pub(crate) fn end(self) {
         let word = &self.word().0;
-        let out = word.load(Ordering::Relaxed);
-        word.store(out.wrapping_sub(LinkCallsWord::CALL), COUNTED);
+        word.fetch_sub(LinkCallsWord::CALL, Ordering::Relaxed);
     }
 }
 
@@ -8119,6 +8112,69 @@ mod tests {
                 );
             }
             program.join();
+        });
+    }
+
+    /// Two stages raised at once, with no lock held, leave the higher one in every schedule the
+    /// model checker searches: a session whose links count no calls raises its stages so, from each
+    /// thread that closes it, and a stage lost there is a close that is never seen to end. Turned
+    /// red by a raise that reads the word and writes it apart ([`LinkCallsWord::raise`]).
+    #[cfg(feature = "model")]
+    #[test]
+    fn two_stages_raised_at_once_leave_the_higher() {
+        use wz_host_sync::{model, spawn_fn};
+        model::check(|| {
+            let word = Arc::new(LinkCallsWord::new());
+            word.raise(1);
+            let first = {
+                let word = Arc::clone(&word);
+                spawn_fn(move || {
+                    word.raise(4);
+                    word.raise(6);
+                })
+                .expect("a thread of the model")
+            };
+            word.raise(3);
+            first.join();
+            let stands = word.load(Ordering::Acquire);
+            assert_eq!(
+                LinkCallsWord::stage(stands),
+                6,
+                "the stage the first came to"
+            );
+        });
+    }
+
+    /// What each thread writes in a session's word stands beside what another writes there at once,
+    /// with no lock held, in every schedule the model checker searches: the stage, a call and what
+    /// is left to do. Turned red by any of the word's writes made as a read and a write apart.
+    #[cfg(feature = "model")]
+    #[test]
+    fn the_parts_of_a_sessions_word_written_at_once_all_stand() {
+        use wz_host_sync::{model, spawn_fn};
+        model::check(|| {
+            let word = Arc::new(LinkCallsWord::new());
+            // SAFETY: the word stands until the run ends, past both threads' calls.
+            let calls = unsafe { CallsAt::of(NonNull::from(&*word)) };
+            let beside = |what: fn(&LinkCallsWord, CallsAt)| {
+                let word = Arc::clone(&word);
+                spawn_fn(move || what(&word, calls)).expect("a thread of the model")
+            };
+            let caller = beside(|word, calls| {
+                calls.begin();
+                word.leave();
+            });
+            word.raise(2);
+            caller.join();
+            let stands = word.load(Ordering::Acquire);
+            assert!(LinkCallsWord::calls(stands), "the call");
+            assert!(LinkCallsWord::left(stands), "what is left");
+            assert_eq!(LinkCallsWord::stage(stands), 2, "the stage");
+
+            let caller = beside(|_, calls| calls.end());
+            word.take_left();
+            caller.join();
+            assert_eq!(word.load(Ordering::Acquire), 2, "the stage alone");
         });
     }
 
