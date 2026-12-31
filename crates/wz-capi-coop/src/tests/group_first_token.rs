@@ -12,7 +12,8 @@ use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSa
 use wz_session_core::frame_encode::encode_frame_with_declare;
 use wz_session_core::interest_build::interest_body;
 use wz_session_core::network_message::NetworkMessage;
-use wz_session_core::transport_profile::owned::{DeclareOwned, InterestOwned};
+use wz_session_core::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant, InterestOwned};
+use wz_session_core::wireexpr_resolve::id_and_suffix;
 use wz_session_core_test_support as fx;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP};
@@ -74,11 +75,18 @@ struct Group {
 }
 
 /// Whether `asked` is a session's ask of its group for the tokens the members hold, on the key every
-/// token meets: none of a subscriber's own, which is for those to come too.
-fn is_for_the_held(asked: &InterestOwned) -> bool {
-    let tokens = interest_body(&asked.header_c_or_f)
-        .is_some_and(|body| body.to() && !body.su() && body.keyexpr.as_option().is_some());
-    asked.c() && !asked.f() && tokens
+/// token meets: none of a subscriber's own, which is on its key. `named` is the keys the datagram
+/// that bore it declared ahead of it, by their numbers.
+fn is_for_the_held(asked: &InterestOwned, named: &[(u64, String)]) -> bool {
+    let Some(body) = interest_body(&asked.header_c_or_f) else {
+        return false;
+    };
+    let on_every = body.keyexpr.as_option().is_some_and(|key| {
+        let (number, _) = id_and_suffix(&key.body);
+        let mut named = named.iter().filter(|(id, _)| *id == u64::from(number));
+        named.any(|(_, key)| key == "**")
+    });
+    asked.c() && body.to() && !body.su() && on_every
 }
 
 impl Group {
@@ -185,14 +193,21 @@ impl Group {
                     if *from != 1 {
                         continue;
                     }
-                    walk_datagram(datagram, |message| {
-                        let Some(NetworkMessage::Interest(asked)) = message else {
-                            return;
-                        };
-                        if is_for_the_held(&asked) {
-                            self.asked.push(self.now_ms);
+                    let mut named = Vec::new();
+                    walk_datagram(datagram, |message| match message {
+                        Some(NetworkMessage::Declare(said)) => {
+                            if let DeclareOwnedVariant::CodecZenohDeclKexpr(key) = &said.body {
+                                let (_, text) = id_and_suffix(&key.keyexpr.body);
+                                named.push((key.id, text.unwrap_or_default().to_owned()));
+                            }
                         }
-                        asks.extend(Ask::of(&asked));
+                        Some(NetworkMessage::Interest(asked)) => {
+                            if is_for_the_held(&asked, &named) {
+                                self.asked.push(self.now_ms);
+                            }
+                            asks.extend(Ask::of(&asked));
+                        }
+                        _ => {}
                     });
                 }
                 self.read = sent.len();
@@ -406,7 +421,7 @@ fn nodes_that_come_together_are_asked_about_together() {
                 }
                 let behind = asked.iter().filter(|at| **at > last_ms + BEAT_MS).count();
                 assert!(behind <= 1, "{asked:?}, {last_ms}, {case}");
-                assert_eq!(group.told(), "P", "{case}");
+                assert_eq!(group.told(), "P".repeat(many), "each once, {case}");
                 group.closes();
             }
         }
