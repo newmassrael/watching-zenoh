@@ -99,8 +99,11 @@ fn faces_in_turn_counted(seed: u64, second: WhatAmI) -> [u64; 5] {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![format!("tcp/{at}:0")]),
     );
@@ -266,8 +269,11 @@ fn a_udp_face_accepted_after_the_open_takes_nothing_of_the_heap() {
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa4),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa4),
+                    ..asks
                 })
                 .listen(vec![format!("udp/{at}")]),
         );

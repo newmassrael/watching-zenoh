@@ -85,11 +85,12 @@ impl Two {
         hears_dials: bool,
     ) -> Self {
         let node = |host: IpAddr, zid: u8, whatami: WhatAmI, dials: bool| {
-            let config = client_config().with(|config| crate::CoopConfig {
-                whatami,
-                zid: super::super::super::config_zid(zid),
-                ..config
-            });
+            let config = client_config()
+                .with(|config| crate::CoopConfig { whatami, ..config })
+                .asking(|asks| crate::OpenAsks {
+                    zid: super::super::super::config_zid(zid),
+                    ..asks
+                });
             let at = format!("udp/{LISTENER}");
             let config = if dials {
                 config.dial(vec![at])
@@ -955,11 +956,15 @@ fn a_lost_number_is_no_key_of_the_dictionary() {
             let sim = Sim::new(seed);
             let (policy, ids) = of_dictionary();
             let node = |host, zid, dials: bool, policy, ids| {
-                let config = client_config().with(|config| crate::CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    zid: super::super::super::config_zid(zid),
-                    ..config
-                });
+                let config = client_config()
+                    .with(|config| crate::CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: super::super::super::config_zid(zid),
+                        ..asks
+                    });
                 let at = vec![format!("udp/{LISTENER}")];
                 let config = match dials {
                     true => config.dial(at),

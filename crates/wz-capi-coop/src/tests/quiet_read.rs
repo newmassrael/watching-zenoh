@@ -63,9 +63,12 @@ fn client_of(sim: &Sim, endpoint: &str, at: u8, id: u8) -> EngineHold<IpEngine> 
         host(at),
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(id),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(id),
+                ..asks
             })
             .dial(vec![endpoint.to_owned()]),
     )

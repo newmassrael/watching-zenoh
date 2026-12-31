@@ -2589,7 +2589,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             cells.govern(
                 &transport,
                 plan.locator(),
-                wz_session_core::link::InterfaceBounds::of(&self.engine.config.process_rows),
+                self.engine.interfaces,
                 self.engine.config.link_traffic_policy(),
             );
         }

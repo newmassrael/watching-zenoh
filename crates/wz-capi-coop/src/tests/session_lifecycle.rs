@@ -303,7 +303,7 @@ fn a_close_takes_the_endpoint_that_reached_the_peer_out_of_what_the_node_holds()
         let sim = Sim::new(seed);
         sim.prove(host(COMMANDER.0), padded(COMMANDER.1));
         let (_target, _) = world_listening_on(&sim, host(TARGET.0), |config| {
-            config.zid = crate::tests::config_zid(TARGET.1);
+            config.asks.zid = crate::tests::config_zid(TARGET.1);
             config.set_listen([port_of(TARGET.0)]);
         });
         let (node, at) = world_listening(&sim, |config| {
@@ -350,8 +350,11 @@ mod by_zid {
             .with(|config| crate::CoopConfig {
                 whatami: WhatAmI::Router,
                 node: Some(node_ask()),
-                zid: crate::tests::config_zid(id),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: crate::tests::config_zid(id),
+                ..asks
             })
             .dial(hubs.iter().map(|(hub, _)| port_of(*hub)));
         if listens {

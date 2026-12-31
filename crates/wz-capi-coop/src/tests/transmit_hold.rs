@@ -186,10 +186,10 @@ fn keeping_at_its_first_sample(
     let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
     let engine = sim.open_ip(
         sim.config()
-            .with(|config| crate::CoopConfig {
+            .with(|config| crate::CoopConfig { lease_ms, ..config })
+            .asking(|asks| crate::OpenAsks {
                 zid: super::config_zid(0xd5),
-                lease_ms,
-                ..config
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
     );
@@ -427,9 +427,9 @@ fn a_pass_whose_callback_keeps_the_hold_turns_no_face_after_it() {
         let other = sim.tcp_stand_in(second, super::ROUTER_ZID + 1, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| crate::CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: super::config_zid(0xd5),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );

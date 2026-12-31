@@ -351,7 +351,6 @@ fn a_put_beside_a_full_group_is_counted_there_as_on_a_full_link() {
             let config = client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa0),
                     max_faces: 2,
                     // Every put's whole wait on a full link passes under the lease the peer reads.
                     lease_ms: 600_000,
@@ -361,6 +360,10 @@ fn a_put_beside_a_full_group_is_counted_there_as_on_a_full_link() {
                         ..config.tx_queue
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa0),
+                    ..asks
                 })
                 .joining(vec![join()])
                 .listen([AT]);

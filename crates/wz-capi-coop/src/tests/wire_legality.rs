@@ -58,9 +58,12 @@ fn a_peer_listener(sim: &Sim, (entities, ends): Asks) -> HandedSession {
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
             initial_final: crate::InitialFinal::EVERY_PEER_LINK,
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa1),
+            ..asks
         })
         .listen(vec![format!("tcp/{LISTENER_AT}")]);
     let mut policy = crate::engine::resolve_policy(&config);
@@ -89,8 +92,11 @@ fn a_router_listener(sim: &Sim) -> HandedSession {
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Router,
-                    zid: config_zid(0xa1),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
                 })
                 .listen(vec![format!("tcp/{LISTENER_AT}")]),
         ),

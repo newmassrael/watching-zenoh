@@ -275,10 +275,13 @@ fn every_address_of_an_entry_is_listed_where_the_session_is_reached() {
             super::client_config()
                 .with(|config| crate::CoopConfig {
                     whatami: wz_session_core::WhatAmI::Peer,
-                    zid: super::config_zid(0x6d),
                     listen_shares: ListenShares::of(&[share(0, 1), share(0, 1)])
                         .expect("one entry of two rows"),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: super::config_zid(0x6d),
+                    ..asks
                 })
                 .listen(vec![
                     format!("tcp/{SESSION_HOST}:0"),
@@ -299,7 +302,7 @@ const LISTED: [&str; 2] = ["tcp/10.0.0.2:7447", "tcp/10.0.0.2:7448"];
 /// Another session of the world that holds the second port of [`LISTED`] until it is let go of.
 fn holding_the_second(sim: &Sim) -> HandedSession {
     let (holder, held) = world_listener_on(sim, SESSION_HOST, |config| {
-        config.zid = config_zid(0xb1);
+        config.asks.zid = config_zid(0xb1);
         config.set_listen([LISTED[1]]);
     });
     assert_eq!(held, LISTED[1], "CONTROL: the port is held");
@@ -318,13 +321,16 @@ fn a_required_port_held_elsewhere_fails_the_open_and_lets_the_port_before_it_go(
         let config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 persistence: OpenPersistence {
                     listen: OpenRetry::Once,
                     listen_required: true,
                     ..OpenPersistence::default()
                 },
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(ports.iter().copied());
         let policy = crate::engine::resolve_policy(&config);

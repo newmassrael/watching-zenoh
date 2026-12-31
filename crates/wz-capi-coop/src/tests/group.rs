@@ -8042,9 +8042,12 @@ mod alive {
                     host(7),
                     client_config()
                         .with(|config| crate::CoopConfig {
-                            zid: config_zid(NODE),
                             whatami: role,
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(NODE),
+                            ..asks
                         })
                         .dial(vec![endpoint]),
                 );
@@ -8118,9 +8121,9 @@ mod alive {
                 sim.open_ip_on(
                     IpAddr::V4(Ipv4Addr::new(10, 0, 0, last)),
                     client_config()
-                        .with(|config| crate::CoopConfig {
+                        .asking(|asks| crate::OpenAsks {
                             zid: config_zid(last),
-                            ..config
+                            ..asks
                         })
                         .dial(vec![endpoint.clone()]),
                 )
@@ -8202,9 +8205,9 @@ mod alive {
                 let link = sim.open_ip_on(
                     at(6),
                     client_config()
-                        .with(|config| crate::CoopConfig {
+                        .asking(|asks| crate::OpenAsks {
                             zid: config_zid(NODE),
-                            ..config
+                            ..asks
                         })
                         .dial(vec![endpoint]),
                 );
@@ -8528,10 +8531,10 @@ mod alive_now {
                 let another = open_member_under(&sim, at(7), 0xd7, |_| {}, |_| {});
                 let _another_turned = sim.beside(&another);
                 let dials = client_config()
-                    .with(|config| crate::CoopConfig {
+                    .with(|config| crate::CoopConfig { whatami, ..config })
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(NODE),
-                        whatami,
-                        ..config
+                        ..asks
                     })
                     .dial(vec![endpoint]);
                 let policy = crate::engine::resolve_policy(&dials);

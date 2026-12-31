@@ -146,8 +146,11 @@ fn a_queryable_declared_before_its_peers_join_is_told_to_each_as_it_joins() {
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa1),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
                 })
                 .listen(vec![format!("tcp/{at}")]),
         );
@@ -892,9 +895,9 @@ fn what_runs_after_an_answer_waits_for_a_final_its_link_has_no_room_for() {
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xf6),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -1775,9 +1778,9 @@ fn a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole() {
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xf1),
-                    ..config
+                    ..asks
                 })
                 .under(lowered(|l| l.select_max_pending_finals(Quota::at_most(2))))
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
@@ -2000,9 +2003,9 @@ fn queries_past_a_batch_kept_while_the_link_has_no_room_wait_in_the_stream_and_a
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xf6),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -2133,9 +2136,9 @@ fn behind_one_kept(seed: u64, before: Option<Command>, ask: impl Fn(u32) -> Comm
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
     let engine = sim.open_ip(
         sim.config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xf6),
-                ..config
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
     );
@@ -2209,9 +2212,9 @@ fn a_query_with_no_room_beside_other_reads_waits_in_the_stream_and_is_answered()
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xf6),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -2291,13 +2294,16 @@ fn holding_long_replies(
     let engine = sim.open_ip(
         sim.config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xf5),
                 tx_queue: TxQueueConf {
                     wait_before_close_us: 5_000_000,
                     expiry_keeps_session: true,
                     ..config.tx_queue
                 },
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xf5),
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
     );
@@ -2413,13 +2419,16 @@ fn a_link_whose_read_stopped_stands_while_its_peer_lives() {
             let engine = sim.open_ip(
                 sim.config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(0xf9),
                         lease_ms: LONG_MS,
                         tx_queue: TxQueueConf {
                             wait_before_close_us: LONG_MS * 1_000,
                             ..config.tx_queue
                         },
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xf9),
+                        ..asks
                     })
                     .dial(vec![format!("tcp/{STAND_IN_AT}")]),
             );
@@ -2509,9 +2518,9 @@ fn a_long_query_waits_its_turn(under: fn(SessionPolicy) -> SessionPolicy) {
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let config = sim
             .config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xf7),
-                ..config
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]);
         let policy = under(crate::engine::resolve_policy(&config));
@@ -2605,9 +2614,9 @@ fn with_every_row_held_and_no_room_each_refused_final_leaves_in_order_once_the_l
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xf7),
-                    ..config
+                    ..asks
                 })
                 .under(lowered(|l| {
                     l.select_max_pending_finals(Quota::at_most(ROWS))
@@ -2770,9 +2779,9 @@ fn a_refused_querys_final_waits_in_its_faces_mark_while_another_send_holds_the_p
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xf6),
-                    ..config
+                    ..asks
                 })
                 .under(lowered(|l| {
                     l.select_max_pending_finals(Quota::at_most(ROWS))
@@ -2899,9 +2908,9 @@ fn an_owed_final_goes_on_the_link_its_query_came_on_until_that_link_is_lost() {
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xf4),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -2958,7 +2967,6 @@ fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
         let base = sim.config();
         let engine = sim.open_ip(
             base.with(|config| CoopConfig {
-                zid: config_zid(0xf9),
                 // A lane of one batch, as a link of the arena holds whatever its queue says: the first
                 // link's Finals find no room behind it where a link has lanes of its own too.
                 tx_queue: wz_session_core::session_init_params::TxQueueConf {
@@ -2966,6 +2974,10 @@ fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
                     ..config.tx_queue
                 },
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xf9),
+                ..asks
             })
             .under(lowered(|l| {
                 l.select_max_pending_finals(Quota::at_most(ROWS as usize))
@@ -3166,8 +3178,11 @@ fn two_sessions_that_fill_each_others_stream_with_answers_both_finish() {
                 super::client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(id),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(id),
+                        ..asks
                     })
                     .dial(dial)
                     .listen(vec![format!("tcp/{at}:0")]),
@@ -3267,7 +3282,6 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
                 at,
                 base.with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(id),
                     // The batch what the test sends is sized by, so each of its messages leaves
                     // in one frame: a chain of fragments waits for room in its send, and no read
                     // stops for what is not owed.
@@ -3278,6 +3292,10 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
                         ..config.tx_queue
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(id),
+                    ..asks
                 })
                 .dial(dial)
                 .listen(vec![format!("tcp/{at}:0")]),
@@ -3364,8 +3382,11 @@ fn a_peer_that_takes_nothing_has_no_reply_to_another_refused() {
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa1),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
                 })
                 .listen(vec![format!("tcp/{at}")]),
         );
@@ -3432,9 +3453,9 @@ fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted(
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xf2),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -3512,9 +3533,9 @@ fn what_waits_for_room_runs_once_the_replies_held_left() {
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xf2),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -3611,9 +3632,9 @@ fn what_an_answers_end_runs_waits_for_no_room() {
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xf2),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -3666,9 +3687,9 @@ fn a_query_whose_refused_reply_its_program_makes_again_still_ends_with_an_error(
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xf4),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -3735,9 +3756,9 @@ fn a_query_ends_with_an_error_unless_the_reply_refused_it_goes_after_all() {
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xf6),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -3811,9 +3832,9 @@ fn ends_of_refused_beside(
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
     let engine = sim.open_ip(
         sim.config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xf7),
-                ..config
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
     );
@@ -3939,9 +3960,9 @@ fn a_refused_reply_made_again_once_there_is_room_leaves_the_answer_whole() {
             let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
             let engine = sim.open_ip(
                 sim.config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(0xf5),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![format!("tcp/{STAND_IN_AT}")]),
             );
@@ -4014,9 +4035,9 @@ fn a_query_behind_an_answer_that_is_to_go_on_is_answered_behind_it() {
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xf5),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -4089,10 +4110,13 @@ fn a_query_held_while_another_links_room_is_looked_for_is_handed_as_the_look_end
         let engine = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xf5),
                     whatami: wz_session_core::WhatAmI::Peer,
-                    dial_set: crate::DialSet::Every,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xf5),
+                    dial_set: crate::DialSet::Every,
+                    ..asks
                 })
                 .dial([STAND_IN_AT, BESIDE_AT].map(|at| format!("tcp/{at}"))),
         );
@@ -4270,12 +4294,15 @@ fn a_reply_made_while_its_link_is_owed_a_declaration_is_held_behind_it() {
         let engine = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xe3),
                     tx_queue: TxQueueConf {
                         sizes: [1; wz_session_core::qos::Priority::NUM],
                         ..config.tx_queue
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xe3),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -4495,9 +4522,9 @@ fn an_unwritable_reply_held_for_a_link_with_no_room_reaches_the_router_as_its_er
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip_under(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xf7),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
             answering_unwritable(&sim.config(), UnwritableReply::AnswerErr),
@@ -4595,9 +4622,9 @@ fn an_unwritable_reply_made_behind_held_replies_is_refused_under_refuse() {
             let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
             let engine = sim.open_ip_under(
                 sim.config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(0xf6),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![format!("tcp/{STAND_IN_AT}")]),
                 answering_unwritable(&sim.config(), UnwritableReply::Refuse),
@@ -4688,9 +4715,9 @@ fn a_kept_query_answered_once_its_link_has_room_sends_every_reply() {
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xf4),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -4757,9 +4784,9 @@ fn a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_on_one_link_
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xf8),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -4835,9 +4862,9 @@ fn an_answer_takes_no_slot_of_the_plans() {
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xf9),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -4915,9 +4942,9 @@ fn a_reply_made_outside_the_read_waits_for_its_links_room_with_nothing_held() {
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xfa),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -5071,9 +5098,12 @@ fn a_declaration_behind_a_put_its_link_keeps_is_waited_for_asleep_and_told_as_th
         let engine = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xf8),
                     lease_ms: LEASE_MS,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xf8),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -5183,9 +5213,12 @@ fn a_reply_behind_a_put_its_link_keeps_is_waited_for_asleep_and_leaves_as_the_pu
         let engine = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xf7),
                     lease_ms: LEASE_MS,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xf7),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -5317,13 +5350,16 @@ fn keeping_a_query(
     let config = sim
         .config()
         .with(|config| CoopConfig {
-            zid: config_zid(0xfb),
             tx_queue: TxQueueConf {
                 wait_before_close_us: 50_000,
                 expiry_keeps_session: true,
                 ..config.tx_queue
             },
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xfb),
+            ..asks
         })
         .dial(vec![format!("tcp/{STAND_IN_AT}")]);
     let mut policy = crate::engine::resolve_policy(&config);
@@ -5493,7 +5529,6 @@ fn a_put_behind_owed_answers(around: fn(&EngineHold<super::sim::IpEngine>, &mut 
             let engine = sim.open_ip(
                 sim.config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(0xfa),
                         tx_queue: TxQueueConf {
                             // The one frame a link of the arena keeps, kept by a lane of its own too.
                             sizes: [1; wz_session_core::qos::Priority::NUM],
@@ -5501,6 +5536,10 @@ fn a_put_behind_owed_answers(around: fn(&EngineHold<super::sim::IpEngine>, &mut 
                             ..config.tx_queue
                         },
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xfa),
+                        ..asks
                     })
                     .dial(vec![format!("tcp/{STAND_IN_AT}")]),
             );
@@ -5608,7 +5647,6 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
             let base = sim.config();
             let engine = sim.open_ip(
                 base.with(|config| CoopConfig {
-                    zid: config_zid(0xf3),
                     tx_queue: TxQueueConf {
                         // The one frame a link of the arena keeps, kept by a lane of its own too.
                         sizes: [1; wz_session_core::qos::Priority::NUM],
@@ -5617,6 +5655,10 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
                         ..config.tx_queue
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xf3),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
             );
@@ -5719,7 +5761,6 @@ fn a_link_read_slowly_is_sent_every_reply_held_for_it() {
         let base = sim.config();
         let engine = sim.open_ip(
             base.with(|config| CoopConfig {
-                zid: config_zid(0xf6),
                 tx_queue: TxQueueConf {
                     sizes: [1; wz_session_core::qos::Priority::NUM],
                     wait_before_close_us: WAIT_US,
@@ -5727,6 +5768,10 @@ fn a_link_read_slowly_is_sent_every_reply_held_for_it() {
                     ..config.tx_queue
                 },
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xf6),
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -5812,17 +5857,10 @@ fn owing_a_full_stack_beside(
     let engine = sim.open_ip(
         sim.config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xf7),
                 whatami: if several {
                     wz_session_core::WhatAmI::Peer
                 } else {
                     config.whatami
-                },
-                #[cfg(feature = "listen")]
-                dial_set: if several {
-                    crate::DialSet::Every
-                } else {
-                    config.dial_set
                 },
                 lease_ms: 1_000,
                 tx_queue: TxQueueConf {
@@ -5832,6 +5870,16 @@ fn owing_a_full_stack_beside(
                     ..config.tx_queue
                 },
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xf7),
+                #[cfg(feature = "listen")]
+                dial_set: if several {
+                    crate::DialSet::Every
+                } else {
+                    asks.dial_set
+                },
+                ..asks
             })
             .dial(
                 [Some(STAND_IN_AT), beside]
@@ -6161,15 +6209,18 @@ fn an_answer_that_waits_for_a_full_stack_holds_back_nothing_else() {
         let engine = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xf8),
                     whatami: wz_session_core::WhatAmI::Peer,
-                    dial_set: crate::DialSet::Every,
                     lease_ms: LEASE_US / 1_000,
                     tx_queue: TxQueueConf {
                         expiry_keeps_session: true,
                         ..config.tx_queue
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xf8),
+                    dial_set: crate::DialSet::Every,
+                    ..asks
                 })
                 .dial([STAND_IN_AT, BESIDE_AT].map(|at| format!("tcp/{at}"))),
         );
@@ -6367,9 +6418,7 @@ fn keeping_queries(
     let engine = sim.open_ip(
         sim.config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xf9),
                 whatami: wz_session_core::WhatAmI::Peer,
-                dial_set: crate::DialSet::Every,
                 lease_ms: 1_000,
                 keep_alive: wz_session_core::session_init_params::KeepAliveConf::new(
                     // Each pace leaves the half second by a count of its own.
@@ -6379,6 +6428,11 @@ fn keeping_queries(
                     },
                 ),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xf9),
+                dial_set: crate::DialSet::Every,
+                ..asks
             })
             .dial(peers.iter().map(|at| format!("tcp/{at}"))),
     );
@@ -6621,7 +6675,6 @@ fn answered_past_the_wait_of_a_held_reply(seed: u64, keeps_query: bool) {
         let base = sim.config();
         let engine = sim.open_ip(
             base.with(|config| CoopConfig {
-                zid: config_zid(0xf4),
                 tx_queue: TxQueueConf {
                     sizes: [1; wz_session_core::qos::Priority::NUM],
                     wait_before_close_us: WAIT_US,
@@ -6629,6 +6682,10 @@ fn answered_past_the_wait_of_a_held_reply(seed: u64, keeps_query: bool) {
                     ..config.tx_queue
                 },
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xf4),
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );

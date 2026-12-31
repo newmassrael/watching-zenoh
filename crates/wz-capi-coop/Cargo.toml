@@ -824,7 +824,7 @@ link-report = ["query", "wz-session-core/link-report"]
 # the views keep no byte of it, as the zenoh-pico preset builds it.
 link-peer = ["wz-session-core/link-peer"]
 # `sample-verdict`: a session whose config names a judge of the samples it receives
-# (`CoopConfig::sample_judge`) has it judge each sample once, before any subscriber is handed it,
+# (`OpenAsks::sample_judge`) has it judge each sample once, before any subscriber is handed it,
 # and every subscriber reads that one verdict in the record (`wz-session-core`'s
 # `sample-verdict`). Without it the config's judge has no value and a record keeps no room for one.
 sample-verdict = ["wz-session-core/sample-verdict"]
@@ -1838,7 +1838,7 @@ c-library-form = [
     "wz-session-core/session-keeps-keyexprs",
     "wz-session-core/heap-tables-refused",
 ]
-# The session's routing namespace (`CoopConfig::namespace`, zenoh's `namespace`): each link's
+# The session's routing namespace (`OpenAsks::namespace`, zenoh's `namespace`): each link's
 # actions put what the session originates under it and drop what the peer sends outside it
 # (`wz-session-core`'s `routing-namespace`), and on a node its router's face for the session
 # does in their stead (`wz-router-core`'s, beside `router`). Off, the config's field holds no
@@ -1878,7 +1878,7 @@ transport-lowlatency = [
     "wz-session-core/transport-lowlatency",
 ]
 # The batch compression (zenoh's `transport/unicast/compression/enabled`,
-# `CoopConfig::compression`): each link the session dials or takes offers it, and one whose peer
+# `OpenAsks::compression`): each link the session dials or takes offers it, and one whose peer
 # offered it too wraps each batch behind a header of one byte, its payload lz4-compressed where
 # that is shorter (the runtime's `transport-compression`, the session core's
 # `session-extcompression`). A compressed batch is a copy on the heap, so a build that also
@@ -1888,14 +1888,14 @@ transport-compression = [
     "wz-runtime-coop/transport-compression",
     "wz-session-core/session-extcompression",
 ]
-# The user-password authentication (zenoh's `transport/auth/usrpwd`, `CoopConfig::usrpwd`): each
+# The user-password authentication (zenoh's `transport/auth/usrpwd`, `OpenAsks::usrpwd`): each
 # link the session takes asks its peer for a user of the session's dictionary and admits only one
 # that presents it, and each link it dials presents the session's user and password to a peer that
 # asks (the runtime's `auth-usrpwd`, over `wz-auth`'s method). The open plan reads the
 # dictionary file and the credential with it. Off, the config's field holds no value, and a plan
 # that states one of the keys is refused by its key.
 auth-usrpwd = ["wz-runtime-coop/auth-usrpwd", "wz-open-plan?/access-extauth-usrpwd"]
-# The public-key authentication (zenoh's `transport/auth/pubkey`, `CoopConfig::pubkey`): each link
+# The public-key authentication (zenoh's `transport/auth/pubkey`, `OpenAsks::pubkey`): each link
 # the session dials presents the session's RSA identity and each it takes asks its peer's, mutually,
 # and admits only the peer keys the session's set holds (the runtime's `auth-pubkey`, over
 # `wz-auth`'s method, which needs a host with `std`). The open plan reads the identity the
@@ -1908,7 +1908,7 @@ auth-pubkey = [
     "wz-open-plan?/access-extauth-pubkey",
 ]
 # The levels each link's InitSyn announces in place of the session's own
-# (`CoopConfig::handshake_offer`, the runtime's `handshake-offer`): the request-id resolution of
+# (`OpenAsks::handshake_offer`, the runtime's `handshake-offer`): the request-id resolution of
 # every link's Init body and the patch level of the InitSyn of each link the session dials. A door
 # of a test that measures a negotiation against a foreign peer, which upstream reaches through its
 # transport manager's builder and no configuration key; no final build names it. Off, the config's
@@ -1928,7 +1928,7 @@ south-bound = ["router", "wz-runtime-coop/south-bound"]
 # subregions by `region_names` places it by. The open plan reads the key. Off, the config's field
 # holds no value, and a plan that names a region is refused.
 region-name = []
-# The multilink extension (zenoh's `transport/unicast/max_links` above one, `CoopConfig::max_links`):
+# The multilink extension (zenoh's `transport/unicast/max_links` above one, `OpenAsks::max_links`):
 # each link the session dials or takes presents an ephemeral RSA key the open makes for the session
 # and learns its peer's, so a later link to the same peer is known by its key (the runtime's
 # `transport-multilink`, over `wz-auth`'s method, which needs a host with `std`). The open plan
@@ -2066,14 +2066,14 @@ commit-rows = ["wz-session-core/commit-rows", "wz-heap/commit-rows"]
 # links' buffers are rows of the session's arena, a buffer of the batch each as zenoh-pico keeps one.
 link-pipeline = ["wz-runtime-coop/link-pipeline"]
 # A clock the program moves (a time base it supplies, `wz-capi-pico`'s `time-base`): the word that
-# tells a read the clock moved on (`CoopConfig::clock_moves`), which ends the read's wait beside
+# tells a read the clock moved on (`OpenAsks::clock_moves`), which ends the read's wait beside
 # its links, and the session's clock and word over `wz-node-time`'s time base (`time_base`), which
 # every C ABI over this engine opens such a session with, and the clock the links over the
 # program's transport count their waits on (`wz-runtime-coop`'s `time-base`). Off, which is pico's
 # build, no program moves the clock, the config's field holds no value and the text has none of the
 # wait it would end (the capability-cost gate measures it).
 time-base = ["dep:wz-node-time", "wz-node-time/time-base", "wz-runtime-coop/time-base"]
-# The session's node clock (`CoopConfig::node_clock`): built by the open from the session's zid
+# The session's node clock (`OpenAsks::node_clock`): built by the open from the session's zid
 # and policy and kept in the engine's place, so whatever stamps for the session (the pico ABI's
 # advanced publisher and `z_timestamp_new`) borrows it through the engine's hold and counts no
 # holder of it. Off, the config's field holds no value and the engine holds no clock.

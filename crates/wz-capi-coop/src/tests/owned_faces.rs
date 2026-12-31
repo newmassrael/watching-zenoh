@@ -401,7 +401,7 @@ fn a_reply_waiting_in_the_last_owner_reads_the_other_sessions_links() {
                 config.max_faces = 3;
                 config.idle_wait_ms = BOUND_MS;
                 config.lease_ms = 4 * u64::from(BOUND_MS);
-                config.zid = super::config_zid(0xa8);
+                config.asks.zid = super::config_zid(0xa8);
             },
             |config| reading(config, ConcurrentReads::On),
         );
@@ -672,11 +672,14 @@ fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
         let (first, endpoint) = world_listening_on(&sim, SESSION_HOST, steady);
         let config = client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xd1),
                 idle_wait_ms: BOUND_MS,
                 lease_ms: 4 * u64::from(BOUND_MS),
                 redial_ms: core::num::NonZeroU64::new(50),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xd1),
+                ..asks
             })
             .dial(vec![endpoint.clone()]);
         let policy = reading(&config, ConcurrentReads::On);
@@ -709,7 +712,7 @@ fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
             peer = world_listening_on(&sim, SESSION_HOST, |config| {
                 steady(config);
                 config.set_listen(vec![endpoint.clone()]);
-                config.zid = config_zid(0xa7 + round);
+                config.asks.zid = config_zid(0xa7 + round);
             })
             .0;
             sim.turns_with_time(10, "the listener reached again", || peer.faces_up() == 1);
@@ -764,10 +767,13 @@ fn an_owner_leaves_what_lies_behind_a_lone_datagram_to_its_sets_wait() {
         });
         let config = client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xd1),
                 idle_wait_ms: BOUND_MS,
                 lease_ms,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xd1),
+                ..asks
             })
             .dial(vec![endpoint]);
         let policy = reading(&config, ConcurrentReads::On);
@@ -1108,10 +1114,13 @@ fn a_face_that_waits_for_a_buffer_stays_with_its_owner() {
                 super::listen::host(last),
                 client_config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(id),
                         batch_size: BATCH,
                         lease_ms: 4 * u64::from(BOUND_MS),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(id),
+                        ..asks
                     })
                     .dial(vec![endpoint.clone()]),
             )

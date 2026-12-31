@@ -607,9 +607,9 @@ fn a_users_extension_widens_the_buffers_of_a_session_that_presents_it() {
     use wz_session_core::handshake_bound::HANDSHAKE_MESSAGE_MAX_BYTES;
 
     let presenting = |user: usize, config: crate::tests::Stated| {
-        config.with(|config| CoopConfig {
+        config.asking(|asks| crate::OpenAsks {
             usrpwd: Some(SessionUsrPwd::default().presenting(vec![b'u'; user], b"secret".to_vec())),
-            ..config
+            ..asks
         })
     };
     let widest = |user: usize| {
@@ -648,18 +648,18 @@ fn a_users_extension_widens_the_buffers_of_a_session_that_presents_it() {
 
     let region = dialer_region(crate::arena::HeldPlaces::NONE);
     assert_eq!(
-        region.admit_credentials(&dialer_client(1)),
+        region.admit_credentials(&dialer_client(1).asks),
         Ok(()),
         "CONTROL: no user"
     );
     assert!(room_for_message(widest(300)) <= usize::from(dialer_client(1).batch_size));
     assert_eq!(
-        region.admit_credentials(&presenting(300, dialer_client(1))),
+        region.admit_credentials(&presenting(300, dialer_client(1)).asks),
         Ok(())
     );
     assert!(room_for_message(widest(900)) > usize::from(dialer_client(1).batch_size));
     assert_eq!(
-        region.admit_credentials(&presenting(900, dialer_client(1))),
+        region.admit_credentials(&presenting(900, dialer_client(1)).asks),
         Err(ArenaRefused::Limit {
             limit: ArenaLimit::ShapeDiffersFromBuild,
             why: UnlentRows::NoCeiling,
@@ -4168,10 +4168,7 @@ fn an_open_refused_at_its_drawn_zid_takes_no_memory() {
         let refused = sim
             .try_open_made_in(
                 Dry,
-                client_config().with(|config| CoopConfig {
-                    zid: None,
-                    ..config
-                }),
+                client_config().asking(|asks| crate::OpenAsks { zid: None, ..asks }),
                 policy,
                 OpenStorage {
                     memory: AnyMemory::of(recorded),
@@ -4229,10 +4226,7 @@ fn an_open_refuses_its_zid_before_its_memory_and_its_texts() {
             sim.try_open_made_in(
                 Dry,
                 client_config()
-                    .with(|config| CoopConfig {
-                        zid: None,
-                        ..config
-                    })
+                    .asking(|asks| crate::OpenAsks { zid: None, ..asks })
                     .dial(vec![long.clone()]),
                 policy,
                 OpenStorage {

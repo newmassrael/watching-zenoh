@@ -160,28 +160,32 @@ impl<L: CoopLinks + 'static> Late<L> {
         let told = (!alone).then(|| Rc::new(peer(STAND_IN_AT, ROUTER_ZID)));
         let late = Rc::new(peer(LATE_AT, 0xc9));
         let config = {
-            let config = client_config().with(|config| CoopConfig {
-                zid: config_zid(0xbd),
-                whatami: WhatAmI::Peer,
-                initial_final: InitialFinal::EVERY_PEER_LINK,
-                redial_ms: NonZeroU64::new(50),
-                // A lane holds one batch, as a link of the arena does whatever its queue says, so
-                // a link its peer takes nothing from has no room where it has lanes of its own
-                // (`link-pipeline`) too.
-                tx_queue: TxQueueConf {
-                    sizes: [1; Priority::NUM],
-                    wait_before_drop_us: drop_wait_us,
-                    wait_before_close_us: CLOSE_WAIT_US,
-                    expiry_keeps_session: expiry_keeps,
-                    batching: false,
-                    held_drop,
-                    ..TxQueueConf::pico_of_snapshot(
-                        &SessionPolicy::defaults(),
-                        &wz_session_core::limits::SessionLimits::BUILD,
-                    )
-                },
-                ..config
-            });
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    initial_final: InitialFinal::EVERY_PEER_LINK,
+                    redial_ms: NonZeroU64::new(50),
+                    // A lane holds one batch, as a link of the arena does whatever its queue says, so
+                    // a link its peer takes nothing from has no room where it has lanes of its own
+                    // (`link-pipeline`) too.
+                    tx_queue: TxQueueConf {
+                        sizes: [1; Priority::NUM],
+                        wait_before_drop_us: drop_wait_us,
+                        wait_before_close_us: CLOSE_WAIT_US,
+                        expiry_keeps_session: expiry_keeps,
+                        batching: false,
+                        held_drop,
+                        ..TxQueueConf::pico_of_snapshot(
+                            &SessionPolicy::defaults(),
+                            &wz_session_core::limits::SessionLimits::BUILD,
+                        )
+                    },
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xbd),
+                    ..asks
+                });
             if alone {
                 config.listen(vec![format!("{scheme}/{SESSION_HOST}:0")])
             } else {

@@ -33,7 +33,7 @@ use wz_capi_coop::arena::{
     admitted_faces, admitted_handshakes, AllocatorMemory, AnyMemory, OpenStorage, PlanFrom,
 };
 use wz_capi_coop::open_source::{Counted, OpenInput, RowText};
-use wz_capi_coop::{CoopConfig, EngineHold, OpenKeyIds, Session};
+use wz_capi_coop::{CoopConfig, EngineHold, OpenAsks, OpenKeyIds, Session};
 use wz_capi_port::{
     ListenerAsk, PeerLists, QblId, QueryRow, QueryableSink, SessionDrive, SubscriberSink, WireKey,
 };
@@ -205,63 +205,67 @@ const FAR_END: &str = "udp/127.0.0.1:7447";
 
 /// A client that dials the far end ([`FAR_END`], handed with the config) and waits for nothing:
 /// no listener, no redial, no idle wait, so a read returns as soon as its link has nothing more.
-fn config() -> CoopConfig {
-    CoopConfig {
-        endpoints: Counted::default(),
-        dial_set: wz_capi_coop::DialSet::FirstAnswering,
-        persistence: wz_capi_coop::OpenPersistence::default(),
-        whatami: WhatAmI::Client,
-        zid: Some(SessionZid::from_array([0xb1; 4])),
-        owned_address: None,
-        batch_size: BATCH,
-        lease_ms: LEASE_MS.into(),
-        keep_alive: KeepAliveConf::PICO,
-        sn_resolution: SnResolution::default(),
-        link_rx: LinkRxConf::default(),
-        tx_queue: TxQueueConf::pico_of_snapshot(
-            &SessionPolicy::defaults(),
-            &SessionLimits::defaults(),
-        ),
-        timeouts: SessionTimeouts::spec_defaults(),
-        open_timeout_ms: 5_000,
-        redial_ms: None,
-        reconnect: wz_capi_coop::Reconnect::AT_ONCE,
-        dial_from: wz_capi_coop::DialFrom::Listed,
-        idle_wait_ms: 0,
-        listen: Counted::default(),
-        accept_pending: admitted_handshakes(&SessionLimits::defaults())
-            .expect("the build admits its own value"),
-        listen_shares: Default::default(),
-        max_faces: admitted_faces(&SessionLimits::defaults())
-            .expect("the build admits its own value"),
-        groups: 0,
-        clock_moves: None,
-        node_clock: None,
-        process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
-        initial_final: wz_capi_coop::InitialFinal::NO_LINK,
-        reply_keys: Default::default(),
-        wire_dialect: Default::default(),
-        liveliness_to_self: None,
-        interest_timeout: None,
-        namespace: None,
-        gossip: None,
-        node: None,
-        node_at_south: None,
-        transport_mode: None,
-        compression: None,
-        usrpwd: None,
-        lease_beside_read: None,
-        pubkey: None,
-        region: None,
-        handshake_offer: None,
-        max_links: None,
-        traffic_policy: None,
-        shared_memory: None,
-        scout_answer: None,
-        sample_judge: None,
-        peer_slots: None,
-        stats: None,
-    }
+fn config() -> (CoopConfig, OpenAsks) {
+    (
+        CoopConfig {
+            persistence: wz_capi_coop::OpenPersistence::default(),
+            whatami: WhatAmI::Client,
+            batch_size: BATCH,
+            lease_ms: LEASE_MS.into(),
+            keep_alive: KeepAliveConf::PICO,
+            sn_resolution: SnResolution::default(),
+            link_rx: LinkRxConf::default(),
+            tx_queue: TxQueueConf::pico_of_snapshot(
+                &SessionPolicy::defaults(),
+                &SessionLimits::defaults(),
+            ),
+            timeouts: SessionTimeouts::spec_defaults(),
+            open_timeout_ms: 5_000,
+            redial_ms: None,
+            reconnect: wz_capi_coop::Reconnect::AT_ONCE,
+            dial_from: wz_capi_coop::DialFrom::Listed,
+            idle_wait_ms: 0,
+            listen: Counted::default(),
+            accept_pending: admitted_handshakes(&SessionLimits::defaults())
+                .expect("the build admits its own value"),
+            listen_shares: Default::default(),
+            max_faces: admitted_faces(&SessionLimits::defaults())
+                .expect("the build admits its own value"),
+            groups: 0,
+            initial_final: wz_capi_coop::InitialFinal::NO_LINK,
+            reply_keys: Default::default(),
+            wire_dialect: Default::default(),
+            liveliness_to_self: None,
+            interest_timeout: None,
+            gossip: None,
+            node: None,
+            node_at_south: None,
+            transport_mode: None,
+            lease_beside_read: None,
+            region: None,
+            traffic_policy: None,
+            shared_memory: None,
+            peer_slots: None,
+            stats: None,
+        },
+        OpenAsks {
+            endpoints: Counted::default(),
+            dial_set: wz_capi_coop::DialSet::FirstAnswering,
+            zid: Some(SessionZid::from_array([0xb1; 4])),
+            owned_address: None,
+            clock_moves: None,
+            node_clock: None,
+            process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
+            namespace: None,
+            compression: None,
+            usrpwd: None,
+            pubkey: None,
+            handshake_offer: None,
+            max_links: None,
+            scout_answer: None,
+            sample_judge: None,
+        },
+    )
 }
 
 /// A session opened over the far end's handshake, which `queue` answers and then what is pushed on
@@ -269,12 +273,14 @@ fn config() -> CoopConfig {
 pub fn open(queue: &Queue, sent: Sent) -> EngineHold<Engine> {
     reset_clock();
     queue.borrow_mut().extend(handshake_replies(LEASE_MS));
+    let (config, asks) = config();
     let opened = Engine::assemble(
         Links(queue.clone(), sent),
         Clock,
         Counting(0),
         OpenInput::of(
-            config(),
+            config,
+            asks,
             &mut core::mem::MaybeUninit::uninit(),
             &SessionLimits::defaults(),
             &[RowText::of(FAR_END)],

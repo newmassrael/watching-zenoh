@@ -117,23 +117,26 @@ fn answering_in(
     let config = {
         sim.config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xe1),
                 whatami: if peer {
                     wz_session_core::WhatAmI::Peer
                 } else {
                     config.whatami
-                },
-                #[cfg(feature = "listen")]
-                dial_set: if several {
-                    crate::DialSet::Every
-                } else {
-                    config.dial_set
                 },
                 tx_queue: waits(TxQueueConf {
                     expiry_keeps_session: true,
                     ..config.tx_queue
                 }),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xe1),
+                #[cfg(feature = "listen")]
+                dial_set: if several {
+                    crate::DialSet::Every
+                } else {
+                    asks.dial_set
+                },
+                ..asks
             })
             .dial(dial.iter().cloned())
     };
@@ -887,7 +890,6 @@ fn a_reply_held_for_a_dialled_link_that_ends_is_lost_in_its_lives() {
         let engine = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xe1),
                     whatami: wz_session_core::WhatAmI::Peer,
                     redial_ms: core::num::NonZeroU64::new(50),
                     tx_queue: TxQueueConf {
@@ -896,6 +898,10 @@ fn a_reply_held_for_a_dialled_link_that_ends_is_lost_in_its_lives() {
                         ..config.tx_queue
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xe1),
+                    ..asks
                 })
                 .dial([format!("tcp/{STAND_IN_AT}")]),
         );
@@ -1722,16 +1728,20 @@ fn two_sessions_that_answer_each_other_in_their_callbacks_make_each_others_room(
             sim.reads_for_itself(true);
             let at = std::net::SocketAddr::new(super::sim::SESSION_HOST, 7447);
             let of = |zid, whatami| {
-                super::client_config().with(|config| CoopConfig {
-                    zid: config_zid(zid),
-                    whatami,
-                    tx_queue: TxQueueConf {
-                        wait_before_close_us: WAIT_US,
-                        expiry_keeps_session: true,
-                        ..config.tx_queue
-                    },
-                    ..config
-                })
+                super::client_config()
+                    .with(|config| CoopConfig {
+                        whatami,
+                        tx_queue: TxQueueConf {
+                            wait_before_close_us: WAIT_US,
+                            expiry_keeps_session: true,
+                            ..config.tx_queue
+                        },
+                        ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(zid),
+                        ..asks
+                    })
             };
             let near_config = of(0xa1, wz_session_core::WhatAmI::Peer);
             let near = sim.open_ip_on(

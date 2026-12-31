@@ -54,8 +54,11 @@ fn a_client_dials_the_listener(sim: &Sim) -> (HandedSession, StandIn, Heard) {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![format!("tcp/{LISTENER_AT}")]),
         wz_session_core::policy::SessionPolicy::defaults(),
