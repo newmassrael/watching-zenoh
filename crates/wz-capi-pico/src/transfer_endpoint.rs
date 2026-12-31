@@ -52,11 +52,6 @@ mod body;
 
 pub use body::*;
 
-/// The name [`zext_transfer_endpoint_event_kind_t`] had first, in this ABI alone.
-pub type zext_transfer_event_kind_t = zext_transfer_endpoint_event_kind_t;
-/// The name [`zext_transfer_endpoint_end_t`] had first, in this ABI alone.
-pub type zext_transfer_end_t = zext_transfer_endpoint_end_t;
-
 /// The codes of this ABI the body answers with.
 mod codes {
     use crate::result::{
@@ -1504,7 +1499,7 @@ mod tests {
         fn judged(&self) -> Vec<zext_transfer_endpoint_event_t> {
             let events = self.peers[1].events.iter();
             let asked = |event: &&zext_transfer_endpoint_event_t| {
-                event.kind == ZEXT_TRANSFER_EVENT_RECEIVED && event.asks == 1
+                event.kind == ZEXT_TRANSFER_EVENT_RECEIVED && event.asks
             };
             events.filter(asked).copied().collect()
         }
@@ -1596,7 +1591,7 @@ mod tests {
                     }
                     assert_eq!(code, Z_OK);
                     // A message the program judges is the test's to judge.
-                    if event.kind == ZEXT_TRANSFER_EVENT_RECEIVED && event.asks == 0 {
+                    if event.kind == ZEXT_TRANSFER_EVENT_RECEIVED && !event.asks {
                         // SAFETY: the message lies in the peer's storage until it is given back.
                         let whole =
                             unsafe { core::slice::from_raw_parts(event.whole, event.whole_len) };
@@ -2267,8 +2262,7 @@ mod tests {
         assert_eq!(read, Err(ZEXT_ERR_UNSUPPORTED));
     }
 
-    /// A link lost ends the transfer under way at once for both ends, and only once; a struct of a
-    /// program built before `key` is written up to it. Turned red by a door that does not reach
+    /// A link lost ends the transfer under way at once for both ends, and only once. Turned red by a door that does not reach
     /// the endpoint's transfers of that node, or a failure mapped to another constant.
     #[test]
     #[cfg_attr(
@@ -2282,12 +2276,7 @@ mod tests {
         // The offer, its answer and a first piece.
         assert!(link.step(0) && link.step(1) && link.step(0));
         let (sender, receiver) = (link.peers[0].loan(), link.peers[1].loan());
-        let base = core::mem::offset_of!(zext_transfer_endpoint_event_t, key);
-        let mut short = zext_transfer_endpoint_event_t {
-            struct_size: base,
-            key: u64::MAX,
-            ..zext_transfer_endpoint_event_t::default()
-        };
+        let mut told = zext_transfer_endpoint_event_t::default();
         // SAFETY: the link's endpoints and live locals.
         unsafe {
             assert_eq!(zext_transfer_endpoint_node_gone(sender, &zid(2), 0), Z_OK);
@@ -2296,22 +2285,15 @@ mod tests {
             let none = zext_transfer_endpoint_node_gone(receiver, core::ptr::null(), 0);
             assert_eq!(none, Z_ERR_NULL);
             assert_eq!(zext_transfer_endpoint_node_gone(receiver, &zid(1), 0), Z_OK);
-            assert_eq!(
-                zext_transfer_endpoint_next_event(receiver, &mut short),
-                Z_OK
-            );
+            assert_eq!(zext_transfer_endpoint_next_event(receiver, &mut told), Z_OK);
         }
-        assert_eq!(short.kind, ZEXT_TRANSFER_EVENT_FAILED);
+        assert_eq!(told.kind, ZEXT_TRANSFER_EVENT_FAILED);
+        assert_eq!((told.failure, told.bytes), (ZEXT_TRANSFER_FAILURE_GONE, 10));
         assert_eq!(
-            (short.failure, short.bytes),
-            (ZEXT_TRANSFER_FAILURE_GONE, 10)
-        );
-        assert_eq!(
-            short.has & ZEXT_TRANSFER_HAS_REASON,
+            told.has & ZEXT_TRANSFER_HAS_REASON,
             0,
             "its sender said nothing"
         );
-        assert_eq!((short.struct_size, short.key), (base, u64::MAX));
         link.listen();
         // What the receiver last said is its answer, which took the transfer.
         assert_eq!(link.ended(number), (ZEXT_TRANSFER_END_GONE, Some(1)));
@@ -2570,7 +2552,7 @@ mod tests {
         let offered = link.offered();
         assert_eq!(offered.len(), 1);
         let offer = offered[0];
-        assert_eq!((offer.asks, offer.place, offer.total), (1, 0, 30));
+        assert_eq!((offer.asks, offer.place, offer.total), (true, 0, 30));
         assert!(offer.has & ZEXT_TRANSFER_HAS_TOTAL != 0);
         assert!(link.peers[1].received.is_empty(), "nothing before it says");
         assert_eq!(link.admit(0, ZEXT_TRANSFER_ANSWER_NONE, 0), Z_EINVAL);

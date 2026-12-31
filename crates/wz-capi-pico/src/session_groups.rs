@@ -14,7 +14,6 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::{c_char, CStr};
-use core::mem::size_of;
 
 use wz_session_core::group_locator::{parse_group_locator, PairRule};
 use wz_session_core::link_restriction::{LinkName, LinkSlot};
@@ -45,19 +44,15 @@ pub const ZEXT_GROUP_LOOPBACK_OFF: zext_group_loopback_t = 3;
 pub struct zext_group_options_t {
     /// The bytes of the struct the program was compiled with.
     pub struct_size: usize,
-    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// The loopback of the group's sockets (`ZEXT_GROUP_LOOPBACK_*`).
-    pub loopback: zext_group_loopback_t,
-    /// Zero.
-    pub reserved: u8,
     /// The members the session admits in this group, 0 for `MAX_GROUP_MEMBERS`.
     pub members: u16,
     /// The batch the group's Join advertises and its sends fill, 0 for the session's multicast
     /// batch.
     pub batch_bytes: u16,
+    /// The loopback of the group's sockets (`ZEXT_GROUP_LOOPBACK_*`).
+    pub loopback: zext_group_loopback_t,
     /// Zero.
-    pub reserved_tail: [u8; 2],
+    pub reserved: [u8; 3],
 }
 
 // The tests' options start from it; the door writes its defaults row by row.
@@ -66,31 +61,26 @@ impl zext_group_options_t {
     /// Every member at its default, in a struct of this build's size.
     const DEFAULT: Self = Self {
         struct_size: size_of::<Self>(),
-        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
         loopback: ZEXT_GROUP_LOOPBACK_SESSION,
-        reserved: 0,
+        reserved: [0; 3],
         members: 0,
         batch_bytes: 0,
-        reserved_tail: [0; 2],
     };
 }
 
-// The layout `zext.h` declares, the same on every target.
+// The layout `zext.h` declares.
 const _: () = {
-    assert!(core::mem::offset_of!(zext_group_options_t, loopback) == 8);
-    assert!(core::mem::offset_of!(zext_group_options_t, reserved) == 9);
-    assert!(core::mem::offset_of!(zext_group_options_t, members) == 10);
-    assert!(core::mem::offset_of!(zext_group_options_t, batch_bytes) == 12);
-    assert!(core::mem::offset_of!(zext_group_options_t, reserved_tail) == 14);
-    assert!(size_of::<zext_group_options_t>() == 16);
+    use core::mem::{offset_of, size_of};
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_group_options_t, members) == WORD);
+    assert!(offset_of!(zext_group_options_t, batch_bytes) == 2 + WORD);
+    assert!(offset_of!(zext_group_options_t, loopback) == 4 + WORD);
+    assert!(offset_of!(zext_group_options_t, reserved) == 5 + WORD);
+    assert!(size_of::<zext_group_options_t>() == 8 + WORD);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
-crate::sized_in::sized_in!(unsafe zext_group_options_t, reserved: [
-    reserved_size,
-    reserved,
-    reserved_tail,
-]);
+crate::sized_in::sized_in!(unsafe zext_group_options_t, reserved: [reserved]);
 
 /// The least batch a row may state: a Join and a frame's header fit with room for a message.
 pub(crate) const MIN_GROUP_BATCH: u16 = 64;
@@ -156,10 +146,7 @@ pub(crate) fn loopback_of(
 /// The options the program's struct states, every member checked: a code a constant names, and each
 /// value in its range ([`GroupOptions::judged`]); `ZEXT_ERR_UNSUPPORTED` for a reserved byte set.
 fn options_of(raw: &zext_group_options_t) -> Result<GroupOptions, ZResult> {
-    if raw.reserved != 0
-        || raw.reserved_tail != [0; 2]
-        || raw.reserved_size.iter().any(|byte| *byte != 0)
-    {
+    if raw.reserved != [0; 3] {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
     GroupOptions {
@@ -733,7 +720,7 @@ mod tests {
         };
         let past_members =
             u16::try_from(wz_session_core::caps::MAX_GROUP_MEMBERS + 1).unwrap_or(u16::MAX);
-        let faults: [(Option<&CStr>, &CStr, zext_group_options_t, ZResult); 13] = [
+        let faults: [(Option<&CStr>, &CStr, zext_group_options_t, ZResult); 12] = [
             (None, &locator, short, Z_EINVAL),
             (None, c"udp/\xff:7447#iface=lo", good, Z_EINVAL),
             (None, c"tcp/192.0.2.1:7447", good, Z_EINVAL),
@@ -754,16 +741,7 @@ mod tests {
                 None,
                 &locator,
                 zext_group_options_t {
-                    reserved: 1,
-                    ..good
-                },
-                ZEXT_ERR_UNSUPPORTED,
-            ),
-            (
-                None,
-                &locator,
-                zext_group_options_t {
-                    reserved_tail: [0, 1],
+                    reserved: [0, 0, 1],
                     ..good
                 },
                 ZEXT_ERR_UNSUPPORTED,
@@ -781,17 +759,6 @@ mod tests {
                 kept,
                 "a refused {id:?} {locator:?} {raw:?} leaves the rows"
             );
-        }
-        // Only a 32-bit target has a reserved byte beside `struct_size`.
-        #[cfg(target_pointer_width = "32")]
-        {
-            let mut reserved_size_set = good;
-            reserved_size_set.reserved_size[0] = 1;
-            assert_eq!(
-                group(&mut cfg, None, &locator, Some(&reserved_size_set)),
-                ZEXT_ERR_UNSUPPORTED
-            );
-            assert_eq!(door_rows(&cfg), kept);
         }
         // The edges of each range are taken.
         let most = u16::try_from(wz_session_core::caps::MAX_GROUP_MEMBERS).unwrap_or(u16::MAX);

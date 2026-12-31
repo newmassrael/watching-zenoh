@@ -95,6 +95,12 @@ pub struct zext_event_t {
     /// Zero, and no bytes on a 64-bit target: the rest of the struct lies where it does on every
     /// target.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The event's number in the log; for a `ZEXT_EVENT_LOST` read, how many events are gone.
+    pub sequence: u64,
+    /// When, as an NTP64 word, or `0` where the clock did not know the date.
+    pub timestamp: u64,
+    /// What said it, in the program's own numbering.
+    pub source: zext_event_source_t,
     /// `ZEXT_EVENT_RECORD`, `ZEXT_EVENT_EMPTY` or `ZEXT_EVENT_LOST`.
     pub kind: zext_event_kind_t,
     /// How serious it is, in the program's own scale.
@@ -102,14 +108,8 @@ pub struct zext_event_t {
     /// How many integers the event carries (the ones written into the program's buffer are the
     /// smaller of this and the buffer's size).
     pub arg_count: u8,
-    pub reserved: u8,
-    /// What said it, in the program's own numbering.
-    pub source: zext_event_source_t,
-    pub reserved2: u16,
-    /// The event's number in the log; for a `ZEXT_EVENT_LOST` read, how many events are gone.
-    pub sequence: u64,
-    /// When, as an NTP64 word, or `0` where the clock did not know the date.
-    pub timestamp: u64,
+    /// Zero.
+    pub reserved: [u8; 3],
 }
 
 impl Default for zext_event_t {
@@ -121,9 +121,8 @@ impl Default for zext_event_t {
             kind: 0,
             level: 0,
             arg_count: 0,
-            reserved: 0,
+            reserved: [0; 3],
             source: 0,
-            reserved2: 0,
             sequence: 0,
             timestamp: 0,
         }
@@ -259,14 +258,13 @@ mod tests {
     fn the_event_has_the_layout_the_header_declares() {
         use core::mem::{offset_of, size_of};
         assert_eq!(offset_of!(zext_event_t, struct_size), 0);
-        assert_eq!(offset_of!(zext_event_t, kind), 8);
-        assert_eq!(offset_of!(zext_event_t, level), 9);
-        assert_eq!(offset_of!(zext_event_t, arg_count), 10);
-        assert_eq!(offset_of!(zext_event_t, reserved), 11);
-        assert_eq!(offset_of!(zext_event_t, source), 12);
-        assert_eq!(offset_of!(zext_event_t, reserved2), 14);
-        assert_eq!(offset_of!(zext_event_t, sequence), 16);
-        assert_eq!(offset_of!(zext_event_t, timestamp), 24);
+        assert_eq!(offset_of!(zext_event_t, sequence), 8);
+        assert_eq!(offset_of!(zext_event_t, timestamp), 16);
+        assert_eq!(offset_of!(zext_event_t, source), 24);
+        assert_eq!(offset_of!(zext_event_t, kind), 26);
+        assert_eq!(offset_of!(zext_event_t, level), 27);
+        assert_eq!(offset_of!(zext_event_t, arg_count), 28);
+        assert_eq!(offset_of!(zext_event_t, reserved), 29);
         assert_eq!(size_of::<zext_event_t>(), 32);
     }
 

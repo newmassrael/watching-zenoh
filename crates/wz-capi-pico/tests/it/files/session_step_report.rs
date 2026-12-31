@@ -79,7 +79,6 @@ fn a_step_report_is_written_no_further_than_its_struct_size() {
             later.report.faces_up, 0,
             "a listener with no peer has no link up"
         );
-        assert_eq!(later.report.reserved, 0);
 
         let mut own = zext_session_step_report_t {
             next_due_ms: 7,

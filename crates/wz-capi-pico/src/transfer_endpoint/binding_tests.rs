@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use core::ffi::{c_char, c_void, CStr};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use super::binding::{binding_options, BINDING_DEFAULTS};
+use super::binding::BINDING_DEFAULTS;
 use super::tests::{message, take_text, PLACE_BYTES, PROTOCOL, TARGET};
 use super::{
     zext_loaned_transfer_endpoint_t, zext_owned_transfer_endpoint_t,
@@ -37,10 +37,7 @@ use crate::pubsub::{
     z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
     z_owned_closure_sample_t, z_owned_subscriber_t, z_subscriber_move, z_undeclare_subscriber,
 };
-use crate::result::{
-    ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL,
-    Z_OK,
-};
+use crate::result::{ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::session::z_loaned_session_t;
 use crate::zid::{z_id_t, z_info_zid};
 use crate::{
@@ -70,7 +67,7 @@ fn the_binding_options_are_the_programs_size() {
         &defaults,
         Z_OK,
         // SAFETY: the rule's buffers hold their `struct_size` bytes.
-        |at| unsafe { binding_options(at) }.map_or_else(|code| code, |_| Z_OK),
+        |at| unsafe { crate::sized_in::read_in(at) }.map_or_else(|code| code, |_| Z_OK),
     );
 }
 
@@ -1370,14 +1367,6 @@ fn a_binding_is_refused_what_it_cannot_carry() {
         let (code, said) = bind(&this, zs, &keys, &short);
         assert_eq!(code, Z_EINVAL);
         assert_eq!(said, "struct_size is short of the base");
-        let reserved = zext_transfer_binding_options_t {
-            reserved_tail: [1; 8 - core::mem::size_of::<usize>()],
-            reserved_size: [1; 8 - core::mem::size_of::<usize>()],
-            ..defaults
-        };
-        if core::mem::size_of::<usize>() < 8 {
-            assert_eq!(bind(&this, zs, &keys, &reserved).0, ZEXT_ERR_UNSUPPORTED);
-        }
         assert_eq!(
             bind(&this, z_session_loan(off), &keys, &defaults).0,
             ZEXT_ERR_POLICY_OFF

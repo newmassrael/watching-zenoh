@@ -711,9 +711,14 @@ pub mod get;
 // plane.
 #[cfg(feature = "query")]
 pub mod get_end;
-// What became of each send of a get, link by link, in an array the program owns (the report of
-// `zext_get`'s options).
-#[cfg(feature = "query")]
+// What became of each send of a get or a write, link by link, in an array the program owns (the
+// report of `zext_get`'s options and of a write's).
+#[cfg(any(
+    feature = "query",
+    feature = "publication-options",
+    feature = "publish-retry",
+    feature = "switch-doors"
+))]
 pub mod link_report;
 // The node a get is addressed to by its zenoh id (`zext_get`'s destination), refused while the
 // session's `targeted-query` policy is off.

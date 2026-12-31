@@ -83,9 +83,8 @@ pub const ZEXT_DECLARATION_PHASE_INITIAL: zext_declaration_phase_t = 1;
 /// A declaration made, or a retraction or a sync told, after the listener was declared.
 pub const ZEXT_DECLARATION_PHASE_LIVE: zext_declaration_phase_t = 2;
 
-/// One event of a declaration listener, as the closure's call reads it: 64 bytes on a 64-bit
-/// target, 56 on a 32-bit one, every member after `reserved_size` at one offset on both (V3a);
-/// the reserved bytes are zero. Sized by its first field: `struct_size` states the bytes the
+/// One event of a declaration listener, as the closure's call reads it: 56 bytes on a 64-bit
+/// target, 48 on a 32-bit one; the reserved bytes are zero. Sized by its first field: `struct_size` states the bytes the
 /// library filled, and a later build appends its fields at the end, so a program built against a
 /// later struct reads a field only when it ends at or under `struct_size`.
 #[repr(C)]
@@ -95,54 +94,47 @@ pub struct zext_declaration_event_t {
     pub struct_size: usize,
     /// Zero, and no byte where `size_t` is eight: `struct_size` takes eight bytes everywhere.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// `ZEXT_DECLARATION_DECLARED`, `_UNDECLARED`, `_SYNCED` or `_LOST`.
-    pub kind: zext_declaration_event_kind_t,
-    /// The kind of entity the listener was declared for: `ZEXT_ENTITY_SUBSCRIBER`, `_QUERYABLE`
-    /// or `_LIVELINESS_TOKEN`.
-    pub entity: zext_entity_kind_t,
-    /// How many bytes of `zid` name the peer; 0 when the peer is not known (a build without
-    /// `remote-declaration-watch`, or a link that no longer held its identity).
-    pub zid_len: u8,
-    /// Zero.
-    pub reserved: [u8; 5],
-    /// The id the peer declared the entity under, which its undeclaration names again; 0 for
-    /// `ZEXT_DECLARATION_SYNCED`; how many events were lost for `ZEXT_DECLARATION_LOST`.
-    pub id: u64,
     /// The key expression of a `ZEXT_DECLARATION_DECLARED`, and of the declaration a
     /// `ZEXT_DECLARATION_UNDECLARED` retracts where the library knows it (a subscriber's or a
     /// queryable's), not NUL-terminated and valid only for the call; null for the others.
     pub keyexpr: *const c_char,
     /// The length of `keyexpr` in bytes; 0 when it is null.
     pub keyexpr_len: usize,
+    /// The id the peer declared the entity under, which its undeclaration names again; 0 for
+    /// `ZEXT_DECLARATION_SYNCED`; how many events were lost for `ZEXT_DECLARATION_LOST`.
+    pub id: u64,
     /// The peer's zenoh id in the layout of `z_id_t`, zero past `zid_len`.
     pub zid: [u8; ZID_MAX],
+    /// How many bytes of `zid` name the peer; 0 when the peer is not known (a build without
+    /// `remote-declaration-watch`, or a link that no longer held its identity).
+    pub zid_len: u8,
+    /// `ZEXT_DECLARATION_DECLARED`, `_UNDECLARED`, `_SYNCED` or `_LOST`.
+    pub kind: zext_declaration_event_kind_t,
+    /// The kind of entity the listener was declared for: `ZEXT_ENTITY_SUBSCRIBER`, `_QUERYABLE`
+    /// or `_LIVELINESS_TOKEN`.
+    pub entity: zext_entity_kind_t,
     /// `ZEXT_DECLARATION_PHASE_INITIAL` for a declaration the peer held when the listener was
     /// declared, `_LIVE` for one made after and for a retraction or a sync, `_UNSTATED` for a
     /// loss.
     pub phase: zext_declaration_phase_t,
     /// Zero.
-    pub reserved_tail: [u8; 7],
+    pub reserved: [u8; 4],
 }
 
-// The layout `zext/routing.h` declares: every member after `reserved_size` at one offset on
-// every target but the two that follow a pointer.
+// The layout `zext/routing.h` declares, with no padding on either word.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    // Stated whole for each word size: an offset added up is arithmetic the crate denies.
-    let wide = size_of::<usize>() == 8;
-    assert!(ZID_MAX == 16);
-    assert!(offset_of!(zext_declaration_event_t, struct_size) == 0);
-    assert!(offset_of!(zext_declaration_event_t, kind) == 8);
-    assert!(offset_of!(zext_declaration_event_t, entity) == 9);
-    assert!(offset_of!(zext_declaration_event_t, zid_len) == 10);
-    assert!(offset_of!(zext_declaration_event_t, reserved) == 11);
-    assert!(offset_of!(zext_declaration_event_t, id) == 16);
-    assert!(offset_of!(zext_declaration_event_t, keyexpr) == 24);
-    assert!(offset_of!(zext_declaration_event_t, keyexpr_len) == if wide { 32 } else { 28 });
-    assert!(offset_of!(zext_declaration_event_t, zid) == if wide { 40 } else { 32 });
-    assert!(offset_of!(zext_declaration_event_t, phase) == if wide { 56 } else { 48 });
-    assert!(offset_of!(zext_declaration_event_t, reserved_tail) == if wide { 57 } else { 49 });
-    assert!(size_of::<zext_declaration_event_t>() == if wide { 64 } else { 56 });
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_declaration_event_t, keyexpr) == 8);
+    assert!(offset_of!(zext_declaration_event_t, keyexpr_len) == 8 + WORD);
+    assert!(offset_of!(zext_declaration_event_t, id) == 8 + 2 * WORD);
+    assert!(offset_of!(zext_declaration_event_t, zid) == 16 + 2 * WORD);
+    assert!(offset_of!(zext_declaration_event_t, zid_len) == 32 + 2 * WORD);
+    assert!(offset_of!(zext_declaration_event_t, kind) == 33 + 2 * WORD);
+    assert!(offset_of!(zext_declaration_event_t, entity) == 34 + 2 * WORD);
+    assert!(offset_of!(zext_declaration_event_t, phase) == 35 + 2 * WORD);
+    assert!(offset_of!(zext_declaration_event_t, reserved) == 36 + 2 * WORD);
+    assert!(size_of::<zext_declaration_event_t>() == 40 + 2 * WORD);
 };
 
 /// How a listener is declared (`zext_declare_declaration_listener`). Sized by its first field, as
@@ -281,13 +273,12 @@ fn record_of(entity: zext_entity_kind_t, event: &DeclWatchEvent<'_>) -> zext_dec
         kind,
         entity,
         zid_len,
-        reserved: [0; 5],
+        reserved: [0; 4],
         id: event.declaration_id().or(event.lost()).unwrap_or(0),
         keyexpr,
         keyexpr_len,
         zid,
         phase: phase_code(event),
-        reserved_tail: [0; 7],
     }
 }
 
@@ -404,7 +395,7 @@ unsafe fn take_closure(
 /// `callback` is consumed on every path: on a refusal its drop runs before this returns, and
 /// `listener` is left holding none. `Z_ERR_NULL` for a null `listener`, `callback` or session,
 /// or a closure with no call; `Z_EINVAL` for an `entity` no listener is of, a key that is not
-/// UTF-8, or options whose `struct_size` is under the struct's first version;
+/// UTF-8, or options whose `struct_size` is under the struct's own;
 /// `Z_ERR_SESSION_CLOSED` for a closed session; `ZEXT_ERR_UNSUPPORTED` when the session's engine
 /// does not listen, this build hears no declaration of that kind, options longer than this build's
 /// carry a byte set past it (`crate::sized_in`), or a listener of tokens is narrowed to a key,
@@ -570,52 +561,13 @@ mod tests {
 
     #[cfg(target_pointer_width = "64")]
     #[test]
-    fn the_event_has_the_layout_the_header_declares() {
+    fn the_listeners_blocks_have_the_layout_the_header_declares() {
         use core::mem::{offset_of, size_of};
-        assert_eq!(size_of::<zext_declaration_event_t>(), 64);
-        assert_eq!(offset_of!(zext_declaration_event_t, kind), 8);
-        assert_eq!(offset_of!(zext_declaration_event_t, entity), 9);
-        assert_eq!(offset_of!(zext_declaration_event_t, zid_len), 10);
-        assert_eq!(offset_of!(zext_declaration_event_t, reserved), 11);
-        assert_eq!(offset_of!(zext_declaration_event_t, id), 16);
-        assert_eq!(offset_of!(zext_declaration_event_t, keyexpr), 24);
-        assert_eq!(offset_of!(zext_declaration_event_t, keyexpr_len), 32);
-        assert_eq!(offset_of!(zext_declaration_event_t, zid), 40);
-        assert_eq!(offset_of!(zext_declaration_event_t, phase), 56);
-        assert_eq!(offset_of!(zext_declaration_event_t, reserved_tail), 57);
+        assert_eq!(size_of::<zext_declaration_event_t>(), 56);
         assert_eq!(size_of::<zext_owned_declaration_listener_t>(), 24);
         assert_eq!(size_of::<zext_moved_declaration_listener_t>(), 24);
         assert_eq!(size_of::<zext_declaration_listener_options_t>(), 16);
         assert_eq!(offset_of!(zext_declaration_listener_options_t, keyexpr), 8);
-    }
-
-    /// The event is sized by its first field, a `size_t`, on every target, and its last field
-    /// ends the struct, so a field a later build appends lies past every byte this build fills.
-    /// Turned red by a field put before `struct_size`, or a `struct_size` narrower than a word.
-    #[test]
-    fn the_event_is_sized_by_its_first_field() {
-        use core::mem::{offset_of, size_of};
-        assert_eq!(offset_of!(zext_declaration_event_t, struct_size), 0);
-        assert_eq!(
-            offset_of!(zext_declaration_event_t, reserved_size),
-            size_of::<usize>(),
-            "struct_size is a size_t"
-        );
-        assert_eq!(
-            offset_of!(zext_declaration_event_t, kind),
-            8,
-            "struct_size and reserved_size take eight bytes on every target"
-        );
-        assert_eq!(
-            offset_of!(zext_declaration_event_t, reserved_tail) + 7,
-            size_of::<zext_declaration_event_t>(),
-            "no tail padding"
-        );
-        assert_eq!(
-            offset_of!(zext_declaration_event_t, phase),
-            offset_of!(zext_declaration_event_t, zid) + ZID_MAX,
-            "the phase is appended past every field of the first version"
-        );
     }
 
     #[test]
@@ -681,7 +633,7 @@ mod tests {
                 },
             ),
         ];
-        let last_end = offset_of!(zext_declaration_event_t, reserved_tail) + 7;
+        let last_end = offset_of!(zext_declaration_event_t, reserved) + 4;
         for record in records {
             assert_eq!(record.struct_size, size_of::<zext_declaration_event_t>());
             assert!(last_end <= record.struct_size, "every member is filled");
@@ -705,7 +657,6 @@ mod tests {
             record.phase, ZEXT_DECLARATION_PHASE_INITIAL,
             "held when the watch came"
         );
-        assert_eq!(record.reserved_tail, [0; 7]);
         assert_eq!(record.entity, ZEXT_ENTITY_QUERYABLE);
         assert_eq!(record.id, 41);
         assert_eq!(record.keyexpr, key.as_ptr().cast::<c_char>());
@@ -715,7 +666,7 @@ mod tests {
         assert!(record.zid[PEER.len()..].iter().all(|b| *b == 0));
         assert_eq!(
             (record.reserved, record.struct_size),
-            ([0; 5], core::mem::size_of::<zext_declaration_event_t>()),
+            ([0; 4], core::mem::size_of::<zext_declaration_event_t>()),
             "the struct states the bytes the library filled"
         );
     }

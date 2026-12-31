@@ -47,11 +47,6 @@ pub struct zext_publisher_metadata_t {
     /// The bytes of the struct the program was compiled with; the read sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
-    /// The `ZEXT_METADATA_*` bits of the members that are stated: those held as read, those to
-    /// change as handed to the change.
-    pub stated: zext_metadata_stated_t,
-    /// Zero.
-    pub reserved: u32,
     /// The encoding of a put that states none; null for none, which leaves the one the publisher
     /// was declared with.
     pub encoding: *const z_loaned_encoding_t,
@@ -61,6 +56,11 @@ pub struct zext_publisher_metadata_t {
     pub attachment_len: usize,
     /// The source of a write that states none; null for none.
     pub source_info: *const z_source_info_t,
+    /// The `ZEXT_METADATA_*` bits of the members that are stated: those held as read, those to
+    /// change as handed to the change.
+    pub stated: zext_metadata_stated_t,
+    /// Zero.
+    pub reserved: u32,
 }
 
 impl Default for zext_publisher_metadata_t {
@@ -99,17 +99,12 @@ pub struct zext_publisher_capacity_t {
     pub schema_capacity: u32,
     /// The most bytes of its attachment.
     pub attachment_capacity: u32,
-    /// Zero.
-    pub reserved: u32,
     /// The matching listeners of the publisher's reserved of the session's, of which no other's is
     /// declared in the place.
     pub matching_listeners: u32,
-    /// Zero.
-    pub reserved_end: u32,
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first. The members from `matching_listeners` on were added
-// past the struct as it was made.
+// SAFETY: `#[repr(C)]`, `struct_size` first.
 crate::sized::sized_out!(unsafe zext_publisher_capacity_t);
 
 /// What a publisher with `room` may hold and `matching_listeners` reserved.
@@ -123,9 +118,7 @@ fn capacity_of(room: MetadataRoom, matching_listeners: u32) -> zext_publisher_ca
         },
         schema_capacity: room.schema,
         attachment_capacity: room.attachment,
-        reserved: 0,
         matching_listeners,
-        reserved_end: 0,
     }
 }
 
@@ -324,12 +317,7 @@ mod tests {
         );
         assert_eq!(
             size_of::<zext_publisher_capacity_t>(),
-            size_of::<usize>() + 24
-        );
-        assert_eq!(
-            crate::struct_bases::zext_publisher_capacity_t,
-            size_of::<usize>() + 16,
-            "a program built before `matching_listeners` has the members before it"
+            size_of::<usize>() + 16
         );
     }
 

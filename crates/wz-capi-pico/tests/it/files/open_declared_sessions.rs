@@ -1175,7 +1175,7 @@ fn the_state_reads_a_prepared_session_prepared_until_its_start() {
             .expect("a session opened at once");
         assert_eq!(
             state_of(&at_once),
-            (Z_OK, ZEXT_SESSION_OPEN, 0),
+            (Z_OK, ZEXT_SESSION_OPEN, false),
             "CONTROL: open with its open"
         );
         assert_eq!(world.close_keeping(&mut at_once), Z_OK);
@@ -1191,11 +1191,11 @@ fn the_state_reads_a_prepared_session_prepared_until_its_start() {
                 zext_open(session, moved, std::ptr::null(), &ext)
             })
             .expect("a prepared session opens");
-        assert_eq!(state_of(&prepared), (Z_OK, ZEXT_SESSION_PREPARED, 0));
+        assert_eq!(state_of(&prepared), (Z_OK, ZEXT_SESSION_PREPARED, false));
         assert_eq!(zext_session_start(z_session_loan(&*prepared)), Z_OK);
-        assert_eq!(state_of(&prepared), (Z_OK, ZEXT_SESSION_OPEN, 0));
+        assert_eq!(state_of(&prepared), (Z_OK, ZEXT_SESSION_OPEN, false));
         assert_eq!(close_with(&world, &mut prepared, std::ptr::null()), Z_OK);
-        assert_eq!(state_of(&prepared), (Z_OK, ZEXT_SESSION_CLOSED, 0));
+        assert_eq!(state_of(&prepared), (Z_OK, ZEXT_SESSION_CLOSED, false));
         World::release(prepared);
     }
 }
@@ -1261,7 +1261,7 @@ fn stay_closing_leaves_a_stopped_close_closing_and_a_second_call_closes() {
             !z_session_is_closed(z_session_loan(&*session)),
             "the session not closed"
         );
-        assert_eq!(state_of(&session), (Z_OK, ZEXT_SESSION_CLOSING, 0));
+        assert_eq!(state_of(&session), (Z_OK, ZEXT_SESSION_CLOSING, false));
         let mut late_closure = counted_closure(&late_drops);
         let mut late: z_owned_subscriber_t = std::mem::zeroed();
         assert_ne!(
@@ -1291,7 +1291,7 @@ fn stay_closing_leaves_a_stopped_close_closing_and_a_second_call_closes() {
 
 /// What `zext_session_get_state` answers for `node`'s session: its code, phase and `busy`.
 #[cfg(feature = "session-state")]
-fn state_of(node: &Node) -> (i8, u8, u8) {
+fn state_of(node: &Node) -> (i8, u8, bool) {
     use wz_capi_pico::session_state::{zext_session_get_state, zext_session_state_t};
     // SAFETY: a struct of plain fields, its size stated as a program states it.
     let mut out: zext_session_state_t = unsafe { std::mem::zeroed() };

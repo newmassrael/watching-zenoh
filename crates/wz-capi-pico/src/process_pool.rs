@@ -214,11 +214,9 @@ pub(crate) struct Counts {
     /// Advanced subscribers of each session, owned and background.
     pub(crate) advanced_subscribers: usize,
     /// Cancellation tokens the program holds (`z_cancellation_token_new`), for all sessions
-    /// together, zero for none; `None` before [`resolve`] for a program whose counts end before
-    /// them, which holds one for each get its sessions hold pending, as it did before its tokens
-    /// had a pool.
+    /// together, zero for none.
     #[cfg(feature = "object-pool")]
-    pub(crate) cancellation_tokens: Option<usize>,
+    pub(crate) cancellation_tokens: usize,
 }
 
 impl Counts {
@@ -236,7 +234,7 @@ impl Counts {
         advanced_publishers: 0,
         advanced_subscribers: 0,
         #[cfg(feature = "object-pool")]
-        cancellation_tokens: Some(0),
+        cancellation_tokens: 0,
     };
 }
 
@@ -619,10 +617,7 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
             bounds.advanced_subscribers,
         )),
         #[cfg(feature = "object-pool")]
-        cancellation_tokens: Some(match stated.cancellation_tokens {
-            Some(tokens) => tokens,
-            None => gets,
-        }),
+        cancellation_tokens: stated.cancellation_tokens,
     })
 }
 
@@ -896,14 +891,10 @@ impl Plan {
         plan = plan.with::<crate::encoding::HeldEncoding>(Kind::Encoding, objects.encodings);
         #[cfg(all(feature = "object-pool", feature = "query"))]
         {
-            let tokens = match objects.cancellation_tokens {
-                Some(tokens) => tokens,
-                None => 0,
-            };
             plan = plan
                 .with::<wz_capi_port::lodge::Lodging<crate::cancellation::CancellationToken>>(
                     Kind::CancellationToken,
-                    tokens,
+                    objects.cancellation_tokens,
                 );
         }
         #[cfg(all(
@@ -2543,7 +2534,7 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
         advanced_subscribers: 0,
         // The build's, whatever the limits: no limit a session opens under sizes a pool.
         #[cfg(feature = "object-pool")]
-        cancellation_tokens: Some(BUILT_TOKENS),
+        cancellation_tokens: BUILT_TOKENS,
     };
     resolve(&built, &bounds)
 }
@@ -2572,7 +2563,7 @@ const OPEN_FRAME: Plan = Plan::laid(&Counts {
     sessions: caps::HELD_SESSIONS,
     configs: caps::HELD_CONFIGS,
     #[cfg(feature = "object-pool")]
-    cancellation_tokens: Some(BUILT_TOKENS),
+    cancellation_tokens: BUILT_TOKENS,
     ..Counts::NONE
 })
 .with_the_builds_dictionaries();
@@ -2996,7 +2987,7 @@ impl Counts {
             advanced_publishers: each(advanced_publishers),
             advanced_subscribers: each(advanced_subscribers),
             #[cfg(feature = "object-pool")]
-            cancellation_tokens: cancellation_tokens.map(each),
+            cancellation_tokens: each(cancellation_tokens),
         }
     }
 }
@@ -3673,7 +3664,7 @@ mod tests {
             advanced_publishers: 23,
             advanced_subscribers: 24,
             #[cfg(feature = "object-pool")]
-            cancellation_tokens: Some(25),
+            cancellation_tokens: 25,
         };
         assert_eq!(
             one.times(3),
@@ -3690,7 +3681,7 @@ mod tests {
                 advanced_publishers: 69,
                 advanced_subscribers: 72,
                 #[cfg(feature = "object-pool")]
-                cancellation_tokens: Some(75),
+                cancellation_tokens: 75,
             }
         );
         assert_eq!(
@@ -3864,34 +3855,26 @@ mod tests {
     }
 
     /// The cancellation tokens a program states are its own, for all sessions together, zero for
-    /// none; a program whose counts end before them holds one for each get its sessions hold
-    /// pending, and its tokens have a pool of their own, of slots of a token's lodging. Turned red
-    /// by a count left unread for the gets' (`resolve`), or a pool the tokens do not have
-    /// (`Plan::listed`).
+    /// none, in a pool of their own, of slots of a token's lodging. Turned red by a count left
+    /// unread for the gets' (`resolve`), or a pool the tokens do not have (`Plan::listed`).
     #[cfg(all(feature = "object-pool", feature = "query"))]
     #[test]
-    fn a_programs_tokens_are_as_stated_or_one_for_each_pending_get() {
-        let unstated = Counts {
-            sessions: 2,
-            gets: 2,
-            cancellation_tokens: None,
-            ..counts()
-        };
-        let objects = resolve(&unstated, &BOUNDED).expect("every count is bounded");
-        assert_eq!(objects.cancellation_tokens, Some(objects.gets));
+    fn a_programs_tokens_are_as_stated() {
         for stated in [0, 5] {
             let objects = resolve(
                 &Counts {
-                    cancellation_tokens: Some(stated),
-                    ..unstated
+                    sessions: 2,
+                    gets: 2,
+                    cancellation_tokens: stated,
+                    ..counts()
                 },
                 &BOUNDED,
             )
             .expect("every count is bounded");
-            assert_eq!(objects.cancellation_tokens, Some(stated));
+            assert_eq!(objects.cancellation_tokens, stated);
         }
         let plan = Plan::of(&Counts {
-            cancellation_tokens: Some(3),
+            cancellation_tokens: 3,
             ..Counts::NONE
         })
         .expect("three tokens are a plan");
@@ -3926,7 +3909,7 @@ mod tests {
             advanced_publishers: 1,
             advanced_subscribers: 1,
             #[cfg(feature = "object-pool")]
-            cancellation_tokens: Some(16),
+            cancellation_tokens: 16,
         };
         let objects = resolve(&stated, &UNBOUNDED).expect("every count is stated");
         assert_eq!(
@@ -3943,11 +3926,7 @@ mod tests {
         assert_eq!(objects.payload_bytes, 11);
         assert_eq!(objects.encodings, 12);
         #[cfg(feature = "object-pool")]
-        assert_eq!(
-            objects.cancellation_tokens,
-            Some(16),
-            "for all sessions together"
-        );
+        assert_eq!(objects.cancellation_tokens, 16, "for all sessions together");
     }
 
     /// A bounded count left at zero whose limit holds no bound is refused, in a build that has an

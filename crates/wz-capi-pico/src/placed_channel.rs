@@ -84,29 +84,28 @@ pub struct zext_channel_options_t {
     pub struct_size: usize,
     /// Elements held at once; at least 1.
     pub capacity: usize,
-    /// `ZEXT_CHANNEL_FULL_REFUSE` or `ZEXT_CHANNEL_FULL_DROP_OLDEST`.
-    pub full: zext_channel_full_t,
-    /// Zero; a tail of one width on every target (rule S1).
-    pub reserved: [u8; 7],
     /// The payload bytes held at once; 0, no bound in bytes.
     pub max_bytes: usize,
     /// The most bytes one element's copy holds (its key, its payload, its attachment, its encoding's
     /// schema and its source's id), each of `capacity` slots of the channel's reservation holding
     /// one; 0, the largest element a session delivers.
     pub element_bytes: usize,
+    /// `ZEXT_CHANNEL_FULL_REFUSE` or `ZEXT_CHANNEL_FULL_DROP_OLDEST`.
+    pub full: zext_channel_full_t,
+    /// Zero.
+    pub reserved: [u8; 7],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes, 8 or 4.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    const W: usize = size_of::<usize>();
-    assert!(W == 8 || W == 4);
-    assert!(offset_of!(zext_channel_options_t, capacity) == W);
-    assert!(offset_of!(zext_channel_options_t, full) == 2 * W);
-    assert!(offset_of!(zext_channel_options_t, reserved) == 2 * W + 1);
-    assert!(offset_of!(zext_channel_options_t, max_bytes) == 2 * W + 8);
-    assert!(offset_of!(zext_channel_options_t, element_bytes) == 3 * W + 8);
-    assert!(size_of::<zext_channel_options_t>() == 4 * W + 8);
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_channel_options_t, capacity) == WORD);
+    assert!(offset_of!(zext_channel_options_t, max_bytes) == 2 * WORD);
+    assert!(offset_of!(zext_channel_options_t, element_bytes) == 3 * WORD);
+    assert!(offset_of!(zext_channel_options_t, full) == 4 * WORD);
+    assert!(offset_of!(zext_channel_options_t, reserved) == 1 + 4 * WORD);
+    assert!(size_of::<zext_channel_options_t>() == 8 + 4 * WORD);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero bytes a value (a capacity of 0, which a door
@@ -123,6 +122,10 @@ pub struct zext_channel_counts_t {
     pub held: usize,
     /// The most held at once.
     pub most_held: usize,
+    /// Payload bytes held now.
+    pub held_bytes: usize,
+    /// The most payload bytes held at once.
+    pub most_held_bytes: usize,
     /// Elements the callback put in.
     pub taken: u64,
     /// Elements refused for want of a free place, a free slot or room under `max_bytes`, or for a
@@ -136,25 +139,24 @@ pub struct zext_channel_counts_t {
     pub closed: bool,
     /// Zero.
     pub reserved: [u8; 7],
-    /// Payload bytes held now.
-    pub held_bytes: usize,
-    /// The most payload bytes held at once.
-    pub most_held_bytes: usize,
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    const W: usize = size_of::<usize>();
-    assert!(offset_of!(zext_channel_counts_t, capacity) == W);
-    assert!(offset_of!(zext_channel_counts_t, most_held) == 3 * W);
-    assert!(offset_of!(zext_channel_counts_t, taken) == 4 * W);
-    assert!(offset_of!(zext_channel_counts_t, not_kept) == 4 * W + 24);
-    assert!(offset_of!(zext_channel_counts_t, closed) == 4 * W + 32);
-    assert!(offset_of!(zext_channel_counts_t, reserved) == 4 * W + 33);
-    assert!(offset_of!(zext_channel_counts_t, held_bytes) == 4 * W + 40);
-    assert!(offset_of!(zext_channel_counts_t, most_held_bytes) == 5 * W + 40);
-    assert!(size_of::<zext_channel_counts_t>() == 6 * W + 40);
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_channel_counts_t, capacity) == WORD);
+    assert!(offset_of!(zext_channel_counts_t, held) == 2 * WORD);
+    assert!(offset_of!(zext_channel_counts_t, most_held) == 3 * WORD);
+    assert!(offset_of!(zext_channel_counts_t, held_bytes) == 4 * WORD);
+    assert!(offset_of!(zext_channel_counts_t, most_held_bytes) == 5 * WORD);
+    assert!(offset_of!(zext_channel_counts_t, taken) == 6 * WORD);
+    assert!(offset_of!(zext_channel_counts_t, refused) == 8 + 6 * WORD);
+    assert!(offset_of!(zext_channel_counts_t, dropped) == 16 + 6 * WORD);
+    assert!(offset_of!(zext_channel_counts_t, not_kept) == 24 + 6 * WORD);
+    assert!(offset_of!(zext_channel_counts_t, closed) == 32 + 6 * WORD);
+    assert!(offset_of!(zext_channel_counts_t, reserved) == 33 + 6 * WORD);
+    assert!(size_of::<zext_channel_counts_t>() == 40 + 6 * WORD);
 };
 
 // SAFETY: `#[repr(C)]` and `struct_size` first.
@@ -1987,66 +1989,6 @@ mod tests {
             .to_vec();
             assert_eq!(payload, b"sample");
             crate::pubsub::z_sample_drop(crate::pubsub::z_sample_move(&mut out));
-            zext_channel_sample_drop(zext_channel_sample_move(&mut handle));
-            crate::pubsub::z_closure_sample_drop(crate::pubsub::z_closure_sample_move(
-                &mut callback,
-            ));
-        }
-    }
-
-    /// Options a program sized before `max_bytes` are read with no bound in bytes, and counts
-    /// written into a struct sized before the byte counts stop at them. Turned red by a base of
-    /// either struct that takes in the byte members.
-    #[test]
-    fn a_program_sized_before_the_byte_members_reads_and_is_read_as_before() {
-        assert_eq!(
-            crate::struct_bases::zext_channel_options_t,
-            offset_of!(zext_channel_options_t, max_bytes)
-        );
-        assert_eq!(
-            crate::struct_bases::zext_channel_counts_t,
-            offset_of!(zext_channel_counts_t, held_bytes)
-        );
-        let held = wz_session_core::sink::SampleRef::new(
-            "demo/placed",
-            b"sample",
-            wz_session_core::sample::SampleKind::Put,
-            wz_session_core::reliability::Reliability::Reliable,
-        );
-        let mut storage = Storage::boxed();
-        // A bound of one byte the program's size leaves out.
-        let mut shape = bounded(1, ZEXT_CHANNEL_FULL_REFUSE, 1);
-        shape.struct_size = offset_of!(zext_channel_options_t, max_bytes);
-        // SAFETY: every pointer is a live local or the boxed storage, which outlives the channel;
-        // the counts struct is this build's, read by its declared size alone.
-        unsafe {
-            let mut callback: crate::pubsub::z_owned_closure_sample_t = core::mem::zeroed();
-            let mut handle = null_sample_handle();
-            assert_eq!(
-                zext_channel_sample_new_in(&mut callback, &mut handle, storage.at(), 4096, &shape),
-                Z_OK
-            );
-            let mut deliver = crate::pubsub::make_subscriber_callback(std::sync::Arc::new(
-                crate::pubsub::CClosure::uncounted(callback.context, callback.call, None),
-            ));
-            deliver(&held);
-            let mut counts: zext_channel_counts_t = core::mem::zeroed();
-            counts.struct_size = offset_of!(zext_channel_counts_t, held_bytes);
-            counts.held_bytes = usize::MAX;
-            assert_eq!(
-                zext_channel_sample_get_counts(zext_channel_sample_loan(&handle), &mut counts),
-                Z_OK
-            );
-            assert_eq!(
-                counts.struct_size,
-                offset_of!(zext_channel_counts_t, held_bytes)
-            );
-            assert_eq!((counts.capacity, counts.taken, counts.refused), (1, 1, 0));
-            assert_eq!(
-                counts.held_bytes,
-                usize::MAX,
-                "nothing written past its size"
-            );
             zext_channel_sample_drop(zext_channel_sample_move(&mut handle));
             crate::pubsub::z_closure_sample_drop(crate::pubsub::z_closure_sample_move(
                 &mut callback,

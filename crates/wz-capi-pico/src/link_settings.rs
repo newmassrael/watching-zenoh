@@ -17,7 +17,6 @@
 //! layer it opens the link or the group in (`LinkStatements::admit_under`).
 
 use core::ffi::{c_char, CStr};
-use core::mem::size_of;
 
 #[cfg(feature = "link-write-filter")]
 use wz_session_core::link_settings::LinkWriteFilter;
@@ -85,50 +84,16 @@ pub struct zext_link_settings_t {
     pub struct_size: usize,
     /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// The width the link offers (`ZEXT_SN_RESOLUTION_*`).
-    pub sn_resolution: zext_sn_resolution_t,
-    /// The stack the link rides (`ZEXT_LINK_CARRIER_*`).
-    pub carrier: zext_link_carrier_t,
-    /// The C `bool`: 1, `initial_sn` is the link's first sequence number; 0, the session
-    /// derives it. Read as a byte, since the program may hand any other, which is refused.
-    pub initial_sn_stated: u8,
-    /// Zero.
-    pub reserved: [u8; 5],
     /// The link's first sequence number, read when `initial_sn_stated` is 1.
     pub initial_sn: u64,
-    /// The batch the link or the group offers, at most the session's or the group's; 0 for theirs.
-    pub batch_size: u16,
-    /// Zero.
-    pub reserved_pace: [u8; 2],
-    /// The keepalives a link sends in one lease; 0 for the session's. A link's alone.
-    pub keep_alive: u32,
     /// The lease the link or the group advertises, in milliseconds; 0 for the session's.
     pub lease_ms: u64,
     /// How often the session beacons on a group, in milliseconds; 0 for the group's. A group's
     /// alone.
     pub join_interval_ms: u64,
-    /// How many members the session holds on a group, at most the group's own cap; 0 for the
-    /// group's. A group's alone.
-    pub max_members: u32,
-    /// Zero.
-    pub reserved_group: u32,
     /// The bound of the link's dial and handshake, or of the handshake of a link taken on the
     /// endpoint, in milliseconds; 0 for the session's. A link's alone.
     pub handshake_ms: u64,
-    /// How a second link to the link's node, gone the other way, is judged against it
-    /// (`ZEXT_LINK_CROSSING_*`). A link's alone.
-    pub crossing: zext_link_crossing_t,
-    /// Zero.
-    pub reserved_link: [u8; 7],
-    /// How long a message that may not be dropped waits for room on the link or the group, and one
-    /// that may be dropped at most, in milliseconds; 0 for the session's.
-    pub send_ms: u64,
-    /// How long the session waits after the first try of the endpoint that failed, in
-    /// milliseconds; 0 for the session's own pace.
-    pub retry_ms: u64,
-    /// The longest of those waits, each next twice the last, in milliseconds; 0 waits `retry_ms`
-    /// after every try. Read with `retry_ms` alone.
-    pub retry_most_ms: u64,
     /// The bound of the link's Init exchange within its handshake's, in milliseconds; 0 for the
     /// whole handshake's alone. A link's alone.
     pub init_phase_ms: u64,
@@ -138,20 +103,42 @@ pub struct zext_link_settings_t {
     /// How long `z_open` waits for its first link where the config dials the endpoint, in
     /// milliseconds, read when `first_open_stated` is 1: 0 waits for none.
     pub first_open_ms: u64,
-    /// The C `bool`: 1, `first_open_ms` is the endpoint's; 0, `z_open` waits as the config says.
-    /// Read as a byte, as `initial_sn_stated` is.
-    pub first_open_stated: u8,
-    /// Zero.
-    pub reserved_open: [u8; 3],
+    /// How long a message that may not be dropped waits for room on the link or the group, and one
+    /// that may be dropped at most, in milliseconds; 0 for the session's.
+    pub send_ms: u64,
+    /// How long the session waits after the first try of the endpoint that failed, in
+    /// milliseconds; 0 for the session's own pace.
+    pub retry_ms: u64,
+    /// The longest of those waits, each next twice the last, in milliseconds; 0 waits `retry_ms`
+    /// after every try. Read with `retry_ms` alone.
+    pub retry_most_ms: u64,
+    /// The keepalives a link sends in one lease; 0 for the session's. A link's alone.
+    pub keep_alive: u32,
     /// The keepalives a group sends in one lease; 0 for the group's. A group's alone.
     pub group_keep_alive: u32,
+    /// How many members the session holds on a group, at most the group's own cap; 0 for the
+    /// group's. A group's alone.
+    pub max_members: u32,
     /// How many links taken on the endpoint the session holds at once; 0 for the session's limit
     /// alone. A listener's alone.
     pub max_links: u32,
+    /// The batch the link or the group offers, at most the session's or the group's; 0 for theirs.
+    pub batch_size: u16,
+    /// The width the link offers (`ZEXT_SN_RESOLUTION_*`).
+    pub sn_resolution: zext_sn_resolution_t,
+    /// The stack the link rides (`ZEXT_LINK_CARRIER_*`).
+    pub carrier: zext_link_carrier_t,
+    /// How a second link to the link's node, gone the other way, is judged against it
+    /// (`ZEXT_LINK_CROSSING_*`). A link's alone.
+    pub crossing: zext_link_crossing_t,
     /// How a write filter answers on the link (`ZEXT_LINK_WRITE_FILTER_*`).
     pub write_filter: zext_link_write_filter_t,
-    /// Zero.
-    pub reserved_filter: [u8; 3],
+    /// The C `bool`: 1, `initial_sn` is the link's first sequence number; 0, the session
+    /// derives it. Read as a byte, since the program may hand any other, which is refused.
+    pub initial_sn_stated: u8,
+    /// The C `bool`: 1, `first_open_ms` is the endpoint's; 0, `z_open` waits as the config says.
+    /// Read as a byte, as `initial_sn_stated` is.
+    pub first_open_stated: u8,
 }
 
 // The tests' statements start from it; the door writes its defaults row by row.
@@ -164,18 +151,14 @@ impl zext_link_settings_t {
         sn_resolution: ZEXT_SN_RESOLUTION_SESSION,
         carrier: ZEXT_LINK_CARRIER_CONFIG,
         initial_sn_stated: 0,
-        reserved: [0; 5],
         initial_sn: 0,
         batch_size: 0,
-        reserved_pace: [0; 2],
         keep_alive: 0,
         lease_ms: 0,
         join_interval_ms: 0,
         max_members: 0,
-        reserved_group: 0,
         handshake_ms: 0,
         crossing: ZEXT_LINK_CROSSING_SESSION,
-        reserved_link: [0; 7],
         send_ms: 0,
         retry_ms: 0,
         retry_most_ms: 0,
@@ -183,56 +166,41 @@ impl zext_link_settings_t {
         open_phase_ms: 0,
         first_open_ms: 0,
         first_open_stated: 0,
-        reserved_open: [0; 3],
         group_keep_alive: 0,
         max_links: 0,
         write_filter: ZEXT_LINK_WRITE_FILTER_SESSION,
-        reserved_filter: [0; 3],
     };
 }
 
 // The layout `zext.h` declares, the same on every target.
 const _: () = {
-    assert!(core::mem::offset_of!(zext_link_settings_t, sn_resolution) == 8);
-    assert!(core::mem::offset_of!(zext_link_settings_t, carrier) == 9);
-    assert!(core::mem::offset_of!(zext_link_settings_t, initial_sn_stated) == 10);
-    assert!(core::mem::offset_of!(zext_link_settings_t, reserved) == 11);
-    assert!(core::mem::offset_of!(zext_link_settings_t, initial_sn) == 16);
-    assert!(core::mem::offset_of!(zext_link_settings_t, batch_size) == 24);
-    assert!(core::mem::offset_of!(zext_link_settings_t, reserved_pace) == 26);
-    assert!(core::mem::offset_of!(zext_link_settings_t, keep_alive) == 28);
-    assert!(core::mem::offset_of!(zext_link_settings_t, lease_ms) == 32);
-    assert!(core::mem::offset_of!(zext_link_settings_t, join_interval_ms) == 40);
-    assert!(core::mem::offset_of!(zext_link_settings_t, max_members) == 48);
-    assert!(core::mem::offset_of!(zext_link_settings_t, reserved_group) == 52);
-    assert!(core::mem::offset_of!(zext_link_settings_t, handshake_ms) == 56);
-    assert!(core::mem::offset_of!(zext_link_settings_t, crossing) == 64);
-    assert!(core::mem::offset_of!(zext_link_settings_t, reserved_link) == 65);
-    assert!(core::mem::offset_of!(zext_link_settings_t, send_ms) == 72);
-    assert!(core::mem::offset_of!(zext_link_settings_t, retry_ms) == 80);
-    assert!(core::mem::offset_of!(zext_link_settings_t, retry_most_ms) == 88);
-    assert!(core::mem::offset_of!(zext_link_settings_t, init_phase_ms) == 96);
-    assert!(core::mem::offset_of!(zext_link_settings_t, open_phase_ms) == 104);
-    assert!(core::mem::offset_of!(zext_link_settings_t, first_open_ms) == 112);
-    assert!(core::mem::offset_of!(zext_link_settings_t, first_open_stated) == 120);
-    assert!(core::mem::offset_of!(zext_link_settings_t, reserved_open) == 121);
-    assert!(core::mem::offset_of!(zext_link_settings_t, group_keep_alive) == 124);
-    assert!(core::mem::offset_of!(zext_link_settings_t, max_links) == 128);
-    assert!(core::mem::offset_of!(zext_link_settings_t, write_filter) == 132);
-    assert!(core::mem::offset_of!(zext_link_settings_t, reserved_filter) == 133);
-    assert!(size_of::<zext_link_settings_t>() == 136);
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_link_settings_t, initial_sn) == 8);
+    assert!(offset_of!(zext_link_settings_t, lease_ms) == 16);
+    assert!(offset_of!(zext_link_settings_t, join_interval_ms) == 24);
+    assert!(offset_of!(zext_link_settings_t, handshake_ms) == 32);
+    assert!(offset_of!(zext_link_settings_t, init_phase_ms) == 40);
+    assert!(offset_of!(zext_link_settings_t, open_phase_ms) == 48);
+    assert!(offset_of!(zext_link_settings_t, first_open_ms) == 56);
+    assert!(offset_of!(zext_link_settings_t, send_ms) == 64);
+    assert!(offset_of!(zext_link_settings_t, retry_ms) == 72);
+    assert!(offset_of!(zext_link_settings_t, retry_most_ms) == 80);
+    assert!(offset_of!(zext_link_settings_t, keep_alive) == 88);
+    assert!(offset_of!(zext_link_settings_t, group_keep_alive) == 92);
+    assert!(offset_of!(zext_link_settings_t, max_members) == 96);
+    assert!(offset_of!(zext_link_settings_t, max_links) == 100);
+    assert!(offset_of!(zext_link_settings_t, batch_size) == 104);
+    assert!(offset_of!(zext_link_settings_t, sn_resolution) == 106);
+    assert!(offset_of!(zext_link_settings_t, carrier) == 107);
+    assert!(offset_of!(zext_link_settings_t, crossing) == 108);
+    assert!(offset_of!(zext_link_settings_t, write_filter) == 109);
+    assert!(offset_of!(zext_link_settings_t, initial_sn_stated) == 110);
+    assert!(offset_of!(zext_link_settings_t, first_open_stated) == 111);
+    assert!(size_of::<zext_link_settings_t>() == 112);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
-crate::sized_in::sized_in!(unsafe zext_link_settings_t, reserved: [
-    reserved_size,
-    reserved,
-    reserved_pace,
-    reserved_group,
-    reserved_link,
-    reserved_open,
-    reserved_filter,
-]);
+crate::sized_in::sized_in!(unsafe zext_link_settings_t, reserved: [reserved_size]);
 
 /// The width a code names: `None` for the session's, an `Err` for a code no constant names.
 fn width_of(code: zext_sn_resolution_t) -> Result<Option<SnResolution>, ZResult> {
@@ -310,14 +278,7 @@ fn states_times(raw: &zext_link_settings_t) -> bool {
 /// the session core judges of it (the domain, the ring, the layer outside it) is judged as the
 /// config keeps it ([`LinkStatements::state`]) and at the open.
 fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
-    if raw.reserved != [0; 5]
-        || raw.reserved_size.iter().any(|byte| *byte != 0)
-        || raw.reserved_pace != [0; 2]
-        || raw.reserved_group != 0
-        || raw.reserved_link != [0; 7]
-        || raw.reserved_open != [0; 3]
-        || raw.reserved_filter != [0; 3]
-    {
+    if raw.reserved_size.iter().any(|byte| *byte != 0) {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
     let sn_resolution = width_of(raw.sn_resolution)?;
@@ -529,13 +490,6 @@ pub struct zext_path_tasks_t {
     pub struct_size: usize,
     /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// 1: the path's links are read by a task of the path's own, named as the path is.
-    pub receive: u8,
-    /// 1: the keep-alives of the path's links are sent, and their peers' leases judged, by a task
-    /// `<path>/lease` apart from the reads.
-    pub lease_apart: u8,
-    /// Zero.
-    pub reserved: [u8; 6],
     /// What the path's links deliver may wait this many bytes for a task `<path>/dispatch` that
     /// runs the callbacks; 0 runs them where the links are read.
     pub dispatch_bytes: u64,
@@ -547,8 +501,13 @@ pub struct zext_path_tasks_t {
     pub dispatch_callbacks: u32,
     /// What a full lane does with a sample: `ZEXT_DISPATCH_OVERLOAD_*`.
     pub dispatch_overload: zext_dispatch_overload_t,
+    /// 1: the path's links are read by a task of the path's own, named as the path is.
+    pub receive: u8,
+    /// 1: the keep-alives of the path's links are sent, and their peers' leases judged, by a task
+    /// `<path>/lease` apart from the reads.
+    pub lease_apart: u8,
     /// Zero.
-    pub reserved_dispatch: [u8; 7],
+    pub reserved: [u8; 5],
 }
 
 /// What a path's full dispatch lane does with a sample (`ZEXT_DISPATCH_OVERLOAD_*`).
@@ -563,24 +522,19 @@ pub const ZEXT_DISPATCH_OVERLOAD_KEEP_LATEST: zext_dispatch_overload_t = 2;
 
 // The layout `zext.h` declares, the same on every target.
 const _: () = {
-    assert!(core::mem::offset_of!(zext_path_tasks_t, receive) == 8);
-    assert!(core::mem::offset_of!(zext_path_tasks_t, lease_apart) == 9);
-    assert!(core::mem::offset_of!(zext_path_tasks_t, reserved) == 10);
-    assert!(core::mem::offset_of!(zext_path_tasks_t, dispatch_bytes) == 16);
-    assert!(core::mem::offset_of!(zext_path_tasks_t, dispatch_events) == 24);
-    assert!(core::mem::offset_of!(zext_path_tasks_t, dispatch_callbacks) == 28);
-    assert!(core::mem::offset_of!(zext_path_tasks_t, dispatch_overload) == 32);
-    assert!(core::mem::offset_of!(zext_path_tasks_t, reserved_dispatch) == 33);
-    assert!(size_of::<zext_path_tasks_t>() == 40);
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_path_tasks_t, dispatch_bytes) == 8);
+    assert!(offset_of!(zext_path_tasks_t, dispatch_events) == 16);
+    assert!(offset_of!(zext_path_tasks_t, dispatch_callbacks) == 20);
+    assert!(offset_of!(zext_path_tasks_t, dispatch_overload) == 24);
+    assert!(offset_of!(zext_path_tasks_t, receive) == 25);
+    assert!(offset_of!(zext_path_tasks_t, lease_apart) == 26);
+    assert!(offset_of!(zext_path_tasks_t, reserved) == 27);
+    assert!(size_of::<zext_path_tasks_t>() == 32);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
-// The base is the struct before `dispatch_events`, which a program compiled before it hands.
-crate::sized_in::sized_in!(unsafe zext_path_tasks_t, reserved: [
-    reserved_size,
-    reserved,
-    reserved_dispatch,
-]);
+crate::sized_in::sized_in!(unsafe zext_path_tasks_t, reserved: [reserved_size, reserved]);
 
 /// The tasks the program's struct asks, every member checked: a flag of 0 or 1, an overload a
 /// constant names, a bound of 0 none. `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, and for a task
@@ -588,10 +542,7 @@ crate::sized_in::sized_in!(unsafe zext_path_tasks_t, reserved: [
 /// without `link-tasks`. A path that asks one is refused rather than read by the session's read
 /// as though it had asked none.
 fn tasks_of(raw: &zext_path_tasks_t) -> Result<PathTasks, ZResult> {
-    if raw.reserved != [0; 6]
-        || raw.reserved_dispatch != [0; 7]
-        || raw.reserved_size.iter().any(|byte| *byte != 0)
-    {
+    if raw.reserved != [0; 5] || raw.reserved_size.iter().any(|byte| *byte != 0) {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
     let flag = |byte: u8| match byte {
@@ -1089,13 +1040,6 @@ mod tests {
                 },
                 Z_EINVAL,
             ),
-            (
-                zext_link_settings_t {
-                    reserved: [0, 0, 1, 0, 0],
-                    ..good
-                },
-                ZEXT_ERR_UNSUPPORTED,
-            ),
             // The origin past the ring of the width the same statement states: 8 bits' is 0x7F.
             (
                 statement(
@@ -1270,9 +1214,7 @@ mod tests {
     }
 
     /// The batch, lease, keep-alive, beacon interval and member cap are read as stated, 0 as the
-    /// session's; their reserved bytes are zero; a program built before them hands a struct that
-    /// ends at the origin, which states none of them. Turned red by a member read off another's
-    /// bytes, a 0 read as a value, or a base past the origin.
+    /// session's. Turned red by a member read off another's bytes, or a 0 read as a value.
     #[test]
     fn the_pace_members_are_read_and_zero_is_the_sessions() {
         let mut cfg = config(false);
@@ -1296,43 +1238,6 @@ mod tests {
         );
         assert_eq!(state(&mut cfg, DIAL, &zext_link_settings_t::DEFAULT), Z_OK);
         assert_eq!(held(&cfg, DIAL), LinkSettings::default());
-        for raw in [
-            zext_link_settings_t {
-                reserved_pace: [0, 1],
-                ..zext_link_settings_t::DEFAULT
-            },
-            zext_link_settings_t {
-                reserved_group: 1,
-                ..zext_link_settings_t::DEFAULT
-            },
-            // Read before a value: a member this library does not have may say how to read one.
-            zext_link_settings_t {
-                reserved: [0, 0, 0, 0, 1],
-                sn_resolution: 9,
-                ..zext_link_settings_t::DEFAULT
-            },
-        ] {
-            assert_eq!(state(&mut cfg, DIAL, &raw), ZEXT_ERR_UNSUPPORTED, "{raw:?}");
-        }
-        assert_eq!(held(&cfg, DIAL), LinkSettings::default());
-        // The struct of a program built before the pace members: it ends at the origin.
-        let earlier = zext_link_settings_t {
-            struct_size: core::mem::offset_of!(zext_link_settings_t, batch_size),
-            lease_ms: 9,
-            ..statement(
-                ZEXT_SN_RESOLUTION_BITS_16,
-                Some(3),
-                ZEXT_LINK_CARRIER_CONFIG,
-            )
-        };
-        assert_eq!(state(&mut cfg, DIAL, &earlier), Z_OK);
-        assert_eq!(
-            held(&cfg, DIAL),
-            LinkSettings::default()
-                .with_sn_resolution(Some(SnResolution::Bits16))
-                .with_initial_sn(Some(3)),
-            "no byte past its size is read"
-        );
         assert_eq!(
             refusal_code(LinkSettingsRefused::Zero(
                 wz_session_core::link_settings::LinkMember::Lease
@@ -1342,9 +1247,7 @@ mod tests {
     }
 
     /// A write filter's rule is held as its code names it, for an endpoint and for a node, 0 the
-    /// session's; a code no constant names and a reserved byte set are refused, and a struct that
-    /// ends where the program was built before the member states none. A build without
-    /// `link-write-filter` refuses a rule and holds nothing. Turned red by a rule read off another
+    /// session's, and a code no constant names is refused. A build without `link-write-filter` refuses a rule and holds nothing. Turned red by a rule read off another
     /// byte, or one a build cannot keep and answers as kept.
     #[test]
     fn a_write_filters_rule_is_held_as_its_code_names_it() {
@@ -1353,12 +1256,7 @@ mod tests {
             write_filter,
             ..zext_link_settings_t::DEFAULT
         };
-        let reserved = zext_link_settings_t {
-            reserved_filter: [0, 0, 1],
-            ..zext_link_settings_t::DEFAULT
-        };
         assert_eq!(state(&mut cfg, DIAL, &ruled(3)), Z_EINVAL);
-        assert_eq!(state(&mut cfg, DIAL, &reserved), ZEXT_ERR_UNSUPPORTED);
         let node = crate::zid::z_id_t { id: [7; 16] };
         let state_node = |raw: &zext_link_settings_t| {
             let mut other = config(false);
@@ -1385,17 +1283,6 @@ mod tests {
             assert_eq!(state(&mut cfg, DIAL, &ruled(code)), ZEXT_ERR_UNSUPPORTED);
             assert_eq!(state_node(&ruled(code)), ZEXT_ERR_UNSUPPORTED);
         }
-        // The struct of a program built before the member: it ends at the group's keep-alives.
-        let earlier = zext_link_settings_t {
-            struct_size: core::mem::offset_of!(zext_link_settings_t, max_links),
-            ..ruled(ZEXT_LINK_WRITE_FILTER_ON)
-        };
-        assert_eq!(state(&mut cfg, DIAL, &earlier), Z_OK);
-        assert_eq!(
-            held(&cfg, DIAL),
-            LinkSettings::default(),
-            "no byte past its size is read"
-        );
     }
 
     /// A count of links is held for an endpoint from 1 to 65535, 0 the session's bound alone; one
@@ -1531,12 +1418,11 @@ mod tests {
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             receive,
             lease_apart,
-            reserved: [0; 6],
+            reserved: [0; 5],
             dispatch_bytes,
             dispatch_events: 0,
             dispatch_callbacks: 0,
             dispatch_overload: ZEXT_DISPATCH_OVERLOAD_BLOCK,
-            reserved_dispatch: [0; 7],
         };
         let none = tasks(0, 0, 0);
         let mut reserved = none;
@@ -1682,11 +1568,10 @@ mod tests {
         assert_eq!(admitted(&unnamed).err(), Some(Z_ERR_CONFIG_INVALID_VALUE));
     }
 
-    /// A path's dispatch lane takes the events, callbacks and overload its tasks state, read no
-    /// further than the program's `struct_size`; an overload no constant names, a reserved byte
+    /// A path's dispatch lane takes the events, callbacks and overload its tasks state; an overload no constant names, a reserved byte
     /// set, a lane member without a dispatch task and more events than the build's slots are
     /// refused and leave the config as it was. Turned red by a member dropped or read as another,
-    /// a program sized before the members refused, or a refusal that changes the config.
+    /// or a refusal that changes the config.
     #[test]
     fn a_path_states_the_bounds_and_overload_of_its_dispatch_lane() {
         let stated = |cfg: &mut ConfigState, tasks: &zext_path_tasks_t| {
@@ -1709,12 +1594,11 @@ mod tests {
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             receive: 1,
             lease_apart: 0,
-            reserved: [0; 6],
+            reserved: [0; 5],
             dispatch_bytes: 4096,
             dispatch_events: 2,
             dispatch_callbacks: 1,
             dispatch_overload: ZEXT_DISPATCH_OVERLOAD_REJECT,
-            reserved_dispatch: [0; 7],
         };
         let mut cfg = config(false);
         let asked = stated(&mut cfg, &lane);
@@ -1751,25 +1635,10 @@ mod tests {
                 held(&cfg).map(|tasks| tasks.dispatch_overload),
                 Some(SubscriberOverload::KeepLatest)
             );
-            // A program compiled before the lane's members hands the struct without them: its
-            // lane is the session's, and it holds what it is handed.
-            let before_members = zext_path_tasks_t {
-                struct_size: core::mem::offset_of!(zext_path_tasks_t, dispatch_events),
-                ..lane
-            };
-            assert_eq!(stated(&mut cfg, &before_members), Z_OK);
-            assert_eq!(
-                held(&cfg),
-                Some(PathTasks {
-                    receive: true,
-                    dispatch_bytes: core::num::NonZeroUsize::new(4096),
-                    ..PathTasks::NONE
-                })
-            );
         }
         let before = stated_by(&cfg).clone();
         let mut reserved = lane;
-        reserved.reserved_dispatch[6] = 1;
+        reserved.reserved[4] = 1;
         // More events than the slots is judged where the build runs the task, and the task
         // itself refused where it does not.
         let past_slots = if cfg!(feature = "link-dispatch") {
@@ -1907,11 +1776,9 @@ mod tests {
     }
 
     /// The handshake bound and the crossing are read as stated, 0 and `ZEXT_LINK_CROSSING_SESSION`
-    /// as the session's; a crossing code no constant names and a reserved byte set are refused, a
-    /// crossing the build's `crossing-links` domain leaves out is refused as a width outside the
-    /// domain is, and a program built before them hands a struct that ends at the group's members,
-    /// which states neither. Turned red by a member read off another's bytes, a 0 read as a bound,
-    /// a code read as another, or a base past the group's members.
+    /// as the session's; a crossing code no constant names is refused, and a crossing the build's
+    /// `crossing-links` domain leaves out is refused as a width outside the domain is. Turned red by
+    /// a member read off another's bytes, a 0 read as a bound, or a code read as another.
     #[test]
     fn the_handshake_bound_and_the_crossing_are_read_and_zero_is_the_sessions() {
         use wz_session_core::policy_binding::PolicyValue;
@@ -1967,27 +1834,8 @@ mod tests {
             crossing: 3,
             ..zext_link_settings_t::DEFAULT
         };
-        let reserved = zext_link_settings_t {
-            reserved_link: [0, 0, 0, 0, 0, 0, 1],
-            ..zext_link_settings_t::DEFAULT
-        };
         assert_eq!(state(&mut cfg, DIAL, &unknown), Z_EINVAL);
-        assert_eq!(state(&mut cfg, DIAL, &reserved), ZEXT_ERR_UNSUPPORTED);
         assert_eq!(held(&cfg, DIAL), LinkSettings::default());
-        // The struct of a program built before them: it ends at the group's members.
-        let earlier = zext_link_settings_t {
-            struct_size: core::mem::offset_of!(zext_link_settings_t, handshake_ms),
-            handshake_ms: 9,
-            crossing: 7,
-            lease_ms: 1_500,
-            ..zext_link_settings_t::DEFAULT
-        };
-        assert_eq!(state(&mut cfg, DIAL, &earlier), Z_OK);
-        assert_eq!(
-            held(&cfg, DIAL),
-            LinkSettings::default().with_lease_ms(Some(1_500)),
-            "no byte past its size is read"
-        );
         assert_eq!(
             refusal_code(LinkSettingsRefused::CrossingOutsideDomain {
                 crossing: CrossingLinks::KeepEach
@@ -2004,7 +1852,7 @@ mod tests {
     }
 
     /// A build without the times refuses a statement that names any one of them, and keeps the
-    /// earlier statement; a struct that states none of them is read as it was before them. Turned
+    /// earlier statement; a struct that states none of them is the CONTROL. Turned
     /// red by a time the refusal leaves out, which the link would be opened without.
     #[cfg(not(feature = "link-times"))]
     #[test]
@@ -2035,9 +1883,8 @@ mod tests {
         }
     }
 
-    /// The wait for room is read as stated, 0 as the session's, and a program built before it hands
-    /// a struct that ends at the crossing, which states none. Turned red by a member read off
-    /// another's bytes, a 0 read as a wait, or a byte read past the program's size.
+    /// The wait for room is read as stated, 0 as the session's. Turned red by a member read off
+    /// another's bytes, or a 0 read as a wait.
     #[cfg(feature = "link-times")]
     #[test]
     fn the_wait_for_room_is_read_and_zero_is_the_sessions() {
@@ -2051,14 +1898,6 @@ mod tests {
                 Some(150),
             ),
             (zext_link_settings_t::DEFAULT, None),
-            (
-                zext_link_settings_t {
-                    struct_size: core::mem::offset_of!(zext_link_settings_t, send_ms),
-                    send_ms: 9,
-                    ..zext_link_settings_t::DEFAULT
-                },
-                None,
-            ),
         ] {
             assert_eq!(state(&mut cfg, DIAL, &raw), Z_OK);
             assert_eq!(held(&cfg, DIAL), LinkSettings::default().with_send_ms(read));
@@ -2066,10 +1905,8 @@ mod tests {
     }
 
     /// The waits between the tries of an endpoint are read as stated: a longest of 0 holds every
-    /// wait at the first, none is the session's pace, a longest with no first is refused, and a
-    /// program built before them hands a struct that ends at the wait for room, which states none.
-    /// Turned red by a longest of 0 read as no bound, by one with no first taken, or by a byte read
-    /// past the program's size.
+    /// wait at the first, none is the session's pace, and a longest with no first is refused. Turned
+    /// red by a longest of 0 read as no bound, or by one with no first taken.
     #[cfg(feature = "link-times")]
     #[test]
     fn the_waits_between_tries_are_read_and_none_is_the_sessions() {
@@ -2095,21 +1932,13 @@ mod tests {
             ..zext_link_settings_t::DEFAULT
         };
         assert_eq!(state(&mut cfg, DIAL, &no_first), Z_EINVAL);
-        let earlier = zext_link_settings_t {
-            struct_size: core::mem::offset_of!(zext_link_settings_t, retry_ms),
-            retry_ms: 9,
-            ..zext_link_settings_t::DEFAULT
-        };
-        assert_eq!(state(&mut cfg, DIAL, &earlier), Z_OK);
-        assert_eq!(held(&cfg, DIAL), LinkSettings::default());
     }
 
     /// The bounds of the two exchanges, the open's wait for its first link and the group's
     /// keepalives are read each off its own bytes: 0 is the session's for each but the first open,
-    /// whose 0 is a wait for none once its flag states it; a wait with no flag, a flag other than
-    /// 0 or 1 and a reserved byte set are refused, and a program built before them states none.
-    /// Turned red by a member read off another's bytes, a first open of 0 read as none stated, or
-    /// a byte read past the program's size.
+    /// whose 0 is a wait for none once its flag states it; a wait with no flag and a flag other than
+    /// 0 or 1 are refused. Turned red by a member read off another's bytes, or a first open of 0 read
+    /// as none stated.
     #[cfg(feature = "link-times")]
     #[test]
     fn the_exchanges_first_open_and_group_keepalives_are_read_each_off_its_own() {
@@ -2149,17 +1978,6 @@ mod tests {
         ] {
             assert_eq!(state(&mut cfg, DIAL, &refused), Z_EINVAL, "{refused:?}");
         }
-        let reserved = zext_link_settings_t {
-            reserved_open: [0, 0, 1],
-            ..zext_link_settings_t::DEFAULT
-        };
-        assert_eq!(state(&mut cfg, DIAL, &reserved), ZEXT_ERR_UNSUPPORTED);
-        let earlier = zext_link_settings_t {
-            struct_size: core::mem::offset_of!(zext_link_settings_t, init_phase_ms),
-            ..raw
-        };
-        assert_eq!(state(&mut cfg, DIAL, &earlier), Z_OK);
-        assert_eq!(held(&cfg, DIAL), LinkSettings::default());
     }
 
     /// The cooperative engine opens what a statement states, so the open hands it the statements

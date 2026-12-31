@@ -55,6 +55,10 @@ pub struct zext_session_memory_t {
     pub struct_size: usize,
     /// The sum of the rows: the most the session holds when `bounded` is true.
     pub total_bytes: usize,
+    /// The bytes of `total_bytes` the session has committed: all of them but the rows of its tables
+    /// past the count its open guaranteed that it has not reached yet (`commit-rows`), and on Windows
+    /// the bytes of its keys that no key has reached. 0 when `bounded` is false.
+    pub committed_bytes: usize,
     /// How many rows `zext_session_get_memory_row` reports.
     pub rows: usize,
     /// True when every row and their sum are within the address space, so that `total_bytes` is
@@ -62,11 +66,8 @@ pub struct zext_session_memory_t {
     pub bounded: bool,
     /// True when, besides, the build refuses past every row's count and entry size.
     pub enforced: bool,
+    /// Zero.
     pub reserved: [u8; 6],
-    /// The bytes of `total_bytes` the session has committed: all of them but the rows of its tables
-    /// past the count its open guaranteed that it has not reached yet (`commit-rows`), and on Windows
-    /// the bytes of its keys that no key has reached. 0 when `bounded` is false.
-    pub committed_bytes: usize,
 }
 
 /// One part of what a session holds, as `zext_session_get_memory_row` reports it, into a struct the
@@ -215,11 +216,11 @@ const _: () = {
     assert!(W == 8 || W == 4);
     assert!(offset_of!(zext_session_memory_t, struct_size) == 0);
     assert!(offset_of!(zext_session_memory_t, total_bytes) == W);
-    assert!(offset_of!(zext_session_memory_t, rows) == 2 * W);
-    assert!(offset_of!(zext_session_memory_t, bounded) == 3 * W);
-    assert!(offset_of!(zext_session_memory_t, enforced) == 3 * W + 1);
-    assert!(offset_of!(zext_session_memory_t, reserved) == 3 * W + 2);
-    assert!(offset_of!(zext_session_memory_t, committed_bytes) == 3 * W + 8);
+    assert!(offset_of!(zext_session_memory_t, committed_bytes) == 2 * W);
+    assert!(offset_of!(zext_session_memory_t, rows) == 3 * W);
+    assert!(offset_of!(zext_session_memory_t, bounded) == 4 * W);
+    assert!(offset_of!(zext_session_memory_t, enforced) == 4 * W + 1);
+    assert!(offset_of!(zext_session_memory_t, reserved) == 4 * W + 2);
     assert!(size_of::<zext_session_memory_t>() == 4 * W + 8);
     assert!(offset_of!(zext_session_memory_row_t, struct_size) == 0);
     assert!(offset_of!(zext_session_memory_row_t, part) == W);

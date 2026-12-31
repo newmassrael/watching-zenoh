@@ -116,20 +116,14 @@ typedef struct zext_instance_keyer_options_t {
  * payload: the instance it is, or why it is none, and the drops it reports. */
 typedef struct zext_instance_key_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
+  size_t instance;  /* for _INDEXED */
+  uint64_t dropped; /* when reported, the drops since the last report */
+  uint32_t field;   /* for _ABSENT and _NOT_LISTED, in the description's order */
   zext_instance_key_status_t status;
   bool reported; /* this drop carries the report of the drops since the last
                     one */
   zext_instance_key_last_t last;
   uint8_t reserved;
-  uint32_t field;   /* for _ABSENT and _NOT_LISTED, in the description's order */
-  uint64_t dropped; /* when reported, the drops since the last report */
-  size_t instance;  /* for _INDEXED */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_tail; /* zero; the size a whole number of 8 bytes */
-#endif
 } zext_instance_key_t;
 
 /* How many samples a keyer dropped, by reason. */

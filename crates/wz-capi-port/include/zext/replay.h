@@ -37,10 +37,6 @@ typedef uint8_t zext_replay_dispatch_t;
 /* the queue gave up its oldest */
 #define ZEXT_REPLAY_DEFERRED_OVERWROTE ((zext_replay_dispatch_t)4)
 
-/* The one name the two types below had until revision
- * @abi-revision(constant-types), kept for the programs that write it. */
-typedef uint8_t zext_replay_phase_t;
-
 /* Where a publisher's cache stands (zext_replay_publisher_get_phase). */
 typedef uint8_t zext_replay_serving_phase_t;
 #define ZEXT_REPLAY_SERVING_IDLE ((zext_replay_serving_phase_t)0)
@@ -201,7 +197,7 @@ typedef struct zext_replay_publisher_counts_t {
   uint64_t periodic_replaced; /* periodic frames a link was to have so and has
                                  not: replaced by a later one, or so lost */
   uint64_t answers;
-  uint64_t answers_short; /* since revision @abi-revision(cut-answer): answers
+  uint64_t answers_short; /* answers
                              over with no final behind the whole of them: ended
                              by an error reply, or their link or the session
                              ended before the final left. Of a query past the
@@ -332,30 +328,24 @@ ZEXT_API bool ZEXT_CALL zext_internal_replay_publisher_check(
     const zext_owned_replay_publisher_t *this_);
 #endif /* ZEXT_FEATURE_REPLAY_CACHE */
 
-/* One sample handed to the program: 56 bytes on a 64-bit target, 44 on a 32-bit
+/* One sample handed to the program: 56 bytes on a 64-bit target, 40 on a 32-bit
  * one, with no padding. It, the frame and the verdict it points to are valid
  * only for the call; struct_size states the bytes the library filled (THE
  * STRUCTS A CALLBACK IS HANDED, at zext_declaration_event_t in routing.h), and
- * the verdict's own states the verdict's.
- * @abi-revision(replay-verdict-pointed-at) verdict is a pointer: it was the
- * struct itself, whose growth would move every member after it. */
+ * the verdict's own states the verdict's. */
 typedef struct zext_replay_sample_t {
   size_t struct_size;
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
   const uint8_t *frame;
   size_t len;
   const zext_e2e_verdict_t *verdict; /* never NULL; zero but its struct_size
                                         when judged is false */
+  uint8_t zid[16];              /* its zenoh id in the layout of z_id_t, zero
+                                   past zid_len */
+  uint8_t zid_len;              /* the replying publisher; 0 when live */
   bool from_replay;             /* a reply; false for a live sample */
   bool judged;                  /* false when stream is none the receiver
                                    has */
-  uint8_t zid_len;              /* the replying publisher; 0 when live */
-  uint8_t reserved;
-  uint8_t zid[16];              /* its zenoh id in the layout of z_id_t, zero
-                                   past zid_len */
-  uint32_t reserved_tail; /* zero */
+  uint8_t reserved[5];          /* zero */
 } zext_replay_sample_t;
 
 /* The options of a subscriber, read by zext_replay_subscriber_storage_size and
@@ -372,13 +362,13 @@ typedef struct zext_replay_subscriber_options_t {
   size_t max_in_flight; /* 0: no bound of its own; never above
                            QUERIER_MAX_PENDING_QUERIES (0: none) */
   size_t stream;    /* the receiver's stream (0 under sender keying) */
-  uint32_t progress_ms; /* 1 to 2147483647, no default */
-  uint32_t round_ms;    /* 1 to 2147483647, no default */
   const zext_loaned_time_base_t *time_base; /* held while the subscriber
                                               lives; NULL: the library's
                                               clock */
   const char *segment_profile; /* under segmented: the pieces' profile (JSON,
                                   BORROWED); not read otherwise */
+  uint32_t progress_ms; /* 1 to 2147483647, no default */
+  uint32_t round_ms;    /* 1 to 2147483647, no default */
 } zext_replay_subscriber_options_t;
 
 /* What a subscriber did with the replies and samples it was handed, written
@@ -398,10 +388,7 @@ typedef struct zext_replay_subscriber_counts_t {
   uint64_t abandoned; /* rounds: a deadline passed, the store of held samples
                          was full, or a query was answered with an error: the
                          sum of the four counts after it */
-  uint64_t abandoned_no_progress;  /* no reply came within progress_ms; since
-                                      revision
-                                      @abi-revision(replay-abandoned-by-cause),
-                                      as the three after it */
+  uint64_t abandoned_no_progress;  /* no reply came within progress_ms */
   uint64_t abandoned_round_time;   /* the round lasted round_ms, replies coming
                                       all the while. Of two deadlines passed
                                       the one that passed first is counted, and
@@ -413,9 +400,7 @@ typedef struct zext_replay_subscriber_counts_t {
                                       with an error */
   uint64_t frames_given_up; /* segmented: a piece never came */
   uint64_t unjoined_pieces; /* segmented: not a piece, bad CRC, no place */
-  uint64_t declarations_lost; /* since revision
-                                 @abi-revision(replay-declarations-lost):
-                                 declarations of the publishers' queryables
+  uint64_t declarations_lost; /* declarations of the publishers' queryables
                                  the watch lost (ZEXT_DECLARATION_LOST). The
                                  subscriber then reads what each peer holds from
                                  the start and asks a publisher it missed; until

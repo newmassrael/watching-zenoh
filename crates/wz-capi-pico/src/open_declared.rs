@@ -263,8 +263,8 @@ pub const ZEXT_CLOSE_WAIT_FOREVER: u32 = u32::MAX;
 
 /// What `zext_close` adds to `z_close`: the declarations, an array of `count` elements, whose
 /// entities are undeclared before the session is closed, and what a failed step and what is still
-/// pending do. Sized as [`zext_open_options_t`] is; a program sized before `on_failure` states
-/// neither member and has `z_close`'s behaviour.
+/// pending do. Sized as [`zext_open_options_t`] is; all-zero members are `z_close`'s
+/// behaviour.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct zext_close_options_t {
@@ -465,11 +465,10 @@ impl CloseWay {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are no declaration and the open
-// of `z_open`. The base is the struct before `start`, which a program compiled before it sized.
+// of `z_open`.
 crate::sized_in::sized_in!(unsafe zext_open_options_t, reserved: [reserved_start]);
 
-// SAFETY: as above; all-zero members past the base are `z_close`'s behaviour. The base is the
-// struct before `on_failure`, which a program compiled before it sized.
+// SAFETY: as above; all-zero members are `z_close`'s behaviour.
 crate::sized_in::sized_in!(unsafe zext_close_options_t, reserved: [reserved_timeout]);
 
 /// The defaults [`zext_open_options_default`] writes.
@@ -1259,10 +1258,9 @@ pub(crate) mod tests {
         zext_close(session, core::ptr::null(), &ext)
     }
 
-    /// The start member names when the links open, a program sized before it is read with the
-    /// open's one step, and a value no `ZEXT_OPEN_START_*` names is refused with `Z_EINVAL`, a
+    /// The start member names when the links open, 0 being the open's one step, and a value no `ZEXT_OPEN_START_*` names is refused with `Z_EINVAL`, a
     /// reserved byte set with `ZEXT_ERR_UNSUPPORTED`, before a session is made, the config consumed. Turned red by an unknown
-    /// value read as a start, or a base that takes in the new members.
+    /// value read as a start.
     #[test]
     fn a_start_is_named_by_its_member_and_an_unknown_one_is_refused() {
         let with = |start, reserved_start| zext_open_options_t {
@@ -1276,11 +1274,6 @@ pub(crate) mod tests {
         assert_eq!(
             with(ZEXT_OPEN_START_LATER, 1).starts_later(),
             Err(ZEXT_ERR_UNSUPPORTED)
-        );
-        assert_eq!(
-            crate::struct_bases::zext_open_options_t,
-            3 * core::mem::size_of::<usize>(),
-            "a program sized before the start member states none"
         );
         // SAFETY: every pointer is to a live value of this frame.
         unsafe {
@@ -1419,15 +1412,14 @@ pub(crate) mod tests {
         assert!(parts.takes_closure());
     }
 
-    /// The close's members name a way each, a program sized before them is read with `z_close`'s,
-    /// and a value no `ZEXT_CLOSE_*` names is `Z_EINVAL` before the session is read, a reserved
+    /// The close's members name a way each, 0 being `z_close`'s, and a value no `ZEXT_CLOSE_*` names is `Z_EINVAL` before the session is read, a reserved
     /// byte set `ZEXT_ERR_UNSUPPORTED`, and `Z_EINVAL` a deadline or the refusal for a kept query of a close that does not wait
     /// for the session's threads. The close that leaves the session closing is named in a build
     /// with `session-state` alone; one of a build without `close-keep-closing` answers that close
     /// with a deadline or the refusal for a kept query `ZEXT_ERR_UNSUPPORTED`. The CONTROL is a
     /// known way, which reaches the session and finds it null. Turned red by an unknown value read
-    /// as a way, a deadline taken where no close waits for it, a close with a deadline read as one
-    /// without, or a base that takes in the new members.
+    /// as a way, a deadline taken where no close waits for it, or a close with a deadline read as
+    /// one without.
     #[test]
     fn a_close_way_is_named_by_its_members_and_an_unknown_one_is_refused() {
         let with = |on_failure, pending| zext_close_options_t {
@@ -1450,11 +1442,6 @@ pub(crate) mod tests {
             #[cfg(feature = "close-keep-closing")]
             waits: None,
         };
-        assert_eq!(
-            crate::struct_bases::zext_close_options_t,
-            core::mem::size_of::<[usize; 3]>(),
-            "the struct a program compiled before the members"
-        );
         assert_eq!(
             way_of(&with(ZEXT_CLOSE_CONTINUE, ZEXT_CLOSE_PENDING_END)),
             Ok(way(OnFailure::Continue, false))

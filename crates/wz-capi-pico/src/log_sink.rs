@@ -82,19 +82,19 @@ const _: () = assert!(LOG_RECORDS_HELD >= 1, "the ring holds a record");
 pub struct zext_log_record_t {
     /// The bytes the library filled: a member added later lies past them.
     pub struct_size: usize,
+    /// The module that wrote it, NUL-terminated.
+    pub module: *const c_char,
+    /// The message, NUL-terminated.
+    pub message: *const c_char,
+    /// How many records the full ring dropped before this one: set on the record a delivery hands
+    /// on first when there were any, 0 on every other.
+    pub dropped: u32,
     /// `ZEXT_LOG_LEVEL_ERROR` to `ZEXT_LOG_LEVEL_TRACE`.
     pub level: zext_log_level_t,
     /// Whether the message was cut at the build's `LOG_MESSAGE_BYTES`.
     pub truncated: bool,
     /// Zero.
-    pub reserved: u16,
-    /// How many records the full ring dropped before this one: set on the record a delivery hands
-    /// on first when there were any, 0 on every other.
-    pub dropped: u32,
-    /// The module that wrote it, NUL-terminated.
-    pub module: *const c_char,
-    /// The message, NUL-terminated.
-    pub message: *const c_char,
+    pub reserved: [u8; 2],
 }
 
 /// The program's `write`: one record, valid for the call.
@@ -182,7 +182,7 @@ impl Body {
             struct_size: size_of::<zext_log_record_t>(),
             level: self.level,
             truncated: self.truncated,
-            reserved: 0,
+            reserved: [0; 2],
             dropped: 0,
             module: self.module.as_ptr().cast(),
             message: self.message.as_ptr().cast(),
@@ -381,7 +381,7 @@ fn hand_on_drops(sink: Held, dropped: u32) {
         struct_size: size_of::<zext_log_record_t>(),
         level: ZEXT_LOG_LEVEL_WARN,
         truncated: false,
-        reserved: 0,
+        reserved: [0; 2],
         dropped,
         module: DROPS_MODULE.as_ptr().cast(),
         message: message.as_ptr().cast(),
@@ -927,12 +927,12 @@ mod tests {
     fn the_record_and_the_sink_have_the_layout_the_header_declares() {
         use core::mem::offset_of;
         assert_eq!(offset_of!(zext_log_record_t, struct_size), 0);
-        assert_eq!(offset_of!(zext_log_record_t, level), 8);
-        assert_eq!(offset_of!(zext_log_record_t, truncated), 9);
-        assert_eq!(offset_of!(zext_log_record_t, reserved), 10);
-        assert_eq!(offset_of!(zext_log_record_t, dropped), 12);
-        assert_eq!(offset_of!(zext_log_record_t, module), 16);
-        assert_eq!(offset_of!(zext_log_record_t, message), 24);
+        assert_eq!(offset_of!(zext_log_record_t, module), 8);
+        assert_eq!(offset_of!(zext_log_record_t, message), 16);
+        assert_eq!(offset_of!(zext_log_record_t, dropped), 24);
+        assert_eq!(offset_of!(zext_log_record_t, level), 28);
+        assert_eq!(offset_of!(zext_log_record_t, truncated), 29);
+        assert_eq!(offset_of!(zext_log_record_t, reserved), 30);
         assert_eq!(size_of::<zext_log_record_t>(), 32);
         assert_eq!(offset_of!(zext_log_sink_t, struct_size), 0);
         assert_eq!(offset_of!(zext_log_sink_t, context), 8);

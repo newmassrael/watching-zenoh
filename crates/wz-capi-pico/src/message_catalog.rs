@@ -110,31 +110,32 @@ pub struct zext_message_entry_t {
     pub period_ms: u32,
     /// How many of its last frames a publisher keeps; 0 for no replay.
     pub replay_depth: u32,
+    /// How many senders a receiver binds its slots to; 0 for one stream.
+    pub senders: u32,
     /// How many periods a stream may miss; 0 when its reception is not supervised.
     pub supervision_factor: u16,
     /// The `ZEXT_MESSAGE_HAS_*` bits.
     pub has: zext_message_has_t,
-    /// How many senders a receiver binds its slots to; 0 for one stream.
-    pub senders: u32,
     /// Whether a supervised stream can be lost before its first reception.
     pub supervision_awaited: bool,
+    /// Zero.
     pub reserved: [u8; 3],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    const W: usize = size_of::<usize>();
-    assert!(offset_of!(zext_message_entry_t, key_expr) == W);
-    assert!(offset_of!(zext_message_entry_t, id) == 2 * W);
-    assert!(offset_of!(zext_message_entry_t, period_ms) == 2 * W + 4);
-    assert!(offset_of!(zext_message_entry_t, replay_depth) == 2 * W + 8);
-    assert!(offset_of!(zext_message_entry_t, supervision_factor) == 2 * W + 12);
-    assert!(offset_of!(zext_message_entry_t, has) == 2 * W + 14);
-    assert!(offset_of!(zext_message_entry_t, senders) == 2 * W + 16);
-    assert!(offset_of!(zext_message_entry_t, supervision_awaited) == 2 * W + 20);
-    assert!(offset_of!(zext_message_entry_t, reserved) == 2 * W + 21);
-    assert!(size_of::<zext_message_entry_t>() == 2 * W + 24);
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_message_entry_t, key_expr) == WORD);
+    assert!(offset_of!(zext_message_entry_t, id) == 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, period_ms) == 4 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, replay_depth) == 8 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, senders) == 12 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, supervision_factor) == 16 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, has) == 18 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, supervision_awaited) == 20 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, reserved) == 21 + 2 * WORD);
+    assert!(size_of::<zext_message_entry_t>() == 24 + 2 * WORD);
 };
 
 impl Default for zext_message_entry_t {

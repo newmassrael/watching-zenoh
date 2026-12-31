@@ -33,10 +33,6 @@ use crate::sized::Out;
 pub struct zext_encoding_parts_t {
     /// The size of the struct the program was compiled with; the bytes written, once written.
     pub struct_size: usize,
-    /// The encoding's id.
-    pub id: u16,
-    /// Zero, written so; with `id` it fills the word before `mime` on every target.
-    pub reserved: [u8; 6],
     /// The id's text in the library's table, static; null for an id the table does not name.
     pub mime: *const c_char,
     /// The bytes of `mime`; 0 when it is null.
@@ -55,22 +51,30 @@ pub struct zext_encoding_parts_t {
     pub text_schema: *const u8,
     /// The bytes of `text_schema`; 0 when it is null.
     pub text_schema_len: usize,
+    /// The encoding's id.
+    pub id: u16,
+    /// Zero.
+    pub reserved: [u8; 6],
 }
 
 // No byte the C struct leaves to padding, on a target of either word.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    // Stated whole for each word size: an offset added up is arithmetic the crate denies.
-    let wide = size_of::<usize>() == 8;
-    assert!(offset_of!(zext_encoding_parts_t, id) == if wide { 8 } else { 4 });
-    assert!(offset_of!(zext_encoding_parts_t, reserved) == if wide { 10 } else { 6 });
-    assert!(offset_of!(zext_encoding_parts_t, mime) == if wide { 16 } else { 12 });
-    assert!(offset_of!(zext_encoding_parts_t, text_mime) == if wide { 48 } else { 28 });
-    assert!(size_of::<zext_encoding_parts_t>() == if wide { 80 } else { 44 });
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_encoding_parts_t, mime) == WORD);
+    assert!(offset_of!(zext_encoding_parts_t, mime_len) == 2 * WORD);
+    assert!(offset_of!(zext_encoding_parts_t, schema) == 3 * WORD);
+    assert!(offset_of!(zext_encoding_parts_t, schema_len) == 4 * WORD);
+    assert!(offset_of!(zext_encoding_parts_t, text_mime) == 5 * WORD);
+    assert!(offset_of!(zext_encoding_parts_t, text_mime_len) == 6 * WORD);
+    assert!(offset_of!(zext_encoding_parts_t, text_schema) == 7 * WORD);
+    assert!(offset_of!(zext_encoding_parts_t, text_schema_len) == 8 * WORD);
+    assert!(offset_of!(zext_encoding_parts_t, id) == 9 * WORD);
+    assert!(offset_of!(zext_encoding_parts_t, reserved) == 2 + 9 * WORD);
+    assert!(size_of::<zext_encoding_parts_t>() == 8 + 9 * WORD);
 };
 
-// SAFETY: `#[repr(C)]`, `struct_size` first; the struct took its size when it was made, and the text
-// members were added past it.
+// SAFETY: `#[repr(C)]`, `struct_size` first.
 crate::sized::sized_out!(unsafe zext_encoding_parts_t);
 
 /// A run of bytes as the door writes it: its start and length, null and 0 when empty.
@@ -538,25 +542,6 @@ mod tests {
         }
         assert_eq!(text(out.text_mime, out.text_mime_len), b"zenoh/bytes");
         assert!(out.text_schema.is_null());
-    }
-
-    /// A program built before the text members hands a struct that ends at `schema_len`, and is
-    /// written no further. Turned red by a base that counts the text members.
-    #[test]
-    fn a_struct_that_ends_at_the_schema_is_written_no_further() {
-        let mut out = empty();
-        out.struct_size = core::mem::offset_of!(zext_encoding_parts_t, text_mime);
-        // SAFETY: a null encoding and a live local of more bytes than its size.
-        unsafe {
-            assert_eq!(zext_encoding_get_parts(core::ptr::null(), &mut out), Z_OK);
-        }
-        assert_eq!(
-            out.struct_size,
-            core::mem::offset_of!(zext_encoding_parts_t, text_mime)
-        );
-        assert_eq!(text(out.mime, out.mime_len), b"zenoh/bytes");
-        assert!(out.text_mime.is_null());
-        assert_eq!((out.text_mime_len, out.text_schema_len), (0xA5, 0xA5));
     }
 
     /// A struct a byte short of its base is refused untouched. Turned red by a door that writes

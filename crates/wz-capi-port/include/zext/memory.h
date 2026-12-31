@@ -87,18 +87,14 @@ extern "C" {
  * Since revision @abi-revision(pooled-cancellation-tokens): the cancellation
  * tokens (z_cancellation_token_new) lie in a pool of their own,
  * cancellation_tokens slots for all sessions together, each held from its new
- * until its last handle and the last get it was handed to let go. A program
- * whose struct_size ends before cancellation_tokens holds one for each get its
- * sessions hold pending (gets and liveliness_gets as they are read); the
- * build's pools hold HELD_SESSIONS times MAX_PENDING_QUERIES. The pool has no number of
+ * until its last handle and the last get it was handed to let go. The build's
+ * pools hold HELD_SESSIONS times MAX_PENDING_QUERIES. The pool has no number of
  * zext_object_pool_get_kind: its size class reports it.
  *
- * THE SIZE. The counts are a sized struct (SIZED STRUCTS, in zext.h): a
- * program compiled before a count was added states it as 0, its limit's
- * bound, and a struct_size short of the end of encodings, the counts every
- * program states, is refused with Z_EINVAL, and a longer struct with a byte
- * set past this library's with ZEXT_ERR_UNSUPPORTED, by every function that
- * reads counts, which then sizes and reserves nothing.
+ * THE SIZE. The counts are a sized struct (SIZED STRUCTS, in zext.h): every
+ * function that reads them refuses a struct_size short of the struct with
+ * Z_EINVAL, and a longer struct with a byte set past this library's with
+ * ZEXT_ERR_UNSUPPORTED, and then sizes and reserves nothing.
  *
  * RESERVING. With nothing reserved, the first object the program makes
  * reserves the build's pools: HELD_SESSIONS sessions, each with the entities
@@ -168,7 +164,6 @@ typedef struct zext_object_pool_counts_t {
   size_t queriers; /* as subscribers */
   size_t keyexprs; /* accepted, any value, and has no effect */
   size_t encodings;
-  /* Read only when struct_size holds them, 0 otherwise (THE SIZE). */
   size_t gets;
   size_t liveliness_gets; /* added to gets (THE COUNTS) */
   size_t matching_listeners; /* as subscribers */
@@ -197,8 +192,6 @@ typedef struct zext_object_pool_class_t {
   size_t high_water;
   size_t refused;
   size_t bytes;
-  /* Written only when struct_size holds it (THE SIZE). Since revision
-   * @abi-revision(commit-rows). */
   size_t committed_bytes; /* of bytes, the ones committed */
 } zext_object_pool_class_t;
 
@@ -340,29 +333,30 @@ typedef uint8_t zext_channel_full_t;
 
 /* Read under SIZED STRUCTS, and written by zext_channel_options_default:
  * zero it and set struct_size before asking for the defaults. 40 bytes on a
- * 64-bit target, 24 on a 32-bit one; one sized before max_bytes has no bound
- * in bytes, and one sized before element_bytes the largest element. */
+ * 64-bit target, 24 on a 32-bit one. */
 typedef struct zext_channel_options_t {
   size_t struct_size;       /* sizeof this struct, set by the program */
   size_t capacity;          /* elements held at once, at least 1; the
                                largest payloads held at once, as many as
                                the payload memory admits */
-  zext_channel_full_t full; /* ZEXT_CHANNEL_FULL_REFUSE */
-  uint8_t reserved[7];      /* zero */
   size_t max_bytes;         /* payload bytes held at once; 0, no bound */
   size_t element_bytes;     /* the most bytes one element's copy holds: its
                                key, payload, attachment, encoding schema and
                                source id; 0, the largest a session delivers */
+  zext_channel_full_t full; /* ZEXT_CHANNEL_FULL_REFUSE */
+  uint8_t reserved[7];      /* zero */
 } zext_channel_options_t;
 
 /* Written by get_counts under SIZED STRUCTS. struct_size is followed by size_t
- * members, so the first uint64_t lies on 8 bytes on every target and no
- * reserved_size is held. One sized before held_bytes is written as before. */
+ * members, an even number of words, so the first uint64_t lies on 8 bytes on
+ * every target and no reserved_size is held. */
 typedef struct zext_channel_counts_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t capacity;
   size_t held;        /* elements held now */
   size_t most_held;   /* the most held at once */
+  size_t held_bytes;   /* payload bytes held now */
+  size_t most_held_bytes; /* the most payload bytes held at once */
   uint64_t taken;     /* elements the callback put in */
   uint64_t refused;   /* refused for want of a place, a slot, max_bytes or
                          element_bytes */
@@ -370,8 +364,6 @@ typedef struct zext_channel_counts_t {
   uint64_t not_kept;  /* lost because their copy found no room */
   bool closed;        /* the callback has been dropped */
   uint8_t reserved[7]; /* zero */
-  size_t held_bytes;   /* payload bytes held now */
-  size_t most_held_bytes; /* the most payload bytes held at once */
 } zext_channel_counts_t;
 
 /* The handles of the channels of each element kind. */
@@ -563,11 +555,7 @@ typedef struct zext_object_pool_kind_t {
   size_t high_water;
   size_t refused;
   size_t bytes;
-  /* Written only when struct_size holds it (THE SIZE). Since revision
-   * @abi-revision(commit-rows). */
   size_t committed_bytes; /* of bytes, the ones committed */
-  /* Written only when struct_size holds it (THE SIZE). Since revision
-   * @abi-revision(payload-arena-bytes). */
   size_t largest_free_bytes; /* the payload arena's largest free block; 0
                               * for every other kind */
 } zext_object_pool_kind_t;
@@ -779,14 +767,12 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
 typedef struct zext_session_memory_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t total_bytes; /* the sum of the rows; 0 when bounded is false */
+  size_t committed_bytes; /* of total_bytes, the ones committed */
   size_t rows;        /* rows zext_session_get_memory_row reports */
   bool bounded;       /* true when every row is: total_bytes is then the
                          most */
   bool enforced;      /* true when the build refuses past every row as well */
   uint8_t reserved[6]; /* zero */
-  /* Written only when struct_size holds it (THE SIZE). Since revision
-   * @abi-revision(commit-rows). */
-  size_t committed_bytes; /* of total_bytes, the ones committed */
 } zext_session_memory_t;
 
 /* One row of that report, written by zext_session_get_memory_row: what holds
@@ -927,8 +913,7 @@ typedef struct zext_history_storage_t {
 
 /* What zext_declare_advanced_publisher adds to ze_declare_advanced_publisher,
  * sized by the program (SIZED STRUCTS, in zext.h); written by
- * zext_advanced_publisher_options_default. A program built before
- * link_history_ms ends its struct where it begins, and gates no link. */
+ * zext_advanced_publisher_options_default. */
 typedef struct zext_advanced_publisher_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   zext_history_storage_t storage; /* bytes NULL: the session's cache memory */
@@ -938,24 +923,20 @@ typedef struct zext_advanced_publisher_options_t {
                                that came over it, or this many ms have
                                passed (link-history-gate), a link to the
                                same node that stands already taking each
-                               of them; 0: no link is gated. Since
-                               revision
-                               @abi-revision(publisher-link-history). */
-  uint8_t reserved_link_history[4]; /* zero */
+                               of them; 0: no link is gated */
+  uint8_t reserved[4]; /* zero */
 } zext_advanced_publisher_options_t;
 
 /* What zext_declare_advanced_subscriber adds to
- * ze_declare_advanced_subscriber, sized as the publisher's. A program built
- * before link_history ends its struct where it begins, and gates no link. */
+ * ze_declare_advanced_subscriber, sized as the publisher's. */
 typedef struct zext_advanced_subscriber_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   zext_history_storage_t storage; /* bytes NULL: the library's span */
   bool link_history; /* true: each link that comes up after the declaration
                         has the history of its far node asked of that node
                         alone, and its live samples are held until that
-                        history is in (link-history-gate). Since revision
-                        @abi-revision(subscriber-link-history). */
-  uint8_t reserved_link_history[7]; /* zero */
+                        history is in (link-history-gate) */
+  uint8_t reserved[7]; /* zero */
 } zext_advanced_subscriber_options_t;
 
 /* What an advanced subscriber lost that no miss listener was told of yet, as
@@ -969,9 +950,7 @@ typedef struct zext_advanced_subscriber_losses_t {
                             was declared, and of holes no miss listener was
                             told of yet, and one for each history that came
                             short with nothing to tell how many it left out;
-                            saturates. The holes since revision
-                            @abi-revision(history-kept-beside-live), the
-                            histories since @abi-revision(history-past-its-time). */
+                            saturates */
 } zext_advanced_subscriber_losses_t;
 
 #if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \

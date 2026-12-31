@@ -233,19 +233,16 @@ typedef struct zext_transfer_event_t {
   size_t struct_size; /* the bytes the library filled (THE STRUCTS A
                          CALLBACK IS HANDED, at zext_declaration_event_t in
                          routing.h) */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
-  uint64_t transfer; /* its number */
   size_t stream;     /* the stream it was joined in */
-  zext_transfer_ending_t ending; /* ZEXT_TRANSFER_ENDING_NONE for a
-                                    completed transfer */
-  uint8_t reserved[sizeof(size_t) - 1]; /* zero; message at one word */
   const uint8_t *message; /* the joined message when it completed; NULL when
                              it was let go */
   size_t received;   /* the bytes it had received: the whole when it
                         completed */
+  uint64_t transfer; /* its number */
   uint64_t total;    /* the message's whole length */
+  zext_transfer_ending_t ending; /* ZEXT_TRANSFER_ENDING_NONE for a
+                                    completed transfer */
+  uint8_t reserved[7]; /* zero */
 } zext_transfer_event_t;
 
 #if defined(ZEXT_FEATURE_TRANSFER_RECEIVER) && ZEXT_FEATURE_TRANSFER_RECEIVER == 1

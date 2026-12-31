@@ -41,8 +41,7 @@ const SETTINGS_KNOWN: u32 = ZEXT_ENTITY_SETTINGS_COMPLETE | ZEXT_ENTITY_SETTINGS
 /// read them, in a struct the program sized (`crate::sized`, `crate::sized_in`). The members are
 /// bytes, as wide on every target, since a byte of a program's `bool` that is neither 0 nor 1 is no
 /// Rust `bool` and zenoh-pico's `z_locality_t` is as wide as the target's enums. `reserved` is
-/// zero; it keeps the struct free of padding on every target, so a member a later library adds
-/// lies past the bytes of this one.
+/// zero, and keeps the struct free of padding on every target.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct zext_entity_settings_t {

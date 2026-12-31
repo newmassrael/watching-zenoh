@@ -185,7 +185,7 @@ impl World {
 
     /// How many links of `node`'s session are up, read off a step of its own, which waits for
     /// nothing and moves no time.
-    pub(crate) fn faces_up(&self, node: &Node) -> u16 {
+    pub(crate) fn faces_up(&self, node: &Node) -> u32 {
         let mut report = zext_session_step_report_t::default();
         // SAFETY: a session of the world's, on its drive thread, and a report of this frame.
         let step = unsafe { zext_session_step(z_session_loan(&**node), 0, &mut report) };

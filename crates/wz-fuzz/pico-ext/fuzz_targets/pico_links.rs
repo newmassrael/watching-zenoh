@@ -41,8 +41,8 @@
 //! and one that names none or one past 63 is refused with `out` untouched; a set that names no
 //! slot states none; an entity declared on a set reads that set back, and one declared on none
 //! reads none; every answer is one the door's header states for that call and what has become of
-//! the session, judged in one table (`wz_fuzz_pico_ext::contract`); a struct short of
-//! its first version is refused with nothing written; a write filter's links are the one link the
+//! the session, judged in one table (`wz_fuzz_pico_ext::contract`); a struct a byte
+//! short is refused with nothing written; a write filter's links are the one link the
 //! session dials; a table with a set of no slot is refused; a link event's
 //! cause is a kind the header names, unstated for a link that came, and a copy of the
 //! event reads the same cause; a listener's `drop(context)` runs once; a get's closure is dropped
@@ -244,9 +244,8 @@ macro_rules! declared_on {
     }};
 }
 
-/// Options of a write made by its default door in `$slot`, stating a retry, cut short of their
-/// first version when the input says so, which ends where `targets` begins (a program built before
-/// it hands a shorter struct, which is taken); null for no options. Expanded as [`declared_on`] is.
+/// Options of a write made by its default door in `$slot`, stating a retry, cut a byte
+/// short of their struct when the input says so; null for no options. Expanded as [`declared_on`] is.
 macro_rules! with_retry {
     ($retry:expr, $ty:ty, $default:path, $slot:expr) => {{
         match $retry {
@@ -257,7 +256,7 @@ macro_rules! with_retry {
                 $default(slot);
                 slot.retry = retry;
                 if cut {
-                    slot.struct_size = core::mem::offset_of!($ty, targets) - 1;
+                    slot.struct_size -= 1;
                 }
                 slot as *const $ty
             }
@@ -774,7 +773,7 @@ impl<K: Kind> Channel<K> {
         }
         let cut = shape & 0x10 != 0;
         if cut {
-            options.struct_size = core::mem::offset_of!(zext_channel_options_t, max_bytes) - 1;
+            options.struct_size -= 1;
         }
         let refused = cut || options.capacity == 0 || options.full > ZEXT_CHANNEL_FULL_DROP_OLDEST;
         let mut bytes = usize::MAX;
@@ -1143,8 +1142,8 @@ fn write_or_get(far: &FarEnd, gets: &mut Vec<Get>, a: &mut Reader) {
     gets.push(Get { asked, channel });
 }
 
-/// The retry the next bytes state, and whether the options it is stated in are cut short of their
-/// first version; none for no options at all.
+/// The retry the next bytes state, and whether the options it is stated in are cut a byte short;
+/// none for no options at all.
 fn retry(a: &mut Reader) -> Option<(zext_retry_t, bool)> {
     let shape = a.u8();
     if shape.is_multiple_of(3) {
@@ -1487,7 +1486,7 @@ fn sized(
 
 /// Storage for a history of the shape the next bytes state, sized by `size_of`: the bytes, the
 /// storage, the samples it was sized for, whether a door must refuse it with `Z_EINVAL`, and
-/// whether the options it is lent in are cut short of their first version, so the size rule
+/// whether the options it is lent in are cut a byte short, so the size rule
 /// refuses them unread and the bytes are not released.
 fn lend(
     a: &mut Reader,
@@ -1659,9 +1658,7 @@ fn history(far: &FarEnd, history: &mut History, a: &mut Reader) {
                 ..zext_advanced_publisher_options_t::DEFAULT
             };
             if cut {
-                // The first version ends where the member a program built before it lacks begins.
-                ext.struct_size =
-                    core::mem::offset_of!(zext_advanced_publisher_options_t, link_history_ms) - 1;
+                ext.struct_size -= 1;
             }
             let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
             // SAFETY: writable options.
@@ -1733,9 +1730,7 @@ fn history(far: &FarEnd, history: &mut History, a: &mut Reader) {
                 ..zext_advanced_subscriber_options_t::DEFAULT
             };
             if cut {
-                // As the publisher's options.
-                ext.struct_size =
-                    core::mem::offset_of!(zext_advanced_subscriber_options_t, link_history) - 1;
+                ext.struct_size -= 1;
             }
             let mut options: ze_advanced_subscriber_options_t = unsafe { core::mem::zeroed() };
             // SAFETY: writable options.

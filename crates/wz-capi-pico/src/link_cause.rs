@@ -36,37 +36,34 @@ use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
 pub struct zext_link_cause_t {
     /// The bytes of the struct the program was compiled with.
     pub struct_size: usize,
-    /// A `ZEXT_LINK_CAUSE_*` kind.
-    pub kind: zext_link_cause_kind_t,
-    /// Zero.
-    pub reserved: [u8; 3],
     /// The stack's own number (`errno`, a Winsock code, the program's own); 0 for none.
     pub native: i32,
+    /// A `ZEXT_LINK_CAUSE_*` kind.
+    pub kind: zext_cause_kind_t,
+    /// Zero.
+    pub reserved: [u8; 3],
 }
 
 /// Why something failed, by its kind: `ZEXT_LINK_CAUSE_*` of a link or an endpoint, `ZEXT_CAUSE_*` of
 /// a call.
 pub type zext_cause_kind_t = u8;
-/// The name the kind of a link's cause had first.
-pub type zext_link_cause_kind_t = zext_cause_kind_t;
 /// No cause told.
-pub const ZEXT_LINK_CAUSE_UNSTATED: zext_link_cause_kind_t = LinkCauseKind::Unstated as u8;
+pub const ZEXT_LINK_CAUSE_UNSTATED: zext_cause_kind_t = LinkCauseKind::Unstated as u8;
 /// The far end refused the connection.
-pub const ZEXT_LINK_CAUSE_REFUSED: zext_link_cause_kind_t = LinkCauseKind::Refused as u8;
+pub const ZEXT_LINK_CAUSE_REFUSED: zext_cause_kind_t = LinkCauseKind::Refused as u8;
 /// The connection was reset or aborted.
-pub const ZEXT_LINK_CAUSE_RESET: zext_link_cause_kind_t = LinkCauseKind::Reset as u8;
+pub const ZEXT_LINK_CAUSE_RESET: zext_cause_kind_t = LinkCauseKind::Reset as u8;
 /// The link timed out.
-pub const ZEXT_LINK_CAUSE_TIMEOUT: zext_link_cause_kind_t = LinkCauseKind::Timeout as u8;
+pub const ZEXT_LINK_CAUSE_TIMEOUT: zext_cause_kind_t = LinkCauseKind::Timeout as u8;
 /// The network or the host was not reachable.
-pub const ZEXT_LINK_CAUSE_UNREACHABLE: zext_link_cause_kind_t = LinkCauseKind::Unreachable as u8;
+pub const ZEXT_LINK_CAUSE_UNREACHABLE: zext_cause_kind_t = LinkCauseKind::Unreachable as u8;
 /// The peer ended the link in order.
-pub const ZEXT_LINK_CAUSE_CLOSED_BY_PEER: zext_link_cause_kind_t =
-    LinkCauseKind::ClosedByPeer as u8;
+pub const ZEXT_LINK_CAUSE_CLOSED_BY_PEER: zext_cause_kind_t = LinkCauseKind::ClosedByPeer as u8;
 /// The session ended the link to tell its peer its declarations again, over the next link: a
 /// change of them the link had no room for was made by a sender that could not wait for it.
-pub const ZEXT_LINK_CAUSE_RESYNC: zext_link_cause_kind_t = LinkCauseKind::Resync as u8;
+pub const ZEXT_LINK_CAUSE_RESYNC: zext_cause_kind_t = LinkCauseKind::Resync as u8;
 /// The session closed the link in order, or gave up waiting for that close to end.
-pub const ZEXT_LINK_CAUSE_CLOSED_HERE: zext_link_cause_kind_t = LinkCauseKind::ClosedHere as u8;
+pub const ZEXT_LINK_CAUSE_CLOSED_HERE: zext_cause_kind_t = LinkCauseKind::ClosedHere as u8;
 /// A transport the program supplies said it wrote more bytes than the place it was lent holds, or
 /// sent more than it was offered: this side ended the link.
 pub const ZEXT_LINK_CAUSE_OVERREAD: zext_cause_kind_t = LinkCauseKind::Overread as u8;
@@ -141,7 +138,7 @@ pub const ZEXT_CAUSE_FILE: zext_cause_kind_t = LinkCauseKind::File as u8;
 #[cfg(feature = "call-cause")]
 pub const ZEXT_CAUSE_SHORT_STORAGE: zext_cause_kind_t = LinkCauseKind::ShortStorage as u8;
 /// Another failure; its number says which.
-pub const ZEXT_LINK_CAUSE_OTHER: zext_link_cause_kind_t = LinkCauseKind::Other as u8;
+pub const ZEXT_LINK_CAUSE_OTHER: zext_cause_kind_t = LinkCauseKind::Other as u8;
 
 impl zext_link_cause_t {
     /// `cause` in a struct of this build's size.
@@ -436,15 +433,16 @@ mod tests {
     use super::*;
     use wz_session_core::link::LinkCauseKind;
 
-    /// The struct is laid out as the header states it: the size, the kind, three reserved bytes,
-    /// the number; an owned event is one word, its moved form the same word. Turned red by a
+    /// The struct is laid out as the header states it: the size, the number, the kind and three
+    /// reserved bytes; an owned event is one word, its moved form the same word. Turned red by a
     /// field moved on one side alone.
     #[test]
     fn the_structs_are_laid_out_as_the_header_states() {
         let word = core::mem::size_of::<usize>();
         assert_eq!(core::mem::offset_of!(zext_link_cause_t, struct_size), 0);
-        assert_eq!(core::mem::offset_of!(zext_link_cause_t, kind), word);
-        assert_eq!(core::mem::offset_of!(zext_link_cause_t, native), word + 4);
+        assert_eq!(core::mem::offset_of!(zext_link_cause_t, native), word);
+        assert_eq!(core::mem::offset_of!(zext_link_cause_t, kind), word + 4);
+        assert_eq!(core::mem::offset_of!(zext_link_cause_t, reserved), word + 5);
         assert_eq!(core::mem::size_of::<zext_link_cause_t>(), word + 8);
         assert_eq!(
             core::mem::size_of::<zext_owned_link_event_with_cause_t>(),

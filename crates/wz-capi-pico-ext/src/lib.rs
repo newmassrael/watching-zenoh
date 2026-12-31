@@ -132,7 +132,10 @@ pub use core_view::pubsub;
 pub use core_view::stream_supervision;
 #[cfg(feature = "time-base")]
 pub use core_view::time_base;
-#[cfg(all(feature = "transfer-endpoint", not(feature = "replay-cache")))]
+#[cfg(all(
+    any(feature = "transfer-endpoint", feature = "transfer-sender"),
+    not(feature = "replay-cache")
+))]
 pub use core_view::zid;
 // The core's doors a transfer endpoint's binding to a session calls, where the build has them.
 #[cfg(all(
@@ -165,14 +168,19 @@ pub use core_view::{abi, bytes, ext_interface, keyexpr, session};
     feature = "connectivity"
 ))]
 pub use core_view::{connectivity, link_peer};
-// The report of a put's links the binding reads: the core's file, types and constants alone, so
-// both libraries lay out one report. The words the binding does not name are the core's program's.
-#[cfg(all(
-    feature = "transfer-endpoint",
-    feature = "publication-fallback",
-    feature = "face-send-places",
-    feature = "link-peer",
-    feature = "connectivity"
+// The report of a write's links, which the write's options name and the binding reads: the core's
+// file, types and constants alone, so both libraries lay out one report. The words the doors do not
+// name are the core's program's.
+#[cfg(any(
+    feature = "replay-cache",
+    feature = "transfer-sender",
+    all(
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer",
+        feature = "connectivity"
+    )
 ))]
 #[allow(dead_code)]
 #[path = "../../wz-capi-pico/src/link_report/shape.rs"]

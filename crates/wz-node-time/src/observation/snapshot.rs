@@ -50,6 +50,10 @@ pub struct SourceReading {
     /// Zero, and no bytes on a 64-bit target: the rest of the struct lies where it does on every
     /// target.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// Bytes on the heap in use now.
+    pub heap_in_use: u64,
+    /// The most bytes there have been in use.
+    pub heap_high_water: u64,
     /// Which of the readings the source answers.
     pub available: u16,
     /// How much of the time the CPU was busy since the last reading, in thousandths.
@@ -58,10 +62,6 @@ pub struct SourceReading {
     pub tasks: u16,
     /// Zero.
     pub reserved: u16,
-    /// Bytes on the heap in use now.
-    pub heap_in_use: u64,
-    /// The most bytes there have been in use.
-    pub heap_high_water: u64,
 }
 
 impl Default for SourceReading {

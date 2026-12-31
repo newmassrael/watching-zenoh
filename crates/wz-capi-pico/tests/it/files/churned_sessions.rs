@@ -233,7 +233,7 @@ fn sessions_that_stay_and_sessions_that_come_and_go_are_all_taken() {
         }
 
         world.until("the listener to hold the sessions that stay alone", || {
-            usize::from(world.faces_up(&listener)) == STABLE
+            world.faces_up(&listener) as usize == STABLE
         });
         for (at, node) in stable.iter().enumerate() {
             assert_eq!(

@@ -83,9 +83,9 @@ typedef struct zext_message_entry_t {
   uint32_t id;
   uint32_t period_ms;     /* 0 for an event message */
   uint32_t replay_depth;  /* 0 for no replay */
+  uint32_t senders;       /* how many senders its receivers bind slots to */
   uint16_t supervision_factor; /* 0 when its reception is not supervised */
   zext_message_has_t has; /* ZEXT_MESSAGE_HAS_* */
-  uint32_t senders;       /* how many senders its receivers bind slots to */
   bool supervision_awaited; /* whether a stream can be lost before its
                                first reception */
   uint8_t reserved[3];

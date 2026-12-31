@@ -78,12 +78,6 @@ pub struct zext_task_attributes_t {
     pub affinity: u64,
     /// The thread's level under `policy`, read where `priority_stated` is 1.
     pub priority: i32,
-    /// The policy `priority` is of (`ZEXT_TASK_POLICY_*`).
-    pub policy: zext_task_policy_t,
-    /// 1: the thread runs at `priority` under `policy`; 0: at its maker's.
-    pub priority_stated: u8,
-    /// Zero.
-    pub reserved: [u8; 2],
     /// The milliseconds a start of the read task waits for each thread it makes to begin, 0 for
     /// no deadline; the read task's alone, and a build with `task-deadlines`'s.
     pub start_ms: u32,
@@ -93,10 +87,16 @@ pub struct zext_task_attributes_t {
     /// The name each thread of the task is given, NUL-ended: at most 15 bytes of printable ASCII,
     /// empty for the name the library gives it.
     pub name: [c_char; ZEXT_TASK_NAME_BYTES],
+    /// The policy `priority` is of (`ZEXT_TASK_POLICY_*`).
+    pub policy: zext_task_policy_t,
+    /// 1: the thread runs at `priority` under `policy`; 0: at its maker's.
+    pub priority_stated: u8,
+    /// Zero.
+    pub reserved: [u8; 2],
 }
 
 // SAFETY: `#[repr(C)]`, its first field `struct_size`, and all-zero bytes the host's default for
-// every member. A program built before `name` sizes the struct to it, and states no name.
+// every member.
 crate::sized_in::sized_in!(unsafe zext_task_attributes_t, reserved: [reserved_size, reserved]);
 
 /// The name `raw` holds, or `Z_EINVAL` for one with no NUL in its room or holding a byte that is
@@ -284,19 +284,19 @@ mod tests {
         assert_eq!(offset_of!(zext_task_attributes_t, stack_bytes), 8);
         assert_eq!(offset_of!(zext_task_attributes_t, affinity), 16);
         assert_eq!(offset_of!(zext_task_attributes_t, priority), 24);
-        assert_eq!(offset_of!(zext_task_attributes_t, policy), 28);
-        assert_eq!(offset_of!(zext_task_attributes_t, priority_stated), 29);
-        assert_eq!(offset_of!(zext_task_attributes_t, start_ms), 32);
-        assert_eq!(offset_of!(zext_task_attributes_t, stop_ms), 36);
-        assert_eq!(offset_of!(zext_task_attributes_t, name), 40);
+        assert_eq!(offset_of!(zext_task_attributes_t, start_ms), 28);
+        assert_eq!(offset_of!(zext_task_attributes_t, stop_ms), 32);
+        assert_eq!(offset_of!(zext_task_attributes_t, name), 36);
+        assert_eq!(offset_of!(zext_task_attributes_t, policy), 52);
+        assert_eq!(offset_of!(zext_task_attributes_t, priority_stated), 53);
+        assert_eq!(offset_of!(zext_task_attributes_t, reserved), 54);
         assert_eq!(size_of::<zext_task_attributes_t>(), 56);
     }
 
-    /// A program built before the name sizes the struct to it and is read with no name; the base
-    /// is that size, so it is not refused as short. Turned red by a base moved past `stop_ms`.
+    /// The struct is read under the size rule: one short of the base is refused, and one of its
+    /// size or longer is read with every member it states. Turned red by a base past the struct.
     #[test]
-    fn a_struct_without_the_name_is_read_with_none() {
-        assert_eq!(crate::struct_bases::zext_task_attributes_t, 40);
+    fn the_attributes_keep_the_size_rule() {
         let stated = zext_task_attributes_t {
             affinity: 0b1,
             name: name_room(b"wz-read"),
@@ -304,19 +304,17 @@ mod tests {
         };
         crate::sized_in::the_size_rule_holds::<zext_task_attributes_t>(&stated, Z_OK, |at| {
             // SAFETY: the rule hands a struct of its `struct_size` readable bytes.
-            let read = unsafe { crate::sized_in::read_in(at) }
-                .and_then(|raw| Ok((attributes_of(&raw)?.name, raw.struct_size)));
-            let (name, bytes) = match read {
-                Ok(read) => read,
-                Err(code) => return code,
-            };
-            let expected = if bytes >= core::mem::size_of::<zext_task_attributes_t>() {
-                ThreadName::new(b"wz-read").expect("printable and short")
-            } else {
-                ThreadName::NONE
-            };
-            assert_eq!(name, expected, "a struct of {bytes} bytes");
-            Z_OK
+            let read = unsafe { crate::sized_in::read_in(at) }.and_then(|raw| attributes_of(&raw));
+            match read {
+                Ok(read) => {
+                    assert_eq!(
+                        read.name,
+                        ThreadName::new(b"wz-read").expect("printable and short")
+                    );
+                    Z_OK
+                }
+                Err(code) => code,
+            }
         });
     }
 

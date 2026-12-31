@@ -111,7 +111,7 @@ timed out or was unreachable, and the stack's own error number, never reach the 
 **The cause.**
 
 ```c
-typedef uint8_t zext_link_cause_kind_t;
+typedef uint8_t zext_cause_kind_t;
 #define ZEXT_LINK_CAUSE_UNSTATED 0
 #define ZEXT_LINK_CAUSE_REFUSED 1
 #define ZEXT_LINK_CAUSE_RESET 2
@@ -122,8 +122,9 @@ typedef uint8_t zext_link_cause_kind_t;
 
 typedef struct zext_link_cause_t {
   size_t struct_size;          /* section 1 */
-  zext_link_cause_kind_t kind;
-  int32_t native_code;         /* the stack's own number (errno, a WSA code, ...); 0 if none */
+  int32_t native;              /* the stack's own number (errno, a WSA code, ...); 0 if none */
+  zext_cause_kind_t kind;
+  uint8_t reserved[3];         /* zero */
 } zext_link_cause_t;
 ```
 

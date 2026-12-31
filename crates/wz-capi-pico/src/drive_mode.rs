@@ -1422,12 +1422,11 @@ mod world_tests {
                 reserved_size: [0; 8 - core::mem::size_of::<usize>()],
                 receive,
                 lease_apart,
-                reserved: [0; 6],
+                reserved: [0; 5],
                 dispatch_bytes: 0,
                 dispatch_events: 0,
                 dispatch_callbacks: 0,
                 dispatch_overload: ZEXT_DISPATCH_OVERLOAD_BLOCK,
-                reserved_dispatch: [0; 7],
             };
             let endpoint = c"tcp/192.0.2.1:7447".as_ptr();
             // SAFETY: the config the open is about to consume, loaned; one endpoint, a static

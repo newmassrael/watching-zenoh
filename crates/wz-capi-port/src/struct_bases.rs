@@ -4,9 +4,11 @@
 //! The base of each struct of the C ABIs that a program sizes (its first field is `struct_size`):
 //! the bytes a program must state for a door to take the struct.
 //!
-//! A base is a number and never `size_of` of the struct or an offset in it. A field added at the
-//! struct's end moves its size, so a base read from the layout would grow with it and refuse every
-//! program built before the field. Each is written here once, and a door of either ABI reads it here.
+//! A base is the struct's size at this major of the ABI, less the optional calls and members at the
+//! end of the few rows that say so; a member a minor of it adds lies past the base. It is a number
+//! and never `size_of` of the struct or an offset in it: a base read from the layout would grow with
+//! such a member and refuse every program built before it. Each is written here once, and a door of
+//! either ABI reads it here.
 //!
 //! A row is the struct's C name and its base where a pointer has 64 bits, then where it has 32. Two
 //! numbers are all the widths have because a struct a program sizes names its own padding: a
@@ -49,71 +51,70 @@ struct_bases! {
     wz_capi_c_time_base_t: 24, 12;
     // Up to its last required call, `close`: `drained` and `drop` may be absent.
     wz_capi_c_transport_t: 40, 20;
-    zext_advanced_publisher_options_t: 48, 28;
+    zext_advanced_publisher_options_t: 56, 36;
     zext_advanced_subscriber_losses_t: 16, 16;
-    zext_advanced_subscriber_options_t: 48, 28;
-    zext_call_cause_t: 24, 24;
-    zext_channel_counts_t: 72, 56;
-    zext_channel_options_t: 24, 16;
-    zext_close_options_t: 24, 12;
+    zext_advanced_subscriber_options_t: 56, 36;
+    zext_call_cause_t: 24, 20;
+    zext_channel_counts_t: 88, 64;
+    zext_channel_options_t: 40, 24;
+    zext_close_options_t: 40, 28;
     zext_config_plan_t: 696, 588;
     // Up to `source`, which a group's datagram requires.
     zext_datagram_meta_t: 16, 8;
     zext_declaration_listener_options_t: 16, 8;
     zext_declaration_t: 48, 32;
-    zext_delete_options_t: 48, 32;
+    zext_delete_options_t: 88, 64;
     zext_e2e_cell_t: 40, 40;
     zext_e2e_receiver_counts_t: 24, 24;
     zext_e2e_receiver_options_t: 48, 32;
     zext_e2e_sender_options_t: 32, 24;
-    zext_e2e_verdict_t: 88, 80;
-    zext_encoding_parts_t: 48, 28;
-    zext_endpoint_facts_t: 24, 24;
+    zext_e2e_verdict_t: 88, 72;
+    zext_encoding_parts_t: 80, 44;
+    zext_endpoint_facts_t: 24, 20;
     zext_entity_links_t: 24, 24;
     zext_entity_settings_t: 16, 12;
     // Up to its required call, `fill`: `drop` may be absent.
     zext_entropy_t: 24, 12;
     zext_event_t: 32, 32;
-    zext_get_options_t: 40, 32;
+    zext_get_options_t: 48, 32;
     zext_group_binding_t: 96, 84;
-    zext_group_options_t: 16, 16;
-    zext_instance_key_t: 32, 32;
+    zext_group_options_t: 16, 12;
+    zext_instance_key_t: 32, 24;
     zext_instance_keyer_counts_t: 32, 32;
-    zext_instance_keyer_options_t: 32, 16;
+    zext_instance_keyer_options_t: 16, 8;
     zext_interface_version_t: 16, 12;
     zext_key_set_t: 88, 44;
     zext_keyexpr_options_t: 16, 16;
     zext_link_cause_t: 16, 12;
-    zext_link_report_t: 40, 24;
-    zext_link_settings_t: 24, 24;
+    zext_link_report_t: 48, 28;
+    zext_link_settings_t: 112, 112;
     zext_liveliness_get_options_t: 40, 32;
     zext_liveliness_subscriber_options_t: 16, 16;
-    zext_liveliness_token_options_t: 16, 16;
-    zext_liveliness_token_state_t: 32, 32;
+    zext_liveliness_token_options_t: 24, 24;
+    zext_liveliness_token_state_t: 24, 24;
     // Up to its required call, `write`: `drop` may be absent.
     zext_log_sink_t: 24, 12;
     zext_matching_links_t: 32, 32;
     zext_memory_t: 48, 24;
     zext_message_entry_t: 40, 32;
-    zext_message_payload_options_t: 40, 20;
-    zext_object_pool_class_t: 56, 28;
-    zext_object_pool_counts_t: 136, 68;
-    zext_object_pool_kind_t: 56, 28;
-    zext_open_device_t: 96, 64;
-    zext_open_options_t: 24, 12;
-    zext_path_tasks_t: 24, 24;
+    zext_message_payload_options_t: 24, 12;
+    zext_object_pool_class_t: 64, 32;
+    zext_object_pool_counts_t: 200, 100;
+    zext_object_pool_kind_t: 72, 36;
+    zext_open_device_t: 96, 60;
+    zext_open_options_t: 32, 20;
+    zext_path_tasks_t: 32, 32;
     zext_publisher_capacity_t: 24, 20;
-    // The put's struct in the library, and one of its own in the header.
-    zext_publisher_delete_options_t: 48, 32;
+    zext_publisher_delete_options_t: 88, 64;
     zext_publisher_metadata_t: 48, 28;
-    zext_publisher_options_t: 24, 24;
-    zext_publisher_put_options_t: 48, 32;
-    zext_publisher_settings_t: 24, 20;
-    zext_put_options_t: 56, 48;
-    zext_querier_options_t: 16, 16;
-    zext_queryable_options_t: 16, 16;
+    zext_publisher_options_t: 40, 32;
+    zext_publisher_put_options_t: 88, 64;
+    zext_publisher_settings_t: 32, 28;
+    zext_put_options_t: 88, 64;
+    zext_querier_options_t: 24, 24;
+    zext_queryable_options_t: 24, 24;
     zext_receive_place_t: 48, 32;
-    zext_replay_publisher_counts_t: 40, 40;
+    zext_replay_publisher_counts_t: 48, 48;
     zext_replay_serve_options_t: 40, 32;
     zext_replay_shape_t: 24, 16;
     zext_replay_subscriber_counts_t: 120, 120;
@@ -125,18 +126,18 @@ struct_bases! {
     zext_session_counts_t: 128, 128;
     zext_session_facts_t: 40, 28;
     zext_session_memory_row_t: 56, 32;
-    zext_session_memory_t: 32, 20;
+    zext_session_memory_t: 40, 24;
     zext_session_region_state_t: 24, 12;
-    zext_session_state_t: 16, 16;
+    zext_session_state_t: 16, 12;
     zext_session_step_report_t: 24, 20;
-    zext_subscriber_options_t: 16, 16;
-    zext_task_attributes_t: 40, 40;
+    zext_subscriber_options_t: 24, 24;
+    zext_task_attributes_t: 56, 56;
     // Up to its required call, `now_ns`: `drop` may be absent.
     zext_time_base_t: 24, 12;
-    zext_transfer_binding_options_t: 16, 16;
+    zext_transfer_binding_options_t: 16, 8;
     zext_transfer_counts_t: 88, 88;
     zext_transfer_endpoint_counts_t: 16, 16;
-    zext_transfer_endpoint_event_t: 104, 96;
+    zext_transfer_endpoint_event_t: 112, 104;
     zext_transfer_endpoint_options_t: 72, 72;
     zext_transfer_endpoint_shape_t: 40, 20;
     zext_transfer_put_t: 56, 40;

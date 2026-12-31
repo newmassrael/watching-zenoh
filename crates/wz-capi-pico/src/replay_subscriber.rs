@@ -162,9 +162,6 @@ pub const ZEXT_REPLAY_NO_SUBSCRIBER: zext_replay_round_phase_t = 255;
 pub struct zext_replay_sample_t {
     /// The bytes of this struct the library filled: its size.
     pub struct_size: usize,
-    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
-    /// on every target.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The frame as it arrived, valid only for the call.
     pub frame: *const u8,
     /// Its length.
@@ -172,34 +169,32 @@ pub struct zext_replay_sample_t {
     /// The judge's verdict, valid only for the call and never null; zero but its `struct_size` when
     /// `judged` is false. Pointed at, so a member it grows by moves none of this struct's.
     pub verdict: *const zext_e2e_verdict_t,
+    /// That publisher's zenoh id, zero past `zid_len`.
+    pub zid: [u8; ZID_MAX],
+    /// How many bytes of `zid` name the publisher a reply came from; 0 for a live sample.
+    pub zid_len: u8,
     /// True for a reply of a replay, false for a live sample.
     pub from_replay: bool,
     /// True when the judge judged it; false when the stream the subscriber was made with is not
     /// one the receiver judges in.
     pub judged: bool,
-    /// How many bytes of `zid` name the publisher a reply came from; 0 for a live sample.
-    pub zid_len: u8,
-    pub reserved: u8,
-    /// That publisher's zenoh id, zero past `zid_len`.
-    pub zid: [u8; ZID_MAX],
     /// Zero.
-    pub reserved_tail: u32,
+    pub reserved: [u8; 5],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    const W: usize = size_of::<usize>();
-    assert!(offset_of!(zext_replay_sample_t, frame) == 8);
-    assert!(offset_of!(zext_replay_sample_t, len) == 8 + W);
-    assert!(offset_of!(zext_replay_sample_t, verdict) == 8 + 2 * W);
-    assert!(offset_of!(zext_replay_sample_t, from_replay) == 8 + 3 * W);
-    assert!(offset_of!(zext_replay_sample_t, judged) == 9 + 3 * W);
-    assert!(offset_of!(zext_replay_sample_t, zid_len) == 10 + 3 * W);
-    assert!(offset_of!(zext_replay_sample_t, reserved) == 11 + 3 * W);
-    assert!(offset_of!(zext_replay_sample_t, zid) == 12 + 3 * W);
-    assert!(offset_of!(zext_replay_sample_t, reserved_tail) == 28 + 3 * W);
-    assert!(size_of::<zext_replay_sample_t>() == 32 + 3 * W);
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_replay_sample_t, frame) == WORD);
+    assert!(offset_of!(zext_replay_sample_t, len) == 2 * WORD);
+    assert!(offset_of!(zext_replay_sample_t, verdict) == 3 * WORD);
+    assert!(offset_of!(zext_replay_sample_t, zid) == 4 * WORD);
+    assert!(offset_of!(zext_replay_sample_t, zid_len) == 16 + 4 * WORD);
+    assert!(offset_of!(zext_replay_sample_t, from_replay) == 17 + 4 * WORD);
+    assert!(offset_of!(zext_replay_sample_t, judged) == 18 + 4 * WORD);
+    assert!(offset_of!(zext_replay_sample_t, reserved) == 19 + 4 * WORD);
+    assert!(size_of::<zext_replay_sample_t>() == 24 + 4 * WORD);
 };
 
 // The size and alignment the core states for the doors' library, whose view holds a sample as
@@ -229,29 +224,33 @@ pub struct zext_replay_subscriber_options_t {
     pub max_in_flight: usize,
     /// The receiver's stream every sample is judged in (0 under sender keying).
     pub stream: usize,
-    /// How long a round waits for its next reply, and how long it lasts at most, in
-    /// milliseconds; each 1 to 2147483647. No default: they are the deployment's.
-    pub progress_ms: u32,
-    pub round_ms: u32,
     /// The program's time base, which the subscriber holds while it lives, or null for the
     /// library's monotonic clock.
     pub time_base: TimeBaseLoan,
     /// Under `replay-reply-shape = segmented`, the segment profile the pieces are cut by
     /// (NUL-terminated JSON, BORROWED for the call); not read under `frame-per-sample`.
     pub segment_profile: *const c_char,
+    /// How long a round waits for its next reply, and how long it lasts at most, in
+    /// milliseconds; each 1 to 2147483647. No default: they are the deployment's.
+    pub progress_ms: u32,
+    pub round_ms: u32,
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes after the size.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    const W: usize = size_of::<usize>();
-    const T: usize = offset_of!(zext_replay_subscriber_options_t, slot_count);
-    assert!(offset_of!(zext_replay_subscriber_options_t, stream) == T + 5 * W);
-    assert!(offset_of!(zext_replay_subscriber_options_t, progress_ms) == T + 6 * W);
-    assert!(offset_of!(zext_replay_subscriber_options_t, round_ms) == T + 6 * W + 4);
-    assert!(offset_of!(zext_replay_subscriber_options_t, time_base) == T + 6 * W + 8);
-    assert!(offset_of!(zext_replay_subscriber_options_t, segment_profile) == T + 7 * W + 8);
-    assert!(size_of::<zext_replay_subscriber_options_t>() == T + 8 * W + 8);
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_replay_subscriber_options_t, slot_count) == WORD);
+    assert!(offset_of!(zext_replay_subscriber_options_t, held_count) == 2 * WORD);
+    assert!(offset_of!(zext_replay_subscriber_options_t, held_cell) == 3 * WORD);
+    assert!(offset_of!(zext_replay_subscriber_options_t, depth) == 4 * WORD);
+    assert!(offset_of!(zext_replay_subscriber_options_t, max_in_flight) == 5 * WORD);
+    assert!(offset_of!(zext_replay_subscriber_options_t, stream) == 6 * WORD);
+    assert!(offset_of!(zext_replay_subscriber_options_t, time_base) == 7 * WORD);
+    assert!(offset_of!(zext_replay_subscriber_options_t, segment_profile) == 8 * WORD);
+    assert!(offset_of!(zext_replay_subscriber_options_t, progress_ms) == 9 * WORD);
+    assert!(offset_of!(zext_replay_subscriber_options_t, round_ms) == 4 + 9 * WORD);
+    assert!(size_of::<zext_replay_subscriber_options_t>() == 8 + 9 * WORD);
 };
 
 impl Default for zext_replay_subscriber_options_t {
@@ -556,8 +555,6 @@ impl State {
             Err(_) => (zext_e2e_verdict_t::default(), false),
         };
         let mut sample = zext_replay_sample_t {
-            reserved_tail: 0,
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: core::mem::size_of::<zext_replay_sample_t>(),
             frame: frame.as_ptr(),
             len: frame.len(),
@@ -565,7 +562,7 @@ impl State {
             from_replay: from.is_some(),
             judged,
             zid_len: 0,
-            reserved: 0,
+            reserved: [0; 5],
             zid: [0; ZID_MAX],
         };
         if let Some(zid) = from {
@@ -1692,14 +1689,9 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn the_sample_has_the_layout_the_header_declares() {
-        use core::mem::{offset_of, size_of};
+        use core::mem::size_of;
         assert_eq!(size_of::<zext_e2e_verdict_t>(), 88);
         assert_eq!(size_of::<zext_replay_sample_t>(), 56);
-        assert_eq!(offset_of!(zext_replay_sample_t, struct_size), 0);
-        assert_eq!(offset_of!(zext_replay_sample_t, verdict), 24);
-        assert_eq!(offset_of!(zext_replay_sample_t, from_replay), 32);
-        assert_eq!(offset_of!(zext_replay_sample_t, judged), 33);
-        assert_eq!(offset_of!(zext_replay_sample_t, zid), 36);
     }
 
     /// The counts are refused, untouched, to a struct a byte short of theirs, before the
@@ -1746,13 +1738,12 @@ mod tests {
             kind,
             entity: ZEXT_ENTITY_QUERYABLE,
             zid_len: 2,
-            reserved: [0; 5],
+            reserved: [0; 4],
             id,
             keyexpr: keyexpr.map_or(core::ptr::null(), |key| key.as_ptr().cast()),
             keyexpr_len: keyexpr.map_or(0, <[u8]>::len),
             zid: [7; ZID_MAX],
             phase: 0,
-            reserved_tail: [0; 7],
         };
         let declared = event(ZEXT_DECLARATION_DECLARED, 3, Some(key));
         let held = zext_declaration_event_t {

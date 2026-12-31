@@ -64,20 +64,13 @@ pub struct zext_e2e_verdict_t {
     /// The bytes of the struct the program was compiled with; a door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
-    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
-    /// on every target.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// A `ZEXT_E2E_*` status.
-    pub status: zext_e2e_status_t,
-    /// See [`wz_session_core::frame_verdict::Verdict::timeout`].
-    pub timeout: bool,
-    /// The `ZEXT_E2E_FAILED_*` bits of the integrity checks the frame failed.
-    pub failed: zext_e2e_failed_t,
-    /// The `ZEXT_E2E_HAS_*` bits.
-    pub has: zext_e2e_has_t,
-    /// For `ZEXT_E2E_UNSLOTTED`, why: `ZEXT_E2E_NOT_LISTED` or `_SLOTS_FULL`.
-    pub unslotted: zext_e2e_unslotted_t,
-    pub reserved: [u8; 1],
+    /// The stream, or the sender slot, the frame was judged in.
+    pub stream: usize,
+    /// Where the payload after the header starts in the frame, and how long it is: the payload is
+    /// reported whatever the status. A profile that places the header after an offset puts the
+    /// payload's first bytes before the header, at the frame's start.
+    pub payload_offset: usize,
+    pub payload_len: usize,
     /// The counter the frame carries.
     pub counter: u64,
     /// The step from the stream's baseline.
@@ -88,43 +81,47 @@ pub struct zext_e2e_verdict_t {
     pub sender: u64,
     /// The silence before the frame, in milliseconds.
     pub silence_ms: u64,
-    /// The stream, or the sender slot, the frame was judged in.
-    pub stream: usize,
-    /// Where the payload after the header starts in the frame, and how long it is: the payload is
-    /// reported whatever the status. A profile that places the header after an offset puts the
-    /// payload's first bytes before the header, at the frame's start.
-    pub payload_offset: usize,
-    pub payload_len: usize,
-    /// Zero: the size a whole number of 8 bytes on a 32-bit target, where it has 4 bytes; none
-    /// on a 64-bit one.
-    pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The `ZEXT_E2E_FAILED_*` bits of the integrity checks the frame failed.
+    pub failed: zext_e2e_failed_t,
+    /// The `ZEXT_E2E_HAS_*` bits.
+    pub has: zext_e2e_has_t,
+    /// A `ZEXT_E2E_*` status.
+    pub status: zext_e2e_status_t,
+    /// See [`wz_session_core::frame_verdict::Verdict::timeout`].
+    pub timeout: bool,
+    /// For `ZEXT_E2E_UNSLOTTED`, why: `ZEXT_E2E_NOT_LISTED` or `_SLOTS_FULL`.
+    pub unslotted: zext_e2e_unslotted_t,
+    /// Zero.
+    pub reserved: u8,
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    const W: usize = size_of::<usize>();
-    assert!(offset_of!(zext_e2e_verdict_t, status) == 8);
-    assert!(offset_of!(zext_e2e_verdict_t, timeout) == 9);
-    assert!(offset_of!(zext_e2e_verdict_t, failed) == 10);
-    assert!(offset_of!(zext_e2e_verdict_t, has) == 12);
-    assert!(offset_of!(zext_e2e_verdict_t, unslotted) == 14);
-    assert!(offset_of!(zext_e2e_verdict_t, reserved) == 15);
-    assert!(offset_of!(zext_e2e_verdict_t, counter) == 16);
-    assert!(offset_of!(zext_e2e_verdict_t, silence_ms) == 56);
-    assert!(offset_of!(zext_e2e_verdict_t, stream) == 64);
-    assert!(offset_of!(zext_e2e_verdict_t, payload_len) == 64 + 2 * W);
-    assert!(offset_of!(zext_e2e_verdict_t, reserved_tail) == 64 + 3 * W);
-    assert!(size_of::<zext_e2e_verdict_t>() == 72 + 2 * W);
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_e2e_verdict_t, stream) == WORD);
+    assert!(offset_of!(zext_e2e_verdict_t, payload_offset) == 2 * WORD);
+    assert!(offset_of!(zext_e2e_verdict_t, payload_len) == 3 * WORD);
+    assert!(offset_of!(zext_e2e_verdict_t, counter) == 4 * WORD);
+    assert!(offset_of!(zext_e2e_verdict_t, step) == 8 + 4 * WORD);
+    assert!(offset_of!(zext_e2e_verdict_t, kind) == 16 + 4 * WORD);
+    assert!(offset_of!(zext_e2e_verdict_t, result) == 24 + 4 * WORD);
+    assert!(offset_of!(zext_e2e_verdict_t, sender) == 32 + 4 * WORD);
+    assert!(offset_of!(zext_e2e_verdict_t, silence_ms) == 40 + 4 * WORD);
+    assert!(offset_of!(zext_e2e_verdict_t, failed) == 48 + 4 * WORD);
+    assert!(offset_of!(zext_e2e_verdict_t, has) == 50 + 4 * WORD);
+    assert!(offset_of!(zext_e2e_verdict_t, status) == 52 + 4 * WORD);
+    assert!(offset_of!(zext_e2e_verdict_t, timeout) == 53 + 4 * WORD);
+    assert!(offset_of!(zext_e2e_verdict_t, unslotted) == 54 + 4 * WORD);
+    assert!(offset_of!(zext_e2e_verdict_t, reserved) == 55 + 4 * WORD);
+    assert!(size_of::<zext_e2e_verdict_t>() == 56 + 4 * WORD);
 };
 
 impl Default for zext_e2e_verdict_t {
     /// No verdict, in a struct of this build's size.
     fn default() -> Self {
         Self {
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-            reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
-            reserved: [0; 1],
+            reserved: 0,
             struct_size: core::mem::size_of::<Self>(),
             status: 0,
             failed: 0,
@@ -150,8 +147,6 @@ crate::sized::sized_out!(unsafe zext_e2e_verdict_t);
 /// The C form of a verdict.
 pub(crate) fn to_c(verdict: &Verdict) -> zext_e2e_verdict_t {
     let mut out = zext_e2e_verdict_t {
-        reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
-        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
         status: match verdict.status {
             Status::Ok => ZEXT_E2E_OK,
             Status::First => ZEXT_E2E_FIRST,

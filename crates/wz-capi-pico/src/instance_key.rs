@@ -118,49 +118,41 @@ pub struct zext_instance_key_t {
     /// The bytes of the struct the program was compiled with; a door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
-    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
-    /// on every target.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// For `_INDEXED`, the instance.
+    pub instance: usize,
+    /// When `reported` is true, how many samples were dropped since the last report, this one
+    /// included.
+    pub dropped: u64,
+    /// For `_ABSENT` and `_NOT_LISTED`, the key field, in the order the description lists them.
+    pub field: u32,
     /// A `ZEXT_INSTANCE_KEY_*` status.
     pub status: zext_instance_key_status_t,
     /// True when this drop carries the report of the drops since the last one (`dropped`).
     pub reported: bool,
     /// A `ZEXT_INSTANCE_KEY_LAST_*` value: what became of the instance's last value.
     pub last: zext_instance_key_last_t,
+    /// Zero.
     pub reserved: u8,
-    /// For `_ABSENT` and `_NOT_LISTED`, the key field, in the order the description lists them.
-    pub field: u32,
-    /// When `reported` is true, how many samples were dropped since the last report, this one
-    /// included.
-    pub dropped: u64,
-    /// For `_INDEXED`, the instance.
-    pub instance: usize,
-    /// Zero: the size a whole number of 8 bytes on a 32-bit target, where it has 4 bytes; none
-    /// on a 64-bit one.
-    pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    const W: usize = size_of::<usize>();
-    assert!(offset_of!(zext_instance_key_t, status) == 8);
-    assert!(offset_of!(zext_instance_key_t, reported) == 9);
-    assert!(offset_of!(zext_instance_key_t, last) == 10);
-    assert!(offset_of!(zext_instance_key_t, reserved) == 11);
-    assert!(offset_of!(zext_instance_key_t, field) == 12);
-    assert!(offset_of!(zext_instance_key_t, dropped) == 16);
-    assert!(offset_of!(zext_instance_key_t, instance) == 24);
-    assert!(offset_of!(zext_instance_key_t, reserved_tail) == 24 + W);
-    assert!(size_of::<zext_instance_key_t>() == 32);
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_instance_key_t, instance) == WORD);
+    assert!(offset_of!(zext_instance_key_t, dropped) == 2 * WORD);
+    assert!(offset_of!(zext_instance_key_t, field) == 8 + 2 * WORD);
+    assert!(offset_of!(zext_instance_key_t, status) == 12 + 2 * WORD);
+    assert!(offset_of!(zext_instance_key_t, reported) == 13 + 2 * WORD);
+    assert!(offset_of!(zext_instance_key_t, last) == 14 + 2 * WORD);
+    assert!(offset_of!(zext_instance_key_t, reserved) == 15 + 2 * WORD);
+    assert!(size_of::<zext_instance_key_t>() == 16 + 2 * WORD);
 };
 
 impl Default for zext_instance_key_t {
     /// Nothing said, in a struct of this build's size.
     fn default() -> Self {
         Self {
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-            reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
             reserved: 0,
             struct_size: core::mem::size_of::<Self>(),
             status: 0,
@@ -289,8 +281,6 @@ fn dropped(sample: Dropped) -> zext_instance_key_t {
 /// The C form of a sample indexed as `instance`.
 fn indexed(instance: usize, last: u8) -> zext_instance_key_t {
     zext_instance_key_t {
-        reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
-        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
         status: ZEXT_INSTANCE_KEY_INDEXED,
         last,
         instance,
@@ -1087,8 +1077,6 @@ mod tests {
     fn a_judgement_with_a_short_struct_writes_neither() {
         use crate::e2e_verdict::zext_e2e_verdict_t;
         let mut verdict = zext_e2e_verdict_t {
-            reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             counter: 7,
             ..zext_e2e_verdict_t::default()
         };
@@ -1114,8 +1102,6 @@ mod tests {
             "the full verdict was not written either"
         );
         let mut key = zext_instance_key_t {
-            reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             field: 7,
             ..zext_instance_key_t::default()
         };
