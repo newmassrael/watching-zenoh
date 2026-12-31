@@ -4699,14 +4699,15 @@ unsafe fn said_on(keys: &LentKeys, at: usize, (sender, key): (u64, &str)) -> Opt
 /// A token is its member's and its key's, so one taken back is found by its key too, said by another id.
 /// One held on another key that the member said by the same id, as it was before, ends with this word: it
 /// is held by the id `record` names, which waits for it to be let go of
-/// (`DirectSink::declare_renumbered`), so its end is told ahead of the other. It stands on where `record`
-/// leaves unsaid whether its member holds it: it answers an ask it names, whose rest may yet say the token
-/// held by an id of its own, or its key is held, as of a node that says all it holds again. One that names
-/// none is never held so, though it may answer the ask for the tokens to come: an id is of one token in
+/// (`DirectSink::declare_renumbered`), so its end is told ahead of the other. It stands on where the
+/// member said it at another of its addresses, for each of which a node may number apart what it declares,
+/// and where `record` leaves unsaid whether its member holds it: it answers an ask it names, whose rest
+/// may yet say the token held by an id of its own, or its key is held, as of a node that says all it
+/// holds again. One that names none is never held so, though it may answer the ask for the tokens to come: an id is of one token in
 /// all a node's life, so the one held by it is over whatever the rest of the answer says.
 ///
 /// Whether nothing ends by it: a token taken back by an id and no key, that no word of the member it is held
-/// by said.
+/// by said, at none of its addresses.
 // Out of line: an entity comes by a name of its own, and is taken back by it.
 #[cfg(feature = "group")]
 #[cold]
@@ -4717,7 +4718,7 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
     at: usize,
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
 ) -> bool {
-    use wz_session_core::declare::remote::{named_entity, named_key, nameless};
+    use wz_session_core::declare::remote::{named_entity, named_key, nameless, NAMELESS};
     use wz_session_core::wire_id::{sender_entity_id, sender_tag};
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let (sender, declare) = (record.sender(), record.view());
@@ -4730,15 +4731,17 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
     let spaces = spaces
         .mapping_spaces_of(record, &app.tables)
         .from_sender(sender);
+    let now = sender_entity_id(sender, id);
     let sender = sender_tag(sender);
     let key = named_key(declare, spaces, composed);
-    // The one it said by the number, held where that name stands no more.
-    let before = sender_entity_id(sender, nameless(id));
-    let on = place.row.peer.remote().key_of(kind, before);
-    let same = Some(before).filter(|_| on.is_some() && on == key);
+    // The one it said by the number, held where that name stands no more, or by it at another address.
+    let said = place.row.peer.remote().said_before(kind, now);
+    let same = said
+        .filter(|(_, on)| Some(*on) == key)
+        .map(|(held, _)| held);
     let held = if kind != DeclKind::Token {
         // A retraction names no key.
-        same.or(on.filter(|_| taken_back).map(|_| before))
+        same.or(said.filter(|_| taken_back).map(|(held, _)| held))
     } else {
         #[cfg(not(feature = "liveliness"))]
         {
@@ -4749,27 +4752,40 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
             use wz_session_core::extbound::answers_current_interest;
             use wz_session_core::wire_id::entity_sender;
             let tokens = place.row.peer.tokens();
+            // One of another address stands under its name there.
+            let elsewhere = said
+                .map(|(held, _)| held)
+                .filter(|held| held & NAMELESS == 0);
             let Some(key) = key else {
-                return taken_back
-                    && (tokens.iter()).any(|(held, _)| entity_sender(held) == sender);
+                let Some(held) = elsewhere.filter(|_| taken_back) else {
+                    return taken_back
+                        && (tokens.iter()).any(|(held, _)| entity_sender(held) == sender);
+                };
+                if let Some(place) = faces.get_mut(at) {
+                    place.row.peer.remote_mut().rename(kind, held, now);
+                }
+                return false;
             };
             // SAFETY: the tables are borrowed for the whole of this, and no row is written meanwhile.
-            let said = || unsafe { said_on(place.row.peer.keys(), at, (sender, key)) };
+            let on_key = || unsafe { said_on(place.row.peer.keys(), at, (sender, key)) };
             if taken_back {
-                same.or_else(said)
+                same.or_else(on_key)
             } else {
                 let named = declare.interest_id.as_option().copied();
-                let ends = |on: &&str| {
-                    *on != key
-                        && tokens.said_on(before, on).is_some_and(|row| !row.is_gone())
+                let ends = |(before, on): &(u64, &str)| {
+                    *before == nameless(now)
+                        && *on != key
+                        && tokens
+                            .said_on(*before, on)
+                            .is_some_and(|row| !row.is_gone())
                         && !answers_current_interest(named)
                 };
-                on.filter(ends).filter(|_| said().is_none()).map(|_| before)
+                let ended = said.filter(ends).filter(|_| on_key().is_none());
+                (elsewhere.filter(|_| same.is_some())).or(ended.map(|(before, _)| before))
             }
         }
     };
     if let Some((held, place)) = held.zip(faces.get_mut(at)) {
-        let now = sender_entity_id(sender, id);
         place.row.peer.remote_mut().rename(kind, held, now);
     }
     false

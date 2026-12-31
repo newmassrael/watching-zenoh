@@ -156,7 +156,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Which seat that is.
-    fn home_at(&self, row: usize) -> Option<usize> {
+    pub(super) fn home_at(&self, row: usize) -> Option<usize> {
         let slot = self.peers.get(row).filter(|slot| slot.src.is_some())?;
         Some(usize::from(slot.home))
     }
@@ -1628,6 +1628,53 @@ mod tests {
         assert_eq!(d.word_unread(tag + 1, 20_000), NodeDuties::NONE, "nobody");
     }
 
+    /// A session none of whose subscribers hears tokens asked a node for the rest alone, a number of which it
+    /// had missed: the first that hears them has it asked for its tokens too, whether that ask has its time
+    /// yet or the next is due, and a late end of the one before is not the end of that. Turned red by a
+    /// subscriber that waits for the ask that is due (`group_member.scxml`, `NoWay`).
+    #[test]
+    fn a_node_asked_for_the_rest_is_asked_for_tokens_as_a_subscriber_comes() {
+        let over_ms = 1_000 + LEASE_MS / BEATS_OF_LEASE;
+        for late in [false, true] {
+            let mut d = stands::<2>();
+            let tag = d.sender_at(0);
+            let unasked = TokenSaid {
+                ours: false,
+                asked: false,
+            };
+            assert_eq!(told(d.word_token(tag, unasked, 1_000)), [Duty::StandLine]);
+            let _ = says(&mut d, SRC_A, 2, 1_000);
+            let (_, asks) = d.asks_node(0, 1_000).expect("the node");
+            assert_eq!(told(asks), [Duty::SayAsk]);
+            let heard_ms = if late { over_ms } else { 1_000 };
+            let _ = walks(&mut d, heard_ms);
+            let _ = d.tokens_heard(0, false, heard_ms);
+            let _ = d.answer_end(tag, REST, heard_ms);
+            assert_eq!(d.ask_due(over_ms), Some(true), "{late}");
+        }
+    }
+
+    /// A node that says its life was there before the session, which is to ask it for the rest alone, a
+    /// subscriber having asked for its tokens: a number missing behind the end of that answer may have been
+    /// a token of it, which no JOIN tells of, so the session asks for its tokens. The CONTROL is the answer
+    /// heard whole. Turned red by such a loss read past while an ask is to go (`group_member.scxml`,
+    /// `ToAsk`).
+    #[test]
+    fn a_node_is_asked_for_tokens_where_a_part_of_a_subscribers_answer_was_lost() {
+        for lost in [false, true] {
+            let mut d = table::<2>();
+            d.note_joined(1_000, true);
+            let met = joins(&mut d, (ZID_A, SRC_A), Some((7, 1)), 3, 1_000);
+            assert_eq!(told(met.duties), [Duty::Came]);
+            let tag = d.sender_at(0);
+            assert_eq!(d.ask_due(1_000), Some(false), "CONTROL: for the rest");
+            let _ = d.tokens_heard(0, true, 1_000);
+            let _ = says(&mut d, SRC_A, if lost { 4 } else { 3 }, 1_000);
+            let _ = d.answer_end(tag, HELD, 1_000);
+            assert_eq!(d.ask_due(1_000), Some(lost));
+        }
+    }
+
     /// A node has one tag at whichever of its addresses, is one member, and goes with the last of them it
     /// stands at. A word from an address it was met at another since says so. Turned red by a tag of an
     /// address (`MulticastDispatcher::sender_at`), or a node that goes with the first of them
@@ -1641,6 +1688,11 @@ mod tests {
         assert_eq!(told(elsewhere.duties), [Duty::DoubtLife, Duty::LinesUnsure]);
         assert_eq!((d.active_peers(), d.members_met()), (2, 1));
         assert_eq!((d.sender_at(0), d.sender_at(1)), (tag, tag));
+        // What it names by number at one is no name at the other.
+        let senders = [0, 1].map(|row| d.member_sender(row).expect("kept apart"));
+        let ids = senders.map(|sender| crate::wire_id::sender_entity_id(sender, 7));
+        assert_eq!(ids[0], crate::wire_id::sender_entity_id(tag, 7));
+        assert_ne!(ids[0], ids[1]);
         assert_eq!(d.row_tagged(tag), Some(1), "met there last");
         let since = crate::wire_id::MET_ELSEWHERE_SINCE;
         let from = |row| d.member_sender(row).map(|sender| sender & since != 0);

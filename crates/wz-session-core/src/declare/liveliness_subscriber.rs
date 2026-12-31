@@ -83,14 +83,14 @@ use crate::transport_profile::owned::DeclareOwnedVariant;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
-#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
-use super::remote::member_ids;
 #[cfg(feature = "storage-profile")]
 use super::remote::DeclKind;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use super::remote::{Audience, DeclareCame};
 use super::remote::{RemoteDeclPeer, RemoteTokens};
 use crate::bounded::{BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage};
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
+use crate::wire_id::member_ids;
 
 /// The kind a peer's token is among its remote declarations: the slot its row is lent.
 #[cfg(feature = "storage-profile")]
