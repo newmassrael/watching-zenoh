@@ -11643,6 +11643,7 @@
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 alloc" = ""
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 close-tells-peers" = ""
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 session-unicast" = ""
+"wz-runtime-coop:stream_link::tests::a_question_:70044ab6 session-unicast-accept" = ""
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 wz-session-core/carries-close-tells-peers" = ""
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 wz-session-core/codec-close" = ""
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 wz-session-core/codec-frame" = ""
@@ -11650,7 +11651,6 @@
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 wz-session-core/codec-open-body" = ""
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 wz-session-core/codec-response-final" = ""
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 wz-session-core/request-query" = ""
-"wz-runtime-coop:stream_link::tests::a_question_:70044ab6 wz-session-core/session-unicast-accept" = ""
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 wz-session-core/storage-profile" = ""
 
 # The window a session's own senders write for a link with no writer (`paced-window`): a burst
