@@ -4685,7 +4685,8 @@ fn named_alike<Rec: RowParts>(
 
 #[cfg(all(test, feature = "std", any(wz_counts_others, wz_own_snapshot)))]
 std::thread_local! {
-    /// How many rows of tokens this thread read to find who says a key ([`tokens_on`]).
+    /// How many rows of tokens this thread read: to find who says a key ([`tokens_on`]), and of the
+    /// session's own to find those a key meets (`next_own_token`).
     pub(crate) static TOKEN_ROWS_READ: core::cell::Cell<usize> =
         const { core::cell::Cell::new(0) };
 }
@@ -4908,6 +4909,8 @@ fn next_own_token<'a, Abi: EngineCallbacks>(
     row: &mut usize,
 ) -> Option<(u64, &'a str)> {
     while let Some(token) = app.tables.tokens().next_from(row) {
+        #[cfg(all(test, feature = "std", any(wz_counts_others, wz_own_snapshot)))]
+        TOKEN_ROWS_READ.set(TOKEN_ROWS_READ.get() + 1);
         let key = token.key().as_str();
         if token.id() <= given && pattern.meets(key) {
             return Some((u64::from(token.id()), key));
@@ -6177,9 +6180,9 @@ mod tests {
                 "demo/6/3",
             ]
         );
-        // One of the session's own alone on its key; and two rows for each of four tokens, on the two
-        // keys that two rows say.
-        assert_eq!(TOKEN_ROWS_READ.get() - before, 9);
+        // Each of the session's own once by the walk; one of them alone on its key; and two rows for
+        // each of four tokens, on the two keys that two rows say.
+        assert_eq!(TOKEN_ROWS_READ.get() - before, 2 + 9);
 
         let gone =
             held.state
@@ -6196,8 +6199,8 @@ mod tests {
         assert_eq!(read, 8, "its key is said by the peer alone");
         assert_eq!(
             TOKEN_ROWS_READ.get() - before,
-            5,
-            "the own one left, and one key of two rows"
+            1 + 5,
+            "the own one left, by the walk and on its key, and one key of two rows"
         );
     }
 
