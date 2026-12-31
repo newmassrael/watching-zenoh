@@ -380,7 +380,7 @@ fn the_admin_space_lists_the_managers_volumes_beside_it() {
     );
     assert_eq!(
         admin(&world, &session, &format!("{records}/*")),
-        [manager.clone()]
+        std::slice::from_ref(&manager)
     );
 
     session
