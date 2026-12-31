@@ -2027,14 +2027,13 @@ fn a_session_is_one_life_whichever_of_its_joins_says_it() {
 
     // The first ahead of the step that reads the link lost, the rest behind it.
     network.cut(1);
-    let joins = heard.joins;
     let made = declares(MADE_DOWN[0]);
     turns.for_ms(5);
     declares(MADE_DOWN[1]);
     let _ = session.undeclare_entity(made);
+    assert_eq!(network.joins_of(1), 1, "CONTROL: it is not back yet");
     heard.hears(&network);
-    assert_eq!(heard.joins, joins, "CONTROL: it is not back yet");
-    let before = heard.changes;
+    let (joins, before) = (heard.joins, heard.changes);
     turns.until("the group to be joined again", || network.joins_of(1) > 1);
     turns.for_ms(200);
     heard.hears(&network);

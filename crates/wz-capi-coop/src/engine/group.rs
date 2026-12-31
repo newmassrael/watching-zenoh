@@ -8038,8 +8038,14 @@ impl<
     /// what it held of the stack's free, and the place stays for that join. The receive half goes
     /// with it: it holds the transport's socket and receive buffer (or, for a transport whose
     /// halves are one, the transport itself), which the next join claims again. A session that
-    /// left no end to read, one not opened among them, is read as one whose end was read.
+    /// left no end to read, one not opened among them, is read as one whose end was read. As the
+    /// session closes: no join of the group follows it.
     pub(super) fn let_go(&mut self) {
+        self.let_go_before(NextNumbers::default());
+    }
+
+    /// [`Self::let_go`], the group's next join numbering its frames from `next` on.
+    fn let_go_before(&mut self, next: NextNumbers) {
         self.row.slot.row().cells().end.let_go(self.read_slot());
         self.came = Came::Nothing;
         self.looks = Looks::default();
@@ -8047,9 +8053,7 @@ impl<
         {
             self.laid_again = false;
         }
-        // The link's last frame has its number: the look that lets go holds the row's send place.
-        let next = (self.place().transport()).map(|transport| transport.actions.next_numbers());
-        if let Some(next) = next {
+        if self.place().left().is_none() {
             self.place_mut().leave(next);
         }
         self.take_due_back();
@@ -8058,10 +8062,11 @@ impl<
     /// Let go of the join the slot holds, its session ended, refused or not answered in time
     /// (`Self::let_go`): what a look does, which holds the row's send place and lets go of the
     /// group's link there after it, so what the transport holds of the stack's goes back before the
-    /// group is joined again. Nothing where the slot holds none.
+    /// group is joined again, by the numbers this one leaves off at. Nothing where the slot holds none.
     pub(super) fn drop_join(&mut self) {
-        if self.place().transport().is_some() {
-            self.let_go();
+        let next = (self.place().transport()).map(|transport| transport.actions.next_numbers());
+        if let Some(next) = next {
+            self.let_go_before(next);
         }
     }
 
