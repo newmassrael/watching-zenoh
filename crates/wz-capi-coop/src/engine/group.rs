@@ -4126,11 +4126,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// place.
     pub(super) fn together<U>(&self, say: impl FnOnce() -> U) -> (U, Left) {
         // Sent among them, these would be told as gone with a datagram that was refused.
-        self.join_if_awaited();
+        let room = self.join_if_awaited();
         #[cfg(wz_owes_answers)]
-        let room = self.row.finals.is_empty() || self.send_finals();
-        #[cfg(not(wz_owes_answers))]
-        let room = true;
+        let room = room && (self.row.finals.is_empty() || self.send_finals());
         let numbered = self.actions.frames_numbered();
         self.actions.begin_told_window(room);
         let said = say();
@@ -4319,14 +4317,50 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// a link the send found lost (`Self::arm_if_lost`).
     #[inline(always)]
     fn send_on_link(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
-        self.join_if_awaited();
-        let sent = self.actions.send_message(message, ask);
+        let sent = if self.join_if_awaited() {
+            self.actions.send_message(message, ask)
+        } else {
+            self.send_behind_join(message, ask)
+        };
         self.arm_if_lost();
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
         if self.actions.link_pace_due_ms().is_some() {
             self.arm_row();
         }
         sent
+    }
+
+    /// Answer `message`, whose members wait for a JOIN the group's link had no room for: with nothing
+    /// offered, as a message that found none (`SessionLinkActions::refuse_message`), but for one that
+    /// waits in place (`RoomAsk::Waits`), which waits for the JOIN's room first, for as long as it
+    /// would for its own. One that may be dropped has spent its wait then.
+    #[cold]
+    #[inline(never)]
+    fn send_behind_join(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
+        #[cfg(any(wz_told_at_once, wz_one_send_place, wz_send_lock))]
+        if ask == RoomAsk::Waits {
+            use wz_session_core::link::{LinkRoom, RoomWait};
+            let queue = &self.actions.params.tx_queue;
+            let droppable = message.outbound.droppable(queue);
+            let wait = if droppable {
+                RoomWait::Drop {
+                    wait_us: queue.wait_before_drop_us,
+                }
+            } else {
+                RoomWait::Block {
+                    wait_us: queue.wait_before_close_us,
+                }
+            };
+            let link = self.actions.link.tx.hold();
+            let came = link.is_some_and(|link| {
+                link.wait_for_room(Priority::DEFAULT, wait).room != LinkRoom::Congested
+            });
+            if came && self.join_if_awaited() {
+                let ask = if droppable { RoomAsk::Spent } else { ask };
+                return self.actions.send_message(message, ask);
+            }
+        }
+        self.actions.refuse_message(message, ask)
     }
 
     /// How many frames the group's link took, a count that wraps and is no other while it takes
@@ -4444,15 +4478,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// so does a message by whose time the members may have let go of this node, which its thread was
     /// kept from running past the lease before. That is read off the clock at each message, as no step
     /// of the group ran meanwhile to tell the time: said behind no JOIN, the message would reach no
-    /// member, and its sender be answered that it went.
+    /// member, and its sender be answered that it went. Whether what is said next may be offered the
+    /// link: not behind a JOIN the socket refused, which a shorter datagram would overtake
+    /// ([`Self::join_met`]).
     #[inline(always)]
-    pub(super) fn join_if_awaited(&self) {
+    pub(super) fn join_if_awaited(&self) -> bool {
         if let Some(now_ms) = self.let_go_by() {
             self.ask_past_the_lease(now_ms);
         }
-        if self.cells().awaits(JOIN_AWAITED | JOIN_ASKED) {
-            self.join_met();
-        }
+        !self.cells().awaits(JOIN_AWAITED | JOIN_ASKED) || self.join_met()
     }
 
     /// Whether the group's read left what it owes to this holder of the row's send place
@@ -4477,19 +4511,22 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// member met, which drops what goes ahead of it, however often it opens again; and one an ask
     /// alone waits for not within `JOIN_APART_MS` of the last that answered, so a program that sends
     /// without end beside asks sends one an interval. The beacon and the JOIN the session opened with
-    /// answer none, and hold it back from nothing.
+    /// answer none, and hold it back from nothing. `false` where the socket had no room for it: a link
+    /// that is gone, or whose host refused what it was sent, tells the next message so itself.
     #[cold]
     #[inline(never)]
-    fn join_met(&self) {
+    fn join_met(&self) -> bool {
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
-        if self.cells().awaits(JOIN_SOON | JOIN_ASKED) || !self.steps.answers_near(now_ms) {
-            if self.join_or_owe() {
-                // The step's own JOIN, due later, is let go of and what waited behind this one goes.
-                self.arm_row();
-            } else {
-                self.arm_for_room();
-            }
+        if !self.cells().awaits(JOIN_SOON | JOIN_ASKED) && self.steps.answers_near(now_ms) {
+            return true;
         }
+        if self.join_or_owe() {
+            // The step's own JOIN, due later, is let go of and what waited behind this one goes.
+            self.arm_row();
+            return true;
+        }
+        self.arm_for_room();
+        !self.is_live() || self.actions.has_refused_send()
     }
 
     /// Whether what the group owes waits for its room (`RowCells::for_room`).
@@ -4917,8 +4954,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         if !self.is_live() {
             return Ok(LegRoom::Absent);
         }
-        self.join_if_awaited();
         // As a message that asks once finds none (`Self::send`).
+        if !self.join_if_awaited() {
+            return Ok(LegRoom::NoRoom);
+        }
         #[cfg(wz_owes_answers)]
         if !self.ends_first() {
             return Ok(LegRoom::NoRoom);

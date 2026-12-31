@@ -14350,6 +14350,37 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// What [`Self::send_message`] answers a message something owed the group goes ahead of, which the
+    /// group's link had no room for: the link is offered nothing of it, and it is settled as a message
+    /// the link had none for, the rest of a window told as one with it.
+    #[cfg(all(wz_data_send, feature = "alloc", feature = "session-multicast"))]
+    #[cold]
+    #[inline(never)]
+    pub fn refuse_message(
+        &self,
+        message: &crate::transport_tx::OutboundMessage<'_>,
+        ask: RoomAsk,
+    ) -> crate::tx_deadline::PushOutcome {
+        #[cfg(feature = "transport-stats")]
+        if ask != RoomAsk::Tries {
+            let conduit = message.outbound.conduit;
+            let priority = self.conduit_priority(conduit.priority);
+            let class = message.count.class();
+            self.observe_payload(crate::stats_registry::StatsDirection::Tx, priority, class);
+            self.count_congestion_drop(
+                &self.route(),
+                crate::reliability::Reliability::from_reliable_bool(conduit.reliable),
+                priority,
+                class,
+            );
+        }
+        #[cfg(not(feature = "transport-stats"))]
+        let _ = (message, ask);
+        #[cfg(wz_told_window)]
+        self.tx.conduits.refuse_told();
+        crate::tx_deadline::PushOutcome::Congested
+    }
+
     /// What a send answers where its link failed what it wrote (`lost`): the link that is not
     /// there ([`SendWireError::TransportUnavailable`]), in a session that answers a write its link
     /// failed ([`Self::fails_unsent`]), as zenoh-pico's client answers one
