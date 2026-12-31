@@ -112,7 +112,7 @@ const _: () = assert!(
 /// another met first: a table that may add a row adds it while the row is kept. A hold-down as TCP's
 /// TIME-WAIT is one (RFC 9293, 3.6.1), so the rows of peers that never come back are bounded by
 /// those let go of in that time. The silence a peer's numbers are taken to go on past
-/// (`PeerSlot::FRAMES_UNHEARD` of a group's table).
+/// (`near` of `sources/algorithms/member_life.scxml`).
 const KEPT_LEASES: u64 = 6;
 
 /// How long of a remembered peer's address `PeerCommon::heard_ms` holds in its low bits.
