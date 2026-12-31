@@ -754,10 +754,6 @@ enum Holds {
     Nothing,
     /// A frame, no part of a chain, which a message of its lane may join. Its number is its lane's
     /// next, as nothing else takes one while the batch holds it.
-    #[cfg_attr(
-        not(wz_data_send),
-        expect(dead_code, reason = "a build that sends no message opens no frame")
-    )]
     Frame,
     /// A fragment more of whose message is behind it: once it left, its peer holds some of that.
     #[cfg(all(
@@ -1917,16 +1913,18 @@ impl PlaceState {
     /// A frame's is its lane's next ([`Holds::Frame`]).
     #[inline(always)]
     fn left<L, W: PlaceWire + ?Sized, S: Counts + ?Sized>(&mut self, io: &mut IoOf<'_, L, W, S>) {
-        if self.holds == Holds::Frame {
-            Self::frame_left(io, self.lane);
-            return;
-        }
         #[cfg(all(
             feature = "transport-fragmentation",
             any(feature = "transport-tx-lend", feature = "alloc"),
             wz_data_send
         ))]
-        self.fragment_left(io);
+        if self.holds != Holds::Frame {
+            self.fragment_left(io);
+            return;
+        }
+        if self.holds == Holds::Frame {
+            Self::frame_left(io, self.lane);
+        }
     }
 
     /// A frame of `lane` takes the lane's next number.
