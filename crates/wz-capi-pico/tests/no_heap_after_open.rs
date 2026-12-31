@@ -4293,7 +4293,7 @@ impl Doors {
         report.entries = entries.as_mut_ptr();
         report.capacity = entries.len();
         let ext = zext_get_options_t {
-            report: &mut report,
+            link_report: &mut report,
             ..Default::default()
         };
         assert_eq!(
