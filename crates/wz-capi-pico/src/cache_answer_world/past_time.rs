@@ -856,31 +856,43 @@ fn a_history_asked_for_before_the_first_link_is_asked_once_as_it_comes() {
     }
 }
 
-/// A publisher that starts again under its session's stated id, and puts before its link is up what its
-/// cache alone keeps, is heard in its order, each value once, though the one it puts as its link comes up
+/// A publisher that starts again under its session's stated id, or whose link alone comes again, and that puts
+/// before it is up what its cache alone keeps, is heard in its order, each value once, though the one it puts as its link comes up
 /// overtakes the answer that begins its new life: numbered or not, and whether it puts fewer than its life
 /// before did, as many or more. Turned red by a sample held back for the history that
 /// is taken for one of the life before (`Life::Over` in `State::admit`).
 #[test]
 fn a_publisher_that_started_again_is_heard_in_its_order() {
     let mut wrong = Vec::new();
-    for (numbered, own) in [(true, true), (true, false), (false, true), (false, false)] {
+    for (numbered, recovers, own) in [
+        (true, true, true),
+        (true, true, false),
+        (true, false, true),
+        (true, false, false),
+        (false, true, true),
+        (false, true, false),
+        (false, false, true),
+        (false, false, false),
+    ] {
         for (before, kept) in [(6, 2), (4, 3), (2, 6), (2, 3), (3, 2)] {
-            for (live, takes, crashes) in [
-                (1, None, false),
-                (1, None, true),
-                (12, Some(16), false),
-                (12, Some(16), true),
-                (12, Some(64), true),
+            for (live, takes, between) in [
+                (1, None, Between::Ends),
+                (1, None, Between::Crashes),
+                (1, None, Between::LosesLink),
+                (12, None, Between::LosesLink),
+                (12, Some(16), Between::Ends),
+                (12, Some(16), Between::Crashes),
+                (12, Some(16), Between::LosesLink),
             ] {
                 let of = Lives {
                     numbered,
+                    recovers,
                     own,
                     before,
                     kept,
                     live,
                     takes,
-                    crashes,
+                    between,
                 };
                 // SAFETY: the handles are of that frame, over sessions of its world's.
                 let (heard, lost) = unsafe { heard_of_two_lives(of) };
@@ -896,8 +908,10 @@ fn a_publisher_that_started_again_is_heard_in_its_order() {
 /// Two lives of a publisher under one id ([`heard_of_two_lives`]).
 #[derive(Clone, Copy, Debug)]
 struct Lives {
-    /// Whether its samples are numbered, and stamped by its own session or by the subscriber's.
+    /// Whether its samples are numbered, whether the subscriber recovers those it missed, and whether they
+    /// are stamped by the publisher's own session or by the subscriber's.
     numbered: bool,
+    recovers: bool,
     own: bool,
     /// What the first life puts, what the second does with no link, and what it does once it has one, a
     /// value at each turn of the world.
@@ -906,8 +920,18 @@ struct Lives {
     live: usize,
     /// The bytes a link takes at once from the second life on, where not all.
     takes: Option<usize>,
-    /// The first life's link is reset, with nothing undeclared over it.
-    crashes: bool,
+    between: Between,
+}
+
+/// What parts the two lives of a publisher ([`Lives`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Between {
+    /// The first undeclares all it did, and closes.
+    Ends,
+    /// The first's link is reset, with nothing undeclared over it.
+    Crashes,
+    /// It lives on: its link alone is reset, and dialled again.
+    LosesLink,
 }
 
 /// What a subscriber hears, and counts lost, of a publisher that starts again under the same id.
@@ -915,16 +939,22 @@ unsafe fn heard_of_two_lives(lives: Lives) -> (Vec<usize>, u64) {
     const STAMPED: usize = 64;
     let Lives {
         numbered,
+        recovers,
         own,
         before,
         kept,
         live,
         takes,
-        crashes,
+        between,
     } = lives;
+    let starts_again = between != Between::LosesLink;
     let of = Late {
         numbered,
-        kept: kept.max(before),
+        kept: if starts_again {
+            kept.max(before)
+        } else {
+            before + kept + live
+        },
         live,
         ..Late::PLAIN
     };
@@ -934,7 +964,7 @@ unsafe fn heard_of_two_lives(lives: Lives) -> (Vec<usize>, u64) {
         let asking = world.listening();
         let (subscriber, heard) = asks_history(&asking, KEYS[0], |options| {
             options.history.detect_late_publishers = true;
-            options.recovery.is_enabled = true;
+            options.recovery.is_enabled = recovers;
         });
         let starts = || {
             world.configure_next_open(|config| {
@@ -983,24 +1013,33 @@ unsafe fn heard_of_two_lives(lives: Lives) -> (Vec<usize>, u64) {
 
         assert!((0..before).all(|nth| put(&first, nth) == Z_OK));
         world.turns_to_rest();
-        if crashes {
+        let up = |node: &Node| {
+            session_handle(z_session_loan(node.place()))
+                .map_or(0, |handle| engine_held(handle).faces_up())
+        };
+        if between != Between::Ends {
             world.fault(&node, Fault::Reset);
         }
-        ends(node, first);
-        if let Some(takes) = takes {
-            world.pace_sends(takes, 0);
-        }
-
-        let (node, second) = starts();
+        let paces = || {
+            if let Some(takes) = takes {
+                world.pace_sends(takes, 0);
+            }
+        };
+        let (node, second) = if starts_again {
+            ends(node, first);
+            paces();
+            starts()
+        } else {
+            world.refuse_next_dials(1);
+            world.turns_until("the publisher's link lost", || up(&node) == 0);
+            paces();
+            (node, first)
+        };
         // Said to have reached nobody, and kept.
         let last = before + kept;
         let unheard = crate::result::Z_ERR_TRANSPORT_TX_FAILED;
         assert!((before..last).all(|nth| put(&second, nth) == unheard));
-        let up = || {
-            session_handle(z_session_loan(node.place()))
-                .map_or(0, |handle| engine_held(handle).faces_up())
-        };
-        world.turns_until("the publisher's link", || up() == 1);
+        world.turns_until("the publisher's link", || up(&node) == 1);
         for nth in last..last + live {
             // One put before the subscriber is told of reaches nobody, and is kept.
             let answer = put(&second, nth);
