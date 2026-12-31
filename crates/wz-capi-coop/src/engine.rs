@@ -30522,7 +30522,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     wz_capi_port::KeyHolds for Session<L, C, Abi>
 {
     #[inline(always)]
-    fn release_keyexpr(&self, row: KeyexprHandle) -> bool {
+    fn release_keyexpr(&self, row: KeyexprHandle) -> wz_capi_port::Retraction {
         Session::release_keyexpr(self, row)
     }
 
@@ -31161,6 +31161,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn is_closed(&self) -> bool {
         // Not `Self::shut`: a session closed is so inside a call into the program too.
         self.standing.stage() != Standing::OPEN
+    }
+
+    /// Whether a close of the session has ended ([`SessionDrive::close`]): a call made from here on
+    /// is beside none.
+    pub fn close_is_over(&self) -> bool {
+        self.standing.over()
     }
 
     /// Whether what the session reads and answers came to its end, by its close or with its links:
@@ -34338,8 +34344,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `z_result_t ret = _z_unregister_resource(zn, rid, NULL);`).
     #[inline(always)]
-    pub(crate) fn release_keyexpr(&self, row: KeyexprHandle) -> bool {
-        self.undeclare_row(DeclaredRow::of(row)) == wz_capi_port::Retraction::Unsent
+    pub(crate) fn release_keyexpr(&self, row: KeyexprHandle) -> wz_capi_port::Retraction {
+        self.undeclare_row(DeclaredRow::of(row))
     }
 
     /// The session's [`wz_capi_port::KeyHolds::declared_prefix`].

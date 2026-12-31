@@ -137,8 +137,8 @@ pub use drive::{
 #[cfg(feature = "entity-change")]
 pub use engine::{ChangeRefusal, EntitySettings, SettingsChange};
 pub use engine::{
-    Comers, EngineHolder, FilterLinks, GetOf, GetOrder, NextNode, RedeclareRefusal, Retraction,
-    SessionApi, Tickers, TokenState,
+    Comers, EngineHolder, FilterLinks, GetOf, GetOrder, NextNode, RedeclareRefusal, SessionApi,
+    Tickers, TokenState,
 };
 pub use link_facts::{LinkFacts, LinkRole, SessionCounts, SessionLinkCounts};
 pub use peers::{
@@ -164,7 +164,9 @@ pub use wz_session_core::callbacks::EngineDeliveries;
 #[cfg(feature = "call-cause")]
 pub use wz_session_core::endpoint_tries::EndpointFacts;
 // Why a declaration was refused is the core's, whose tables refuse it.
-pub use wz_session_core::declare_refusal::{DeclareRefusal, Refusal, StatementNotHonoured};
+pub use wz_session_core::declare_refusal::{
+    DeclareRefusal, Refusal, Retraction, StatementNotHonoured,
+};
 pub use wz_session_core::held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 // A hold on a declaration and what it asks of its session are the core's, where the count it is
 // one of lies: every ABI's object of a declaration keeps this one hold.
@@ -2802,9 +2804,12 @@ mod tests {
     }
 
     impl KeyHolds for CountedHolds {
-        fn release_keyexpr(&self, row: wz_session_core::session_tables::KeyexprHandle) -> bool {
+        fn release_keyexpr(
+            &self,
+            row: wz_session_core::session_tables::KeyexprHandle,
+        ) -> Retraction {
             self.released.push(row);
-            false
+            Retraction::Retracted
         }
 
         // The double counts holds and keeps no tables, so no row declares a key.

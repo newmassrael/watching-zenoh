@@ -1118,9 +1118,9 @@ fn a_key_expression_declaration_names_its_row() {
 pub(super) struct GivenBack(core::sync::atomic::AtomicUsize);
 
 impl KeyHolds for GivenBack {
-    fn release_keyexpr(&self, _: KeyexprHandle) -> bool {
+    fn release_keyexpr(&self, _: KeyexprHandle) -> crate::declare_refusal::Retraction {
         self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        false
+        crate::declare_refusal::Retraction::Retracted
     }
 
     fn declared_prefix(&self, _: KeyexprHandle, _: &str) -> Option<(ExprId, usize)> {
