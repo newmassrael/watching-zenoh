@@ -458,7 +458,8 @@ impl Crowd {
 struct Carried {
     datagrams: usize,
     joins: usize,
-    /// The Interests that ask, and those that end one.
+    /// The asks, each of up to three Interests in one datagram (`docs/group-token-knowledge.md`, rules
+    /// 2 and 5), and the Interests that end one.
     asks: usize,
     ends: usize,
     /// The declarations, and the ends of answers.
@@ -569,12 +570,11 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
     };
     for (_, datagram) in &network.datagrams.lock().unwrap()[since..] {
         carried.datagrams += 1;
+        let mut asks = 0;
         walk_datagram(datagram, |message| {
             let of = match message {
                 None => &mut carried.joins,
-                Some(NetworkMessage::Interest(asked)) if asked.c() || asked.f() => {
-                    &mut carried.asks
-                }
+                Some(NetworkMessage::Interest(asked)) if asked.c() || asked.f() => &mut asks,
                 Some(NetworkMessage::Interest(_)) => &mut carried.ends,
                 Some(NetworkMessage::Declare(declare)) => match &declare.body {
                     DeclareVariantIn::CodecZenohDeclFinal(_) => &mut carried.finals,
@@ -584,6 +584,7 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
             };
             *of += 1;
         });
+        carried.asks += usize::from(asks != 0);
     }
     let heard = heard.lock().unwrap();
     for by in 1..=count {
@@ -636,8 +637,8 @@ fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
 }
 
 /// Assert that the seeds of each scene of `lossy`, every scene once under each seed in one order,
-/// carried by their mean no more than six asks a member: ten make 48 and twenty 100 at most, where
-/// members that take no other's ask make 188 and 451 at least.
+/// carried by their mean no more than four asks a member: the one of its subscriber, its first of the
+/// group, and two for what was lost.
 #[cfg(all(feature = "interest-answer", feature = "push"))]
 fn hold_on_the_mean(lossy: &[(Crowd, Carried)]) {
     let seeds = wz_host_test_support::seeds::run_seeds().len();
@@ -655,7 +656,7 @@ fn hold_on_the_mean(lossy: &[(Crowd, Carried)]) {
             _ => 2_100,
         };
         let said = format!("{crowd:?}: a mean of {asks} asks in {datagrams} datagrams");
-        assert!(asks <= 6 * usize::from(crowd.count), "{said}");
+        assert!(asks <= 4 * usize::from(crowd.count), "{said}");
         assert!(datagrams <= most, "{said}");
     }
 }
@@ -718,7 +719,7 @@ fn holds(crowd: Crowd, carried: &Carried) {
     assert!(carried.datagrams <= most, "{crowd:?}: {carried:?}");
     // One that loses the answers asks on by the lease, whichever the number of the members; where
     // datagrams are lost, one seed is held here and their mean by `hold_on_the_mean`.
-    let asks = if lossless { 3 * members } else { 12 * members };
+    let asks = if lossless { 3 * members } else { 7 * members };
     assert!(carried.asks <= asks, "{crowd:?}: {carried:?}");
     // A value lost is told by nothing.
     let unheard = if lossless { carried.unheard.1 } else { 0 };

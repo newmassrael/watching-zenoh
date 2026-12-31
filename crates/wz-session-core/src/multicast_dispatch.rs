@@ -5682,7 +5682,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             #[cfg(feature = "group-key-form")]
             slot.list.missed();
         } else if head.reliable && self.debt_of(slot).is_doubted() {
-            self.note_number_again(peer_idx, slot, verdict);
+            self.note_number_again(peer_idx, slot, verdict, now_ms);
         }
         HeadIngest::Judged {
             peer_idx,
@@ -5698,7 +5698,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// lease of that life does. One that goes on is heard past what the JOIN stated. Of a node that
     /// numbers each priority apart nothing says that this one's was heard before.
     #[cold]
-    fn note_number_again(&self, row: usize, slot: &PeerSlot<W>, verdict: sn::RxAdmit) {
+    fn note_number_again(&self, row: usize, slot: &PeerSlot<W>, verdict: sn::RxAdmit, now_ms: u64) {
         #[cfg(feature = "transport-qos")]
         let apart = slot.offered_qos;
         #[cfg(not(feature = "transport-qos"))]
@@ -5707,9 +5707,23 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             && slot.standing.is(Standing::WHOLE)
             && !slot.standing.is(Standing::BESIDE)
             && self.is_met_last(row);
-        if began && !apart {
-            self.debt_of(slot).has(NodeDebt::DOUBTED, false);
+        if !began || apart {
+            return;
         }
+        self.debt_of(slot).has(NodeDebt::DOUBTED, false);
+        // The end of that lease, or of the time the node had to answer, was let by as the doubt stood.
+        if (slot.standing.former_ms(now_ms)).is_some_and(|ends_ms| now_ms >= ends_ms)
+            || self.debt_of(slot).is(NodeDebt::OVER)
+        {
+            self.former_over(slot);
+        }
+    }
+
+    /// The life the node of `slot` was in before at its address is over, which the host is told
+    /// ([`Self::next_overdue`]).
+    fn former_over(&self, slot: &PeerSlot<W>) {
+        slot.standing.former_over();
+        self.owes_join.again.is_over();
     }
 
     /// The last number the member in row `idx` said on the reliable channel of `priority`, or the one
@@ -5998,16 +6012,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             walk.first_lapse_ms = walk.first_lapse_ms.min(due_ms);
             // The lease of a life that is over ends as a member's does, and not by the beats of the asks:
             // one lost, or an answer, puts it off by nothing.
-            let former = slot
-                .standing
-                .former_ms(now_ms)
-                .filter(|_| !self.debt_of(slot).is_doubted());
-            if let Some(ends_ms) = former {
-                if now_ms >= ends_ms {
-                    slot.standing.former_over();
-                    self.owes_join.again.is_over();
-                } else {
+            if let Some(ends_ms) = slot.standing.former_ms(now_ms) {
+                if now_ms < ends_ms {
                     walk.first_lapse_ms = walk.first_lapse_ms.min(ends_ms);
+                } else if !self.debt_of(slot).is_doubted() {
+                    self.former_over(slot);
                 }
             }
             #[cfg(feature = "transport-keepalive")]
@@ -11482,6 +11491,43 @@ mod tests {
             assert_eq!(d.doubted_at(0), doubted, "the frame {sn}");
             let _ = d.admit_member_head(SRC_A, frame_head(true, sn + 1), 1_000);
             assert_eq!(d.doubted_at(0), doubted, "behind the frame {sn}");
+        }
+    }
+
+    /// What the life before said ends with that life's lease where a frame shows the new one ahead of
+    /// that end, and at the frame where it comes behind it. The CONTROL is nothing ended while the
+    /// doubt stands. Turned red by an end read once, as the doubt stands
+    /// (`MulticastDispatcher::note_number_again`).
+    #[test]
+    fn a_life_shown_to_be_over_late_ends_at_once() {
+        const LEASE_MS: u64 = 8_000;
+        for shown_ms in [2_000, LEASE_MS + 2_000] {
+            let mut d = running_dispatcher::<2>(LEASE_MS);
+            let terms = JoinBaseline {
+                lease_ms: LEASE_MS,
+                ..sn0()
+            };
+            let keep_alive = |d: &MulticastDispatcher<2>, now_ms| {
+                let _ = d.admit_member_head(SRC_A, frame_head(false, now_ms), now_ms);
+            };
+            assert_eq!(d.ingest_join(ZID_A, SRC_A, terms, 0), JoinOutcome::Admitted);
+            let _ = d.admit_member_head(SRC_A, frame_head(true, 0), 0);
+            d.ingest_join(ZID_A, SRC_A, terms, 1_000);
+            let mut over_ms = None;
+            for now_ms in (1_000..2 * LEASE_MS).step_by(500) {
+                if now_ms == shown_ms {
+                    let _ = d.admit_member_head(SRC_A, frame_head(true, 0), now_ms);
+                }
+                keep_alive(&d, now_ms);
+                assert_eq!(d.sweep_with(now_ms, |_| {}, |_| {}), 0, "it stands");
+                let over = d.takes_overdue().is_some() && d.next_overdue(0) == Some(0);
+                if over && !d.doubted_at(0) {
+                    over_ms = over_ms.or(Some(now_ms));
+                }
+            }
+            // The first step past the lease's end.
+            let ends_ms = shown_ms.max(LEASE_MS + 500);
+            assert_eq!(over_ms, Some(ends_ms), "shown at {shown_ms}");
         }
     }
 
