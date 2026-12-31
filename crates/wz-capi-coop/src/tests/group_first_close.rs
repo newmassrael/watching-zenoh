@@ -6,9 +6,10 @@
 //! whatever its JOINs state, so a node that starts again at the address of its life before is heard
 //! once that member ended.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionDrive, WireKey};
+use wz_capi_port::{ListenerAsk, LivelinessSink, SessionDrive, WireKey};
+use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
 use wz_session_core::join_decode::read_join;
 use wz_session_core::locality::Locality;
@@ -16,7 +17,7 @@ use wz_session_core::policy::SendWithoutLink;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::wire_const::{T_MID_CLOSE, T_MID_JOIN};
 
-use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP};
+use super::group_stack::{member_config, Fate, Network, Turns, WorldMember, GROUP};
 use super::rejoined_after;
 use super::sim::each_seed;
 use crate::EngineHold;
@@ -154,26 +155,30 @@ fn a_node_that_starts_again_at_its_address_is_heard_by_zenoh_at_once() {
 }
 
 /// The Close goes once in a session's life, ahead of all else it sends: a group joined again after its
-/// link was lost goes on as the member it was. Turned red by one ahead of each join's first JOIN
+/// link was lost goes on as the member it was, at the address it had or, its interface made again, at
+/// another. Turned red by one ahead of each join's first JOIN
 /// (`RowCells::renew`), or by one that shares the JOIN's datagram.
 #[test]
 fn a_group_joined_again_is_told_no_close() {
+    let ways: [fn(&Network, u8); 2] = [Network::cut, Network::moves];
     each_seed(|seed| {
-        let turns = Turns::new(seed);
-        let network = Arc::new(Network::default());
-        let config = member_config(NODE, GROUP).under(rejoined_after(REJOIN_MS));
-        let session = turns.open(&network, NODE, config).expect("the node joins");
-        turns.for_ms(300);
-        let begun = kinds(&network, 0);
-        assert_eq!(begun[..2], [T_MID_CLOSE, T_MID_JOIN], "seed {seed:#x}");
-        let beacons = network.beacons_of(NODE);
-        network.cut(NODE);
-        turns.until("the group to be joined again", || {
-            network.joins_of(NODE) == 2 && network.beacons_of(NODE) > beacons
-        });
-        turns.for_ms(300);
-        assert_eq!(closes(&kinds(&network, 0)), 1, "seed {seed:#x}");
-        SessionDrive::close(&*session);
+        for goes in ways {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let config = member_config(NODE, GROUP).under(rejoined_after(REJOIN_MS));
+            let session = turns.open(&network, NODE, config).expect("the node joins");
+            turns.for_ms(300);
+            let begun = kinds(&network, 0);
+            assert_eq!(begun[..2], [T_MID_CLOSE, T_MID_JOIN], "seed {seed:#x}");
+            let beacons = network.beacons_of(NODE);
+            goes(&network, NODE);
+            turns.until("the group to be joined again", || {
+                network.joins_of(NODE) == 2 && network.beacons_of(NODE) > beacons
+            });
+            turns.for_ms(300);
+            assert_eq!(closes(&kinds(&network, 0)), 1, "seed {seed:#x}");
+            SessionDrive::close(&*session);
+        }
     });
 }
 
@@ -211,5 +216,77 @@ fn the_first_join_waits_for_the_close_which_goes_once() {
         assert_eq!(begun[..2], [T_MID_CLOSE, T_MID_JOIN], "seed {seed:#x}");
         assert_eq!(closes(&begun), 1, "seed {seed:#x}");
         SessionDrive::close(&*session);
+    });
+}
+
+/// What the Close does to the members that hear it: one that knew no node at the address is told
+/// nothing by it, and one that did is told the token of the life before gone and that of the new one
+/// there. Where it is heard behind the first JOIN, the token of the node that lives is told there in the
+/// end all the same, as the next JOIN has the member met again. Turned red by a Close read as the end of
+/// a member never met, or by a member met again whose tokens are not asked for
+/// (`GroupFace::asks_tokens`).
+#[test]
+fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
+    const WATCHER: u8 = 2;
+    const KEY: &str = "demo/alive/begun";
+    let says = |session: &WorldMember| {
+        session
+            .declare_entity_on_wire(KEY, WireKey::literal(), None, ListenerAsk::token(()))
+            .expect("the engine has liveliness");
+    };
+    each_seed(|seed| {
+        for (starts_again, late) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("again {starts_again}, late {late}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let watcher = turns.open(&network, WATCHER, member_config(WATCHER, GROUP));
+            let watcher = watcher.expect("the watcher joins");
+            let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+            let into = Arc::clone(&told);
+            let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                let alive = sample.kind == LivelinessSampleKind::Put;
+                into.lock().unwrap().push(alive);
+            });
+            let ask = ListenerAsk::liveliness_subscriber(false, sink);
+            watcher
+                .declare_entity_on_wire(KEY, WireKey::literal(), None, ask)
+                .expect("the engine has liveliness");
+            turns.for_ms(300);
+            if starts_again {
+                let first = turns.open(&network, NODE, member_config(NODE, GROUP));
+                let first = first.expect("the node joins");
+                says(&first);
+                turns.for_ms(300);
+                assert_eq!(*told.lock().unwrap(), [true], "CONTROL: {case}");
+                network.unheard.lock().unwrap().push((NODE, WATCHER));
+                SessionDrive::close(&*first);
+                network.unheard.lock().unwrap().clear();
+            }
+            let mut held_back = false;
+            *network.fate.lock().unwrap() = Some(Box::new(move |from, datagram| {
+                let close = from == NODE && datagram[0] & 0x1f == T_MID_CLOSE;
+                if late && close && !core::mem::replace(&mut held_back, true) {
+                    Fate::Late
+                } else {
+                    Fate::Carried
+                }
+            }));
+            let node = turns.open_again(&network, NODE, member_config(NODE, GROUP));
+            let node = node.expect("the node begins");
+            says(&node);
+            turns.for_ms(12_000);
+            let heard = told.lock().unwrap().clone();
+            assert_eq!(heard.last(), Some(&true), "{case}: {heard:?}");
+            if !late {
+                let right: &[bool] = if starts_again {
+                    &[true, false, true]
+                } else {
+                    &[true]
+                };
+                assert_eq!(heard, right, "{case}");
+            }
+            SessionDrive::close(&*node);
+            SessionDrive::close(&*watcher);
+        }
     });
 }
