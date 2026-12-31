@@ -14138,6 +14138,14 @@
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 transport-stats" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 tx-lend-only" = ""
 
+# A burst that lost a frame to a later send of its own, in a build of one conduit whose puts say whether
+# they are express (`pubsub-qos`).
+"wz-session-core:session_actions::bundle_tests::room_ask::a_frame_of_a_burst_let_go_by_a_later_send_is_told_at_the_bursts_end:490a86a8" = "wz-session-core|hook|session_actions::bundle_tests::room_ask::a_frame_of_a_burst_let_go_by_a_later_send_is_told_at_the_bursts_end|"
+"wz-session-core:session_actions::bundle_tests::room_ask::a_frame_of_a_burst_let_go_by_a_later_send_is_told_at_the_bursts_end:490a86a8 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::a_frame_of_a_burst_let_go_by_a_later_send_is_told_at_the_bursts_end:490a86a8 pubsub-qos" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::a_frame_of_a_burst_let_go_by_a_later_send_is_told_at_the_bursts_end:490a86a8 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::a_frame_of_a_burst_let_go_by_a_later_send_is_told_at_the_bursts_end:490a86a8 transport-batching" = ""
+
 # The puts of a session whose link has no room for them, or whose stream takes nothing of them, in a
 # build whose put states whether it may be dropped (`pubsub-qos`).
 "wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531" = "wz-session-core|hook|session_actions::bundle_tests::room_ask::a_put_|"

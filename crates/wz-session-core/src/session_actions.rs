@@ -4215,7 +4215,7 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
         if self.tx.conduits.is_active() && !paced_alone {
             return false;
         }
-        self.tx.conduits.set_active(true);
+        self.tx.conduits.begin_burst();
         true
     }
 
@@ -14409,8 +14409,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// End the burst [`ResponseSink::begin_burst`] opened, where `opened`, and send what it
-    /// gathered: whether the link failed a frame of it, whose messages the sends that joined them
-    /// answered as sent. The owner that opened it reads what the loss leaves of the link, whatever
+    /// gathered: whether the link failed a frame of it or let one go for want of room, now or as a
+    /// later send of it was made, whose messages the sends that joined them answered as sent. The owner that opened it reads what the loss leaves of the link, whatever
     /// the session answers a lost write.
     #[cfg(all(feature = "transport-batching", wz_data_send))]
     pub fn close_burst(&self, opened: bool) -> bool {
@@ -14421,6 +14421,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
                     lost = self.flush_open_batch();
                 });
+            lost |= self.tx.conduits.end_burst();
         }
         lost
     }
