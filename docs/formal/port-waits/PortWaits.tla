@@ -1,6 +1,6 @@
 ---------------------------- MODULE PortWaits ----------------------------
 \* How the threads of one session wait on Windows: the reader for what arrives, and the threads that
-\* put for room on their links (`crates/wz-runtime-posix/src/windows/rooms.rs`,
+\* put for room on their links (`crates/wz-runtime-posix/src/windows/posted/rooms.rs`,
 \* `crates/wz-runtime-posix/src/windows/posted.rs`).
 \*
 \* What arrives is a packet on the session's completion port, and nobody but the reader takes

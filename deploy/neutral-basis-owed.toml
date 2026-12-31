@@ -1189,7 +1189,6 @@
 "feature wz-runtime-coop peer-cert-names" = "unclassified"
 "feature wz-runtime-coop pool-monitor" = "unclassified"
 "feature wz-runtime-coop posted-reads" = "unclassified"
-"feature wz-runtime-coop posted-writes" = "unclassified"
 "feature wz-runtime-coop queryable" = "unclassified"
 "feature wz-runtime-coop quic" = "unclassified"
 "feature wz-runtime-coop quic-datagram" = "unclassified"

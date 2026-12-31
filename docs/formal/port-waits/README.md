@@ -5,7 +5,7 @@ What arrives while a put waits for room on its link therefore wakes the reader i
 the hand of the put, which would have to be given a processor first. Room is told by an event of the
 port, which the puts sleep on and the reader ties to its port where it owes a link itself.
 
-The code is `crates/wz-runtime-posix/src/windows/rooms.rs` (the event, who waits on it and who
+The code is `crates/wz-runtime-posix/src/windows/posted/rooms.rs` (the event, who waits on it and who
 clears it) and `crates/wz-runtime-posix/src/windows/posted.rs` (the port and the move of a socket).
 
 This directory has its own manifest, judged by `sce-codegen formal models` (SCE ADR 0146) as the

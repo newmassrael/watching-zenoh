@@ -64,8 +64,8 @@ pub mod completion;
 pub mod group;
 pub mod net;
 wz_runtime_coop::with_heap_link_seams! {
-    // The overlapped operations a socket keeps standing on its session's port, and the wait over
-    // it.
+    // The overlapped operations a socket keeps standing on its session's port, the wait over it, and
+    // the waits for room beside it.
     #[cfg(feature = "alloc")]
     mod posted;
     #[cfg(all(feature = "alloc", feature = "host-multicast"))]
@@ -527,18 +527,34 @@ fn poll_one(socket: winsock::SOCKET, events: i16, timeout_ms: i32) -> bool {
 /// the time was up first or the poll failed.
 #[inline(never)]
 fn polled(socket: winsock::SOCKET, events: i16, timeout_ms: i32) -> i16 {
-    let mut fd = winsock::WSAPOLLFD {
+    let mut fd = [winsock::WSAPOLLFD {
         fd: socket,
         events,
         revents: 0,
-    };
-    // SAFETY: one live `WSAPOLLFD`; the timeout bounds the wait.
-    let ready = unsafe { winsock::WSAPoll(&mut fd, 1, timeout_ms) };
-    if ready > 0 {
-        fd.revents
-    } else {
-        0
+    }];
+    poll(&mut fd, timeout_ms);
+    let [fd] = fd;
+    fd.revents
+}
+
+/// One `WSAPoll` of `fds` within `timeout_ms` milliseconds, each told nothing where the time was up
+/// first or the poll failed.
+fn poll(fds: &mut [winsock::WSAPOLLFD], timeout_ms: i32) {
+    let count = u32::try_from(fds.len()).unwrap_or(u32::MAX);
+    // SAFETY: `count` live `WSAPOLLFD`s; the timeout bounds the wait.
+    if unsafe { winsock::WSAPoll(fds.as_mut_ptr(), count, timeout_ms) } <= 0 {
+        for fd in fds {
+            fd.revents = 0;
+        }
     }
+}
+
+/// Whether `told`, what a poll told of `socket`, is room for a write, or a failure the write reports.
+/// The end of the peer's half alone is neither, as this half still sends: the poll tells it as it
+/// tells a connection that is gone, which the connection's state tells apart.
+fn room_told(socket: winsock::SOCKET, told: i16) -> bool {
+    told & (winsock::POLLWRNORM | winsock::POLLERR | winsock::POLLNVAL) != 0
+        || (told & winsock::POLLHUP != 0 && stream::is_gone(socket))
 }
 
 /// The `WSAPoll`s for input [`poll_readable`] made on this thread, which the tests of a read
@@ -551,18 +567,6 @@ pub(crate) fn readable_polls() -> usize {
 #[cfg(test)]
 std::thread_local! {
     static READABLE_POLLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-}
-
-/// The `WSAPoll`s for room [`poll_writable`] made on this thread, which the tests of a write
-/// count. The heap profile's: its links write where a socket has room.
-#[cfg(all(test, not(feature = "session-slot")))]
-pub(crate) fn writable_polls() -> usize {
-    WRITABLE_POLLS.with(core::cell::Cell::get)
-}
-
-#[cfg(test)]
-std::thread_local! {
-    static WRITABLE_POLLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 /// The IPv4 address of this host's loopback adapter, found by its interface type in the system's
@@ -604,36 +608,37 @@ pub(crate) fn loopback_v4() -> Option<Ipv4Addr> {
     found
 }
 
-/// Wait up to `timeout_us` for room on `socket`: whether it has room. Where a send the socket left
-/// standing on its session's port stands, that send's completion (`Standing::wait_room`), with no
-/// poll; else the stack's, looked at in a poll ([`poll_writable`]). Out of line: a stream's wait
-/// for room and a session's are this one body.
+/// What the stack tells of `socket` within `timeout_us`, one of `events` or, where `ends`, its peer's
+/// end: beside the port of the session that holds it (`Standing::wait_stack`), else in a poll, which
+/// the peer's end always ends. Out of line: a stream's waits and a session's are this one body.
 #[inline(never)]
-pub(crate) fn wait_for_room(socket: winsock::SOCKET, timeout_us: u64) -> bool {
-    Standing::wait_room(socket, timeout_us).unwrap_or_else(|| {
-        poll_writable(
+fn told_within(socket: winsock::SOCKET, events: i16, ends: bool, timeout_us: u64) -> i16 {
+    Standing::wait_stack(socket, events, ends, timeout_us).unwrap_or_else(|| {
+        polled(
             socket,
+            events,
             i32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(i32::MAX),
         )
     })
 }
 
-/// Wait up to `timeout_us` for room on `socket`, for its peer to end the stream or, where `input`,
-/// for input (`StreamSocket::wait_to_write`). A send left standing on the socket's port is waited
-/// for alone, as [`wait_for_room`] waits for it.
-pub(crate) fn wait_to_write(socket: winsock::SOCKET, timeout_us: u64, input: bool) -> WriteWake {
-    if let Some(room) = Standing::wait_room(socket, timeout_us) {
-        return WriteWake::of_room(room);
+/// Wait up to `timeout_us` for room on `socket`: whether it has room.
+pub(crate) fn wait_for_room(socket: winsock::SOCKET, timeout_us: u64) -> bool {
+    if timeout_us == 0 {
+        return poll_writable(socket, 0);
     }
+    let told = told_within(socket, winsock::POLLWRNORM, false, timeout_us);
+    room_told(socket, told)
+}
+
+/// Wait up to `timeout_us` for room on `socket`, for its peer to end the stream or, where `input`,
+/// for input (`StreamSocket::wait_to_write`).
+pub(crate) fn wait_to_write(socket: winsock::SOCKET, timeout_us: u64, input: bool) -> WriteWake {
     let asked = if input { winsock::POLLRDNORM } else { 0 };
-    let told = polled(
-        socket,
-        winsock::POLLWRNORM | asked,
-        i32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(i32::MAX),
-    );
+    let told = told_within(socket, winsock::POLLWRNORM | asked, true, timeout_us);
     if told == 0 {
         WriteWake::Spent
-    } else if told & (winsock::POLLWRNORM | winsock::POLLERR | winsock::POLLNVAL) != 0 {
+    } else if room_told(socket, told) {
         WriteWake::Room
     } else if told & winsock::POLLRDNORM != 0 {
         WriteWake::Input
@@ -646,9 +651,7 @@ pub(crate) fn wait_to_write(socket: winsock::SOCKET, timeout_us: u64, input: boo
 /// `timeout_ms` milliseconds; at once when it already does. A failed wait is a socket that did not
 /// become writable.
 pub(crate) fn poll_writable(socket: winsock::SOCKET, timeout_ms: i32) -> bool {
-    #[cfg(test)]
-    WRITABLE_POLLS.with(|polls| polls.set(polls.get() + 1));
-    poll_one(socket, winsock::POLLWRNORM, timeout_ms)
+    room_told(socket, polled(socket, winsock::POLLWRNORM, timeout_ms))
 }
 
 /// The address an IPv4 address is in Winsock's form.
@@ -952,28 +955,14 @@ impl Unheld {
         None
     }
 
-    /// No send stands.
-    pub(crate) fn take_write(&self) -> Option<Result<Option<usize>, i32>> {
+    /// No port to wait beside: the caller polls.
+    pub(crate) fn wait_stack(
+        _socket: winsock::SOCKET,
+        _events: i16,
+        _ends: bool,
+        _timeout_us: u64,
+    ) -> Option<i16> {
         None
-    }
-
-    /// No send is left standing: the caller's waits look for the stream's room.
-    ///
-    /// # Safety
-    ///
-    /// None here; the heap profile's form keeps `StreamSocket::write_posted`'s contract.
-    pub(crate) unsafe fn post_write(&self, _bytes: &[u8]) -> Option<Result<Option<usize>, i32>> {
-        None
-    }
-
-    /// No send stands to wait for: the caller looks for the stack's room.
-    pub(crate) fn wait_room(_socket: winsock::SOCKET, _timeout_us: u64) -> Option<bool> {
-        None
-    }
-
-    /// No send stands to end.
-    pub(crate) fn end_write(&self) -> bool {
-        true
     }
 
     /// Nothing stands to end: the caller closes the handle.
@@ -997,11 +986,10 @@ wz_runtime_coop::with_heap_link_seams! {
 /// session's wake is a packet posted to the port, one while one is queued. A second thread's wait on
 /// the same port (a send that waits for a face's input with nothing held) is answered from what the
 /// dequeuing thread took, never by taking it from that thread. Room on a link that owes its stack
-/// the rest of a frame is the completion of the send its stream left standing for that rest
-/// (`StreamSocket::write_posted`), which readies the socket's room until its write reads it. What
-/// the port cannot tell (room on a socket no send of which stands, a link of the program's, a socket
-/// the system refused to associate, one past the slots the session kept) bounds the wait at a look
-/// of a millisecond. A wait ends at its time on the port's timer of high resolution, not at a tick of the
+/// the rest of a frame is told by an event of the port's (`posted::rooms`): a wait of the session's reader
+/// is told of it through the port, and a send that waits sleeps beside the port and takes nothing off
+/// it. What neither can tell (a link of the program's, a socket the system refused to associate, one
+/// past the slots the session kept) bounds the wait at a look of a millisecond. A wait ends at its time on the port's timer of high resolution, not at a tick of the
 /// system's timer. A socket's completions go to
 /// the one port it is associated with: with `owner-ports` each owner of the process's pool has a
 /// port of its own (`LinkWaits::ready_set`, `posted::OwnerSet`), each face's socket moved onto it
@@ -1055,8 +1043,8 @@ impl WindowsWaits {
         waits
     }
 
-    /// The key the port answers `wait` by: a socket it holds, or a wake of its own; `None` for an
-    /// entry the port cannot tell of.
+    /// The key the port answers `wait` by: a socket it holds, or its wake; `None` for an entry the
+    /// port's completions cannot tell of.
     fn key_of(
         port: &posted::Port,
         wait: &wz_runtime_coop::session_drive::LinkWait,
@@ -1064,7 +1052,7 @@ impl WindowsWaits {
         use wz_runtime_coop::session_drive::WaitOn;
         match wait.on {
             WaitOn::Socket(socket) => port.held_key(socket),
-            WaitOn::Wake(id) => port.wake_key(id),
+            WaitOn::Wake(id) => (id == port.wake_id()).then_some(completion::WAKE_KEY),
             WaitOn::AppLink(_) | WaitOn::Event(_) => None,
         }
     }
@@ -1087,26 +1075,32 @@ impl WindowsWaits {
         port.keep_slots(links)
     }
 
-    /// Wait on `on` for at most `timeout_us`: the port, once the wait ended. The sockets of `on`
-    /// the port does not hold yet are associated first, each marked ready by its association so its
-    /// first read since is made at once; an entry the port cannot tell of bounds the wait at a look.
-    /// `None`, and no wait, where the system made no port: no session waits on such waits, as
-    /// its open was refused (`LinkWaits::hold_links`).
+    /// Wait on `on` for at most `timeout_us`: the port, once the wait ended, and what it was told beside
+    /// the port's completions. A wait that names input of a socket, or the port's wake, is the port's
+    /// reader's and is in its dequeue; one of room and the bell alone is a send's, which takes nothing
+    /// off the port. The sockets of `on` the port does not hold yet are associated first, each marked
+    /// ready by its association so its first read since is made at once; an entry neither can tell of
+    /// bounds the wait at a look. `None`, and no wait, where the system made no port: no session waits on
+    /// such waits, as its open was refused (`LinkWaits::hold_links`).
     fn waited(
         &self,
         on: &[wz_runtime_coop::session_drive::LinkWait],
         timeout_us: u64,
-    ) -> Option<&posted::HeldPort> {
+    ) -> Option<(&posted::HeldPort, posted::Asked)> {
         use wz_runtime_coop::session_drive::{WaitOn, LOOK_US};
         let port = self.port.as_ref().ok()?;
+        let mut asked = posted::Asked::nothing();
         let mut fresh = [0usize; FRESH_SOCKETS];
         let mut fresh_count = 0usize;
         let mut look = false;
+        let mut reads = false;
         for wait in on {
-            // Room is a completion the port is told of only where a send of the socket stands.
-            look |= wait.room
-                && !matches!(wait.on, WaitOn::Socket(socket) if port.tells_room(socket));
+            look |= wait.room && !matches!(wait.on, WaitOn::Socket(socket) if asked.room(socket));
             match wait.on {
+                WaitOn::Wake(id) if id == port.bell_id() => {
+                    asked.bell();
+                    continue;
+                }
                 WaitOn::Socket(socket) if port.holds(socket) => {}
                 WaitOn::Socket(socket) => match fresh.get_mut(fresh_count) {
                     Some(place) => {
@@ -1115,28 +1109,32 @@ impl WindowsWaits {
                     }
                     None => look = true,
                 },
-                WaitOn::Wake(id) if port.wake_key(id).is_some() => {}
+                WaitOn::Wake(id) if id == port.wake_id() => {}
                 WaitOn::Wake(_) | WaitOn::AppLink(_) | WaitOn::Event(_) => look = true,
             }
+            reads |= wait.input;
         }
         for socket in fresh.iter().take(fresh_count) {
             look |= !port.hold(*socket);
         }
-        let timeout_us = if look {
+        let deadline = posted::deadline(if look {
             timeout_us.min(LOOK_US)
         } else {
             timeout_us
-        };
-        // A socket waited on for its room alone is not ended by its input, which its read leaves
-        // where it lies: its key stays ready until that read, and would end every wait at once.
-        port.wait_for(timeout_us, |state| {
-            on.iter().any(|wait| {
-                Self::key_of(port, wait).is_some_and(|key| {
-                    (wait.input && port.ready(state, key)) || (wait.room && port.room(state, key))
-                })
-            })
         });
-        Some(port)
+        if reads {
+            // A socket waited on for its room alone is not ended by its input, which its read leaves
+            // where it lies: its key stays ready until that read, and would end every wait at once.
+            port.wait_beside(&mut asked, deadline, &|state| {
+                on.iter().any(|wait| {
+                    wait.input
+                        && Self::key_of(port, wait).is_some_and(|key| port.ready(state, key))
+                })
+            });
+        } else {
+            port.sleep_for(&mut asked, deadline);
+        }
+        Some((port, asked))
     }
 }
 
@@ -1147,22 +1145,21 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         if on.is_empty() {
             return;
         }
-        let Some(port) = self.waited(on, timeout_us) else {
+        let Some((port, _)) = self.waited(on, timeout_us) else {
             return;
         };
-        // A wake is taken by the wait that names it, as the step after it reads what it woke for.
-        for wait in on {
-            if let WaitOn::Wake(id) = wait.on {
-                if let Some(key) = port.wake_key(id) {
-                    port.with_state(|state| state.take_wake(key));
-                }
-            }
+        // The wake is taken by the wait that names it, as the step after it reads what it woke for.
+        if on
+            .iter()
+            .any(|wait| wait.on == WaitOn::Wake(port.wake_id()))
+        {
+            port.with_state(|state| state.take_wake());
         }
     }
 
-    /// The entries whose key the port found ready, an entry that asks for room as well and has it
-    /// (its send completed, or, where none stands, a look finds it), and every entry the port cannot
-    /// tell of, whose wait was the bounded look; none else. A
+    /// The entries whose key the port found ready, an entry that asks for room as well and was found to
+    /// have it, the bell where its ring was taken, and every entry neither tells of, whose wait was the
+    /// bounded look; none else. A
     /// socket's key stays ready for the wait after, until its read finds its operation standing.
     fn wait_ready(
         &self,
@@ -1173,26 +1170,28 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         if on.is_empty() {
             return 0;
         }
-        let Some(port) = self.waited(on, timeout_us) else {
+        let Some((port, asked)) = self.waited(on, timeout_us) else {
             return on.len();
         };
         port.with_state(|state| {
             let found = crate::front_the_ready(on, on.len(), |_, wait| {
+                if wait.on == WaitOn::Wake(port.bell_id()) {
+                    return asked.heard();
+                }
                 let Some(key) = Self::key_of(port, wait) else {
                     return true;
                 };
                 (wait.input && port.ready(state, key))
                     || (wait.room
-                        && (port.room(state, key)
-                            || matches!(wait.on, WaitOn::Socket(socket)
-                                if !port.tells_room(socket) && poll_writable(socket, 0))))
+                        && matches!(wait.on, WaitOn::Socket(socket)
+                            if asked.found(socket).unwrap_or_else(|| poll_writable(socket, 0))))
             });
-            for wait in on.iter().take(found) {
-                if let WaitOn::Wake(id) = wait.on {
-                    if let Some(key) = port.wake_key(id) {
-                        state.take_wake(key);
-                    }
-                }
+            if on
+                .iter()
+                .take(found)
+                .any(|wait| wait.on == WaitOn::Wake(port.wake_id()))
+            {
+                state.take_wake();
             }
             found
         })
@@ -1212,8 +1211,6 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         self.holds(links, wz_host_sync::keep_timed_waits)
     }
 
-    // Where a send of the socket stands, its completion on the port is the room; elsewhere the
-    // stack's.
     fn wait_room(&self, on: wz_runtime_coop::session_drive::WaitOn, timeout_us: u64) -> bool {
         match on {
             wz_runtime_coop::session_drive::WaitOn::Socket(socket) => {
@@ -1241,15 +1238,12 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
             .as_ref()
             .ok()
             .map(|port| wz_runtime_coop::session_drive::StackWake {
-                on: wz_runtime_coop::session_drive::WaitOn::Wake(
-                    port.wake_id(completion::WAKE_KEY),
-                ),
+                on: wz_runtime_coop::session_drive::WaitOn::Wake(port.wake_id()),
                 waker: port.waker(),
             }))
     }
 
-    // A packet of a key of its own on the same port, which the thread that dequeues the port hands on
-    // to the waits that name it.
+    // Rung beside the same port, so a send that waits for it sleeps with nothing taken off the port.
     fn bell(
         &self,
     ) -> Result<
@@ -1263,7 +1257,7 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
             .bell()
             .ok_or(wz_runtime_coop::session_drive::WakeRefused::Heap)?;
         Ok(Some(wz_runtime_coop::session_drive::StackWake {
-            on: wz_runtime_coop::session_drive::WaitOn::Wake(port.wake_id(completion::BELL_KEY)),
+            on: wz_runtime_coop::session_drive::WaitOn::Wake(port.bell_id()),
             waker,
         }))
     }

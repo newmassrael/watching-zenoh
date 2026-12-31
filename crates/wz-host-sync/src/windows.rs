@@ -455,6 +455,38 @@ impl Drop for Lent {
     }
 }
 
+/// What a thread sleeps on beside handles of its caller's own: the timer its timed waits sleep on
+/// ([`Waiter`]), which ends the sleep at an instant within about half a millisecond, and which any
+/// thread may make due ([`Self::ring`]). It is a semaphore of its owner's alone (Dijkstra's private
+/// semaphore): a ring no sleep took yet ends the next one. Lent for as long as this lives, so its
+/// thread makes no timed wait meanwhile.
+pub struct Alarm(Lent);
+
+impl Alarm {
+    /// The calling thread's.
+    pub fn of_this_thread() -> Self {
+        Self(Lent::this_thread())
+    }
+
+    /// Set it to the instant the host's monotonic clock reads `deadline_ns`, which clears a ring made
+    /// before: `false` where the system set none, whose sleep is then bounded by its caller.
+    pub fn arm(&self, deadline_ns: u64) -> bool {
+        let left_ns = deadline_ns.saturating_sub(crate::monotonic_ns());
+        self.0.waiter.set_due(crate::counter::due_in(left_ns))
+    }
+
+    /// Make it due now, from any thread: the sleep under way ends, or the next one, unless it is set
+    /// anew first.
+    pub fn ring(&self) {
+        self.0.waiter.set_due(DUE_NOW);
+    }
+
+    /// The timer, signalled once it is due until one wait took that: for a wait on several handles.
+    pub fn handle(&self) -> HANDLE {
+        self.0.waiter.timer.load(Ordering::Relaxed)
+    }
+}
+
 /// The hundreds of nanoseconds from 1601-01-01, where a `FILETIME` counts from, to the Unix epoch.
 const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
 
@@ -936,6 +968,27 @@ mod tests {
                 "it ended before its time"
             );
         });
+    }
+
+    /// An alarm set to an instant far off is due at once when it is rung, once, and one set anew is
+    /// rung no more. CONTROL: it is not due before the ring. Turned red by a ring that a wait must be
+    /// under way for, or by a set that leaves a ring made before.
+    #[test]
+    fn a_rung_alarm_is_due_once_and_setting_it_clears_the_ring() {
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        let alarm = super::Alarm::of_this_thread();
+        // SAFETY: the alarm's timer, never closed while it is lent.
+        let due = || unsafe { WaitForSingleObject(alarm.handle(), 0) } == WAIT_OBJECT_0;
+        let hour = crate::monotonic_ns() + 3_600_000_000_000;
+        assert!(alarm.arm(hour), "the timer is set");
+        assert!(!due(), "CONTROL: an hour is left");
+        alarm.ring();
+        assert!(due(), "rung");
+        assert!(!due(), "a wait took the ring");
+        alarm.ring();
+        assert!(alarm.arm(hour), "set anew");
+        assert!(!due(), "the ring before is cleared");
     }
 
     /// An entry is the name's when its name matches without regard to ASCII case and an `=`
