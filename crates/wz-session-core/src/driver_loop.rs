@@ -3749,7 +3749,9 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
         self.lends = !over;
     }
 
-    #[inline(always)]
+    // Out of line: the record lies in this frame, under none of the callbacks of those handed.
+    #[cold]
+    #[inline(never)]
     fn keep_in_line(&mut self, wire: &[u8]) -> crate::network_message::InLine {
         // A record all the same, kept, left or handed behind this.
         self.dispatched = true;
