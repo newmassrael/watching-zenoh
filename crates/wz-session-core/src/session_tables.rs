@@ -11830,6 +11830,10 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         self.shared_key_ids()
     }
 
+    fn declared_keys(&self) -> crate::key_gate::DeclaredKeys<'static> {
+        self.key_gate.declared_keys()
+    }
+
     fn epoch(&self) -> u64 {
         self.subscriber_epoch
     }

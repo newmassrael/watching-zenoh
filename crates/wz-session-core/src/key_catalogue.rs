@@ -371,6 +371,33 @@ impl<'a> KeyCatalogue<'a> {
         self.find_exact(base).map(MessageKey::DerivedOf)
     }
 
+    /// Whether an entity a peer declares on `declared` may reach this image: `declared` is a key a
+    /// message is taken on ([`Self::key_of_message`]), or a pattern that meets a key of the set, as
+    /// the glob matcher answers it, or a key the library derives of one
+    /// ([`crate::advanced_key::base_of_derived_pattern`]). Every reader of a peer's declaration on a
+    /// closed key set asks this one rule.
+    pub fn is_met_by(&self, declared: &str) -> bool {
+        use crate::keyexpr_match::keyexpr_intersects_text;
+        if self.key_of_message(declared).is_some() {
+            return true;
+        }
+        let part_of = crate::advanced_key::base_of_derived_pattern(declared);
+        self.keys().any(|key| {
+            keyexpr_intersects_text(declared, key)
+                || part_of.is_some_and(|base| keyexpr_intersects_text(base, key))
+        })
+    }
+
+    /// The text of every key of the set, in key order.
+    fn keys(&self) -> impl Iterator<Item = &'a str> + '_ {
+        let text = self.text;
+        let mut start = 0usize;
+        self.ends.iter().filter_map(move |&end| {
+            let end = usize::from(end);
+            text.get(core::mem::replace(&mut start, end)..end)
+        })
+    }
+
     /// The entity at `entity`, or `None` for an id that is not in the table.
     pub fn entity(&self, entity: EntityId) -> Option<EntityRow> {
         self.entities.get(entity.index()).copied()
@@ -680,6 +707,35 @@ pub(crate) mod tests {
         assert_eq!(TABLE.find_exact(""), None);
         assert_eq!(TABLE.find_exact("a/"), None);
         assert_eq!(TABLE.find_exact("b"), None);
+    }
+
+    /// A declaration meets the set where it names a key of it, covers one, is covered by one that is
+    /// a pattern, or is a part of an advanced entity on such a key, of either kind; one that meets
+    /// none does not. Turned red by a lookup by the text alone, by one that leaves out what an
+    /// advanced entity declares, or by one that answers any declaration.
+    #[test]
+    fn a_declaration_meets_the_set_where_it_meets_a_key_of_it() {
+        for (declared, met) in [
+            ("a", true),
+            ("a/b", true),
+            ("a/c", true),
+            ("*/b", true),
+            ("**", true),
+            ("a/b/@adv/pub/2e/7/_", true),
+            ("a/b/@adv/sub/2e/7/_", true),
+            ("a/@adv/**", true),
+            ("**/@adv/pub/**", true),
+            ("b", false),
+            ("a/b/c", false),
+            ("b/**", false),
+            ("", false),
+            ("b/@adv/pub/2e/7/_", false),
+            ("a/b/c/@adv/**", false),
+            ("a/@adv/x/2e/7/_", false),
+        ] {
+            assert_eq!(TABLE.is_met_by(declared), met, "{declared}");
+        }
+        assert!(!KeyCatalogue::EMPTY.is_met_by("**"));
     }
 
     /// A key the library derives is judged by the key it is made of, where the set states that one,
