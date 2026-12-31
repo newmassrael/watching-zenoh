@@ -5021,6 +5021,37 @@ mod tests {
         );
     }
 
+    /// A link's joined socket never chooses by its memberships while it shares its port by
+    /// `SO_REUSEPORT`, under which the kernel may hand its datagram to another link of the port: two
+    /// nodes of one host on one port then hear each other's group or network, and not their own.
+    /// Turned red by either asked of a socket with the other.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have"
+    )]
+    fn a_link_never_chooses_by_its_memberships_on_a_port_it_shares() {
+        let cfg = SocketConfig {
+            iface: Some("lo"),
+            ..SocketConfig::default()
+        };
+        let group = IpAddr::V4(GROUP);
+        for (form, link) in [
+            ("laid", lay_link::<PosixUdpSocket>(group, 0, &cfg)),
+            ("bound", bind_link::<PosixUdpSocket>(group, 0, &cfg)),
+        ] {
+            let read = link.expect("a link on the loopback").read;
+            let every_copy: c_int = option(&read, libc::IPPROTO_IP, libc::IP_MULTICAST_ALL, -1);
+            let shares: c_int = option(&read, libc::SOL_SOCKET, libc::SO_REUSEPORT, -1);
+            assert_eq!(
+                (every_copy, shares),
+                (1, 1),
+                "{form}: every copy, and its filter"
+            );
+        }
+    }
+
     /// An IPv6 link pinned by the name of an interface joins its group on that interface, by its
     /// index, and sends out of it with the hop limit it states. The membership is read by asking
     /// for it again, which the kernel refuses of a socket that holds it on that interface. Turned
