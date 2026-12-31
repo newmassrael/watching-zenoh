@@ -5652,6 +5652,7 @@
 "wz-capi-coop:tests::router_role:::240be29a advanced" = ""
 "wz-capi-coop:tests::router_role:::240be29a connectivity" = ""
 "wz-capi-coop:tests::router_role:::240be29a get-to-peer" = ""
+"wz-capi-coop:tests::router_role:::240be29a link-facts" = ""
 "wz-capi-coop:tests::router_role:::240be29a liveliness" = ""
 "wz-capi-coop:tests::router_role:::240be29a liveliness-get" = ""
 "wz-capi-coop:tests::router_role:::240be29a local-queryable" = ""
@@ -6436,6 +6437,7 @@
 "wz-capi-coop:tests::unasked:::ffc859e8 liveliness-get" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 query" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 queryable" = ""
+"wz-capi-coop:tests::unasked:::ffc859e8 routing-namespace" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 transport-stats" = ""
 
 # An advanced subscriber's history get where a get is asked of the peers that may answer it alone

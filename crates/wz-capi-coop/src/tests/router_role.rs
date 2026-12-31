@@ -1516,6 +1516,12 @@ fn put_riding(
     )
 }
 
+/// The messages the links of `session` lost.
+#[cfg(feature = "link-facts")]
+fn lost_on_links(session: &IpEngine) -> u64 {
+    wz_capi_port::SessionApi::session_link_counts(session).messages_lost_this_life
+}
+
 /// While the hub's face to C has no room, every put B sends reaches D, and none waits for C: the
 /// router writes each leg to C without waiting and holds what C's link has no room for. Once C's
 /// link has room again, what was held reaches C, in the order B sent it: the hub's read writes
@@ -3771,6 +3777,56 @@ mod routed_queries {
             let (issued, leg) = to(0xd4);
             assert_eq!(issued, Ok(1));
             assert_eq!(world.end(&leg), (vec![b"d".to_vec()], Vec::new()));
+        });
+    }
+
+    /// What the routing session puts or asks is lost once on C's full link where D's took it, or where
+    /// it may be dropped, and on none where its caller is refused it, whoever sends it to a face: the
+    /// session what the router hands back, or the router itself. The CONTROL is each of them once C
+    /// has room. Turned red by a link that counts what its wait refused before it is known whether
+    /// another took it (`Session::judged_at_its_end`, `Session::count_full_legs`).
+    #[cfg(feature = "link-facts")]
+    #[test]
+    fn what_the_routing_session_sends_is_lost_on_a_full_link_where_another_took_it() {
+        // What C and D both hear, C alone what its link is filled with.
+        const SHARED: &str = "demo/shared";
+        type Sends = fn(&Answerers, CongestionControl) -> bool;
+        let put: Sends =
+            |world, congestion| put_riding(&world.hub, SHARED, &[b'p'; 512], congestion).is_ok();
+        let get: Sends = |world, congestion| {
+            let opts = unconsolidated().with_congestion_control(congestion);
+            world.ask(opts).0.is_ok()
+        };
+        each_seed(|seed| {
+            for (what, send) in [("put", put), ("get", get)] {
+                for (congestion, with_d, loses) in [
+                    (CongestionControl::Block, false, 0),
+                    (CongestionControl::Block, true, 1),
+                    (CongestionControl::Drop, false, 1),
+                    (CongestionControl::Drop, true, 1),
+                ] {
+                    let case = format!("seed {seed:#x}, {what}, {congestion:?}, D there: {with_d}");
+                    let world = Answerers::new(seed, with_d);
+                    for node in &world.nodes {
+                        let _ = hearing(node, SHARED);
+                    }
+                    world.sim.turns_to_rest();
+                    world.fill_unwaited();
+                    let sent = || {
+                        let before = lost_on_links(&world.hub);
+                        let took = send(&world, congestion);
+                        (took, lost_on_links(&world.hub) - before)
+                    };
+                    let (took, lost) = sent();
+                    assert_eq!(lost, loses, "{case}: answered {took}");
+                    if with_d {
+                        assert!(took, "{case}: D took it");
+                    }
+                    world.sim.give_room(world.to_c);
+                    world.sim.turns_to_rest();
+                    assert_eq!(sent(), (true, 0), "CONTROL: {case}: with room");
+                }
+            }
         });
     }
 
