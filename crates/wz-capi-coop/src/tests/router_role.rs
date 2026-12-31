@@ -7087,28 +7087,30 @@ mod two_gateways {
         NodeAtSouth,
     }
 
-    /// A peer that dials both gateways, each a peer of its own.
+    /// A peer that dials both gateways, each a peer of its own, and hears what it puts itself.
     fn peer(sim: &Sim, kind: Peer) -> HandedSession {
         let [one, two, last] = HOSTS;
-        sim.open_handed(
-            host(last),
-            client_config()
-                .with(|config| CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    zid: config_zid(0xc5),
-                    gossip: Some(crate::GossipAsk::of(GossipPolicy::shipped(WhatAmI::Peer))),
-                    node: (kind == Peer::Node).then(node_ask),
-                    node_at_south: (kind == Peer::NodeAtSouth).then(node_ask),
-                    dial_set: crate::DialSet::Every,
-                    persistence: crate::OpenPersistence {
-                        connect: crate::OpenRetry::For { ms: 10_000 },
-                        ..crate::OpenPersistence::default()
-                    },
-                    ..config
-                })
-                .dial([one, two].map(|to| format!("tcp/{}", at(to))).to_vec())
-                .listen(vec![format!("tcp/{}:{PEER_PORT}", host(last))]),
-        )
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xc5),
+                gossip: Some(crate::GossipAsk::of(GossipPolicy::shipped(WhatAmI::Peer))),
+                node: (kind == Peer::Node).then(node_ask),
+                node_at_south: (kind == Peer::NodeAtSouth).then(node_ask),
+                dial_set: crate::DialSet::Every,
+                persistence: crate::OpenPersistence {
+                    connect: crate::OpenRetry::For { ms: 10_000 },
+                    ..crate::OpenPersistence::default()
+                },
+                ..config
+            })
+            .dial([one, two].map(|to| format!("tcp/{}", at(to))).to_vec())
+            .listen(vec![format!("tcp/{}:{PEER_PORT}", host(last))]);
+        #[cfg(feature = "local-subscriber")]
+        let policy = crate::tests::delivering_locally(&config);
+        #[cfg(not(feature = "local-subscriber"))]
+        let policy = crate::engine::resolve_policy(&config);
+        sim.open_handed_under(host(last), config, policy)
     }
 
     /// A peer up on both gateways, with a subscriber on [`KEY`] the first holds, and nothing of what
@@ -7363,6 +7365,7 @@ mod two_gateways {
     /// a router stamps the copy it carries. Turned red by a peer that keeps no name of what it sends
     /// (`Session::keep_own_put`, `OnTables::keep_own_push`), and by a node that keeps none of what its
     /// clients send.
+    #[cfg(feature = "local-subscriber")]
     #[test]
     fn what_a_peer_sends_does_not_come_back_to_it() {
         for (named, comes) in [(Named::Stamp, 1), (Named::Source, 1), (Named::Nothing, 2)] {
