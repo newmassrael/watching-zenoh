@@ -115,7 +115,7 @@ pub unsafe extern "C" fn zext_config_set_key_ids(
             let text = CStr::from_ptr(*key).to_str().map_err(|_| Z_EINVAL)?;
             entries.push((*id, text));
         }
-        let dictionary = KeyIds::new(entries).map_err(|refused| match refused {
+        let dictionary = KeyIds::new(entries.iter().copied()).map_err(|refused| match refused {
             KeyIdsRefused::NoRoom => Z_ERR_SYSTEM_OUT_OF_MEMORY,
             _ => Z_EINVAL,
         })?;

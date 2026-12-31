@@ -5,14 +5,10 @@
 //! (`crate::open_table`): stated again of a config that states nothing, by the bodies that judge a
 //! door's statement and a document's, and handed out for a table to be written of.
 
-#[cfg(any(
-    feature = "shared-key-ids",
-    feature = "named-link-sets",
-    feature = "open-table-tool"
-))]
+#[cfg(any(feature = "shared-key-ids", feature = "named-link-sets"))]
 use alloc::vec::Vec;
 
-#[cfg(any(feature = "entity-link-table", feature = "open-table-tool"))]
+#[cfg(feature = "entity-link-table")]
 use wz_session_core::bounded::push_heap_row;
 use wz_session_core::limit_binding::LimitValue;
 #[cfg(feature = "open-table-tool")]
@@ -219,10 +215,8 @@ fn link_set(row: &Row<'_>) -> Result<crate::link_table::StatedSet, ZResult> {
 pub(crate) struct StatedView<'c> {
     /// The profile in force.
     pub(crate) profile: Option<&'static str>,
-    /// Each policy stated, by its id with its value's.
-    pub(crate) policies: Vec<(&'static str, &'static str)>,
-    /// Each limit stated.
-    pub(crate) limits: Vec<(&'static str, LimitValue)>,
+    /// The limits stated.
+    pub(crate) limits: &'c super::LimitSet,
     pub(crate) transport: Option<DocumentTransport>,
     pub(crate) owned_address: Option<[u8; 4]>,
     pub(crate) waits: crate::session::StatedWaits,
@@ -262,13 +256,23 @@ impl PolicyStatements {
         Ok(())
     }
 
-    /// [`StatedView`] of these statements, `None` where the heap has no room for it.
-    pub(crate) fn view(&self) -> Option<StatedView<'_>> {
+    /// Each policy stated, by its id with its value's: by a door or by the document, never by both.
+    pub(crate) fn each_policy(&self, write: &mut dyn FnMut(&'static str, &'static str)) {
+        let layers = [self.stated.of_document(), self.stated.of_doors()];
+        for entry in &POLICIES {
+            if let Some(value) = layers.iter().find_map(|layer| layer.value_of(entry.id())) {
+                write(entry.id(), value);
+            }
+        }
+    }
+
+    /// [`StatedView`] of these statements, whose policies [`Self::each_policy`] hands out.
+    pub(crate) fn view(&self) -> StatedView<'_> {
         // Destructured whole, so a member one of them gains is refused here until a table holds it.
         let Self {
             profile: _,
             document,
-            stated,
+            stated: _,
         } = self;
         let DocumentRows {
             said,
@@ -309,23 +313,9 @@ impl PolicyStatements {
             #[cfg(feature = "config-e2e")]
             e2e,
         } = document.tables();
-        let mut policies = Vec::new();
-        let layers = [stated.of_document(), stated.of_doors()];
-        for entry in &super::POLICIES {
-            // A policy is stated by one of the two: what a door states is not the document's.
-            let mut values = layers.iter().filter_map(|layer| layer.value_of(entry.id()));
-            if let Some(value) = values.next() {
-                push_heap_row(&mut policies, (entry.id(), value)).ok()?;
-            }
-        }
-        let mut stated_limits = Vec::new();
-        for limit in limits.statements() {
-            push_heap_row(&mut stated_limits, limit).ok()?;
-        }
-        Some(StatedView {
+        StatedView {
             profile: self.profile_in_force().map(|profile| profile.id()),
-            policies,
-            limits: stated_limits,
+            limits,
             transport,
             owned_address,
             waits,
@@ -341,6 +331,6 @@ impl PolicyStatements {
             #[cfg(feature = "config-e2e")]
             e2e: e2e.as_deref(),
             of: core::marker::PhantomData,
-        })
+        }
     }
 }

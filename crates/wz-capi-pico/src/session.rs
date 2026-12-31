@@ -4276,7 +4276,7 @@ mod listen_set_open_tests {
     fn listening(listens: &[&str]) -> ConfigState {
         let mut cfg = ConfigState::default();
         let values = listens.iter().map(|listen| (Z_CONFIG_LISTEN_KEY, *listen));
-        assert_eq!(cfg.entries.insert_each(values), Z_OK);
+        assert_eq!(cfg.entries.insert_each(&values), Z_OK);
         cfg
     }
 
