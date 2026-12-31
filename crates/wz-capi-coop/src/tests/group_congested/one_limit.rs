@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 
 use wz_capi_port::{FanoutError, ListenerAsk, PeerLists, SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
+use wz_session_core::policy::SessionPolicy;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
@@ -44,6 +45,16 @@ impl Scene {
 
     /// A member beside `links` peers that dialled it, its config changed by `tune`.
     fn of(seed: u64, links: u8, tune: impl FnOnce(&mut Stated)) -> Self {
+        Self::under(seed, links, tune, |_| {})
+    }
+
+    /// [`Self::of`] under the policy `select` leaves.
+    fn under(
+        seed: u64,
+        links: u8,
+        tune: impl FnOnce(&mut Stated),
+        select: impl FnOnce(&mut SessionPolicy),
+    ) -> Self {
         let sim = Sim::new(seed);
         let to = SocketAddr::new(SESSION_HOST, 7447);
         let member = filling_member_of(
@@ -54,7 +65,7 @@ impl Scene {
                 config.set_listen(vec![format!("tcp/{to}")]);
                 tune(config);
             },
-            |_| {},
+            select,
         );
         let peers = (0..links)
             .map(|at| {
@@ -329,6 +340,65 @@ fn a_droppable_put_waits_for_a_full_group_and_full_links_together() {
                 "{case}: held {took} us, {sent:?}"
             );
             SessionDrive::close(&*scene.member);
+        }
+    });
+}
+
+/// A droppable put the group had no room for is told dropped whatever `peer-drop-told` says, as
+/// zenoh-pico's is, whose send on a group answers its transmit lock or its one socket
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `_z_transport_tx_send_n_msg(&zn->_tp._transport._multicast._common, z_msg, reliability, cong_ctrl, NULL);`),
+/// unless a link beside the group took it; and one the group took is sent though a link had no room.
+/// A put with links alone, which the policy answers, is
+/// `drop_waits::the_puts_of_a_session_whose_one_peer_stopped_answer_as_its_policy_says`'s.
+#[cfg(wz_peer_puts_go_on)]
+#[test]
+fn a_put_the_group_drops_is_told_whatever_the_policy_of_a_peers_drops_says() {
+    let dropped = Err(FanoutError::HeldConduit);
+    each_seed(|seed| {
+        for told in [false, true] {
+            // Whether the group is full, how many links stand beside it and whether they are.
+            for (group_full, links, links_full, due) in [
+                (true, 0, false, dropped),
+                (true, 1, false, Ok(0)),
+                (true, 1, true, dropped),
+                (false, 1, true, Ok(0)),
+            ] {
+                let case = format!(
+                    "seed {seed:#x}, told {told}, group {group_full}, {links} links, {links_full}"
+                );
+                let kept = if links_full {
+                    Scene::kept(seed, links)
+                } else {
+                    0
+                };
+                let scene = Scene::under(
+                    seed,
+                    links,
+                    |config| config.tx_queue.expiry_keeps_session = true,
+                    |policy| {
+                        policy
+                            .select_peer_drop_told(told.into())
+                            .expect("the test build's domain holds both values");
+                    },
+                );
+                if links_full {
+                    scene.fill_links();
+                }
+                for _ in 0..kept {
+                    assert_eq!(scene.put(CongestionControl::Block), (Ok(0), 0), "{case}");
+                }
+                if group_full {
+                    scene.sim.fill_group_refusing(GROUP_AT, 0, FULL_US);
+                }
+                let (sent, took) = scene.put(CongestionControl::Drop);
+                assert_eq!(sent, due, "{case}: held {took} us");
+                assert!(
+                    (DROP_WAIT..=DROP_WAIT + LOOK_US).contains(&took),
+                    "CONTROL: {case}: held {took} us, {sent:?}"
+                );
+                SessionDrive::close(&*scene.member);
+            }
         }
     });
 }
