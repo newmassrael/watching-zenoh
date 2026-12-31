@@ -846,7 +846,10 @@ pub mod liveliness;
 pub mod locality;
 pub mod matching;
 mod object;
-// What an open is for: the session it opens, or the plan of one.
+// What an open of a config takes, asked of the open's own path for the doors that answer it.
+#[cfg(wz_open_measured)]
+mod open_measure;
+// What an open is for: the session it opens, or the measure of one.
 mod open_purpose;
 #[cfg(feature = "peer-slots")]
 pub mod peer_slots;

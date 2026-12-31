@@ -2,29 +2,22 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! `zext_config_get_plan` (`zext.h`): the bytes an open of a config takes, and each limit that
-//! refuses it, asked without opening anything. The config's own open is run
-//! (`crate::session::plan_open`) with `OpenMeasure` for the memory of its session, so the answer
-//! is what `z_open` would ask and no reckoning of this module's.
+//! refuses it, asked without opening anything. The config's own open is measured
+//! (`crate::open_measure`), so the answer is what `z_open` would ask and no reckoning of this
+//! module's.
 
 #[cfg(any(wz_plan_record, test))]
 mod record;
 
 use core::alloc::Layout;
-use core::cell::Cell;
 use core::ffi::c_char;
 use core::mem::size_of;
-use core::ptr::NonNull;
 
-use wz_capi_coop::arena::{ArenaMemory, ArenaRefused};
-use wz_capi_coop::OpenError;
-use wz_session_core::limit_binding::UnlentRows;
-
-use crate::abi::{handle_at, z_loaned_config_t};
-use crate::config::ConfigState;
+use crate::abi::z_loaned_config_t;
 use crate::ffi::guarded;
-use crate::open_purpose::OpenOf;
-use crate::process_pool::{Held, HELD};
-use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
+use crate::open_measure::{measured, LimitPast, OpenMeasure};
+use crate::process_pool::HELD;
+use crate::result::{ZResult, Z_OK};
 use crate::sized::{Out, SizedOut};
 
 /// The violations a plan holds the words of; it counts every one.
@@ -136,87 +129,26 @@ impl zext_config_plan_t {
     }
 }
 
-/// A limit that refuses an open: its id, what was stated and the most that is held.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct LimitPast {
-    limit: &'static str,
-    stated: usize,
-    bound: usize,
-}
-
-/// What the plan of an open records of it (`crate::open_purpose`): the memory the open asks for its
-/// session, which gives none, the limit that refused it one, and the held values its config states.
-pub(crate) struct OpenMeasure {
-    asked: Cell<Option<Layout>>,
-    past: Cell<Option<LimitPast>>,
-    held: Cell<Option<Held>>,
-}
-
-// SAFETY: a measure is a plan's own, reached by the open the plan runs and returned from before it
-// is read, on the plan's thread alone; it gives out no memory, so nothing the open made keeps it.
-unsafe impl Sync for OpenMeasure {}
-
-impl OpenMeasure {
-    const fn new() -> Self {
-        Self {
-            asked: Cell::new(None),
-            past: Cell::new(None),
-            held: Cell::new(None),
-        }
+/// The plan of the open `measure` measured, which answered `code`: the open's own code where neither
+/// its session's block nor a limit is what ended it.
+fn plan_of(measure: &OpenMeasure, code: ZResult) -> Result<zext_config_plan_t, ZResult> {
+    let mut plan = zext_config_plan_t::NONE;
+    match (measure.block(code), measure.past()) {
+        (Ok(block), _) => plan.session(block),
+        (Err(_), Some(past)) => plan.violated(past),
+        (Err(code), None) => return Err(code),
     }
-
-    /// The held values the open's config states.
-    pub(crate) fn held(&self, held: Held) {
-        self.held.set(Some(held));
-    }
-
-    /// The engine refused the open.
-    pub(crate) fn refused(&self, refused: &OpenError) {
-        if let OpenError::Arena(ArenaRefused::Limit { limit, why }) = refused {
-            let (stated, bound) = match *why {
-                UnlentRows::OverCeiling { value, ceiling } => (value, ceiling),
-                UnlentRows::NoCeiling => (0, 0),
-            };
-            self.past.set(Some(LimitPast {
-                limit: limit.name(),
+    if let Some(held) = measure.stated() {
+        crate::process_pool::each_held_past(&held, |limit, stated, bound| {
+            plan.violated(LimitPast {
+                limit,
                 stated,
                 bound,
-            }));
-        }
-    }
-
-    /// The plan of the open this measured, which answered `code`: the open's own code where
-    /// neither its session's block nor a limit is what ended it.
-    fn plan(&self, code: ZResult) -> Result<zext_config_plan_t, ZResult> {
-        let mut plan = zext_config_plan_t::NONE;
-        match (self.asked.get(), self.past.get()) {
-            (Some(block), _) => plan.session(block),
-            (None, Some(past)) => plan.violated(past),
-            // The measure gives no memory, so an open over it opens nothing.
-            (None, None) if code == Z_OK => return Err(Z_ERR_GENERIC),
-            (None, None) => return Err(code),
-        }
-        if let Some(held) = self.held.get() {
-            crate::process_pool::each_held_past(&held, |limit, stated, bound| {
-                plan.violated(LimitPast {
-                    limit,
-                    stated,
-                    bound,
-                });
             });
-        }
-        plan.object_pool_bytes = crate::process_pool::reserved_bytes();
-        Ok(plan)
+        });
     }
-}
-
-impl ArenaMemory for OpenMeasure {
-    fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
-        self.asked.set(Some(layout));
-        None
-    }
-
-    unsafe fn release(&self, _base: NonNull<u8>, _layout: Layout) {}
+    plan.object_pool_bytes = crate::process_pool::reserved_bytes();
+    Ok(plan)
 }
 
 /// What an open of `config` takes of the program's memory, and each limit that refuses it, in
@@ -239,15 +171,9 @@ pub unsafe extern "C" fn zext_config_get_plan(
             Ok(out) => out,
             Err(code) => return code,
         };
-        // SAFETY: the caller's: `config` is null or a live loaned config.
-        let config = unsafe { handle_at::<z_loaned_config_t, ConfigState>(config) };
-        let Some(config) = config.and_then(|config| NonNull::new(config.cast_mut())) else {
-            return Z_ERR_NULL;
-        };
-        // SAFETY: the caller's: the config is live and unchanged for the call.
-        let planned = unsafe { plan_of(config) };
-        // What the open told the library's log is handed on as it returns, as `z_open` does.
-        wz_session_core::diag::flush();
+        // SAFETY: the caller's.
+        let planned =
+            unsafe { measured(config) }.and_then(|(measure, code)| plan_of(&measure, code));
         match planned {
             Ok(plan) => {
                 out.put(&plan);
@@ -258,30 +184,14 @@ pub unsafe extern "C" fn zext_config_get_plan(
     })
 }
 
-/// The plan of an open of `config`, or the code `z_open` answers.
-///
-/// # Safety
-/// `config` is live and unchanged for the call.
-unsafe fn plan_of(config: NonNull<ConfigState>) -> Result<zext_config_plan_t, ZResult> {
-    let measure = OpenMeasure::new();
-    // SAFETY: the open this is handed to ends before this returns, holding nothing of it: the
-    // measure gives no memory for anything to give back (`OpenMeasure`).
-    let lent: &'static OpenMeasure = unsafe { NonNull::from(&measure).as_ref() };
-    // SAFETY: the caller's, for the config the open is lent.
-    let code = unsafe {
-        crate::session::plan_open(OpenOf::Plan {
-            config,
-            measure: lent,
-        })
-    };
-    measure.plan(code)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::result::Z_EINVAL;
-    use wz_capi_coop::arena::ArenaLimit;
+    use crate::config::ConfigState;
+    use crate::result::{Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL};
+    use wz_capi_coop::arena::{ArenaLimit, ArenaRefused};
+    use wz_capi_coop::OpenError;
+    use wz_session_core::limit_binding::UnlentRows;
 
     pub(super) fn loaned(cfg: &ConfigState) -> z_loaned_config_t {
         z_loaned_config_t {
@@ -414,8 +324,7 @@ mod tests {
                 ceiling: 4,
             },
         }));
-        let plan = measure
-            .plan(crate::result::Z_ERR_CONFIG_INVALID_VALUE)
+        let plan = plan_of(&measure, crate::result::Z_ERR_CONFIG_INVALID_VALUE)
             .expect("a limit is a violation of the plan");
         assert_eq!((plan.session_bytes, plan.violations), (0, 1));
         let [first, rest @ ..] = &plan.violation;
@@ -425,10 +334,10 @@ mod tests {
         let other = OpenMeasure::new();
         other.refused(&OpenError::HeapRefused);
         assert_eq!(
-            other.plan(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
+            plan_of(&other, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
             Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
         );
-        assert_eq!(other.plan(Z_OK), Err(Z_ERR_GENERIC));
+        assert_eq!(plan_of(&other, Z_OK), Err(Z_ERR_GENERIC));
     }
 
     /// Violations past the plan's places are counted and not written, and an id as long as the

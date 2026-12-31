@@ -2333,7 +2333,7 @@ os_needs = ["filesystem", "wall-clock"]
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["link-tls"]
-help = "The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_place, zext_tls_memory_release, wz-own doors)."
+help = "The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_storage_size, zext_tls_memory_place, zext_tls_memory_release, wz-own doors)."
 
 # A `tls/` endpoint whose link is made of a pre-shared key in place of certificates,
 # stated on the endpoint alone; a wz extension, off by default. It asks the operating system for

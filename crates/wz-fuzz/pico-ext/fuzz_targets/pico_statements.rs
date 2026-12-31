@@ -4,7 +4,8 @@
 //! The doors that judge what a program states at the call, before any session reads it: the
 //! sender of a segmented message (`zext_segment_*`) splitting messages it is handed, the process's
 //! object pools (`zext_object_pool_*`) and a session's region of the program's memory
-//! (`zext_config_set_session_region`, `zext_session_region_get_state`, which reads the region's head),
+//! (`zext_config_set_session_region`, `zext_session_region_get_state`, which reads the region's head,
+//! and `zext_config_get_session_region_size`),
 //! what one link is opened with (`zext_config_set_link_settings`), an encoding's parts
 //! and name (`zext_encoding_get_parts`, `zext_encoding_name`), a closed key set
 //! (`zext_config_set_key_set`) and the memory the TLS library starts on (`zext_tls_memory_*`), each
@@ -33,7 +34,9 @@
 //! reported whole once reserved; the pools a call reserves are given back by the release that
 //! follows; an encoding's text and schema lengths are zero exactly where their pointers are null,
 //! its schema lies in the text it was made from, and its text is one of the library's table; a
-//! region's state is read only from a head the library wrote or the head it refused.
+//! region's state is read only from a head the library wrote or the head it refused; the size of a
+//! config's region is past its head, and is the same whether the config names one; the TLS memory's
+//! size grows by its links and is 0 where it is refused.
 
 #![no_main]
 
@@ -52,8 +55,9 @@ use wz_capi_pico::segment_sender::*;
 use wz_capi_pico::session_region::*;
 use wz_capi_pico::tls_memory::*;
 use wz_capi_pico::{
-    z_config_default, z_config_drop, z_config_loan_mut, z_config_move, z_encoding_drop,
-    z_encoding_from_substr, z_encoding_loan, z_encoding_move, z_owned_config_t, z_owned_encoding_t,
+    z_config_default, z_config_drop, z_config_loan, z_config_loan_mut, z_config_move,
+    z_encoding_drop, z_encoding_from_substr, z_encoding_loan, z_encoding_move, z_owned_config_t,
+    z_owned_encoding_t,
 };
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
 use wz_host_test_support::fed_input::units;
@@ -492,6 +496,14 @@ fn region(a: &mut Reader) {
     let rc =
         unsafe { zext_config_set_session_region(z_config_loan_mut(&mut config), base.cast(), len) };
     stated("config_session_region", rc, &[Z_OK, Z_EINVAL]);
+    let mut bytes = 1;
+    // SAFETY: a live config and a live local.
+    let sized = unsafe { zext_config_get_session_region_size(z_config_loan(&config), &mut bytes) };
+    stated("config_session_region_size", sized, &[Z_OK]);
+    assert!(
+        bytes > ZEXT_SESSION_REGION_HEAD_BYTES,
+        "config_session_region_size said {bytes}"
+    );
     if len == ZEXT_SESSION_REGION_HEAD_BYTES {
         assert_eq!(
             rc, Z_EINVAL,
@@ -760,7 +772,18 @@ fn tls_memory(placed: &mut Option<Vec<u128>>, a: &mut Reader) {
         *placed = None;
         return;
     }
-    let len = usize::from(a.u16()).min(TLS_BYTES);
+    let links = usize::from(a.u16());
+    let mut bytes = 1;
+    // SAFETY: `bytes` is a live local.
+    let sized = unsafe { zext_tls_memory_storage_size(links, &mut bytes) };
+    let code = if links == 0 { Z_EINVAL } else { Z_OK };
+    assert_eq!(sized, code, "tls_memory_storage_size of {links} links");
+    assert_eq!(
+        links == 0,
+        bytes == 0,
+        "tls_memory_storage_size said {bytes}"
+    );
+    let len = links.min(TLS_BYTES);
     let mut memory = aligned(len);
     // SAFETY: `memory` holds `len` writable bytes, kept until a release gives them back.
     let rc = unsafe { zext_tls_memory_place(memory.as_mut_ptr().cast(), len) };

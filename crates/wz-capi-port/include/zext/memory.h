@@ -588,8 +588,24 @@ zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
  * program placed before then. Once the library has started
  * on placed memory, the memory is the library's for the process: its
  * allocator is process-wide and what it made from it is lent for the
- * program's life. A build without the capability declares neither function. */
+ * program's life. A build without the capability declares none of these
+ * functions. */
 #if defined(ZEXT_FEATURE_TLS_MBEDTLS) && ZEXT_FEATURE_TLS_MBEDTLS == 1
+
+/* The bytes to hand zext_tls_memory_place, wherever they start, for links TLS
+ * sessions of the process held at once, all of them in their handshake if need
+ * be, in out. Count one for each tls/ or dtls/ link of each of the program's
+ * sessions, so two for a link both of whose ends the process holds. The bytes
+ * have room for the certificates and keys the program's configs state while
+ * those are a few; a peer's chain of many certificates takes more of them than
+ * the two they are reckoned with. A link the memory has no room for is refused
+ * its handshake, and the others stand. Z_OK; ZEXT_ERR_NULL for a NULL out;
+ * Z_EINVAL for 0 links; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a size past the
+ * address space. out is 0 on every other refusal than a NULL one.
+ * Requires: the tls-mbedtls capability. Since revision
+ * @abi-revision(tls-memory-storage-size). */
+ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_storage_size(size_t links,
+                                                           size_t *out);
 
 /* Hand the TLS library the len bytes at base for its arena, which the
  * program must not touch until zext_tls_memory_release gives them back and,
@@ -1191,7 +1207,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_advanced_subscriber_get_losses(
  * above); one open at a time holds it. An open whose arena does not fit is
  * refused with Z_EINVAL before anything is bound or dialled, what it asked
  * recorded and the bytes it lacked told as every short storage's are (STORAGE
- * OF THE PROGRAM'S, zext.h). */
+ * OF THE PROGRAM'S, zext.h). zext_config_get_session_region_size answers what
+ * a config's session takes, before the program has a region. */
 /* What a region's head lies on. No longer asked of the region's base. */
 #define ZEXT_SESSION_REGION_ALIGN ((size_t)16)
 #define ZEXT_SESSION_REGION_HEAD_BYTES ((size_t)64)
@@ -1220,6 +1237,21 @@ typedef struct zext_session_region_state_t {
 #if defined(ZEXT_FEATURE_OBJECT_POOL_REGION) && ZEXT_FEATURE_OBJECT_POOL_REGION == 1
 ZEXT_API z_result_t ZEXT_CALL zext_config_set_session_region(
     z_loaned_config_t *config, void *base, size_t len);
+
+/* The bytes of a region that holds the session z_open opens from config,
+ * wherever the region starts, its head included, in out: the len to hand
+ * zext_config_set_session_region. Ask once everything else of the config is
+ * stated: what is stated after may take more. The config is read as z_open
+ * reads it, and is neither consumed nor changed; nothing is opened, bound,
+ * joined or dialled. Z_OK; ZEXT_ERR_NULL for a NULL argument; the code z_open
+ * answers for a config it refuses, but for one refused because the pools of
+ * the library's objects are too small for what it states, which this does not
+ * judge; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a size past what an object may
+ * take. out is 0 on every refusal but a NULL out's.
+ * Requires: the object-pool-region capability. Since revision
+ * @abi-revision(session-region-size). */
+ZEXT_API z_result_t ZEXT_CALL zext_config_get_session_region_size(
+    const z_loaned_config_t *config, size_t *out);
 
 /* The library's record of the region at base, in out. Z_OK; ZEXT_ERR_NULL for
  * a NULL argument; Z_EINVAL for a struct_size short of the struct, or a head
@@ -1414,6 +1446,8 @@ typedef bool (ZEXT_CALL *zext_pfn_internal_channel_reply_check_t)(
     const zext_owned_channel_reply_t *channel);
 typedef z_result_t (ZEXT_CALL *zext_pfn_object_pool_get_kind_t)(
     size_t kind, zext_object_pool_kind_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_tls_memory_storage_size_t)(
+    size_t links, size_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_tls_memory_place_t)(
     void *base, size_t len);
 typedef z_result_t (ZEXT_CALL *zext_pfn_tls_memory_release_t)(void);
@@ -1439,6 +1473,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_session_set_history_clock_t)(
     const z_loaned_session_t *session, zext_clock_read_fn *read, void *context);
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_session_region_t)(
     z_loaned_config_t *config, void *base, size_t len);
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_get_session_region_size_t)(
+    const z_loaned_config_t *config, size_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_region_get_state_t)(
     const void *base, zext_session_region_state_t *out);
 

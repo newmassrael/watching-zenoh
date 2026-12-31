@@ -18,8 +18,8 @@
 //! The region is the session's from its open until its arena is given back, when the session and
 //! every entity of it are dropped; one open at a time holds it, a second refused while it does.
 //! An open whose arena does not fit is refused with `Z_EINVAL`, having bound and dialled nothing,
-//! and the bytes it asked are left in the record, so a program sizes its region by an open that
-//! asks.
+//! and the bytes it asked are left in the record. A program asks what a config's session takes before
+//! it (`zext_config_get_session_region_size`).
 
 use core::alloc::Layout;
 use core::ffi::c_void;
@@ -29,8 +29,9 @@ use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
 use crate::abi::z_loaned_config_t;
 use crate::config::stating;
-use crate::ffi::guarded;
+use crate::ffi::{guarded, size_into};
 use crate::lent::Lent;
+use crate::open_measure::measured;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::sized::{Out, SizedOut};
 
@@ -58,7 +59,6 @@ const SHORT: usize = 4;
 
 /// The bytes of a region that holds `block` after its head wherever it starts, and the alignment the
 /// library lays the two on in it: what [`RegionHead`] asks of a region. `None` past the address space.
-#[cfg(feature = "config-plan")]
 pub(crate) const fn region_for(block: Layout) -> Option<(usize, usize)> {
     match headed(block) {
         Some(whole) => Some((Lent::told(whole), whole.align())),
@@ -315,6 +315,29 @@ pub unsafe extern "C" fn zext_config_set_session_region(
     })
 }
 
+/// The bytes of a region that holds the session `z_open` opens from `config`, wherever the region
+/// starts, the head among them, in `out` (rule E4), 0 on every refusal. `config` is read as `z_open`
+/// reads it and left as it was, and nothing is opened, bound, joined or dialled. `Z_OK`; `Z_ERR_NULL`
+/// for a NULL argument; the code `z_open` refuses `config` with before it takes the memory of a session,
+/// what the process pools hold apart; `Z_ERR_SYSTEM_OUT_OF_MEMORY` for a size past what an object may
+/// take.
+///
+/// # Safety
+/// `config` is null or a live loaned config nothing changes during the call; `out` is null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn zext_config_get_session_region_size(
+    config: *const z_loaned_config_t,
+    out: *mut usize,
+) -> ZResult {
+    guarded(|| {
+        // SAFETY: the caller's.
+        let block = unsafe { measured(config) }.and_then(|(measure, code)| measure.block(code));
+        let bytes = block.map(|block| region_for(block).map(|(bytes, _)| bytes));
+        // SAFETY: the caller's.
+        unsafe { size_into(out, bytes) }
+    })
+}
+
 /// The library's record of the region at `base`, as `zext_session_region_get_state` reports it, into
 /// a struct the program sized (`crate::sized`).
 #[repr(C)]
@@ -409,6 +432,38 @@ mod tests {
             |out| unsafe { zext_session_region_get_state(base, out) },
             Z_EINVAL,
         );
+    }
+
+    /// The size of a region is refused for a NULL argument and with the code the open refuses the config
+    /// with, the size 0. Turned red by a size told of a config no session opens from, or one left as
+    /// it was by a refusal.
+    #[test]
+    fn the_size_of_a_region_is_refused_where_the_open_is() {
+        let size = |config: *const z_loaned_config_t| {
+            let mut bytes = 1;
+            // SAFETY: `config` is null or a live local, `bytes` a live local.
+            let code = unsafe { zext_config_get_session_region_size(config, &mut bytes) };
+            (code, bytes)
+        };
+        assert_eq!(size(core::ptr::null()), (Z_ERR_NULL, 0));
+        let mut cfg = crate::config::ConfigState::default();
+        assert_eq!(cfg.insert(crate::Z_CONFIG_MODE_KEY, "neither"), Z_OK);
+        let config = z_loaned_config_t {
+            handle: core::ptr::from_ref(&cfg).cast_mut().cast(),
+            _pad: [core::ptr::null_mut(); 3],
+        };
+        // SAFETY: null is the case the door refuses, and the config is a live local.
+        let nowhere =
+            unsafe { zext_config_get_session_region_size(&config, core::ptr::null_mut()) };
+        assert_eq!(nowhere, Z_ERR_NULL);
+        let mut stated = crate::config_limits::Stated::OPENING;
+        let open = crate::session::open_config(&cfg);
+        let mut endpoints = crate::session::ReadEndpoints::unread();
+        let refused = crate::session::read_open(&cfg, &open, &mut endpoints, stated.at())
+            .err()
+            .map(crate::session::OpenRefused::code)
+            .expect("CONTROL: the open refuses the mode");
+        assert_eq!(size(&config), (refused, 0));
     }
 
     /// The config door refuses a NULL config or base, a length a head may fill and a head that is neither zero nor a record, and leaves such a head as it was; a

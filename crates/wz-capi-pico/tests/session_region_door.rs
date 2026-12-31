@@ -14,7 +14,8 @@
 //! reached through the exported `z_*` and `zext_*` symbols as a C program would reach them.
 //!
 //! What is held: an open over a region too short is refused with `Z_EINVAL`, what it asked recorded
-//! and told; a region of exactly that many bytes holds the arena; a region a session holds refuses
+//! and told, and is what `zext_config_get_session_region_size` answers of the config; a region of
+//! exactly that many bytes holds the arena; a region a session holds refuses
 //! a second open; the region is the program's again once the session is dropped, and opens again.
 //! A queryable declared on a session in a region is a row of the region (`queryables`).
 //!
@@ -43,11 +44,12 @@ use std::sync::Arc;
 
 use wz_capi_pico::result::Z_EINVAL;
 use wz_capi_pico::session_region::{
-    zext_config_set_session_region, zext_session_region_get_state, zext_session_region_state_t,
-    ZEXT_SESSION_REGION_HEAD_BYTES,
+    zext_config_get_session_region_size, zext_config_set_session_region,
+    zext_session_region_get_state, zext_session_region_state_t, ZEXT_SESSION_REGION_HEAD_BYTES,
 };
 use wz_capi_pico::{
-    z_config_default, z_config_loan_mut, z_owned_config_t, ZResult, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_config_default, z_config_drop, z_config_loan, z_config_loan_mut, z_config_move,
+    z_owned_config_t, zp_config_insert, ZResult, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
 
 use streams::Streams;
@@ -96,6 +98,24 @@ unsafe fn open_over(
     streams.open_with(world, &mut cfg, &[(Z_CONFIG_LISTEN_KEY, endpoint)])
 }
 
+/// The bytes the library says a region takes for a session that listens on `endpoint` of `streams`.
+unsafe fn told(streams: &Arc<Streams>, endpoint: &CStr) -> usize {
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    let loaned = z_config_loan_mut(&mut cfg);
+    let listens = zp_config_insert(loaned, Z_CONFIG_LISTEN_KEY, endpoint.as_ptr());
+    assert_eq!(listens, Z_OK);
+    streams.carry(&mut cfg);
+    let sizes = [0; 2].map(|mut bytes| {
+        let code = zext_config_get_session_region_size(z_config_loan(&cfg), &mut bytes);
+        assert_eq!(code, Z_OK);
+        bytes
+    });
+    assert_eq!(sizes[0], sizes[1], "asked twice of one config");
+    z_config_drop(z_config_move(&mut cfg));
+    sizes[0]
+}
+
 /// Open a session of `world` with `endpoint` of `streams` under `key`, its arena in the build's
 /// memory.
 #[cfg(feature = "queryable")]
@@ -142,6 +162,7 @@ fn a_sessions_arena_lies_in_the_region_its_config_names() {
         assert_eq!(code, Z_EINVAL);
         let asked = state(short).asked_bytes;
         assert!(asked > short_len, "the open asked for more: {asked}");
+        assert_eq!(told(&streams, &endpoint), asked, "what a program is told");
         #[cfg(feature = "call-cause")]
         told_short(asked - short_len);
         assert_eq!(state(short).held_bytes, 0);

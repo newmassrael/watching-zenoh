@@ -31,7 +31,9 @@ pub(crate) use boundary::{catch, guard_val, SendPtr};
     feature = "app-transport",
     feature = "e2e-supervision",
     feature = "entropy-source",
+    feature = "object-pool-region",
     feature = "time-base",
+    feature = "tls-mbedtls",
     all(
         not(wz_additional_apart),
         any(

@@ -1611,13 +1611,13 @@ unsafe fn open_of(
     }
 }
 
-/// Run [`z_open`]'s path for the plan `of` states, as far as its session's memory, which gives none
-/// and refuses it (`crate::config_plan`): the code it answered.
+/// Run [`z_open`]'s path for the measure `of` states, as far as its session's memory, which gives
+/// none and refuses it (`crate::open_measure`): the code it answered.
 ///
 /// # Safety
 /// The config `of` lends is live and unchanged for the call.
-#[cfg(feature = "config-plan")]
-pub(crate) unsafe fn plan_open(of: OpenOf) -> ZResult {
+#[cfg(wz_open_measured)]
+pub(crate) unsafe fn measure_open(of: OpenOf) -> ZResult {
     // An open refused its memory writes no session, so none is handed to write.
     open_of(
         core::ptr::null_mut(),

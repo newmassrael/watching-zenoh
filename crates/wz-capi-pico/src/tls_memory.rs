@@ -5,7 +5,8 @@
 //!
 //! The first `tls/` link of the process starts Mbed TLS on an arena, by default a block of
 //! the host's pages (`wz_capi_coop::tls::HOST_ROOM`). A program that places all of its memory
-//! hands the library its own block first (`zext_tls_memory_place`), and can take it back while
+//! hands the library its own block first (`zext_tls_memory_place`), as long as the sessions it holds
+//! at once take (`zext_tls_memory_storage_size`), and can take it back while
 //! the library has not started on it (`zext_tls_memory_release`); a place and its release are a
 //! pair, so a place over placed memory and a release of none are refused. Once the library started
 //! on it the block is the library's for the process: its allocator is process-wide, and the
@@ -15,9 +16,9 @@ use core::ffi::c_void;
 use core::num::NonZeroUsize;
 use core::ptr::NonNull;
 
-use wz_capi_coop::tls::{place_arena, release_arena, ArenaRefused};
+use wz_capi_coop::tls::{arena_for, place_arena, release_arena, ArenaRefused};
 
-use crate::ffi::guarded;
+use crate::ffi::{guarded, size_into};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 
 /// Every refusal of the arena is a call its state cannot take, which zenoh-pico answers with
@@ -27,6 +28,25 @@ fn code_of(refused: ArenaRefused) -> ZResult {
     match refused {
         ArenaRefused::Started | ArenaRefused::Placed | ArenaRefused::NothingPlaced => Z_EINVAL,
     }
+}
+
+/// The bytes to hand `zext_tls_memory_place` for `links` TLS sessions held at once in the process, one
+/// for each `tls/` or `dtls/` link of each session, wherever the bytes start, in `out` (rule E4), 0 on
+/// every refusal. `Z_OK`; `Z_ERR_NULL` for a NULL `out`; `Z_EINVAL` for no link;
+/// `Z_ERR_SYSTEM_OUT_OF_MEMORY` for a size past the address space.
+///
+/// # Safety
+/// `out` is null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn zext_tls_memory_storage_size(links: usize, out: *mut usize) -> ZResult {
+    guarded(|| {
+        let bytes = match links {
+            0 => Err(Z_EINVAL),
+            links => Ok(arena_for(links)),
+        };
+        // SAFETY: the caller's.
+        unsafe { size_into(out, bytes) }
+    })
 }
 
 /// Hand the TLS library the `len` bytes at `base` for its arena: the first `tls/` link of the
@@ -64,6 +84,28 @@ pub extern "C" fn zext_tls_memory_release() -> ZResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The size grows by each link, and no link, a count past the address space and a NULL `out` are
+    /// refused, the size 0. Turned red by a size that wraps, or one the same for any count.
+    #[test]
+    fn the_size_of_the_tls_memory_goes_by_its_links() {
+        let size = |links: usize| {
+            let mut out = 1;
+            // SAFETY: `out` is live.
+            let code = unsafe { zext_tls_memory_storage_size(links, &mut out) };
+            (code, out)
+        };
+        let ((one, of_one), (two, of_two), (_, of_three)) = (size(1), size(2), size(3));
+        assert_eq!((one, two), (Z_OK, Z_OK));
+        assert!(of_one > 0 && of_two > of_one);
+        assert_eq!(of_three - of_two, of_two - of_one, "each link as much");
+        assert_eq!(size(0), (Z_EINVAL, 0));
+        let no_room = crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        assert_eq!(size(usize::MAX), (no_room, 0));
+        // SAFETY: null is the case the door refuses.
+        let null = unsafe { zext_tls_memory_storage_size(1, core::ptr::null_mut()) };
+        assert_eq!(null, Z_ERR_NULL);
+    }
 
     /// A NULL base and an empty length are refused before the library is asked. Turned red by a
     /// door that hands the library a NULL arena, which it reads as the platform's own.

@@ -19,7 +19,9 @@ use std::ffi::{CStr, CString};
 
 use base64::{engine::general_purpose, Engine};
 use wz_capi_pico::result::{Z_EINVAL, Z_ERR_NULL};
-use wz_capi_pico::tls_memory::{zext_tls_memory_place, zext_tls_memory_release};
+use wz_capi_pico::tls_memory::{
+    zext_tls_memory_place, zext_tls_memory_release, zext_tls_memory_storage_size,
+};
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
     z_owned_session_t, z_session_drop, z_session_loan_mut, z_session_move, zp_config_insert,
@@ -28,8 +30,14 @@ use wz_capi_pico::{
 };
 use wz_host_test_support::{free_port, localhost_cert_key_pem};
 
-/// Room for the library's start and one listener's identity.
-const PLACED: usize = 1 << 20;
+/// The bytes a program is told to place for one link, which hold the library's start and one
+/// listener's identity.
+fn told() -> usize {
+    let mut bytes = 0;
+    // SAFETY: `bytes` is live.
+    assert_eq!(unsafe { zext_tls_memory_storage_size(1, &mut bytes) }, Z_OK);
+    bytes
+}
 
 fn base64_of(pem: &str) -> CString {
     CString::new(general_purpose::STANDARD.encode(pem)).unwrap()
@@ -75,28 +83,27 @@ fn the_library_starts_on_the_placed_memory_and_keeps_it() {
     // SAFETY: each placed block is leaked, so it outlives the library that may keep it, and the
     // test reads it only through raw pointers, as the program that placed it would.
     unsafe {
-        let refused: &'static mut [u8] = vec![0x5Au8; PLACED].leak();
-        let kept: &'static mut [u8] = vec![0xA5u8; PLACED].leak();
-        let (refused, kept) = (refused.as_mut_ptr(), kept.as_mut_ptr());
+        // What is placed may start anywhere: here a byte past where the allocation does.
+        let len = told();
+        let refused: &'static mut [u8] = vec![0x5Au8; len + 1].leak();
+        let kept: &'static mut [u8] = vec![0xA5u8; len + 1].leak();
+        let (refused, kept) = (refused.as_mut_ptr().add(1), kept.as_mut_ptr().add(1));
 
         // Refused before anything is taken.
-        assert_eq!(
-            zext_tls_memory_place(std::ptr::null_mut(), PLACED),
-            Z_ERR_NULL
-        );
+        assert_eq!(zext_tls_memory_place(std::ptr::null_mut(), len), Z_ERR_NULL);
         assert_eq!(zext_tls_memory_place(kept.cast(), 0), Z_EINVAL);
 
         // Before the start: a place and its release are a pair.
         assert_eq!(zext_tls_memory_release(), Z_EINVAL, "nothing placed");
-        assert_eq!(zext_tls_memory_place(kept.cast(), PLACED), Z_OK);
+        assert_eq!(zext_tls_memory_place(kept.cast(), len), Z_OK);
         assert_eq!(
-            zext_tls_memory_place(refused.cast(), PLACED),
+            zext_tls_memory_place(refused.cast(), len),
             Z_EINVAL,
             "a place over placed memory"
         );
         assert_eq!(zext_tls_memory_release(), Z_OK);
         assert_eq!(zext_tls_memory_release(), Z_EINVAL, "given back once");
-        assert_eq!(zext_tls_memory_place(kept.cast(), PLACED), Z_OK);
+        assert_eq!(zext_tls_memory_place(kept.cast(), len), Z_OK);
         assert!(holds(kept, 0xA5), "CONTROL: placed memory is untouched");
 
         // The start: the first tls/ link, on the memory placed last.
@@ -112,7 +119,7 @@ fn the_library_starts_on_the_placed_memory_and_keeps_it() {
         );
 
         // After the start: the memory is the library's.
-        assert_eq!(zext_tls_memory_place(refused.cast(), PLACED), Z_EINVAL);
+        assert_eq!(zext_tls_memory_place(refused.cast(), len), Z_EINVAL);
         assert_eq!(zext_tls_memory_release(), Z_EINVAL);
 
         z_close(z_session_loan_mut(&mut listener), std::ptr::null());
