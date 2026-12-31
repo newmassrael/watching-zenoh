@@ -6,8 +6,8 @@
 say which bound, and the header has to be held to it.
 
 Closes item 467 of the unregistered register, which lives outside this
-repository -- hence the citation above, the same way `capi_header_subsumption.py`
-does for item 466 and `cdylib_soname_gate.py` for item 521.
+repository -- hence the citation above, the same way `cdylib_soname_gate.py`
+does for item 521.
 
 ## The gap
 
@@ -90,8 +90,7 @@ gate that reports green over an empty population.
     as current;
   * a discipline whose name marker does not match -- item 467's own defect;
   * an `@bound` line outside every door's span -- a statement that pins
-    nothing, refused for the same reason R2116 refuses a floating subsumption
-    marker.
+    nothing, because nobody reading the function meets it.
 
 ## What this deliberately does NOT check
 
@@ -230,7 +229,7 @@ def declarations(text: str) -> list[tuple[str, list[tuple[str, str]], int, int]]
 
     The span runs from the end of the PREVIOUS declaration to the end of this
     one, which is exactly the comment block a reader has in front of them when
-    they read about that symbol -- the same delimitation R2116 settled on.
+    they read about that symbol.
     """
     out: list[tuple[str, list[tuple[str, str]], int, int]] = []
     previous = 0

@@ -105,16 +105,15 @@
 //! clock time alone (`12:04`, `12:04:00.250`), which names that time on the
 //! day the capture began, so `time > 12:04` means what it looks like in a
 //! capture of an afternoon. A literal with no offset is read in UTC; a consumer
-//! that shows times in another zone hands its offset to the binder
-//! ([`crate::filter::bind_json_in_zone`]), which writes it onto every such
-//! literal, so no door is told a zone. A zone that changes its clock is a POSIX
+//! that shows times in another zone hands the zone to the binder
+//! ([`crate::filter::bind_json`]), which writes it onto every such literal, so
+//! no door is told a zone. A zone that changes its clock is a POSIX
 //! TZ rule written in brackets after the time, inside quotes
 //! (`"12:04[CET-1CEST,M3.5.0,M10.5.0/3]"`): a date is read at the offset the
 //! rule puts in force then, and refused where the clock skips it or shows it
 //! twice; a clock time is read on the capture's day at the offset in force
-//! there, and is undecided on a day that skips or repeats it. The binder that
-//! takes such a rule ([`crate::filter::bind_json_in_tz`]) writes the offset
-//! onto a date and the rule onto a clock time. `elapsed`, `delay`,
+//! there, and is undecided on a day that skips or repeats it. The binder writes
+//! the offset onto a date and the rule onto a clock time. `elapsed`, `delay`,
 //! `first_reply` and `completion` take a number and a unit (`250ms`, `1.5s`,
 //! `2min`) that comes to a whole number of milliseconds. `filter::clock` and
 //! `filter::tz` have the rules.
@@ -1276,20 +1275,6 @@ pub fn selector_fields_json() -> String {
             words(&mut out, w);
         }
         out.push('}');
-    }
-    // Every rename since paths were first published: a former name a saved
-    // selector holds still reads as the field it named, and this is what a
-    // consumer rewrites its stored text by.
-    out.push_str("],\"renamed\":[");
-    for (i, r) in crate::field_path::renamed().iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        out.push_str("{\"from\":");
-        wz_session_core::json::escape_into(r.from, &mut out);
-        out.push_str(",\"to\":");
-        wz_session_core::json::escape_into(r.to, &mut out);
-        let _ = fmt::Write::write_fmt(&mut out, format_args!(",\"since\":{}}}", r.since));
     }
     out.push_str("]}");
     out
@@ -3865,199 +3850,27 @@ pub fn diagnose_json(expr: &str) -> String {
 ///   caret `selector_diagnose` would give (`at`), a span of no width;
 /// * `unknown_node` / `ambiguous_node` -- `name` and the BYTE span `start..end`
 ///   of the whole `node` term, and for the second `candidates`, the zids the
-///   name stands for.
+///   name stands for;
+/// * `zone` -- `tz` is not a POSIX TZ rule; no position, as for a table;
+/// * `skipped_time` / `repeated_time` -- a date `tz`'s clock skips where it
+///   goes forward, or shows twice where it goes back, names no single instant;
+///   `start` and `end` are the value's span in the text typed.
 ///
 /// `names_json` of `None` is a table with no names, so a selector without a
 /// `node` term binds to itself and one with a term is an unknown node.
-pub fn bind_json(selector: &str, names_json: Option<&str>) -> String {
-    bind_json_zoned(selector, names_json, None)
-}
-
-/// [`bind_json`], with every `time` value the selector writes with no offset
-/// given the offset `offset_minutes` east of UTC (`540` writes `+09:00`,
-/// `-330` writes `-05:30`, `0` writes `+00:00`): what
-/// `wz_dissect_selector_bind_in_zone` writes.
 ///
-/// A literal with no offset is read in UTC by every door, because which zone a
-/// reader's clock shows is not a fact a capture carries. A consumer that shows
-/// times in another zone hands its offset here, and the selector it gets back
-/// carries the offset in its text, so no door needs to be told a zone and the
-/// selector means the same instant wherever it is read again. The offset is
-/// written right after the literal (inside its quotes for a quoted one), and
-/// every other byte is as `bind_json` leaves it, so a refusal's position is a
-/// position in the text typed.
-///
-/// `None` for an offset past 23:59 either way, which no zone has and ISO 8601
-/// cannot spell.
-pub fn bind_json_in_zone(
-    selector: &str,
-    names_json: Option<&str>,
-    offset_minutes: i32,
-) -> Option<String> {
-    let offset = clock::offset_text(offset_minutes)?;
-    Some(bind_json_zoned(
-        selector,
-        names_json,
-        Some(Ok(Zone::Offset(&offset))),
-    ))
-}
-
-/// [`bind_json`], with every `time` value the selector writes with no offset
-/// zoned by the POSIX TZ rule `rule` (`CET-1CEST,M3.5.0,M10.5.0/3`): what
-/// `wz_dissect_selector_bind_in_tz` writes.
-///
-/// A date gains the offset the rule puts in force at that local time, so a
-/// date on either side of a change gets its own (`+01:00` in January,
-/// `+02:00` in July). A clock time has no day until a capture gives it one,
-/// so it gains the rule itself, in brackets, inside quotes
-/// (`"12:04[CET-1CEST,M3.5.0,M10.5.0/3]"`), and each door reads it on the
-/// capture's day at the offset in force there; a rule that never changes its
-/// clock writes its one offset instead. Every other byte is as `bind_json`
-/// leaves it.
-///
-/// A date the rule's clock skips where it goes forward, or shows twice where
-/// it goes back, names no single instant and is refused, `skipped_time` or
-/// `repeated_time` with the value's span in the text typed; a rule the
-/// grammar refuses is `zone`, with no position, as a table that does not read
-/// is `table`.
-pub fn bind_json_in_tz(selector: &str, names_json: Option<&str>, rule: &str) -> String {
-    let zone = tz::ZoneRule::parse(rule).map(|parsed| Zone::Rule {
-        rule: parsed,
-        text: rule,
-    });
-    bind_json_zoned(selector, names_json, Some(zone))
-}
-
-/// What a binder writes onto each `time` value that carries no offset.
-enum Zone<'a> {
-    /// One offset, as a literal spells it (`+09:00`).
-    Offset(&'a str),
-    /// A POSIX TZ rule, and the text it was read from.
-    Rule { rule: tz::ZoneRule, text: &'a str },
-}
-
-/// A `time` value written with no offset, as a binder finds it.
-#[derive(Clone, Copy)]
-enum UnzonedTime {
-    /// A date, read as UTC, so `local_ms` is the millisecond of the local
-    /// time it writes (`None` past any a `u64` holds).
-    Date {
-        local_ms: Option<u64>,
-        place: Unzoned,
-    },
-    /// A clock time.
-    Clock { place: Unzoned },
-}
-
-impl UnzonedTime {
-    fn place(self) -> Unzoned {
-        match self {
-            Self::Date { place, .. } | Self::Clock { place } => place,
-        }
-    }
-}
-
-/// Why a selector could not be zoned.
-enum ZoneTimeError {
-    /// The text does not compile.
-    Selector(FilterError),
-    /// A date the zone's clock skips (`repeated` false) or shows twice, at
-    /// `place`.
-    Local { repeated: bool, place: Unzoned },
-}
-
-impl Zone<'_> {
-    /// The text `time` gains, as `(byte, text)` insertions into `out`.
-    fn insertions(
-        &self,
-        time: UnzonedTime,
-        out: &mut Vec<(usize, String)>,
-    ) -> Result<(), ZoneTimeError> {
-        let (rule, text) = match self {
-            Self::Offset(offset) => {
-                out.push((time.place().insert_at, String::from(*offset)));
-                return Ok(());
-            }
-            Self::Rule { rule, text } => (rule, *text),
-        };
-        match time {
-            UnzonedTime::Date { local_ms, place } => {
-                let refused = |repeated| ZoneTimeError::Local { repeated, place };
-                let local = local_ms
-                    .and_then(|ms| i64::try_from(ms).ok())
-                    .ok_or_else(|| refused(false))?;
-                match rule.resolve(local) {
-                    tz::Local::One(east_ms) => out.push((place.insert_at, offset_of(east_ms))),
-                    tz::Local::Skipped => return Err(refused(false)),
-                    tz::Local::Repeated => return Err(refused(true)),
-                }
-            }
-            UnzonedTime::Clock { place } => match rule.fixed_east_ms() {
-                Some(east_ms) => out.push((place.insert_at, offset_of(east_ms))),
-                // A rule holds characters a bare word does not, so a word is
-                // quoted to carry it.
-                None if place.insert_at == place.end => {
-                    out.push((place.start, String::from("\"")));
-                    out.push((place.insert_at, alloc::format!("[{text}]\"")));
-                }
-                None => out.push((place.insert_at, alloc::format!("[{text}]"))),
-            },
-        }
-        Ok(())
-    }
-}
-
-/// `east_ms` ahead of UTC as a literal writes it. A rule's offsets are whole
-/// minutes within 23:59, which `tz` holds them to.
-fn offset_of(east_ms: i64) -> String {
-    i32::try_from(east_ms / 60_000)
-        .ok()
-        .and_then(clock::offset_text)
-        .unwrap_or_default()
-}
-
-/// `bound` with `zone` written onto its `time` values, once `typed`, the text it
-/// was bound from, has been zoned without a refusal: a refusal's span is one in
-/// the text typed.
-fn zone_bound(typed: &str, bound: &str, zone: &Zone<'_>) -> Result<String, ZoneTimeError> {
-    zone_times(typed, zone)?;
-    zone_times(bound, zone)
-}
-
-/// `text` with `zone` written onto every `time` value that carries no offset.
-///
-/// `text` is a selector the binder has already read, so it parses; its terms
-/// say where each value sits, so the grammar is read once, by the parser.
-fn zone_times(text: &str, zone: &Zone<'_>) -> Result<String, ZoneTimeError> {
-    let filter = Filter::parse_tree(text).map_err(ZoneTimeError::Selector)?;
-    let mut times = Vec::new();
-    filter.root.unzoned_times(&mut times);
-    let mut insertions = Vec::with_capacity(times.len());
-    for time in times {
-        zone.insertions(time, &mut insertions)?;
-    }
-    // Stable, so a word's opening quote stays before what follows it.
-    insertions.sort_by_key(|(at, _)| *at);
-    let added: usize = insertions.iter().map(|(_, piece)| piece.len()).sum();
-    let mut out = String::with_capacity(text.len() + added);
-    let mut from = 0;
-    for (position, piece) in insertions {
-        out.push_str(&text[from..position]);
-        out.push_str(&piece);
-        from = position;
-    }
-    out.push_str(&text[from..]);
-    Ok(out)
-}
-
-/// The binder's verdict, with `zone` written onto every `time` value the bound
-/// selector writes with no offset, or with nothing written for `None`. A zone
-/// that did not read is refused after the table and before the selector.
-fn bind_json_zoned(
-    selector: &str,
-    names_json: Option<&str>,
-    zone: Option<Result<Zone<'_>, tz::ZoneError>>,
-) -> String {
+/// `tz` is a POSIX TZ rule (`CET-1CEST,M3.5.0,M10.5.0/3`, or `<+0530>-5:30` for
+/// one offset) that zones every `time` value the selector writes with no
+/// offset. A door reads such a value in UTC, because which zone a reader's clock
+/// shows is not a fact a capture carries; the selector this writes carries the
+/// zone in its text, so it means the same instants wherever it is read again.
+/// A date gains the offset the rule puts in force at that local time. A clock
+/// time has no day until a capture gives it one, so it gains the rule itself, in
+/// brackets, inside quotes (`"12:04[CET-1CEST,M3.5.0,M10.5.0/3]"`), and each
+/// door reads it on the capture's day; a rule that never changes its clock
+/// writes its one offset instead. Every other byte stays, so a refusal's
+/// position is one in the text typed. `None` writes nothing onto a value.
+pub fn bind_json(selector: &str, names_json: Option<&str>, tz: Option<&str>) -> String {
     let mut out = String::from("{");
     crate::doc_revision::envelope_into(crate::doc_revision::SELECTOR_BIND, &mut out);
     let names = match names_json {
@@ -4094,7 +3907,9 @@ fn bind_json_zoned(
             return out;
         }
     };
-    let zone = match zone {
+    // A zone that does not read is refused after the table and before the
+    // selector.
+    let zone = match tz.map(|text| tz::ZoneRule::parse(text).map(|rule| Zone { rule, text })) {
         None => None,
         Some(Ok(zone)) => Some(zone),
         Some(Err(e)) => {
@@ -4192,6 +4007,113 @@ fn bind_json_zoned(
     }
     out.push('}');
     out
+}
+
+/// What a binder writes onto each `time` value that carries no offset:
+/// a POSIX TZ rule, and the text it was read from.
+struct Zone<'a> {
+    rule: tz::ZoneRule,
+    text: &'a str,
+}
+
+/// A `time` value written with no offset, as a binder finds it.
+#[derive(Clone, Copy)]
+enum UnzonedTime {
+    /// A date, read as UTC, so `local_ms` is the millisecond of the local
+    /// time it writes (`None` past any a `u64` holds).
+    Date {
+        local_ms: Option<u64>,
+        place: Unzoned,
+    },
+    /// A clock time.
+    Clock { place: Unzoned },
+}
+
+/// Why a selector could not be zoned.
+enum ZoneTimeError {
+    /// The text does not compile.
+    Selector(FilterError),
+    /// A date the zone's clock skips (`repeated` false) or shows twice, at
+    /// `place`.
+    Local { repeated: bool, place: Unzoned },
+}
+
+impl Zone<'_> {
+    /// The text `time` gains, as `(byte, text)` insertions into `out`.
+    fn insertions(
+        &self,
+        time: UnzonedTime,
+        out: &mut Vec<(usize, String)>,
+    ) -> Result<(), ZoneTimeError> {
+        let Self { rule, text } = self;
+        match time {
+            UnzonedTime::Date { local_ms, place } => {
+                let refused = |repeated| ZoneTimeError::Local { repeated, place };
+                let local = local_ms
+                    .and_then(|ms| i64::try_from(ms).ok())
+                    .ok_or_else(|| refused(false))?;
+                match rule.resolve(local) {
+                    tz::Local::One(east_ms) => out.push((place.insert_at, offset_of(east_ms))),
+                    tz::Local::Skipped => return Err(refused(false)),
+                    tz::Local::Repeated => return Err(refused(true)),
+                }
+            }
+            UnzonedTime::Clock { place } => match rule.fixed_east_ms() {
+                Some(east_ms) => out.push((place.insert_at, offset_of(east_ms))),
+                // A rule holds characters a bare word does not, so a word is
+                // quoted to carry it.
+                None if place.insert_at == place.end => {
+                    out.push((place.start, String::from("\"")));
+                    out.push((place.insert_at, alloc::format!("[{text}]\"")));
+                }
+                None => out.push((place.insert_at, alloc::format!("[{text}]"))),
+            },
+        }
+        Ok(())
+    }
+}
+
+/// `east_ms` ahead of UTC as a literal writes it. A rule's offsets are whole
+/// minutes within 23:59, which `tz` holds them to.
+fn offset_of(east_ms: i64) -> String {
+    i32::try_from(east_ms / 60_000)
+        .ok()
+        .and_then(clock::offset_text)
+        .unwrap_or_default()
+}
+
+/// `bound` with `zone` written onto its `time` values, once `typed`, the text it
+/// was bound from, has been zoned without a refusal: a refusal's span is one in
+/// the text typed.
+fn zone_bound(typed: &str, bound: &str, zone: &Zone<'_>) -> Result<String, ZoneTimeError> {
+    zone_times(typed, zone)?;
+    zone_times(bound, zone)
+}
+
+/// `text` with `zone` written onto every `time` value that carries no offset.
+///
+/// `text` is a selector the binder has already read, so it parses; its terms
+/// say where each value sits, so the grammar is read once, by the parser.
+fn zone_times(text: &str, zone: &Zone<'_>) -> Result<String, ZoneTimeError> {
+    let filter = Filter::parse_tree(text).map_err(ZoneTimeError::Selector)?;
+    let mut times = Vec::new();
+    filter.root.unzoned_times(&mut times);
+    let mut insertions = Vec::with_capacity(times.len());
+    for time in times {
+        zone.insertions(time, &mut insertions)?;
+    }
+    // Stable, so a word's opening quote stays before what follows it.
+    insertions.sort_by_key(|(at, _)| *at);
+    let added: usize = insertions.iter().map(|(_, piece)| piece.len()).sum();
+    let mut out = String::with_capacity(text.len() + added);
+    let mut from = 0;
+    for (position, piece) in insertions {
+        out.push_str(&text[from..position]);
+        out.push_str(&piece);
+        from = position;
+    }
+    out.push_str(&text[from..]);
+    Ok(out)
 }
 
 /// The `refusal` words of the binder's verdict. A closed set, written once: the
@@ -6507,42 +6429,41 @@ mod tests {
         );
     }
 
-    /// THE ZONE BINDER writes the caller's offset after each `time` literal
-    /// that carries none, leaves every other byte, and refuses an offset no
-    /// zone has.
+    /// A rule of one offset writes that offset after each `time` literal that
+    /// carries none, and leaves every other byte.
     #[test]
-    fn the_zone_binder_writes_an_offset_onto_each_unzoned_time() {
-        let bound = |selector: &str, minutes: i32| {
-            let doc = bind_json_in_zone(selector, None, minutes).expect("an offset a zone has");
-            let start = doc.find("\"selector\":\"").expect("a bound selector") + 12;
-            doc[start..doc.len() - 2].to_string()
-        };
-        assert_eq!(bound("time > 12:04", 540), "time > 12:04+09:00");
-        assert_eq!(bound("time > 12:04Z", 540), "time > 12:04Z");
+    fn a_rule_of_one_offset_is_written_onto_each_unzoned_time() {
+        let bound = bound_in_tz;
+        assert_eq!(bound("time > 12:04", "<+09>-9"), "time > 12:04+09:00");
+        assert_eq!(bound("time > 12:04Z", "<+09>-9"), "time > 12:04Z");
         assert_eq!(
-            bound("time > 5 and elapsed < 1s", 540),
+            bound("time > 5 and elapsed < 1s", "<+09>-9"),
             "time > 5 and elapsed < 1s"
         );
         assert_eq!(
-            bound("time >= 2026-11-23", -330),
+            bound("time >= 2026-11-23", "<-0530>5:30"),
             "time >= 2026-11-23-05:30"
         );
         assert_eq!(
-            bound("not time in {12:00,13:00}", 0),
+            bound("not time in {12:00,13:00}", "UTC0"),
             "not time in {12:00+00:00,13:00+00:00}"
         );
         // What the binder writes is a selector, and reads the instant the
         // offset names.
-        let zoned = Filter::parse(&bound("time > 12:04", 540)).expect("parses");
+        let zoned = Filter::parse(&bound("time > 12:04", "<+09>-9")).expect("parses");
         let written = Filter::parse("time > 12:04+09:00").expect("parses");
         assert_eq!(zoned, written);
-        assert_eq!(bind_json_in_zone("time > 12:04", None, 1440), None);
-        assert_eq!(bind_json_in_zone("time > 12:04", None, -1440), None);
-        // A literal that carries an offset is the text the binder always wrote.
+        // A literal that carries an offset is the text the binder writes with no
+        // zone at all.
         assert_eq!(
-            Some(bind_json("time > 12:04Z", None)),
-            bind_json_in_zone("time > 12:04Z", None, 540)
+            bind_json("time > 12:04Z", None, None),
+            bind_json("time > 12:04Z", None, Some("<+09>-9"))
         );
+        // An offset no zone has is a rule that does not read.
+        for rule in ["<+24>-24:00", "<-24>24:00"] {
+            let doc = bind_json("time > 12:04", None, Some(rule));
+            assert!(doc.contains("\"refusal\":\"zone\""), "{rule}: {doc}");
+        }
     }
 
     /// Central European time: an hour ahead in winter, two in summer, forward at
@@ -6551,7 +6472,7 @@ mod tests {
 
     /// The selector a rule binder's verdict carries, as the JSON writes it.
     fn bound_in_tz(selector: &str, rule: &str) -> String {
-        let doc = bind_json_in_tz(selector, None, rule);
+        let doc = bind_json(selector, None, Some(rule));
         let start = doc.find("\"selector\":\"").expect("a bound selector") + 12;
         doc[start..doc.len() - 2].to_string()
     }
@@ -6619,21 +6540,21 @@ mod tests {
         fn refused_as(doc: &str, word: &str) -> bool {
             doc.contains(&alloc::format!("\"refusal\":\"{word}\""))
         }
-        let skipped = bind_json_in_tz("kind == put and time > 2026-03-29T02:30", None, CET);
+        let skipped = bind_json("kind == put and time > 2026-03-29T02:30", None, Some(CET));
         assert!(refused_as(&skipped, "skipped_time"), "{skipped}");
         assert!(skipped.contains("\"start\":23,\"end\":39"), "{skipped}");
-        let repeated = bind_json_in_tz("time < 2026-10-25T02:30", None, CET);
+        let repeated = bind_json("time < 2026-10-25T02:30", None, Some(CET));
         assert!(refused_as(&repeated, "repeated_time"), "{repeated}");
         assert!(repeated.contains("\"start\":7,\"end\":23"), "{repeated}");
         let table = r#"{"cam":"ff0eedd0c0b0a0908070605040302011"}"#;
         let typed = "node == cam and time > 2026-03-29T02:30";
-        let named = bind_json_in_tz(typed, Some(table), CET);
+        let named = bind_json(typed, Some(table), Some(CET));
         assert!(named.contains("\"start\":23,\"end\":39"), "{named}");
 
-        let zone = bind_json_in_tz("time > 12:04", None, "CET-1CEST");
+        let zone = bind_json("time > 12:04", None, Some("CET-1CEST"));
         assert!(refused_as(&zone, "zone"), "{zone}");
         assert!(!zone.contains("\"start\""), "{zone}");
-        let both = bind_json_in_tz("time > 12:04", Some("[]"), "CET-1CEST");
+        let both = bind_json("time > 12:04", Some("[]"), Some("CET-1CEST"));
         assert!(refused_as(&both, "table"), "{both}");
     }
 

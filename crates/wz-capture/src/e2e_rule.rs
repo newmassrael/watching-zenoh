@@ -29,7 +29,7 @@
 //! body is walked by the wire. The two stateless doors use the same name: the
 //! `message` of the wrap door's `@body` member ([`crate::e2e_body`]) and of the
 //! open door's body description
-//! ([`crate::e2e_json::open_body_document`], which reads the body with
+//! ([`crate::e2e_json::open_document`], which reads the body with
 //! [`crate::proto_decode`]) is this string, so a caller that registered the
 //! rule passes its schema to each door unchanged.
 //!

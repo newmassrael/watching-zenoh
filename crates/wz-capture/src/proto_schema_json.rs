@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The document over [`crate::proto_schema::declarations_from_proto_many`], for a
+//! The document over [`crate::proto_schema::declarations_from_proto`], for a
 //! consumer that links this library through the C ABI.
 //!
 //! It lives beside the writer of the text and not in the C boundary, so its
 //! refusals are spelled by the one function the other `.proto` documents use
 //! ([`crate::proto_describe_json::push_diagnostic`]).
 //!
-//! # `declarations_from_proto_many`
+//! # `declarations_from_proto`
 //!
 //! ```json
-//! {"document":{"name":"declarations_from_proto_many","revision":1},"ok":true,
+//! {"document":{"name":"declarations_from_proto","revision":3},"ok":true,
 //!  "declarations":"#@a.proto=\"...\"\ndemo/a=protobuf@pkg.A\ndemo/a:1=value\n",
 //!  "installed":3,
 //!  "refused":[{"pair":1,"file":"a.proto","line":9,"column":3,
@@ -27,20 +27,20 @@
 use alloc::format;
 use alloc::string::String;
 
-use crate::doc_revision::{envelope, DECLARATIONS_FROM_PROTO_MANY};
+use crate::doc_revision::{envelope, DECLARATIONS_FROM_PROTO};
 use crate::proto_describe_json::push_diagnostic;
-use crate::proto_schema::{declarations_from_proto_many, ProtoBinding, ProtoFile};
+use crate::proto_schema::{declarations_from_proto, ProtoBinding, ProtoFile};
 use wz_session_core::json::escape_into;
 
-/// The `declarations_from_proto_many` document for `bindings` over the schema in
+/// The `declarations_from_proto` document for `bindings` over the schema in
 /// `files`.
-pub fn declarations_from_proto_many_json(
+pub fn declarations_from_proto_json(
     bindings: &[ProtoBinding<'_>],
     files: &[ProtoFile<'_>],
     root_file: usize,
 ) -> String {
-    let head = envelope(DECLARATIONS_FROM_PROTO_MANY);
-    match declarations_from_proto_many(bindings, files, root_file) {
+    let head = envelope(DECLARATIONS_FROM_PROTO);
+    match declarations_from_proto(bindings, files, root_file) {
         Ok(declared) => {
             let mut out = format!("{{{head},\"ok\":true,\"declarations\":");
             escape_into(&declared.text, &mut out);

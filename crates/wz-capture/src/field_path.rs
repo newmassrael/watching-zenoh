@@ -21,14 +21,6 @@
 //! tell them apart are offered, on the rule a `zid` prefix keeps: a selector
 //! whose meaning is not settled judges nothing.
 //!
-//! A path once published is a name a consumer keeps, so a FORMER name still
-//! resolves. A written path that ends no declared path is read through the
-//! renames the shape declares (`dissect_schema::RENAMED`): it names the fields
-//! one of whose former names it ends, spelled by the shortest tail of their
-//! current name that names exactly them, so a saved selector keeps selecting
-//! what it selected. A name the shape holds now always means the field it
-//! names now, and the shape never declares a former name again.
-//!
 //! # What a path term answers
 //!
 //! * The record's tree could not be built (its bytes were not kept whole, or
@@ -372,17 +364,12 @@ impl FieldPath {
         with_shape(|shape| Self::resolve_in(shape, written))
     }
 
-    /// [`Self::resolve`] of the segments `written` over `shape`.
-    fn resolve_in(shape: &shape::Shape, written: Vec<&str>) -> Result<Self, PathRefusal> {
-        let current: Vec<&Declared> = shape.ending_with(&written).collect();
-        // A name the shape holds now means the field it names now; a former
-        // name, only where no current one is spelled alike.
-        let (segments, ends) = if current.is_empty() {
-            formerly(&written, shape.paths())?
-        } else {
-            (written, current)
+    /// [`Self::resolve`] of the written `segments` over `shape`.
+    fn resolve_in(shape: &shape::Shape, segments: Vec<&str>) -> Result<Self, PathRefusal> {
+        let ends: Vec<&Declared> = shape.ending_with(&segments).collect();
+        let Some(first) = ends.first() else {
+            return Err(PathRefusal::Unknown);
         };
-        let first = ends[0];
         if ends.iter().any(|d| d.kind != first.kind) {
             return Err(PathRefusal::Ambiguous(longer_tails(&ends, segments.len())));
         }
@@ -426,72 +413,6 @@ impl FieldPath {
         let segments: Vec<&str> = self.segments.iter().map(String::as_str).collect();
         wz_session_core::dissect_schema::matching(tree, &segments)
     }
-}
-
-/// A written path that ends no declared path, read as a FORMER name under the
-/// renames the shape declares (`dissect_schema::RENAMED`). A build without
-/// `dissect` declares no path and so no former one.
-fn formerly<'d>(
-    written: &[&str],
-    declared: &'d [Declared],
-) -> Result<(Vec<&'static str>, Vec<&'d Declared>), PathRefusal> {
-    #[cfg(feature = "dissect")]
-    {
-        formerly_under(written, declared, wz_session_core::dissect_schema::RENAMED)
-    }
-    #[cfg(not(feature = "dissect"))]
-    {
-        let _ = (written, declared);
-        Err(PathRefusal::Unknown)
-    }
-}
-
-/// [`formerly`] under `renames`: the declared paths one of whose former names
-/// `written` ends, and the tail of their CURRENT name to read them by.
-///
-/// The tail is the shortest that every one of them ends and that ends no other
-/// declared path, so the term reads exactly the fields the former name named,
-/// spelled as a selector written today would spell them. Where no such tail
-/// exists (a former name that named fields now spelled apart), the written
-/// path is refused with each field's current name, as an ambiguous tail is.
-#[cfg(feature = "dissect")]
-pub(crate) fn formerly_under<'d>(
-    written: &[&str],
-    declared: &'d [Declared],
-    renames: &[wz_session_core::dissect_schema::Renamed],
-) -> Result<(Vec<&'static str>, Vec<&'d Declared>), PathRefusal> {
-    let images: Vec<&Declared> = declared
-        .iter()
-        .filter(|d| {
-            wz_session_core::dissect_schema::former_names_under(&d.segments.join("."), renames)
-                .iter()
-                .any(|former| former.split('.').collect::<Vec<_>>().ends_with(written))
-        })
-        .collect();
-    let Some(first) = images.first() else {
-        return Err(PathRefusal::Unknown);
-    };
-    let shortest = images.iter().map(|d| d.segments.len()).min().unwrap_or(0);
-    for width in 1..=shortest {
-        let tail = &first.segments[first.segments.len() - width..];
-        if !images.iter().all(|d| d.segments.ends_with(tail)) {
-            continue;
-        }
-        let named = declared.iter().filter(|d| d.segments.ends_with(tail));
-        if named.clone().count() == images.len()
-            && named
-                .into_iter()
-                .all(|d| images.iter().any(|i| core::ptr::eq(*i, d)))
-        {
-            return Ok((tail.to_vec(), images));
-        }
-    }
-    Err(PathRefusal::Ambiguous(
-        images
-            .iter()
-            .map(|d| (d.segments.join("."), d.kind.word()))
-            .collect(),
-    ))
 }
 
 /// Whether the declared path `declared`, matched by a written path of `width`
@@ -1174,37 +1095,6 @@ pub fn catalog() -> Vec<CatalogPath> {
             })
             .collect()
     })
-}
-
-/// One rename of a published path, as the field list carries it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RenamedPath {
-    /// The node's full path before.
-    pub from: &'static str,
-    /// Its full path now.
-    pub to: &'static str,
-    /// The field document revision whose shape first carried `to`.
-    pub since: u32,
-}
-
-/// Every rename the shape declares, oldest first. Empty in a build without
-/// `dissect`, which declares no path.
-pub fn renamed() -> Vec<RenamedPath> {
-    #[cfg(feature = "dissect")]
-    {
-        wz_session_core::dissect_schema::RENAMED
-            .iter()
-            .map(|r| RenamedPath {
-                from: r.from,
-                to: r.to,
-                since: r.since_fields_revision,
-            })
-            .collect()
-    }
-    #[cfg(not(feature = "dissect"))]
-    {
-        Vec::new()
-    }
 }
 
 /// How many names an unknown-field refusal offers at most.

@@ -133,83 +133,15 @@ pub const PIECE_CARRIER: &str = "Fragment";
 //
 // A path is a NAME a consumer keeps: in a saved selector, in a column it
 // filters on, in the `selector_path` of a document it stored. So the declared
-// shape is not free to forget one. Three rules, each held by a test:
+// shape is not free to forget one. Two rules, each held by a test:
 //
 // * every fact the shape has published (a path, the kind it is read at, and
 //   each word of a closed label) is in `published_selector_paths.txt`, and that
 //   file only grows: a fact is appended in the commit that declares it;
-// * every published fact still holds of the shape, under the path's CURRENT
-//   name: the path is declared at the same kind, and a label still carries the
-//   word. A field whose kind changes is a new field and takes a new name, so a
-//   saved `p == 3` never becomes a comparison of another kind;
-// * a path that is no longer declared under its name was RENAMED, and the
-//   rename is declared in [`RENAMED`]. The selector reads a former name as the
-//   field it names now, so a saved selector keeps selecting what it selected,
-//   and a former name is never declared again for another field.
-
-/// One rename of a declared node, and with it of every path under it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Renamed {
-    /// The node's full path before, from its message root.
-    pub from: &'static str,
-    /// The node's full path after.
-    pub to: &'static str,
-    /// The field document revision whose shape first carried `to`.
-    pub since_fields_revision: u32,
-}
-
-/// Every rename since the shape's paths were first published, oldest first.
-pub const RENAMED: &[Renamed] = &[];
-
-/// `path` with `from` replaced by `to` when it is that node or a path under it.
-/// A network message's node is the same node in the record a `Frame` carries,
-/// so a rename of `Push.x` renames `Frame.payload.Push.x` with it.
-fn rename_one(path: &str, from: &str, to: &str) -> Option<String> {
-    let under = |path: &str| {
-        let rest = path.strip_prefix(from)?;
-        (rest.is_empty() || rest.starts_with('.')).then(|| alloc::format!("{to}{rest}"))
-    };
-    if let Some(renamed) = under(path) {
-        return Some(renamed);
-    }
-    let record = path
-        .strip_prefix(BATCH_CARRIER)?
-        .strip_prefix('.')?
-        .strip_prefix(BATCH_LEVEL)?
-        .strip_prefix('.')?;
-    under(record).map(|r| alloc::format!("{BATCH_CARRIER}.{BATCH_LEVEL}.{r}"))
-}
-
-/// The name `path` has now under `renames` (oldest first): itself when no
-/// rename reaches it.
-pub fn current_name_under(path: &str, renames: &[Renamed]) -> String {
-    let mut name = String::from(path);
-    for r in renames {
-        if let Some(next) = rename_one(&name, r.from, r.to) {
-            name = next;
-        }
-    }
-    name
-}
-
-/// Every former name of `path` under `renames` (oldest first), most recent
-/// first: the names a selector written before each rename used for it.
-pub fn former_names_under(path: &str, renames: &[Renamed]) -> Vec<String> {
-    let mut names: Vec<String> = alloc::vec![String::from(path)];
-    for r in renames.iter().rev() {
-        let earlier: Vec<String> = names
-            .iter()
-            .filter_map(|n| rename_one(n, r.to, r.from))
-            .collect();
-        for e in earlier {
-            if !names.contains(&e) {
-                names.push(e);
-            }
-        }
-    }
-    names.remove(0);
-    names
-}
+// * every published fact still holds of the shape: the path is declared at the
+//   same kind, and a label still carries the word. A field whose kind changes is
+//   a new field and takes a new name, so a saved `p == 3` never becomes a
+//   comparison of another kind.
 
 /// One child in the normalised view.
 #[derive(Clone, Copy)]
@@ -1483,9 +1415,8 @@ mod tests {
     }
 
     /// A PATH ONCE PUBLISHED IS NEVER TAKEN BACK. Every fact of the registry
-    /// holds of the shape under the path's current name, every fact of the
-    /// shape is in the registry, each once, and every rename names a published
-    /// node that is no longer declared and a node that is.
+    /// holds of the shape, and every fact of the shape is in the registry, each
+    /// once.
     #[test]
     fn every_published_fact_still_holds() {
         let now = facts_now();
@@ -1495,15 +1426,14 @@ mod tests {
             .copied()
             .filter(|line| {
                 let (path, rest) = line.split_once('\t').unwrap_or((line, ""));
-                let current = current_name_under(path, RENAMED);
-                !now.contains(&alloc::format!("{}\t{rest}", field_of(&current)))
+                !now.contains(&alloc::format!("{}\t{rest}", field_of(path)))
             })
             .collect();
         assert!(
             broken.is_empty(),
-            "{} published facts no longer hold. A path that moved is declared in \
-             RENAMED; a field whose kind changed takes a new name; a label keeps \
-             every word it published:\n{}",
+            "{} published facts no longer hold. A path keeps its name; a field \
+             whose kind changed takes a new one; a label keeps every word it \
+             published:\n{}",
             broken.len(),
             broken.join("\n")
         );
@@ -1523,80 +1453,6 @@ mod tests {
              appends the lines printed after `PUBLISH\\t`",
             missing.len()
         );
-        let declared: BTreeSet<String> =
-            declared_paths().iter().map(DeclaredPath::dotted).collect();
-        for r in RENAMED {
-            assert!(
-                registry
-                    .iter()
-                    .any(|l| l.split('\t').next() == Some(field_of(r.from))),
-                "{} is renamed and was never published",
-                r.from
-            );
-            assert!(
-                declared.contains(r.to),
-                "{} is renamed to an undeclared {}",
-                r.from,
-                r.to
-            );
-            assert!(
-                !declared
-                    .iter()
-                    .any(|d| rename_one(d, r.from, r.from).is_some()),
-                "{} was renamed away and is declared again: a former name names one \
-                 field for good",
-                r.from
-            );
-        }
-    }
-
-    /// A rename reaches every path under the node, and the record a `Frame`
-    /// carries; former names run back through a chain of renames.
-    #[test]
-    fn a_rename_reaches_every_path_under_it_and_runs_back_through_a_chain() {
-        let chain = [
-            Renamed {
-                from: "Push.put.old",
-                to: "Push.put.middle",
-                since_fields_revision: 60,
-            },
-            Renamed {
-                from: "Push.put.middle",
-                to: "Push.put.payload",
-                since_fields_revision: 61,
-            },
-        ];
-        assert_eq!(
-            current_name_under("Push.put.old", &chain),
-            "Push.put.payload"
-        );
-        assert_eq!(
-            current_name_under("Push.put.old.x", &chain),
-            "Push.put.payload.x"
-        );
-        assert_eq!(
-            current_name_under("Frame.payload.Push.put.old", &chain),
-            "Frame.payload.Push.put.payload"
-        );
-        assert_eq!(
-            current_name_under("Push.put.older", &chain),
-            "Push.put.older"
-        );
-        assert_eq!(
-            former_names_under("Push.put.payload", &chain),
-            alloc::vec![
-                String::from("Push.put.middle"),
-                String::from("Push.put.old")
-            ]
-        );
-        assert_eq!(
-            former_names_under("Frame.payload.Push.put.payload", &chain),
-            alloc::vec![
-                String::from("Frame.payload.Push.put.middle"),
-                String::from("Frame.payload.Push.put.old")
-            ]
-        );
-        assert!(former_names_under("Push.put.encoding", &chain).is_empty());
     }
 
     /// The rendered field object carries the path, and `null` where there is none.

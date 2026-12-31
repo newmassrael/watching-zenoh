@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The tests of [`crate::proto_schema::declarations_from_proto_many`] and its
+//! The tests of [`crate::proto_schema::declarations_from_proto`] and its
 //! document: one text for many pairs is what the one-pair function writes for
 //! each, the files are read once, and a refused pair costs the others nothing.
 
@@ -12,10 +12,10 @@ use alloc::vec::Vec;
 use crate::payload::formats::{FormatMap, PayloadField};
 use crate::proto_encode::encode_message;
 use crate::proto_schema::{
-    declarations_from_proto, declarations_from_proto_many, readings, ProtoBinding,
-    ProtoBindingDeclarations, ProtoDiagnostic, ProtoFile, MAX_DECLARATIONS,
+    declarations_from_proto, declared_alone, readings, ProtoBinding, ProtoDeclarations,
+    ProtoDiagnostic, ProtoFile, MAX_DECLARATIONS,
 };
-use crate::proto_schema_json::declarations_from_proto_many_json;
+use crate::proto_schema_json::declarations_from_proto_json;
 
 const ROOT: &str = r#"syntax = "proto3";
 package app;
@@ -56,13 +56,13 @@ fn pairs<'a>(list: &[(&'a str, &'a str)]) -> Vec<ProtoBinding<'a>> {
         .collect()
 }
 
-fn many(list: &[(&str, &str)]) -> ProtoBindingDeclarations {
-    declarations_from_proto_many(&pairs(list), &schema(), 0).expect("the schema reads")
+fn many(list: &[(&str, &str)]) -> ProtoDeclarations {
+    declarations_from_proto(&pairs(list), &schema(), 0).expect("the schema reads")
 }
 
 /// What the one-pair function says about one pair of the same schema.
 fn alone(key: &str, root: &str) -> Result<String, ProtoDiagnostic> {
-    declarations_from_proto(key, root, &schema(), 0).map(|d| d.text)
+    declared_alone(key, root, &schema(), 0).map(|d| d.text)
 }
 
 fn map_of(text: &str) -> FormatMap<'static> {
@@ -120,7 +120,7 @@ fn the_files_are_read_once_however_many_pairs_there_are() {
 
     for count in [0, 1, 2, MESSAGES] {
         let (read, out) = readings::during(|| {
-            declarations_from_proto_many(&pairs(&all[..count]), &files, 0).expect("declares")
+            declarations_from_proto(&pairs(&all[..count]), &files, 0).expect("declares")
         });
         assert_eq!(read, 1, "{count} pairs");
         assert_eq!(out.refused, []);
@@ -129,12 +129,12 @@ fn the_files_are_read_once_however_many_pairs_there_are() {
     // call.
     let (read, _) = readings::during(|| {
         for (key, root) in &all[..3] {
-            declarations_from_proto(key, root, &files, 0).expect("declares");
+            declared_alone(key, root, &files, 0).expect("declares");
         }
     });
     assert_eq!(read, 3);
 
-    let out = declarations_from_proto_many(&pairs(&all), &files, 0).expect("declares");
+    let out = declarations_from_proto(&pairs(&all), &files, 0).expect("declares");
     let (schema, rest) = split(&out.text);
     assert_eq!(schema.len(), 2, "each file once");
     // A rule, and the names of eight paths.
@@ -312,7 +312,7 @@ fn of_two_patterns_that_overlap_the_first_in_the_list_reads_the_key() {
 
 #[test]
 fn a_list_with_nothing_to_declare_is_an_empty_text_and_still_reads_the_files() {
-    let nothing = ProtoBindingDeclarations {
+    let nothing = ProtoDeclarations {
         text: String::new(),
         installed: 0,
         refused: Vec::new(),
@@ -324,7 +324,7 @@ fn a_list_with_nothing_to_declare_is_an_empty_text_and_still_reads_the_files() {
     assert_eq!(out.refused.len(), 2);
 
     let broken = files(&[("a.proto", "syntax = \"proto3\";\nmessage {}\n")]);
-    let why = declarations_from_proto_many(&[], &broken, 0).expect_err("the file is refused");
+    let why = declarations_from_proto(&[], &broken, 0).expect_err("the file is refused");
     assert_eq!((why.file.as_deref(), why.line), (Some("a.proto"), Some(2)));
 }
 
@@ -332,7 +332,7 @@ fn a_list_with_nothing_to_declare_is_an_empty_text_and_still_reads_the_files() {
 fn what_no_pair_can_be_declared_without_refuses_the_whole_list() {
     let list = pairs(&[("demo/pose", "app.Pose"), ("demo/x", "app.Nothing")]);
     let refused = |files: &[ProtoFile<'_>], root_file: usize| {
-        declarations_from_proto_many(&list, files, root_file).expect_err("refused")
+        declarations_from_proto(&list, files, root_file).expect_err("refused")
     };
 
     // A missing import, at its statement.
@@ -357,10 +357,7 @@ fn what_no_pair_can_be_declared_without_refuses_the_whole_list() {
         )]);
         let why = refused(&list, 0);
         assert!(why.reason.contains(says), "{name:?}: {why}");
-        assert_eq!(
-            declarations_from_proto("demo/pose", "app.Pose", &list, 0),
-            Err(why)
-        );
+        assert_eq!(declared_alone("demo/pose", "app.Pose", &list, 0), Err(why));
     }
 }
 
@@ -378,20 +375,20 @@ fn the_line_budget_is_each_pairs_own() {
     }
     let files = files(&[("wide.proto", &text)]);
     let list = pairs(&[("k/a", "Wide"), ("k/b", "TooWide"), ("k/c", "Wide")]);
-    let out = declarations_from_proto_many(&list, &files, 0).expect("declares");
+    let out = declarations_from_proto(&list, &files, 0).expect("declares");
     assert_eq!(out.installed, 1 + 2 * (1 + wide));
     assert!(out.installed > MAX_DECLARATIONS);
     assert_eq!(out.refused.len(), 1);
     assert_eq!(out.refused[0].index, 1);
     assert_eq!(
         Err(&out.refused[0].why),
-        declarations_from_proto("k/b", "TooWide", &files, 0).as_ref()
+        declared_alone("k/b", "TooWide", &files, 0).as_ref()
     );
 }
 
 #[test]
 fn the_document_carries_the_text_the_count_and_a_row_a_refused_pair() {
-    let head = crate::doc_revision::envelope(crate::doc_revision::DECLARATIONS_FROM_PROTO_MANY);
+    let head = crate::doc_revision::envelope(crate::doc_revision::DECLARATIONS_FROM_PROTO);
     let list = [("demo/pose", "app.Pose"), ("demo/loop", "app.Loop")];
     let out = many(&list);
     let mut want = format!("{{{head},\"ok\":true,\"declarations\":");
@@ -406,16 +403,16 @@ fn the_document_carries_the_text_the_count_and_a_row_a_refused_pair() {
     wz_session_core::json::escape_into(&out.refused[0].why.to_string(), &mut want);
     want.push_str("}]}");
     assert_eq!(
-        declarations_from_proto_many_json(&pairs(&list), &schema(), 0),
+        declarations_from_proto_json(&pairs(&list), &schema(), 0),
         want
     );
 
     assert_eq!(
-        declarations_from_proto_many_json(&[], &schema(), 0),
+        declarations_from_proto_json(&[], &schema(), 0),
         format!("{{{head},\"ok\":true,\"declarations\":\"\",\"installed\":0,\"refused\":[]}}")
     );
 
-    let doc = declarations_from_proto_many_json(&pairs(&list), &files(&[("app.proto", ROOT)]), 0);
+    let doc = declarations_from_proto_json(&pairs(&list), &files(&[("app.proto", ROOT)]), 0);
     assert!(
         doc.starts_with(&format!(
             "{{{head},\"ok\":false,\"file\":\"app.proto\",\"line\":3,\"column\":1,\"reason\":"

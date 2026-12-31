@@ -5499,7 +5499,7 @@ layer_c0_test_discipline() {
     #
     # The population is read from the CODE (a body calling a bounded
     # constructor) rather than from a `_bounded` suffix, because
-    # `wz_dissect_pcap_census_where_limited` takes its ceiling as an argument
+    # `wz_dissect_pcap_census` takes its ceiling as an argument
     # and no name match would have found it.
     _runci_leg bounded_output_parity -- bash scripts/wz-verify.sh bounded_output_parity
     # R311y888 (debt-packet-fixture-witness, debt-packet-edit-after-build) —
@@ -17596,23 +17596,6 @@ layer_c1bo_dissect_c_abi() {
     _runci_leg capi_abi_pin --after release-build,nm,capi_abi_pin.selftest -- \
         python3 scripts/lib/capi_abi_pin.py
 
-    # R2116 (open-debt item 466) — and what the HEADER says about those same
-    # symbols, held against what the library answers.
-    #
-    # The gate above pins WHICH symbols ship. This asks whether a person
-    # reading the header can tell a current door from an older one, which
-    # R311y932 made askable at runtime (`doors`) and left unsaid in the file a
-    # linking consumer actually reads. Measured before it was written: the
-    # header said nothing about subsumption at all.
-    #
-    # Beside `capi_abi_pin.py` on purpose -- both read the RELEASE cdylib this
-    # lane just built, and this one calls `wz_dissect_readable_surfaces`
-    # through ctypes rather than parsing the Rust `Door` walk, so the header is
-    # compared with the artifact instead of with another file in the same
-    # commit.
-    _runci_leg capi_header_subsumption --after release-build -- \
-        python3 scripts/lib/capi_header_subsumption.py
-
     # R2120 (open-debt item 467) — and what the header's PARAMETER NAMES
     # promise, held to the discipline the header declares for each.
     #
@@ -18403,7 +18386,7 @@ layer_c1bn_passive_dissection_features() {
     # adjudicator and its two controls joined the file, and thirteen until the
     # hosted run on protoc 3.12.4, which omits a proto3 `-0.0`, added the probe,
     # its reader and the door-only test. Sixteen until the reading door
-    # (`wz_dissect_e2e_open_body`) joined with its adjudicator and its
+    # (`wz_dissect_e2e_open` with a body) joined with its adjudicator and its
     # text-format control: eighteen. Twenty when the description door's comments
     # (`wz_dissect_proto_describe`) joined with their adjudicator, which reads
     # `protoc`'s `SourceCodeInfo`, and its control.

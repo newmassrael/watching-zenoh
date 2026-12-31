@@ -24,7 +24,7 @@
 //!
 //! # With a profile
 //!
-//! [`layout_document_under`] takes an end-to-end profile as well, and adds the
+//! [`layout_document`] may take an end-to-end profile as well, and adds the
 //! rows of the protected frame each message of a `Frame` carries
 //! (`carried[i].e2e`, its header fields and its `@payload`), after the
 //! transport rows, `within` the row whose bytes hold them, with `covered_by`
@@ -219,25 +219,21 @@ pub(crate) fn refusal_for(error: &LayoutError, body_bytes: usize) -> String {
 /// `ring_max` is the largest sequence number the session's ring holds, when the
 /// caller knows the ring ([`ring_max_of`]): the sequence-number rows then carry
 /// it and the widest their VLE can become, and otherwise carry `null`.
-pub fn layout_document(unit: &[u8], framing: Framing, ring_max: Option<u64>) -> String {
-    document(unit, framing, ring_max, None)
-}
-
-/// [`layout_document`], with the rows of the protected frame each message of a
-/// `Frame` carries under the profile `profile_text`
-/// ([`crate::transport_layout::e2e_frame_rows`]).
 ///
-/// A profile that does not read is refused at its place, `profile_path` or
-/// `profile_offset`, in the words the protected-frame documents refuse it in;
-/// the unit is not read then.
-pub fn layout_document_under(
+/// `profile_text` is an end-to-end profile, for the rows of the protected frame
+/// each message of a `Frame` carries under it
+/// ([`crate::transport_layout::e2e_frame_rows`]). One that does not read is
+/// refused at its place, `profile_path` or `profile_offset`, in the words the
+/// protected-frame documents refuse it in; the unit is not read then. `None`
+/// leaves the rows out.
+pub fn layout_document(
     unit: &[u8],
     framing: Framing,
     ring_max: Option<u64>,
-    profile_text: &str,
+    profile_text: Option<&str>,
 ) -> String {
-    match Profile::parse(profile_text) {
-        Ok(profile) => document(unit, framing, ring_max, Some(&profile)),
+    match profile_text.map(Profile::parse).transpose() {
+        Ok(profile) => document(unit, framing, ring_max, profile.as_ref()),
         Err(error) => profile_refusal_in(&envelope(TRANSPORT_LAYOUT), &error),
     }
 }

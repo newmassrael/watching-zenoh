@@ -14,7 +14,8 @@ use alloc::vec::Vec;
 use crate::doc_revision::{key_set, newest, ROW_FACTS};
 use crate::e2e_row_tests::{Link, Wire, LINKS};
 use crate::field_values::{
-    field_values_since, Asked, Question, ValuesAsk, ValuesError, ValuesMemory, ValuesRefusal,
+    field_values_since, of_every_message, Question, ValuesAsk, ValuesError, ValuesMemory,
+    ValuesRefusal,
 };
 use crate::field_values_tests::Numbered;
 use crate::fields_json::{fields_json_since_remembering_progress, FieldsMemory, Since, Trees};
@@ -298,7 +299,7 @@ fn a_field_no_schema_names_is_cut_too() {
 fn values(
     wire: &mut Wire,
     text: &str,
-    asked: Asked<'_>,
+    asked: &[Question<'_>],
     limit: u64,
 ) -> Result<String, ValuesRefusal> {
     wire.d.finish();
@@ -340,19 +341,35 @@ fn two_keys(link: Link) -> Wire {
 /// A values document asked for under a limit, for the gates that hold every key
 /// the document can write.
 pub(crate) fn values_document_for_the_gates() -> String {
-    values(&mut two_keys(LINKS[0]), "demo/**=json", "$.name".into(), 3).expect("a document")
+    values(
+        &mut two_keys(LINKS[0]),
+        "demo/**=json",
+        &of_every_message("$.name"),
+        3,
+    )
+    .expect("a document")
 }
 
 #[test]
 fn a_document_under_a_limit_writes_each_values_size_and_one_without_does_not() {
     for link in LINKS {
         let mut wire = two_keys(link);
-        let doc =
-            values(&mut wire, "demo/**=json", "$.temp\n$.name".into(), 0).expect("a document");
+        let doc = values(
+            &mut wire,
+            "demo/**=json",
+            &of_every_message("$.temp\n$.name"),
+            0,
+        )
+        .expect("a document");
         assert!(!doc.contains("\"cut\""), "{link:?}: {doc}");
         assert!(!doc.contains("\"whole_bytes\""), "{link:?}: {doc}");
-        let doc =
-            values(&mut wire, "demo/**=json", "$.temp\n$.name".into(), 3).expect("a document");
+        let doc = values(
+            &mut wire,
+            "demo/**=json",
+            &of_every_message("$.temp\n$.name"),
+            3,
+        )
+        .expect("a document");
         for said in [
             r#""typed_value":21,"enum_number":null,"whole_bytes":null,"cut":false}"#,
             r#""typed_value":"abc","enum_number":null,"whole_bytes":6,"cut":true}"#,
@@ -372,7 +389,7 @@ fn a_question_is_of_its_own_key() {
             question("$.temp", Some("demo/a")),
             question("$.name", Some("demo/b")),
         ];
-        let doc = values(&mut wire, "demo/**=json", Asked::Questions(&ask), 0).expect("a document");
+        let doc = values(&mut wire, "demo/**=json", &ask, 0).expect("a document");
         assert!(doc.contains("\"paths\":[\"$.temp\",\"$.name\"]"), "{doc}");
         assert!(doc.contains("\"typed_value\":21"), "{link:?}: {doc}");
         assert!(
@@ -387,29 +404,15 @@ fn a_question_is_of_its_own_key() {
             question("$.temp", Some("demo/a")),
             question("$.temp", Some("demo/b")),
         ];
-        let doc = values(&mut wire, "demo/**=json", Asked::Questions(&ask), 0).expect("a document");
+        let doc = values(&mut wire, "demo/**=json", &ask, 0).expect("a document");
         assert!(doc.contains("\"paths\":[\"$.temp\"]"), "{doc}");
         assert_eq!(doc.matches("\"typed_value\"").count(), 2, "{link:?}: {doc}");
 
         // A key no question is of has no record at all.
         let ask = [question("$.temp", Some("*/b"))];
-        let doc = values(&mut wire, "demo/**=json", Asked::Questions(&ask), 0).expect("a document");
+        let doc = values(&mut wire, "demo/**=json", &ask, 0).expect("a document");
         assert_eq!(doc.matches("\"state\"").count(), 1, "{link:?}: {doc}");
         assert!(!doc.contains("demo/a"), "{link:?}: {doc}");
-    }
-}
-
-/// Questions that name no key ask what the path text asks.
-#[test]
-fn questions_without_a_key_are_the_path_lines() {
-    for link in LINKS {
-        let mut wire = two_keys(link);
-        let ask = [question("$.temp", None), question("$.name", None)];
-        assert_eq!(
-            values(&mut wire, "demo/**=json", Asked::Questions(&ask), 3),
-            values(&mut wire, "demo/**=json", "$.temp\n$.name".into(), 3),
-            "{link:?}"
-        );
     }
 }
 
@@ -425,10 +428,10 @@ fn a_message_in_pieces_is_asked_about_by_its_own_key() {
             crate::transfer_rule_tests::declarations()
         );
         let ask = [question("$.temp", Some("demo/pose"))];
-        let doc = values(&mut wire, &text, Asked::Questions(&ask), 0).expect("a document");
+        let doc = values(&mut wire, &text, &ask, 0).expect("a document");
         assert!(doc.contains("\"typed_value\":21"), "{link:?}: {doc}");
         let ask = [question("$.temp", Some("demo/ctl/part"))];
-        let doc = values(&mut wire, &text, Asked::Questions(&ask), 0).expect("a document");
+        let doc = values(&mut wire, &text, &ask, 0).expect("a document");
         assert!(!doc.contains("\"typed_value\":21"), "{link:?}: {doc}");
     }
 }
@@ -486,9 +489,8 @@ fn row_facts_under_a_limit_say_the_sizes_and_another_limit_begins_again() {
 #[test]
 fn a_question_that_asks_nothing_readable_is_refused() {
     let mut wire = two_keys(LINKS[0]);
-    let mut refused = |ask: &[Question<'_>]| {
-        values(&mut wire, "demo/**=json", Asked::Questions(ask), 0).expect_err("refused")
-    };
+    let mut refused =
+        |ask: &[Question<'_>]| values(&mut wire, "demo/**=json", ask, 0).expect_err("refused");
     assert_eq!(refused(&[]), ValuesRefusal::NoPaths);
     assert!(matches!(
         refused(&[question("", None)]),

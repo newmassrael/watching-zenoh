@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `wz_dissect_declarations_from_proto_many` across the boundary.
+//! `wz_dissect_declarations_from_proto` across the boundary.
 //!
 //! What the text holds, and that the files are read once, is held in
 //! `wz-capture` (`proto_schema_many_tests`). Here is what the boundary adds: the
 //! list of pairs as raw memory, a caller's bug as a code, and the text going
 //! unchanged to the doors that take declarations, where a capture must read as
-//! it reads under the text the one-key door writes.
+//! it reads under the text of its one pair.
 
 use super::*;
 
@@ -45,7 +45,7 @@ fn call(pairs: &[(&str, &str)], text: &str) -> Result<String, c_int> {
     };
     let mut out: *mut c_char = core::ptr::null_mut();
     let rc = unsafe {
-        wz_dissect_declarations_from_proto_many(
+        wz_dissect_declarations_from_proto(
             if entries.is_empty() {
                 core::ptr::null()
             } else {
@@ -107,7 +107,7 @@ fn the_proto_binding_layout_is_pinned() {
 }
 
 #[test]
-fn a_capture_reads_under_the_one_text_as_under_the_one_key_doors() {
+fn a_capture_reads_under_the_one_text_as_under_the_text_of_its_own_pair() {
     let cases = [
         (
             "demo/pose",
@@ -122,7 +122,7 @@ fn a_capture_reads_under_the_one_text_as_under_the_one_key_doors() {
     assert!(
         doc.starts_with(&format!(
             "{},\"ok\":true,\"declarations\":",
-            opening(wz_capture::doc_revision::DECLARATIONS_FROM_PROTO_MANY)
+            opening(wz_capture::doc_revision::DECLARATIONS_FROM_PROTO)
         )),
         "{doc}"
     );
@@ -152,7 +152,7 @@ fn a_capture_reads_under_the_one_text_as_under_the_one_key_doors() {
             &|_| payload.clone(),
         );
         let alone = call_from_proto(key, root, &[("app.proto", SCHEMA.as_bytes())], 0)
-            .expect("the one-key door answers");
+            .expect("a list of one pair is answered");
         let alone = json_string(&alone, "declarations");
         let own = call_fields_with_payloads(&capture, 0, &alone).expect("the capture reads");
         assert!(
@@ -225,9 +225,7 @@ fn a_callers_bug_is_invalid_arg_and_hands_back_no_string() {
                 root_file: usize| {
         let mut out: *mut c_char = core::ptr::null_mut();
         let rc = unsafe {
-            wz_dissect_declarations_from_proto_many(
-                pairs, count, files, file_count, root_file, &mut out,
-            )
+            wz_dissect_declarations_from_proto(pairs, count, files, file_count, root_file, &mut out)
         };
         assert_eq!(out.is_null(), rc != WZ_DISSECT_OK);
         unsafe { wz_dissect_string_free(out) };
@@ -269,8 +267,7 @@ fn a_callers_bug_is_invalid_arg_and_hands_back_no_string() {
             WZ_DISSECT_ERR_INVALID_ARG
         );
     }
-    let rc = unsafe {
-        wz_dissect_declarations_from_proto_many(&pair, 1, &file, 1, 0, core::ptr::null_mut())
-    };
+    let rc =
+        unsafe { wz_dissect_declarations_from_proto(&pair, 1, &file, 1, 0, core::ptr::null_mut()) };
     assert_eq!(rc, WZ_DISSECT_ERR_INVALID_ARG, "a null out");
 }

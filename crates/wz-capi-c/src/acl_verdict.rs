@@ -984,7 +984,6 @@ mod tests {
             "subject",
             "zenoh_layout",
         ],
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],

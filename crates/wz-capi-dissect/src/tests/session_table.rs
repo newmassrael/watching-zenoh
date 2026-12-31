@@ -15,10 +15,18 @@
 use super::*;
 
 /// Drive the container door the way C does.
-pub(super) fn call_pcap(bytes: &[u8], limits: c_int) -> Result<String, c_int> {
+pub(super) fn call_pcap(bytes: &[u8], limits: u8) -> Result<String, c_int> {
     let mut out: *mut c_char = core::ptr::null_mut();
-    let rc =
-        unsafe { wz_dissect_pcap_session_table(bytes.as_ptr(), bytes.len(), limits, &mut out) };
+    let rc = unsafe {
+        wz_dissect_pcap_session_table(
+            bytes.as_ptr(),
+            bytes.len(),
+            limits,
+            core::ptr::null(),
+            0,
+            &mut out,
+        )
+    };
     if rc != WZ_DISSECT_OK {
         assert!(out.is_null(), "an error must not hand back a string");
         return Err(rc);
@@ -282,7 +290,7 @@ fn a_handle_fed_by_push_agrees_with_the_container() {
     let file = udp_capture(43210, &messages);
     let mut handle: *mut live::LiveDissection = core::ptr::null_mut();
     assert_eq!(
-        unsafe { wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &mut handle) },
+        unsafe { wz_dissect_live_open(&under(WZ_DISSECT_LIMITS_NONE), &mut handle) },
         WZ_DISSECT_OK
     );
     for (i, (from_dialer, wire)) in messages.iter().enumerate() {
@@ -318,7 +326,7 @@ fn a_handle_fed_by_push_agrees_with_the_container() {
 fn a_packet_with_no_timestamp_is_no_clock() {
     let mut handle: *mut live::LiveDissection = core::ptr::null_mut();
     assert_eq!(
-        unsafe { wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &mut handle) },
+        unsafe { wz_dissect_live_open(&under(WZ_DISSECT_LIMITS_NONE), &mut handle) },
         WZ_DISSECT_OK
     );
     let packet = udp_packet([10, 0, 0, 1], 43210, [10, 0, 0, 2], 7447, &keepalive());
@@ -395,49 +403,6 @@ fn a_session_table_can_be_bounded_and_says_what_the_bound_cost() {
     }
 }
 
-/// The keyed session table door builds the bounded dissection both session table
-/// doors write from, so it is the one that says what a ceiling cost: under the
-/// live-tap preset its `"dropped_by_limits"` names the evicted flow, and with no
-/// key log it answers what the older door answers, byte for byte.
-#[test]
-fn the_keyed_session_table_can_be_bounded_and_says_what_the_bound_cost() {
-    let file = capture_one_flow_past_the_tap_cap();
-    let keyed = |limits: c_int| {
-        let mut out: *mut c_char = core::ptr::null_mut();
-        let rc = unsafe {
-            wz_dissect_pcap_session_table_keyed(
-                file.as_ptr(),
-                file.len(),
-                limits,
-                core::ptr::null(),
-                0,
-                &mut out,
-            )
-        };
-        assert_eq!(rc, WZ_DISSECT_OK);
-        let s = unsafe { std::ffi::CStr::from_ptr(out) }
-            .to_str()
-            .expect("utf8")
-            .to_string();
-        unsafe { wz_dissect_string_free(out) };
-        s
-    };
-    let bounded = keyed(WZ_DISSECT_LIMITS_LIVE_TAP);
-    assert!(
-        bounded.contains(
-            "\"dropped_by_limits\":{\"frames\":0,\"stream_bytes\":0,\"skipped\":0,\"flows\":1,"
-        ),
-        "{bounded}"
-    );
-    for limits in [WZ_DISSECT_LIMITS_NONE, WZ_DISSECT_LIMITS_LIVE_TAP] {
-        assert_eq!(
-            keyed(limits),
-            call_pcap(&file, limits).expect("answers"),
-            "preset {limits}"
-        );
-    }
-}
-
 /// A container that does not read is a DOCUMENT, a refusal by name, and never an
 /// error code or a panic; a caller's bug is a code and no string.
 #[test]
@@ -473,11 +438,18 @@ fn a_bad_container_is_a_refusal_and_a_callers_bug_is_a_code() {
         Err(WZ_DISSECT_ERR_INVALID_ARG),
         "an unknown preset"
     );
-    assert_eq!(call_pcap(&full, -1), Err(WZ_DISSECT_ERR_INVALID_ARG));
+    assert_eq!(call_pcap(&full, 9), Err(WZ_DISSECT_ERR_INVALID_ARG));
     let mut out: *mut c_char = core::ptr::null_mut();
     assert_eq!(
         unsafe {
-            wz_dissect_pcap_session_table(core::ptr::null(), 0, WZ_DISSECT_LIMITS_NONE, &mut out)
+            wz_dissect_pcap_session_table(
+                core::ptr::null(),
+                0,
+                WZ_DISSECT_LIMITS_NONE,
+                core::ptr::null(),
+                0,
+                &mut out,
+            )
         },
         WZ_DISSECT_ERR_INVALID_ARG
     );
@@ -487,6 +459,8 @@ fn a_bad_container_is_a_refusal_and_a_callers_bug_is_a_code() {
                 full.as_ptr(),
                 full.len(),
                 WZ_DISSECT_LIMITS_NONE,
+                core::ptr::null(),
+                0,
                 core::ptr::null_mut(),
             )
         },
@@ -499,7 +473,7 @@ fn a_bad_container_is_a_refusal_and_a_callers_bug_is_a_code() {
     );
     let mut handle: *mut live::LiveDissection = core::ptr::null_mut();
     assert_eq!(
-        unsafe { wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &mut handle) },
+        unsafe { wz_dissect_live_open(&under(WZ_DISSECT_LIMITS_NONE), &mut handle) },
         WZ_DISSECT_OK
     );
     assert_eq!(
@@ -523,25 +497,6 @@ fn the_boundary_adds_nothing_to_the_library_call() {
     assert_eq!(
         call_pcap(&file, WZ_DISSECT_LIMITS_NONE).expect("answers"),
         wz_capture::session_table_json::session_table_json(&dissection)
-    );
-}
-
-/// THE CONTAINER DOORS ARE LISTED where the library says which door is current:
-/// the keyed door is, and the door it joined names it.
-#[test]
-fn the_container_doors_are_in_the_doors_walk_and_the_keyed_one_is_current() {
-    let catalogue = call_readable_surfaces();
-    assert!(
-        catalogue.contains(
-            "{\"name\":\"wz_dissect_pcap_session_table\",\
-             \"subsumed_by\":\"wz_dissect_pcap_session_table_keyed\"}"
-        ),
-        "{catalogue}"
-    );
-    assert!(
-        catalogue
-            .contains("{\"name\":\"wz_dissect_pcap_session_table_keyed\",\"subsumed_by\":null}"),
-        "{catalogue}"
     );
 }
 
@@ -617,7 +572,7 @@ fn without_since_keys(doc: &str) -> String {
 pub(super) fn since_documents() -> Vec<String> {
     let mut handle: *mut live::LiveDissection = core::ptr::null_mut();
     assert_eq!(
-        unsafe { wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &mut handle) },
+        unsafe { wz_dissect_live_open(&under(WZ_DISSECT_LIMITS_NONE), &mut handle) },
         WZ_DISSECT_OK
     );
     push_message(handle, 0, true, &init(&ZID_A, false));
@@ -706,7 +661,7 @@ fn the_since_door_refuses_a_null_argument() {
     );
     let mut handle: *mut live::LiveDissection = core::ptr::null_mut();
     assert_eq!(
-        unsafe { wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &mut handle) },
+        unsafe { wz_dissect_live_open(&under(WZ_DISSECT_LIMITS_NONE), &mut handle) },
         WZ_DISSECT_OK
     );
     let refused = unsafe { wz_dissect_live_session_table_since(handle, 0, core::ptr::null_mut()) };

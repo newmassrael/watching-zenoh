@@ -3,7 +3,7 @@
 
 //! Tests of the typed reader ([`crate::proto_decode`]) and of the open door that
 //! reads a protected frame's body with it
-//! ([`crate::e2e_json::open_body_document`]).
+//! ([`crate::e2e_json::open_document`]).
 //!
 //! The oracle for a value is the value that was WRITTEN: a body is built by the
 //! wrap door from field values in protobuf's JSON mapping, opened by the open
@@ -22,7 +22,7 @@ use wz_session_core::json::escape_into;
 use wz_session_core::json5::{self, Json5Value};
 
 use crate::doc_revision::{key_set, E2E_OPEN_R1_KEYS, E2E_OPEN_R2_KEYS};
-use crate::e2e_json::{open_body_document, open_document, wrap_document};
+use crate::e2e_json::{open_document, wrap_document};
 use crate::proto_decode::{decode_message, DecodeError, DecodedField, Unknown, Value};
 use crate::proto_encode::encode_message;
 use crate::proto_schema::ProtoFile;
@@ -218,7 +218,7 @@ fn items(tree: &Json5Value) -> &[Json5Value] {
 
 /// The open door's document over `frame`, parsed.
 fn opened(profile: &str, file: &str, message: &str, frame: &[u8]) -> Json5Value {
-    let doc = open_body_document(profile, &description(file, message), frame);
+    let doc = open_document(profile, Some(&description(file, message)), None, frame);
     json5::parse(&doc).unwrap_or_else(|e| panic!("not JSON ({e:?}): {doc}"))
 }
 
@@ -374,7 +374,7 @@ fn a_proto2_body_reads_back_with_its_defaults_and_its_closed_enum() {
 fn an_empty_body_is_a_message_with_no_fields() {
     let frame = wrapped(AROUND, AROUND_HEADER, POSE, "demo.Pose", "{}");
     assert_eq!(frame.len(), AROUND_HEADER_BYTES);
-    let doc = open_body_document(AROUND, &description(POSE, "demo.Pose"), &frame);
+    let doc = open_document(AROUND, Some(&description(POSE, "demo.Pose")), None, &frame);
     assert!(
         doc.ends_with(",\"body\":{\"decoded\":true,\"fields\":[]}}"),
         "{doc}"
@@ -394,7 +394,7 @@ fn the_listing_is_the_shape_the_documents_promise() {
         "M",
         r#"{"a":150,"b":"testing","c":{"a":150},"d":[3,270]}"#,
     );
-    let doc = open_body_document(ONLY_BODY, &description(schema, "M"), &frame);
+    let doc = open_document(ONLY_BODY, Some(&description(schema, "M")), None, &frame);
     let want = concat!(
         ",\"body_message\":\"M\",",
         "\"payload_offset\":8,\"payload_bytes\":22,",
@@ -418,9 +418,9 @@ fn the_listing_is_the_shape_the_documents_promise() {
 #[test]
 fn a_body_whose_crc_fails_is_still_read() {
     let mut frame = wrapped(AROUND, AROUND_HEADER, POSE, "demo.Pose", POSE_VALUES);
-    let good = open_body_document(AROUND, &description(POSE, "demo.Pose"), &frame);
+    let good = open_document(AROUND, Some(&description(POSE, "demo.Pose")), None, &frame);
     frame[0] ^= 0x01;
-    let bad = open_body_document(AROUND, &description(POSE, "demo.Pose"), &frame);
+    let bad = open_document(AROUND, Some(&description(POSE, "demo.Pose")), None, &frame);
     assert!(bad.contains("\"crc_ok\":false"), "{bad}");
     let body = |doc: &str| String::from(doc.split_once(",\"body\":").expect("a body").1);
     assert_eq!(body(&bad), body(&good));
@@ -451,7 +451,7 @@ fn a_body_whose_length_field_disagrees_is_read_over_the_frame() {
 fn body_block(schema: &str, message: &str, body: &[u8]) -> String {
     let mut frame = alloc::vec![0u8; 8];
     frame.extend_from_slice(body);
-    let doc = open_body_document(ONLY_BODY, &description(schema, message), &frame);
+    let doc = open_document(ONLY_BODY, Some(&description(schema, message)), None, &frame);
     assert!(doc.contains("\"ok\":true"), "{doc}");
     String::from(doc.split_once(",\"body\":").expect("a body").1)
 }
@@ -645,7 +645,7 @@ pub(crate) fn documents_for_the_carries_gate() -> Vec<String> {
         .map(|body| {
             let mut frame = alloc::vec![0u8; 8];
             frame.extend_from_slice(body);
-            open_body_document(ONLY_BODY, &description(s, "M"), &frame)
+            open_document(ONLY_BODY, Some(&description(s, "M")), None, &frame)
         })
         .collect()
 }
@@ -698,7 +698,7 @@ fn the_body_description_and_the_schema_are_refused_at_their_place() {
         ),
     ];
     for (text, want) in cases {
-        let doc = open_body_document(AROUND, &text, &frame);
+        let doc = open_document(AROUND, Some(&text), None, &frame);
         assert!(doc.contains(want), "{text}\n{doc}");
         assert!(!doc.contains("\"body\":"), "{doc}");
     }
@@ -710,13 +710,13 @@ fn the_first_problem_is_the_profile_then_the_body_then_the_schema_then_the_frame
     let bad_body = "{";
     let bad_schema = description("message", "M");
     let good = description(POSE, "demo.Pose");
-    let doc = open_body_document("{", bad_body, &short);
+    let doc = open_document("{", Some(bad_body), None, &short);
     assert!(doc.contains("\"profile_offset\""), "{doc}");
-    let doc = open_body_document(AROUND, bad_body, &short);
+    let doc = open_document(AROUND, Some(bad_body), None, &short);
     assert!(doc.contains("\"body_offset\""), "{doc}");
-    let doc = open_body_document(AROUND, &bad_schema, &short);
+    let doc = open_document(AROUND, Some(&bad_schema), None, &short);
     assert!(doc.contains("\"file\":\"m.proto\""), "{doc}");
-    let doc = open_body_document(AROUND, &good, &short);
+    let doc = open_document(AROUND, Some(&good), None, &short);
     assert!(
         doc.contains("\"ok\":false,\"reason\":") && !doc.contains("stage"),
         "{doc}"
@@ -725,11 +725,10 @@ fn the_first_problem_is_the_profile_then_the_body_then_the_schema_then_the_frame
 
 // ------------------------------------------------------------ the registry
 
-// The documents the BODY door writes use exactly the keys revision 2 added, and
+// The documents of a BODY asked use exactly the keys revision 2 added, and
 // the number on them is the document's current one: revision 3 added `expectation`
-// and its position keys, which belong to the door that takes expected values and
-// not to this one, so this population's key set is revision 2's and its envelope
-// says 3. The test for the keys of the expecting door is in `e2e_tests`.
+// and its position keys, which belong to a call that states expected values, so this population's key set is revision 2's and its envelope
+// says 3. The test for the keys of an expectation is in `e2e_tests`.
 #[test]
 fn the_body_door_documents_use_exactly_the_keys_revision_two_added() {
     let frame = wrapped(AROUND, AROUND_HEADER, POSE, "demo.Pose", POSE_VALUES);
@@ -739,16 +738,21 @@ fn the_body_door_documents_use_exactly_the_keys_revision_two_added() {
     torn.extend_from_slice(&[0x12, 0x02, 0xc3, 0x28]);
     let s = "syntax = \"proto3\";\nmessage M { string s = 2; }";
     let docs = [
-        open_body_document(AROUND, &description(POSE, "demo.Pose"), &frame),
-        open_body_document(ONLY_BODY, &description(s, "M"), &unknown),
-        open_body_document(ONLY_BODY, &description(s, "M"), &torn),
-        open_body_document("{", "{}", &frame),
-        open_body_document("{}", "{}", &frame),
-        open_body_document(AROUND, "{", &frame),
-        open_body_document(AROUND, "{\"a\":1}", &frame),
-        open_body_document(AROUND, &description("message M {", "M"), &frame),
-        open_body_document(AROUND, &description(POSE, "demo.Nope"), &frame),
-        open_body_document(AROUND, &description(POSE, "demo.Pose"), &[0u8; 2]),
+        open_document(AROUND, Some(&description(POSE, "demo.Pose")), None, &frame),
+        open_document(ONLY_BODY, Some(&description(s, "M")), None, &unknown),
+        open_document(ONLY_BODY, Some(&description(s, "M")), None, &torn),
+        open_document("{", Some("{}"), None, &frame),
+        open_document("{}", Some("{}"), None, &frame),
+        open_document(AROUND, Some("{"), None, &frame),
+        open_document(AROUND, Some("{\"a\":1}"), None, &frame),
+        open_document(AROUND, Some(&description("message M {", "M")), None, &frame),
+        open_document(AROUND, Some(&description(POSE, "demo.Nope")), None, &frame),
+        open_document(
+            AROUND,
+            Some(&description(POSE, "demo.Pose")),
+            None,
+            &[0u8; 2],
+        ),
     ];
     let mut keys: Vec<&str> = Vec::new();
     for doc in &docs {
@@ -766,12 +770,29 @@ fn the_body_door_documents_use_exactly_the_keys_revision_two_added() {
     assert_eq!(keys, E2E_OPEN_R2_KEYS);
 }
 
+/// A body and an expectation asked together give the document of each, the body
+/// before the expectation.
 #[test]
-fn the_first_open_door_reads_as_it_did_but_for_the_revision() {
+fn a_body_and_an_expectation_asked_together_give_both() {
     let frame = wrapped(AROUND, AROUND_HEADER, POSE, "demo.Pose", POSE_VALUES);
-    let plain = open_document(AROUND, &frame);
-    let read = open_body_document(AROUND, &description(POSE, "demo.Pose"), &frame);
-    // The body door's document is the first door's, with `body_message` after
+    let described = description(POSE, "demo.Pose");
+    let expected = r#"{"counter":9}"#;
+    let both = open_document(AROUND, Some(&described), Some(expected), &frame);
+    let read = open_document(AROUND, Some(&described), None, &frame);
+    let compared = open_document(AROUND, None, Some(expected), &frame);
+    let (_, found) = compared
+        .split_once(",\"expectation\":")
+        .expect("an expectation");
+    let read = read.strip_suffix('}').expect("a document");
+    assert_eq!(both, format!("{read},\"expectation\":{found}"));
+}
+
+#[test]
+fn a_frame_opened_with_nothing_asked_has_the_first_revisions_keys() {
+    let frame = wrapped(AROUND, AROUND_HEADER, POSE, "demo.Pose", POSE_VALUES);
+    let plain = open_document(AROUND, None, None, &frame);
+    let read = open_document(AROUND, Some(&description(POSE, "demo.Pose")), None, &frame);
+    // The document of a body asked is the plain one, with `body_message` after
     // the profile and `body` at the end.
     let without = read
         .replacen(",\"body_message\":\"demo.Pose\"", "", 1)
@@ -779,8 +800,8 @@ fn the_first_open_door_reads_as_it_did_but_for_the_revision() {
         .map(|(head, _)| format!("{head}}}"))
         .expect("a body");
     assert_eq!(without, plain);
-    let short = open_document(AROUND, &[0u8; 2]);
-    let refused = open_document("{", &frame);
+    let short = open_document(AROUND, None, None, &[0u8; 2]);
+    let refused = open_document("{", None, None, &frame);
     let mut keys = key_set(&plain);
     keys.extend(key_set(&short));
     keys.extend(key_set(&refused));

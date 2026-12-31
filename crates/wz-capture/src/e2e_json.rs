@@ -44,19 +44,19 @@
 //! frame) and `length_matches_frame`.
 //!
 //! From revision 2 the body may also be READ by its schema
-//! ([`open_body_document`]): the document then has `body_message` after
-//! `profile`, and `body` last, holding `decoded` and the typed listing of the
+//! ([`open_document`]'s `body_text`): the document then has `body_message` after
+//! `profile`, and `body` after its other keys, holding `decoded` and the typed listing of the
 //! body's fields ([`crate::proto_decode_json`]) or the place and the reason the
 //! body is not a message of that schema. A frame opened without a schema reads
 //! exactly as it did at revision 1 but for the revision number.
 //!
 //! From revision 3 the header may also be compared with the values a caller
-//! EXPECTS ([`open_expecting_document`]): the document then has `expectation`,
+//! EXPECTS ([`open_document`]'s `expected_text`): the document then has `expectation`,
 //! last, with `ok`, `checked` and the `differences`, each naming the field, the
 //! part when there is one, the value expected and the value the frame carries.
 //! The expected text is the one the wrap door takes for its values, and may state
-//! a subset of the fields and of a split field's parts. A frame opened by either
-//! earlier door reads as it did but for the revision number.
+//! a subset of the fields and of a split field's parts. A frame opened without
+//! either reads as it did at revision 1 but for the revision number.
 //!
 //! # A refusal
 //!
@@ -486,90 +486,125 @@ fn wrap_frame(
     Ok(out)
 }
 
-/// The `e2e_open` document for reading `frame` under `profile_text`.
-pub fn open_document(profile_text: &str, frame: &[u8]) -> String {
-    let head = envelope(E2E_OPEN);
-    let profile = match Profile::parse(profile_text) {
-        Ok(p) => p,
-        Err(e) => return refuse_text(&head, Source::Profile, &e),
-    };
-    let opened = match e2e_frame::open(&profile, frame) {
-        Ok(o) => o,
-        Err(e) => return refuse_plain(&head, &alloc::format!("{e}")),
-    };
-    let mut out = opened_head(&head, &profile, frame, &opened, None);
-    out.push('}');
-    out
-}
-
 /// The `e2e_open` document for reading `frame` under `profile_text`, with its
 /// BODY read by the schema `body_text` describes ([`crate::e2e_body`]'s schema
-/// keys: `files`, `root_file`, `message`).
+/// keys: `files`, `root_file`, `message`) and the header values
+/// `expected_text` states compared against what the frame carries
+/// ([`e2e_frame::expect`]). `None` for either asks nothing of it, and the
+/// document then lacks its keys and no other.
 ///
-/// The document is [`open_document`]'s, and adds `body_message`, the message
-/// the body was read as, and `body`: `{"decoded":true,"fields":[...]}` with the
-/// typed listing ([`crate::proto_decode_json`]), or `{"decoded":false,
-/// "offset":N,"field":"pkg.M.f","reason":"..."}` when the body is not a
-/// message of the schema (`field` only when the problem is inside a field the
-/// schema knows). Every offset is a place in the FRAME.
+/// A body described adds `body_message`, the message the body was read as, and
+/// `body`: `{"decoded":true,"fields":[...]}` with the typed listing
+/// ([`crate::proto_decode_json`]), or `{"decoded":false,"offset":N,
+/// "field":"pkg.M.f","reason":"..."}` when the body is not a message of the
+/// schema (`field` only when the problem is inside a field the schema knows).
+/// Every offset is a place in the FRAME.
 ///
 /// The body is read whatever the header says. Its extent is the frame less the
-/// header, never the length field, which is information here as it is in
-/// [`open_document`]: a frame whose CRC fails or whose length field disagrees
-/// with the frame still has its bytes read, and the reader holding a failed
-/// CRC is the one who most wants to see what the body says. A body that does
-/// not decode is a fact about the frame and not a refusal of the call.
+/// header, never the length field, which is information here: a frame whose CRC
+/// fails or whose length field disagrees with the frame still has its bytes
+/// read, and the reader holding a failed CRC is the one who most wants to see
+/// what the body says. A body that does not decode is a fact about the frame
+/// and not a refusal of the call.
+///
+/// Values expected add `expectation`, last:
+///
+/// ```text
+/// "expectation":{"ok":false,"checked":2,
+///                "differences":[{"field":"ident","part":"msg","expected":6721,"found":6720}]}
+/// ```
+///
+/// `ok` is that there is no difference, `checked` how many values were compared
+/// (a plain field is one, each part named is one), and each difference names the
+/// field, the part when the field is split and the expectation named one (the key
+/// is ABSENT otherwise, never `null`), what was expected and what the frame
+/// carries, both as the logical value. It is a fact about the frame like
+/// `crc_ok`: a frame that differs is still a successful answer.
 ///
 /// The first problem refused is the one reported, in this order: the profile,
 /// the body description (`body_path` or `body_offset`, with `"stage":"body"`),
 /// the schema (the writer's `file`, `line` and `column`, with
-/// `"stage":"body"`), then a frame shorter than the header.
-pub fn open_body_document(profile_text: &str, body_text: &str, frame: &[u8]) -> String {
+/// `"stage":"body"`), the expected text (`expected_offset` when it is not JSON,
+/// `expected_path` when it is JSON and not a set of values), a frame shorter
+/// than the header, then the expected values against the profile
+/// (`expected_path`).
+pub fn open_document(
+    profile_text: &str,
+    body_text: Option<&str>,
+    expected_text: Option<&str>,
+    frame: &[u8],
+) -> String {
     let head = envelope(E2E_OPEN);
     let profile = match Profile::parse(profile_text) {
         Ok(p) => p,
         Err(e) => return refuse_text(&head, Source::Profile, &e),
     };
-    let tree = match read_json(body_text) {
+    let tree = match body_text.map(read_json).transpose() {
         Ok(tree) => tree,
         Err(e) => return refuse_text_at(&head, BODY_STAGE, Source::Body, &e.into()),
     };
-    let described = match SchemaRef::read_description(&tree) {
+    let described = match tree.as_ref().map(SchemaRef::read_description).transpose() {
         Ok(d) => d,
         Err(e) => return refuse_text_at(&head, BODY_STAGE, Source::Body, &e),
     };
-    let schema = match LinkedSchema::link(&described.files, described.root_file, described.message)
+    let schema = match described
+        .as_ref()
+        .map(|d| LinkedSchema::link(&d.files, d.root_file, d.message))
+        .transpose()
     {
         Ok(s) => s,
         Err(d) => return refuse_writer(&head, &EncodeError::Schema(d)),
+    };
+    let expected = match expected_text.map(Values::parse).transpose() {
+        Ok(v) => v,
+        Err(e) => return refuse_text(&head, Source::Expected, &e),
     };
     let opened = match e2e_frame::open(&profile, frame) {
         Ok(o) => o,
         Err(e) => return refuse_plain(&head, &alloc::format!("{e}")),
     };
-    let mut out = opened_head(&head, &profile, frame, &opened, Some(schema.message()));
+    let found = match expected
+        .map(|expected| e2e_frame::expect(&profile, &expected, &opened))
+        .transpose()
+    {
+        Ok(found) => found,
+        Err(e) => return refuse_text(&head, Source::Expected, &e),
+    };
+    let message = schema.as_ref().map(|schema| schema.message());
+    let mut out = opened_head(&head, &profile, frame, &opened, message);
+    if let Some(schema) = &schema {
+        push_body(&profile, schema, frame, &mut out);
+    }
+    if let Some(found) = &found {
+        push_expectation(found, &mut out);
+    }
+    out.push('}');
+    out
+}
+
+/// `,"body":{...}`: the frame's body read by `schema`.
+fn push_body(profile: &Profile, schema: &LinkedSchema<'_, '_>, frame: &[u8], out: &mut String) {
     out.push_str(",\"body\":");
     // `open` refused a frame that ends before its header does, so the body is there.
-    let body = e2e_frame::body(&profile, frame).unwrap_or_default();
+    let body = e2e_frame::body(profile, frame).unwrap_or_default();
     match schema.decode(&body) {
         Ok(mut fields) => {
-            place_in_frame(&profile, &mut fields);
+            place_in_frame(profile, &mut fields);
             out.push_str("{\"decoded\":true,\"fields\":");
-            proto_decode_json::push_fields(&fields, 0, &mut out);
+            proto_decode_json::push_fields(&fields, 0, out);
         }
         Err(e) => {
             let at = profile.frame_offset_of(e.offset);
             let _ = write!(out, "{{\"decoded\":false,\"offset\":{at}");
             if let Some(field) = &e.field {
                 out.push_str(",\"field\":");
-                escape_into(field, &mut out);
+                escape_into(field, out);
             }
             out.push_str(",\"reason\":");
-            escape_into(&e.reason, &mut out);
+            escape_into(&e.reason, out);
         }
     }
-    out.push_str("}}");
-    out
+    out.push('}');
 }
 
 /// Move fields decoded from a frame's body, and the fields of the messages
@@ -584,47 +619,8 @@ fn place_in_frame(profile: &Profile, fields: &mut [DecodedField]) {
     }
 }
 
-/// The `e2e_open` document for reading `frame` under `profile_text`, with the
-/// header values `expected_text` states compared against what the frame carries
-/// ([`e2e_frame::expect`]).
-///
-/// The document is [`open_document`]'s and adds `expectation`, last:
-///
-/// ```text
-/// "expectation":{"ok":false,"checked":2,
-///                "differences":[{"field":"ident","part":"msg","expected":6721,"found":6720}]}
-/// ```
-///
-/// `ok` is that there is no difference, `checked` how many values were compared
-/// (a plain field is one, each part named is one), and each difference names the
-/// field, the part when the field is split and the expectation named one (the key
-/// is ABSENT otherwise, never `null`), what was expected and what the frame
-/// carries, both as the logical value. It is a fact about the frame like
-/// `crc_ok`: a frame that differs is still a successful answer.
-///
-/// The first problem refused is the one reported, in this order: the profile, the
-/// expected text (`expected_offset` when it is not JSON, `expected_path` when it
-/// is JSON and not a set of values), a frame shorter than the header, then the
-/// expected values against the profile (`expected_path`).
-pub fn open_expecting_document(profile_text: &str, expected_text: &str, frame: &[u8]) -> String {
-    let head = envelope(E2E_OPEN);
-    let profile = match Profile::parse(profile_text) {
-        Ok(p) => p,
-        Err(e) => return refuse_text(&head, Source::Profile, &e),
-    };
-    let expected = match Values::parse(expected_text) {
-        Ok(v) => v,
-        Err(e) => return refuse_text(&head, Source::Expected, &e),
-    };
-    let opened = match e2e_frame::open(&profile, frame) {
-        Ok(o) => o,
-        Err(e) => return refuse_plain(&head, &alloc::format!("{e}")),
-    };
-    let found = match e2e_frame::expect(&profile, &expected, &opened) {
-        Ok(found) => found,
-        Err(e) => return refuse_text(&head, Source::Expected, &e),
-    };
-    let mut out = opened_head(&head, &profile, frame, &opened, None);
+/// `,"expectation":{...}`: what the comparison found.
+fn push_expectation(found: &e2e_frame::Expectation, out: &mut String) {
     let _ = write!(
         out,
         ",\"expectation\":{{\"ok\":{},\"checked\":{},\"differences\":[",
@@ -636,19 +632,18 @@ pub fn open_expecting_document(profile_text: &str, expected_text: &str, frame: &
             out.push(',');
         }
         out.push_str("{\"field\":");
-        escape_into(&difference.field, &mut out);
+        escape_into(&difference.field, out);
         if let Some(part) = &difference.part {
             out.push_str(",\"part\":");
-            escape_into(part, &mut out);
+            escape_into(part, out);
         }
         out.push_str(",\"expected\":");
-        u64_into(difference.expected, &mut out);
+        u64_into(difference.expected, out);
         out.push_str(",\"found\":");
-        u64_into(difference.found, &mut out);
+        u64_into(difference.found, out);
         out.push('}');
     }
-    out.push_str("]}}");
-    out
+    out.push_str("]}");
 }
 
 /// An opened frame's document, without its closing brace: the facts both open

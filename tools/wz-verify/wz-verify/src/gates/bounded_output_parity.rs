@@ -77,44 +77,29 @@ pub const BOUNDED_CTORS: [&str; 2] = ["from_capture_bounded", "from_capture_decl
 /// which document the door emits.
 pub const DOORS: &[(&str, &str, &str)] = &[
     (
-        "wz_dissect_pcap_summary_bounded",
+        "wz_dissect_pcap_summary",
         CAPI,
         "the_bounded_door_reports_a_bound_that_bit",
     ),
     (
-        "wz_dissect_pcap_census_bounded",
+        "wz_dissect_pcap_census",
         CAPI,
         "the_census_reports_what_its_caps_cost",
     ),
     (
-        "wz_dissect_pcap_census_where_limited",
-        CAPI,
-        "a_narrowed_census_can_be_bounded_and_says_what_the_bound_cost",
-    ),
-    (
-        "wz_dissect_pcap_fields_limited",
+        "wz_dissect_pcap_fields",
         CAPI,
         "the_field_layer_can_be_bounded_and_says_what_the_bound_cost",
     ),
     (
-        "wz_dissect_pcap_fields_where_limited",
-        CAPI,
-        "a_narrowed_field_document_can_be_bounded_and_says_what_the_bound_cost",
-    ),
-    (
-        "wz_dissect_pcap_session_table_keyed",
+        "wz_dissect_pcap_session_table",
         CAPI_SESSION_TESTS,
-        "the_keyed_session_table_can_be_bounded_and_says_what_the_bound_cost",
+        "a_session_table_can_be_bounded_and_says_what_the_bound_cost",
     ),
     (
         "wz_dissect_pcap_transfers",
         CAPI_TRANSFER_TESTS,
         "the_transfers_can_be_bounded_and_say_what_the_bound_cost",
-    ),
-    (
-        "wz_dissect_pcap_summary_keyed",
-        CAPI,
-        "the_keyed_summary_reports_a_bound_that_bit",
     ),
     (
         "--bounded",
@@ -424,13 +409,10 @@ mod tests {
         };
         let mut capi = String::new();
         for name in [
-            "wz_dissect_pcap_summary_bounded",
-            "wz_dissect_pcap_census_bounded",
-            "wz_dissect_pcap_census_where_limited",
-            "wz_dissect_pcap_fields_limited",
-            "wz_dissect_pcap_fields_where_limited",
-            "wz_dissect_pcap_session_table_keyed",
-            "wz_dissect_pcap_summary_keyed",
+            "wz_dissect_pcap_summary",
+            "wz_dissect_pcap_census",
+            "wz_dissect_pcap_fields",
+            "wz_dissect_pcap_session_table",
             "wz_dissect_pcap_transfers",
         ] {
             capi.push_str(&door(name));
@@ -439,10 +421,7 @@ mod tests {
         for name in [
             "the_bounded_door_reports_a_bound_that_bit",
             "the_census_reports_what_its_caps_cost",
-            "a_narrowed_census_can_be_bounded_and_says_what_the_bound_cost",
             "the_field_layer_can_be_bounded_and_says_what_the_bound_cost",
-            "a_narrowed_field_document_can_be_bounded_and_says_what_the_bound_cost",
-            "the_keyed_summary_reports_a_bound_that_bit",
         ] {
             capi.push_str(&test(name));
         }
@@ -459,7 +438,7 @@ mod tests {
             (CLI.to_string(), cli),
             (
                 "crates/wz-capi-dissect/src/tests/session_table.rs".to_string(),
-                test("the_keyed_session_table_can_be_bounded_and_says_what_the_bound_cost"),
+                test("a_session_table_can_be_bounded_and_says_what_the_bound_cost"),
             ),
             ("crates/wz-capture/src/report.rs".to_string(), emit("health_json")),
             ("crates/wz-capture/src/census_json.rs".to_string(), emit("census_document")),
@@ -493,17 +472,16 @@ mod tests {
         assert_eq!(report.code, 0, "{}", report.stderr);
         assert_eq!(
             report.stdout,
-            "  bounded-output-parity: 9 bounded reader(s), each pinned to a test that asserts `dropped_by_limits`; 5 emitter(s) render it\n"
+            "  bounded-output-parity: 6 bounded reader(s), each pinned to a test that asserts `dropped_by_limits`; 5 emitter(s) render it\n"
         );
     }
 
     #[test]
     fn bounded_output_parity_refuses_a_door_no_row_names_and_a_stale_row() {
         let mut files = sound();
-        files[0].1 = files[0].1.replace(
-            "wz_dissect_pcap_summary_keyed",
-            "wz_dissect_pcap_new_bounded",
-        );
+        files[0].1 = files[0]
+            .1
+            .replace("wz_dissect_pcap_summary", "wz_dissect_pcap_new_bounded");
         let report = report_of(files);
         assert_eq!(report.code, 1);
         assert!(report.stderr.starts_with("bounded-output-parity: FAIL\n"));
@@ -511,7 +489,7 @@ mod tests {
             .stderr
             .contains("  - `wz_dissect_pcap_new_bounded` builds a bounded dissection"));
         assert!(report.stderr.contains(
-            "the table names `wz_dissect_pcap_summary_keyed` and no bounded reader by that name"
+            "the table names `wz_dissect_pcap_summary` and no bounded reader by that name"
         ));
         assert!(report.stderr.ends_with(
             "\n\n  Edit tools/wz-verify/wz-verify/src/gates/bounded_output_parity.rs in the same \

@@ -2,12 +2,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The doors that read an end-to-end protection header a person describes:
-//! `wz_dissect_e2e_wrap`, `_open`, `_open_body` and `_open_expecting`.
+//! `wz_dissect_e2e_wrap`, and `wz_dissect_e2e_open` with a body description, with
+//! an expectation, with both and with neither.
 //!
 //! Input: the profile (JSON, to a NUL), a second text (to a NUL) that is the
-//! values of `wrap`, the body of `open_body` and the expectation of
-//! `open_expecting`, then the bytes: the payload of `wrap` and the frame of
-//! the three others.
+//! values of `wrap` and the body and the expectation of `open`, then the bytes:
+//! the payload of `wrap` and the frame of `open`.
 //!
 //! Beyond each door's contract, one property: a frame `wrap` built opens under
 //! the same profile with its CRC checking (`"crc_ok"` is never `false`).
@@ -35,17 +35,22 @@ fuzz_target!(|data: &[u8]| {
     // SAFETY (every call): both strings are NUL-terminated and outlive the
     // call, `b` points at `n` readable bytes, and `o` is writable.
     let wrapped = wrap(p, s, b, n);
-    string_door("e2e_open", |o| unsafe { wz_dissect_e2e_open(p, b, n, o) });
-    string_door("e2e_open_body", |o| unsafe {
-        wz_dissect_e2e_open_body(p, s, b, n, o)
-    });
-    string_door("e2e_open_expecting", |o| unsafe {
-        wz_dissect_e2e_open_expecting(p, s, b, n, o)
-    });
+    let none = core::ptr::null();
+    for (what, body, expected) in [
+        ("e2e_open", none, none),
+        ("e2e_open, a body", s, none),
+        ("e2e_open, an expectation", none, s),
+        ("e2e_open, both", s, s),
+    ] {
+        string_door(what, |o| unsafe {
+            wz_dissect_e2e_open(p, body, expected, b, n, o)
+        });
+    }
 
     if let Some(frame) = wrapped {
         let mut out: *mut c_char = core::ptr::null_mut();
-        let rc = unsafe { wz_dissect_e2e_open(p, frame.as_ptr(), frame.len(), &mut out) };
+        let rc =
+            unsafe { wz_dissect_e2e_open(p, none, none, frame.as_ptr(), frame.len(), &mut out) };
         assert_eq!(
             rc, WZ_DISSECT_OK,
             "e2e_open: answered {rc} for a frame e2e_wrap built"

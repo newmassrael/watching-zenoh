@@ -115,7 +115,8 @@ use std::time::{Duration, Instant};
 use wz_capi_dissect::live::{KIND_UNDECODABLE, NO_TIMESTAMP};
 use wz_capi_dissect::{
     wz_dissect_live_close, wz_dissect_live_drain, wz_dissect_live_lost, wz_dissect_live_open,
-    wz_dissect_live_push, WzDissectRecord, WZ_DISSECT_LIMITS_NONE, WZ_DISSECT_OK,
+    wz_dissect_live_push, WzDissectLiveOptions, WzDissectRecord, WZ_DISSECT_LIMITS_NONE,
+    WZ_DISSECT_OK,
 };
 use wz_capture::link::LINKTYPE_ETHERNET;
 use wz_codecs::wire_const::{
@@ -244,7 +245,12 @@ fn drive_binary_door(recording: &[(Side, Vec<u8>)]) -> (Vec<WzDissectRecord>, u6
     let packets = synthesise_packets(recording, DIALER_PORT, LISTENER_PORT);
     let mut handle: *mut wz_capi_dissect::live::LiveDissection = std::ptr::null_mut();
     // SAFETY: `handle` is a writable local.
-    let rc = unsafe { wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &mut handle) };
+    let options = WzDissectLiveOptions {
+        limits: WZ_DISSECT_LIMITS_NONE,
+        ..WzDissectLiveOptions::ZERO
+    };
+    // SAFETY: `options` and `handle` are live locals.
+    let rc = unsafe { wz_dissect_live_open(&options, &mut handle) };
     assert_eq!(rc, WZ_DISSECT_OK, "wz_dissect_live_open refused");
     assert!(!handle.is_null(), "wz_dissect_live_open returned null");
 

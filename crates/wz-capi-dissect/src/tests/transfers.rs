@@ -56,7 +56,7 @@ fn capture() -> Vec<u8> {
 }
 
 /// Drive the file door the way C does.
-fn call_pcap(bytes: &[u8], text: &str, limits: c_int) -> Result<String, c_int> {
+fn call_pcap(bytes: &[u8], text: &str, limits: u8) -> Result<String, c_int> {
     let text = CString::new(text).expect("no NUL");
     let mut out: *mut c_char = core::ptr::null_mut();
     let rc = unsafe {

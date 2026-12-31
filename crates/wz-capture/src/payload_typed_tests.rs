@@ -453,7 +453,7 @@ fn a_described_record_carries_its_types() {
 /// consumer that installs what the door wrote reads by the schema.
 #[test]
 fn the_proto_doors_text_reads_the_payload_by_its_types() {
-    let out = crate::proto_schema::declarations_from_proto(
+    let out = crate::proto_schema::declared_alone(
         "demo/pose",
         "pkg.Pose",
         &[ProtoFile {

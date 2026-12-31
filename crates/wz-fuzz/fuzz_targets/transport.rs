@@ -2,16 +2,16 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The doors that read one transport message from bytes a consumer holds:
-//! `wz_dissect_transport_message`, `wz_dissect_transport_message_in`,
-//! `wz_dissect_transport_layout` and `wz_dissect_transport_layout_e2e` (under
-//! a fixed profile that reads).
+//! `wz_dissect_transport_message` with and without a session context, and
+//! `wz_dissect_transport_layout` with and without a profile (a fixed one that
+//! reads).
 //!
 //! Input: four bytes of arguments, the session context (JSON, to a NUL), a
 //! sequence-number ring word (to a NUL), then the message bytes.
 //!
 //! | byte | argument |
 //! |------|----------|
-//! | 0    | the framing: each constant, or the fuzzer's byte |
+//! | 0    | the framing, a constant or not |
 //! | 1    | the ring: one of the four words, null, or the fuzzer's word |
 //! | 2, 3 | the offset the message is read at (`base`) |
 
@@ -27,10 +27,7 @@ const RINGS: [&str; 4] = ["8bit", "16bit", "32bit", "64bit"];
 
 fuzz_target!(|data: &[u8]| {
     let mut r = Reader::new(data);
-    let framing = match r.u8() {
-        f @ 0..=2 => i32::from(f),
-        f => i32::from(f as i8),
-    };
+    let framing = r.u8();
     let ring_pick = r.u8();
     let base = usize::from(r.u16());
     let context = r.c_field();
@@ -47,19 +44,19 @@ fuzz_target!(|data: &[u8]| {
     // SAFETY (every call): `b` points at `n` readable bytes, every string is
     // NUL-terminated or null where the door allows it, and `o` is writable.
     string_door("transport_message", |o| unsafe {
-        wz_dissect_transport_message(b, n, base, o)
+        wz_dissect_transport_message(core::ptr::null(), b, n, base, o)
     });
-    string_door("transport_message_in", |o| unsafe {
-        wz_dissect_transport_message_in(context.as_ptr(), b, n, base, o)
+    string_door("transport_message, a context", |o| unsafe {
+        wz_dissect_transport_message(context.as_ptr(), b, n, base, o)
     });
     string_door("transport_layout", |o| unsafe {
-        wz_dissect_transport_layout(b, n, framing, ring_ptr, o)
+        wz_dissect_transport_layout(b, n, framing, ring_ptr, core::ptr::null(), o)
     });
     // Under a profile that reads, so the bytes, and not the profile reader
     // (the `e2e` target's), decide which frame rows there are.
     let profile = PROFILE.as_ptr().cast();
-    string_door("transport_layout_e2e", |o| unsafe {
-        wz_dissect_transport_layout_e2e(b, n, framing, ring_ptr, profile, o)
+    string_door("transport_layout, a profile", |o| unsafe {
+        wz_dissect_transport_layout(b, n, framing, ring_ptr, profile, o)
     });
 });
 

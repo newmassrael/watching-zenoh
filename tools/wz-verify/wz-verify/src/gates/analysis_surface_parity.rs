@@ -85,7 +85,7 @@ pub const BOTH: &[Both] = &[
     Both {
         name: "declaring a link type to be raw serial",
         flag: "--serial",
-        symbol: "wz_dissect_live_open_with",
+        symbol: "wz_dissect_live_open",
         scope: &[],
     },
     Both {
@@ -127,7 +127,7 @@ pub const BOTH: &[Both] = &[
     Both {
         name: "selector over the planes",
         flag: "--select",
-        symbol: "wz_dissect_pcap_census_where",
+        symbol: "wz_dissect_pcap_census",
         scope: &[11],
     },
     Both {
@@ -169,19 +169,19 @@ pub const BOTH: &[Both] = &[
     Both {
         name: "payload format decoding",
         flag: "--payload-format",
-        symbol: "wz_dissect_pcap_fields_with_payloads",
+        symbol: "wz_dissect_pcap_fields",
         scope: &[15],
     },
     Both {
         name: "naming a decoded payload field",
         flag: "--payload-name",
-        symbol: "wz_dissect_pcap_fields_with_payloads",
+        symbol: "wz_dissect_pcap_fields",
         scope: &[15],
     },
     Both {
         name: "describing a payload format",
         flag: "--payload-format",
-        symbol: "wz_dissect_pcap_fields_with_payloads",
+        symbol: "wz_dissect_pcap_fields",
         scope: &[15],
     },
     Both {
@@ -193,25 +193,25 @@ pub const BOTH: &[Both] = &[
     Both {
         name: "reading under the live-tap bounds",
         flag: "--bounded",
-        symbol: "wz_dissect_pcap_summary_bounded",
+        symbol: "wz_dissect_pcap_summary",
         scope: &[],
     },
     Both {
         name: "bounded read of the analysis planes",
         flag: "--bounded",
-        symbol: "wz_dissect_pcap_census_bounded",
+        symbol: "wz_dissect_pcap_census",
         scope: &[],
     },
     Both {
         name: "a narrowed census under a ceiling",
         flag: "--select",
-        symbol: "wz_dissect_pcap_census_where_limited",
+        symbol: "wz_dissect_pcap_census",
         scope: &[11],
     },
     Both {
         name: "the field layer under a ceiling",
         flag: "--fields",
-        symbol: "wz_dissect_pcap_fields_limited",
+        symbol: "wz_dissect_pcap_fields",
         scope: &[5],
     },
     Both {
@@ -229,13 +229,13 @@ pub const BOTH: &[Both] = &[
     Both {
         name: "TLS decryption from a key log",
         flag: "--keylog",
-        symbol: "wz_dissect_pcap_session_table_keyed",
+        symbol: "wz_dissect_pcap_session_table",
         scope: &[],
     },
     Both {
         name: "the transport summary of a decrypted capture",
         flag: "--keylog",
-        symbol: "wz_dissect_pcap_summary_keyed",
+        symbol: "wz_dissect_pcap_summary",
         scope: &[],
     },
 ];
@@ -306,23 +306,13 @@ pub const ONLY_CLI: &[OneSided] = &[
 pub const ONLY_CAPI: &[OneSided] = &[
     OneSided {
         name: "rows a selector picked",
-        handle: "wz_dissect_pcap_fields_where_limited",
+        handle: "wz_dissect_pcap_fields",
         reason: concat!(
             "DEBT, not a decision. Asking the command line for a field document and a ",
             "selector together is refused today, because a selector narrowed only the census ",
             "planes; that premise is what this door changed. Wiring the flag is a round of ",
             "its own, and this row is the standing note that the two surfaces disagree until ",
             "it happens.",
-        ),
-        scope: &[],
-    },
-    OneSided {
-        name: "a bounded read",
-        handle: "wz_dissect_pcap_summary_bounded",
-        reason: concat!(
-            "DELIBERATE. A cap is a statement about the CALLER's memory, and the command ",
-            "line reads a file, which ends. `DissectionLimits::for_live_tap` exists for a ",
-            "tap, not for a terminal.",
         ),
         scope: &[],
     },
@@ -337,7 +327,7 @@ pub const ONLY_CAPI: &[OneSided] = &[
     },
     OneSided {
         name: "one message's field tree, read in the light of its session",
-        handle: "wz_dissect_transport_message_in",
+        handle: "wz_dissect_transport_message",
         reason: concat!(
             "DELIBERATE, on the row above's reasoning with one thing more. The command line ",
             "reads a capture whole and renders every row in the light of the session it ",
@@ -438,7 +428,7 @@ pub const ONLY_CAPI: &[OneSided] = &[
     },
     OneSided {
         name: "the structural report with the protected frames a Frame's messages carry",
-        handle: "wz_dissect_transport_layout_e2e",
+        handle: "wz_dissect_transport_layout",
         reason: concat!(
             "DELIBERATE, for the reason the report's own row gives, one layer down. A ",
             "consumer that LINKS this library and makes a protected frame's CRC or counter ",
@@ -535,23 +525,11 @@ pub const ONLY_CAPI: &[OneSided] = &[
             "has the other half of the pair already -- `--payload-name` takes the lines this ",
             "door produces -- and its operator reads a schema with the tools that ship with ",
             "it, so a flag that took a .proto file is a convenience and not a missing ",
-            "capability. It is the obvious next flag if an operator asks, and the reader ",
+            "capability. A consumer that binds a message database to hundreds of keys hands ",
+            "them over in one call, which compiles the schema once and writes its files once. ",
+            "It is the obvious next flag if an operator asks, and the reader ",
             "behind the door (`wz_capture::proto_schema`) is already ungated, so the flag ",
             "would add no code that reads the language.",
-        ),
-        scope: &[],
-    },
-    OneSided {
-        name: "declarations written from a .proto schema for many keys at once",
-        handle: "wz_dissect_declarations_from_proto_many",
-        reason: concat!(
-            "DELIBERATE for now, for the reason the one-key row above gives: the command ",
-            "line takes the lines a schema comes to and does not read the schema. The door ",
-            "exists because a consumer that LINKS this library and binds a message database ",
-            "to hundreds of keys would otherwise compile one schema once a key and carry its ",
-            "files in every answer. Both doors write their text through ",
-            "`wz_capture::proto_schema`, so a flag over either would add no code that reads ",
-            "the language.",
         ),
         scope: &[],
     },
@@ -627,9 +605,9 @@ pub const ONLY_CAPI: &[OneSided] = &[
     },
     OneSided {
         name: "a selector's verdict over an OPEN handle's rows, samples read by declarations",
-        handle: "wz_dissect_live_selection_declaring",
+        handle: "wz_dissect_live_selection",
         reason: concat!(
-            "DELIBERATE, for the reason the `wz_dissect_live_selection` row gives: the ",
+            "DELIBERATE, for the reason the same function's row above gives: the ",
             "command line has no handle and no list to narrow between keystrokes. The ",
             "declaration text is the one the field doors already take, so the profile rules ",
             "that decide a selector's `e2e` terms reach the narrowed list as they reach the ",
@@ -639,9 +617,9 @@ pub const ONLY_CAPI: &[OneSided] = &[
     },
     OneSided {
         name: "the same verdict after a cursor, remembered per selector and declaration text",
-        handle: "wz_dissect_live_selection_since_declaring",
+        handle: "wz_dissect_live_selection_since",
         reason: concat!(
-            "DELIBERATE, for the reason the `wz_dissect_live_selection_since` row gives: a ",
+            "DELIBERATE, for the reason the same function's row above gives: a ",
             "cursor kept between calls needs a handle to keep it in. The handle keeps one ",
             "memory per selector and declaration text, so a judge under one profile never ",
             "revises a word another profile gave.",
@@ -726,14 +704,12 @@ pub const ONLY_CAPI: &[OneSided] = &[
     },
     OneSided {
         name: "a protected frame's header compared with the values a caller expects",
-        handle: "wz_dissect_e2e_open_expecting",
+        handle: "wz_dissect_e2e_open",
         reason: concat!(
             "DELIBERATE. The door exists because a consumer that LINKS this library and ",
             "shows a protected frame's verdict must be able to say that the Data ID is not ",
             "the declared one, and comparing the opened header's `value` beside the document ",
-            "is a second reader of the profile. It is the half after `wz_dissect_e2e_open`, ",
-            "which judges the CRC, the length and the counter and holds the header against ",
-            "no declaration. The command line judges captures through the rule a declaration ",
+            "is a second reader of the profile. The command line judges captures through the rule a declaration ",
             "carries; a flag that took an expected value and printed the difference is a ",
             "convenience.",
         ),
@@ -840,7 +816,7 @@ pub const ONLY_CAPI: &[OneSided] = &[
     },
     OneSided {
         name: "a protected frame opened with its body read by a .proto schema",
-        handle: "wz_dissect_e2e_open_body",
+        handle: "wz_dissect_e2e_open",
         reason: concat!(
             "DELIBERATE for now, on the argument the two rows above make. The door exists ",
             "because a consumer that LINKS this library and holds the schema of a protected ",
@@ -1078,7 +1054,7 @@ pub const ONLY_CAPI: &[OneSided] = &[
     },
     OneSided {
         name: "a WINDOW of the rows of an OPEN handle's field document",
-        handle: "wz_dissect_live_fields_since_window",
+        handle: "wz_dissect_live_fields_since",
         reason: concat!(
             "DELIBERATE, for the reasons the row above gives. It is the same document with ",
             "one more integer in, a count of sequence numbers, so a consumer that links this ",
@@ -1103,20 +1079,8 @@ pub const ONLY_CAPI: &[OneSided] = &[
         scope: &[],
     },
     OneSided {
-        name: "the offset a list shows times in, written onto a selector's clock times",
-        handle: "wz_dissect_selector_bind_in_zone",
-        reason: concat!(
-            "DELIBERATE. A `time` literal with no offset is read in UTC by both surfaces, ",
-            "through the one parser. The door is for a list whose zone is a setting the ",
-            "reader chose and not text the reader typed; a person at the command line types ",
-            "the offset into the literal (`12:04+09:00`), and `--select` reads it as every ",
-            "door does.",
-        ),
-        scope: &[],
-    },
-    OneSided {
         name: "a zone rule's offsets, written onto a selector's dates and clock times",
-        handle: "wz_dissect_selector_bind_in_tz",
+        handle: "wz_dissect_selector_bind",
         reason: concat!(
             "DELIBERATE. A `time` value with a POSIX TZ rule in brackets is read by both ",
             "surfaces, through the one parser. The door is for a list whose zone is a ",
@@ -1127,7 +1091,7 @@ pub const ONLY_CAPI: &[OneSided] = &[
     },
     OneSided {
         name: "a WINDOW of the typed values of a few payload field paths after a cursor",
-        handle: "wz_dissect_live_field_values_since_window",
+        handle: "wz_dissect_live_field_values_since",
         reason: concat!(
             "DELIBERATE, for the reasons the two rows above give. It is the values document ",
             "with one more integer in, a count of sequence numbers, so a consumer that links ",
@@ -1142,7 +1106,7 @@ pub const ONLY_CAPI: &[OneSided] = &[
             "the typed values after a cursor asked for by questions that each name a key, ",
             "with at most a given number of bytes of each",
         ),
-        handle: "wz_dissect_live_field_values_asked",
+        handle: "wz_dissect_live_field_values_since",
         reason: concat!(
             "DELIBERATE, for the reasons the row above gives. A consumer that LINKS this ",
             "library and draws one line of a value of two megabytes, or one path of each of ",
@@ -1173,7 +1137,7 @@ pub const ONLY_CAPI: &[OneSided] = &[
             "the rows AFTER a cursor without their field trees, leaving out the flow heads ",
             "the caller holds",
         ),
-        handle: "wz_dissect_live_row_facts_since_flagged",
+        handle: "wz_dissect_live_row_facts_since",
         reason: concat!(
             "DELIBERATE, for the reasons the row above gives. A consumer that LINKS this ",
             "library and steps through a live capture of many flows holds every flow's head ",
@@ -1188,7 +1152,7 @@ pub const ONLY_CAPI: &[OneSided] = &[
             "the rows AFTER a cursor without their field trees, with at most a given number ",
             "of bytes of each payload value",
         ),
-        handle: "wz_dissect_live_row_facts_limited",
+        handle: "wz_dissect_live_row_facts_since",
         reason: concat!(
             "DELIBERATE, for the reasons the rows above give. A list that shows one line of ",
             "a payload does not need a value of two megabytes at every step, and the limit ",
@@ -1226,9 +1190,9 @@ pub const ONLY_CAPI: &[OneSided] = &[
     },
     OneSided {
         name: "an OPEN handle whose ceilings on decoded messages the caller chooses",
-        handle: "wz_dissect_live_open_bounded",
+        handle: "wz_dissect_live_open",
         reason: concat!(
-            "DELIBERATE, for the same reason the `wz_dissect_live_open` row above gives. The ",
+            "DELIBERATE, for the same reason the same function's row above gives. The ",
             "door exists because a consumer that LINKS this library keeps a list of a number ",
             "of rows the person set, and the handle must hold what the list holds: a ceiling ",
             "that is not the list's limit trims rows the list still shows or keeps rows it ",

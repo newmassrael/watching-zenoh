@@ -382,7 +382,7 @@ const CELLS: &[(&str, &str, &[Cell])] = &[
     ),
     (
         "crates/wz-capture/src/e2e_json.rs",
-        "open_expecting_document",
+        "push_expectation",
         &[
             Cell::new("e2e_open", "a difference's expected", "the `expected` and `found` of a difference in the `expectation` of an `e2e_open` document", "the `expected` and the `found` value of a difference").born(3),
             Cell::new("e2e_open", "a difference's found", "the `expected` and `found` of a difference in the `expectation` of an `e2e_open` document", "the `expected` and the `found` value of a difference").born(3),
@@ -905,7 +905,7 @@ const RULE: &[(&str, u32)] = &[("fields", 2)];
 
 fn later_rows() -> String {
     format!(
-        "{SELFTEST_ROWS}        keys: K,\n        retiring: &[],\n    }},\n    // a later revision \
+        "{SELFTEST_ROWS}        keys: K,\n    }},\n    // a later revision \
          names `z` as well.\n    DocumentShape {{\n        document: FIELDS,\n        revision: 4,\n"
     )
 }

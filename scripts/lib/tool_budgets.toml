@@ -284,10 +284,6 @@ where = "local"
 mem_mb = 128
 where = "local"
 
-[tool."capi_header_subsumption.py"]
-mem_mb = 512
-where = "local"
-
 [tool."capi_headers.py"]
 mem_mb = 512
 where = "local"

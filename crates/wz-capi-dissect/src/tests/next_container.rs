@@ -451,7 +451,7 @@ fn the_oldest_container_moves_on_as_a_ceiling_lets_go_of_the_first() {
 
     let mut bounded: *mut live::LiveDissection = core::ptr::null_mut();
     assert_eq!(
-        unsafe { wz_dissect_live_open_bounded(2, 0, &mut bounded) },
+        unsafe { wz_dissect_live_open(&under_ceilings(2, 0), &mut bounded) },
         WZ_DISSECT_OK
     );
     assert_eq!(follow_lent(bounded, &first), WZ_DISSECT_OK);
@@ -714,15 +714,13 @@ fn releasing_again_takes_nothing_and_a_later_release_takes_its_own() {
 fn open_declaring_serial() -> *mut live::LiveDissection {
     let link_types = [wz_capture::serial::FIXTURE_LINK_TYPE];
     let options = WzDissectLiveOptions {
-        size: core::mem::size_of::<WzDissectLiveOptions>(),
-        limits: WZ_DISSECT_LIMITS_NONE,
         serial_link_type_count: 1,
         serial_link_types: link_types.as_ptr(),
-        ..WzDissectLiveOptions::ZERO
+        ..under(WZ_DISSECT_LIMITS_NONE)
     };
     let mut handle: *mut live::LiveDissection = core::ptr::null_mut();
     // The handle copies the declaration before the call returns.
-    let rc = unsafe { wz_dissect_live_open_with(&options, &mut handle) };
+    let rc = unsafe { wz_dissect_live_open(&options, &mut handle) };
     assert_eq!(rc, WZ_DISSECT_OK, "a declaration opens");
     assert!(!handle.is_null(), "OK came back with no handle");
     handle

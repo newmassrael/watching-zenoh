@@ -72,7 +72,7 @@
 //!
 //! ### Many key patterns of one schema
 //!
-//! [`declarations_from_proto_many`] writes one text for a list of pairs, a key
+//! [`declarations_from_proto`] writes one text for a list of pairs, a key
 //! pattern and its root message each. The file lines come once, at the head, and
 //! each pair's rule and names follow in the order of the list; the files are read
 //! once. It is what the texts of the pairs concatenate to, less the file lines
@@ -113,56 +113,13 @@ pub(crate) use wz_app_frame::proto_schema::{
 /// the rule line included.
 pub const MAX_DECLARATIONS: usize = 16_384;
 
-/// The declarations a schema produced.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProtoDeclarations {
-    /// The declaration text: a schema file line per file read, the rule line,
-    /// then one line per named path, each ending in a newline.
-    pub text: String,
-    /// How many declarations the text holds, which is the number
-    /// [`FormatMap::declare_all`] reports installing for it.
-    pub installed: usize,
-}
-
-/// Turn the schema in `files` into declarations for `key_pattern`.
-///
-/// `key_pattern` is a key expression as its author means it, NOT declaration
-/// text: the characters the declaration dialect reserves are quoted here. It
-/// must not hold a line break, which would end the declaration.
-/// `root_message` is the root message's full name. `root_file` indexes `files`.
-///
-/// # Errors
-///
-/// A [`ProtoDiagnostic`] for the first problem found; see the module documentation
-/// for what is refused. The produced text is always accepted by
-/// [`FormatMap::declare_all`], because it is run through it before it is
-/// returned: a key pattern that dialect cannot install is refused here, with the
-/// installer's own words, rather than handed back to fail somewhere else.
-pub fn declarations_from_proto(
-    key_pattern: &str,
-    root_message: &str,
-    files: &[ProtoFile<'_>],
-    root_file: usize,
-) -> Result<ProtoDeclarations, ProtoDiagnostic> {
-    check_key_pattern(key_pattern)?;
-    let linker = link(files, root_file)?;
-    let root = declarable_root(&linker, root_message, root_file)?;
-    let text = SchemaFiles::write(&linker, files)?;
-    let lines = text.rule_and_names(&linker, root, key_pattern)?;
-    let mut installer = text.installer(linker)?;
-    let installed = installer.install(&lines)?;
-    Ok(ProtoDeclarations {
-        installed: text.lines + installed,
-        text: text.text + &lines,
-    })
-}
-
 /// A key pattern and the message its payloads carry: one of the pairs
-/// [`declarations_from_proto_many`] declares.
+/// [`declarations_from_proto`] declares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProtoBinding<'a> {
-    /// The key expression as its author means it, on
-    /// [`declarations_from_proto`]'s rules.
+    /// The key expression as its author means it, NOT declaration text: the
+    /// characters the declaration dialect reserves are quoted here. It must not
+    /// hold a line break, which would end the declaration.
     pub key_pattern: &'a str,
     /// The message's full name, package included.
     pub root_message: &'a str,
@@ -170,13 +127,13 @@ pub struct ProtoBinding<'a> {
 
 /// The declarations a schema produced for a list of pairs.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProtoBindingDeclarations {
+pub struct ProtoDeclarations {
     /// The declaration text: each schema file once, then for every pair that
     /// was declared, in the order given, its rule and its names. Empty when no
     /// pair was declared, because a file no rule reads declares nothing.
     pub text: String,
-    /// How many declarations the text holds, on
-    /// [`ProtoDeclarations::installed`]'s terms.
+    /// How many declarations the text holds, which is the number
+    /// [`FormatMap::declare_all`] reports installing for it.
     pub installed: usize,
     /// The pairs that were refused, in the order given. The text holds nothing
     /// of them.
@@ -196,8 +153,8 @@ pub struct RefusedBinding {
 /// `bindings`.
 ///
 /// The files are read once however many pairs there are, and the text holds each
-/// of them once: what [`declarations_from_proto`] writes for each pair, without
-/// the files every one of those texts repeats. A key pattern is declared by the
+/// of them once: what a list of one pair writes for each, without the files
+/// every one of those texts repeats. A key pattern is declared by the
 /// first pair that can declare it, and a later pair with the same pattern is
 /// refused: a key is read by the first rule that covers it, so the later rule
 /// would never be used while its names still named the fields the first one's
@@ -209,13 +166,17 @@ pub struct RefusedBinding {
 /// The diagnostic for what no pair can be declared without: a file that cannot
 /// be read, an import that is not among them, a file name a declaration cannot
 /// carry. Everything that is about one pair is in
-/// [`ProtoBindingDeclarations::refused`], with the diagnostic
-/// [`declarations_from_proto`] gives for it.
-pub fn declarations_from_proto_many(
+/// [`ProtoDeclarations::refused`]. The text is always accepted by
+/// [`FormatMap::declare_all`], because it is run through it before it is
+/// returned: a key pattern that dialect cannot install is refused here, with the
+/// installer's own words, rather than handed back to fail somewhere else.
+///
+/// `root_file` indexes `files`.
+pub fn declarations_from_proto(
     bindings: &[ProtoBinding<'_>],
     files: &[ProtoFile<'_>],
     root_file: usize,
-) -> Result<ProtoBindingDeclarations, ProtoDiagnostic> {
+) -> Result<ProtoDeclarations, ProtoDiagnostic> {
     let linker = link(files, root_file)?;
     let mut text = SchemaFiles::write(&linker, files)?;
     let written: Vec<Result<String, ProtoDiagnostic>> = bindings
@@ -252,17 +213,37 @@ pub fn declarations_from_proto_many(
         }
     }
     if declared_by.is_empty() {
-        return Ok(ProtoBindingDeclarations {
+        return Ok(ProtoDeclarations {
             text: String::new(),
             installed: 0,
             refused,
         });
     }
-    Ok(ProtoBindingDeclarations {
+    Ok(ProtoDeclarations {
         text: text.text,
         installed,
         refused,
     })
+}
+
+/// The text of one pair, or what refused it: what the tests of one key pattern
+/// ask of [`declarations_from_proto`].
+#[cfg(test)]
+pub(crate) fn declared_alone(
+    key_pattern: &str,
+    root_message: &str,
+    files: &[ProtoFile<'_>],
+    root_file: usize,
+) -> Result<ProtoDeclarations, ProtoDiagnostic> {
+    let binding = ProtoBinding {
+        key_pattern,
+        root_message,
+    };
+    let mut out = declarations_from_proto(&[binding], files, root_file)?;
+    match out.refused.pop() {
+        Some(refused) => Err(refused.why),
+        None => Ok(out),
+    }
 }
 
 /// Read the file `root_file` indexes and what it imports.

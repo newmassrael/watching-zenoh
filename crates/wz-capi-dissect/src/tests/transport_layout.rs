@@ -13,7 +13,7 @@
 use super::*;
 
 /// Drive the door the way C does.
-pub(super) fn call(bytes: &[u8], framing: c_int, ring: Option<&str>) -> Result<String, c_int> {
+pub(super) fn call(bytes: &[u8], framing: u8, ring: Option<&str>) -> Result<String, c_int> {
     let ring = ring.map(|w| CString::new(w).expect("no interior NUL"));
     let mut out: *mut c_char = core::ptr::null_mut();
     let rc = unsafe {
@@ -22,6 +22,7 @@ pub(super) fn call(bytes: &[u8], framing: c_int, ring: Option<&str>) -> Result<S
             bytes.len(),
             framing,
             ring.as_ref().map_or(core::ptr::null(), |r| r.as_ptr()),
+            core::ptr::null(),
             &mut out,
         )
     };
@@ -102,17 +103,12 @@ fn protected_unit() -> Vec<u8> {
 }
 
 /// Drive the profile door the way C does.
-fn call_e2e(
-    bytes: &[u8],
-    framing: c_int,
-    ring: Option<&str>,
-    profile: &str,
-) -> Result<String, c_int> {
+fn call_e2e(bytes: &[u8], framing: u8, ring: Option<&str>, profile: &str) -> Result<String, c_int> {
     let ring = ring.map(|w| CString::new(w).expect("no interior NUL"));
     let profile = CString::new(profile).expect("no interior NUL");
     let mut out: *mut c_char = core::ptr::null_mut();
     let rc = unsafe {
-        wz_dissect_transport_layout_e2e(
+        wz_dissect_transport_layout(
             bytes.as_ptr(),
             bytes.len(),
             framing,
@@ -134,9 +130,9 @@ fn call_e2e(
     Ok(s)
 }
 
-/// The profile door across the boundary: the transport rows the plain door
+/// The profile door across the boundary: the transport rows the report without a profile
 /// writes, then the frame's; a profile that does not read refused at its
-/// place; and a caller's bug, a null or non-UTF-8 profile among them, a code
+/// place; and a caller's bug, a non-UTF-8 profile among them, a code
 /// and no string.
 #[test]
 fn the_profile_door_adds_the_frames_rows_to_the_plain_doors() {
@@ -172,21 +168,9 @@ fn the_profile_door_adds_the_frames_rows_to_the_plain_doors() {
     );
 
     let mut out: *mut c_char = core::ptr::null_mut();
-    let rc = unsafe {
-        wz_dissect_transport_layout_e2e(
-            unit.as_ptr(),
-            unit.len(),
-            WZ_DISSECT_FRAMING_DATAGRAM,
-            core::ptr::null(),
-            core::ptr::null(),
-            &mut out,
-        )
-    };
-    assert_eq!(rc, WZ_DISSECT_ERR_INVALID_ARG);
-    assert!(out.is_null());
     let not_utf8 = [0xFFu8, 0x00];
     let rc = unsafe {
-        wz_dissect_transport_layout_e2e(
+        wz_dissect_transport_layout(
             unit.as_ptr(),
             unit.len(),
             WZ_DISSECT_FRAMING_DATAGRAM,
@@ -199,7 +183,7 @@ fn the_profile_door_adds_the_frames_rows_to_the_plain_doors() {
     assert!(out.is_null());
     let profile = CString::new(PROFILE).expect("no NUL");
     let rc = unsafe {
-        wz_dissect_transport_layout_e2e(
+        wz_dissect_transport_layout(
             unit.as_ptr(),
             unit.len(),
             3,
@@ -214,7 +198,7 @@ fn the_profile_door_adds_the_frames_rows_to_the_plain_doors() {
     );
     assert!(out.is_null());
     let rc = unsafe {
-        wz_dissect_transport_layout_e2e(
+        wz_dissect_transport_layout(
             unit.as_ptr(),
             unit.len(),
             WZ_DISSECT_FRAMING_DATAGRAM,
@@ -280,7 +264,7 @@ fn a_built_unit_is_reported_to_the_rows_the_build_door_gave() {
 #[test]
 fn a_callers_bug_is_a_code_and_unreadable_bytes_are_a_refusal() {
     let unit = [0x25u8, 0x05, 0xDE, 0xAD];
-    for framing in [3, -1, 99] {
+    for framing in [3, 99, u8::MAX] {
         assert_eq!(
             call(&unit, framing, None),
             Err(WZ_DISSECT_ERR_INVALID_ARG),
@@ -303,6 +287,7 @@ fn a_callers_bug_is_a_code_and_unreadable_bytes_are_a_refusal() {
                 unit.len(),
                 WZ_DISSECT_FRAMING_DATAGRAM,
                 core::ptr::null(),
+                core::ptr::null(),
                 core::ptr::null_mut(),
             )
         },
@@ -315,6 +300,7 @@ fn a_callers_bug_is_a_code_and_unreadable_bytes_are_a_refusal() {
                 core::ptr::null(),
                 4,
                 WZ_DISSECT_FRAMING_DATAGRAM,
+                core::ptr::null(),
                 core::ptr::null(),
                 &mut out,
             )
@@ -330,6 +316,7 @@ fn a_callers_bug_is_a_code_and_unreadable_bytes_are_a_refusal() {
                 unit.len(),
                 WZ_DISSECT_FRAMING_DATAGRAM,
                 bad_utf8.as_ptr(),
+                core::ptr::null(),
                 &mut out,
             )
         },
@@ -341,6 +328,7 @@ fn a_callers_bug_is_a_code_and_unreadable_bytes_are_a_refusal() {
             core::ptr::null(),
             0,
             WZ_DISSECT_FRAMING_DATAGRAM,
+            core::ptr::null(),
             core::ptr::null(),
             &mut out,
         )
@@ -403,7 +391,7 @@ fn the_boundary_adds_nothing_to_the_library_call() {
         let ring = wz_capture::transport_layout_json::ring_max_of("16bit");
         assert_eq!(
             call(&unit, abi, Some("16bit")).expect("answers"),
-            wz_capture::transport_layout_json::layout_document(&unit, framing, ring)
+            wz_capture::transport_layout_json::layout_document(&unit, framing, ring, None)
         );
     }
 }

@@ -7,7 +7,7 @@
 //! # The question this answers
 //!
 //! A live handle that holds a key log runs the decryption pass after every
-//! push (`wz_dissect_live_add_keylog`, ABI 57), and the pass visits every flow
+//! push (`wz_dissect_live_add_keylog`), and the pass visits every flow
 //! the handle holds to find the encrypted ones with records it has not opened.
 //! That is a cost per push that follows the flow count, paid even by a capture
 //! with no TLS at all. This measures it: the same capture of `F` interleaved
@@ -75,7 +75,7 @@ fn ns_per_push(link: u32, packets: &[(u64, &[u8])], keyed: bool) -> f64 {
     // only while open and closed once.
     unsafe {
         assert_eq!(
-            wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &mut handle),
+            wz_dissect_live_open(&WzDissectLiveOptions::ZERO, &mut handle),
             WZ_DISSECT_OK
         );
         if keyed {

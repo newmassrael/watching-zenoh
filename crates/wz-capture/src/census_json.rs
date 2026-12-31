@@ -2629,10 +2629,7 @@ pub(crate) mod fed_tests {
         assert_eq!(
             seen, expected,
             "the census document's key set moved; if that is deliberate, APPEND a \
-             revision to `doc_revision::DOCUMENT_HISTORY` carrying the new set — and \
-             if a key is going away, announce it in the previous revision's \
-             `retiring` first, which is what makes a rename an edit a consumer can \
-             follow instead of a break"
+             revision to `doc_revision::DOCUMENT_HISTORY` carrying the new set"
         );
     }
 
@@ -2909,13 +2906,11 @@ pub(crate) mod fed_tests {
                  reader cannot tell a byte offset from a packet index: {over_tcp}"
             );
         }
-        // And the retired key is GONE, not merely unmentioned. Asserting its
-        // absence is what makes the second step of the dance a checked event
-        // rather than an edit someone believes they made.
+        // And the retired key is GONE, not merely unmentioned.
         assert!(
             !over_tcp.contains("first_packet"),
-            "`first_packet` was announced as retiring in census revision 2 and \
-             this revision drops it; it is still in the document: {over_tcp}"
+            "census revision 3 dropped `first_packet` and it is still in the \
+             document: {over_tcp}"
         );
         // The planes, after `observed`: its interval is the capture packets the
         // walk resolved every message to, on every link, and says so.

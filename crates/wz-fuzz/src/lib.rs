@@ -241,7 +241,7 @@ fn untouched<T>(v: &[MaybeUninit<T>]) -> bool {
 
 /// The capture limits a door is handed: each preset the crate defines, and a
 /// value it does not, which must be refused rather than read.
-pub fn limits(pick: u8) -> c_int {
+pub fn limits(pick: u8) -> u8 {
     match pick % 3 {
         0 => wz_capi_dissect::WZ_DISSECT_LIMITS_NONE,
         1 => wz_capi_dissect::WZ_DISSECT_LIMITS_LIVE_TAP,

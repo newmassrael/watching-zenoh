@@ -3,7 +3,7 @@
 
 //! The doors that read a `.proto` schema a person supplies:
 //! `wz_dissect_proto_messages`, `_describe`, `_encode`,
-//! `wz_dissect_declarations_from_proto` and `_many`, and the doors that build a
+//! `wz_dissect_declarations_from_proto`, and the doors that build a
 //! message in steps, `wz_dissect_proto_schema_open`, `_plan_make` and
 //! `_plan_write`, all over the same files.
 //!
@@ -110,9 +110,6 @@ fuzz_target!(|data: &[u8]| {
     }
     // SAFETY: the plans made from it are closed, and it is not used again.
     unsafe { wz_dissect_proto_schema_close(schema) };
-    string_door("declarations_from_proto", |o| unsafe {
-        wz_dissect_declarations_from_proto(key, root, f, count, root_file, o)
-    });
     // The pair as asked, the pair again, and one whose two texts are the other's:
     // a key declared twice and a name that is no message take paths of their own.
     let pairs = [
@@ -129,7 +126,9 @@ fuzz_target!(|data: &[u8]| {
             root_message: key,
         },
     ];
-    string_door("declarations_from_proto_many", |o| unsafe {
-        wz_dissect_declarations_from_proto_many(pairs.as_ptr(), pairs.len(), f, count, root_file, o)
-    });
+    for asked in [0, 1, pairs.len()] {
+        string_door("declarations_from_proto", |o| unsafe {
+            wz_dissect_declarations_from_proto(pairs.as_ptr(), asked, f, count, root_file, o)
+        });
+    }
 });

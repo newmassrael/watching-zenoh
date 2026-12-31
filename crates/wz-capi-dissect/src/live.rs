@@ -1326,7 +1326,7 @@ impl LiveDissection {
     /// SEEN, as the same document the capture doors emit.
     ///
     /// `filter` narrows exactly as it does through
-    /// [`crate::wz_dissect_pcap_census_where`], and an EMPTY one selects
+    /// [`crate::wz_dissect_pcap_census`], and an EMPTY one selects
     /// everything — which is why one method answers both the narrowed question
     /// and the plain one.
     ///
@@ -1412,7 +1412,7 @@ impl LiveDissection {
     /// # What it covers
     ///
     /// [`Self::census`], [`Self::fields_where`], [`Self::fields_since`] and
-    /// [`Self::fields_since_windowed`]: the calls whose cost grows with the capture,
+    /// [`Self::fields_since`]: the calls whose cost grows with the capture,
     /// tens of seconds on 100 MB. The callback is asked every 256 steps (a message
     /// folded, a row written) with how many are done and how many are expected, and
     /// returns zero to stop the call, which then answers "stopped" and no document.
@@ -1688,20 +1688,11 @@ impl LiveDissection {
     /// empties the memory, so a caller asks from `0` after changing it. A capture
     /// that only grew cannot have moved a held row, and the list is empty without
     /// the handle comparing anything.
-    pub fn fields_since(
-        &mut self,
-        capture: &[u8],
-        map: Option<&wz_capture::payload::formats::FormatMap<'_>>,
-        declarations_text: &str,
-        after_seq: u64,
-    ) -> Option<String> {
-        self.fields_since_windowed(capture, map, declarations_text, after_seq, 0)
-    }
-
-    /// [`Self::fields_since`] for at most `max_rows` SEQUENCE NUMBERS after the
-    /// cursor, and `0` for no limit (which is [`Self::fields_since`]).
     ///
     /// # What a window is, and what it bounds
+    ///
+    /// At most `max_rows` SEQUENCE NUMBERS after the cursor are covered, and `0`
+    /// is no limit.
     ///
     /// A document of a long capture is as large as the capture, and so is the string
     /// that holds it while it is built. A window covers the numbers
@@ -1725,7 +1716,7 @@ impl LiveDissection {
     /// The walk begins again only where it must (see
     /// [`wz_capture::fields_json::FieldsMemory`]), and then costs what a first call
     /// costs.
-    pub fn fields_since_windowed(
+    pub fn fields_since(
         &mut self,
         capture: &[u8],
         map: Option<&wz_capture::payload::formats::FormatMap<'_>>,
@@ -1745,7 +1736,7 @@ impl LiveDissection {
         )
     }
 
-    /// THE ROW-FACTS DOCUMENT: [`Self::fields_since_windowed`]'s rows with their
+    /// THE ROW-FACTS DOCUMENT: [`Self::fields_since`]'s rows with their
     /// field trees left out, as CBOR, written into the handle until it is taken.
     ///
     /// # What it is for
@@ -1774,30 +1765,13 @@ impl LiveDissection {
     /// and lets them go. `None` when the progress callback stopped the call: no
     /// document is written and what the handle held is let go too, so a later
     /// take cannot hand out an answer to an earlier question.
-    pub fn row_facts_since(
-        &mut self,
-        capture: &[u8],
-        map: Option<&wz_capture::payload::formats::FormatMap<'_>>,
-        declarations_text: &str,
-        after_seq: u64,
-        max_rows: u64,
-    ) -> Option<usize> {
-        self.row_facts_since_heads(
-            capture,
-            map,
-            declarations_text,
-            after_seq,
-            max_rows,
-            wz_capture::fields_json::Heads::Every,
-            wz_capture::numbered_keys::Keys::Text,
-        )
-    }
-
-    /// [`Self::row_facts_since`], writing the flow heads `heads` says
-    /// ([`wz_capture::fields_json::Heads`]). Under `Heads::Every` it is that
-    /// door's document, byte for byte; under `Heads::Changed` a flow whose head
-    /// reads as the one this door last wrote for its `list_id` is written as
-    /// that `list_id`, `"head_unchanged":true`, its rows and their counts.
+    ///
+    /// # Which flow heads are written, and how keys are
+    ///
+    /// Under `Heads::Every` every flow head is written; under `Heads::Changed`
+    /// ([`wz_capture::fields_json::Heads`]) a flow whose head reads as the one
+    /// this door last wrote for its `list_id` is written as that `list_id`,
+    /// `"head_unchanged":true`, its rows and their counts.
     ///
     /// The heads held are the ones the consumer was GIVEN: a document left in
     /// the handle and never taken was not, so the next call writes every head.
@@ -1809,7 +1783,7 @@ impl LiveDissection {
     /// memory holds one form: a call in the other form begins it again, as
     /// another declaration text does, so that call writes every head.
     #[allow(clippy::too_many_arguments)]
-    pub fn row_facts_since_heads(
+    pub fn row_facts_since(
         &mut self,
         capture: &[u8],
         map: Option<&wz_capture::payload::formats::FormatMap<'_>>,
@@ -1961,30 +1935,13 @@ impl LiveDissection {
     ///
     /// `&mut`, for [`Self::fields_where`]'s reason: the ids are settled first by
     /// the reconciliation a drain performs, handing out no record.
-    pub fn field_values_since(
-        &mut self,
-        declarations: &str,
-        selector: &str,
-        filter: &wz_capture::filter::Filter,
-        paths: &str,
-        after_seq: u64,
-    ) -> Result<String, wz_capture::field_values::ValuesError> {
-        self.field_values_since_windowed(
-            declarations,
-            selector,
-            filter,
-            paths.into(),
-            wz_capture::value_limit::ValueLimit::NONE,
-            after_seq,
-            0,
-        )
-    }
-
-    /// [`Self::field_values_since`] for the records of at most `max_rows`
-    /// SEQUENCE NUMBERS after the cursor, and `0` for no limit (which is
-    /// [`Self::field_values_since`]).
     ///
-    /// The window is [`Self::fields_since_windowed`]'s: the numbers
+    /// # The window
+    ///
+    /// At most `max_rows` SEQUENCE NUMBERS after the cursor are covered, and `0`
+    /// is no limit.
+    ///
+    /// The window is [`Self::fields_since`]'s: the numbers
     /// `after_seq + 1 ..= after_seq + max_rows`, never past the highest number
     /// issued, and `window.through_seq` is its last number, the cursor for the
     /// next window. The records in it are read by the declarations and written;
@@ -1998,22 +1955,22 @@ impl LiveDissection {
     /// the records written. It does not bound the selector's walk: that is a fold
     /// in capture order, and the numbers a handle issues follow its lists and not
     /// capture order, so no prefix of the walk ends at a number. The walk takes
-    /// every message that arrived, as [`Self::field_values_since`]'s does, and the
+    /// every message that arrived, and the
     /// payloads it picked past the window are kept until a cursor passes them
     /// ([`Self::memory`] counts them as `values`).
     ///
-    /// `questions` is a path list, or questions that each name the key they are
-    /// asked about; `limit` is how much of one string or byte string is written,
+    /// Each of `questions` is a path and the key expression whose messages it is
+    /// asked of; `limit` is how much of one string or byte string is written,
     /// each value then with its size
     /// ([`wz_capture::value_limit`]).
     // Eight: the ask's six, the window and the handle, each the door's own.
     #[allow(clippy::too_many_arguments)]
-    pub fn field_values_since_windowed(
+    pub fn field_values_since(
         &mut self,
         declarations: &str,
         selector: &str,
         filter: &wz_capture::filter::Filter,
-        questions: wz_capture::field_values::Asked<'_>,
+        questions: &[wz_capture::field_values::Question<'_>],
         limit: wz_capture::value_limit::ValueLimit,
         after_seq: u64,
         max_rows: u64,

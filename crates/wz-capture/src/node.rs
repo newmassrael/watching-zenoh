@@ -139,11 +139,8 @@ pub struct ObservedNode {
     /// [`Self::anchors`] beside it because a rename of an emitted key was not
     /// expressible then.
     ///
-    /// It is now. Item 509 gave every document its own revision and made a
-    /// rename an ordinary two-step edit, so the Rust field carries the right
-    /// name from here and the census document emits BOTH keys for one
-    /// revision — `first_packet` announced as retiring — before the next
-    /// revision drops it. See `crate::doc_revision`.
+    /// It is now: every document has its own revision, and the census document
+    /// carries this name alone. See `crate::doc_revision`.
     pub first_anchor: usize,
     /// R2456 (open-debt item 701) — capture anchor of the LAST message that
     /// named it, which is what says a node STOPPED appearing.

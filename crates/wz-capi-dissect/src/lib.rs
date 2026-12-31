@@ -70,11 +70,11 @@
 #[cfg(test)]
 use wz_test_panics as _;
 
-use core::ffi::{c_char, c_int, c_uint};
+use core::ffi::{c_char, c_int};
 use std::ffi::CString;
 
 use wz_capture::Dissection;
-use wz_session_core::dissect::{dissect_message, dissect_transport_message, to_json};
+use wz_session_core::dissect::{dissect_message, to_json, MessageContext};
 use wz_session_core::lifecycle_wire;
 
 // The analyzer's library, refused with the slot profile for `wz-analyze`'s reason: that profile
@@ -163,7 +163,7 @@ pub const WZ_DISSECT_ERR_NOT_REASSEMBLED: c_int = -9;
 /// "gone from this reader".
 pub const WZ_DISSECT_ERR_NO_SUCH_PACKET: c_int = -10;
 
-/// (ABI 42) A long call was STOPPED by the callback the caller set with
+/// A long call was STOPPED by the callback the caller set with
 /// [`wz_dissect_live_set_progress`]: it returned zero when asked how the call was
 /// going. No string is handed back, and the handle is whole and usable.
 ///
@@ -179,16 +179,16 @@ pub const WZ_DISSECT_ERR_CANCELLED: c_int = -11;
 /// Zero on purpose. A caller that zero-initialises its argument struct gets the
 /// behaviour every door here had before presets existed, which is the only
 /// default that cannot surprise one.
-pub const WZ_DISSECT_LIMITS_NONE: c_int = 0;
+pub const WZ_DISSECT_LIMITS_NONE: u8 = 0;
 /// R311y887 — `DissectionLimits::for_live_tap`, this tree's one bounded
 /// configuration, for a caller reading a LINK rather than a file.
 ///
 /// A named preset and not a struct, for the reason
-/// [`wz_dissect_pcap_summary_bounded`]'s doc gives: a struct across this
+/// that a struct across this
 /// boundary freezes nine fields' layout into the ABI, so the next axis
 /// `DissectionLimits` grows becomes a break rather than an edit. An integer
 /// grows by gaining VALUES, which no consumer has to be recompiled for.
-pub const WZ_DISSECT_LIMITS_LIVE_TAP: c_int = 1;
+pub const WZ_DISSECT_LIMITS_LIVE_TAP: u8 = 1;
 
 /// Item 895 — the unit [`wz_dissect_transport_build`] returns is the transport
 /// message ALONE: one datagram is one unit (UDP, multicast), so there is no
@@ -197,18 +197,18 @@ pub const WZ_DISSECT_LIMITS_LIVE_TAP: c_int = 1;
 /// Zero on purpose, for the reason [`WZ_DISSECT_LIMITS_NONE`] is: the framing a
 /// caller that zero-initialises its argument gets is the one that adds nothing.
 /// A framing is an integer and not a struct, and grows by gaining VALUES.
-pub const WZ_DISSECT_FRAMING_DATAGRAM: c_int = 0;
+pub const WZ_DISSECT_FRAMING_DATAGRAM: u8 = 0;
 /// Item 895 — a 16-bit little-endian length, then the message: a streamed link
 /// in its ordinary mode (TCP, TLS, WebSocket, a QUIC stream).
-pub const WZ_DISSECT_FRAMING_TCP_STREAM: c_int = 1;
+pub const WZ_DISSECT_FRAMING_TCP_STREAM: u8 = 1;
 /// Item 895 — a 32-bit little-endian length, then the message: a streamed link
 /// whose session negotiated LowLatency.
-pub const WZ_DISSECT_FRAMING_LOWLATENCY_STREAM: c_int = 2;
+pub const WZ_DISSECT_FRAMING_LOWLATENCY_STREAM: u8 = 2;
 
-/// (ABI 45) — [`wz_dissect_live_selected_packets`] names only the packets the
+/// [`wz_dissect_live_selected_packets`] names only the packets the
 /// picked rows came in. Zero on purpose, for [`WZ_DISSECT_LIMITS_NONE`]'s reason.
 pub const WZ_DISSECT_SELECTED_ROWS_ONLY: c_int = 0;
-/// (ABI 45) — [`wz_dissect_live_selected_packets`] also names the packets a
+/// [`wz_dissect_live_selected_packets`] also names the packets a
 /// reader needs to read the picked rows again from a file holding only the
 /// list: the handshake, the declarations, the earlier fragments of a chain, and
 /// the stream ahead of each direction's first message (on a TLS flow, every
@@ -227,348 +227,18 @@ pub const WZ_DISSECT_SELECTED_WITH_CONTEXT: c_int = 1;
 /// a synthetic push does not have to translate.
 pub const WZ_DISSECT_NO_TIMESTAMP: u64 = live::NO_TIMESTAMP;
 
-/// The ABI revision. Bumped when the SYMBOL SET or the memory contract changes
-/// — NOT when the JSON gains fields, which is the whole point of handing back
-/// JSON.
-///
-/// R311y748 — 1 → 2, ADDING `wz_dissect_pcap_summary_bounded`. And the wording
-/// above moved with it, because the two statements of this one contract had
-/// drifted apart: `wz_dissect.h` says the version moves "when a SYMBOL or the
-/// memory rule changes", and this doc had narrowed that to a symbol's
-/// SIGNATURE. Under the narrow reading a new symbol is free; under the
-/// committed one it is not, and the committed one is right for the reason the
-/// narrow one cannot answer — adding a symbol raises exactly one question for a
-/// consumer ("does this library have it?"), and a version that does not move is
-/// unable to answer it. An existing consumer is unaffected either way, which is
-/// what makes this a widening rather than a break.
-///
-/// R311y851 — 2 → 3, ADDING [`wz_dissect_pcap_census`]. Same rule, third
-/// application: a new symbol raises exactly one question for a consumer ("does
-/// this library have it?"), and a version that does not move cannot answer it.
-///
-/// R311y854 — 3 → 4, ADDING [`wz_dissect_pcap_census_where`] and
-/// [`wz_dissect_selector_diagnose`].
-///
-/// R311y855 — 4 → 5, ADDING [`wz_dissect_pcap_fields`].
-///
-/// R311y856 — 5 → 6, ADDING [`wz_dissect_pcap_fields_with_payloads`] and
-/// [`wz_dissect_declarations_diagnose`].
-///
-/// R311y885 — 6 → 7, ADDING [`wz_dissect_pcap_census_bounded`]. The census
-/// DOCUMENT also gained a `dropped_by_limits` group in the same round, and that
-/// half moves nothing here on purpose: `wz_dissect.h` says a consumer reads the
-/// document BY NAME and tolerates unknown keys, so a new key is the widening
-/// that contract exists to permit. The symbol is what a consumer cannot
-/// discover by reading, and the symbol is why this number moves.
-///
-/// R311y887 — 7 → 8, ADDING [`wz_dissect_pcap_census_where_limited`]. The
-/// [`WZ_DISSECT_LIMITS_NONE`] / [`WZ_DISSECT_LIMITS_LIVE_TAP`] constants arrive
-/// with it and move nothing further: a constant is a value a consumer compiles
-/// in, not a symbol it links, and this revision answers "does this library have
-/// it?" about the door that reads them.
-///
-/// R311y913 (unregistered item 435) — 8 → 9, ADDING
-/// [`wz_dissect_readable_surfaces`]. A new symbol, so the revision moves under
-/// the rule this doc already states.
-///
-/// R311y917 (open-debt item 366) — 9 → 10, ADDING
-/// [`wz_dissect_pcap_fields_limited`]. The FIELD document also gained a
-/// `dropped_by_limits` group in the same round, and that half moves nothing
-/// here for the reason R311y885's entry above gives: a new key is the widening
-/// the read-by-name contract exists to permit.
-///
-/// R2102 (open-debt item 524) — 10 → 11, and this one moves for BOTH halves of
-/// the rule at once, which no previous bump has done.
-///
-/// The SYMBOLS: [`wz_dissect_live_open`], [`wz_dissect_live_push`],
-/// [`wz_dissect_live_drain`], [`wz_dissect_live_lost`] and
-/// [`wz_dissect_live_close`].
-///
-/// The MEMORY RULE: "no handle outlives the call that made it" is no longer
-/// true, and a consumer must be able to find that out by asking rather than by
-/// reading a header it may not have re-read. The clause was load-bearing —
-/// open-debt item 237 was refused under the sentence next to it — so widening
-/// it silently was never available. What did NOT change is the callback half:
-/// a drain writes into a buffer the caller owns, so no function pointer of the
-/// consumer's runs inside this library. See the crate doc for the revision in
-/// full.
-///
-/// R2171 (open-debt item 547) — 12 → 13, ADDING [`wz_dissect_pcap_replay`]. A
-/// new symbol, so the revision moves under the rule this doc has stated since
-/// R311y748; the memory rule is untouched, since the handle it hands back is
-/// the one [`wz_dissect_live_open`] already made and
-/// [`wz_dissect_live_close`] already releases.
-///
-/// What the symbol answers is a question the header could not: this ABI had a
-/// FILE half that emits documents and a LIVE half that emits binary records,
-/// and no door between them. A frozen capture — the one input a regression can
-/// hold still — reached the documents and could not reach the records at all.
-/// A consumer wanting both had to open the pcap container itself, which puts a
-/// second reader of that format in the system.
-///
-/// R2205 (open-debt item 560) — 13 → 14, ADDING
-/// [`wz_dissect_live_message_bytes`]. A new symbol, so the revision moves under
-/// the rule this doc has stated since R311y748.
-///
-/// The MEMORY RULE IS UNTOUCHED, and saying so is the point of this entry
-/// rather than an aside. This is the first door that hands back something other
-/// than a `char*` or a fixed-layout record, so it is the one that could have
-/// moved the rule — bytes are not a string, and `wz_dissect_string_free` is not
-/// their shape. It does not, because the bytes go into a buffer the CALLER owns
-/// and sized, exactly as [`wz_dissect_live_drain`]'s records do. Nothing new
-/// crosses this boundary allocated, no callback runs, and the one handle kind
-/// that outlives its call is still the only one.
-///
-/// What the symbol answers is the question every other door here dodged: this
-/// library described what it decoded and never handed over the bytes UNDER the
-/// description. Half of that was never ours — a packet-anchored record names a
-/// packet the caller pushed — and this door says which half by name, with
-/// [`WZ_DISSECT_ERR_NO_BYTE_SOURCE`] beside
-/// [`WZ_DISSECT_ERR_BYTES_RETIRED`].
-///
-/// R2373 (open-debt item 661) — 14 → 15, ADDING [`wz_dissect_live_follow`]. A
-/// new symbol, so the revision moves under the rule this doc has stated since
-/// R311y748; the memory rule is untouched, since the handle it feeds is the one
-/// [`wz_dissect_live_open`] already made and [`wz_dissect_live_close`] already
-/// releases, and nothing new crosses the boundary allocated.
-///
-/// What the symbol answers is the half of the file question
-/// [`wz_dissect_pcap_replay`] left open. That door closes the case of a FROZEN
-/// container by handing back a NEW handle; a container still being WRITTEN has
-/// no such moment, and calling the frozen door once per window silently
-/// restarts the packet coordinate and the discard count that make a live
-/// reader's output mean anything. A consumer with a growing capture therefore
-/// had only the second reader of the pcap format that the same header forbids
-/// by name. [`WZ_DISSECT_ERR_CONTAINER_SHRANK`] arrived with it and moves
-/// nothing further: a constant is compiled in, not linked.
-///
-/// R2453 (open-debt item 700) — 15 → 16, ADDING [`wz_dissect_live_census`] and
-/// [`wz_dissect_live_end`]. Two new symbols, so the revision moves under the
-/// rule this doc has stated since R311y748; the memory rule is untouched, since
-/// both act on the handle [`wz_dissect_live_open`] already made and
-/// [`wz_dissect_live_close`] already releases, and the one allocation the pair
-/// makes is a string released by [`wz_dissect_string_free`] like every other.
-///
-/// What the symbols answer is the direction R2373 left open. That round let
-/// bytes cross INTO an open handle; nothing let an AGGREGATE cross back out, so
-/// the analysis planes had four doors and every one of them took a container.
-/// A consumer watching a running link therefore had the records and none of the
-/// five planes, and the two ways to get them without a door are both refusals
-/// this header makes elsewhere — re-feeding a growing prefix restarts
-/// [`wz_dissect_live_lost`], and hand-aggregating the drained records is a
-/// second counter of what this library already counts.
-///
-/// The pair moves as ONE revision because it is one capability: measured, the
-/// census of a capture that ends on an unfilled gap differs before and after a
-/// feed is declared over, so a census door without [`wz_dissect_live_end`]
-/// could not give the answer the container doors give for the same bytes.
-///
-/// # Safety
-/// None; takes no arguments and touches no memory.
+/// The revision this library was built at: it moves when the set of symbols, a
+/// symbol's signature or the memory rule changes, and never when a document gains
+/// a key. A program compares it with the [`WZ_DISSECT_ABI_REVISION`] it was
+/// compiled against.
 #[no_mangle]
 pub extern "C" fn wz_dissect_abi_version() -> c_int {
-    // R2766 (open debt 788) — 17, for `wz_dissect_pcap_fields_where_limited`.
-    // The header's own rule is that this moves when a SYMBOL changes, and a
-    // consumer pinned to 16 meeting 17 learns exactly that there is a door it
-    // does not know about.
-    // 18, for `wz_dissect_live_fields_where`.
-    // 19, for `wz_dissect_live_reassembled_bytes`.
-    // 20, for `wz_dissect_live_selection`.
-    // 21, for `wz_dissect_pcap_frame_bytes`.
-    // 22, for `wz_dissect_live_fields_since`.
-    // 23, for `wz_dissect_live_retention`.
-    // 24, for `wz_dissect_live_health`.
-    // 25, for `wz_dissect_declarations_from_proto`.
-    // 26, for `wz_dissect_e2e_wrap` and `wz_dissect_e2e_open`.
-    // 27, for `wz_dissect_transport_message_in`.
-    // 28, for `wz_dissect_keyexpr_diagnose`: one key expression judged without
-    // a declaration line.
-    // 29, for `wz_dissect_proto_encode`: field values, as JSON, turned into
-    // protobuf wire bytes by a `.proto` schema's types.
-    // 30, for `wz_dissect_transport_build`: a transport message built from
-    // fields the caller sets, in the framing the link wants, with the report of
-    // where each field sits.
-    // 31, for `wz_dissect_e2e_open_body`: a protected frame opened with its
-    // body read by the types of a `.proto` schema.
-    // 32, for `wz_dissect_transport_layout`: the structural report of a
-    // transport message that already exists, in the row shape the build door
-    // reports the bytes it built.
-    // 33, for `wz_dissect_pcap_session_table` and `wz_dissect_live_session_table`:
-    // the capture read as sessions, one row per zid pair.
-    // 34, for `wz_dissect_keyexpr_relate`, `wz_dissect_declarations_match` and
-    // `wz_dissect_proto_describe`: two key expressions related, the declaration
-    // rule that covers a key, and a root message of a `.proto` schema described.
-    // 35, for `wz_dissect_selector_bind`: the node names of a selector resolved
-    // to the zids a caller's table gives them.
-    // 36, for `wz_dissect_proto_messages`: every message the files of a `.proto`
-    // schema declare, with no root. The describe document moved to revision 4 on
-    // the same step (an option's `origin`), which moves no symbol.
-    // 37, for `wz_dissect_e2e_open_expecting`: a protected frame opened and its
-    // header compared with the values a caller expects. The e2e_open document
-    // moved to revision 3 on the same step (`expectation`).
-    // 38, for `wz_dissect_live_selection_since`: the selector's verdict over the
-    // rows after a cursor, and the earlier rows whose word has moved. A new
-    // document, `selection_since`, at revision 1.
-    // 39, for `wz_dissect_live_followed`: how many bytes of the container
-    // `wz_dissect_live_follow` has consumed, so a cut capture can be told from
-    // one still growing.
-    // 40, for `wz_dissect_live_set_selector_memories`: how many selectors the
-    // census and `selection_since` keep a memory for at once, so a caller that
-    // alternates between selectors does not start the walk again on each call.
-    // 41, for `wz_dissect_live_fields_since_window`: the since document for at most
-    // `max_rows` sequence numbers, so the document and the string that builds it
-    // are as large as a window and not as large as the capture.
-    // 42, for `wz_dissect_live_set_progress` and `WZ_DISSECT_ERR_CANCELLED`: a
-    // callback the census and the field document ask how they are going, and that
-    // can stop them.
-    // 43, for `wz_dissect_live_open_bounded`: a live handle whose two ceilings on
-    // decoded messages (per flow, and over every flow) the caller sets. The
-    // `caps` group of every document that carries `dropped_by_limits` gained
-    // `frames_total` on the same step, and each of those documents moved one
-    // revision.
-    // 44, for `wz_dissect_selector_fields`: every field a selector can name,
-    // the paths into a record's dissection among them, with operators and
-    // closed words. The selector verdict moved to revision 5 on the same step
-    // (a word that is no field is a path; `in`, `matches`, `len()`; two token
-    // classes), which moves no symbol.
-    // 45, for `wz_dissect_live_selected_packets`: the packet numbers that carried
-    // the rows a selector picks, into a buffer the caller sized, with a summary
-    // struct beside them and a flag that adds the context a reader needs.
-    // 46, for `wz_dissect_pcap_packets_of_link_type`: every packet of one link
-    // type in a container, as 48-byte records into a buffer the caller sized,
-    // each naming where its bytes are in the caller's own container.
-    // 47, for `wz_dissect_pcap_custom_options_of_link_type`: the Custom Options
-    // of those packets, as 32-byte records into a buffer the caller sized, each
-    // joined to its packet by number and naming where its data is in the
-    // caller's own container.
-    // 48, for the same door's record: it grows from 32 to 40 bytes to carry the
-    // byte order of the section each option was read in (`big_endian`), so a
-    // consumer reading numbers in the Custom Data does not have to assume one.
-    // No symbol moves; the memory rule of the record does.
-    // 49, for `wz_dissect_pcap_local_options_of_link_type`: the options of those
-    // packets whose code is reserved for local use, as 32-byte records into a
-    // buffer the caller sized, joined to the packets by number and naming where
-    // each value is in the caller's own container.
-    // 50, for `wz_dissect_pcap_replay_lent` and `wz_dissect_live_follow_lent`:
-    // the replay and follow doors over a container the caller lends the handle,
-    // which keeps no copy of the TCP payloads in it and reads them there again.
-    // The memory rule moves with them: the handle retains the caller's pointer.
-    // 51, for `wz_dissect_live_memory`: what a handle holds in memory, by
-    // structure, as the `memory` document. One symbol, a read of a handle.
-    // 52, for `wz_dissect_selector_term`: the selector a field document's node
-    // offers, filtering by, adding or excluding the field it shows.
-    // 53, for `wz_dissect_live_field_values_since`: the typed values of a few
-    // payload field paths for the records after a cursor a selector picks.
-    // 54, for `wz_dissect_lifecycle_read`: a node's answer about its sessions
-    // read into a fixed struct whose words are static strings of this library.
-    // The memory rule moves with it: those words are never freed.
-    // 55, for `wz_dissect_live_row_facts_since` and `wz_dissect_live_row_facts_take`:
-    // the rows after a cursor without their field trees, in CBOR, into a buffer
-    // the caller owns. The memory rule does not move.
-    // 56, for `wz_dissect_transport_layout_e2e`: the structural report with the
-    // rows of the protected frame each message of a Frame carries under a
-    // profile. The `transport_layout` and `transport_build` documents moved to
-    // revision 2 on the same step (two row keys; `checksum` and `big_endian` on
-    // the layout document), which moves no symbol.
-    // 57, for `wz_dissect_pcap_summary_keyed`, `wz_dissect_pcap_session_table_keyed`
-    // and `wz_dissect_live_add_keylog`: the decryption pass reaches these doors,
-    // with a key log a caller hands in beside the keys a capture carries. Every
-    // door now opens the TLS and QUIC flows those carried keys reach, which
-    // moves values of the documents and no key of them.
-    // 58, for `wz_dissect_live_selection_declaring` and
-    // `wz_dissect_live_selection_since_declaring`: the selection documents with
-    // the samples read by declarations, so a selector's `e2e` terms are decided
-    // under a profile rule. The documents and their revisions do not move.
-    // 59, for `wz_dissect_live_field_values_since_window`: the values document
-    // for the records of at most `max_rows` sequence numbers, so the document
-    // and its string are as large as a window. The document does not move.
-    // 60, for `wz_dissect_selector_bind_in_zone`: the binder with the offset a
-    // caller shows times in, written onto every `time` literal that has none.
-    // The `selector_bind` document does not move.
-    // 61, for `wz_dissect_live_open_with` and its `wz_dissect_live_options`: a
-    // live handle opened under a preset, the frame ceilings the caller chooses
-    // and the link types read as raw zenoh serial bytes, through a sized struct
-    // the caller owns. The session table moved to revision 15 on the same step
-    // (a flow's `direction_basis`), which moves no symbol.
-    // 62, for the same door's struct: it grows two fields at its end, the byte
-    // ceiling of each stream direction and the reassembly window, so a caller
-    // chooses them as it chooses the frame ceilings. No symbol moves; the
-    // memory rule of the struct does, and a caller compiled against revision 61
-    // reads the two as zero, which keeps the preset's figures.
-    // 63, for `wz_dissect_live_follow_next`: a handle told that the container it
-    // follows has ended goes on into the next container of the same capture,
-    // its dissection whole and its packet numbers running on.
-    // 64, for `wz_dissect_live_options` growing `chain_bytes` at its end: the
-    // bytes one fragment chain may join, which was a fixed 65,536. No symbol
-    // moves. The `caps` group of every document that carries
-    // `dropped_by_limits` gained `chain_bytes` on the same step.
-    // 65, for `wz_dissect_selector_bind_in_tz`: the binder with a POSIX TZ
-    // rule, writing the offset in force onto each date and the rule onto each
-    // clock time. The `selector_bind` document moves to 2 for its refusals.
-    // 66, for `wz_dissect_live_follow_next_lent` and
-    // `wz_dissect_live_oldest_container`: a handle that moved on to a later
-    // container of its capture is lent it, and says which containers it still
-    // reads, so the caller releases the ones before.
-    // 67, for `wz_dissect_live_options` growing `stream_bytes_total` at its end:
-    // the reassembled bytes every TCP flow keeps together. No symbol moves. The
-    // `caps` group of every document that carries `dropped_by_limits` gained
-    // `stream_bytes_total` on the same step.
-    // 68, for `wz_dissect_live_release_containers`: a handle told that the
-    // oldest containers of its capture are gone lets go of what it kept from
-    // them. The retention document moved to revision 7 on the same step
-    // (`released_with_containers`), which moves no symbol.
-    // 69, for `wz_dissect_live_row_facts_since_flagged`, which leaves out the
-    // flow heads the caller holds, and `wz_dissect_live_session_table_since`,
-    // the session table rows that moved after a cursor. The field document
-    // moved to revision 97, the row-facts document to 37 (`head_unchanged`)
-    // and the session table to 18 on the same step; the memory rule does not
-    // move.
-    // 70, for `WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS`, a flag of that door which a
-    // library before 70 refuses: no symbol moves, and a caller passes the flag
-    // only to a library that reports 70 or more. The row-facts document moved
-    // to revision 38 (`keys`); the memory rule does not move.
-    // 71, for `wz_dissect_live_settled_ns`: the instant before which a handle
-    // hands out no further record, to a `uint64_t` the caller owns. One symbol;
-    // nothing is retained and the memory rule does not move.
-    // 72, for `wz_dissect_pcap_transfers` and `wz_dissect_live_transfers_since`:
-    // the transfers a declaration text describes, one row each, as the
-    // `transfers` document. The memory rule does not move.
-    // 73, for `wz_dissect_declarations_from_proto_many`: one declaration text
-    // for a list of keys and root messages of one `.proto` schema, as the
-    // `declarations_from_proto_many` document. The memory rule does not move.
-    // 74, for `wz_dissect_live_field_values_asked` and
-    // `wz_dissect_live_row_facts_limited`: the values and the row facts with at
-    // most a given number of bytes of each string and byte string, and the
-    // values asked for by questions that each name a key. The two documents
-    // gain `whole_bytes` and `cut` on a value of those doors; the memory rule
-    // does not move.
-    // 75, for `wz_dissect_proto_schema_open`, `_schema_close`,
-    // `wz_dissect_proto_plan_make`, `_plan_close` and `_plan_write`: a protobuf
-    // message built from a schema read once, around bytes the caller lends, into
-    // the caller's buffer. The memory rule moves: two more kinds of handle outlive
-    // their call, and a plan keeps the lent pointers until it is closed.
-    // 76, for no symbol: `wz_dissect_lifecycle_answer` is `wz_capi_c.h`'s
-    // `wz_capi_c_lifecycle_read_t`, sized by the program, and the callback of
-    // `wz_dissect_live_set_progress` takes `user` last. The memory rule does not
-    // move.
     WZ_DISSECT_ABI_REVISION
 }
 
-/// R2775 (open debt 804) — the revision as a CONSTANT, which is what
-/// `wz_dissect.h`'s `WZ_DISSECT_ABI_REVISION` is held equal to.
-///
-/// [`wz_dissect_abi_version`] returned a bare literal until now, and the header
-/// had no macro at all, so the number existed in exactly one place a consumer
-/// could reach: the running library. A consumer could ask what it was RUNNING
-/// against and never what it COMPILED against, and had to keep its own copy to
-/// compare with — the copy that went stale. `wz_capi_c` has had this pair
-/// since R2301 (`WZ_CAPI_C_ABI_REVISION`); the dissect surface was the half
-/// that did not.
-///
-/// It lives AFTER the function rather than above it on purpose: an item placed
-/// between a doc comment and the item it documents takes that doc, which is
-/// the doc-ownership defect the C1bz budget records.
-pub const WZ_DISSECT_ABI_REVISION: c_int = 76;
+/// [`wz_dissect_abi_version`] as a constant, which `wz_dissect.h`'s macro of this
+/// name is held equal to.
+pub const WZ_DISSECT_ABI_REVISION: c_int = 77;
 
 /// R2108 (open-debt item 525) — THE RECORD'S LAYOUT, reported by the artifact.
 ///
@@ -661,8 +331,7 @@ pub unsafe extern "C" fn wz_dissect_record_layout(out: *mut usize, cap: usize) -
 ///
 /// (The document also carries `payload_field_types`, `value_families` and
 /// `functions`, described where each arrived; `payload_formats` is the list of
-/// payload formats this build decodes without a declared layout. At revision 6
-/// the function list also goes out under its retiring key, `doors`.)
+/// payload formats this build decodes without a declared layout.)
 ///
 /// Strings rather than arrays, and deliberately: they are the SAME strings the
 /// command line prints, so a consumer rendering them beside a capture shows
@@ -738,143 +407,43 @@ pub unsafe extern "C" fn wz_dissect_readable_surfaces(out: *mut *mut c_char) -> 
     s.push_str(",\"value_families\":[");
     wz_capture::doc_revision::value_families_into(&mut s);
     s.push(']');
-    let mut functions = String::from("[");
+    s.push_str(",\"functions\":[");
     let mut first = true;
     let mut door = Some(Door::FIRST);
     while let Some(d) = door {
         if !first {
-            functions.push(',');
+            s.push(',');
         }
         first = false;
-        functions.push_str("{\"name\":");
-        wz_session_core::json::escape_into(d.name(), &mut functions);
-        match d.subsumed_by() {
-            Some(current) => {
-                functions.push_str(",\"subsumed_by\":");
-                wz_session_core::json::escape_into(current.name(), &mut functions);
-            }
-            None => functions.push_str(",\"subsumed_by\":null"),
-        }
-        functions.push('}');
+        s.push_str("{\"name\":");
+        wz_session_core::json::escape_into(d.name(), &mut s);
+        s.push('}');
         door = d.next();
     }
-    functions.push(']');
-    // The list's old key carries it once more: revision 6 announces that key as
-    // retiring, and a consumer reading it by name keeps its answer until the next.
-    s.push_str(",\"functions\":");
-    s.push_str(&functions);
-    s.push_str(",\"doors\":");
-    s.push_str(&functions);
-    s.push('}');
+    s.push_str("]}");
     write_string(s, out)
 }
 
-/// R311y932 (open-debt item 451) — every pcap door this ABI exports, and which
-/// of them a newly written integration should NOT pick.
+/// Every function that reads a whole capture, for the `functions` list of the
+/// readable-surfaces document.
 ///
-/// # The judgement nothing was making
-///
-/// Five doors were SUBSUMED and none were removed, which is the right call:
-/// a symbol this ABI published is a symbol a consumer has already linked. The
-/// cost item 451 names is that the header shows fifteen symbols in one list
-/// and says nothing about which five are the older shape, so an integrator
-/// writing fresh code can pick one and never get the ceiling it does not
-/// offer. The Rust doc and two tests state the subsumption -- `It subsumes the
-/// three census doors and replaces none of them`,
-/// `the_limited_field_door_subsumes_both_doors_it_joins` -- and the header,
-/// which is what a C consumer reads, carries none of it.
-///
-/// So the library ANSWERS it, beside the other things it already reports about
-/// itself. A consumer asking what this build can read now also learns which
-/// door is the current shape for each job.
-///
-/// # Why an enum and not a table
-///
-/// `name` is exhaustive, so a door added later cannot reach this document
-/// unnamed, and `subsumed_by` is exhaustive too, so its author has to say
-/// whether it joins an older one. The chain is what makes the SET complete:
-/// a variant with both answers but no place in the walk would simply never be
-/// visited, which is the shape R311y925 and R311y926 both paid for.
+/// An enum and not a table: `name` is exhaustive, so one added later cannot reach
+/// the document unnamed, and `next` makes the SET complete, as a variant with no
+/// place in the walk would never be visited. The population is the header's: a
+/// test reads every `wz_dissect_pcap_*` name out of it and refuses a disagreement
+/// in either direction, so a function that answers no document is here too.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Door {
     Summary,
-    SummaryBounded,
-    /// (ABI 57) — the summary with a preset and a key log. It answers what
-    /// both summary doors answer, given a null key log and their preset, and
-    /// one thing more, so both are its older shape.
-    SummaryKeyed,
     Census,
-    CensusBounded,
-    CensusWhere,
-    CensusWhereLimited,
     Fields,
-    FieldsWithPayloads,
-    FieldsLimited,
-    /// R2766 (open debt 788) — the field document a SELECTOR narrows.
-    FieldsWhereLimited,
-    /// R2171 (open-debt item 547) — the one pcap door that hands back a HANDLE
-    /// rather than a document, so a frozen capture reaches the record family.
-    ///
-    /// It is in this walk because the walk's population is DERIVED: the test
-    /// beside it reads every `wz_dissect_pcap_*` token out of the header and
-    /// refuses a disagreement in either direction. A door that emits no
-    /// document is still a door a consumer picks between, and leaving it out
-    /// would have meant either a silent hole in `doors` or a name chosen to
-    /// dodge the check.
     Replay,
-    /// (ABI 50, open-debt item 924) — `Replay` over a capture the caller LENDS
-    /// the handle. It answers what `Replay` answers over the same bytes and
-    /// asks a different promise of the caller, so neither is the older shape of
-    /// the other and it joins nothing.
     ReplayLent,
-    /// The one pcap door that hands back a captured FRAME's bytes
-    /// rather than a document or a handle: the frame a field row's
-    /// `first_byte.packet` names, in the coordinate space `frame_offset`
-    /// indexes.
-    ///
-    /// It is in this walk for `Replay`'s reason: the population is derived from
-    /// the header, and a door that emits no document is still a door a consumer
-    /// picks between. It joins nothing, because nothing else answers the same
-    /// question.
     FrameBytes,
-    /// (ABI 33) — the capture read as sessions, one row per zid pair.
-    ///
-    /// In this walk because the population is derived from the header's
-    /// `wz_dissect_pcap_*` names. It joins nothing: no other door answers the
-    /// session question, and it takes a preset beside its bytes as the census
-    /// doors do, so neither is the older shape of the other.
     SessionTable,
-    /// (ABI 57) — the session table with a key log beside the capture. Given a
-    /// null key log it answers what `SessionTable` answers, so that door is
-    /// its older shape.
-    SessionTableKeyed,
-    /// (ABI 46) — every packet of one link type, as records naming where each
-    /// packet's bytes are in the caller's container.
-    ///
-    /// In this walk because the population is derived from the header. It
-    /// joins nothing: `FrameBytes` hands out one packet by number, this one the
-    /// packets of a link type, and neither answers the other's question.
     PacketsOfLinkType,
-    /// (ABI 47) — the Custom Options of the packets of one link type, as records
-    /// joined to those packets by their number.
-    ///
-    /// In this walk because the population is derived from the header. It
-    /// joins nothing: `PacketsOfLinkType` says what each packet is and where its
-    /// bytes are, this one what a writer attached to it, and neither answers
-    /// the other's question.
     CustomOptionsOfLinkType,
-    /// (ABI 49) — the options of those packets whose code is reserved for local
-    /// use (top bit set), as records joined to the packets by their number.
-    ///
-    /// In this walk because the population is derived from the header. It
-    /// joins nothing: `CustomOptionsOfLinkType` returns the four codes the format
-    /// registers, this one the codes it leaves to the writer, and the two sets
-    /// do not overlap.
     LocalOptionsOfLinkType,
-    /// (ABI 72) — the transfers a declaration text describes, one row each.
-    ///
-    /// In this walk because the population is derived from the header. It
-    /// joins nothing: no other door writes the `transfers` document.
     Transfers,
 }
 
@@ -886,21 +455,12 @@ impl Door {
     fn name(self) -> &'static str {
         match self {
             Door::Summary => "wz_dissect_pcap_summary",
-            Door::SummaryBounded => "wz_dissect_pcap_summary_bounded",
-            Door::SummaryKeyed => "wz_dissect_pcap_summary_keyed",
             Door::Census => "wz_dissect_pcap_census",
-            Door::CensusBounded => "wz_dissect_pcap_census_bounded",
-            Door::CensusWhere => "wz_dissect_pcap_census_where",
-            Door::CensusWhereLimited => "wz_dissect_pcap_census_where_limited",
             Door::Fields => "wz_dissect_pcap_fields",
-            Door::FieldsWithPayloads => "wz_dissect_pcap_fields_with_payloads",
-            Door::FieldsLimited => "wz_dissect_pcap_fields_limited",
-            Door::FieldsWhereLimited => "wz_dissect_pcap_fields_where_limited",
             Door::Replay => "wz_dissect_pcap_replay",
             Door::ReplayLent => "wz_dissect_pcap_replay_lent",
             Door::FrameBytes => "wz_dissect_pcap_frame_bytes",
             Door::SessionTable => "wz_dissect_pcap_session_table",
-            Door::SessionTableKeyed => "wz_dissect_pcap_session_table_keyed",
             Door::PacketsOfLinkType => "wz_dissect_pcap_packets_of_link_type",
             Door::CustomOptionsOfLinkType => "wz_dissect_pcap_custom_options_of_link_type",
             Door::LocalOptionsOfLinkType => "wz_dissect_pcap_local_options_of_link_type",
@@ -908,79 +468,16 @@ impl Door {
         }
     }
 
-    /// The door that joined this one, or `None` when this IS the current shape.
-    ///
-    /// `wz_dissect_pcap_summary_bounded` does not join its own plain door: it
-    /// fixes a preset where the plain one fixes none, so neither is the older
-    /// shape of the other. Both join `wz_dissect_pcap_summary_keyed`, which
-    /// takes the preset as an argument. Item 451 counted five subsumed and that
-    /// number is what this match makes checkable.
-    fn subsumed_by(self) -> Option<Self> {
-        match self {
-            Door::Census | Door::CensusBounded | Door::CensusWhere => {
-                Some(Door::CensusWhereLimited)
-            }
-            // R2766 (open debt 788) — the field family's current shape moved.
-            // `FieldsWhereLimited` takes the SELECTOR as an argument beside
-            // everything `FieldsLimited` takes, so it answers that door's
-            // question and one more — the same reading the census family
-            // already records for `CensusWhereLimited`. The older doors are
-            // kept, not withdrawn: a published symbol is one a consumer
-            // already links.
-            Door::Fields | Door::FieldsWithPayloads | Door::FieldsLimited => {
-                Some(Door::FieldsWhereLimited)
-            }
-            // (ABI 57) — the keyed doors take a key log beside everything the
-            // older doors take, and answer them byte for byte when it is null.
-            // The two summaries join one door because it takes the preset the
-            // bounded one fixes: nine subsumed, where there were six.
-            Door::Summary | Door::SummaryBounded => Some(Door::SummaryKeyed),
-            Door::SessionTable => Some(Door::SessionTableKeyed),
-            // `Replay` answers `None` and joins nothing: it emits no document
-            // at all, so it is not the newer shape of a door that does. The
-            // count assertion beside this match is what keeps that honest --
-            // item 451 counted five subsumed doors, and a tenth door arriving
-            // as a sixth would have to be argued for there.
-            // R2766 (open debt 788) — `FieldsLimited` LEFT this arm: it is now
-            // subsumed, and `FieldsWhereLimited` takes its place as a current
-            // shape. The count the comment above pins moves with it, from five
-            // subsumed to six, and that is the argument the comment asks for:
-            // a selector-taking field door answers what the limited one does
-            // and says which rows matched as well.
-            Door::SummaryKeyed
-            | Door::CensusWhereLimited
-            | Door::FieldsWhereLimited
-            | Door::Replay
-            | Door::ReplayLent
-            // Like `Replay`, it emits no document and joins nothing.
-            | Door::FrameBytes
-            | Door::SessionTableKeyed
-            | Door::PacketsOfLinkType
-            | Door::CustomOptionsOfLinkType
-            | Door::LocalOptionsOfLinkType
-            | Door::Transfers => None,
-        }
-    }
-
     /// The next door in a fixed order, so the set is WALKED rather than listed.
     fn next(self) -> Option<Self> {
         match self {
-            Door::Summary => Some(Door::SummaryBounded),
-            Door::SummaryBounded => Some(Door::SummaryKeyed),
-            Door::SummaryKeyed => Some(Door::Census),
-            Door::Census => Some(Door::CensusBounded),
-            Door::CensusBounded => Some(Door::CensusWhere),
-            Door::CensusWhere => Some(Door::CensusWhereLimited),
-            Door::CensusWhereLimited => Some(Door::Fields),
-            Door::Fields => Some(Door::FieldsWithPayloads),
-            Door::FieldsWithPayloads => Some(Door::FieldsLimited),
-            Door::FieldsLimited => Some(Door::FieldsWhereLimited),
-            Door::FieldsWhereLimited => Some(Door::Replay),
+            Door::Summary => Some(Door::Census),
+            Door::Census => Some(Door::Fields),
+            Door::Fields => Some(Door::Replay),
             Door::Replay => Some(Door::ReplayLent),
             Door::ReplayLent => Some(Door::FrameBytes),
             Door::FrameBytes => Some(Door::SessionTable),
-            Door::SessionTable => Some(Door::SessionTableKeyed),
-            Door::SessionTableKeyed => Some(Door::PacketsOfLinkType),
+            Door::SessionTable => Some(Door::PacketsOfLinkType),
             Door::PacketsOfLinkType => Some(Door::CustomOptionsOfLinkType),
             Door::CustomOptionsOfLinkType => Some(Door::LocalOptionsOfLinkType),
             Door::LocalOptionsOfLinkType => Some(Door::Transfers),
@@ -1007,25 +504,28 @@ pub unsafe extern "C" fn wz_dissect_string_free(s: *mut c_char) {
 /// Dissect ONE transport message from `bytes`, returning its field tree as
 /// JSON.
 ///
-/// `base` is the coordinate every span is reported in — pass the message's
-/// offset within a capture and the spans read as capture offsets directly,
-/// pass 0 and they are message-relative. The walker never mixes the two.
+/// `base` is the coordinate every span is reported in: pass the message's
+/// offset within its frame and the spans land in frame coordinates.
 ///
-/// This door reads a message with NO session. A bare network message of a
-/// session that negotiated LowLatency (every data message after its handshake)
-/// is therefore a MID the transport space does not name and reads as `Unknown`;
-/// hand such a message, with the flow's `context`, to
-/// [`wz_dissect_transport_message_in`].
+/// `context_json` is a flow's transport context, the `context` object of a
+/// session table or of a field document's row, given back as it was written. A
+/// flow that negotiated LowLatency carries its network messages bare, so the
+/// first byte of one is read by the network reader. Null reads the bytes as a
+/// message of a flow nothing is known of: the transport reader's answer.
 ///
-/// On success writes an owned C string to `out` and returns
-/// [`WZ_DISSECT_OK`]. The caller owns it and must release it with
-/// [`wz_dissect_string_free`].
+/// # Errors
+///
+/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null `bytes` or `out` and a context that
+/// is not UTF-8, not JSON or lacks `negotiated` or `lowlatency`;
+/// [`WZ_DISSECT_ERR_DECODE`] when the bytes are not a well-formed message.
 ///
 /// # Safety
-/// `bytes` must point to at least `len` readable bytes and `out` must be a
-/// writable pointer to a `*mut c_char`. Neither may be null.
+/// `bytes` must point to `len` readable bytes, `context_json` must be null or a
+/// NUL-terminated C string, and `out` must be a writable pointer to a
+/// `*mut c_char`.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_transport_message(
+    context_json: *const c_char,
     bytes: *const u8,
     len: usize,
     base: usize,
@@ -1035,111 +535,13 @@ pub unsafe extern "C" fn wz_dissect_transport_message(
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     // SAFETY: caller contract above.
-    let input = unsafe { core::slice::from_raw_parts(bytes, len) };
-    match dissect_transport_message(input, base) {
-        Ok(field) => {
-            let json = to_json(&field);
-            write_string(json, out)
-        }
-        Err(_) => WZ_DISSECT_ERR_DECODE,
-    }
-}
-
-/// Dissect ONE message in the light of the session it came out of, returning
-/// its field tree as JSON.
-///
-/// # The gap this closes
-///
-/// [`wz_dissect_transport_message`] has no session, and that is its contract.
-/// It is wrong for exactly one kind of message. On a session that negotiated
-/// LowLatency there is no `Frame` around the data, so the first byte of a
-/// message after the handshake is a NETWORK header; read as a transport header
-/// it is a MID the transport space does not name, and the answer is the
-/// `Unknown` group: `header`, `mid`, `z` and the rest of the message as one
-/// `body`. That is accurate and it is not usable, because the keyexpr, the put
-/// and the payload are then one blob. Init, Open, KeepAlive and Close read
-/// without a session, and so do the `Frame` and `Fragment` messages of a
-/// session that did not negotiate LowLatency. The session's field document
-/// reads the same bytes in full, because it knows the context. This door takes
-/// the context and gives the same answer.
-///
-/// `context_json` is the `context` object of one flow of the field document,
-/// as that document writes it, NUL-terminated UTF-8:
-/// `{"phase":"closed","negotiated":true,"lowlatency":true,...}`.
-///
-/// # What it reads from the context, and what it does not
-///
-/// Two keys: `negotiated` (a boolean) and `lowlatency` (a boolean or `null`).
-/// Both must be present and of that type. Every other key is ignored whatever
-/// its value or type, so a context that has grown a key, or retyped one this
-/// door does not use, still opens; `compression`, `qos`, `patch`, `sn_mask`,
-/// `batch_size`, `version` and `phase` change nothing about how a MESSAGE reads
-/// (compression wraps a whole batch, and this door is handed one message that
-/// is already out of its batch; the others judge a message and do not decide
-/// which bytes belong to which field).
-///
-/// * `negotiated: true, lowlatency: true`: a message whose first byte is a
-///   network MID (the low five bits `0x19..=0x1F`: `Interest`, `ResponseFinal`,
-///   `Response`, `Request`, `Push`, `Declare`, `Oam`) is read as the network
-///   message it is, with its whole field tree. Any other first byte is read as
-///   a transport message, which is how `Init`, `Open`, `Close` and `KeepAlive`
-///   read from the same context as the data. The MID alone decides, because
-///   the two MID spaces do not overlap.
-/// * `lowlatency: false`, or `null`, or `negotiated: false` (a `true` beside
-///   it is not an agreement): UNKNOWN to this door, and the reading is
-///   [`wz_dissect_transport_message`]'s, byte for byte. A capability nobody
-///   agreed is not assumed.
-///
-/// # What the answer is
-///
-/// The same node [`wz_dissect_transport_message`] returns, and for a message
-/// the session document walked it is identical to that row's `fields`: names,
-/// kinds, values and spans, the spans in `base`'s coordinate. A message of a
-/// lowlatency session after its handshake is one unit holding ONE message: a
-/// network message followed by more bytes is `WZ_DISSECT_ERR_DECODE`, the
-/// decline the document gives that row, and not a prefix rendered as a message.
-///
-/// It parts from the document in one place, and says so. A first byte in
-/// NEITHER MID space, or a transport MID that no lowlatency link carries after
-/// its handshake (`Frame`, `Fragment`, `Join`, `Oam`), is read as a transport
-/// message here, as the context-free door reads it; the document, which knows
-/// the message came after its direction's `Open`, declines such a row. A single
-/// message carries no `Open` to be after.
-///
-/// # Errors
-///
-/// A null `context_json`, `bytes` or `out` is [`WZ_DISSECT_ERR_INVALID_ARG`],
-/// and so is a context that is not UTF-8, not JSON, not an object, or whose
-/// `negotiated` or `lowlatency` is absent or of another type: a context is
-/// produced by code (the field document writes it), so a malformed one is the
-/// caller's bug and not text an operator typed, which is what separates it from
-/// `WZ_DISSECT_ERR_SELECTOR`. Bytes that do not decode are
-/// [`WZ_DISSECT_ERR_DECODE`]. Neither hands back a string.
-///
-/// The ABI revision moves for this symbol; the memory rule does not: the string
-/// is released with [`wz_dissect_string_free`].
-///
-/// # Safety
-/// `context_json` must point to a NUL-terminated string, `bytes` to at least
-/// `len` readable bytes, and `out` must be a writable pointer to a
-/// `*mut c_char`. None may be null.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_transport_message_in(
-    context_json: *const c_char,
-    bytes: *const u8,
-    len: usize,
-    base: usize,
-    out: *mut *mut c_char,
-) -> c_int {
-    if context_json.is_null() || bytes.is_null() || out.is_null() {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    // SAFETY: caller contract above.
-    let Ok(text) = (unsafe { std::ffi::CStr::from_ptr(context_json) }).to_str() else {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    };
-    let Ok(context) = wz_capture::message_context::read_flow_context(text) else {
-        return WZ_DISSECT_ERR_INVALID_ARG;
+    let context = match unsafe { optional_text(context_json) } {
+        Ok(None) => MessageContext { lowlatency: None },
+        Ok(Some(text)) => match wz_capture::message_context::read_flow_context(text) {
+            Ok(context) => context,
+            Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
+        },
+        Err(rc) => return rc,
     };
     // SAFETY: caller contract above.
     let input = unsafe { core::slice::from_raw_parts(bytes, len) };
@@ -1149,146 +551,32 @@ pub unsafe extern "C" fn wz_dissect_transport_message_in(
     }
 }
 
-/// Dissect a whole capture FILE held in memory, returning a JSON summary of
-/// every flow it found.
+/// Dissect a capture held in memory, returning a per-flow SUMMARY.
 ///
-/// The summary is deliberately a summary and not the full field tree: a
-/// capture holds an unbounded number of messages, and a single string
-/// carrying all of them is a shape that works for a test and fails for a
-/// session. A consumer walks the flows here, then calls
-/// [`wz_dissect_transport_message`] per message it wants expanded.
+/// Deliberately a summary: a capture holds an unbounded number of messages, and
+/// one string carrying all of them is a shape that works for a test and fails
+/// for a session.
 ///
-/// # R311y608 — EITHER format, and that is not a convenience
+/// `limits` is a `WZ_DISSECT_LIMITS_*` preset: what the walk may hold, and what
+/// it dropped is reported in the document's `health.dropped_by_limits`.
+/// `keylog` is the bytes of an NSS key log, or null with a `keylog_len` of 0
+/// for none; keys the capture carries itself are used too.
 ///
-/// This used to call `Dissection::from_pcap`, so a pcapng file — what every
-/// current `dumpcap` / `tshark -w` writes by default — came back
-/// [`WZ_DISSECT_ERR_BAD_CAPTURE`], indistinguishable from a corrupt one. It now
-/// dispatches on the magic through `Dissection::from_capture`.
+/// # Errors
 ///
-/// The widening is load-bearing for the health report below rather than
-/// cosmetic: `capture_reported_drops` reads the Interface Statistics Block,
-/// which the classic format HAS NOWHERE TO PUT. Over `from_pcap` alone that
-/// figure is `null` for every file that could ever reach it, and a counter that
-/// is structurally always absent is not a counter.
-///
-/// It is a widening only — every input that used to succeed still does, with
-/// the same shape plus siblings — which is the compatibility the module doc
-/// promises and the reason [`wz_dissect_abi_version`] does not move.
-///
-/// # Checksums (summary revision 6)
-///
-/// `health.streams` counts a packet's checksums as `valid`, `invalid` and
-/// `absent` on three axes, and the transport axis has a fourth key,
-/// `transport_checksum_partial`: a TCP or UDP segment whose full verification
-/// failed and whose field equals its own pseudo-header sum folded to 16 bits and
-/// not complemented, which is what a sending host leaves for its network card to
-/// finish. It means NOT VERIFIABLE AT CAPTURE TIME, never good and never bad, so
-/// it is counted in none of the other three. `uncorroborated_layers` names a
-/// layer on which no checksum verified and at least one was judged, failed or
-/// partial. The full contract is the header's, at `wz_dissect_pcap_summary`.
+/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null `bytes` or `out`, a null `keylog`
+/// with a length, and an unknown preset; [`WZ_DISSECT_ERR_BAD_CAPTURE`] for a
+/// container that does not read.
 ///
 /// # Safety
-/// `bytes` must point to at least `len` readable bytes and `out` must be a
-/// writable pointer to a `*mut c_char`. Neither may be null.
+/// `bytes` must point to `len` readable bytes, `keylog` to `keylog_len` readable
+/// bytes unless it is null, and `out` must be a writable pointer to a
+/// `*mut c_char`.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_pcap_summary(
     bytes: *const u8,
     len: usize,
-    out: *mut *mut c_char,
-) -> c_int {
-    if bytes.is_null() || out.is_null() {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    // SAFETY: caller contract above.
-    let input = unsafe { core::slice::from_raw_parts(bytes, len) };
-    let dissection = match Dissection::from_capture(input) {
-        Ok(d) => decrypted(d, input, None),
-        Err(_) => return WZ_DISSECT_ERR_BAD_CAPTURE,
-    };
-    write_string(summary_json(&dissection, input), out)
-}
-
-/// R311y748 — the same summary, read under the BOUNDED preset, so a C caller
-/// can state that its memory is finite.
-///
-/// # The gap this closes
-///
-/// [`wz_dissect_pcap_summary`] reads through `Dissection::from_capture`, whose
-/// limits are `DissectionLimits::default()` — every field `None`. No cap can
-/// bite behind that door, so the `dropped_by_limits` group it reports is five
-/// structural zeros for every input that will ever reach it, which R311y746
-/// measured and pinned. A counter that is structurally always zero is not a
-/// counter, which is the same judgement R311y608 made about
-/// `capture_reported_drops` over `from_pcap` alone.
-///
-/// # Why a NAMED PRESET rather than a limits struct
-///
-/// This ABI's stated design is a self-describing document instead of a struct
-/// tree, and a limits struct passed across the boundary would freeze nine
-/// fields' layout into it — so the next axis `DissectionLimits` grows becomes
-/// an ABI break rather than a preset edit. The preset is
-/// `DissectionLimits::for_live_tap`, this tree's one bounded configuration,
-/// and what it cost is reported through the same `dropped_by_limits` group:
-/// bounded is never silent here either.
-///
-/// # The ABI version MOVES for this, 1 → 2
-///
-/// `wz_dissect.h` says the version moves "when a SYMBOL or the memory rule
-/// changes", and this is a new symbol. See [`wz_dissect_abi_version`] for why
-/// the narrower reading its own doc had drifted to was the wrong one. Existing
-/// consumers are unaffected — every input that reached
-/// [`wz_dissect_pcap_summary`] still reaches it with the same shape, and
-/// nothing about memory ownership changed.
-///
-/// # Safety
-/// `bytes` must point to at least `len` readable bytes and `out` must be a
-/// writable pointer to a `*mut c_char`. Neither may be null.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_pcap_summary_bounded(
-    bytes: *const u8,
-    len: usize,
-    out: *mut *mut c_char,
-) -> c_int {
-    if bytes.is_null() || out.is_null() {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    // SAFETY: caller contract above.
-    let input = unsafe { core::slice::from_raw_parts(bytes, len) };
-    let dissection =
-        match Dissection::from_capture_bounded(input, wz_capture::DissectionLimits::for_live_tap())
-        {
-            Ok(d) => decrypted(d, input, None),
-            Err(_) => return WZ_DISSECT_ERR_BAD_CAPTURE,
-        };
-    write_string(summary_json(&dissection, input), out)
-}
-
-/// The summary with a preset AND a key log beside the capture: the document
-/// [`wz_dissect_pcap_summary`] and [`wz_dissect_pcap_summary_bounded`] write,
-/// after the decryption pass has opened every TLS and QUIC flow the keys reach.
-///
-/// # One door for the two it joins
-///
-/// `limits` is the preset the bounded door fixes and the plain one leaves
-/// unbounded, and `keylog` is the BYTES of an NSS key log (the text an
-/// `SSLKEYLOGFILE` holds), `keylog_len` long; a null `keylog` is no key log.
-/// With a null `keylog` it answers what the older door of the same preset
-/// answers, byte for byte, because the keys a pcapng carries in its Decryption
-/// Secrets Blocks are read by every door with or without this one.
-///
-/// What a key moves here is the counts: a decrypted flow's `frames` are the
-/// zenoh messages read out of its plaintext, and the health counters cover
-/// them. The keys go nowhere; no document or error code carries a byte of them.
-///
-/// # Safety
-/// `bytes` must point to at least `len` readable bytes, `keylog` must be null
-/// or point to at least `keylog_len` readable bytes, and `out` must be a
-/// writable pointer to a `*mut c_char`. `bytes` and `out` may not be null.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_pcap_summary_keyed(
-    bytes: *const u8,
-    len: usize,
-    limits: c_int,
+    limits: u8,
     keylog: *const u8,
     keylog_len: usize,
     out: *mut *mut c_char,
@@ -1310,516 +598,105 @@ pub unsafe extern "C" fn wz_dissect_pcap_summary_keyed(
     write_string(summary_json(&dissection, input), out)
 }
 
-/// R311y851 — the ANALYSIS PLANES, which this ABI could not reach at all.
+/// The ANALYSIS planes of a capture: its keyexprs, nodes, exchanges, payloads
+/// and interests, as one document.
 ///
-/// # The gap, and it was a gap between SURFACES
+/// `selector` narrows the planes that hold records its terms describe, and each
+/// plane says whether it was narrowed (`narrowed_by_selector`). Null, or an
+/// empty text, narrows nothing. `limits` is a `WZ_DISSECT_LIMITS_*` preset.
 ///
-/// wz exports its dissection through two consumption surfaces and they carried
-/// different halves of it. The keyexpr plane, the node plane, the query plane
-/// and the payload plane — which keys carry the traffic, who the participants
-/// are by zid, which queries were answered and how fast, and what the samples
-/// declare — were reachable ONLY from `wz-analyze`, the command line. Through
-/// this ABI, the surface a framework LINKS, a consumer got a per-flow frame
-/// count and the health counters, and nothing above the transport.
+/// # Errors
 ///
-/// They were not missing. `wz-capture` is this crate's dependency, so every one
-/// was compiled into every build of this library and had no symbol — the same
-/// class as a capability compiled into a preset with no flag to reach it. What
-/// let it stand is that nothing compares the two surfaces to each other.
-///
-/// ⚠ R2180 (open-debt item 554) — the cardinals are struck from this doc. It
-/// said "the four ANALYSIS PLANES" and counted four walks; R311y869 added the
-/// interest plane and reached neither sentence. The document answers instead:
-/// its envelope carries `planes`, and
-/// `the_header_and_the_library_agree_about_every_plane` binds that list to the
-/// header's `@planes` markers in both directions.
-///
-/// # Why one call and not one per plane
-///
-/// A consumer that wanted three planes would otherwise read the capture three
-/// times, and the three answers would be about three walks rather than one. The
-/// planes are independent folds over the SAME frames and a reader compares
-/// them — "which node published the key that carries the traffic" is a question
-/// that spans two of them — so they cross together.
-///
-/// # What it costs, said plainly
-///
-/// One walk of every frame PER PLANE, which is what the command line's
-/// `--census` pays and why that flag exists rather than the planes always
-/// being built. Call
-/// [`wz_dissect_pcap_summary`] when the transport-level answer is what is
-/// wanted; this is the analysis one.
-///
-/// UNBOUNDED, like [`wz_dissect_pcap_summary`]: a file ends, so keeping all of
-/// it is bounded. A bounded census door is a separate decision and is not
-/// improvised here — see the crate's own registered residual.
+/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null `bytes` or `out`, a selector that is
+/// not UTF-8 and an unknown preset; [`WZ_DISSECT_ERR_SELECTOR`] for a selector
+/// that does not compile ([`wz_dissect_selector_diagnose`] says where);
+/// [`WZ_DISSECT_ERR_BAD_CAPTURE`] for a container that does not read.
 ///
 /// # Safety
-/// `bytes` must point to at least `len` readable bytes and `out` must be a
-/// writable pointer to a `*mut c_char`. Neither may be null.
+/// `bytes` must point to `len` readable bytes, `selector` must be null or a
+/// NUL-terminated C string, and `out` must be a writable pointer to a
+/// `*mut c_char`.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_pcap_census(
     bytes: *const u8,
     len: usize,
+    selector: *const c_char,
+    limits: u8,
     out: *mut *mut c_char,
 ) -> c_int {
     if bytes.is_null() || out.is_null() {
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
-    // SAFETY: caller contract above.
-    let input = unsafe { core::slice::from_raw_parts(bytes, len) };
-    let dissection = match Dissection::from_capture(input) {
-        Ok(d) => decrypted(d, input, None),
-        Err(_) => return WZ_DISSECT_ERR_BAD_CAPTURE,
-    };
-    write_string(wz_capture::census_json::census_json(&dissection), out)
-}
-
-/// R311y885 — the ANALYSIS PLANES under the live-tap ceilings, which is the
-/// combination a tap actually needs and the one no door reached.
-///
-/// # The gap this closes, and why it was invisible
-///
-/// R311y748 gave the ABI a bounded SUMMARY, and the round after it the parity
-/// table recorded "reading under the live-tap bounds" as a capability both
-/// surfaces reach. Both statements are true and neither covers this: the
-/// summary is the TRANSPORT answer, and a consumer that wants to know which
-/// keys carry the traffic calls [`wz_dissect_pcap_census`], whose doc says
-/// UNBOUNDED in as many words. So a framework tapping a live link could bound
-/// the one document it did not need and had no way to bound the one it did —
-/// the census walk builds five planes over a `Dissection` whose every limit is
-/// `None`, on a stream that does not end.
-///
-/// That is the same shape as the gap R311y851 closed (a capability compiled
-/// into the library with no symbol to reach it), one layer in: the BOUND was
-/// compiled in, `Dissection::from_capture_bounded` is the same constructor the
-/// summary door already calls, and only this entry point was missing.
-///
-/// # It is never silent about what the bound cost
-///
-/// The census document carries `dropped_by_limits` as of this round — the same
-/// group `wz_dissect_pcap_summary` renders, from the same emitter — so a plane
-/// short by an evicted flow is read as short-and-why rather than as a quiet
-/// network. A bounded door whose output could not say what it dropped would be
-/// the structural-zero defect R311y746 pinned, inverted.
-///
-/// # A NAMED PRESET, on the argument [`wz_dissect_pcap_summary_bounded`] makes
-///
-/// `DissectionLimits::for_live_tap`, not a limits struct: this ABI hands back
-/// documents rather than taking struct trees, and freezing nine fields' layout
-/// into the boundary would make the next axis `DissectionLimits` grows an ABI
-/// break instead of a preset edit.
-///
-/// The RESIDUE, stated rather than hidden: the preset is the only bound on
-/// offer here, and [`wz_dissect_pcap_census_where`] — the selector door — is
-/// still unbounded. Both are carried, not fixed by improvisation.
-///
-/// # Safety
-/// `bytes` must point to at least `len` readable bytes and `out` must be a
-/// writable pointer to a `*mut c_char`. Neither may be null.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_pcap_census_bounded(
-    bytes: *const u8,
-    len: usize,
-    out: *mut *mut c_char,
-) -> c_int {
-    if bytes.is_null() || out.is_null() {
+    let Some(preset) = preset_limits(limits) else {
         return WZ_DISSECT_ERR_INVALID_ARG;
-    }
+    };
+    // SAFETY: caller contract above.
+    let filter = match unsafe { optional_filter(selector) } {
+        Ok(filter) => filter.unwrap_or_else(wz_capture::filter::Filter::any),
+        Err(rc) => return rc,
+    };
     // SAFETY: caller contract above.
     let input = unsafe { core::slice::from_raw_parts(bytes, len) };
-    let dissection =
-        match Dissection::from_capture_bounded(input, wz_capture::DissectionLimits::for_live_tap())
-        {
-            Ok(d) => decrypted(d, input, None),
-            Err(_) => return WZ_DISSECT_ERR_BAD_CAPTURE,
-        };
-    write_string(wz_capture::census_json::census_json(&dissection), out)
-}
-
-/// R311y855 — THE FIELD LAYER: every message in a capture, dissected into the
-/// byte ranges it was decoded from.
-///
-/// # The walk this header described and could not perform
-///
-/// [`wz_dissect_pcap_summary`]'s doc has said since R311y586: "A consumer walks
-/// the flows here, then calls [`wz_dissect_transport_message`] per message it
-/// wants expanded." That walk was impossible. The summary reports per-flow
-/// frame COUNTS, so there is nothing to enumerate by — and a coordinate would
-/// not have been enough either: a stream message's bytes live in the
-/// REASSEMBLED per-direction stream, which exists only inside this library, so
-/// a caller holding the capture file cannot slice one out. The instruction
-/// named a two-step walk whose first step this ABI never provided.
-///
-/// So the walk happens here, where the reassembly is, and the trees cross whole.
-///
-/// # One coordinate space, and every row says which
-///
-/// Spans inside a tree are MESSAGE-RELATIVE. Where the message sits is on the
-/// row, because the two row producers put different kinds of number there: a
-/// stream row carries `message_at`, a byte offset into the direction's retained
-/// stream, so a span added to it is a capture coordinate; a datagram row
-/// carries `packet`, an INDEX, which must not be added to anything.
-/// `offset_space` names which — they are small numbers all round and cannot be
-/// told apart by inspection.
-///
-/// # A row is a tree OR a named refusal, never a silent omission
-///
-/// The walk is checked against the passive session that framed the message. A
-/// disagreement means the coordinate does not name the message the session
-/// framed, and the row comes back with `declined` and the reason instead of a
-/// confident tree about bytes nobody asked for. Bytes trimmed by a bounded read
-/// decline the same way.
-///
-/// # `max_messages_shown_per_flow`
-///
-/// 0 means UNBOUNDED, matching the command line's default. That is the shape
-/// that works for a test and fails for a session — a capture holds an unbounded
-/// number of messages — so a caller with a screen to fill should pass a bound.
-/// Each flow reports `shown` and `omitted`, so a held-back listing is never
-/// mistaken for a capture that ended.
-///
-/// # Safety
-/// `bytes` must point to at least `len` readable bytes and `out` must be a
-/// writable pointer to a `*mut c_char`. Neither may be null.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_pcap_fields(
-    bytes: *const u8,
-    len: usize,
-    max_messages_shown_per_flow: usize,
-    out: *mut *mut c_char,
-) -> c_int {
-    if bytes.is_null() || out.is_null() {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    // SAFETY: caller contract above.
-    let input = unsafe { core::slice::from_raw_parts(bytes, len) };
-    let dissection = match Dissection::from_capture(input) {
-        Ok(d) => decrypted(d, input, None),
-        Err(_) => return WZ_DISSECT_ERR_BAD_CAPTURE,
-    };
-    let cap = (max_messages_shown_per_flow > 0).then_some(max_messages_shown_per_flow);
-    write_string(
-        wz_capture::fields_json::fields_json(&dissection, input, cap, None),
-        out,
-    )
-}
-
-/// R311y856 — the field layer WITH the application payloads decoded, by a
-/// mapping the caller declares.
-///
-/// # The half of the analysis surface a linked consumer could not reach
-///
-/// `wz-analyze --payload-format demo/**=protobuf` has decoded payloads since
-/// R311y699 and this ABI could not, which `analysis_surface_parity.py` reported
-/// as an OPEN DEBT: [`wz_capture::payload::formats::FormatMap`] was public, the
-/// C surface had it in its dependency graph, and the decoders lived in the
-/// COMMAND LINE — a binary this library must not depend on (it carries
-/// `wz-tls-record`, and through it `ring`). The decoders moved beside the map
-/// (`wz_capture::payload::formats::builtin`); this is the door.
-///
-/// # `declarations`
-///
-/// One declaration per line, in the spelling
-/// [`wz_capture::payload::formats::parse_declaration`] defines and the command
-/// line's two flags already write:
-///
-/// ```text
-/// demo/**=protobuf            a format rule: which decoder reads this topic
-/// demo/**:1=temperature       a field name: protobuf carries none, so a
-///                             deployment that has a schema declares it
-/// #demo-a={...}               an end-to-end protection PROFILE, on one line
-/// demo/pose=demo-a@pkg.Pose   a rule that names it, and the body schema
-/// ```
-///
-/// A value that opens with a brace is a profile ([`wz_dissect_e2e_open`]'s
-/// description, registered under the name it gives itself), never a record
-/// layout. A key a profile rule covers has its frames read and judged: each
-/// `Push` entry gains an `e2e` block (field-document revision 34), with the
-/// CRC, the length facts, the counter and timeout verdicts and the slot the
-/// counter was judged in; revision 35 adds what the frame was judged against
-/// (the previous counter, the step, the limits) and a closed word for a payload
-/// that is not a frame. See the header for the block.
-///
-/// ONE dialect for both surfaces, deliberately: a rule that a person tried in a
-/// terminal and then moved into a config file must not have to be re-spelled,
-/// and two parsers for one syntax disagree exactly there. An EMPTY text
-/// declares nothing, which makes this call equivalent to
-/// [`wz_dissect_pcap_fields`] rather than a way to get an error.
-///
-/// # A declaration this library cannot install is REFUSED
-///
-/// Not skipped. An unknown format name, a wildcard this build's matcher has no
-/// arm for, a line that is not a declaration — each returns
-/// [`WZ_DISSECT_ERR_DECLARATION`] and no document. The alternative is a map
-/// quietly smaller than the text that built it, and a reader who then sees
-/// undecoded bytes concludes the traffic is wrong rather than their rule. Call
-/// [`wz_dissect_declarations_diagnose`] for WHICH line and why — a separate
-/// call so the memory rule stays "OK means a string, an error means none".
-///
-/// # Reading the result
-///
-/// Every walked row gains `payload_decode`, an object whose `state` is one of
-/// `decoded`, `refused`, `encoding_mismatch`, `no_rule`, `segment_piece`,
-/// `keyexpr_unresolved`, `not_on_the_wire` or `no_payload` (`segment_piece`, from
-/// field document 59, is a payload that is a piece of a message its sender split,
-/// which the key's format is not applied to). R2170 (open-debt item 546) added
-/// `not_on_the_wire`, and it exists because `no_payload` was being returned in
-/// its place — a false statement about a record whose payload slot holds an SHM
-/// descriptor, so the data was shared out of band and this capture never held
-/// it. That state additionally carries `descriptor_bytes`, the descriptor's own
-/// length, and it is reported whether or not the reader declared any format,
-/// because the fact does not depend on the rules.
-/// The last three are ANSWERS and not omissions: a rule that
-/// never fired and a rule that fired and found nothing send a reader to
-/// opposite places, and `keyexpr_unresolved` is the ordinary shape of a capture
-/// that began after the declarations went past. A `decoded` field's `start` /
-/// `end` are in the MESSAGE's coordinate space, like every other span on the
-/// row.
-///
-/// R311y873 — `encoding_mismatch` is the sample's OWN declared encoding
-/// disagreeing with the rule, and it carries `declared` rather than `why`. Told
-/// apart from `refused` because the two send a reader to opposite places: that
-/// one says the bytes are not this format, this one says the bytes are exactly
-/// what their publisher said and the MAPPING is wrong. A consumer that folded
-/// the two would send an operator to a wire with nothing to answer for.
-///
-/// R311y874 — a `decoded` block additionally carries `despite_encoding`: the
-/// name the publisher declared when the rule was applied OVER that declaration,
-/// and `null` on an ordinary decode. It is non-null exactly where the
-/// publisher's own bytes refute its own label — the operator's rule was right
-/// and the topic is mislabelled — because a declaration this reader can prove
-/// false must not veto the rule. Always present, never omitted: a consumer that
-/// had to test for the key would read its absence as "nothing was overridden",
-/// which is the assumption the field exists to stop.
-///
-/// R311y875 — the document additionally carries `payload_mapping`, a top-level
-/// array summarising what the rules MET. Both findings above are per message,
-/// and a capture where one mapping is wrong for every sample on a topic reports
-/// it once per row — in the listing a caller bounds because it is that long.
-/// Each entry is one (`keyexpr`, `format`, `declared`) triple with `samples`,
-/// and `wrong` names the side to fix: `rule` where the publisher's declaration
-/// contradicts the decoder AND its bytes bear that out, `publisher` where its
-/// own bytes refute the declaration and the rule was applied over it. `note`
-/// carries the same sentence the command line prints. Always present, empty
-/// when nothing is misbound. The tally counts the messages this listing WALKED,
-/// so `max_messages_shown_per_flow` bounds it too and each flow's `omitted` is what
-/// makes that legible; see `wz_capture::payload_decode::Declarations`.
-///
-/// # Safety
-/// `bytes` must point to at least `len` readable bytes, `declarations` must be
-/// a NUL-terminated C string, and `out` must be a writable pointer to a
-/// `*mut c_char`. None may be null.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_pcap_fields_with_payloads(
-    bytes: *const u8,
-    len: usize,
-    max_messages_shown_per_flow: usize,
-    declarations: *const c_char,
-    out: *mut *mut c_char,
-) -> c_int {
-    if bytes.is_null() || declarations.is_null() || out.is_null() {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    // SAFETY: caller contract above.
-    let text = match unsafe { std::ffi::CStr::from_ptr(declarations) }.to_str() {
-        Ok(s) => s,
-        // Not a declaration error: the bytes are not text at all, so there is
-        // no line for the diagnostic call to point at either.
-        Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
-    };
-    let mut map = wz_capture::payload::formats::FormatMap::new();
-    if map.declare_all(text).is_err() {
-        return WZ_DISSECT_ERR_DECLARATION;
-    }
-    // SAFETY: caller contract above.
-    let input = unsafe { core::slice::from_raw_parts(bytes, len) };
-    let dissection = match Dissection::from_capture(input) {
-        Ok(d) => decrypted(d, input, None),
-        Err(_) => return WZ_DISSECT_ERR_BAD_CAPTURE,
-    };
-    let cap = (max_messages_shown_per_flow > 0).then_some(max_messages_shown_per_flow);
-    let declared = wz_capture::payload_decode::Declarations::new(&map);
-    write_string(
-        wz_capture::fields_json::fields_json(&dissection, input, cap, Some(&declared)),
-        out,
-    )
-}
-
-/// R311y917 (ABI 10, open-debt item 366) — THE FIELD LAYER UNDER A CEILING,
-/// with both of its other axes as arguments.
-///
-/// # The plane that could not be bounded
-///
-/// The summary has had a bounded form since R311y748 and the census since
-/// R311y885, and the field layer had none — which is the plane that walks
-/// EVERY MESSAGE of the capture, so it is the one a live tap can least afford
-/// unbounded. `max_messages_shown_per_flow` looks like a ceiling and is not one: it
-/// trims the OUTPUT after a full dissection has already been built, so a
-/// caller asking for ten messages still pays for the whole file.
-///
-/// # One door, on R311y887's pattern rather than two more twins
-///
-/// [`wz_dissect_pcap_census_where_limited`] settled the shape: boundedness is
-/// orthogonal to everything else a read door varies, so it is a PARAMETER. The
-/// field layer already had two doors varying on one axis
-/// ([`wz_dissect_pcap_fields`] and [`wz_dissect_pcap_fields_with_payloads`]),
-/// and a `_bounded` twin each would have made four. This is one, and it
-/// subsumes both: an EMPTY `declarations` text declares nothing, so
-/// `("", NONE)` is [`wz_dissect_pcap_fields`] and `(text, NONE)` is
-/// [`wz_dissect_pcap_fields_with_payloads`]. Those stay exported — a symbol
-/// this ABI has published is a symbol a consumer links.
-///
-/// An unknown `limits` value is [`WZ_DISSECT_ERR_INVALID_ARG`] and never a
-/// silent fallback to unbounded, which is the one way a caller could believe
-/// it had asked for a ceiling and not have one.
-///
-/// # Never silent about what the ceiling cost
-///
-/// The field document gained `dropped_by_limits` in the same round, from the
-/// same emitter the summary and census use. Without it this door would have
-/// been the fourth bounded reader and the first silent one — a plane made
-/// short by an evicted flow reading exactly like a capture that ended.
-/// `scripts/lib/bounded_output_parity.py` is what holds that across the doors.
-///
-/// # Safety
-/// `bytes` must point to at least `len` readable bytes, `declarations` must be
-/// a NUL-terminated C string, and `out` must be a writable pointer to a
-/// `*mut c_char`. None may be null.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_pcap_fields_limited(
-    bytes: *const u8,
-    len: usize,
-    max_messages_shown_per_flow: usize,
-    declarations: *const c_char,
-    limits: c_int,
-    out: *mut *mut c_char,
-) -> c_int {
-    if bytes.is_null() || declarations.is_null() || out.is_null() {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    let preset = match limits {
-        WZ_DISSECT_LIMITS_NONE => wz_capture::DissectionLimits::default(),
-        WZ_DISSECT_LIMITS_LIVE_TAP => wz_capture::DissectionLimits::for_live_tap(),
-        // Refused rather than defaulted, exactly as the census door refuses:
-        // the failure mode of the other choice is a consumer that believes its
-        // memory is bounded.
-        _ => return WZ_DISSECT_ERR_INVALID_ARG,
-    };
-    // SAFETY: caller contract above.
-    let text = match unsafe { std::ffi::CStr::from_ptr(declarations) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
-    };
-    let mut map = wz_capture::payload::formats::FormatMap::new();
-    if map.declare_all(text).is_err() {
-        return WZ_DISSECT_ERR_DECLARATION;
-    }
-    // SAFETY: caller contract above.
-    let input = unsafe { core::slice::from_raw_parts(bytes, len) };
-    // ONE constructor for both presets: `DissectionLimits::default()` is every
-    // field `None`, so the unbounded arm is the bounded call with no ceilings
-    // rather than a second code path that could drift from it.
     let dissection = match Dissection::from_capture_bounded(input, preset) {
         Ok(d) => decrypted(d, input, None),
         Err(_) => return WZ_DISSECT_ERR_BAD_CAPTURE,
     };
-    let cap = (max_messages_shown_per_flow > 0).then_some(max_messages_shown_per_flow);
-    let declared = wz_capture::payload_decode::Declarations::new(&map);
     write_string(
-        wz_capture::fields_json::fields_json(&dissection, input, cap, Some(&declared)),
+        wz_capture::census_json::census_json_where(&dissection, &filter),
         out,
     )
 }
 
-/// R2765 (open debt 788) — the field document over the messages a SELECTOR
-/// picks, with each row saying which way it went.
+/// The FIELD layer of a capture: every message walked to its named fields with
+/// their bytes, as one document. The contract is in `wz_dissect.h`.
 ///
-/// # The door this closes
+/// `max_messages_shown_per_flow` caps the rows a flow renders, 0 for all of
+/// them, and each flow says how many it holds. `selector` has every row told
+/// whether it matches, and drops none; null leaves the verdicts out.
+/// `declarations` says how payloads are read, one declaration a line in the
+/// spelling of [`wz_capture::payload::formats::parse_declaration`]; null
+/// declares nothing. `limits` is a `WZ_DISSECT_LIMITS_*` preset, which bounds
+/// what the walk holds where the row cap bounds what is written.
 ///
-/// Until now the selector reached the census doors and the rows reached the
-/// field doors, and nothing reached both. A consumer wanting "show me the
-/// messages this selector matches" had one option: take every row and apply
-/// the selector again on its own side. That is a second implementation of this
-/// library's selector language living in the caller, and two implementations
-/// of one language disagree eventually — which is a defect neither side can
-/// debug from its own half.
+/// # Errors
 ///
-/// # What lands on each row
-///
-/// A `"selected"` key with one of four words, and they are four because two of
-/// them would otherwise be one:
-///
-/// * `"yes"` / `"no"` — the row's records were judged and folded. Any match
-///   makes the row a match; all misses make it a miss.
-/// * `"undecided"` — records were judged and this capture does not carry what
-///   deciding needs (an unresolved keyexpr, an absent clock).
-/// * `"unjudged"` — the row's message did not decode, or the selector is
-///   ambiguous in this capture. Every other row is judged: a row that carries
-///   no record (`Init`, `Declare`, ...) answers a term about a record as a field
-///   it does not carry, and a `ResponseFinal` whose request the capture does not
-///   hold answers one `undecided` (the header's THE SELECTOR LANGUAGE).
-///
-/// A caller chasing "why did my selector miss this" must be able to tell the
-/// last two apart, because only `"undecided"` is about the selector.
-///
-/// # What a row's `kind` is
-///
-/// The kind of what the row carries, from the one classifier every plane uses:
-/// a `Push` is `put` or `del`; a `Request` is its body's kind, which is `query`
-/// for every request an upstream peer sends; a `Response` is `reply` (whatever
-/// the reply carries) or `err`. A `ResponseFinal` has no kind of its own and
-/// FOLLOWS ITS EXCHANGE: it closes the request with the same request id and
-/// answers every selector as that request does. A request and its close are
-/// judged as the exchange they are, so the outcome terms (`replies`, `closed`,
-/// `completion`) decide on those two rows, and for any selector the number of
-/// `yes` request rows is the census exchange plane's `requests` and of `yes`
-/// closes its `completed`, on a capture where each row carries one record.
-/// `wz_dissect.h` carries the full paragraph.
+/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null `bytes` or `out`, a text that is
+/// not UTF-8 and an unknown preset; [`WZ_DISSECT_ERR_SELECTOR`] for a selector
+/// that does not compile; [`WZ_DISSECT_ERR_DECLARATION`] for a declaration this
+/// build cannot install, which is refused and never skipped;
+/// [`WZ_DISSECT_ERR_BAD_CAPTURE`] for a container that does not read.
 ///
 /// # Safety
-/// `bytes` must point to at least `len` readable bytes, `selector` and
-/// `declarations` must be NUL-terminated C strings, and `out` must be a
-/// writable pointer to a `*mut c_char`. None may be null.
+/// `bytes` must point to `len` readable bytes, `selector` and `declarations` must
+/// each be null or a NUL-terminated C string, and `out` must be a writable
+/// pointer to a `*mut c_char`.
 #[no_mangle]
-pub unsafe extern "C" fn wz_dissect_pcap_fields_where_limited(
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn wz_dissect_pcap_fields(
     bytes: *const u8,
     len: usize,
     max_messages_shown_per_flow: usize,
     selector: *const c_char,
     declarations: *const c_char,
-    limits: c_int,
+    limits: u8,
     out: *mut *mut c_char,
 ) -> c_int {
-    if bytes.is_null() || selector.is_null() || declarations.is_null() || out.is_null() {
+    if bytes.is_null() || out.is_null() {
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
-    let preset = match limits {
-        WZ_DISSECT_LIMITS_NONE => wz_capture::DissectionLimits::default(),
-        WZ_DISSECT_LIMITS_LIVE_TAP => wz_capture::DissectionLimits::for_live_tap(),
-        // Refused rather than defaulted, exactly as the two doors this one
-        // joins refuse: the failure mode of the other choice is a consumer
-        // that believes its memory is bounded.
-        _ => return WZ_DISSECT_ERR_INVALID_ARG,
+    let Some(preset) = preset_limits(limits) else {
+        return WZ_DISSECT_ERR_INVALID_ARG;
     };
     // SAFETY: caller contract above.
-    let expr = match unsafe { std::ffi::CStr::from_ptr(selector) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
-    };
-    let filter = match wz_capture::filter::Filter::parse(expr) {
-        Ok(f) => f,
-        Err(_) => return WZ_DISSECT_ERR_SELECTOR,
+    let filter = match unsafe { optional_filter(selector) } {
+        Ok(filter) => filter,
+        Err(rc) => return rc,
     };
     // SAFETY: caller contract above.
-    let text = match unsafe { std::ffi::CStr::from_ptr(declarations) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
+    let given = match unsafe { GivenDeclarations::read(declarations) } {
+        Ok(given) => given,
+        Err(rc) => return rc,
     };
-    let mut map = wz_capture::payload::formats::FormatMap::new();
-    if map.declare_all(text).is_err() {
-        return WZ_DISSECT_ERR_DECLARATION;
-    }
     // SAFETY: caller contract above.
     let input = unsafe { core::slice::from_raw_parts(bytes, len) };
     let dissection = match Dissection::from_capture_bounded(input, preset) {
@@ -1827,17 +704,20 @@ pub unsafe extern "C" fn wz_dissect_pcap_fields_where_limited(
         Err(_) => return WZ_DISSECT_ERR_BAD_CAPTURE,
     };
     let cap = (max_messages_shown_per_flow > 0).then_some(max_messages_shown_per_flow);
-    let declared = wz_capture::payload_decode::Declarations::new(&map);
-    write_string(
-        wz_capture::fields_json::fields_json_where(
+    let declared = given
+        .as_ref()
+        .map(|given| wz_capture::payload_decode::Declarations::new(&given.map));
+    let document = match &filter {
+        None => wz_capture::fields_json::fields_json(&dissection, input, cap, declared.as_ref()),
+        Some(filter) => wz_capture::fields_json::fields_json_where(
             &dissection,
             input,
             cap,
-            Some(&declared),
-            &filter,
+            declared.as_ref(),
+            filter,
         ),
-        out,
-    )
+    };
+    write_string(document, out)
 }
 
 /// R311y856 — read a declaration text and say what is wrong with it, WITHOUT a
@@ -1912,7 +792,7 @@ pub unsafe extern "C" fn wz_dissect_declarations_diagnose(
     )
 }
 
-/// (ABI 28) ONE key expression, judged, WITHOUT building a declaration line.
+/// ONE key expression, judged, WITHOUT building a declaration line.
 ///
 /// Always returns [`WZ_DISSECT_OK`] for readable text and writes a JSON verdict:
 /// `{"ok":true}`, or `{"ok":false,"chunk":N,"offset":N,"reason":"…","message":"…"}`
@@ -1987,11 +867,9 @@ pub struct WzDissectProtoFile {
     pub text_len: usize,
 }
 
-/// `.proto` SCHEMA TEXT TURNED INTO DECLARATION TEXT, so a consumer that links
-/// this library never parses `.proto` itself.
-///
-/// For many keys of one schema, [`wz_dissect_declarations_from_proto_many`] reads
-/// the files once and carries them once.
+/// `.proto` SCHEMA TEXT TURNED INTO ONE DECLARATION TEXT, for every key a program
+/// binds to a message of the schema, so a consumer that links this library never
+/// parses `.proto` itself.
 ///
 /// # Why this is a door
 ///
@@ -2010,14 +888,16 @@ pub struct WzDissectProtoFile {
 ///
 /// # Arguments
 ///
-/// * `key_pattern` -- a key expression as its author means it, NUL-terminated.
-///   NOT declaration text: the characters that dialect reserves (`\`, `:`, `=`,
-///   `#`) are quoted for the caller.
-/// * `root_message` -- the full name of the message the payloads carry,
-///   package included, NUL-terminated.
+/// * `bindings`, `binding_count` -- the pairs of a key pattern and its root
+///   message, in the order their rules are to be tried. A key pattern is a key
+///   expression as its author means it and NOT declaration text: the characters
+///   that dialect reserves (`\`, `:`, `=`, `#`) are quoted for the caller. A
+///   root message is a full name, package included. A count of zero declares
+///   nothing, and `bindings` may then be null.
 /// * `files`, `file_count` -- the schema: every file the root file might import,
 ///   each a name and its bytes. The caller reads the bytes; nothing here opens a
-///   path, and no callback runs. A file nothing imports is never read.
+///   path, and no callback runs. A file nothing imports is never read, and the
+///   others are read once however many pairs there are.
 /// * `root_file` -- the index in `files` of the file the user chose.
 ///
 /// # Result
@@ -2025,113 +905,7 @@ pub struct WzDissectProtoFile {
 /// [`WZ_DISSECT_OK`] with a verdict, for any arguments that are well formed:
 ///
 /// ```text
-/// {"document":{"name":"declarations_from_proto","revision":2},
-///  "ok":true,"declarations":"#@a.proto=\"...\"\ndemo/**=protobuf@pkg.M\ndemo/**:1=value\n",
-///  "installed":3}
-/// {"document":{...},"ok":false,"file":"a.proto","line":3,"column":9,
-///  "reason":"...","message":"a.proto: line 3: ..."}
-/// ```
-///
-/// A schema that is refused is a successful DIAGNOSIS, for the reason
-/// [`wz_dissect_declarations_diagnose`] gives: OK means a string, an error means
-/// none. `file`, `line` and `column` are present together for a place in a
-/// file, `file` alone for a problem with the file as a whole (the root message
-/// is not defined in it), and absent for a problem with an argument (a key
-/// pattern); they are absent and not `null`, because a top-level `null` is what
-/// this ABI reserves for a plane. `message` is the one-line form, `{file}: line
-/// {line}: {reason}`, with the parts that are absent left out.
-///
-/// # Errors
-///
-/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null pointer, a count of zero, a root
-/// index outside the list, a name or text pointer that is null where it may not
-/// be, two files with one name, or a key pattern, root name or file name that is
-/// not UTF-8: all of them the caller's own bug and not text a person typed.
-///
-/// # Safety
-/// `key_pattern` and `root_message` must be NUL-terminated C strings; `files`
-/// must point to `file_count` readable [`WzDissectProtoFile`] values, each
-/// `name` a NUL-terminated C string and each `text` readable for `text_len`
-/// bytes; `out` must be a writable pointer to a `*mut c_char`. None of `files`,
-/// `key_pattern`, `root_message` and `out` may be null.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_declarations_from_proto(
-    key_pattern: *const c_char,
-    root_message: *const c_char,
-    files: *const WzDissectProtoFile,
-    file_count: usize,
-    root_file: usize,
-    out: *mut *mut c_char,
-) -> c_int {
-    if key_pattern.is_null()
-        || root_message.is_null()
-        || files.is_null()
-        || out.is_null()
-        || file_count == 0
-        || root_file >= file_count
-    {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    // SAFETY: caller contract above.
-    let (Ok(key), Ok(root)) = (
-        unsafe { std::ffi::CStr::from_ptr(key_pattern) }.to_str(),
-        unsafe { std::ffi::CStr::from_ptr(root_message) }.to_str(),
-    ) else {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    };
-    // SAFETY: caller contract above.
-    let given = match unsafe { proto_files(files, file_count) } {
-        Ok(given) => given,
-        Err(rc) => return rc,
-    };
-
-    let result = wz_capture::proto_schema::declarations_from_proto(key, root, &given, root_file);
-    write_string(proto_verdict(&result), out)
-}
-
-/// A key pattern and the message its payloads carry, as
-/// [`wz_dissect_declarations_from_proto_many`] takes them.
-///
-/// The C name is `wz_dissect_proto_binding`. The layout is two pointers in this
-/// order, fixed once shipped as [`WzDissectProtoFile`]'s is;
-/// `the_proto_binding_layout_is_pinned` and the C consumer's `offsetof` block
-/// hold it.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct WzDissectProtoBinding {
-    /// NUL-terminated UTF-8: a key expression as its author means it, not
-    /// declaration text.
-    pub key_pattern: *const c_char,
-    /// NUL-terminated UTF-8: the message's full name, package included.
-    pub root_message: *const c_char,
-}
-
-/// (ABI 73) ONE DECLARATION TEXT FOR MANY KEYS OF ONE `.proto` SCHEMA: what
-/// [`wz_dissect_declarations_from_proto`] writes for each pair of a list, with
-/// the schema's files read once and carried once.
-///
-/// # Why this is a door
-///
-/// A message database binds hundreds of keys to the messages of one schema.
-/// Asked one key at a time, the schema is compiled once a key and every answer
-/// carries its files whole, so a consumer either pays both a key or writes the
-/// dialect's rule lines itself, which is a second writer of a text this library
-/// reads. [`wz_capture::proto_schema::declarations_from_proto_many`] documents the
-/// text; the header carries the same account for a C reader.
-///
-/// # Arguments
-///
-/// * `bindings`, `binding_count` -- the pairs, in the order their rules are to
-///   be tried. A count of zero declares nothing, and `bindings` may then be null.
-/// * `files`, `file_count`, `root_file` -- the schema, exactly as
-///   [`wz_dissect_declarations_from_proto`] takes it.
-///
-/// # Result
-///
-/// [`WZ_DISSECT_OK`] with a verdict, for any arguments that are well formed:
-///
-/// ```text
-/// {"document":{"name":"declarations_from_proto_many","revision":1},
+/// {"document":{"name":"declarations_from_proto","revision":3},
 ///  "ok":true,"declarations":"#@a.proto=\"...\"\ndemo/a=protobuf@pkg.A\ndemo/a:1=value\n",
 ///  "installed":3,
 ///  "refused":[{"pair":1,"file":"a.proto","line":9,"column":3,"reason":"...",
@@ -2142,14 +916,19 @@ pub struct WzDissectProtoBinding {
 ///
 /// `ok` is false when the schema itself is refused, which no pair can be declared
 /// without. A pair that is refused is a row of `refused` and takes nothing from
-/// the others.
+/// the others. `file`, `line` and `column` are present together for a place in a
+/// file, `file` alone for a problem with the file as a whole (the root message is
+/// not defined in it), and absent for a problem with an argument (a key pattern).
+/// `message` is the one-line form, `{file}: line {line}: {reason}`, with the parts
+/// that are absent left out.
 ///
 /// # Errors
 ///
-/// [`WZ_DISSECT_ERR_INVALID_ARG`] for what
-/// [`wz_dissect_declarations_from_proto`] returns it for, the pairs' texts
-/// included: one that is null or not UTF-8 is the caller's own bug wherever in
-/// the list it stands.
+/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null pointer, a `file_count` of zero, a
+/// root index outside the list, a name or text pointer that is null where it may
+/// not be, two files with one name, or a key pattern, root name or file name that
+/// is not UTF-8, wherever in its list it stands: all of them the caller's own bug
+/// and not text a person typed.
 ///
 /// # Safety
 /// `bindings` must point to `binding_count` readable [`WzDissectProtoBinding`]
@@ -2159,7 +938,7 @@ pub struct WzDissectProtoBinding {
 /// `text` readable for `text_len` bytes; `out` must be a writable pointer to a
 /// `*mut c_char`. Neither `files` nor `out` may be null.
 #[no_mangle]
-pub unsafe extern "C" fn wz_dissect_declarations_from_proto_many(
+pub unsafe extern "C" fn wz_dissect_declarations_from_proto(
     bindings: *const WzDissectProtoBinding,
     binding_count: usize,
     files: *const WzDissectProtoFile,
@@ -2204,9 +983,26 @@ pub unsafe extern "C" fn wz_dissect_declarations_from_proto_many(
         Err(rc) => return rc,
     };
     write_string(
-        wz_capture::proto_schema_json::declarations_from_proto_many_json(&asked, &given, root_file),
+        wz_capture::proto_schema_json::declarations_from_proto_json(&asked, &given, root_file),
         out,
     )
+}
+
+/// A key pattern and the message its payloads carry, as
+/// [`wz_dissect_declarations_from_proto`] takes them.
+///
+/// The C name is `wz_dissect_proto_binding`. The layout is two pointers in this
+/// order, fixed once shipped as [`WzDissectProtoFile`]'s is;
+/// `the_proto_binding_layout_is_pinned` and the C consumer's `offsetof` block
+/// hold it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct WzDissectProtoBinding {
+    /// NUL-terminated UTF-8: a key expression as its author means it, not
+    /// declaration text.
+    pub key_pattern: *const c_char,
+    /// NUL-terminated UTF-8: the message's full name, package included.
+    pub root_message: *const c_char,
 }
 
 /// The caller's list of `.proto` files as the reader takes it, or the status to
@@ -2603,40 +1399,7 @@ pub unsafe extern "C" fn wz_dissect_proto_plan_write(
     WZ_DISSECT_OK
 }
 
-/// The `declarations_from_proto` document for one outcome.
-///
-/// The position keys of a refusal are ABSENT where they do not apply and never
-/// `null`: a top-level `null` is what this ABI reserves for a plane the build
-/// cannot feed, and `every_top_level_null_is_a_declared_plane` refuses one
-/// anywhere else. A key that was sometimes `null` for a different reason would
-/// make that rule unreadable.
-fn proto_verdict(
-    result: &Result<
-        wz_capture::proto_schema::ProtoDeclarations,
-        wz_capture::proto_schema::ProtoDiagnostic,
-    >,
-) -> String {
-    let head =
-        wz_capture::doc_revision::envelope(wz_capture::doc_revision::DECLARATIONS_FROM_PROTO);
-    match result {
-        Ok(declared) => {
-            let mut s = format!("{{{head},\"ok\":true,\"declarations\":");
-            wz_session_core::json::escape_into(&declared.text, &mut s);
-            s.push_str(&format!(",\"installed\":{}}}", declared.installed));
-            s
-        }
-        Err(bad) => {
-            let mut s = format!("{{{head},\"ok\":false");
-            // The one writer of a schema's refusal, shared with the description
-            // document, so the two cannot spell it differently.
-            wz_capture::proto_describe_json::push_diagnostic(bad, &mut s);
-            s.push('}');
-            s
-        }
-    }
-}
-
-/// (ABI 34) THE RELATION OF TWO KEY EXPRESSIONS, without a capture: does the first
+/// THE RELATION OF TWO KEY EXPRESSIONS, without a capture: does the first
 /// include the second, do the two intersect.
 ///
 /// # Why this is a door
@@ -2705,7 +1468,7 @@ pub const WZ_DISSECT_LIFECYCLE_ERROR: u8 = lifecycle_wire::READING_ERROR;
 /// caller sets its `struct_size`.
 pub type WzDissectLifecycleAnswer = lifecycle_wire::AnswerReading;
 
-/// (ABI 54) A NODE'S ANSWER ABOUT ITS SESSIONS, READ BY A PROCESS THAT LINKS NO SESSION.
+/// A NODE'S ANSWER ABOUT ITS SESSIONS, READ BY A PROCESS THAT LINKS NO SESSION.
 ///
 /// # Why this is a door here
 ///
@@ -2753,7 +1516,7 @@ pub unsafe extern "C" fn wz_dissect_lifecycle_read(
     }
 }
 
-/// (ABI 34) WHICH FORMAT RULE OF A DECLARATION TEXT COVERS A KEY, by the decoder's
+/// WHICH FORMAT RULE OF A DECLARATION TEXT COVERS A KEY, by the decoder's
 /// own judgement.
 ///
 /// # Why this is a door
@@ -2820,7 +1583,7 @@ pub unsafe extern "C" fn wz_dissect_declarations_match(
     )
 }
 
-/// (ABI 34) A ROOT MESSAGE OF A `.proto` SCHEMA, DESCRIBED field by field: what a
+/// A ROOT MESSAGE OF A `.proto` SCHEMA, DESCRIBED field by field: what a
 /// person filling it in has to be shown.
 ///
 /// # Why this is a door
@@ -2947,7 +1710,7 @@ pub unsafe extern "C" fn wz_dissect_proto_describe(
     )
 }
 
-/// (ABI 36) EVERY MESSAGE A SET OF `.proto` FILES DECLARES, with no root: the list a
+/// EVERY MESSAGE A SET OF `.proto` FILES DECLARES, with no root: the list a
 /// person picks a message from before [`wz_dissect_proto_describe`] describes it.
 ///
 /// # Why this is a door
@@ -3117,215 +1880,55 @@ pub unsafe extern "C" fn wz_dissect_e2e_wrap(
     )
 }
 
-/// A PROTECTED FRAME READ UNDER A PROFILE THE CALLER DESCRIBES: every field, the
-/// parts it splits into, whether the CRC matches, and three facts about the
-/// length that are information and not part of the CRC verdict.
+/// Read a protected frame under a profile: the document of
+/// [`wz_capture::e2e_json::open_document`].
 ///
-/// The counterpart of [`wz_dissect_e2e_wrap`], with the same profile text and
-/// the same conventions. The `e2e_open` document carries `crc_ok`,
-/// `crc_computed` and what was fed to it, the payload offset and size (the
-/// frame less the header: never taken from the length field), and
-/// `length_field`, `length_expected` and `length_matches_frame`. The CRC is
-/// taken over the length field as it stands on the wire, so a sender that
-/// counts the length by another rule shows only in the length facts, and damage
-/// shows in `crc_ok`.
-///
-/// It does not judge a SEQUENCE of frames (counter step, repetition, silence):
-/// that needs state per stream, and the library type that holds it
-/// (`wz_capture::e2e_judge::Judge`) is not behind a handle. The counter is in
-/// `fields`, with `crc_ok` beside it, which is what a judge reads.
+/// `body_json` describes the schema the frame's BODY is read by, and
+/// `expected_json` states header values the frame is compared with. Null for
+/// either asks nothing of it, and the document lacks its keys and no other. A
+/// frame that fails its check, a body that is no message of the schema and a
+/// value that differs are facts about the frame, not errors.
 ///
 /// # Errors
 ///
 /// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null `profile_json` or `out`, a null
-/// `frame` with a non-zero length, or a profile that is not UTF-8. A frame
-/// shorter than the header is a verdict, not an error.
+/// `frame` with a length, and a text that is not UTF-8.
 ///
 /// # Safety
-/// `profile_json` must be a NUL-terminated C string; `frame` must be readable
-/// for `frame_len` bytes; `out` must be a writable pointer to a `*mut c_char`.
+/// `profile_json` must be a NUL-terminated C string, `body_json` and
+/// `expected_json` must each be null or one, `frame` must point to `frame_len`
+/// readable bytes unless that is 0, and `out` must be a writable pointer to a
+/// `*mut c_char`.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_e2e_open(
     profile_json: *const c_char,
-    frame: *const u8,
-    frame_len: usize,
-    out: *mut *mut c_char,
-) -> c_int {
-    if profile_json.is_null() || out.is_null() || (frame.is_null() && frame_len != 0) {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    // SAFETY: caller contract above.
-    let Ok(profile) = (unsafe { std::ffi::CStr::from_ptr(profile_json) }).to_str() else {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    };
-    let frame: &[u8] = if frame_len == 0 {
-        &[]
-    } else {
-        // SAFETY: caller contract above; non-null was checked just now.
-        unsafe { core::slice::from_raw_parts(frame, frame_len) }
-    };
-    write_string(wz_capture::e2e_json::open_document(profile, frame), out)
-}
-
-/// A PROTECTED FRAME READ UNDER A PROFILE, WITH ITS BODY READ BY ITS SCHEMA: the
-/// [`wz_dissect_e2e_open`] document, and the body's fields as the `.proto`
-/// schema's types read them.
-///
-/// # Why this is a door
-///
-/// A consumer that opens a frame whose body is protobuf and holds the schema
-/// had two ways to read the body, and both were wrong. It could walk the bytes
-/// without the schema, which shows a `sint32` of `-3` as a varint of `5`, a
-/// `double` as hex and a packed run as a blob; or it could read the bytes with a
-/// protobuf reader of its own, a second reader of the wire format beside this
-/// library's one writer ([`wz_dissect_proto_encode`]), and the two disagree
-/// exactly where the format is unusual. This is the one typed reader, reading
-/// with the same schema reader as the writer, in the same call as the header.
-///
-/// It is a new symbol and not a key of [`wz_dissect_e2e_open`]'s input, because
-/// that door takes a profile and a frame and nothing else: the profile is one
-/// description per protocol, the schema is one per message, and a schema folded
-/// into the profile would make the profile a second thing.
-///
-/// # The body description
-///
-/// `body_json` names the schema the body is an instance of, with the keys the
-/// wrap door's `@body` member uses for it ([`wz_dissect_e2e_wrap`]):
-/// `{"files":[{"name":"pose.proto","text":"..."}],"root_file":0,
-/// "message":"pkg.Pose"}`. `root_file` may be left out (the first file), and
-/// `message` is the string a profile rule carries after `@` as its body schema.
-///
-/// # Result
-///
-/// [`WZ_DISSECT_OK`] with an `e2e_open` document (revision 2): every key the
-/// first door writes, `body_message`, and `body`, which is
-/// `{"decoded":true,"fields":[...]}` with the typed listing or
-/// `{"decoded":false,"offset":N,"field":"...","reason":"..."}` when the body is
-/// not a message of the schema. The body is read whatever the header says, over
-/// the frame less the header and never over what the length field claims. A
-/// description or a schema that is refused is a refusal of the call with
-/// `"stage":"body"`; see `wz_capture::e2e_json::open_body_document` for the
-/// order problems are found in.
-///
-/// # Errors
-///
-/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null `profile_json`, `body_json` or
-/// `out`, a null `frame` with a non-zero length, or text that is not UTF-8.
-///
-/// # Safety
-/// `profile_json` and `body_json` must be NUL-terminated C strings; `frame`
-/// must be readable for `frame_len` bytes; `out` must be a writable pointer to a
-/// `*mut c_char`.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_e2e_open_body(
-    profile_json: *const c_char,
     body_json: *const c_char,
-    frame: *const u8,
-    frame_len: usize,
-    out: *mut *mut c_char,
-) -> c_int {
-    if profile_json.is_null()
-        || body_json.is_null()
-        || out.is_null()
-        || (frame.is_null() && frame_len != 0)
-    {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    // SAFETY: caller contract above.
-    let (Ok(profile), Ok(body)) = (
-        unsafe { std::ffi::CStr::from_ptr(profile_json) }.to_str(),
-        unsafe { std::ffi::CStr::from_ptr(body_json) }.to_str(),
-    ) else {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    };
-    let frame: &[u8] = if frame_len == 0 {
-        &[]
-    } else {
-        // SAFETY: caller contract above; non-null was checked just now.
-        unsafe { core::slice::from_raw_parts(frame, frame_len) }
-    };
-    write_string(
-        wz_capture::e2e_json::open_body_document(profile, body, frame),
-        out,
-    )
-}
-
-/// (ABI 37) — A PROTECTED FRAME OPENED AND ITS HEADER COMPARED WITH THE VALUES THE
-/// CALLER EXPECTS: the [`wz_dissect_e2e_open`] document, and an `expectation`.
-///
-/// # Why it is a door
-///
-/// A frame whose CRC verifies, whose length agrees and whose counter follows can
-/// still carry the wrong Data ID: a sender that stamps `6721` where the
-/// declaration says `0x1A40` is well formed in every way the open door judges, so
-/// a consumer showing that verdict shows a frame that looks fine. The Data ID is
-/// in the opened header already (`fields`, with the parts it splits into); what it
-/// could not do was be compared, and a comparison written next to the document is
-/// a second reader of the profile beside this library's one.
-///
-/// It is a new symbol and not a key of [`wz_dissect_e2e_open`]'s input, because the
-/// profile is one description per PROTOCOL and the expected value is one per
-/// DECLARATION (per topic): folded into the profile it would make the profile a
-/// second thing, as folding a schema into it would have.
-///
-/// # The expectation
-///
-/// `expected_json` is the text the wrap door takes for its values: an object whose
-/// keys are header field names, each a number or, for a split field, an object of
-/// numbers keyed by part name (`{"ident":{"msg":6721}}`). It may state a subset of
-/// the fields and of a split field's parts. What is compared is the LOGICAL value,
-/// with the `xor` undone, the value the wrap door builds a frame from. The CRC and
-/// the length have nothing to expect: `crc_ok` and `length_matches_frame` judge
-/// them, and naming either is refused.
-///
-/// # Result
-///
-/// [`WZ_DISSECT_OK`] with an `e2e_open` document (revision 3): every key
-/// [`wz_dissect_e2e_open`] writes, and `expectation` last:
-/// `{"ok":false,"checked":2,"differences":[{"field":"ident","part":"msg",
-/// "expected":6721,"found":6720}]}`. A difference is a fact about the frame like a
-/// failed CRC, not a refusal of the call. Text that is refused is a successful
-/// DIAGNOSIS with `expected_path` or `expected_offset` naming the place.
-///
-/// # Errors
-///
-/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null `profile_json`, `expected_json` or
-/// `out`, a null `frame` with a non-zero length, or text that is not UTF-8.
-///
-/// # Safety
-/// `profile_json` and `expected_json` must be NUL-terminated C strings; `frame`
-/// must be readable for `frame_len` bytes; `out` must be a writable pointer to a
-/// `*mut c_char`.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_e2e_open_expecting(
-    profile_json: *const c_char,
     expected_json: *const c_char,
     frame: *const u8,
     frame_len: usize,
     out: *mut *mut c_char,
 ) -> c_int {
-    if profile_json.is_null()
-        || expected_json.is_null()
-        || out.is_null()
-        || (frame.is_null() && frame_len != 0)
-    {
+    if out.is_null() || (frame.is_null() && frame_len != 0) {
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     // SAFETY: caller contract above.
-    let (Ok(profile), Ok(expected)) = (
-        unsafe { std::ffi::CStr::from_ptr(profile_json) }.to_str(),
-        unsafe { std::ffi::CStr::from_ptr(expected_json) }.to_str(),
-    ) else {
+    let (Ok(Some(profile)), Ok(body), Ok(expected)) = (unsafe {
+        (
+            optional_text(profile_json),
+            optional_text(body_json),
+            optional_text(expected_json),
+        )
+    }) else {
         return WZ_DISSECT_ERR_INVALID_ARG;
     };
     let frame: &[u8] = if frame_len == 0 {
         &[]
     } else {
-        // SAFETY: caller contract above; non-null was checked just now.
+        // SAFETY: caller contract above; non-null whenever the length is not zero.
         unsafe { core::slice::from_raw_parts(frame, frame_len) }
     };
     write_string(
-        wz_capture::e2e_json::open_expecting_document(profile, expected, frame),
+        wz_capture::e2e_json::open_document(profile, body, expected, frame),
         out,
     )
 }
@@ -3335,7 +1938,7 @@ pub unsafe extern "C" fn wz_dissect_e2e_open_expecting(
 /// Exhaustive over the library's own vocabulary and not over the integers: a
 /// framing added to `Framing` stops this compiling until it has a constant, and
 /// an integer no constant names is the caller's bug.
-fn framing_from_abi(framing: c_int) -> Option<wz_session_core::transport_compose::Framing> {
+fn framing_from_abi(framing: u8) -> Option<wz_session_core::transport_compose::Framing> {
     use wz_session_core::transport_compose::Framing;
     Framing::ALL.into_iter().find(|f| {
         framing
@@ -3393,7 +1996,7 @@ fn framing_from_abi(framing: c_int) -> Option<wz_session_core::transport_compose
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_transport_build(
     description_json: *const c_char,
-    framing: c_int,
+    framing: u8,
     out: *mut *mut c_char,
 ) -> c_int {
     if description_json.is_null() || out.is_null() {
@@ -3444,6 +2047,12 @@ pub unsafe extern "C" fn wz_dissect_transport_build(
 ///   `sn_res_frame_sn` reads as), or null when the caller does not know it. Named,
 ///   the sequence-number rows carry `ring_max` and `ring_max_width`; null, they
 ///   carry `null`, and nothing else in the document changes.
+/// * `profile_json` -- an end-to-end profile, the text [`wz_dissect_e2e_wrap`] and
+///   [`wz_dissect_e2e_open`] take, or null. With one, each message of a Frame
+///   whose payload is inline bytes at least as long as the profile's header has
+///   the rows of its protected frame, `carried[i].e2e`, after the transport rows:
+///   a CRC, a length and a counter lie at a place that moves with each message's
+///   key, extensions and encoding, so a fixed bit position cannot name them.
 ///
 /// # Result
 ///
@@ -3455,25 +2064,27 @@ pub unsafe extern "C" fn wz_dissect_transport_build(
 /// and ids the transport space does not name), a stream prefix that does not
 /// announce exactly the bytes behind it, bytes after a message that has no tail,
 /// a Z flag with no extension after it, and a VLE that is not the shortest
-/// encoding of its value. See `wz_dissect.h` for each.
+/// encoding of its value; and a profile that does not read, at its place
+/// (`profile_path` or `profile_offset`). See `wz_dissect.h` for each.
 ///
 /// # Errors
 ///
 /// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null `out`, a null `bytes` with a non-zero
-/// `len`, a `framing` no constant names, or a `sn_resolution` that is not null,
-/// UTF-8 and one of the four words: the caller's own bug and not bytes a link
-/// delivered.
+/// `len`, a `framing` no constant names, a `sn_resolution` that is not null and
+/// not one of the four words, or a text that is not UTF-8: the caller's own bug
+/// and not bytes a link delivered.
 ///
 /// # Safety
 /// `bytes` must be readable for `len` bytes (or null when `len` is 0),
-/// `sn_resolution` null or a NUL-terminated C string, and `out` a writable
+/// `sn_resolution` and `profile_json` each null or a NUL-terminated C string, and `out` a writable
 /// pointer to a `*mut c_char`.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_transport_layout(
     bytes: *const u8,
     len: usize,
-    framing: c_int,
+    framing: u8,
     sn_resolution: *const c_char,
+    profile_json: *const c_char,
     out: *mut *mut c_char,
 ) -> c_int {
     if out.is_null() || (bytes.is_null() && len != 0) {
@@ -3482,273 +2093,31 @@ pub unsafe extern "C" fn wz_dissect_transport_layout(
     let Some(framing) = framing_from_abi(framing) else {
         return WZ_DISSECT_ERR_INVALID_ARG;
     };
-    let ring_max = if sn_resolution.is_null() {
-        None
-    } else {
-        // SAFETY: caller contract above; non-null was checked just now.
-        let Ok(word) = (unsafe { std::ffi::CStr::from_ptr(sn_resolution) }).to_str() else {
-            return WZ_DISSECT_ERR_INVALID_ARG;
-        };
-        match wz_capture::transport_layout_json::ring_max_of(word) {
-            Some(ring) => Some(ring),
-            None => return WZ_DISSECT_ERR_INVALID_ARG,
-        }
+    // SAFETY: caller contract above.
+    let (Ok(resolution), Ok(profile)) =
+        (unsafe { (optional_text(sn_resolution), optional_text(profile_json)) })
+    else {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    };
+    let ring_max = match resolution.map(wz_capture::transport_layout_json::ring_max_of) {
+        None => None,
+        Some(Some(ring)) => Some(ring),
+        Some(None) => return WZ_DISSECT_ERR_INVALID_ARG,
     };
     let unit: &[u8] = if len == 0 {
         &[]
     } else {
-        // SAFETY: caller contract above; non-null was checked just now.
+        // SAFETY: caller contract above; non-null whenever `len` is non-zero.
         unsafe { core::slice::from_raw_parts(bytes, len) }
     };
     write_string(
-        wz_capture::transport_layout_json::layout_document(unit, framing, ring_max),
+        wz_capture::transport_layout_json::layout_document(unit, framing, ring_max, profile),
         out,
     )
 }
 
-/// (ABI 56) THE SAME REPORT, AND THE PROTECTED FRAMES A FRAME'S MESSAGES CARRY:
-/// [`wz_dissect_transport_layout`]'s document for the unit, with the rows of the
-/// end-to-end header each carried message's payload holds under a profile.
-///
-/// # Why this is a door
-///
-/// A program that mutates a captured frame picks the bytes by a row of the
-/// report, and the report stopped at the transport message: a Frame's network
-/// messages were one row, `payload`. A protected frame's CRC, length and counter
-/// lie inside it at a place that moves with each message's key, extensions and
-/// encoding, so a fixed bit position cannot name them, and computing the place
-/// is a second reader of the network message and of the profile. This door
-/// reports them as rows of the same report
-/// (`wz_capture::transport_layout::e2e_frame_rows`), read by the walker and the
-/// profile reader every other door uses.
-///
-/// # Arguments
-///
-/// `bytes`, `len`, `framing` and `sn_resolution` are
-/// [`wz_dissect_transport_layout`]'s, with its errors. `profile_json` is a
-/// profile, the text [`wz_dissect_e2e_wrap`] and [`wz_dissect_e2e_open`] take.
-///
-/// # Result
-///
-/// [`WZ_DISSECT_OK`] with a `transport_layout` document: every row
-/// [`wz_dissect_transport_layout`] writes for the unit, then for each message of
-/// a Frame whose payload is inline bytes at least as long as the profile's
-/// header, `carried[i].e2e`, one row per header field and
-/// `carried[i].e2e.@payload`. A profile that does not read is a refusal naming
-/// its place (`profile_path` or `profile_offset`). See `wz_dissect.h`.
-///
-/// # Errors
-///
-/// [`WZ_DISSECT_ERR_INVALID_ARG`] for what [`wz_dissect_transport_layout`]
-/// refuses, and for a null or non-UTF-8 `profile_json`.
-///
-/// # Safety
-/// As [`wz_dissect_transport_layout`], and `profile_json` a NUL-terminated C
-/// string.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_transport_layout_e2e(
-    bytes: *const u8,
-    len: usize,
-    framing: c_int,
-    sn_resolution: *const c_char,
-    profile_json: *const c_char,
-    out: *mut *mut c_char,
-) -> c_int {
-    if out.is_null() || profile_json.is_null() || (bytes.is_null() && len != 0) {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    let Some(framing) = framing_from_abi(framing) else {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    };
-    let ring_max = if sn_resolution.is_null() {
-        None
-    } else {
-        // SAFETY: caller contract above; non-null was checked just now.
-        let Ok(word) = (unsafe { std::ffi::CStr::from_ptr(sn_resolution) }).to_str() else {
-            return WZ_DISSECT_ERR_INVALID_ARG;
-        };
-        match wz_capture::transport_layout_json::ring_max_of(word) {
-            Some(ring) => Some(ring),
-            None => return WZ_DISSECT_ERR_INVALID_ARG,
-        }
-    };
-    // SAFETY: caller contract above; non-null was checked at the top.
-    let Ok(profile) = (unsafe { std::ffi::CStr::from_ptr(profile_json) }).to_str() else {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    };
-    let unit: &[u8] = if len == 0 {
-        &[]
-    } else {
-        // SAFETY: caller contract above; non-null was checked at the top.
-        unsafe { core::slice::from_raw_parts(bytes, len) }
-    };
-    write_string(
-        wz_capture::transport_layout_json::layout_document_under(unit, framing, ring_max, profile),
-        out,
-    )
-}
-
-/// R311y854 — the census NARROWED by a selector, wz's own filter language.
-///
-/// `selector` is a NUL-terminated expression in the dialect
-/// `wz-analyze --select` takes: terms are `field op value` (`key == demo/**`,
-/// `kind == query`, `bytes > 100`, `delay >= 10`, …) joined with
-/// `and` / `or` / `not` and parentheses. An EMPTY selector selects everything,
-/// which makes this call equivalent to [`wz_dissect_pcap_census`] rather than
-/// a way to get nothing.
-///
-/// # Three planes narrow and one does not
-///
-/// The keyexpr, query and payload planes take the selector. The NODE plane is
-/// built whole, because a node is not a record the selector's terms describe —
-/// the same choice the command line makes. Every plane carries
-/// `narrowed_by_selector` so a consumer reads that off the document instead of
-/// inferring it from surviving rows, which is the one way to get this wrong.
-///
-/// Each narrowed plane also carries `selection`: matched, rejected, and
-/// UNDECIDED. The third is why this returns counts rather than only rows — a
-/// keyexpr whose declaration went past before the tap started cannot be judged,
-/// and a consumer that could not see it would read a short total as a whole
-/// one.
-///
-/// # A bad selector is its OWN error code
-///
-/// [`WZ_DISSECT_ERR_SELECTOR`], not [`WZ_DISSECT_ERR_INVALID_ARG`]: a caller
-/// passing a null pointer has a bug, and a selector is text a person typed. The
-/// two want different treatment in a UI, and a single code cannot ask for it.
-/// No string is handed back on any error, so the position comes from
-/// [`wz_dissect_selector_diagnose`] — a separate call precisely so the memory
-/// rule stays "OK means a string, an error means none" without an exception a
-/// consumer has to remember.
-///
-/// # Safety
-/// `bytes` must point to at least `len` readable bytes, `selector` must be a
-/// NUL-terminated C string, and `out` must be a writable pointer to a
-/// `*mut c_char`. None may be null.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_pcap_census_where(
-    bytes: *const u8,
-    len: usize,
-    selector: *const c_char,
-    out: *mut *mut c_char,
-) -> c_int {
-    if bytes.is_null() || selector.is_null() || out.is_null() {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    // SAFETY: caller contract above.
-    let expr = match unsafe { std::ffi::CStr::from_ptr(selector) }.to_str() {
-        Ok(s) => s,
-        // Not a selector error: the bytes are not text at all, so there is
-        // nothing for the diagnostic call to point at either.
-        Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
-    };
-    let filter = match wz_capture::filter::Filter::parse(expr) {
-        Ok(f) => f,
-        Err(_) => return WZ_DISSECT_ERR_SELECTOR,
-    };
-    // SAFETY: caller contract above.
-    let input = unsafe { core::slice::from_raw_parts(bytes, len) };
-    let dissection = match Dissection::from_capture(input) {
-        Ok(d) => decrypted(d, input, None),
-        Err(_) => return WZ_DISSECT_ERR_BAD_CAPTURE,
-    };
-    write_string(
-        wz_capture::census_json::census_json_where(&dissection, &filter),
-        out,
-    )
-}
-
-/// R311y887 — the CENSUS with both axes as ARGUMENTS, which is the answer to
-/// the shape question R311y885 left open rather than one more twin.
-///
-/// # The doubling this stops
-///
-/// Boundedness is orthogonal to every other thing a read door varies. R311y748
-/// gave the summary a `_bounded` twin and R311y885 gave the census one, and the
-/// residue that round recorded was that the next document needing a bound would
-/// take the door count to eight, then sixteen: a twin per document times a twin
-/// per selector. The combination this call adds — a NARROWED census under a
-/// ceiling — was the pair that would have been added next, and adding it as a
-/// twin would have settled the pattern by repeating it.
-///
-/// So the preset is a PARAMETER. Not the limits struct the sibling doors'
-/// docs refuse — [`WZ_DISSECT_LIMITS_NONE`] and [`WZ_DISSECT_LIMITS_LIVE_TAP`]
-/// are small integers, so a preset added later is a new VALUE and not a new
-/// field, and nothing about the boundary's layout moves. An unknown value is
-/// [`WZ_DISSECT_ERR_INVALID_ARG`] and never a silent fallback to unbounded,
-/// which is the one way a caller could believe it had asked for a ceiling and
-/// not have one.
-///
-/// # It subsumes the three census doors and replaces none of them
-///
-/// An EMPTY selector selects everything, so `("", NONE)` is
-/// [`wz_dissect_pcap_census`], `("", LIVE_TAP)` is
-/// [`wz_dissect_pcap_census_bounded`] and `(expr, NONE)` is
-/// [`wz_dissect_pcap_census_where`]. Those three stay exported: a symbol this
-/// ABI has published is a symbol a consumer links, and the memory rule says
-/// nothing about symbols going away because they never do. What changes is
-/// that the FOURTH combination did not need a fourth name, and the fifth will
-/// not need a fifth.
-///
-/// # Never silent about what the ceiling cost
-///
-/// The census document carries `dropped_by_limits` (R311y885), from the same
-/// emitter the summary's health group uses, so a plane made short by an evicted
-/// flow is read as short-and-why rather than as a quiet network. That property
-/// is a RULE across the bounded doors now, not three separate habits, and
-/// `scripts/lib/bounded_output_parity.py` is what holds it.
-///
-/// # Safety
-/// `bytes` must point to at least `len` readable bytes, `selector` must be a
-/// NUL-terminated C string, and `out` must be a writable pointer to a
-/// `*mut c_char`. None may be null.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_pcap_census_where_limited(
-    bytes: *const u8,
-    len: usize,
-    selector: *const c_char,
-    limits: c_int,
-    out: *mut *mut c_char,
-) -> c_int {
-    if bytes.is_null() || selector.is_null() || out.is_null() {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    let preset = match limits {
-        WZ_DISSECT_LIMITS_NONE => wz_capture::DissectionLimits::default(),
-        WZ_DISSECT_LIMITS_LIVE_TAP => wz_capture::DissectionLimits::for_live_tap(),
-        // Refused rather than defaulted. A caller that asked for a preset this
-        // build does not have wants to know, and the failure mode of the other
-        // choice is a consumer that believes its memory is bounded.
-        _ => return WZ_DISSECT_ERR_INVALID_ARG,
-    };
-    // SAFETY: caller contract above.
-    let expr = match unsafe { std::ffi::CStr::from_ptr(selector) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
-    };
-    let filter = match wz_capture::filter::Filter::parse(expr) {
-        Ok(f) => f,
-        Err(_) => return WZ_DISSECT_ERR_SELECTOR,
-    };
-    // SAFETY: caller contract above.
-    let input = unsafe { core::slice::from_raw_parts(bytes, len) };
-    // ONE constructor for both presets: `DissectionLimits::default()` is every
-    // field `None`, so the unbounded arm is the bounded call with no ceilings
-    // rather than a second code path that could drift from it.
-    let dissection = match Dissection::from_capture_bounded(input, preset) {
-        Ok(d) => decrypted(d, input, None),
-        Err(_) => return WZ_DISSECT_ERR_BAD_CAPTURE,
-    };
-    write_string(
-        wz_capture::census_json::census_json_where(&dissection, &filter),
-        out,
-    )
-}
-
-/// (ABI 33) — THE CAPTURE READ AS SESSIONS: one row per zenoh session, in the
-/// cells a sessions editor shows.
-///
-/// # What was missing
+/// THE CAPTURE READ AS SESSIONS: one row per zenoh session, in the cells a
+/// sessions editor shows.
 ///
 /// Every other document is keyed by a flow or by a node. A session is the unit a
 /// person asks about, and getting one meant joining the census to the field
@@ -3772,8 +2141,7 @@ pub unsafe extern "C" fn wz_dissect_pcap_census_where_limited(
 ///
 /// # `limits`, and no selector
 ///
-/// The preset is a parameter, as for [`wz_dissect_pcap_census_where_limited`] and
-/// for its reason; an unknown value is [`WZ_DISSECT_ERR_INVALID_ARG`] and never a
+/// An unknown preset is [`WZ_DISSECT_ERR_INVALID_ARG`] and never a
 /// silent fall back to unbounded. There is no selector: a table whose totals
 /// moved with one would state a count of what was selected as if it were what
 /// happened. The handle's twin is [`wz_dissect_live_session_table`].
@@ -3786,71 +2154,21 @@ pub unsafe extern "C" fn wz_dissect_pcap_census_where_limited(
 /// no string; this door follows the refusal-as-a-value convention the
 /// diagnosing doors share, at the consumer's request.
 ///
+/// # The key log
+///
+/// `keylog` is the bytes of an NSS key log, or null with a `keylog_len` of 0 for
+/// none. The TLS and QUIC flows its keys reach, and those the capture carries
+/// itself, are decrypted before the rows are made.
+///
 /// # Safety
-/// `bytes` must point to at least `len` readable bytes and `out` must be a
-/// writable pointer to a `*mut c_char`. Neither may be null.
+/// `bytes` must point to `len` readable bytes, `keylog` to `keylog_len` readable
+/// bytes unless it is null, and `out` must be a writable pointer to a
+/// `*mut c_char`.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_pcap_session_table(
     bytes: *const u8,
     len: usize,
-    limits: c_int,
-    out: *mut *mut c_char,
-) -> c_int {
-    if bytes.is_null() || out.is_null() {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    // Refused rather than defaulted, as in the census door: a caller that asked
-    // for a ceiling this build does not have must not be handed none.
-    let Some(preset) = preset_limits(limits) else {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    };
-    // SAFETY: caller contract above.
-    let input = unsafe { core::slice::from_raw_parts(bytes, len) };
-    write_string(session_table_of(input, preset, None), out)
-}
-
-/// [`wz_dissect_pcap_session_table`] with a key log beside the capture: the
-/// session table after the decryption pass has opened every TLS and QUIC flow
-/// the keys reach.
-///
-/// # One argument, and the existing door's signature untouched
-///
-/// `keylog` is the BYTES of an NSS key log (the text an `SSLKEYLOGFILE`
-/// holds), `keylog_len` long; a null `keylog` is no key log. The keys a pcapng
-/// carries in its Decryption Secrets Blocks are read by every door with or
-/// without this one, so a null `keylog` answers what
-/// [`wz_dissect_pcap_session_table`] answers, byte for byte, and that door is
-/// this one's older shape.
-///
-/// # What a key changes in the document
-///
-/// A TLS flow every kept record of which opened reads `decrypted_tls`, a QUIC
-/// flow from which a stream or a datagram was recovered reads `decrypted_quic`,
-/// and both state the session inside them. A flow the keys do not reach stays
-/// `encrypted_unreadable`; its unstated cells give `no_matching_key` where no
-/// key named its connection (session_table revision 12), and `encrypted`
-/// otherwise: no key material at all, no ClientHello to match one by, or a
-/// record that did not open under the keys that matched.
-///
-/// Each flow's `decryption` cell names which of those it was, and for a flow
-/// the keys opened its `key_source` says whether its secrets came from this
-/// key log, the capture's own Decryption Secrets Blocks, or both
-/// (session_table revision 13).
-///
-/// # The keys go nowhere
-///
-/// They are parsed in this call and dropped with it. No document, refusal or
-/// error code carries a byte of them.
-///
-/// # Safety
-/// `bytes` must point to at least `len` readable bytes, `keylog` must be null
-/// or point to at least `keylog_len` readable bytes, and `out` must be a
-/// writable pointer to a `*mut c_char`. `bytes` and `out` may not be null.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_pcap_session_table_keyed(
-    bytes: *const u8,
-    len: usize,
-    limits: c_int,
+    limits: u8,
     keylog: *const u8,
     keylog_len: usize,
     out: *mut *mut c_char,
@@ -3883,7 +2201,7 @@ fn session_table_of(
     }
 }
 
-/// (ABI 72) — THE TRANSFERS OF A CAPTURE that `declarations` describes, as
+/// THE TRANSFERS OF A CAPTURE that `declarations` describes, as
 /// the `transfers` document: one row each, from its first message to its last.
 ///
 /// A transfer is a message an application moves over several samples and, for
@@ -3894,39 +2212,36 @@ fn session_table_of(
 /// and how it ended.
 ///
 /// `limits` and `keylog` are those of
-/// [`wz_dissect_pcap_session_table_keyed`]. A declaration text that does not
+/// [`wz_dissect_pcap_session_table`]. A declaration text that does not
 /// install is [`WZ_DISSECT_ERR_DECLARATION`] and a capture that does not read
 /// [`WZ_DISSECT_ERR_BAD_CAPTURE`], as the field doors answer them. A text that
 /// describes no transfer gives a document with no row.
 ///
 /// # Safety
-/// `bytes` must point to at least `len` readable bytes, `declarations` to a
-/// NUL-terminated string, `keylog` must be null or point to at least
+/// `bytes` must point to at least `len` readable bytes, `declarations` must be
+/// null or a NUL-terminated string, `keylog` must be null or point to at least
 /// `keylog_len` readable bytes, and `out` must be a writable pointer to a
-/// `*mut c_char`. Only `keylog` may be null.
+/// `*mut c_char`.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_pcap_transfers(
     bytes: *const u8,
     len: usize,
     declarations: *const c_char,
-    limits: c_int,
+    limits: u8,
     keylog: *const u8,
     keylog_len: usize,
     out: *mut *mut c_char,
 ) -> c_int {
-    if bytes.is_null()
-        || declarations.is_null()
-        || out.is_null()
-        || (keylog.is_null() && keylog_len != 0)
-    {
+    if bytes.is_null() || out.is_null() || (keylog.is_null() && keylog_len != 0) {
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     let Some(preset) = preset_limits(limits) else {
         return WZ_DISSECT_ERR_INVALID_ARG;
     };
     // SAFETY: caller contract above.
-    let Ok(text) = unsafe { std::ffi::CStr::from_ptr(declarations) }.to_str() else {
-        return WZ_DISSECT_ERR_INVALID_ARG;
+    let text = match unsafe { text_or_none_given(declarations) } {
+        Ok(text) => text,
+        Err(rc) => return rc,
     };
     let mut map = wz_capture::payload::formats::FormatMap::new();
     if map.declare_all(text).is_err() {
@@ -3992,149 +2307,47 @@ pub unsafe extern "C" fn wz_dissect_selector_diagnose(
     write_string(wz_capture::filter::diagnose_json(expr), out)
 }
 
-/// ABI 35 -- resolve a selector's `node` terms to the zids a caller's table
-/// gives them, and hand back the selector to pass on.
+/// Bind a selector to what a program knows and a capture does not: the names it
+/// gives its nodes, and the zone its clock shows. The verdict carries the
+/// selector every other function takes ([`wz_capture::filter::bind_json`]).
 ///
-/// A `node == "front camera"` term names a node the way the application's own
-/// list does, and a record carries only the zid its sender announced. The
-/// table is the application's (only it knows what it calls a node), so it
-/// crosses as text: one JSON object of node name to that node's zid, in zenoh's
-/// spelling. The document is `selector_bind`: `{"ok":true,"selector":"…"}` with
-/// every `node` term replaced by the `zid` term its name stands for, or a typed
-/// refusal (`refusal`: `table`, `selector`, `unknown_node`, `ambiguous_node`)
-/// with the byte span of the term it is about. Every other door refuses a
-/// selector that still holds a `node` term, as one that does not compile, so a
-/// name that was never resolved is never read as a miss.
+/// `names_json` is the table of node names, null for none. `tz` is a POSIX TZ
+/// rule (`CET-1CEST,M3.5.0,M10.5.0/3`, or `<+0530>-5:30` for one offset) written
+/// onto every `time` value the selector gives no offset; null writes nothing, and
+/// such a value is read in UTC.
 ///
-/// A refusal is a successful DIAGNOSIS and not an error, exactly as for
-/// [`wz_dissect_selector_diagnose`], which is why the memory rule is untouched:
-/// OK means a string you own, an error means none. A null `names_json` is a
-/// table with no names.
+/// # Errors
+///
+/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null `selector` or `out` and a text that
+/// is not UTF-8. A selector, a table or a rule that does not read is a verdict.
 ///
 /// # Safety
-/// `selector` must be a NUL-terminated C string, `names_json` null or one, and
-/// `out` a writable pointer to a `*mut c_char`. `selector` and `out` may not be
-/// null.
+/// `selector` must be a NUL-terminated C string, `names_json` and `tz` must each
+/// be null or one, and `out` must be a writable pointer to a `*mut c_char`.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_selector_bind(
-    selector: *const c_char,
-    names_json: *const c_char,
-    out: *mut *mut c_char,
-) -> c_int {
-    if selector.is_null() || out.is_null() {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    // SAFETY: caller contract above.
-    let expr = match unsafe { std::ffi::CStr::from_ptr(selector) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
-    };
-    let names = if names_json.is_null() {
-        None
-    } else {
-        // SAFETY: caller contract above.
-        match unsafe { std::ffi::CStr::from_ptr(names_json) }.to_str() {
-            Ok(s) => Some(s),
-            Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
-        }
-    };
-    write_string(wz_capture::filter::bind_json(expr, names), out)
-}
-
-/// ABI 60 -- [`wz_dissect_selector_bind`], with the offset from UTC the caller
-/// shows times in written onto every `time` literal of the selector that has
-/// none.
-///
-/// A `time` literal with no offset is read in UTC by every door, because which
-/// zone a reader's clock shows is not a fact a capture carries. The document is
-/// the binder's own, `selector_bind`, written by
-/// `wz_capture::filter::bind_json_in_zone`: the bound selector with the offset
-/// after each such literal, or the same refusals at the same positions.
-/// `utc_offset_minutes` is minutes east of UTC; past 23:59 either way it is
-/// `WZ_DISSECT_ERR_INVALID_ARG` and no string, as a null `selector` or `out`
-/// is.
-///
-/// # Safety
-/// As for [`wz_dissect_selector_bind`]: `selector` must be a NUL-terminated C
-/// string, `names_json` null or one, and `out` a writable pointer to a
-/// `*mut c_char`. `selector` and `out` may not be null.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_selector_bind_in_zone(
-    selector: *const c_char,
-    names_json: *const c_char,
-    utc_offset_minutes: c_int,
-    out: *mut *mut c_char,
-) -> c_int {
-    if selector.is_null() || out.is_null() {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    // SAFETY: caller contract above.
-    let expr = match unsafe { std::ffi::CStr::from_ptr(selector) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
-    };
-    let names = if names_json.is_null() {
-        None
-    } else {
-        // SAFETY: caller contract above.
-        match unsafe { std::ffi::CStr::from_ptr(names_json) }.to_str() {
-            Ok(s) => Some(s),
-            Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
-        }
-    };
-    match wz_capture::filter::bind_json_in_zone(expr, names, utc_offset_minutes) {
-        Some(document) => write_string(document, out),
-        None => WZ_DISSECT_ERR_INVALID_ARG,
-    }
-}
-
-/// ABI 65 -- [`wz_dissect_selector_bind`], with every `time` literal of the
-/// selector that has no offset zoned by a POSIX TZ rule, a zone whose clock
-/// goes forward and back (`CET-1CEST,M3.5.0,M10.5.0/3`).
-///
-/// The sibling of [`wz_dissect_selector_bind_in_zone`] for a zone one offset
-/// cannot state. A date gains the offset the rule puts in force at that local
-/// time; a clock time, whose day is the capture's, gains the rule in brackets
-/// and each door reads it on that day. The document is `selector_bind`,
-/// written by `wz_capture::filter::bind_json_in_tz`: a rule that does not read
-/// is the refusal `zone`, and a date its clock skips or shows twice is
-/// `skipped_time` or `repeated_time` with the date's span in the text passed,
-/// so a malformed rule is a verdict and not an error code, as a malformed
-/// `names_json` is.
-///
-/// # Safety
-/// As for [`wz_dissect_selector_bind`], and `tz` must be a NUL-terminated C
-/// string. `selector`, `tz` and `out` may not be null.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_selector_bind_in_tz(
     selector: *const c_char,
     names_json: *const c_char,
     tz: *const c_char,
     out: *mut *mut c_char,
 ) -> c_int {
-    if selector.is_null() || tz.is_null() || out.is_null() {
+    if out.is_null() {
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     // SAFETY: caller contract above.
-    let (Ok(expr), Ok(rule)) = (
-        unsafe { std::ffi::CStr::from_ptr(selector) }.to_str(),
-        unsafe { std::ffi::CStr::from_ptr(tz) }.to_str(),
-    ) else {
+    let (Ok(Some(selector)), Ok(names), Ok(tz)) = (unsafe {
+        (
+            optional_text(selector),
+            optional_text(names_json),
+            optional_text(tz),
+        )
+    }) else {
         return WZ_DISSECT_ERR_INVALID_ARG;
     };
-    let names = if names_json.is_null() {
-        None
-    } else {
-        // SAFETY: caller contract above.
-        match unsafe { std::ffi::CStr::from_ptr(names_json) }.to_str() {
-            Ok(s) => Some(s),
-            Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
-        }
-    };
-    write_string(wz_capture::filter::bind_json_in_tz(expr, names, rule), out)
+    write_string(wz_capture::filter::bind_json(selector, names, tz), out)
 }
 
-/// ABI 52 -- the selector a field document's node offers.
+/// The selector a field document's node offers.
 ///
 /// `node` is one field object of a field document (revision 56 or later, which
 /// carry `selector_path`), as the caller read it; `verb` is
@@ -4152,7 +2365,7 @@ pub unsafe extern "C" fn wz_dissect_selector_bind_in_tz(
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_selector_term(
     node: *const c_char,
-    verb: c_int,
+    verb: u8,
     selector: *const c_char,
     out: *mut *mut c_char,
 ) -> c_int {
@@ -4178,7 +2391,7 @@ pub unsafe extern "C" fn wz_dissect_selector_term(
     write_string(wz_capture::selector_term::term_json(node, verb, typed), out)
 }
 
-/// ABI 44 -- every field a selector can name, the operators each admits and,
+/// Every field a selector can name, the operators each admits and,
 /// where its values are a closed set, the words.
 ///
 /// The document is `selector_fields` (`wz_capture::filter::selector_fields_json`):
@@ -4202,256 +2415,23 @@ pub unsafe extern "C" fn wz_dissect_selector_fields(out: *mut *mut c_char) -> c_
     write_string(wz_capture::filter::selector_fields_json(), out)
 }
 
-// ── R2102 (ABI 11, open-debt item 524) — THE LIVE DOOR ──────────────────────
+// ── THE LIVE DOOR ──────────────────────
 //
 // Four symbols and a getter. Everything above this line takes a whole capture
 // and hands back a document; this takes a link, one packet at a time, and hands
 // back records. See the crate doc for the memory-rule revision it required and
 // `live`'s module doc for why the records are binary.
 
-/// R2102 (open-debt item 524) — open a dissection that OUTLIVES THIS CALL.
-///
-/// # The memory rule this revises, said out loud
-///
-/// `wz_dissect.h` has said since R311y586 that "no handle outlives the call
-/// that made it". This is the exception, and it is the whole reason the ABI
-/// revision moves: a live tap is a dissection kept alive between packets, and a
-/// door that could not keep one would be re-reading the whole link on every
-/// call. The rest of the rule is untouched — no callbacks run, and the records
-/// go into a buffer the CALLER owns (see [`wz_dissect_live_drain`]), so the
-/// only thing this adds to what crosses the boundary is one opaque pointer.
-///
-/// The handle is NOT thread-safe. One thread at a time; a consumer with several
-/// taps opens a handle per tap, which is cheaper than the lock the alternative
-/// would need.
-///
-/// # The preset argument
-///
-/// [`WZ_DISSECT_LIMITS_LIVE_TAP`] is what a link deserves and
-/// [`WZ_DISSECT_LIMITS_NONE`] is accepted for the caller who is replaying a
-/// bounded amount of traffic and wants nothing discarded. An unknown value is
-/// [`WZ_DISSECT_ERR_INVALID_ARG`] and never a quiet fall back to unbounded — on
-/// a door whose input does not end, a caller that believes it asked for a
-/// ceiling must not be given none.
-///
-/// # Safety
-/// `out` must be a writable pointer to a `*mut wz_dissect_live` and must not be
-/// null. On success it receives a handle to be released exactly once with
-/// [`wz_dissect_live_close`].
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_live_open(
-    limits: c_int,
-    out: *mut *mut live::LiveDissection,
-) -> c_int {
-    if out.is_null() {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    let Some(preset) = preset_limits(limits) else {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    };
-    let handle = Box::new(live::LiveDissection::new(preset));
-    // SAFETY: null-checked above.
-    unsafe { *out = Box::into_raw(handle) };
-    WZ_DISSECT_OK
-}
-
-/// (ABI 43) — open a live handle under the live-tap preset with the two ceilings
-/// on DECODED MESSAGES set by the caller: how many one flow keeps, and how many the
-/// handle keeps in all.
-///
-/// # Why the numbers cross as arguments when the preset does not
-///
-/// A preset is a closed enumeration so that no limits struct crosses the boundary
-/// and freezes today's axes into the ABI. These two are the exception because a
-/// caller can only choose them: how many rows a viewer's list holds is the
-/// viewer's, and a ceiling that is not the list's limit either trims rows the list
-/// still shows or holds rows the list has dropped.
-///
-/// # What each bounds, said exactly
-///
-/// `frames_per_flow` is the most decoded messages ONE flow keeps: a stream flow's
-/// messages, a datagram flow's cleartext, scouting and recovered RFC 9221
-/// messages together, and each recovered QUIC stream on its own. Memory is bounded
-/// by the number of flows (at most `max_flows_per_table` in each table) times it.
-///
-/// `frames_total` is the most decoded messages the handle keeps IN ALL: over every
-/// stream flow's messages and every datagram flow's cleartext, scouting and RFC 9221
-/// messages, the OLDEST in the capture going first whichever flow holds them. A
-/// recovered QUIC stream is not counted (its messages are offset in stream bytes,
-/// which has no order across streams) and the serial line is bounded by neither.
-/// With `frames_total` equal to a list's row limit the handle holds what the list
-/// holds, and the trim the list makes and the trim the handle makes take the same
-/// rows.
-///
-/// The two apply together and a message goes when either says so. `0` for either
-/// leaves the preset's own figure (10 000 per flow, 100 000 in all). Every other
-/// axis is the live-tap preset's. A value too large for the platform's `size_t` is
-/// [`WZ_DISSECT_ERR_INVALID_ARG`], never a quiet clamp.
-///
-/// # Safety
-/// `out` must be a writable pointer to a `*mut wz_dissect_live` and must not be
-/// null. On success it receives a handle to be released exactly once with
-/// [`wz_dissect_live_close`].
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_live_open_bounded(
-    frames_per_flow: u64,
-    frames_total: u64,
-    out: *mut *mut live::LiveDissection,
-) -> c_int {
-    if out.is_null() {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    let mut limits = wz_capture::DissectionLimits::for_live_tap();
-    if frames_per_flow != 0 {
-        let Ok(n) = usize::try_from(frames_per_flow) else {
-            return WZ_DISSECT_ERR_INVALID_ARG;
-        };
-        limits.frames_per_flow = Some(n);
-    }
-    if frames_total != 0 {
-        let Ok(n) = usize::try_from(frames_total) else {
-            return WZ_DISSECT_ERR_INVALID_ARG;
-        };
-        limits.frames_total = Some(n);
-    }
-    let handle = Box::new(live::LiveDissection::new(limits));
-    // SAFETY: null-checked above.
-    unsafe { *out = Box::into_raw(handle) };
-    WZ_DISSECT_OK
-}
-
-/// (ABI 61) — what [`wz_dissect_live_open_with`] opens a handle under: a
-/// preset, the ceilings a caller chooses over it, and the link types read as
-/// raw zenoh serial bytes.
-///
-/// Laid out as `wz_dissect_live_options` in `wz_dissect.h`. A SIZED struct:
-/// the caller writes `size` as the size of the struct it was compiled
-/// against, so a later revision appends fields and a caller compiled before
-/// them is read as having left them zero. That is what lets the caller-chosen
-/// axes cross as fields without freezing `DissectionLimits` into the ABI: a
-/// field is added only for an axis a caller is the one to choose, and the
-/// preset still carries every other.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct WzDissectLiveOptions {
-    /// The size of the struct the caller was compiled against, in bytes.
-    pub size: usize,
-    /// A `WZ_DISSECT_LIMITS_*` preset, which the fields below adjust.
-    pub limits: c_int,
-    /// How many link types [`Self::serial_link_types`] points at.
-    pub serial_link_type_count: c_uint,
-    /// The pcap link types whose packets are raw zenoh serial bytes, or null
-    /// when [`Self::serial_link_type_count`] is zero.
-    pub serial_link_types: *const c_uint,
-    /// As [`wz_dissect_live_open_bounded`]'s argument: `0` keeps the preset's.
-    pub frames_per_flow: u64,
-    /// As [`wz_dissect_live_open_bounded`]'s argument: `0` keeps the preset's.
-    pub frames_total: u64,
-    /// (ABI 62) The reassembled bytes each direction of each TCP flow keeps:
-    /// `0` keeps the preset's.
-    pub stream_bytes_per_direction: u64,
-    /// (ABI 62) How long a fragment chain may stay open, in milliseconds of the
-    /// capture's own clock from its first fragment: `0` keeps the preset's.
-    pub reassembly_window_ms: u64,
-    /// (ABI 64) The bytes one fragment chain may join into a message: `0` keeps
-    /// the preset's, which is 65,536 under either preset.
-    pub chain_bytes: u64,
-    /// (ABI 67) The reassembled bytes every TCP flow keeps together, both
-    /// directions of each: `0` keeps the preset's, none under
-    /// `WZ_DISSECT_LIMITS_NONE`.
-    pub stream_bytes_total: u64,
-}
-
-impl WzDissectLiveOptions {
-    /// Every field zero: what a field past the size a caller wrote reads as.
-    const ZERO: Self = Self {
-        size: 0,
-        limits: 0,
-        serial_link_type_count: 0,
-        serial_link_types: core::ptr::null(),
-        frames_per_flow: 0,
-        frames_total: 0,
-        stream_bytes_per_direction: 0,
-        reassembly_window_ms: 0,
-        chain_bytes: 0,
-        stream_bytes_total: 0,
-    };
-}
-
-/// The smallest [`WzDissectLiveOptions::size`] a caller can have been compiled
-/// with: the struct as ABI 61 published it, which ends at `frames_total`. A
-/// caller compiled against it reads every field ABI 62 appended as zero.
-const LIVE_OPTIONS_FIRST_SIZE: usize =
-    core::mem::offset_of!(WzDissectLiveOptions, frames_total) + core::mem::size_of::<u64>();
-
-/// The options a caller handed [`wz_dissect_live_open_with`], read under the
-/// size it wrote, or `None` for options that cannot be read.
-///
-/// A size below the first published one is refused. A size above this
-/// library's struct is accepted only when every byte past it is zero: a
-/// nonzero byte there is a field a newer header set and this library cannot
-/// honour, and reading on without it would hand back a handle that ignores
-/// what the caller asked for. Fields past a smaller size read as zero.
-///
-/// # Safety
-/// `options` must be null, or point to a `size_t` followed by at least as many
-/// readable bytes as that `size_t` says the struct holds.
-unsafe fn read_live_options(options: *const WzDissectLiveOptions) -> Option<WzDissectLiveOptions> {
-    if options.is_null() {
-        return None;
-    }
-    // SAFETY: the first field is readable whatever size the caller wrote, by
-    // the contract above; no reference to the whole struct is made.
-    let size = unsafe { core::ptr::addr_of!((*options).size).read() };
-    if size < LIVE_OPTIONS_FIRST_SIZE {
-        return None;
-    }
-    let known = core::mem::size_of::<WzDissectLiveOptions>();
-    let base = options.cast::<u8>();
-    if size > known {
-        // SAFETY: `size` bytes from `base` are readable by the contract above,
-        // and `known` is below `size` here.
-        let tail = unsafe { core::slice::from_raw_parts(base.add(known), size - known) };
-        if tail.iter().any(|&b| b != 0) {
-            return None;
-        }
-    }
-    let mut read = WzDissectLiveOptions::ZERO;
-    // SAFETY: `size.min(known)` bytes are readable from `base` and writable in
-    // `read`, which is `known` bytes long, and the two do not overlap.
-    unsafe {
-        core::ptr::copy_nonoverlapping(
-            base,
-            core::ptr::addr_of_mut!(read).cast::<u8>(),
-            size.min(known),
-        );
-    }
-    Some(read)
-}
-
-/// A ceiling a caller chose, over the preset's `preset`: `0` keeps the
-/// preset's figure, and a value too large for this platform's `size_t` is
-/// `None`, never a quiet clamp.
-fn caller_ceiling(value: u64, preset: Option<usize>) -> Option<Option<usize>> {
-    if value == 0 {
-        return Some(preset);
-    }
-    usize::try_from(value).ok().map(Some)
-}
-
-/// (ABI 61) — open a live handle under a preset, the ceilings the caller
-/// chooses over it, and the link types it reads as raw zenoh serial bytes.
+/// Open a live handle under a preset, the ceilings the caller chooses over it,
+/// and the link types it reads as raw zenoh serial bytes. Feed it with
+/// [`wz_dissect_live_push`], read it with [`wz_dissect_live_drain`].
 ///
 /// # Why a struct, when the preset is an integer
 ///
 /// The preset is a closed enumeration so that `DissectionLimits` does not cross
 /// the boundary. The axes a caller is the one to choose (how many rows its list
-/// holds, which link types its capture tool wrote a serial line on) had to
-/// cross anyway, and a door per combination of them is what this replaces:
-/// [`wz_dissect_live_open`] takes the preset alone and
-/// [`wz_dissect_live_open_bounded`] two ceilings, and both are this door with
-/// the other fields zero. The struct is sized, so a later axis is a field a
-/// caller compiled before it reads as zero, not another door.
+/// holds, which link types its capture tool wrote a serial line on) cross as the
+/// members of one sized struct, zero for each a caller leaves to the preset.
 ///
 /// # A capture file
 ///
@@ -4470,7 +2450,7 @@ fn caller_ceiling(value: u64, preset: Option<usize>) -> Option<Option<usize>> {
 /// struct, an unknown preset, a frame or byte ceiling too large for `size_t`,
 /// and a nonzero `serial_link_type_count` with a null `serial_link_types`.
 ///
-/// # The byte ceiling and the window (ABI 62)
+/// # The byte ceiling and the window
 ///
 /// `stream_bytes_per_direction` is what `DissectionLimits` calls by that name:
 /// the reassembled bytes one direction of one TCP flow keeps. It decides which
@@ -4481,7 +2461,7 @@ fn caller_ceiling(value: u64, preset: Option<usize>) -> Option<Option<usize>> {
 /// gets when it opens; it also bounds how long a half-assembled IP datagram
 /// waits.
 ///
-/// # The chain ceiling (ABI 64)
+/// # The chain ceiling
 ///
 /// `chain_bytes` is the bytes one fragment chain may join into a message, up to
 /// [`wz_capture::MAX_CHAIN_BYTES`] (a larger figure is
@@ -4491,7 +2471,7 @@ fn caller_ceiling(value: u64, preset: Option<usize>) -> Option<Option<usize>> {
 /// a direction holds at most four open chains, so the most chains can hold is
 /// four times it per direction of every flow.
 ///
-/// # The total byte ceiling (ABI 67)
+/// # The total byte ceiling
 ///
 /// `stream_bytes_total` is what `DissectionLimits` calls by that name: the
 /// reassembled bytes every TCP flow keeps together. Past it the oldest bytes go,
@@ -4508,7 +2488,7 @@ fn caller_ceiling(value: u64, preset: Option<usize>) -> Option<Option<usize>> {
 /// [`wz_dissect_live_close`]. The link types are copied; nothing the options
 /// point at is read after the call.
 #[no_mangle]
-pub unsafe extern "C" fn wz_dissect_live_open_with(
+pub unsafe extern "C" fn wz_dissect_live_open(
     options: *const WzDissectLiveOptions,
     out: *mut *mut live::LiveDissection,
 ) -> c_int {
@@ -4553,10 +2533,8 @@ pub unsafe extern "C" fn wz_dissect_live_open_with(
         return WZ_DISSECT_ERR_INVALID_ARG;
     };
     limits.stream_bytes_total = stream_bytes_total;
-    let Ok(count) = usize::try_from(options.serial_link_type_count) else {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    };
-    let serial: &[c_uint] = if count == 0 {
+    let count = options.serial_link_type_count;
+    let serial: &[u32] = if count == 0 {
         &[]
     } else if options.serial_link_types.is_null() {
         return WZ_DISSECT_ERR_INVALID_ARG;
@@ -4569,6 +2547,112 @@ pub unsafe extern "C" fn wz_dissect_live_open_with(
     // SAFETY: null-checked above.
     unsafe { *out = Box::into_raw(handle) };
     WZ_DISSECT_OK
+}
+
+/// What [`wz_dissect_live_open`] opens a handle under: a preset, the ceilings a
+/// caller chooses over it, and the link types read as raw zenoh serial bytes.
+///
+/// Laid out as `wz_dissect_live_options` in `wz_dissect.h`. A SIZED struct: the
+/// caller writes `struct_size` as the size of the struct it was compiled against,
+/// so a later revision appends fields and a caller compiled before them is read as
+/// having left them zero. A field is added only for an axis a caller is the one to
+/// choose, and the preset still carries every other.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct WzDissectLiveOptions {
+    /// The size of the struct the caller was compiled against, in bytes.
+    pub struct_size: usize,
+    /// Zero; with [`Self::struct_size`] it takes 8 bytes on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The pcap link types whose packets are raw zenoh serial bytes, or null
+    /// when [`Self::serial_link_type_count`] is zero.
+    pub serial_link_types: *const u32,
+    /// How many link types [`Self::serial_link_types`] points at.
+    pub serial_link_type_count: usize,
+    /// The most decoded messages one flow keeps: `0` keeps the preset's.
+    pub frames_per_flow: u64,
+    /// The most decoded messages the handle keeps in all: `0` keeps the preset's.
+    pub frames_total: u64,
+    /// The reassembled bytes each direction of each TCP flow keeps: `0` keeps the
+    /// preset's.
+    pub stream_bytes_per_direction: u64,
+    /// The reassembled bytes every TCP flow keeps together, both directions of
+    /// each: `0` keeps the preset's, none under [`WZ_DISSECT_LIMITS_NONE`].
+    pub stream_bytes_total: u64,
+    /// The bytes one fragment chain may join into a message: `0` keeps the
+    /// preset's, which is 65,536 under either preset.
+    pub chain_bytes: u64,
+    /// How long a fragment chain may stay open, in milliseconds of the capture's
+    /// own clock from its first fragment: `0` keeps the preset's.
+    pub reassembly_window_ms: u64,
+    /// A `WZ_DISSECT_LIMITS_*` preset, which the fields above adjust.
+    pub limits: u8,
+    /// Zero.
+    pub reserved: [u8; 7],
+}
+
+impl WzDissectLiveOptions {
+    /// Every field zero but the size: what a caller starts from.
+    pub const ZERO: Self = Self {
+        struct_size: core::mem::size_of::<Self>(),
+        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+        serial_link_types: core::ptr::null(),
+        serial_link_type_count: 0,
+        frames_per_flow: 0,
+        frames_total: 0,
+        stream_bytes_per_direction: 0,
+        stream_bytes_total: 0,
+        chain_bytes: 0,
+        reassembly_window_ms: 0,
+        limits: 0,
+        reserved: [0; 7],
+    };
+}
+
+/// The options a caller handed [`wz_dissect_live_open`], read under the size it
+/// wrote, or `None` for options that cannot be read.
+///
+/// A size below this library's struct is refused. A size above it is accepted
+/// only when every byte past it is zero, and a reserved byte that is not zero is
+/// refused: either is a field a newer header set and this library cannot honour,
+/// and reading on without it would hand back a handle that ignores what the
+/// caller asked for.
+///
+/// # Safety
+/// `options` must be null, or point to a `size_t` followed by at least as many
+/// readable bytes as that `size_t` says the struct holds.
+unsafe fn read_live_options(options: *const WzDissectLiveOptions) -> Option<WzDissectLiveOptions> {
+    if options.is_null() {
+        return None;
+    }
+    // SAFETY: the first field is readable whatever size the caller wrote, by
+    // the contract above; no reference to the whole struct is made.
+    let size = unsafe { core::ptr::addr_of!((*options).struct_size).read() };
+    let known = core::mem::size_of::<WzDissectLiveOptions>();
+    if size < known {
+        return None;
+    }
+    // SAFETY: `size` bytes from the struct's first are readable by the contract
+    // above, and `known` is not above `size` here.
+    let tail =
+        unsafe { core::slice::from_raw_parts(options.cast::<u8>().add(known), size - known) };
+    if tail.iter().any(|&b| b != 0) {
+        return None;
+    }
+    // SAFETY: `known` bytes are readable by the check above, and every field is an
+    // integer or a pointer, which any bytes are.
+    let read = unsafe { options.read() };
+    (read.reserved == [0; 7] && read.reserved_size.iter().all(|&b| b == 0)).then_some(read)
+}
+
+/// A ceiling a caller chose, over the preset's `preset`: `0` keeps the
+/// preset's figure, and a value too large for this platform's `size_t` is
+/// `None`, never a quiet clamp.
+fn caller_ceiling(value: u64, preset: Option<usize>) -> Option<Option<usize>> {
+    if value == 0 {
+        return Some(preset);
+    }
+    usize::try_from(value).ok().map(Some)
 }
 
 /// R2102 — feed one captured packet to a live handle.
@@ -4768,7 +2852,7 @@ fn follow_answer(walked: Result<usize, wz_capture::FollowError>) -> c_int {
     }
 }
 
-/// (ABI 50) — [`wz_dissect_live_follow`] over a container the caller LENDS the
+/// [`wz_dissect_live_follow`] over a container the caller LENDS the
 /// handle, as [`wz_dissect_pcap_replay_lent`] lends a file (open-debt item 924,
 /// `docs/dissect-row-index.md` step 3).
 ///
@@ -4816,7 +2900,7 @@ pub unsafe extern "C" fn wz_dissect_live_follow_lent(
     follow_answer(handle.follow_lent(lent(bytes, len)))
 }
 
-/// (ABI 39) — HOW MANY BYTES OF THE CONTAINER [`wz_dissect_live_follow`] HAS
+/// HOW MANY BYTES OF THE CONTAINER [`wz_dissect_live_follow`] HAS
 /// CONSUMED, written to `out`.
 ///
 /// # What it answers that nothing else could
@@ -4858,7 +2942,7 @@ pub unsafe extern "C" fn wz_dissect_live_followed(
     WZ_DISSECT_OK
 }
 
-/// (ABI 63) — THE CONTAINER A HANDLE FOLLOWS HAS ENDED, and `bytes` is the next
+/// THE CONTAINER A HANDLE FOLLOWS HAS ENDED, and `bytes` is the next
 /// container of the same capture: a writer that splits one capture into
 /// several files hands each over whole, with its own headers.
 ///
@@ -4912,7 +2996,7 @@ pub unsafe extern "C" fn wz_dissect_live_follow_next(
     follow_answer(walked)
 }
 
-/// (ABI 66) — [`wz_dissect_live_follow_next`] over a next container the caller
+/// [`wz_dissect_live_follow_next`] over a next container the caller
 /// LENDS the handle, as [`wz_dissect_live_follow_lent`] lends one.
 ///
 /// The handle moves on as the copying door moves it, and is then lent `bytes`
@@ -4950,7 +3034,7 @@ pub unsafe extern "C" fn wz_dissect_live_follow_next_lent(
     follow_answer(walked)
 }
 
-/// (ABI 66) — WHICH CONTAINERS A HANDLE STILL READS: `*current` is the number
+/// WHICH CONTAINERS A HANDLE STILL READS: `*current` is the number
 /// of the container it follows now (`0` for the first, one more for each move
 /// [`wz_dissect_live_follow_next`] or [`wz_dissect_live_follow_next_lent`]
 /// made), and `*oldest` the number of the oldest container a kept message's
@@ -4985,7 +3069,7 @@ pub unsafe extern "C" fn wz_dissect_live_oldest_container(
     WZ_DISSECT_OK
 }
 
-/// (ABI 68) — THE CONTAINERS NUMBERED BELOW `below` ARE GONE: the tool writing
+/// THE CONTAINERS NUMBERED BELOW `below` ARE GONE: the tool writing
 /// the capture deleted them, and the handle lets go of everything it kept from
 /// them. `*released` is how many messages and scouting datagrams went with
 /// this call.
@@ -5119,7 +3203,7 @@ pub unsafe extern "C" fn wz_dissect_live_lost(handle: *const live::LiveDissectio
     unsafe { (*handle).lost() }
 }
 
-/// (ABI 71) — THE SETTLED INSTANT: `*settled_ns` receives the instant, in
+/// THE SETTLED INSTANT: `*settled_ns` receives the instant, in
 /// nanoseconds on the clock of [`WzDissectRecord::ts_ns`], before which this
 /// handle will hand out no further record.
 ///
@@ -5484,7 +3568,7 @@ pub unsafe extern "C" fn wz_dissect_pcap_frame_bytes(
     WZ_DISSECT_OK
 }
 
-/// (ABI 46) — one packet of a capture container, as
+/// One packet of a capture container, as
 /// [`wz_dissect_pcap_packets_of_link_type`] hands it out: where its bytes are
 /// in the CALLER's container, and what the container said about it.
 ///
@@ -5521,7 +3605,7 @@ pub struct WzDissectRawPacket {
     pub reserved: [u8; 7],
 }
 
-/// (ABI 46) — EVERY PACKET OF ONE LINK TYPE IN A CAPTURE CONTAINER, as records
+/// EVERY PACKET OF ONE LINK TYPE IN A CAPTURE CONTAINER, as records
 /// into a buffer the caller sized.
 ///
 /// # What a consumer writing its own records into a pcapng was missing
@@ -5617,11 +3701,11 @@ pub unsafe extern "C" fn wz_dissect_pcap_packets_of_link_type(
     WZ_DISSECT_OK
 }
 
-/// (ABI 47) — one Custom Option of one packet, as
+/// One Custom Option of one packet, as
 /// [`wz_dissect_pcap_custom_options_of_link_type`] hands it out: which packet it
 /// is on, who defined it, and where its data is in the CALLER's container.
 ///
-/// 40 bytes, 8-aligned (ABI 48; ABI 47 had no `big_endian` and was 32): two
+/// 40 bytes, 8-aligned: two
 /// `uint64_t`, three `uint32_t`, a `uint16_t`, three bytes and seven reserved
 /// bytes that are zero. There is no compiler padding to be told apart from data.
 #[repr(C)]
@@ -5655,7 +3739,7 @@ pub struct WzDissectCustomOption {
     /// `1` when the Custom Data is a UTF-8 string (`2988`, `19372`), `0` when it
     /// is binary octets (`2989`, `19373`).
     pub text: u8,
-    /// (ABI 48) `1` when the section the packet is in is written big-endian, `0`
+    /// `1` when the section the packet is in is written big-endian, `0`
     /// when little-endian: the order the file's byte-order magic states, and the
     /// one [`Self::organization`] was read in. The format gives the Custom Data no
     /// order of its own, so a number the organization wrote in it is in this
@@ -5666,7 +3750,7 @@ pub struct WzDissectCustomOption {
     pub reserved: [u8; 7],
 }
 
-/// (ABI 47) — THE CUSTOM OPTIONS OF THE PACKETS OF ONE LINK TYPE IN A CAPTURE
+/// THE CUSTOM OPTIONS OF THE PACKETS OF ONE LINK TYPE IN A CAPTURE
 /// CONTAINER, as records into a buffer the caller sized.
 ///
 /// # What a consumer storing its own facts in a pcapng was missing
@@ -5795,7 +3879,7 @@ pub unsafe extern "C" fn wz_dissect_pcap_custom_options_of_link_type(
     WZ_DISSECT_OK
 }
 
-/// (ABI 49) — one local-use option of one packet, as
+/// One local-use option of one packet, as
 /// [`wz_dissect_pcap_local_options_of_link_type`] hands it out: which packet it is
 /// on, its code, and where its value is in the CALLER's container.
 ///
@@ -5829,7 +3913,7 @@ pub struct WzDissectLocalOption {
     pub reserved: [u8; 5],
 }
 
-/// (ABI 49) — THE LOCAL-USE OPTIONS OF THE PACKETS OF ONE LINK TYPE IN A CAPTURE
+/// THE LOCAL-USE OPTIONS OF THE PACKETS OF ONE LINK TYPE IN A CAPTURE
 /// CONTAINER, as records into a buffer the caller sized.
 ///
 /// # What a writer without a registered number was missing
@@ -5964,8 +4048,7 @@ pub unsafe extern "C" fn wz_dissect_pcap_local_options_of_link_type(
 ///
 /// # The gap this closes
 ///
-/// Four census doors take a capture CONTAINER and, measured at the header the
-/// round this was filed, not one took a `wz_dissect_live *`. The five planes —
+/// The census of a capture CONTAINER takes no `wz_dissect_live *`. The five planes —
 /// `exchanges`, `interests`, `keyexprs`, `nodes`, `payloads` — were therefore
 /// reachable only by handing a whole container in, so a consumer watching a
 /// RUNNING link could learn that a message had arrived and could not learn
@@ -5980,24 +4063,13 @@ pub unsafe extern "C" fn wz_dissect_pcap_local_options_of_link_type(
 /// counter of facts this library already counts. A second counter does not
 /// fail; it diverges.
 ///
-/// # Why ONE door here answers what FOUR answer over a container
+/// # The limit preset is not an argument
 ///
-/// The container family varies two axes — selector and limit preset — and
-/// names all four combinations. Over a handle the LIMIT axis is not an
-/// argument: it was chosen at [`wz_dissect_live_open`] and is a property of the
-/// handle, so taking it again here would be the same fact in two places and the
-/// two would part the first time a caller passed the other one. What is left is
-/// the selector, and an EMPTY selector is the identity. So every combination
-/// the container family names is reachable:
-///
-/// * `open(NONE)` + `census("")` is [`wz_dissect_pcap_census`]
-/// * `open(LIVE_TAP)` + `census("")` is [`wz_dissect_pcap_census_bounded`]
-/// * `open(NONE)` + `census(expr)` is [`wz_dissect_pcap_census_where`]
-/// * `open(LIVE_TAP)` + `census(expr)` is
-///   [`wz_dissect_pcap_census_where_limited`]
-///
-/// A door per combination would have been four names for a choice the handle
-/// has already made.
+/// [`wz_dissect_pcap_census`] takes a selector and a limit preset. A handle's
+/// preset was chosen at [`wz_dissect_live_open`] and is a property of the handle,
+/// so taking it again here would be the same fact in two places and the two would
+/// part the first time a caller passed the other one. An EMPTY selector is the
+/// identity.
 ///
 /// # What a handle's census counts, once a ceiling has trimmed
 ///
@@ -6020,21 +4092,21 @@ pub unsafe extern "C" fn wz_dissect_pcap_local_options_of_link_type(
 ///
 /// # Safety
 /// `handle` must be a handle from [`wz_dissect_live_open`] that has not been
-/// closed, `selector` must be a NUL-terminated C string, and `out` must be a
-/// writable pointer to a `*mut c_char`. None may be null.
+/// closed, `selector` must be null or a NUL-terminated C string, and `out` must be
+/// a writable pointer to a `*mut c_char`.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_live_census(
     handle: *const live::LiveDissection,
     selector: *const c_char,
     out: *mut *mut c_char,
 ) -> c_int {
-    if handle.is_null() || selector.is_null() || out.is_null() {
+    if handle.is_null() || out.is_null() {
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     // SAFETY: caller contract above.
-    let expr = match unsafe { std::ffi::CStr::from_ptr(selector) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
+    let expr = match unsafe { text_or_none_given(selector) } {
+        Ok(expr) => expr,
+        Err(rc) => return rc,
     };
     let filter = match wz_capture::filter::Filter::parse(expr) {
         Ok(f) => f,
@@ -6044,7 +4116,7 @@ pub unsafe extern "C" fn wz_dissect_live_census(
     write_answer(unsafe { (*handle).census(&filter) }, out)
 }
 
-/// (ABI 33) — THE SESSION TABLE OVER A LIVE HANDLE: the document
+/// THE SESSION TABLE OVER A LIVE HANDLE: the document
 /// [`wz_dissect_pcap_session_table`] writes, over the handle's own dissection.
 ///
 /// # Why a second door and not one that takes either
@@ -6093,7 +4165,7 @@ pub unsafe extern "C" fn wz_dissect_live_session_table(
     write_string(unsafe { (*handle).session_table() }, out)
 }
 
-/// (ABI 69) — THE ROWS OF THE SESSION TABLE THAT MOVED AFTER `after_seq`.
+/// THE ROWS OF THE SESSION TABLE THAT MOVED AFTER `after_seq`.
 ///
 /// [`wz_dissect_live_session_table`]'s rows, by the same writer, each behind
 /// its `row_id` (given the first time the row is seen, never given to another)
@@ -6129,7 +4201,7 @@ pub unsafe extern "C" fn wz_dissect_live_session_table_since(
     write_string(unsafe { (*handle).session_table_since(after_seq) }, out)
 }
 
-/// (ABI 72) — THE TRANSFERS OF A LIVE HANDLE THAT MOVED AFTER `after_seq`:
+/// THE TRANSFERS OF A LIVE HANDLE THAT MOVED AFTER `after_seq`:
 /// [`wz_dissect_pcap_transfers`]'s rows over the handle's dissection, each
 /// behind its `row_id` and `change_seq`, with `window` and `gone` as
 /// [`wz_dissect_live_session_table_since`] writes them, and each place in the
@@ -6146,9 +4218,8 @@ pub unsafe extern "C" fn wz_dissect_live_session_table_since(
 /// the walk; neither comes with a string.
 ///
 /// # Safety
-/// `handle` must be a live handle that has not been closed, `declarations` a
-/// NUL-terminated string, and `out` a writable pointer to a `*mut c_char`.
-/// None may be null.
+/// `handle` must be a live handle that has not been closed, `declarations` null or
+/// a NUL-terminated string, and `out` a writable pointer to a `*mut c_char`.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_live_transfers_since(
     handle: *mut live::LiveDissection,
@@ -6156,12 +4227,13 @@ pub unsafe extern "C" fn wz_dissect_live_transfers_since(
     after_seq: u64,
     out: *mut *mut c_char,
 ) -> c_int {
-    if handle.is_null() || declarations.is_null() || out.is_null() {
+    if handle.is_null() || out.is_null() {
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     // SAFETY: caller contract above.
-    let Ok(text) = unsafe { std::ffi::CStr::from_ptr(declarations) }.to_str() else {
-        return WZ_DISSECT_ERR_INVALID_ARG;
+    let text = match unsafe { text_or_none_given(declarations) } {
+        Ok(text) => text,
+        Err(rc) => return rc,
     };
     let mut map = wz_capture::payload::formats::FormatMap::new();
     if map.declare_all(text).is_err() {
@@ -6174,7 +4246,7 @@ pub unsafe extern "C" fn wz_dissect_live_transfers_since(
     }
 }
 
-/// (ABI 18) — THE FIELD DOCUMENT OVER A LIVE HANDLE, each row
+/// THE FIELD DOCUMENT OVER A LIVE HANDLE, each row
 /// carrying the record coordinates of that handle.
 ///
 /// # The gap this closes
@@ -6182,8 +4254,7 @@ pub unsafe extern "C" fn wz_dissect_live_transfers_since(
 /// R2453 gave the census a live door, so its planes and the drained records
 /// describe ONE dissection. The field document had no such door: a consumer
 /// drained records from a handle and read rows from
-/// [`wz_dissect_pcap_fields_where_limited`] — a second dissection of the same
-/// file — and joined them by direction and anchor order. That holds on a
+/// [`wz_dissect_pcap_fields`] — a second dissection of the same file — and joined them by direction and anchor order. That holds on a
 /// capture with one flow and on nothing else: with several flows, or with
 /// datagram rows, a row's detail (endpoints, channel, sn, key, `selected`) had
 /// no published key to reach its record by.
@@ -6197,9 +4268,8 @@ pub unsafe extern "C" fn wz_dissect_live_transfers_since(
 /// # Arguments, against the capture door it mirrors
 ///
 /// `max_messages_shown_per_flow`, `selector` and `declarations` are exactly
-/// [`wz_dissect_pcap_fields_where_limited`]'s. The limit preset is NOT an
-/// argument: it is the handle's, chosen at open, for the reason
-/// [`wz_dissect_live_census`] gives. `bytes` / `len` are the capture container
+/// [`wz_dissect_pcap_fields`]'s. The limit preset is NOT an argument: it is the
+/// handle's, chosen at open, for the reason [`wz_dissect_live_census`] gives. `bytes` / `len` are the capture container
 /// the handle was read from (by [`wz_dissect_pcap_replay`], or by
 /// [`wz_dissect_live_follow`]'s prefix): datagram rows are walked from a second
 /// read of their packets, because this reader keeps no copy of a pushed packet,
@@ -6222,8 +4292,8 @@ pub unsafe extern "C" fn wz_dissect_live_transfers_since(
 /// `handle` must be a handle from [`wz_dissect_live_open`] or
 /// [`wz_dissect_pcap_replay`] that has not been closed. `bytes` must point to
 /// at least `len` readable bytes, or be null with `len` zero. `selector` and
-/// `declarations` must be NUL-terminated C strings and `out` a writable pointer
-/// to a `*mut c_char`; none of those may be null.
+/// `declarations` must each be null or a NUL-terminated C string and `out` a
+/// writable pointer to a `*mut c_char`.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_live_fields_where(
     handle: *mut live::LiveDissection,
@@ -6234,27 +4304,103 @@ pub unsafe extern "C" fn wz_dissect_live_fields_where(
     declarations: *const c_char,
     out: *mut *mut c_char,
 ) -> c_int {
-    if handle.is_null()
-        || (bytes.is_null() && len != 0)
-        || selector.is_null()
-        || declarations.is_null()
-        || out.is_null()
-    {
+    if handle.is_null() || (bytes.is_null() && len != 0) || out.is_null() {
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     // SAFETY: caller contract above.
-    let expr = match unsafe { std::ffi::CStr::from_ptr(selector) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
+    let expr = match unsafe { text_or_none_given(selector) } {
+        Ok(expr) => expr,
+        Err(rc) => return rc,
     };
     let filter = match wz_capture::filter::Filter::parse(expr) {
         Ok(f) => f,
         Err(_) => return WZ_DISSECT_ERR_SELECTOR,
     };
     // SAFETY: caller contract above.
-    let text = match unsafe { std::ffi::CStr::from_ptr(declarations) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
+    let given = match unsafe { GivenDeclarations::read(declarations) } {
+        Ok(given) => given,
+        Err(rc) => return rc,
+    };
+    let capture: &[u8] = if len == 0 {
+        &[]
+    } else {
+        // SAFETY: caller contract above; non-null whenever `len` is non-zero.
+        unsafe { core::slice::from_raw_parts(bytes, len) }
+    };
+    let cap = (max_messages_shown_per_flow > 0).then_some(max_messages_shown_per_flow);
+    let declared = given
+        .as_ref()
+        .map(|given| wz_capture::payload_decode::Declarations::new(&given.map));
+    // SAFETY: caller contract above.
+    let doc = unsafe { (*handle).fields_where(capture, cap, declared.as_ref(), &filter) };
+    write_answer(doc, out)
+}
+
+/// THE ROWS OF A LIVE HANDLE'S FIELD DOCUMENT AFTER A CURSOR, and only those: the
+/// cost of the answer follows what is new.
+///
+/// # The cursor
+///
+/// Every row of a live document carries `seq`: the handle's count of rows it has
+/// issued, in the order it first issued them. Unique and increasing, and
+/// untouched by a ceiling trimming a list or by a flow being replaced, which is
+/// what the position of a row in the document is NOT. `0` asks for every row. The
+/// document's `window` says the cursor it was asked at (`after_seq`) and the one
+/// to ask next (`through_seq`), which is the highest number covered and not the
+/// highest row written: a datagram row whose second read was declined has a
+/// number and no row, and the document names it under `disagreements`.
+///
+/// # The window
+///
+/// `max_rows` bounds the NUMBERS covered, `after_seq + 1 ..= after_seq +
+/// max_rows`, so the document and the string that holds it while it is built are
+/// as large as a window and not as large as the capture; `0` is no limit. The
+/// rows past it are neither written nor walked. The windows of a finished
+/// capture, taken in order, write each row once.
+///
+/// A window that ends inside a list leaves that list to be walked again from its
+/// first message at the next call, so a call costs the light fold of the messages
+/// up to the window's end plus the writing of the window's rows.
+///
+/// # Against the whole-document door
+///
+/// `bytes` / `len` and `declarations` are [`wz_dissect_live_fields_where`]'s, and
+/// a row here is byte for byte the row that door writes for it at the same handle
+/// state. There is no selector: a selector's verdict is a walk over the whole
+/// capture ([`wz_dissect_live_selection`] is the door for narrowing). Across
+/// states a few cells can differ, and the header lists exactly which.
+///
+/// # Take it at the state the drain was taken at
+///
+/// [`wz_dissect_live_end`] releases what a reassembly gap was holding, so a
+/// document taken before it and records drained after it disagree by exactly
+/// those messages. Call this door and [`wz_dissect_live_drain`] on the same side
+/// of it. `handle` is not `const` for the reason
+/// [`wz_dissect_live_fields_where`] gives.
+///
+/// # Safety
+/// `handle` must be a handle from [`wz_dissect_live_open`] or
+/// [`wz_dissect_pcap_replay`] that has not been closed.
+/// `bytes` must point to `len` readable bytes, or be null with `len` zero.
+/// `declarations` must be null or a NUL-terminated C string and `out` a writable
+/// pointer to a `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn wz_dissect_live_fields_since(
+    handle: *mut live::LiveDissection,
+    bytes: *const u8,
+    len: usize,
+    declarations: *const c_char,
+    after_seq: u64,
+    max_rows: u64,
+    out: *mut *mut c_char,
+) -> c_int {
+    if handle.is_null() || (bytes.is_null() && len != 0) || out.is_null() {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    // SAFETY: caller contract above.
+    let text = match unsafe { text_or_none_given(declarations) } {
+        Ok(text) => text,
+        Err(rc) => return rc,
     };
     let mut map = wz_capture::payload::formats::FormatMap::new();
     if map.declare_all(text).is_err() {
@@ -6266,307 +4412,46 @@ pub unsafe extern "C" fn wz_dissect_live_fields_where(
         // SAFETY: caller contract above; non-null whenever `len` is non-zero.
         unsafe { core::slice::from_raw_parts(bytes, len) }
     };
-    let cap = (max_messages_shown_per_flow > 0).then_some(max_messages_shown_per_flow);
-    let declared = wz_capture::payload_decode::Declarations::new(&map);
     // SAFETY: caller contract above.
-    let doc = unsafe { (*handle).fields_where(capture, cap, Some(&declared), &filter) };
+    let doc = unsafe { (*handle).fields_since(capture, Some(&map), text, after_seq, max_rows) };
     write_answer(doc, out)
 }
 
-/// (ABI 22) — THE ROWS OF A LIVE HANDLE'S FIELD DOCUMENT AFTER A CURSOR, and
-/// only those.
-///
-/// # What a list that grows was paying for
-///
-/// [`wz_dissect_live_fields_where`] renders every row of the handle every time
-/// it is asked, at about 2.3 KB a row, so a consumer refreshing a message list
-/// once per feed step received and parsed each row again at every step. This
-/// door writes the rows whose `seq` is greater than `after_seq` and nothing else;
-/// the cost of the answer follows what is new.
-///
-/// # The cursor
-///
-/// Every row of a live document carries `seq` (field-document revision 19): the
-/// handle's count of rows it has issued, in the order it first issued them.
-/// Unique and increasing, and untouched by a ceiling trimming a list or by a
-/// flow being replaced, which is what the position of a row in the document is
-/// NOT — rows come out grouped by flow, so a row's place moves when another flow
-/// grows. `0` asks for every row. The document's `window` says the cursor it was
-/// asked at (`after_seq`) and the one to ask next (`through_seq`).
-///
-/// `through_seq` is the highest number the handle has issued, not the highest
-/// row written. A datagram row whose second read was declined has a number and no
-/// row, now or later, and the cursor passes it; the document names it under
-/// `disagreements`.
-///
-/// # What it takes, against the whole-document door
-///
-/// `bytes` / `len` and `declarations` are that door's. There is NO selector and NO
-/// row cap: a selector's verdict is a walk over the whole capture and would put
-/// back the cost this door removes ([`wz_dissect_live_selection`] is the door for
-/// narrowing), and a cap counts rows from the front of a list, which a cursor
-/// turns into a different question.
-///
-/// # A row that was issued does not change, except the cells it names
-///
-/// The rows are the whole-document door's rows, written by the same function, so
-/// a row here is byte for byte the row that door writes for it at the same handle
-/// state. Across STATES a few cells can differ, and the header lists exactly
-/// which; every cell it does not list is the value it was written with.
-///
-/// # Take it at the state the drain was taken at
-///
-/// [`wz_dissect_live_end`] releases what a reassembly gap was holding, so a
-/// document taken before it and records drained after it disagree by exactly
-/// those messages. Call this door and [`wz_dissect_live_drain`] on the same side
-/// of it.
-///
-/// # `handle` is not `const`
-///
-/// For the reason [`wz_dissect_live_fields_where`] gives: ids and row numbers are
-/// settled first by the reconciliation a drain performs, handing out no record.
-///
-/// # Safety
-/// `handle` must be a handle from [`wz_dissect_live_open`] or
-/// [`wz_dissect_pcap_replay`] that has not been closed. `bytes` must point to at
-/// least `len` readable bytes, or be null with `len` zero. `declarations` must be
-/// a NUL-terminated C string and `out` a writable pointer to a `*mut c_char`;
-/// neither may be null.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_live_fields_since(
-    handle: *mut live::LiveDissection,
-    bytes: *const u8,
-    len: usize,
-    declarations: *const c_char,
-    after_seq: u64,
-    out: *mut *mut c_char,
-) -> c_int {
-    // SAFETY: the caller contract above is the helper's.
-    unsafe { fields_since_door(handle, bytes, len, declarations, after_seq, 0, out) }
-}
-
-/// (ABI 41) — [`wz_dissect_live_fields_since`] FOR AT MOST `max_rows` SEQUENCE
-/// NUMBERS, so the document and the string that holds it while it is built are as
-/// large as a window and not as large as the capture.
-///
-/// # What a consumer paid for
-///
-/// Measured by the reporting consumer on a 100 MB capture: the field document is
-/// about 14 times the capture in JSON, and building it peaked at 3.6 GB, 1.4 GB of
-/// which was this library's string. A finished capture has no later call to spread
-/// that over: the one document is all of it.
-///
-/// # The window
-///
-/// It covers the numbers `after_seq + 1 ..= after_seq + max_rows`. The rows in it
-/// are written, the rows past it are neither written nor walked, and
-/// `window.through_seq` is the last number covered: pass it as the next `after_seq`
-/// and the next window starts where this one ended. `max_rows` of `0` is no limit
-/// and is [`wz_dissect_live_fields_since`] exactly. The windows of a finished
-/// capture, taken in order, write each row once, and `revised` is empty throughout
-/// because a capture that does not grow moves no held row.
-///
-/// It bounds NUMBERS and not rows written: a number can name a row this document
-/// does not write (a datagram row whose second read was declined has a number and no
-/// row), so a window holds at most `max_rows` rows and may hold fewer. The cursor
-/// passes the numbers, so no row is missed and none is repeated. Give a window a
-/// `max_rows` of at least the count of rows you want per window.
-///
-/// # What a window costs
-///
-/// A window that ends inside a list leaves that list to be walked again from its
-/// first message at the next call, so a call costs the light fold of the messages
-/// up to the window's end plus the writing of the window's rows; the cost of the
-/// string is the window's. Peak memory is a figure this library has not measured on
-/// the reporter's capture, and none is claimed here.
-///
-/// # Safety
-/// `handle` must be a handle from [`wz_dissect_live_open`] or
-/// [`wz_dissect_pcap_replay`] that has not been closed. `bytes` must be valid for
-/// `len` bytes (it may be null only when `len` is 0), `declarations` a
-/// NUL-terminated C string and `out` a writable pointer to a `*mut c_char`;
-/// neither of the last two may be null.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_live_fields_since_window(
-    handle: *mut live::LiveDissection,
-    bytes: *const u8,
-    len: usize,
-    declarations: *const c_char,
-    after_seq: u64,
-    max_rows: u64,
-    out: *mut *mut c_char,
-) -> c_int {
-    // SAFETY: the caller contract above is the helper's.
-    unsafe { fields_since_door(handle, bytes, len, declarations, after_seq, max_rows, out) }
-}
-
-/// (ABI 53) — THE TYPED VALUES OF A FEW PAYLOAD FIELD PATHS, for the records of
-/// the rows after a cursor that a selector picks: the `field_values` document.
-///
-/// # What a consumer was paying for
-///
-/// A consumer that plots one field over time read every row of the field
-/// document and kept one number. Measured over ten thousand pushes of one
-/// schema: a row was 5,094 bytes a push and the two values kept 75, and of a
-/// 168 ms call 109 ms was writing rows with no payload in them. This door writes
-/// the values and nothing else.
+/// THE TYPED VALUES OF A FEW PAYLOAD FIELD PATHS, for the records of the rows
+/// after a cursor that a selector picks: the `field_values` document. A consumer
+/// that plots one field over time reads the values and nothing else.
 ///
 /// # What it takes
 ///
 /// * `declarations` -- the text every door that reads payloads takes, schema
 ///   files and rules included; a record is written when a rule covers its key.
 /// * `selector` -- which records, in the selector language; empty is every one.
-/// * `paths` -- the payload field paths to keep, one per line, as a decoded
-///   field's `path` writes them (`1`, `4.1`, `$.x`); at most 64.
-/// * `after_seq` -- the cursor, as for [`wz_dissect_live_fields_since`]: the
-///   records of the rows numbered above it are written, and `window.through_seq`
-///   is the cursor to give next.
+/// * `questions` -- the payload field paths to keep, as a decoded field's `path`
+///   writes them (`1`, `4.1`, `$.x`), each with the keys it is asked of; at most
+///   64.
+/// * `max_value_bytes` -- the most bytes of one value to write, `0` for all.
+/// * `after_seq`, `max_rows` -- the window, as for
+///   [`wz_dissect_live_fields_since`]. It bounds numbers and not records: a row
+///   may batch several, and a row the selector does not pick has none.
 ///
 /// # What it writes
 ///
-/// One entry per RECORD (a row may batch several): `seq` of its row, `record`
-/// its place in the batch, `time_ns`, `keyexpr`, and `state` in the field
-/// document's payload words. A `decoded` record carries `typed`, `schema` and
-/// `values`, the asked paths it holds in wire order, each with `path`, `type`,
-/// `typed_value` and `enum_number` exactly as the field document writes them;
-/// `refused` carries `why` and `encoding_mismatch` the encoding `declared`.
+/// One entry per RECORD: `seq` of its row, `record` its place in the batch,
+/// `time_ns`, `keyexpr`, and `state` in the field document's payload words. A
+/// `decoded` record carries `typed`, `schema` and `values`, the asked paths it
+/// holds in wire order, each with `path`, `type`, `typed_value` and
+/// `enum_number` exactly as the field document writes them; `refused` carries
+/// `why` and `encoding_mismatch` the encoding `declared`.
 ///
 /// # What a call costs
 ///
-/// The walk is kept between calls for the selector: a caller that asks again
-/// from the `through_seq` it was given pays for what arrived since. The handle
-/// keeps the payloads the selector picked past the cursor until a cursor passes
-/// them, so another declaration text or path list reads them without walking
-/// again; another selector or a lower cursor walks from the first message.
-///
-/// # Errors
-///
-/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null pointer, text that is not UTF-8, or
-/// a path list that names no path, more than 64, or a line with a control
-/// character or edge whitespace. [`WZ_DISSECT_ERR_SELECTOR`] for a selector and
-/// [`WZ_DISSECT_ERR_DECLARATION`] for a declaration text that is refused
-/// (`wz_dissect_selector_diagnose` and `wz_dissect_declarations_diagnose` say
-/// why), and [`WZ_DISSECT_ERR_CANCELLED`] when the progress callback stopped it.
-///
-/// # Safety
-/// `handle` must be a handle from [`wz_dissect_live_open`] or
-/// [`wz_dissect_pcap_replay`] that has not been closed; `declarations`,
-/// `selector` and `paths` NUL-terminated C strings; `out` a writable pointer to
-/// a `*mut c_char`. None may be null.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_live_field_values_since(
-    handle: *mut live::LiveDissection,
-    declarations: *const c_char,
-    selector: *const c_char,
-    paths: *const c_char,
-    after_seq: u64,
-    out: *mut *mut c_char,
-) -> c_int {
-    // SAFETY: the caller contract above is that door's.
-    unsafe {
-        wz_dissect_live_field_values_since_window(
-            handle,
-            declarations,
-            selector,
-            paths,
-            after_seq,
-            0,
-            out,
-        )
-    }
-}
-
-/// (ABI 59) — [`wz_dissect_live_field_values_since`] FOR THE RECORDS OF AT MOST
-/// `max_rows` SEQUENCE NUMBERS, so the document and the string that holds it are
-/// as large as a window and not as large as the capture.
-///
-/// # The window
-///
-/// [`wz_dissect_live_fields_since_window`]'s: the numbers
-/// `after_seq + 1 ..= after_seq + max_rows`, never past the highest number the
-/// handle has issued. The records of the rows in it are read by the declarations
-/// and written; `window.through_seq` is the last number covered, so passing it as
-/// the next `after_seq` starts the next window where this one ended. `max_rows`
-/// of `0` is no limit and is [`wz_dissect_live_field_values_since`] exactly. The
-/// windows of a finished capture, taken in order, write each record once.
-///
-/// It bounds NUMBERS and not records: a row may batch several records, and a row
-/// the selector does not pick, or no rule covers, has a number and no record, so
-/// a window may hold more records than `max_rows` or none.
-///
-/// # What it bounds, and what it does not
-///
-/// It bounds the document, its string, and the reading of payloads by the
-/// declarations. It does not bound the selector's walk, which is the values
-/// door's fold in capture order: the numbers follow the handle's lists and not
-/// capture order, so no prefix of that walk ends at a number. The walk takes
-/// every message that arrived, as [`wz_dissect_live_field_values_since`]'s does,
-/// and the payloads it picked past the window are kept until a cursor passes
-/// them, which is what the next window reads.
-///
-/// # Errors
-///
-/// Those of [`wz_dissect_live_field_values_since`].
-///
-/// # Safety
-/// The contract of [`wz_dissect_live_field_values_since`].
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_live_field_values_since_window(
-    handle: *mut live::LiveDissection,
-    declarations: *const c_char,
-    selector: *const c_char,
-    paths: *const c_char,
-    after_seq: u64,
-    max_rows: u64,
-    out: *mut *mut c_char,
-) -> c_int {
-    if paths.is_null() {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    // SAFETY: caller contract above.
-    let Ok(paths) = unsafe { std::ffi::CStr::from_ptr(paths) }.to_str() else {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    };
-    // SAFETY: the caller contract above is the helper's.
-    unsafe {
-        field_values_door(
-            handle,
-            declarations,
-            selector,
-            paths.into(),
-            wz_capture::value_limit::ValueLimit::NONE,
-            after_seq,
-            max_rows,
-            out,
-        )
-    }
-}
-
-/// One question of [`wz_dissect_live_field_values_asked`]: a payload field path,
-/// and the key it is asked about.
-///
-/// The C name is `wz_dissect_value_question`. The layout is two pointers in this
-/// order, laid down for good: a consumer fills it by offset. Pinned by
-/// `the_value_question_layout_is_pinned` and the C consumer's `offsetof` block.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct WzDissectValueQuestion {
-    /// NUL-terminated UTF-8: the path, as a decoded field's `path` writes it.
-    pub path: *const c_char,
-    /// NUL-terminated UTF-8: the key expression whose messages it is asked of,
-    /// or null for every message the selector picks.
-    pub keyexpr: *const c_char,
-}
-
-/// (ABI 74) — [`wz_dissect_live_field_values_since_window`] ASKED BY QUESTIONS
-/// THAT NAME THEIR KEYS, and with at most `max_value_bytes` bytes of each value.
-///
-/// # What a consumer was paying for
-///
-/// A message that carries one byte string of two megabytes beside a few numbers
-/// cost a call the whole string, base64 and all, for a cell that shows its first
-/// line. And a plot of one path under two keys had to ask twice, or ask once
-/// and be written both keys' messages under every path.
+/// The walk is kept between calls for the selector: a caller that asks again from
+/// the `through_seq` it was given pays for what arrived since. The handle keeps
+/// the payloads the selector picked past the cursor until a cursor passes them,
+/// so another declaration text or list of questions reads them without walking
+/// again; another selector or a lower cursor walks from the first message. The
+/// window does not bound the selector's walk, which goes in capture order while
+/// the numbers follow the handle's lists.
 ///
 /// # The questions
 ///
@@ -6593,16 +4478,22 @@ pub struct WzDissectValueQuestion {
 /// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null pointer, text that is not UTF-8, no
 /// question or more than 64, a path that is empty or has a control character or
 /// edge whitespace, and a `keyexpr` that is no key expression this build
-/// matches. Otherwise those of [`wz_dissect_live_field_values_since`].
+/// matches. [`WZ_DISSECT_ERR_SELECTOR`] for a selector and
+/// [`WZ_DISSECT_ERR_DECLARATION`] for a declaration text that is refused
+/// (`wz_dissect_selector_diagnose` and `wz_dissect_declarations_diagnose` say
+/// why), and [`WZ_DISSECT_ERR_CANCELLED`] when the progress callback stopped it.
 ///
 /// # Safety
-/// The contract of [`wz_dissect_live_field_values_since`], with `questions`
-/// pointing to `question_count` readable [`WzDissectValueQuestion`] values whose
-/// members are NUL-terminated C strings, `keyexpr` alone allowed to be null.
-/// `questions` may be null only when `question_count` is 0.
+/// `handle` must be a handle from [`wz_dissect_live_open`] or
+/// [`wz_dissect_pcap_replay`] that has not been closed.
+/// `declarations` and `selector` must each be null or a NUL-terminated C string,
+/// `questions` must point to `question_count` readable
+/// [`WzDissectValueQuestion`] values whose members are NUL-terminated C strings,
+/// `keyexpr` alone allowed to be null, and `out` must be a writable pointer to a
+/// `*mut c_char`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn wz_dissect_live_field_values_asked(
+pub unsafe extern "C" fn wz_dissect_live_field_values_since(
     handle: *mut live::LiveDissection,
     declarations: *const c_char,
     selector: *const c_char,
@@ -6613,6 +4504,9 @@ pub unsafe extern "C" fn wz_dissect_live_field_values_asked(
     max_rows: u64,
     out: *mut *mut c_char,
 ) -> c_int {
+    if handle.is_null() || out.is_null() {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
     // An empty list is refused with every other list that asks nothing.
     if questions.is_null() || question_count == 0 {
         return WZ_DISSECT_ERR_INVALID_ARG;
@@ -6644,46 +4538,10 @@ pub unsafe extern "C" fn wz_dissect_live_field_values_asked(
         };
         asked.push(wz_capture::field_values::Question { path, keyexpr });
     }
-    // SAFETY: the caller contract above is the helper's.
-    unsafe {
-        field_values_door(
-            handle,
-            declarations,
-            selector,
-            wz_capture::field_values::Asked::Questions(&asked),
-            wz_capture::value_limit::ValueLimit::at_most(max_value_bytes),
-            after_seq,
-            max_rows,
-            out,
-        )
-    }
-}
-
-/// The body the values doors share, so a window of `0` cannot differ from the
-/// door that has none, nor a limit of `0` from the door that takes none.
-///
-/// # Safety
-/// The contract of [`wz_dissect_live_field_values_since`], but for the paths,
-/// which its caller has read.
-#[allow(clippy::too_many_arguments)]
-unsafe fn field_values_door(
-    handle: *mut live::LiveDissection,
-    declarations: *const c_char,
-    selector: *const c_char,
-    asked: wz_capture::field_values::Asked<'_>,
-    limit: wz_capture::value_limit::ValueLimit,
-    after_seq: u64,
-    max_rows: u64,
-    out: *mut *mut c_char,
-) -> c_int {
-    if handle.is_null() || declarations.is_null() || selector.is_null() || out.is_null() {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
     // SAFETY: caller contract above.
-    let (Ok(declarations), Ok(selector)) = (
-        unsafe { std::ffi::CStr::from_ptr(declarations) }.to_str(),
-        unsafe { std::ffi::CStr::from_ptr(selector) }.to_str(),
-    ) else {
+    let (Ok(declarations), Ok(selector)) = (unsafe { text_or_none_given(declarations) }, unsafe {
+        text_or_none_given(selector)
+    }) else {
         return WZ_DISSECT_ERR_INVALID_ARG;
     };
     let Ok(filter) = wz_capture::filter::Filter::parse(selector) else {
@@ -6691,12 +4549,12 @@ unsafe fn field_values_door(
     };
     // SAFETY: caller contract above.
     let handle = unsafe { &mut *handle };
-    match handle.field_values_since_windowed(
+    match handle.field_values_since(
         declarations,
         selector,
         &filter,
-        asked,
-        limit,
+        &asked,
+        wz_capture::value_limit::ValueLimit::at_most(max_value_bytes),
         after_seq,
         max_rows,
     ) {
@@ -6707,23 +4565,30 @@ unsafe fn field_values_door(
     }
 }
 
-/// (ABI 55) — THE ROWS AFTER A CURSOR WITHOUT THEIR FIELD TREES, in CBOR: the
-/// `row_facts` document, into a buffer the caller owns.
+/// One question of [`wz_dissect_live_field_values_since`]: a payload field path,
+/// and the key it is asked about.
 ///
-/// # What a consumer was paying for
-///
-/// A consumer that lists a live capture's rows asked for the rows after its cursor
-/// at every step and could not keep up at 20,000 small messages a second: a row of
-/// [`wz_dissect_live_fields_since`] was about 3.7 KB and about 17 us to write, and
-/// as long again to parse. Its list reads what each row SAYS about its message —
-/// `carried`, `payload_decode`, `above_transport`, `sn`, `chain`, `first_byte`, `l2`
-/// and the coordinates — and none of the trees, which it asks for one message at a
-/// time. Measured on a capture of 64-byte pushes: the trees were 74% of a row's
-/// bytes and 70% of the call. This door writes the rows without them.
+/// The C name is `wz_dissect_value_question`. The layout is two pointers in this
+/// order, laid down for good: a consumer fills it by offset. Pinned by
+/// `the_value_question_layout_is_pinned` and the C consumer's `offsetof` block.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct WzDissectValueQuestion {
+    /// NUL-terminated UTF-8: the path, as a decoded field's `path` writes it.
+    pub path: *const c_char,
+    /// NUL-terminated UTF-8: the key expression whose messages it is asked of,
+    /// or null for every message the selector picks.
+    pub keyexpr: *const c_char,
+}
+
+/// THE ROWS AFTER A CURSOR WITHOUT THEIR FIELD TREES, in CBOR: the `row_facts`
+/// document, into a buffer the caller owns. A consumer that lists a live
+/// capture's rows reads what each row SAYS about its message and asks for the
+/// tree of one message at a time.
 ///
 /// # What it writes
 ///
-/// [`wz_dissect_live_fields_since_window`]'s document, from the same walk and the
+/// [`wz_dissect_live_fields_since`]'s document, from the same walk and the
 /// same writer, with every row's `fields` tree and every completed chain's
 /// `above_transport.fields` trees left out and nothing else changed, under its own
 /// name (`row_facts`) and revision; in CBOR (RFC 8949), the document's JSON mapped
@@ -6731,7 +4596,42 @@ unsafe fn field_values_door(
 /// other numbers the shortest float that holds them, and every length definite.
 /// The writer writes the CBOR itself; no JSON text is made and converted.
 ///
-/// # The buffer, and the memory rule unchanged
+/// # The flags
+///
+/// With [`WZ_DISSECT_ROW_FACTS_CHANGED_HEADS`], a flow whose head (every member
+/// but `messages` and the members that count them) reads as the head this door
+/// last handed the caller for the same `list_id` is written as that
+/// `list_id`, `"head_unchanged":true`, `messages` and the counts: the
+/// consumer puts the head it holds back around them. Every other flow is
+/// written whole. The heads held are the ones the consumer was given, so a
+/// document left in the handle and never taken (see
+/// [`wz_dissect_live_row_facts_take`]) makes the next call write every head;
+/// so does a stopped call, another declaration text, a cursor below the last
+/// document's ceiling and a move to the next container.
+///
+/// With [`WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS`], the same document is
+/// written in its numbered-key form ([`wz_capture::numbered_keys`]), by the
+/// writer in the same pass: the top-level map and the maps reached from it
+/// through maps alone keep their text keys, every key under an array is text
+/// or an unsigned integer `i`, and `i` reads as the text the top-level
+/// map's last member `keys` maps it to. Every value and every member order is the text-key
+/// document's, so replacing each integer by its text and dropping `keys`
+/// gives that document byte for byte. The two flags combine. The handle's
+/// memory holds one form: a call in the other form begins it again, as
+/// another declaration text does.
+///
+/// # The limit
+///
+/// At most `max_value_bytes` bytes of a string or byte string are written, and
+/// `0` is no limit. Under a limit every field of every `payload_decode` block
+/// carries `whole_bytes` and `cut`, as a value of
+/// [`wz_dissect_live_field_values_since`] does and by the same rules. The decoder
+/// is given the limit, so a row whose payload holds one value of two megabytes
+/// costs what is written of it to escape, to spell in base64 and to digest. The
+/// handle's memory holds rows under one limit: a call under another begins it
+/// again, as another declaration text does, so that call writes every head.
+///
+/// # The buffer
 ///
 /// Bytes are not a string and this ABI does not allocate what it hands back, so
 /// they go into `out`, `cap` bytes the caller owns. `needed` always receives the
@@ -6745,163 +4645,25 @@ unsafe fn field_values_door(
 ///
 /// Its rows are another text from the field document's, so the handle keeps a
 /// memory for this door beside that one: a consumer that steps with this door and
-/// asks [`wz_dissect_live_fields_since_window`] for one picked row leaves each walk
+/// asks [`wz_dissect_live_fields_since`] for one picked row leaves each walk
 /// where it was.
 ///
 /// # Errors
 ///
-/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null pointer where one is not allowed or
-/// text that is not UTF-8, [`WZ_DISSECT_ERR_DECLARATION`] for a declaration text
-/// that is refused, and [`WZ_DISSECT_ERR_CANCELLED`] when the progress callback
-/// stopped it. On every error `needed` is 0 and the handle holds no document.
-/// (Before the writer wrote CBOR itself, [`WZ_DISSECT_ERR_DECODE`] stood for a
-/// conversion that refused the writer's text; there is no conversion now, and
-/// this door no longer returns it.)
+/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null pointer where one is not allowed, text
+/// that is not UTF-8 or a flag this library does not know,
+/// [`WZ_DISSECT_ERR_DECLARATION`] for a declaration text that is refused, and
+/// [`WZ_DISSECT_ERR_CANCELLED`] when the progress callback stopped it. On every error `needed` is 0 and the handle holds no document.
 ///
 /// # Safety
 /// `handle` must be a handle from [`wz_dissect_live_open`] or
 /// [`wz_dissect_pcap_replay`] that has not been closed. `bytes` must be valid for
-/// `len` bytes (null only when `len` is 0), `declarations` a NUL-terminated C
-/// string, `out` writable for `cap` bytes (null only when `cap` is 0) and `needed`
+/// `len` bytes (null only when `len` is 0), `declarations` null or a NUL-terminated
+/// C string, `out` writable for `cap` bytes (null only when `cap` is 0) and `needed`
 /// a writable `size_t`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn wz_dissect_live_row_facts_since(
-    handle: *mut live::LiveDissection,
-    bytes: *const u8,
-    len: usize,
-    declarations: *const c_char,
-    after_seq: u64,
-    max_rows: u64,
-    out: *mut u8,
-    cap: usize,
-    needed: *mut usize,
-) -> c_int {
-    // SAFETY: the contract above is the shared body's.
-    unsafe {
-        row_facts_since_door(
-            handle,
-            bytes,
-            len,
-            declarations,
-            after_seq,
-            max_rows,
-            wz_capture::fields_json::Heads::Every,
-            wz_capture::numbered_keys::Keys::Text,
-            wz_capture::value_limit::ValueLimit::NONE,
-            out,
-            cap,
-            needed,
-        )
-    }
-}
-
-/// [`wz_dissect_live_row_facts_since_flagged`]'s flag: leave out the head of
-/// every flow whose head reads as the one the door last handed the caller for
-/// its `list_id` ([`wz_capture::fields_json::Heads::Changed`]).
-pub const WZ_DISSECT_ROW_FACTS_CHANGED_HEADS: u32 = 1;
-
-/// (ABI 70) [`wz_dissect_live_row_facts_since_flagged`]'s flag: write the
-/// document in its numbered-key form ([`wz_capture::numbered_keys`]): every key
-/// under an array that the writer's table holds written as its number in the
-/// table `keys`, the top-level map's last member.
-pub const WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS: u32 = 2;
-
-/// Every flag [`wz_dissect_live_row_facts_since_flagged`] knows.
-const ROW_FACTS_FLAGS: u32 =
-    WZ_DISSECT_ROW_FACTS_CHANGED_HEADS | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS;
-
-/// (ABI 69) — [`wz_dissect_live_row_facts_since`] WITH FLAGS: with `flags` 0
-/// it is that door, byte for byte, the older door being this one's body with
-/// none.
-///
-/// With [`WZ_DISSECT_ROW_FACTS_CHANGED_HEADS`], a flow whose head (every member
-/// but `messages` and the members that count them) reads as the head this door
-/// last handed the caller for the same `list_id` is written as that
-/// `list_id`, `"head_unchanged":true`, `messages` and the counts: the
-/// consumer puts the head it holds back around them. Every other flow is
-/// written whole. The heads held are the ones the consumer was given, so a
-/// document left in the handle and never taken (see
-/// [`wz_dissect_live_row_facts_take`]) makes the next call write every head;
-/// so does a stopped call, another declaration text, a cursor below the last
-/// document's ceiling and a move to the next container.
-///
-/// (ABI 70) With [`WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS`], the same document is
-/// written in its numbered-key form ([`wz_capture::numbered_keys`]), by the
-/// writer in the same pass: the top-level map and the maps reached from it
-/// through maps alone keep their text keys, every key under an array is text
-/// or an unsigned integer `i`, and `i` reads as the text the top-level
-/// map's last member `keys` maps it to. Every value and every member order is the text-key
-/// document's, so replacing each integer by its text and dropping `keys`
-/// gives that document byte for byte. The two flags combine. The handle's
-/// memory holds one form: a call in the other form begins it again, as
-/// another declaration text does.
-///
-/// # Errors
-///
-/// [`wz_dissect_live_row_facts_since`]'s, and [`WZ_DISSECT_ERR_INVALID_ARG`] for
-/// a flag this library does not know: a caller compiled against a later
-/// header asked for something this library cannot do, and a document that
-/// quietly ignored it would be read as one that did.
-///
-/// # Safety
-/// [`wz_dissect_live_row_facts_since`]'s.
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn wz_dissect_live_row_facts_since_flagged(
-    handle: *mut live::LiveDissection,
-    bytes: *const u8,
-    len: usize,
-    declarations: *const c_char,
-    after_seq: u64,
-    max_rows: u64,
-    flags: u32,
-    out: *mut u8,
-    cap: usize,
-    needed: *mut usize,
-) -> c_int {
-    // SAFETY: the contract above is that door's.
-    unsafe {
-        wz_dissect_live_row_facts_limited(
-            handle,
-            bytes,
-            len,
-            declarations,
-            after_seq,
-            max_rows,
-            flags,
-            0,
-            out,
-            cap,
-            needed,
-        )
-    }
-}
-
-/// (ABI 74) — [`wz_dissect_live_row_facts_since_flagged`] WITH AT MOST
-/// `max_value_bytes` BYTES OF EACH VALUE: with `max_value_bytes` 0 it is that
-/// door, byte for byte, the older door being this one's body with no limit.
-///
-/// Under a limit every field of every `payload_decode` block carries
-/// `whole_bytes` and `cut`, as a value of
-/// [`wz_dissect_live_field_values_asked`] does and by the same rules, and its
-/// `value` and `typed_value` hold at most that many bytes of a string or byte
-/// string. The decoder is given the limit, so a row whose payload holds one
-/// value of two megabytes costs what is written of it to escape, to spell in
-/// base64 and to digest.
-///
-/// The handle's memory holds rows under one limit: a call under another begins
-/// it again, as another declaration text does, so that call writes every head.
-///
-/// # Errors
-///
-/// [`wz_dissect_live_row_facts_since_flagged`]'s.
-///
-/// # Safety
-/// [`wz_dissect_live_row_facts_since`]'s.
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn wz_dissect_live_row_facts_limited(
     handle: *mut live::LiveDissection,
     bytes: *const u8,
     len: usize,
@@ -6914,15 +4676,19 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_limited(
     cap: usize,
     needed: *mut usize,
 ) -> c_int {
+    if handle.is_null()
+        || (bytes.is_null() && len != 0)
+        || (out.is_null() && cap != 0)
+        || needed.is_null()
+    {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    // SAFETY: null-checked above; every error below leaves 0.
+    unsafe { *needed = 0 };
+    // SAFETY: caller contract above.
+    let handle = unsafe { &mut *handle };
     if flags & !ROW_FACTS_FLAGS != 0 {
-        if !needed.is_null() {
-            // SAFETY: non-null; a writable `size_t` by the caller contract.
-            unsafe { *needed = 0 };
-        }
-        if !handle.is_null() {
-            // SAFETY: caller contract above; an error leaves no document held.
-            unsafe { (*handle).discard_row_facts() };
-        }
+        handle.discard_row_facts();
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     let heads = if flags & WZ_DISSECT_ROW_FACTS_CHANGED_HEADS != 0 {
@@ -6935,59 +4701,8 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_limited(
     } else {
         wz_capture::numbered_keys::Keys::Text
     };
-    // SAFETY: the contract above is the shared body's.
-    unsafe {
-        row_facts_since_door(
-            handle,
-            bytes,
-            len,
-            declarations,
-            after_seq,
-            max_rows,
-            heads,
-            keys,
-            wz_capture::value_limit::ValueLimit::at_most(max_value_bytes),
-            out,
-            cap,
-            needed,
-        )
-    }
-}
-
-/// The body the row-facts since doors share, so a door with flags of 0 cannot
-/// differ from the door that takes none.
-///
-/// # Safety
-/// The contract of [`wz_dissect_live_row_facts_since`].
-#[allow(clippy::too_many_arguments)]
-unsafe fn row_facts_since_door(
-    handle: *mut live::LiveDissection,
-    bytes: *const u8,
-    len: usize,
-    declarations: *const c_char,
-    after_seq: u64,
-    max_rows: u64,
-    heads: wz_capture::fields_json::Heads,
-    keys: wz_capture::numbered_keys::Keys,
-    limit: wz_capture::value_limit::ValueLimit,
-    out: *mut u8,
-    cap: usize,
-    needed: *mut usize,
-) -> c_int {
-    if handle.is_null()
-        || (bytes.is_null() && len != 0)
-        || declarations.is_null()
-        || (out.is_null() && cap != 0)
-        || needed.is_null()
-    {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    // SAFETY: null-checked above; every error below leaves 0.
-    unsafe { *needed = 0 };
     // SAFETY: caller contract above.
-    let handle = unsafe { &mut *handle };
-    // SAFETY: caller contract above.
-    let Ok(text) = unsafe { std::ffi::CStr::from_ptr(declarations) }.to_str() else {
+    let Ok(text) = (unsafe { text_or_none_given(declarations) }) else {
         handle.discard_row_facts();
         return WZ_DISSECT_ERR_INVALID_ARG;
     };
@@ -6996,25 +4711,20 @@ unsafe fn row_facts_since_door(
         handle.discard_row_facts();
         return WZ_DISSECT_ERR_DECLARATION;
     }
-    map.limit_values(limit);
+    map.limit_values(wz_capture::value_limit::ValueLimit::at_most(
+        max_value_bytes,
+    ));
     let capture: &[u8] = if len == 0 {
         &[]
     } else {
         // SAFETY: caller contract above; non-null whenever `len` is non-zero.
         unsafe { core::slice::from_raw_parts(bytes, len) }
     };
-    let written = match handle.row_facts_since_heads(
-        capture,
-        Some(&map),
-        text,
-        after_seq,
-        max_rows,
-        heads,
-        keys,
-    ) {
-        None => return WZ_DISSECT_ERR_CANCELLED,
-        Some(written) => written,
-    };
+    let written =
+        match handle.row_facts_since(capture, Some(&map), text, after_seq, max_rows, heads, keys) {
+            None => return WZ_DISSECT_ERR_CANCELLED,
+            Some(written) => written,
+        };
     // SAFETY: null-checked above.
     unsafe { *needed = written };
     if cap >= written {
@@ -7026,7 +4736,22 @@ unsafe fn row_facts_since_door(
     WZ_DISSECT_OK
 }
 
-/// (ABI 55) — THE ROW-FACTS DOCUMENT THE HANDLE KEPT, into a buffer the caller
+/// [`wz_dissect_live_row_facts_since`]'s flag: leave out the head of
+/// every flow whose head reads as the one the door last handed the caller for
+/// its `list_id` ([`wz_capture::fields_json::Heads::Changed`]).
+pub const WZ_DISSECT_ROW_FACTS_CHANGED_HEADS: u32 = 1;
+
+/// [`wz_dissect_live_row_facts_since`]'s flag: write the
+/// document in its numbered-key form ([`wz_capture::numbered_keys`]): every key
+/// under an array that the writer's table holds written as its number in the
+/// table `keys`, the top-level map's last member.
+pub const WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS: u32 = 2;
+
+/// Every flag [`wz_dissect_live_row_facts_since`] knows.
+const ROW_FACTS_FLAGS: u32 =
+    WZ_DISSECT_ROW_FACTS_CHANGED_HEADS | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS;
+
+/// THE ROW-FACTS DOCUMENT THE HANDLE KEPT, into a buffer the caller
 /// sized from [`wz_dissect_live_row_facts_since`]'s `needed`.
 ///
 /// `needed` receives the length of the document the handle holds, or 0 when it
@@ -7061,46 +4786,7 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_take(
     WZ_DISSECT_OK
 }
 
-/// The body both `fields_since` doors share, so a window of `0` cannot differ from
-/// the door that has none.
-///
-/// # Safety
-/// The contract of [`wz_dissect_live_fields_since_window`].
-unsafe fn fields_since_door(
-    handle: *mut live::LiveDissection,
-    bytes: *const u8,
-    len: usize,
-    declarations: *const c_char,
-    after_seq: u64,
-    max_rows: u64,
-    out: *mut *mut c_char,
-) -> c_int {
-    if handle.is_null() || (bytes.is_null() && len != 0) || declarations.is_null() || out.is_null()
-    {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    // SAFETY: caller contract above.
-    let text = match unsafe { std::ffi::CStr::from_ptr(declarations) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
-    };
-    let mut map = wz_capture::payload::formats::FormatMap::new();
-    if map.declare_all(text).is_err() {
-        return WZ_DISSECT_ERR_DECLARATION;
-    }
-    let capture: &[u8] = if len == 0 {
-        &[]
-    } else {
-        // SAFETY: caller contract above; non-null whenever `len` is non-zero.
-        unsafe { core::slice::from_raw_parts(bytes, len) }
-    };
-    // SAFETY: caller contract above.
-    let doc =
-        unsafe { (*handle).fields_since_windowed(capture, Some(&map), text, after_seq, max_rows) };
-    write_answer(doc, out)
-}
-
-/// (ABI 42) — THE CALLBACK A LONG CALL ASKS HOW IT IS GOING, and that can stop it.
+/// THE CALLBACK A LONG CALL ASKS HOW IT IS GOING, and that can stop it.
 ///
 /// # What a consumer was waiting on
 ///
@@ -7109,8 +4795,8 @@ unsafe fn fields_since_door(
 /// progress bar from, and nothing to stop it with when the window was closed.
 ///
 /// `callback(done, total, user)` is asked every 256 steps (a message folded, a row
-/// written) by [`wz_dissect_live_census`], [`wz_dissect_live_fields_where`],
-/// [`wz_dissect_live_fields_since`] and [`wz_dissect_live_fields_since_window`]. It
+/// written) by [`wz_dissect_live_census`], [`wz_dissect_live_fields_where`] and
+/// [`wz_dissect_live_fields_since`]. It
 /// returns non-zero to go on and ZERO TO STOP, and the call then returns
 /// [`WZ_DISSECT_ERR_CANCELLED`] and no string. `total` is a floor that grows as the
 /// walk learns how much there is, and a cursor or a window passes some of what it
@@ -7157,47 +4843,40 @@ pub unsafe extern "C" fn wz_dissect_live_set_progress(
     WZ_DISSECT_OK
 }
 
-/// (ABI 20) — THE VERDICT OF A SELECTOR OVER THE ROWS OF A LIVE
-/// HANDLE'S FIELD DOCUMENT, and nothing beside it.
+/// THE VERDICT OF A SELECTOR OVER THE ROWS OF A LIVE HANDLE'S FIELD DOCUMENT, and
+/// nothing beside it: per row, the coordinates that join it to a record and the
+/// word the selector said.
 ///
-/// # What a narrowing consumer was paying for
-///
-/// The only door that said which rows a selector picked was
-/// [`wz_dissect_live_fields_where`], and it says so inside a document that
-/// renders every row's whole tree, carried state and session verdicts. A consumer
-/// narrowing a message list needs, per row, the four coordinates that join the
-/// row to a record and the word the selector said. Measured by that consumer on
-/// a 25,360-row capture: 171 ms for the door, 58 MB of document, 1.5 s to read
-/// it, on every chip toggle — against the 0.1 to 0.2 s its own evaluator took
-/// before it was retired in favour of this library's.
-///
-/// This door writes those five values per row and the ceilings that made the
-/// list short, as the document `selection` (its revision is on the envelope).
-/// The verdict is the same one, from the same function, and the rows are the
-/// field document's rows in its order; `wz_capture::selection_json` states the
-/// two places they differ, both of which are the field document's limitation.
-/// What a selector says of a `Request`, a `ResponseFinal` and every other row is
-/// written under [`wz_dissect_pcap_fields_where_limited`] and holds here
-/// word for word.
-///
-/// # What it does not take
+/// The document is `selection`. The verdict is the one
+/// [`wz_dissect_live_fields_where`] writes, from the same function, and the rows
+/// are the field document's rows in its order; `wz_capture::selection_json`
+/// states the two places they differ, both of which are the field document's
+/// limitation. What a selector says of a `Request`, a `ResponseFinal` and every
+/// other row is written under [`wz_dissect_pcap_fields`] and holds here word for
+/// word.
 ///
 /// No `bytes` / `len`: the field document re-reads each datagram from the capture
 /// container to walk its tree, and this document walks no tree. A handle fed by
 /// [`wz_dissect_live_push`], which has no container, therefore gets datagram
-/// verdicts here that it cannot get from the field document. No `declarations`,
-/// so an `e2e` term over a sample is `undecided`
-/// ([`wz_dissect_live_selection_declaring`] is this door with them), and no
-/// `max_messages_shown_per_flow`, because a row cap is a statement about
-/// rendering trees. The limit preset is the handle's, as it is for every live
-/// door.
+/// verdicts here that it cannot get from the field document. The limit preset is
+/// the handle's, as it is for every live door.
+///
+/// # What the declarations decide
+///
+/// A selector's `e2e` terms read the end-to-end judge's verdict on a sample's
+/// frame, and the judge reads a frame by the profile rule its key falls to. With
+/// `declarations` null there is no rule to ask, so every `e2e` term over a
+/// published sample (or a reply carrying a put) is `undecided`. With a text the
+/// payload plane reads each sample by it, as the field document does: the profile
+/// rules decide the `e2e` terms, a key no rule covers is `none`, and a key id a
+/// declaration fixes resolves the references the wire did not answer.
+///
+/// An EMPTY text declares that no rule covers any key, so every sample is
+/// `e2e == none`, decided; that is not the same question as null.
 ///
 /// # An empty selector is the identity
 ///
-/// It asks nothing, so rows carry their coordinates and no `selected` key, as
-/// they do through [`wz_dissect_pcap_fields_where_limited`]. A selector that
-/// does not parse is [`WZ_DISSECT_ERR_SELECTOR`], and
-/// [`wz_dissect_selector_diagnose`] says where.
+/// It asks nothing, so rows carry their coordinates and no `selected` key.
 ///
 /// # `handle` is not `const`
 ///
@@ -7205,46 +4884,44 @@ pub unsafe extern "C" fn wz_dissect_live_set_progress(
 /// first by the reconciliation a drain performs, handing out no record, so the
 /// next [`wz_dissect_live_drain`] returns exactly what it would have.
 ///
+/// # Errors
+///
+/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null `handle` or `out` and text that is not UTF-8, [`WZ_DISSECT_ERR_SELECTOR`] for a selector and
+/// [`WZ_DISSECT_ERR_DECLARATION`] for a declaration text that is refused
+/// (`wz_dissect_selector_diagnose` and `wz_dissect_declarations_diagnose` say
+/// why), each with no string.
+///
 /// # Safety
 /// `handle` must be a handle from [`wz_dissect_live_open`] or
-/// [`wz_dissect_pcap_replay`] that has not been closed. `selector` must be a
-/// NUL-terminated C string and `out` a writable pointer to a `*mut c_char`;
-/// none of the three may be null.
+/// [`wz_dissect_pcap_replay`] that has not been closed.
+/// `declarations` and `selector` must each be null or a NUL-terminated C string and
+/// `out` a writable pointer to a `*mut c_char`.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_live_selection(
     handle: *mut live::LiveDissection,
+    declarations: *const c_char,
     selector: *const c_char,
     out: *mut *mut c_char,
 ) -> c_int {
-    if handle.is_null() || selector.is_null() || out.is_null() {
+    if handle.is_null() || out.is_null() {
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     // SAFETY: caller contract above.
-    let expr = match unsafe { std::ffi::CStr::from_ptr(selector) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
+    let asked = match unsafe { AskedSelection::read(declarations, selector) } {
+        Ok(asked) => asked,
+        Err(rc) => return rc,
     };
-    let filter = match wz_capture::filter::Filter::parse(expr) {
-        Ok(f) => f,
-        Err(_) => return WZ_DISSECT_ERR_SELECTOR,
-    };
+    let map = asked.given.as_ref().map(|given| &given.map);
     // SAFETY: caller contract above.
-    let doc = unsafe { (*handle).selection(&filter, None) };
+    let doc = unsafe { (*handle).selection(&asked.filter, map) };
     write_string(doc, out)
 }
 
-/// (ABI 38) — THE SELECTOR'S VERDICT OVER THE ROWS AFTER A CURSOR, and the earlier
-/// rows whose word has changed since the handle last said one.
-///
-/// # What a narrowed list that grows was paying for
-///
-/// [`wz_dissect_live_selection`] writes a word for every row of the handle, so a
-/// consumer keeping a narrowed Packets list current as rows arrive received and
-/// parsed every row again at every step, and the list it held was only as fresh as
-/// its last full read. This door writes the rows numbered above `after_seq` and
-/// the rows whose word moved, so the DOCUMENT follows what is new. The walk that
-/// decides the words is still the whole capture's: a verdict is a fact about the
-/// capture and not about a row, and judging only the new rows would be a guess.
+/// THE SELECTOR'S VERDICT OVER THE ROWS AFTER A CURSOR, and the earlier rows whose
+/// word has changed since the handle last said one, so the DOCUMENT follows what is
+/// new. The walk that decides the words is still the whole capture's: a verdict is
+/// a fact about the capture and not about a row, and judging only the new rows
+/// would be a guess.
 ///
 /// # The cursor
 ///
@@ -7252,7 +4929,7 @@ pub unsafe extern "C" fn wz_dissect_live_selection(
 /// `seq`, the handle's count of rows it has issued, unique and increasing and
 /// untouched by a ceiling trimming a list. `0` asks for every row. The document's
 /// `window` says the cursor asked at (`after_seq`) and the one to ask next
-/// (`through_seq`), the highest number the handle had issued, and (revision 2)
+/// (`through_seq`), the highest number the handle had issued, and
 /// `continued`: whether the call found the selector's memory or began it.
 ///
 /// # A verdict can change after it is given, and `revised` says which
@@ -7265,204 +4942,112 @@ pub unsafe extern "C" fn wz_dissect_live_selection(
 /// to the words it holds and appends `rows`, and never has to ask for the whole
 /// walk to be sure.
 ///
-/// # The selector
+/// # The memory is for a selector under a declaration text
 ///
-/// A memory is for ONE selector, named by its text, and the handle keeps one
-/// unless [`wz_dissect_live_set_selector_memories`] says more. A text with no
-/// memory starts one: nothing is revised and every row after the cursor is new, so
-/// ask from `0` after changing the selector. With one memory that also empties
-/// the previous selector's; with several it does not. `window.continued` says
-/// which this call was: `false` for the first call under a selector and for the
-/// first after its memory was given up for another's, which is the case a consumer
-/// holding a cursor per selector must act on (ask that selector again from `0`). An
-/// empty selector is the identity, as it is for
-/// every door: rows carry their coordinates and no `selected`, and nothing is
-/// revised. A selector that does not parse is [`WZ_DISSECT_ERR_SELECTOR`].
+/// The words the handle remembers are for ONE selector judged under ONE
+/// declaration text, or under none, both compared as given: a judge with another
+/// profile never revises a word an earlier profile gave. The handle keeps one
+/// memory unless [`wz_dissect_live_set_selector_memories`] says more. A question
+/// with no memory starts one: nothing is revised and every row after the cursor is
+/// new, so ask from `0` after changing it. With one memory that also empties the
+/// previous one; with several it does not. `window.continued` says which this call
+/// was: `false` for the first call of a question and for the first after its
+/// memory was given up for another's, which is the case a consumer holding a
+/// cursor per question must act on (ask again from `0`).
 ///
-/// # `handle` is not `const`
+/// # What the declarations decide
 ///
-/// For [`wz_dissect_live_selection`]'s reason, and because the handle keeps the
-/// words it said.
+/// A selector's `e2e` terms read the end-to-end judge's verdict on a sample's
+/// frame, and the judge reads a frame by the profile rule its key falls to. With
+/// `declarations` null there is no rule to ask, so every `e2e` term over a
+/// published sample (or a reply carrying a put) is `undecided`. With a text the
+/// payload plane reads each sample by it, as the field document does: the profile
+/// rules decide the `e2e` terms, a key no rule covers is `none`, and a key id a
+/// declaration fixes resolves the references the wire did not answer.
+///
+/// An EMPTY text declares that no rule covers any key, so every sample is
+/// `e2e == none`, decided; that is not the same question as null.
+///
+/// An empty selector is the identity: rows carry their coordinates and no
+/// `selected`, and nothing is revised.
+///
+/// # Errors
+///
+/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null `handle` or `out` and text that is not UTF-8, [`WZ_DISSECT_ERR_SELECTOR`] for a selector and
+/// [`WZ_DISSECT_ERR_DECLARATION`] for a declaration text that is refused
+/// (`wz_dissect_selector_diagnose` and `wz_dissect_declarations_diagnose` say
+/// why), each with no string.
 ///
 /// # Safety
 /// `handle` must be a handle from [`wz_dissect_live_open`] or
-/// [`wz_dissect_pcap_replay`] that has not been closed. `selector` must be a
-/// NUL-terminated C string and `out` a writable pointer to a `*mut c_char`;
-/// none of the three may be null.
+/// [`wz_dissect_pcap_replay`] that has not been closed.
+/// `declarations` and `selector` must each be null or a NUL-terminated C string and
+/// `out` a writable pointer to a `*mut c_char`.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_live_selection_since(
     handle: *mut live::LiveDissection,
+    declarations: *const c_char,
     selector: *const c_char,
     after_seq: u64,
     out: *mut *mut c_char,
 ) -> c_int {
-    if handle.is_null() || selector.is_null() || out.is_null() {
+    if handle.is_null() || out.is_null() {
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     // SAFETY: caller contract above.
-    let expr = match unsafe { std::ffi::CStr::from_ptr(selector) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
+    let asked = match unsafe { AskedSelection::read(declarations, selector) } {
+        Ok(asked) => asked,
+        Err(rc) => return rc,
     };
-    let filter = match wz_capture::filter::Filter::parse(expr) {
-        Ok(f) => f,
-        Err(_) => return WZ_DISSECT_ERR_SELECTOR,
-    };
+    let declared = asked
+        .given
+        .as_ref()
+        .map(|given| wz_capture::selection_json::Declared {
+            map: &given.map,
+            text: given.text,
+            judged: None,
+        });
     // SAFETY: caller contract above.
-    let doc = unsafe { (*handle).selection_since(expr, &filter, None, after_seq) };
+    let doc =
+        unsafe { (*handle).selection_since(asked.selector, &asked.filter, declared, after_seq) };
     write_string(doc, out)
 }
 
-/// What a selection door that takes declarations was handed, read and parsed.
-struct DeclaredSelection<'t> {
-    /// The declaration text, as given.
-    text: &'t str,
-    /// The declarations, installed from `text`.
-    map: wz_capture::payload::formats::FormatMap<'static>,
+/// What a selection door was handed, read and parsed.
+struct AskedSelection<'t> {
+    given: Option<GivenDeclarations<'t>>,
     /// The selector's text, as given.
     selector: &'t str,
-    /// The selector, parsed.
     filter: wz_capture::filter::Filter,
 }
 
-impl DeclaredSelection<'_> {
+impl AskedSelection<'_> {
     /// Read and parse `declarations` and `selector`, or answer the code the door
-    /// returns instead: a text that is not UTF-8 is an invalid argument, and a
-    /// selector or a declaration text that is refused is its own code.
+    /// returns instead: a text that is not UTF-8 before a selector that is refused,
+    /// and that before a declaration text that is.
     ///
     /// # Safety
-    /// `declarations` and `selector` must be non-null NUL-terminated C strings
-    /// that outlive what this returns.
+    /// As [`optional_text`], for both.
     unsafe fn read(declarations: *const c_char, selector: *const c_char) -> Result<Self, c_int> {
         // SAFETY: caller contract above.
-        let (Ok(text), Ok(selector)) = (
-            unsafe { std::ffi::CStr::from_ptr(declarations) }.to_str(),
-            unsafe { std::ffi::CStr::from_ptr(selector) }.to_str(),
-        ) else {
+        let (Ok(_), Ok(selector)) =
+            (unsafe { (optional_text(declarations), text_or_none_given(selector)) })
+        else {
             return Err(WZ_DISSECT_ERR_INVALID_ARG);
         };
         let Ok(filter) = wz_capture::filter::Filter::parse(selector) else {
             return Err(WZ_DISSECT_ERR_SELECTOR);
         };
-        let mut map = wz_capture::payload::formats::FormatMap::new();
-        if map.declare_all(text).is_err() {
-            return Err(WZ_DISSECT_ERR_DECLARATION);
-        }
         Ok(Self {
-            text,
-            map,
+            // SAFETY: caller contract above.
+            given: unsafe { GivenDeclarations::read(declarations) }?,
             selector,
             filter,
         })
     }
 }
 
-/// (ABI 58) — [`wz_dissect_live_selection`], with the samples read by
-/// `declarations`.
-///
-/// # What the declarations decide
-///
-/// A selector's `e2e` terms read the end-to-end judge's verdict on a sample's
-/// frame, and the judge reads a frame by the profile rule its key falls to. A
-/// door handed no declarations has no rule to ask, so every `e2e` term over a
-/// published sample (or a reply carrying a put) is `undecided` through
-/// [`wz_dissect_live_selection`]. Here the payload plane reads each sample by
-/// `declarations`, as the field document does: the profile rules decide the
-/// `e2e` terms, a key no rule covers is `none`, and a key id a declaration fixes
-/// resolves the references the wire did not answer. The document is the
-/// `selection` document, with its revision and its keys.
-///
-/// An EMPTY text declares that no rule covers any key, so every sample is
-/// `e2e == none`, decided; that is not the same question as no declarations.
-///
-/// # Errors
-///
-/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null pointer or text that is not UTF-8,
-/// [`WZ_DISSECT_ERR_SELECTOR`] for a selector and [`WZ_DISSECT_ERR_DECLARATION`]
-/// for a declaration text that is refused (`wz_dissect_selector_diagnose` and
-/// `wz_dissect_declarations_diagnose` say why), each with no string.
-///
-/// # Safety
-/// `handle` must be a handle from [`wz_dissect_live_open`] or
-/// [`wz_dissect_pcap_replay`] that has not been closed. `declarations` and
-/// `selector` must be NUL-terminated C strings and `out` a writable pointer to a
-/// `*mut c_char`; none of the four may be null.
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_live_selection_declaring(
-    handle: *mut live::LiveDissection,
-    declarations: *const c_char,
-    selector: *const c_char,
-    out: *mut *mut c_char,
-) -> c_int {
-    if handle.is_null() || declarations.is_null() || selector.is_null() || out.is_null() {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    // SAFETY: caller contract above.
-    let asked = match unsafe { DeclaredSelection::read(declarations, selector) } {
-        Ok(asked) => asked,
-        Err(rc) => return rc,
-    };
-    // SAFETY: caller contract above.
-    let doc = unsafe { (*handle).selection(&asked.filter, Some(&asked.map)) };
-    write_string(doc, out)
-}
-
-/// (ABI 58) — [`wz_dissect_live_selection_since`], with the samples read by
-/// `declarations`.
-///
-/// # What the declarations decide
-///
-/// What [`wz_dissect_live_selection_declaring`] says: the profile rules decide
-/// the `e2e` terms over a sample, which [`wz_dissect_live_selection_since`]
-/// leaves `undecided`. The document is the `selection_since` document, with its
-/// revision, its cursor and its `revised`.
-///
-/// # The memory is for a selector under a declaration text
-///
-/// The words the handle remembers are for ONE selector judged under ONE
-/// declaration text, both compared as given: the same selector asked under
-/// another text, or through [`wz_dissect_live_selection_since`] (no text), is
-/// another memory, so a judge with another profile never revises a word an
-/// earlier profile gave. The memories are the set
-/// [`wz_dissect_live_set_selector_memories`] sizes; `window.continued` says
-/// whether this call found the memory of this selector and this text.
-///
-/// # Errors
-///
-/// As [`wz_dissect_live_selection_declaring`].
-///
-/// # Safety
-/// As [`wz_dissect_live_selection_declaring`].
-#[no_mangle]
-pub unsafe extern "C" fn wz_dissect_live_selection_since_declaring(
-    handle: *mut live::LiveDissection,
-    declarations: *const c_char,
-    selector: *const c_char,
-    after_seq: u64,
-    out: *mut *mut c_char,
-) -> c_int {
-    if handle.is_null() || declarations.is_null() || selector.is_null() || out.is_null() {
-        return WZ_DISSECT_ERR_INVALID_ARG;
-    }
-    // SAFETY: caller contract above.
-    let asked = match unsafe { DeclaredSelection::read(declarations, selector) } {
-        Ok(asked) => asked,
-        Err(rc) => return rc,
-    };
-    // No judgements handed in: the handle reads its own judge's.
-    let declared = wz_capture::selection_json::Declared {
-        map: &asked.map,
-        text: asked.text,
-        judged: None,
-    };
-    // SAFETY: caller contract above.
-    let doc = unsafe {
-        (*handle).selection_since(asked.selector, &asked.filter, Some(declared), after_seq)
-    };
-    write_string(doc, out)
-}
-
-/// (ABI 45) — what [`wz_dissect_live_selected_packets`] walked and could not
+/// What [`wz_dissect_live_selected_packets`] walked and could not
 /// reach, beside the packet numbers it wrote.
 ///
 /// Ten unsigned 64-bit counts and nothing else, so the layout is the same on
@@ -7512,7 +5097,7 @@ impl From<wz_capture::selected_packets::SelectedPacketsSummary> for WzDissectSel
     }
 }
 
-/// (ABI 45) — THE CAPTURE PACKETS THAT CARRIED THE ROWS A SELECTOR PICKS, as
+/// THE CAPTURE PACKETS THAT CARRIED THE ROWS A SELECTOR PICKS, as
 /// numbers into a buffer the caller sized, with a summary of what the list
 /// covers.
 ///
@@ -7572,9 +5157,9 @@ impl From<wz_capture::selected_packets::SelectedPacketsSummary> for WzDissectSel
 ///
 /// # Safety
 /// `handle` must be a handle from [`wz_dissect_live_open`] or
-/// [`wz_dissect_pcap_replay`] that has not been closed. `selector` must be a
-/// NUL-terminated C string, `needed` a writable `size_t` and `summary` a
-/// writable [`WzDissectSelectedPackets`]; none of the four may be null. `out`
+/// [`wz_dissect_pcap_replay`] that has not been closed. `selector` must be
+/// null or a NUL-terminated C string, `needed` a writable `size_t` and `summary` a
+/// writable [`WzDissectSelectedPackets`], neither null. `out`
 /// must point to at least `cap` writable `uint64_t`, or be null with `cap`
 /// zero. On a failure `*needed` is zero and `*summary` is all zeros, each when
 /// it is not null.
@@ -7598,12 +5183,7 @@ pub unsafe extern "C" fn wz_dissect_live_selected_packets(
         // SAFETY: non-null, and writable by the caller contract.
         unsafe { *summary = WzDissectSelectedPackets::default() };
     }
-    if needed.is_null()
-        || summary.is_null()
-        || handle.is_null()
-        || selector.is_null()
-        || (out.is_null() && cap != 0)
-    {
+    if needed.is_null() || summary.is_null() || handle.is_null() || (out.is_null() && cap != 0) {
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     let context = match flags {
@@ -7612,9 +5192,9 @@ pub unsafe extern "C" fn wz_dissect_live_selected_packets(
         _ => return WZ_DISSECT_ERR_INVALID_ARG,
     };
     // SAFETY: caller contract above.
-    let expr = match unsafe { std::ffi::CStr::from_ptr(selector) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
+    let expr = match unsafe { text_or_none_given(selector) } {
+        Ok(expr) => expr,
+        Err(rc) => return rc,
     };
     let filter = match wz_capture::filter::Filter::parse(expr) {
         Ok(f) => f,
@@ -7639,7 +5219,7 @@ pub unsafe extern "C" fn wz_dissect_live_selected_packets(
     WZ_DISSECT_OK
 }
 
-/// (ABI 40) — HOW MANY SELECTORS THE HANDLE KEEPS A MEMORY FOR AT ONCE, for
+/// HOW MANY SELECTORS THE HANDLE KEEPS A MEMORY FOR AT ONCE, for
 /// [`wz_dissect_live_census`] and [`wz_dissect_live_selection_since`].
 ///
 /// # What it is for
@@ -7686,7 +5266,7 @@ pub unsafe extern "C" fn wz_dissect_live_set_selector_memories(
     WZ_DISSECT_OK
 }
 
-/// (ABI 23) — WHAT AN OPEN HANDLE STILL HOLDS, beside the ceilings that bound
+/// WHAT AN OPEN HANDLE STILL HOLDS, beside the ceilings that bound
 /// it: the retention window a live consumer renders.
 ///
 /// # The gap this closes
@@ -7758,8 +5338,7 @@ pub unsafe extern "C" fn wz_dissect_live_retention(
     write_string(unsafe { (*handle).retention() }, out)
 }
 
-/// WHAT A LIVE HANDLE HOLDS IN MEMORY, by structure (ABI 51, open-debt item 924,
-/// D7).
+/// WHAT A LIVE HANDLE HOLDS IN MEMORY, by structure.
 ///
 /// A program that opens captures budgets by this, and the library's own memory
 /// gate compares it with what the allocator counted. The retention document says
@@ -7936,6 +5515,73 @@ pub unsafe extern "C" fn wz_dissect_live_close(handle: *mut live::LiveDissection
     drop(unsafe { Box::from_raw(handle) });
 }
 
+/// The text of a parameter a caller may leave null, or the code a door answers for
+/// one that is not UTF-8.
+///
+/// # Safety
+/// `text` must be null or a NUL-terminated C string that outlives what this
+/// returns.
+unsafe fn optional_text<'t>(text: *const c_char) -> Result<Option<&'t str>, c_int> {
+    if text.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: caller contract above.
+    unsafe { std::ffi::CStr::from_ptr(text) }
+        .to_str()
+        .map(Some)
+        .map_err(|_| WZ_DISSECT_ERR_INVALID_ARG)
+}
+
+/// The text of a parameter a caller may leave null, with null read as the empty
+/// text: a declaration text that declares nothing, a selector that selects
+/// everything.
+///
+/// # Safety
+/// As [`optional_text`].
+unsafe fn text_or_none_given<'t>(text: *const c_char) -> Result<&'t str, c_int> {
+    // SAFETY: caller contract above.
+    unsafe { optional_text(text) }.map(Option::unwrap_or_default)
+}
+
+/// The selector of a parameter a caller may leave null, parsed.
+///
+/// # Safety
+/// As [`optional_text`].
+unsafe fn optional_filter(
+    selector: *const c_char,
+) -> Result<Option<wz_capture::filter::Filter>, c_int> {
+    // SAFETY: caller contract above.
+    unsafe { optional_text(selector) }?
+        .map(wz_capture::filter::Filter::parse)
+        .transpose()
+        .map_err(|_| WZ_DISSECT_ERR_SELECTOR)
+}
+
+/// A declaration text a door was handed, and the declarations installed from it.
+struct GivenDeclarations<'t> {
+    text: &'t str,
+    map: wz_capture::payload::formats::FormatMap<'static>,
+}
+
+impl GivenDeclarations<'_> {
+    /// Read and install `declarations`, or answer the code the door returns
+    /// instead. Null is no text, which is not the empty one.
+    ///
+    /// # Safety
+    /// As [`optional_text`].
+    unsafe fn read(declarations: *const c_char) -> Result<Option<Self>, c_int> {
+        // SAFETY: caller contract above.
+        let Some(text) = (unsafe { optional_text(declarations) })? else {
+            return Ok(None);
+        };
+        let mut map = wz_capture::payload::formats::FormatMap::new();
+        if map.declare_all(text).is_err() {
+            return Err(WZ_DISSECT_ERR_DECLARATION);
+        }
+        Ok(Some(Self { text, map }))
+    }
+}
+
 /// R2171 (open-debt item 547) — the preset an `int` argument names, or `None`
 /// for a value this build does not know.
 ///
@@ -7943,7 +5589,7 @@ pub unsafe extern "C" fn wz_dissect_live_close(handle: *mut live::LiveDissection
 /// an UNKNOWN value falling quietly back to unbounded is the failure both of
 /// their docs promise against. Written twice it would be one edit away from
 /// being true in only one of them.
-fn preset_limits(limits: c_int) -> Option<wz_capture::DissectionLimits> {
+fn preset_limits(limits: u8) -> Option<wz_capture::DissectionLimits> {
     match limits {
         WZ_DISSECT_LIMITS_NONE => Some(wz_capture::DissectionLimits::default()),
         WZ_DISSECT_LIMITS_LIVE_TAP => Some(wz_capture::DissectionLimits::for_live_tap()),
@@ -8025,7 +5671,7 @@ unsafe fn key_log<'a>(keylog: *const u8, len: usize) -> Option<&'a [u8]> {
 pub unsafe extern "C" fn wz_dissect_pcap_replay(
     bytes: *const u8,
     len: usize,
-    limits: c_int,
+    limits: u8,
     out: *mut *mut live::LiveDissection,
 ) -> c_int {
     if bytes.is_null() || out.is_null() {
@@ -8074,7 +5720,7 @@ fn lent(bytes: *const u8, len: usize) -> std::sync::Arc<dyn wz_capture::LentCapt
     std::sync::Arc::new(CallerContainer { bytes, len })
 }
 
-/// (ABI 50) — [`wz_dissect_pcap_replay`] over a capture the caller LENDS the
+/// [`wz_dissect_pcap_replay`] over a capture the caller LENDS the
 /// handle rather than hands it (open-debt item 924, `docs/dissect-row-index.md`
 /// step 3).
 ///
@@ -8104,7 +5750,7 @@ fn lent(bytes: *const u8, len: usize) -> std::sync::Arc<dyn wz_capture::LentCapt
 pub unsafe extern "C" fn wz_dissect_pcap_replay_lent(
     bytes: *const u8,
     len: usize,
-    limits: c_int,
+    limits: u8,
     out: *mut *mut live::LiveDissection,
 ) -> c_int {
     if bytes.is_null() || out.is_null() {
@@ -8215,7 +5861,7 @@ mod tests {
 
     mod benches;
 
-    // `wz_dissect_transport_message_in` against the session document, in its
+    // `wz_dissect_transport_message` in a session, against the session document, in its
     // own file: the door's oracle is a whole built session and not a unit.
     mod message_in;
 
@@ -8236,7 +5882,7 @@ mod tests {
     // the boundary: what a row says is held in `wz-capture`.
     mod transfers;
 
-    // `wz_dissect_declarations_from_proto_many` across the boundary: the text it
+    // `wz_dissect_declarations_from_proto` across the boundary: the text it
     // writes is held in `wz-capture`.
     mod from_proto_many;
 
@@ -8262,7 +5908,7 @@ mod tests {
     // `wz-tls-record` and `wz-capture`.
     mod decryption;
 
-    // `wz_dissect_live_open_with`: the sized options a live handle is opened
+    // `wz_dissect_live_open`: the sized options a live handle is opened
     // under, their refusals, and a serial line declared through them.
     mod live_options;
 
@@ -9000,7 +6646,15 @@ mod tests {
     /// boundary, which is the only thing this crate adds.
     fn call_transport(bytes: &[u8]) -> Result<String, c_int> {
         let mut out: *mut c_char = core::ptr::null_mut();
-        let rc = unsafe { wz_dissect_transport_message(bytes.as_ptr(), bytes.len(), 0, &mut out) };
+        let rc = unsafe {
+            wz_dissect_transport_message(
+                core::ptr::null(),
+                bytes.as_ptr(),
+                bytes.len(),
+                0,
+                &mut out,
+            )
+        };
         if rc != WZ_DISSECT_OK {
             return Err(rc);
         }
@@ -9037,15 +6691,34 @@ mod tests {
     fn null_arguments_are_refused() {
         let mut out: *mut c_char = core::ptr::null_mut();
         assert_eq!(
-            unsafe { wz_dissect_transport_message(core::ptr::null(), 0, 0, &mut out) },
+            unsafe {
+                wz_dissect_transport_message(core::ptr::null(), core::ptr::null(), 0, 0, &mut out)
+            },
             WZ_DISSECT_ERR_INVALID_ARG
         );
         assert_eq!(
-            unsafe { wz_dissect_transport_message([0u8].as_ptr(), 1, 0, core::ptr::null_mut()) },
+            unsafe {
+                wz_dissect_transport_message(
+                    core::ptr::null(),
+                    [0u8].as_ptr(),
+                    1,
+                    0,
+                    core::ptr::null_mut(),
+                )
+            },
             WZ_DISSECT_ERR_INVALID_ARG
         );
         assert_eq!(
-            unsafe { wz_dissect_pcap_summary(core::ptr::null(), 0, &mut out) },
+            unsafe {
+                wz_dissect_pcap_summary(
+                    core::ptr::null(),
+                    0,
+                    WZ_DISSECT_LIMITS_NONE,
+                    core::ptr::null(),
+                    0,
+                    &mut out,
+                )
+            },
             WZ_DISSECT_ERR_INVALID_ARG
         );
     }
@@ -9071,26 +6744,24 @@ mod tests {
         let mut out: *mut c_char = core::ptr::null_mut();
         let truncated = [0x0Au8, 0x0D, 0x0D, 0x0A, 0, 0, 0, 0];
         assert_eq!(
-            unsafe { wz_dissect_pcap_summary(truncated.as_ptr(), truncated.len(), &mut out) },
+            unsafe {
+                wz_dissect_pcap_summary(
+                    truncated.as_ptr(),
+                    truncated.len(),
+                    WZ_DISSECT_LIMITS_NONE,
+                    core::ptr::null(),
+                    0,
+                    &mut out,
+                )
+            },
             WZ_DISSECT_ERR_BAD_CAPTURE
         );
         assert!(out.is_null(), "an error must not hand back a string");
     }
 
-    /// Drive the summary the way C does.
+    /// Drive the summary the way C does, with nothing asked beside the capture.
     fn call_summary(bytes: &[u8]) -> Result<String, c_int> {
-        let mut out: *mut c_char = core::ptr::null_mut();
-        let rc = unsafe { wz_dissect_pcap_summary(bytes.as_ptr(), bytes.len(), &mut out) };
-        if rc != WZ_DISSECT_OK {
-            return Err(rc);
-        }
-        assert!(!out.is_null(), "OK must come with a string");
-        let s = unsafe { std::ffi::CStr::from_ptr(out) }
-            .to_str()
-            .expect("utf8")
-            .to_string();
-        unsafe { wz_dissect_string_free(out) };
-        Ok(s)
+        call_summary_keyed(bytes, WZ_DISSECT_LIMITS_NONE, None)
     }
 
     /// One Interface Statistics Block, per pcapng §4.6: block type, total
@@ -9271,20 +6942,24 @@ mod tests {
         );
     }
 
-    /// Drive the bounded summary the way C does.
+    /// Drive the summary under the live tap's ceilings.
     fn call_summary_bounded(bytes: &[u8]) -> Result<String, c_int> {
-        let mut out: *mut c_char = core::ptr::null_mut();
-        let rc = unsafe { wz_dissect_pcap_summary_bounded(bytes.as_ptr(), bytes.len(), &mut out) };
-        if rc != WZ_DISSECT_OK {
-            return Err(rc);
+        call_summary_keyed(bytes, WZ_DISSECT_LIMITS_LIVE_TAP, None)
+    }
+
+    /// A text as a door that lets one be absent takes it: null for `None`.
+    struct OptionalText(Option<CString>);
+
+    impl OptionalText {
+        fn of(text: Option<&str>) -> Self {
+            Self(text.map(|t| CString::new(t).expect("no interior NUL")))
         }
-        assert!(!out.is_null(), "OK must come with a string");
-        let s = unsafe { std::ffi::CStr::from_ptr(out) }
-            .to_str()
-            .expect("utf8")
-            .to_string();
-        unsafe { wz_dissect_string_free(out) };
-        Ok(s)
+
+        fn as_ptr(&self) -> *const c_char {
+            self.0
+                .as_ref()
+                .map_or(core::ptr::null(), |text| text.as_ptr())
+        }
     }
 
     /// A key log as the keyed doors take it: a null pointer and a zero length
@@ -9309,16 +6984,16 @@ mod tests {
         Ok(s)
     }
 
-    /// Drive the keyed summary the way C does.
+    /// Drive the summary the way C does.
     fn call_summary_keyed(
         bytes: &[u8],
-        limits: c_int,
+        limits: u8,
         keylog: Option<&[u8]>,
     ) -> Result<String, c_int> {
         let (keys, keys_len) = key_log_arg(keylog);
         let mut out: *mut c_char = core::ptr::null_mut();
         let rc = unsafe {
-            wz_dissect_pcap_summary_keyed(
+            wz_dissect_pcap_summary(
                 bytes.as_ptr(),
                 bytes.len(),
                 limits,
@@ -9330,16 +7005,16 @@ mod tests {
         taken(rc, out)
     }
 
-    /// Drive the keyed session table the way C does.
+    /// Drive the session table the way C does.
     fn call_session_table_keyed(
         bytes: &[u8],
-        limits: c_int,
+        limits: u8,
         keylog: Option<&[u8]>,
     ) -> Result<String, c_int> {
         let (keys, keys_len) = key_log_arg(keylog);
         let mut out: *mut c_char = core::ptr::null_mut();
         let rc = unsafe {
-            wz_dissect_pcap_session_table_keyed(
+            wz_dissect_pcap_session_table(
                 bytes.as_ptr(),
                 bytes.len(),
                 limits,
@@ -9393,51 +7068,6 @@ mod tests {
             bounded, unbounded,
             "two doors that answer identically would mean the caps never reached the reader"
         );
-    }
-
-    /// The keyed summary door under each preset says what the preset cost, as
-    /// the two doors it joins do: its own bounded dissection is a reader that
-    /// can bite, so its document carries `"dropped_by_limits"`.
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test decodes whole captures many times over, which takes the interpreter \
-                  hours; the lighter tests of this module cross the same doors"
-    )]
-    fn the_keyed_summary_reports_a_bound_that_bit() {
-        let file = capture_one_flow_past_the_tap_cap();
-        let keyed = |limits: c_int| {
-            let mut out: *mut c_char = core::ptr::null_mut();
-            let rc = unsafe {
-                wz_dissect_pcap_summary_keyed(
-                    file.as_ptr(),
-                    file.len(),
-                    limits,
-                    core::ptr::null(),
-                    0,
-                    &mut out,
-                )
-            };
-            assert_eq!(rc, WZ_DISSECT_OK);
-            let s = unsafe { std::ffi::CStr::from_ptr(out) }
-                .to_str()
-                .expect("utf8")
-                .to_string();
-            unsafe { wz_dissect_string_free(out) };
-            s
-        };
-        let bounded = keyed(WZ_DISSECT_LIMITS_LIVE_TAP);
-        assert!(bounded.contains(LIVE_TAP_ONE_FLOW_BIT), "{bounded}");
-        let unbounded = keyed(WZ_DISSECT_LIMITS_NONE);
-        assert!(
-            unbounded.contains("\"dropped_by_limits\":{\"frames\":0,")
-                && unbounded.contains("\"flows\":0"),
-            "{unbounded}"
-        );
-        // With no key log each preset answers what the older door of that
-        // preset answers, byte for byte.
-        assert_eq!(bounded, call_summary_bounded(&file).expect("reads"));
-        assert_eq!(unbounded, call_summary(&file).expect("reads"));
     }
 
     /// A scouting exchange must not read as an empty flow.
@@ -9719,36 +7349,14 @@ mod tests {
         );
     }
 
-    /// Drive the census the way C does.
+    /// Drive the census the way C does, with nothing asked beside the capture.
     fn call_census(bytes: &[u8]) -> Result<String, c_int> {
-        let mut out: *mut c_char = core::ptr::null_mut();
-        let rc = unsafe { wz_dissect_pcap_census(bytes.as_ptr(), bytes.len(), &mut out) };
-        if rc != WZ_DISSECT_OK {
-            return Err(rc);
-        }
-        assert!(!out.is_null(), "OK must come with a string");
-        let s = unsafe { std::ffi::CStr::from_ptr(out) }
-            .to_str()
-            .expect("utf8")
-            .to_string();
-        unsafe { wz_dissect_string_free(out) };
-        Ok(s)
+        call_census_asked(bytes, None, WZ_DISSECT_LIMITS_NONE)
     }
 
-    /// Drive the BOUNDED census the way C does.
+    /// Drive the census under the live tap's ceilings.
     fn call_census_bounded(bytes: &[u8]) -> Result<String, c_int> {
-        let mut out: *mut c_char = core::ptr::null_mut();
-        let rc = unsafe { wz_dissect_pcap_census_bounded(bytes.as_ptr(), bytes.len(), &mut out) };
-        if rc != WZ_DISSECT_OK {
-            return Err(rc);
-        }
-        assert!(!out.is_null(), "OK must come with a string");
-        let s = unsafe { std::ffi::CStr::from_ptr(out) }
-            .to_str()
-            .expect("utf8")
-            .to_string();
-        unsafe { wz_dissect_string_free(out) };
-        Ok(s)
+        call_census_asked(bytes, None, WZ_DISSECT_LIMITS_LIVE_TAP)
     }
 
     /// One flow past `DissectionLimits::for_live_tap().max_flows_per_table`,
@@ -9876,72 +7484,24 @@ mod tests {
         );
     }
 
-    /// Drive the LIMITED census the way C does.
-    fn call_census_where_limited(
+    /// Drive the census the way C does.
+    fn call_census_asked(
         bytes: &[u8],
-        selector: &str,
-        limits: c_int,
+        selector: Option<&str>,
+        limits: u8,
     ) -> Result<String, c_int> {
-        let sel = std::ffi::CString::new(selector).expect("no interior NUL");
+        let selector = OptionalText::of(selector);
         let mut out: *mut c_char = core::ptr::null_mut();
         let rc = unsafe {
-            wz_dissect_pcap_census_where_limited(
+            wz_dissect_pcap_census(
                 bytes.as_ptr(),
                 bytes.len(),
-                sel.as_ptr(),
+                selector.as_ptr(),
                 limits,
                 &mut out,
             )
         };
-        if rc != WZ_DISSECT_OK {
-            assert!(out.is_null(), "an error must hand back no string");
-            return Err(rc);
-        }
-        assert!(!out.is_null(), "OK must come with a string");
-        let s = unsafe { std::ffi::CStr::from_ptr(out) }
-            .to_str()
-            .expect("utf8")
-            .to_string();
-        unsafe { wz_dissect_string_free(out) };
-        Ok(s)
-    }
-
-    /// R311y887 (open-debt item 360) — THE PARAMETERISED DOOR ANSWERS EXACTLY
-    /// WHAT THE THREE NAMED ONES DO, which is the claim that stops the doubling.
-    ///
-    /// # Why equality and not "it works"
-    ///
-    /// The argument for a preset ARGUMENT over a `_bounded` twin per document
-    /// is that the twins are special cases of it. If that is true, the fourth
-    /// combination needs no fourth name and the fifth needs no fifth; if it is
-    /// merely nearly true, this ABI has grown a second answer to a question it
-    /// already answered, which is worse than the doubling it was meant to
-    /// avoid. So the arms are compared BYTE FOR BYTE against the doors they
-    /// claim to subsume, off one capture the live-tap ceiling actually bites.
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test decodes whole captures many times over, which takes the interpreter \
-                  hours; the lighter tests of this module cross the same doors"
-    )]
-    fn the_limited_door_subsumes_the_three_named_census_doors() {
-        let file = capture_one_flow_past_the_tap_cap();
-
-        assert_eq!(
-            call_census_where_limited(&file, "", WZ_DISSECT_LIMITS_NONE).expect("reads"),
-            call_census(&file).expect("reads"),
-            "an empty selector with no ceiling IS the plain census door"
-        );
-        assert_eq!(
-            call_census_where_limited(&file, "", WZ_DISSECT_LIMITS_LIVE_TAP).expect("reads"),
-            call_census_bounded(&file).expect("reads"),
-            "an empty selector under the live tap IS the bounded census door"
-        );
-        assert_eq!(
-            call_census_where_limited(&file, "kind == put", WZ_DISSECT_LIMITS_NONE).expect("reads"),
-            call_census_where(&file, "kind == put").expect("reads"),
-            "a selector with no ceiling IS the narrowed census door"
-        );
+        taken(rc, out)
     }
 
     /// R311y887 (open-debt item 360) — and the FOURTH combination, which is the
@@ -9960,14 +7520,13 @@ mod tests {
         let file = capture_one_flow_past_the_tap_cap();
         let sel = "kind == put";
 
-        let bounded = call_census_where_limited(&file, sel, WZ_DISSECT_LIMITS_LIVE_TAP)
+        let bounded = call_census_asked(&file, Some(sel), WZ_DISSECT_LIMITS_LIVE_TAP)
             .expect("the capture reads");
         assert!(
             bounded.contains(LIVE_TAP_ONE_FLOW_BIT),
             "the ceiling must bite and the narrowed document must say so: {bounded}"
         );
-        let unbounded =
-            call_census_where_limited(&file, sel, WZ_DISSECT_LIMITS_NONE).expect("reads");
+        let unbounded = call_census_asked(&file, Some(sel), WZ_DISSECT_LIMITS_NONE).expect("reads");
         assert!(
             unbounded.contains(NO_CAPS_NO_BITE),
             "and the same selector with no ceiling must report no bite: {unbounded}"
@@ -9990,17 +7549,17 @@ mod tests {
     )]
     fn an_unknown_limit_preset_is_refused_rather_than_defaulted() {
         let file = capture_one_flow_past_the_tap_cap();
-        for bad in [2, -1, i32::MAX] {
+        for bad in [2, 128, u8::MAX] {
             assert_eq!(
-                call_census_where_limited(&file, "", bad),
+                call_census_asked(&file, Some(""), bad),
                 Err(WZ_DISSECT_ERR_INVALID_ARG),
                 "preset {bad} must be refused, not read as unbounded"
             );
         }
         // And the two it DOES know are not refused, or the arm above would pass
         // for a door that refuses everything.
-        assert!(call_census_where_limited(&file, "", WZ_DISSECT_LIMITS_NONE).is_ok());
-        assert!(call_census_where_limited(&file, "", WZ_DISSECT_LIMITS_LIVE_TAP).is_ok());
+        assert!(call_census_asked(&file, Some(""), WZ_DISSECT_LIMITS_NONE).is_ok());
+        assert!(call_census_asked(&file, Some(""), WZ_DISSECT_LIMITS_LIVE_TAP).is_ok());
     }
 
     /// R311y887 — a bad selector keeps its OWN code through this door too.
@@ -10012,7 +7571,7 @@ mod tests {
     fn a_bad_selector_through_the_limited_door_is_still_a_selector_error() {
         let file = capture_one_flow_past_the_tap_cap();
         assert_eq!(
-            call_census_where_limited(&file, "key ==", WZ_DISSECT_LIMITS_LIVE_TAP),
+            call_census_asked(&file, Some("key =="), WZ_DISSECT_LIMITS_LIVE_TAP),
             Err(WZ_DISSECT_ERR_SELECTOR),
             "a selector that does not compile is not an invalid argument"
         );
@@ -10541,13 +8100,13 @@ mod tests {
     fn live_census_of(
         file: &[u8],
         windows: usize,
-        limits: c_int,
+        limits: u8,
         selector: &str,
         end: bool,
     ) -> String {
         let mut h: *mut live::LiveDissection = core::ptr::null_mut();
         assert_eq!(
-            unsafe { wz_dissect_live_open(limits, &mut h) },
+            unsafe { wz_dissect_live_open(&under(limits), &mut h) },
             WZ_DISSECT_OK,
             "the handle opens"
         );
@@ -10643,7 +8202,7 @@ mod tests {
             // needed a fourth symbol and here needs none.
             assert_eq!(
                 live_census_of(&file, 8, WZ_DISSECT_LIMITS_LIVE_TAP, "kind == put", true),
-                call_census_where_limited(&file, "kind == put", WZ_DISSECT_LIMITS_LIVE_TAP)
+                call_census_asked(&file, Some("kind == put"), WZ_DISSECT_LIMITS_LIVE_TAP)
                     .expect("reads"),
                 "and narrowed UNDER a ceiling ({what})"
             );
@@ -10789,7 +8348,7 @@ mod tests {
             ),
             (
                 "where_limited",
-                call_census_where_limited(&file, "", WZ_DISSECT_LIMITS_LIVE_TAP).expect("reads"),
+                call_census_asked(&file, Some(""), WZ_DISSECT_LIMITS_LIVE_TAP).expect("reads"),
             ),
             (
                 "live",
@@ -10812,41 +8371,14 @@ mod tests {
         );
     }
 
-    /// Drive the narrowed census the way C does.
+    /// Drive the census narrowed to a selector.
     fn call_census_where(bytes: &[u8], selector: &str) -> Result<String, c_int> {
-        let sel = std::ffi::CString::new(selector).expect("no interior NUL");
-        let mut out: *mut c_char = core::ptr::null_mut();
-        let rc = unsafe {
-            wz_dissect_pcap_census_where(bytes.as_ptr(), bytes.len(), sel.as_ptr(), &mut out)
-        };
-        if rc != WZ_DISSECT_OK {
-            assert!(out.is_null(), "an error must not hand back a string");
-            return Err(rc);
-        }
-        assert!(!out.is_null(), "OK must come with a string");
-        let s = unsafe { std::ffi::CStr::from_ptr(out) }
-            .to_str()
-            .expect("utf8")
-            .to_string();
-        unsafe { wz_dissect_string_free(out) };
-        Ok(s)
+        call_census_asked(bytes, Some(selector), WZ_DISSECT_LIMITS_NONE)
     }
 
-    /// Drive the field layer the way C does.
+    /// Drive the field layer the way C does, with nothing asked beside the cap.
     fn call_fields(bytes: &[u8], cap: usize) -> Result<String, c_int> {
-        let mut out: *mut c_char = core::ptr::null_mut();
-        let rc = unsafe { wz_dissect_pcap_fields(bytes.as_ptr(), bytes.len(), cap, &mut out) };
-        if rc != WZ_DISSECT_OK {
-            assert!(out.is_null(), "an error must not hand back a string");
-            return Err(rc);
-        }
-        assert!(!out.is_null(), "OK must come with a string");
-        let s = unsafe { std::ffi::CStr::from_ptr(out) }
-            .to_str()
-            .expect("utf8")
-            .to_string();
-        unsafe { wz_dissect_string_free(out) };
-        Ok(s)
+        call_fields_asked(bytes, cap, None, None, WZ_DISSECT_LIMITS_NONE)
     }
 
     #[test]
@@ -10963,76 +8495,29 @@ mod tests {
         );
     }
 
-    /// Drive the LIMITED field door the way C does.
-    /// R2765 (open debt 788) — the same call for the selector-taking door.
-    ///
-    /// A separate helper rather than an `Option<&str>` on the one below: the
-    /// two doors have different arities and different refusals, and a helper
-    /// that hid which door it called would make a test's failure ambiguous
-    /// about which contract broke.
-    fn call_fields_where_limited(
+    /// Drive the field layer the way C does.
+    fn call_fields_asked(
         bytes: &[u8],
         cap: usize,
-        selector: &str,
-        declarations: &str,
-        limits: c_int,
+        selector: Option<&str>,
+        declarations: Option<&str>,
+        limits: u8,
     ) -> Result<String, c_int> {
-        let expr = std::ffi::CString::new(selector).expect("no interior NUL");
-        let text = std::ffi::CString::new(declarations).expect("no interior NUL");
+        let selector = OptionalText::of(selector);
+        let declarations = OptionalText::of(declarations);
         let mut out: *mut c_char = core::ptr::null_mut();
         let rc = unsafe {
-            wz_dissect_pcap_fields_where_limited(
+            wz_dissect_pcap_fields(
                 bytes.as_ptr(),
                 bytes.len(),
                 cap,
-                expr.as_ptr(),
-                text.as_ptr(),
+                selector.as_ptr(),
+                declarations.as_ptr(),
                 limits,
                 &mut out,
             )
         };
-        if rc != WZ_DISSECT_OK {
-            assert!(out.is_null(), "an error must hand back no string");
-            return Err(rc);
-        }
-        assert!(!out.is_null(), "OK must come with a string");
-        let s = unsafe { std::ffi::CStr::from_ptr(out) }
-            .to_str()
-            .expect("the document is UTF-8")
-            .to_string();
-        unsafe { wz_dissect_string_free(out) };
-        Ok(s)
-    }
-
-    fn call_fields_limited(
-        bytes: &[u8],
-        cap: usize,
-        declarations: &str,
-        limits: c_int,
-    ) -> Result<String, c_int> {
-        let text = std::ffi::CString::new(declarations).expect("no interior NUL");
-        let mut out: *mut c_char = core::ptr::null_mut();
-        let rc = unsafe {
-            wz_dissect_pcap_fields_limited(
-                bytes.as_ptr(),
-                bytes.len(),
-                cap,
-                text.as_ptr(),
-                limits,
-                &mut out,
-            )
-        };
-        if rc != WZ_DISSECT_OK {
-            assert!(out.is_null(), "an error must hand back no string");
-            return Err(rc);
-        }
-        assert!(!out.is_null(), "OK must come with a string");
-        let s = unsafe { std::ffi::CStr::from_ptr(out) }
-            .to_str()
-            .expect("utf8")
-            .to_string();
-        unsafe { wz_dissect_string_free(out) };
-        Ok(s)
+        taken(rc, out)
     }
 
     /// R311y917 (open-debt item 366) — THE FIELD LAYER CAN BE BOUNDED, AND
@@ -11057,14 +8542,14 @@ mod tests {
     fn the_field_layer_can_be_bounded_and_says_what_the_bound_cost() {
         let file = capture_one_flow_past_the_tap_cap();
 
-        let unbounded =
-            call_fields_limited(&file, 0, "", WZ_DISSECT_LIMITS_NONE).expect("the capture reads");
+        let unbounded = call_fields_asked(&file, 0, None, Some(""), WZ_DISSECT_LIMITS_NONE)
+            .expect("the capture reads");
         assert!(
             unbounded.contains(NO_CAPS_NO_BITE),
             "the unbounded field document must carry the group and report no bite: {unbounded}"
         );
 
-        let bounded = call_fields_limited(&file, 0, "", WZ_DISSECT_LIMITS_LIVE_TAP)
+        let bounded = call_fields_asked(&file, 0, None, Some(""), WZ_DISSECT_LIMITS_LIVE_TAP)
             .expect("the capture reads");
         assert!(
             bounded.contains(LIVE_TAP_ONE_FLOW_BIT),
@@ -11094,18 +8579,28 @@ mod tests {
     fn a_narrowed_field_document_can_be_bounded_and_says_what_the_bound_cost() {
         let file = capture_one_flow_past_the_tap_cap();
 
-        let unbounded =
-            call_fields_where_limited(&file, 0, "bytes > 0", "", WZ_DISSECT_LIMITS_NONE)
-                .expect("the capture reads");
+        let unbounded = call_fields_asked(
+            &file,
+            0,
+            Some("bytes > 0"),
+            Some(""),
+            WZ_DISSECT_LIMITS_NONE,
+        )
+        .expect("the capture reads");
         assert!(
             unbounded.contains(NO_CAPS_NO_BITE),
             "the unbounded narrowed document must carry the group and report \
              no bite: {unbounded}"
         );
 
-        let bounded =
-            call_fields_where_limited(&file, 0, "bytes > 0", "", WZ_DISSECT_LIMITS_LIVE_TAP)
-                .expect("the capture reads");
+        let bounded = call_fields_asked(
+            &file,
+            0,
+            Some("bytes > 0"),
+            Some(""),
+            WZ_DISSECT_LIMITS_LIVE_TAP,
+        )
+        .expect("the capture reads");
         assert!(
             bounded.contains(LIVE_TAP_ONE_FLOW_BIT),
             "the live-tap flow cap must bite and the narrowed document must \
@@ -11123,7 +8618,7 @@ mod tests {
     ///
     /// # The sentence nothing was checking
     ///
-    /// `wz_dissect_pcap_fields_limited` takes both, side by side, and only one
+    /// `wz_dissect_pcap_fields` takes both, side by side, and only one
     /// of them is a statement about memory. `max_messages_shown_per_flow` trims each
     /// flow's OUTPUT after the whole dissection is built, so a caller asking
     /// for ten messages still pays for the file; `limits` is a preset the walk
@@ -11161,10 +8656,10 @@ mod tests {
             capture_declaring_many(&[(2, b"first"), (2, b"second"), (2, b"third"), (2, b"fourth")]);
         let file = capture_one_flow_past_the_tap_cap();
 
-        let uncapped =
-            call_fields_limited(&many, 0, "", WZ_DISSECT_LIMITS_NONE).expect("the capture reads");
-        let capped =
-            call_fields_limited(&many, 1, "", WZ_DISSECT_LIMITS_NONE).expect("the capture reads");
+        let uncapped = call_fields_asked(&many, 0, None, Some(""), WZ_DISSECT_LIMITS_NONE)
+            .expect("the capture reads");
+        let capped = call_fields_asked(&many, 1, None, Some(""), WZ_DISSECT_LIMITS_NONE)
+            .expect("the capture reads");
         assert!(
             capped.len() < uncapped.len(),
             "the output cap must have trimmed the document, or nothing below \
@@ -11179,15 +8674,15 @@ mod tests {
         // live-tap preset PASSED -- that capture is too small for any ceiling
         // to bite, so the group was zero either way and the arm discriminated
         // nothing. It has to run where the group CAN move.
-        let capped_big =
-            call_fields_limited(&file, 1, "", WZ_DISSECT_LIMITS_NONE).expect("the capture reads");
+        let capped_big = call_fields_asked(&file, 1, None, Some(""), WZ_DISSECT_LIMITS_NONE)
+            .expect("the capture reads");
         assert!(
             capped_big.contains(ZERO_GROUP),
             "an output cap must not move dropped_by_limits: {capped_big}"
         );
 
         // The preset is. Same door, no cap at all, and the group moves.
-        let bounded = call_fields_limited(&file, 0, "", WZ_DISSECT_LIMITS_LIVE_TAP)
+        let bounded = call_fields_asked(&file, 0, None, Some(""), WZ_DISSECT_LIMITS_LIVE_TAP)
             .expect("the capture reads");
         assert!(
             !bounded.contains(ZERO_GROUP),
@@ -11197,78 +8692,154 @@ mod tests {
         );
     }
 
-    /// R311y917 (open-debt item 366) — AND IT SUBSUMES THE TWO DOORS IT JOINS
-    /// RATHER THAN REPLACING THEM.
-    ///
-    /// The argument for a preset ARGUMENT over a `_bounded` twin per document,
-    /// asserted the way R311y887 asserted it for the census: the combinations
-    /// the old doors answer must come back BYTE-IDENTICAL through the new one,
-    /// or this is a fourth field door rather than one that subsumes.
     /// An unknown preset is refused, never defaulted — a caller that believes
     /// it asked for a ceiling must not be handed none.
     #[test]
-    fn the_limited_field_door_subsumes_both_doors_it_joins() {
+    fn the_field_door_refuses_a_preset_and_a_declaration_it_does_not_read() {
         let file = census_capture();
         assert_eq!(
-            call_fields_limited(&file, 0, "", WZ_DISSECT_LIMITS_NONE).expect("reads"),
-            call_fields(&file, 0).expect("reads"),
-            "(\"\", NONE) must be the plain field door"
-        );
-        let rules = "demo/**=protobuf";
-        assert_eq!(
-            call_fields_limited(&file, 2, rules, WZ_DISSECT_LIMITS_NONE).expect("reads"),
-            call_fields_with_payloads(&file, 2, rules).expect("reads"),
-            "(text, NONE) must be the field door with payloads, cap included"
-        );
-        assert_eq!(
-            call_fields_limited(&file, 0, "", 9_999),
+            call_fields_asked(&file, 0, None, Some(""), 9),
             Err(WZ_DISSECT_ERR_INVALID_ARG),
             "an unknown preset is refused rather than quietly unbounded"
         );
         assert_eq!(
-            call_fields_limited(&file, 0, "not a declaration", WZ_DISSECT_LIMITS_NONE),
+            call_fields_asked(
+                &file,
+                0,
+                None,
+                Some("not a declaration"),
+                WZ_DISSECT_LIMITS_NONE
+            ),
             Err(WZ_DISSECT_ERR_DECLARATION),
-            "a bad declaration reaches the same refusal it does on the older door"
+            "a bad declaration is refused by its own code"
         );
     }
 
-    /// THE SELECTOR DOOR, ASKED NOTHING, IS THE DOOR IT SUBSUMES.
+    /// AN ARGUMENT LEFT OUT ASKS WHAT AN EMPTY ONE ASKS, in every document that
+    /// takes one: a null selector and a selector of nothing but whitespace, a null
+    /// declaration text and an empty one, a null key log and one of no bytes.
     ///
-    /// R2766 made `wz_dissect_pcap_fields_where_limited` the current shape of
-    /// the field family and marked the three older doors SUBSUMED by it, and the
-    /// census family's equivalent claim has been held byte for byte since
-    /// R311y887. This one never was: an empty selector wrote a `selected` word
-    /// on every row, so a consumer following the header's advice to use the
-    /// current door got a different document from the one it was replacing.
-    ///
-    /// Every argument the older door has is varied — the cap, the declarations
-    /// and the ceiling — and so is the spelling of "no selector", because
-    /// whitespace is the same selector as nothing.
+    /// The capture is one the live tap's ceilings bite on, and the arms under the
+    /// two presets are held to differ, so an arm that ignored its preset is red.
     #[test]
     #[cfg_attr(
         miri,
         ignore = "the test decodes whole captures many times over, which takes the interpreter \
                   hours; the lighter tests of this module cross the same doors"
     )]
-    fn the_selector_field_door_asked_nothing_is_the_limited_field_door() {
+    fn an_argument_left_out_asks_what_an_empty_one_asks() {
+        let crowded = capture_one_flow_past_the_tap_cap();
         let file = census_capture();
         let rules = "demo/**=protobuf";
-        for (cap, declarations, limits) in [
-            (0, "", WZ_DISSECT_LIMITS_NONE),
-            (2, rules, WZ_DISSECT_LIMITS_NONE),
-            (0, "", WZ_DISSECT_LIMITS_LIVE_TAP),
-            (1, rules, WZ_DISSECT_LIMITS_LIVE_TAP),
-        ] {
-            let limited = call_fields_limited(&file, cap, declarations, limits).expect("reads");
+        let mut under = Vec::new();
+        for limits in [WZ_DISSECT_LIMITS_NONE, WZ_DISSECT_LIMITS_LIVE_TAP] {
+            let census = call_census_asked(&crowded, None, limits).expect("reads");
             for none in ["", "   ", "\t\n"] {
                 assert_eq!(
-                    call_fields_where_limited(&file, cap, none, declarations, limits)
-                        .expect("reads"),
-                    limited,
-                    "selector {none:?} with cap {cap}, declarations {declarations:?} and \
-                     limits {limits} must be the limited field door, byte for byte"
+                    call_census_asked(&crowded, Some(none), limits).expect("reads"),
+                    census,
+                    "census: selector {none:?} under preset {limits}"
                 );
             }
+            for (capture, cap, declarations) in [
+                (&crowded, 0, None),
+                (&file, 0, None),
+                (&file, 2, Some(rules)),
+                (&file, 1, Some(rules)),
+            ] {
+                let fields =
+                    call_fields_asked(capture, cap, None, declarations, limits).expect("reads");
+                for none in ["", "   ", "\t\n"] {
+                    let asked = declarations.or(Some(""));
+                    assert_eq!(
+                        call_fields_asked(capture, cap, Some(none), asked, limits).expect("reads"),
+                        fields,
+                        "fields: selector {none:?}, cap {cap}, declarations {asked:?}, \
+                         preset {limits}"
+                    );
+                }
+            }
+            let summary = call_summary_keyed(&crowded, limits, None).expect("reads");
+            assert_eq!(
+                call_summary_keyed(&crowded, limits, Some(b"")).expect("reads"),
+                summary,
+                "summary: a key log of no bytes under preset {limits}"
+            );
+            let table = call_session_table_keyed(&file, limits, None).expect("reads");
+            assert_eq!(
+                call_session_table_keyed(&file, limits, Some(b"")).expect("reads"),
+                table,
+                "session table: a key log of no bytes under preset {limits}"
+            );
+            under.push((census, summary));
+        }
+        assert_ne!(under[0].0, under[1].0, "the preset reached the census");
+        assert_ne!(under[0].1, under[1].1, "the preset reached the summary");
+    }
+
+    /// The same of an open handle's functions: a null text and an empty one are
+    /// one question, each asked of a handle of its own because a since document
+    /// moves the memory it is written from. The one selector that tells them apart
+    /// is one the declarations decide, and
+    /// `a_selection_under_a_text_decides_the_e2e_terms_one_with_none_leaves`
+    /// holds it.
+    #[test]
+    fn an_open_handles_text_left_out_asks_what_an_empty_one_asks() {
+        let file = census_capture();
+        let (b, n) = (file.as_ptr(), file.len());
+        type Ask<'a> =
+            &'a dyn Fn(*mut live::LiveDissection, *const c_char, *mut *mut c_char) -> c_int;
+        // SAFETY (every call): `h` is a handle `answer` holds open, `text` is null or
+        // a C string, `b` points at `n` readable bytes and `out` is a local.
+        let asks: [(&str, Ask<'_>); 8] = [
+            ("census", &|h, text, out| unsafe {
+                wz_dissect_live_census(h, text, out)
+            }),
+            ("transfers", &|h, text, out| unsafe {
+                wz_dissect_live_transfers_since(h, text, 0, out)
+            }),
+            ("fields, the selector", &|h, text, out| unsafe {
+                wz_dissect_live_fields_where(h, b, n, 0, text, c"".as_ptr(), out)
+            }),
+            ("fields, the declarations", &|h, text, out| unsafe {
+                wz_dissect_live_fields_where(h, b, n, 0, c"".as_ptr(), text, out)
+            }),
+            ("fields after a cursor", &|h, text, out| unsafe {
+                wz_dissect_live_fields_since(h, b, n, text, 0, 0, out)
+            }),
+            ("values", &|h, text, out| {
+                let ask = WzDissectValueQuestion {
+                    path: c"1".as_ptr(),
+                    keyexpr: core::ptr::null(),
+                };
+                unsafe { wz_dissect_live_field_values_since(h, text, text, &ask, 1, 0, 0, 0, out) }
+            }),
+            ("selection", &|h, text, out| unsafe {
+                wz_dissect_live_selection(h, c"".as_ptr(), text, out)
+            }),
+            ("selection after a cursor", &|h, text, out| unsafe {
+                wz_dissect_live_selection_since(h, c"".as_ptr(), text, 0, out)
+            }),
+        ];
+        for (what, ask) in asks {
+            let answer = |text: *const c_char| {
+                let mut h: *mut live::LiveDissection = core::ptr::null_mut();
+                let rc = unsafe {
+                    wz_dissect_pcap_replay(
+                        file.as_ptr(),
+                        file.len(),
+                        WZ_DISSECT_LIMITS_NONE,
+                        &mut h,
+                    )
+                };
+                assert_eq!(rc, WZ_DISSECT_OK);
+                let mut out: *mut c_char = core::ptr::null_mut();
+                let rc = ask(h, text, &mut out);
+                let doc = taken(rc, out).expect("answers");
+                unsafe { wz_dissect_live_close(h) };
+                doc
+            };
+            assert_eq!(answer(core::ptr::null()), answer(c"".as_ptr()), "{what}");
         }
     }
 
@@ -11283,13 +8854,19 @@ mod tests {
     fn a_selector_adds_the_verdict_to_the_field_document_and_changes_nothing_else() {
         let file = census_capture();
         let plain =
-            call_fields_where_limited(&file, 0, "", "", WZ_DISSECT_LIMITS_NONE).expect("reads");
+            call_fields_asked(&file, 0, Some(""), Some(""), WZ_DISSECT_LIMITS_NONE).expect("reads");
         assert!(
             !plain.contains("\"selected\""),
             "an empty selector carries no verdict: {plain}"
         );
-        let narrowed = call_fields_where_limited(&file, 0, "bytes > 0", "", WZ_DISSECT_LIMITS_NONE)
-            .expect("reads");
+        let narrowed = call_fields_asked(
+            &file,
+            0,
+            Some("bytes > 0"),
+            Some(""),
+            WZ_DISSECT_LIMITS_NONE,
+        )
+        .expect("reads");
         assert!(
             narrowed.contains("\"selected\":"),
             "anti-vacuity: a narrowing selector must write it: {narrowed}"
@@ -11299,128 +8876,6 @@ mod tests {
             stripped = stripped.replace(&format!("\"selected\":\"{word}\","), "");
         }
         assert_eq!(stripped, plain, "nothing but the verdict differs");
-    }
-
-    /// EVERY SUBSUMED DOOR HAS A WITNESS THAT ITS SUCCESSOR ANSWERS
-    /// THE SAME BYTES, and the population of doors is the library's own.
-    ///
-    /// # The gap this closes
-    ///
-    /// `capi_header_subsumption.py` holds the header's `SUBSUMED BY` lines
-    /// against the `doors` axis, and that is all it holds: which door is named
-    /// the successor, never whether the successor says the same thing. So the
-    /// mark was true of R2766's field door for as long as it was written and
-    /// the claim a reader took from it was not, and nothing could tell.
-    ///
-    /// The witnesses are written out per door because what "asked nothing"
-    /// means is the door's own — the census family's identity arguments are not
-    /// the field family's — but the SET they cover is DERIVED, by walking
-    /// `Door` the way `wz_dissect_readable_surfaces` does. A door that becomes
-    /// subsumed without a witness is red here, in either direction, rather than
-    /// being carried by a mark nobody measures.
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test decodes whole captures many times over, which takes the interpreter \
-                  hours; the lighter tests of this module cross the same doors"
-    )]
-    fn every_subsumed_door_has_a_witness_that_its_successor_answers_the_same_bytes() {
-        let mut subsumed: Vec<(&str, &str)> = Vec::new();
-        let mut door = Some(Door::FIRST);
-        while let Some(d) = door {
-            if let Some(current) = d.subsumed_by() {
-                subsumed.push((d.name(), current.name()));
-            }
-            door = d.next();
-        }
-        assert!(
-            !subsumed.is_empty(),
-            "the walk found no subsumed door, so the population is broken and not empty"
-        );
-
-        let census = capture_one_flow_past_the_tap_cap();
-        let file = census_capture();
-        let rules = "demo/**=protobuf";
-        let none = WZ_DISSECT_LIMITS_NONE;
-        // (subsumed door, its successor, the older answer, the successor's answer
-        // to the SAME question)
-        let witnesses: Vec<(&str, &str, String, String)> = vec![
-            (
-                "wz_dissect_pcap_census",
-                "wz_dissect_pcap_census_where_limited",
-                call_census(&census).expect("reads"),
-                call_census_where_limited(&census, "", none).expect("reads"),
-            ),
-            (
-                "wz_dissect_pcap_census_bounded",
-                "wz_dissect_pcap_census_where_limited",
-                call_census_bounded(&census).expect("reads"),
-                call_census_where_limited(&census, "", WZ_DISSECT_LIMITS_LIVE_TAP).expect("reads"),
-            ),
-            (
-                "wz_dissect_pcap_census_where",
-                "wz_dissect_pcap_census_where_limited",
-                call_census_where(&census, "kind == put").expect("reads"),
-                call_census_where_limited(&census, "kind == put", none).expect("reads"),
-            ),
-            (
-                "wz_dissect_pcap_fields",
-                "wz_dissect_pcap_fields_where_limited",
-                call_fields(&file, 0).expect("reads"),
-                call_fields_where_limited(&file, 0, "", "", none).expect("reads"),
-            ),
-            (
-                "wz_dissect_pcap_fields_with_payloads",
-                "wz_dissect_pcap_fields_where_limited",
-                call_fields_with_payloads(&file, 2, rules).expect("reads"),
-                call_fields_where_limited(&file, 2, "", rules, none).expect("reads"),
-            ),
-            (
-                "wz_dissect_pcap_fields_limited",
-                "wz_dissect_pcap_fields_where_limited",
-                call_fields_limited(&file, 0, "", WZ_DISSECT_LIMITS_LIVE_TAP).expect("reads"),
-                call_fields_where_limited(&file, 0, "", "", WZ_DISSECT_LIMITS_LIVE_TAP)
-                    .expect("reads"),
-            ),
-            (
-                "wz_dissect_pcap_summary",
-                "wz_dissect_pcap_summary_keyed",
-                call_summary(&census).expect("reads"),
-                call_summary_keyed(&census, none, None).expect("reads"),
-            ),
-            (
-                "wz_dissect_pcap_summary_bounded",
-                "wz_dissect_pcap_summary_keyed",
-                call_summary_bounded(&census).expect("reads"),
-                call_summary_keyed(&census, WZ_DISSECT_LIMITS_LIVE_TAP, None).expect("reads"),
-            ),
-            (
-                "wz_dissect_pcap_session_table",
-                "wz_dissect_pcap_session_table_keyed",
-                session_table::call_pcap(&file, none).expect("reads"),
-                call_session_table_keyed(&file, none, None).expect("reads"),
-            ),
-        ];
-
-        let mut witnessed: Vec<(&str, &str)> = witnesses.iter().map(|w| (w.0, w.1)).collect();
-        witnessed.sort_unstable();
-        subsumed.sort_unstable();
-        assert_eq!(
-            witnessed, subsumed,
-            "the doors with a witness must be exactly the doors the library reports as \
-             subsumed: a door subsumed without one is a mark nothing measures, and a \
-             witness for a door that is not subsumed is a claim about nothing"
-        );
-        for (old, current, older, successor) in &witnesses {
-            assert!(
-                !older.is_empty(),
-                "{old} answered an empty document, so its witness proves nothing"
-            );
-            assert_eq!(
-                older, successor,
-                "{current}, asked what {old} asks, must answer byte for byte"
-            );
-        }
     }
 
     /// R311y855 — THE FIELD LAYER CROSSES, AND THE WALK THIS HEADER DESCRIBED
@@ -11494,16 +8949,46 @@ mod tests {
         let mut out: *mut c_char = core::ptr::null_mut();
         let truncated = [0x0Au8, 0x0D, 0x0D, 0x0A, 0, 0, 0, 0];
         assert_eq!(
-            unsafe { wz_dissect_pcap_fields(truncated.as_ptr(), truncated.len(), 0, &mut out) },
+            unsafe {
+                wz_dissect_pcap_fields(
+                    truncated.as_ptr(),
+                    truncated.len(),
+                    0,
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    WZ_DISSECT_LIMITS_NONE,
+                    &mut out,
+                )
+            },
             WZ_DISSECT_ERR_BAD_CAPTURE
         );
         assert!(out.is_null(), "an error must not hand back a string");
         assert_eq!(
-            unsafe { wz_dissect_pcap_fields(core::ptr::null(), 0, 0, &mut out) },
+            unsafe {
+                wz_dissect_pcap_fields(
+                    core::ptr::null(),
+                    0,
+                    0,
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    WZ_DISSECT_LIMITS_NONE,
+                    &mut out,
+                )
+            },
             WZ_DISSECT_ERR_INVALID_ARG
         );
         assert_eq!(
-            unsafe { wz_dissect_pcap_fields([0u8].as_ptr(), 1, 0, core::ptr::null_mut()) },
+            unsafe {
+                wz_dissect_pcap_fields(
+                    [0u8].as_ptr(),
+                    1,
+                    0,
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    WZ_DISSECT_LIMITS_NONE,
+                    core::ptr::null_mut(),
+                )
+            },
             WZ_DISSECT_ERR_INVALID_ARG
         );
     }
@@ -11721,19 +9206,31 @@ mod tests {
         let sel = std::ffi::CString::new("kind == put").expect("no NUL");
         let mut out: *mut c_char = core::ptr::null_mut();
         assert_eq!(
-            unsafe { wz_dissect_selector_bind(core::ptr::null(), core::ptr::null(), &mut out) },
+            unsafe {
+                wz_dissect_selector_bind(
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    &mut out,
+                )
+            },
             WZ_DISSECT_ERR_INVALID_ARG
         );
         assert_eq!(
             unsafe {
-                wz_dissect_selector_bind(sel.as_ptr(), core::ptr::null(), core::ptr::null_mut())
+                wz_dissect_selector_bind(
+                    sel.as_ptr(),
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    core::ptr::null_mut(),
+                )
             },
             WZ_DISSECT_ERR_INVALID_ARG
         );
         assert!(out.is_null());
     }
 
-    /// (ABI 60) A `time` LITERAL WITH NO OFFSET GAINS THE CALLER'S, and nothing
+    /// A `time` LITERAL WITH NO OFFSET GAINS THE CALLER'S, and nothing
     /// else of the text moves: the zone binder writes the offset after each such
     /// literal, inside the quotes of a quoted one, leaves a literal that has one
     /// and an integer as written, binds node names as the binder does with its
@@ -11742,7 +9239,7 @@ mod tests {
     #[test]
     fn the_zone_binder_writes_the_callers_offset_onto_each_unzoned_time() {
         let typed = "time > 12:04 and time < \"2026-11-23 13:00\" or time == 5 or time > 1:00Z";
-        let bound = call_selector_bind_in_zone(typed, None, 540).expect("a readable text");
+        let bound = call_selector_bind_in_tz(typed, None, "<+09>-9").expect("a readable text");
         assert!(
             bound.contains(
                 "\"ok\":true,\"selector\":\"time > 12:04+09:00 and time < \
@@ -11750,13 +9247,14 @@ mod tests {
             ),
             "{bound}"
         );
-        let west = call_selector_bind_in_zone("time >= 2026-11-23", None, -330).expect("readable");
+        let west =
+            call_selector_bind_in_tz("time >= 2026-11-23", None, "<-0530>5:30").expect("readable");
         assert!(
             west.contains("\"selector\":\"time >= 2026-11-23-05:30\""),
             "{west}"
         );
         let listed =
-            call_selector_bind_in_zone("time in {12:00, 13:00}", None, 0).expect("readable");
+            call_selector_bind_in_tz("time in {12:00, 13:00}", None, "UTC0").expect("readable");
         assert!(
             listed.contains("\"selector\":\"time in {12:00+00:00, 13:00+00:00}\""),
             "{listed}"
@@ -11766,10 +9264,10 @@ mod tests {
         // the text typed, not the text with offsets written.
         const CAM: &str = "ff0eedd0c0b0a0908070605040302011";
         let table = format!(r#"{{"front camera":"{CAM}"}}"#);
-        let both = call_selector_bind_in_zone(
+        let both = call_selector_bind_in_tz(
             r#"node == "front camera" and time > 9:30"#,
             Some(&table),
-            60,
+            "<+01>-1",
         )
         .expect("readable");
         assert!(
@@ -11778,9 +9276,12 @@ mod tests {
             )),
             "{both}"
         );
-        let unknown =
-            call_selector_bind_in_zone(r#"time > 9:30 and node == "radar""#, Some(&table), 60)
-                .expect("readable");
+        let unknown = call_selector_bind_in_tz(
+            r#"time > 9:30 and node == "radar""#,
+            Some(&table),
+            "<+01>-1",
+        )
+        .expect("readable");
         assert!(
             unknown.contains("\"refusal\":\"unknown_node\"")
                 && unknown.contains("\"start\":16,\"end\":31"),
@@ -11792,26 +9293,19 @@ mod tests {
         assert!(call_census_where(&file, "time > 12:04+09:00").is_ok());
         assert!(call_census_where(&file, "time > 12:04").is_ok());
 
-        // An offset past 23:59 is no zone's, and a null is refused; neither
-        // hands back a string.
-        for minutes in [1440, -1440, c_int::MAX, c_int::MIN] {
-            assert_eq!(
-                call_selector_bind_in_zone("time > 9:30", None, minutes),
-                Err(WZ_DISSECT_ERR_INVALID_ARG),
-                "{minutes}"
-            );
+        // An offset past 23:59 is no zone's.
+        for (rule, reads) in [
+            ("<+2359>-23:59", true),
+            ("<-2359>23:59", true),
+            ("<+24>-24:00", false),
+            ("<-24>24:00", false),
+        ] {
+            let bound = call_selector_bind_in_tz("time > 9:30", None, rule).expect("readable");
+            assert_eq!(bound.contains("\"ok\":true"), reads, "{rule}: {bound}");
         }
-        assert!(call_selector_bind_in_zone("time > 9:30", None, 1439).is_ok());
-        assert!(call_selector_bind_in_zone("time > 9:30", None, -1439).is_ok());
-        let mut out: *mut c_char = core::ptr::null_mut();
-        let rc = unsafe {
-            wz_dissect_selector_bind_in_zone(core::ptr::null(), core::ptr::null(), 0, &mut out)
-        };
-        assert_eq!(rc, WZ_DISSECT_ERR_INVALID_ARG);
-        assert!(out.is_null());
     }
 
-    /// (ABI 65) THE RULE BINDER writes onto a date the offset its rule puts in
+    /// THE RULE BINDER writes onto a date the offset its rule puts in
     /// force then, on each side of both changes, and onto a clock time the rule
     /// itself, quoted; it refuses a date the clock skips or shows twice at the
     /// date's span, a rule that does not read with no span, and a null with no
@@ -11864,14 +9358,12 @@ mod tests {
             (core::ptr::null(), rule.as_ptr()),
             (sel.as_ptr(), core::ptr::null()),
         ] {
-            let rc = unsafe {
-                wz_dissect_selector_bind_in_tz(selector, core::ptr::null(), tz, &mut out)
-            };
+            let rc = unsafe { wz_dissect_selector_bind(selector, core::ptr::null(), tz, &mut out) };
             assert_eq!(rc, WZ_DISSECT_ERR_INVALID_ARG);
             assert!(out.is_null());
         }
         let rc = unsafe {
-            wz_dissect_selector_bind_in_tz(
+            wz_dissect_selector_bind(
                 sel.as_ptr(),
                 core::ptr::null(),
                 rule.as_ptr(),
@@ -11888,16 +9380,40 @@ mod tests {
         let mut out: *mut c_char = core::ptr::null_mut();
         let truncated = [0x0Au8, 0x0D, 0x0D, 0x0A, 0, 0, 0, 0];
         assert_eq!(
-            unsafe { wz_dissect_pcap_census(truncated.as_ptr(), truncated.len(), &mut out) },
+            unsafe {
+                wz_dissect_pcap_census(
+                    truncated.as_ptr(),
+                    truncated.len(),
+                    core::ptr::null(),
+                    WZ_DISSECT_LIMITS_NONE,
+                    &mut out,
+                )
+            },
             WZ_DISSECT_ERR_BAD_CAPTURE
         );
         assert!(out.is_null(), "an error must not hand back a string");
         assert_eq!(
-            unsafe { wz_dissect_pcap_census(core::ptr::null(), 0, &mut out) },
+            unsafe {
+                wz_dissect_pcap_census(
+                    core::ptr::null(),
+                    0,
+                    core::ptr::null(),
+                    WZ_DISSECT_LIMITS_NONE,
+                    &mut out,
+                )
+            },
             WZ_DISSECT_ERR_INVALID_ARG
         );
         assert_eq!(
-            unsafe { wz_dissect_pcap_census([0u8].as_ptr(), 1, core::ptr::null_mut()) },
+            unsafe {
+                wz_dissect_pcap_census(
+                    [0u8].as_ptr(),
+                    1,
+                    core::ptr::null(),
+                    WZ_DISSECT_LIMITS_NONE,
+                    core::ptr::null_mut(),
+                )
+            },
             WZ_DISSECT_ERR_INVALID_ARG
         );
 
@@ -11905,15 +9421,24 @@ mod tests {
         // null SELECTOR, which is the argument neither of the others has.
         let sel = std::ffi::CString::new("").expect("no NUL");
         assert_eq!(
-            unsafe { wz_dissect_pcap_census_where([0u8].as_ptr(), 1, core::ptr::null(), &mut out) },
+            unsafe {
+                wz_dissect_pcap_census(
+                    [0u8].as_ptr(),
+                    1,
+                    core::ptr::null(),
+                    WZ_DISSECT_LIMITS_NONE,
+                    &mut out,
+                )
+            },
             WZ_DISSECT_ERR_INVALID_ARG
         );
         assert_eq!(
             unsafe {
-                wz_dissect_pcap_census_where(
+                wz_dissect_pcap_census(
                     core::ptr::null(),
                     0,
                     sel.as_ptr(),
+                    WZ_DISSECT_LIMITS_NONE,
                     core::ptr::null_mut(),
                 )
             },
@@ -12147,249 +9672,11 @@ mod tests {
 
     /// The version is a SYMBOL contract, not a JSON one: it exists so a
     /// consumer can refuse a library whose memory rules changed, and it must
-    /// NOT move when a walker adds fields.
+    /// NOT move when a walker adds fields. A literal, so that moving the constant
+    /// is not enough to move the promise.
     #[test]
     fn the_abi_version_is_readable() {
-        // R311y887 — 8 since `wz_dissect_pcap_census_where_limited` joined the
-        // symbol set. The two `WZ_DISSECT_LIMITS_*` constants arrived with it
-        // and move nothing further: a constant is compiled in, not linked. The
-        // header's contract is the symbol SET, not a symbol's signature and not
-        // the JSON shape, which is exactly the distinction this test holds. See
-        // `wz_dissect_abi_version`.
-        //
-        // R311y913 — 9 since `wz_dissect_readable_surfaces` joined it.
-        //
-        // R311y917 — 10 since `wz_dissect_pcap_fields_limited` joined it. The
-        // field DOCUMENT's new `dropped_by_limits` key moves nothing further,
-        // which is the same half of the rule the R311y887 note above states.
-        //
-        // R2102 (open-debt item 524) — 11, for BOTH halves of the rule at once:
-        // the five `wz_dissect_live_*` symbols, and the memory contract itself,
-        // which now admits exactly one handle that outlives its call. The
-        // second half is the reason this number is the right place to publish
-        // the change — a consumer that refuses a library whose memory rules
-        // moved has no other way to ask.
-        //
-        // R2108 (open-debt item 525) — 12, and for a THIRD reason the two
-        // above do not cover: the record's LAYOUT changed. `list_id` widened
-        // it from 48 bytes to 56 and moved every field after `flow_id`. A
-        // field read by offset cannot notice that, so the revision is the only
-        // place a consumer can be told; `wz_dissect_record_layout` joined the
-        // symbol set in the same change so a gate outside both languages can
-        // hold the layout against a pin that sits beside the revision.
-        //
-        // R2171 (open-debt item 547) — 13, and back to the plain half of the
-        // rule: `wz_dissect_pcap_replay` is one new symbol and nothing else
-        // moved. Neither the memory contract (the handle it returns is the one
-        // `wz_dissect_live_close` already took back) nor the record layout.
-        // What it added is the door between this ABI's two halves — a capture
-        // FILE read into the LIVE handle, so a frozen capture can drive the
-        // binary record family, which until now took packets only.
-        //
-        // R2205 (open-debt item 560) — 14, one new symbol
-        // (`wz_dissect_live_message_bytes`) and the memory rule DELIBERATELY
-        // left where it stands. That is worth this sentence rather than a
-        // silence: it is the first door handing back something that is neither
-        // a `char*` nor a fixed-layout record, so it is the one that could have
-        // moved the rule. Bytes into a buffer the CALLER sized keep both halves
-        // intact -- nothing new crosses allocated, and no callback runs.
-        //
-        // R2373 (open-debt item 661) — 15, one new symbol
-        // (`wz_dissect_live_follow`) and neither the memory rule nor the record
-        // layout moved. It feeds a GROWING container into a handle that already
-        // exists, which is the half of the file question `wz_dissect_pcap_replay`
-        // left open: that door hands back a new handle, and a capture still
-        // being written has no moment at which a new handle is the right
-        // answer.
-        //
-        // R2453 (open-debt item 700) — 16, TWO new symbols
-        // (`wz_dissect_live_census`, `wz_dissect_live_end`) and neither the
-        // memory rule nor the record layout moved: both act on the handle
-        // `wz_dissect_live_open` made, and the one allocation the pair makes is
-        // a string `wz_dissect_string_free` releases like every other.
-        //
-        // TWO symbols under ONE revision because they are one capability. R2373
-        // above let bytes cross INTO an open handle; this is the aggregate
-        // coming back OUT, and a census door without `_end` cannot give the
-        // answer the container doors give for the same bytes -- measured, a
-        // capture that stops on an unfilled gap reads 32 walked records before
-        // the feed is declared over and 94 after, because the bytes BEHIND a
-        // hole decode only once the hole is given up on.
-        // R2766 (open debt 788) — 17, for `wz_dissect_pcap_fields_where_limited`.
-        // 18, for `wz_dissect_live_fields_where`: the field document
-        // over a live handle. One symbol, and the memory rule and the record
-        // layout both stay put.
-        // 19, for `wz_dissect_live_reassembled_bytes`: a joined
-        // chain's buffer copied out into a buffer the caller sized. One
-        // symbol; the memory rule and the record layout stay put.
-        // 20, for `wz_dissect_live_selection`: the selector's verdict
-        // over the field document's rows. One symbol, a `char*` released by
-        // `wz_dissect_string_free`; the memory rule and the record layout stay
-        // put.
-        // 21, for `wz_dissect_pcap_frame_bytes`: a captured frame
-        // copied out into a buffer the caller sized, read from a container the
-        // caller holds. One symbol and one status code; the memory rule and the
-        // record layout stay put.
-        // 22, for `wz_dissect_live_fields_since`: the field document's rows
-        // after a cursor, from a live handle. One symbol; the memory rule and
-        // the record layout stay put.
-        // 23, for `wz_dissect_live_retention`: what an open handle holds,
-        // beside its ceilings. One symbol, a `char*` released by
-        // `wz_dissect_string_free`.
-        // 24, for `wz_dissect_live_health`: the summary's `health` object over
-        // a live handle, with the count of flows its stream counters are over.
-        // One symbol, the same release rule.
-        // 25, for `wz_dissect_declarations_from_proto`: `.proto` schema text
-        // turned into declaration text. One symbol and one struct
-        // (`wz_dissect_proto_file`); the memory rule is the one every document
-        // door keeps -- a `char*` released by `wz_dissect_string_free` -- and no
-        // callback runs, since the files cross as bytes the caller already read.
-        // 26, for `wz_dissect_e2e_wrap` and `wz_dissect_e2e_open`: a protected
-        // frame built and read under a profile the caller passes as JSON. Two
-        // symbols and no struct; both write a document released by
-        // `wz_dissect_string_free`, and nothing is held between calls.
-        // 27, for `wz_dissect_transport_message_in`: one message read in the
-        // light of its session's context. One symbol, a `char*` released by
-        // `wz_dissect_string_free`; the memory rule and the record layout stay
-        // put.
-        // 28, for `wz_dissect_keyexpr_diagnose`: one key expression judged,
-        // returning the same owned `char*` verdict as the other diagnose doors.
-        // 29, for `wz_dissect_proto_encode`: field values, as JSON, turned into
-        // protobuf wire bytes by a `.proto` schema's types. One symbol, a
-        // `char*` released by `wz_dissect_string_free`; the struct it takes is
-        // the one `wz_dissect_declarations_from_proto` already has.
-        // 30, for `wz_dissect_transport_build`: one symbol, a `char*` released
-        // by `wz_dissect_string_free`, and no struct.
-        // 31, for `wz_dissect_e2e_open_body`: one symbol, a `char*` released by
-        // `wz_dissect_string_free`, and no struct; the schema crosses as JSON
-        // text the caller already holds.
-        // 32, for `wz_dissect_transport_layout`: one symbol, a `char*` released
-        // by `wz_dissect_string_free`, and no struct; the unit crosses as bytes
-        // the caller already holds and the ring as a word.
-        // 33, for `wz_dissect_pcap_session_table` and
-        // `wz_dissect_live_session_table`: two symbols, each a `char*` released
-        // by `wz_dissect_string_free`; the live one takes the handle the other
-        // doors already take, and no struct crosses.
-        // 34, for `wz_dissect_keyexpr_relate`, `wz_dissect_declarations_match` and
-        // `wz_dissect_proto_describe`: three symbols, each a `char*` released by
-        // `wz_dissect_string_free`; the two texts cross as C strings and the schema
-        // files as the struct `wz_dissect_declarations_from_proto` takes, so no
-        // struct is new.
-        // 35, for `wz_dissect_selector_bind`: one symbol, a `char*` released by
-        // `wz_dissect_string_free`; the selector and the name table cross as C
-        // strings the caller already holds, and no struct is new.
-        // 36, for `wz_dissect_proto_messages`: one symbol, a `char*` released by
-        // `wz_dissect_string_free`; the schema files cross as the struct the
-        // describe door takes, and no struct is new.
-        // 37, for `wz_dissect_e2e_open_expecting`: one symbol, a `char*` released
-        // by `wz_dissect_string_free`; the profile and the expected values cross
-        // as C strings and the frame as the bytes the open door takes, and no
-        // struct is new.
-        // 38, for `wz_dissect_live_selection_since`: one symbol, a `char*`
-        // released by `wz_dissect_string_free`; the handle and the selector are
-        // what `wz_dissect_live_selection` takes, the cursor a `uint64_t`, and no
-        // struct is new. The handle gains state of its own, the words it said.
-        // 39, for `wz_dissect_live_followed`: one symbol, a `size_t` written
-        // through a pointer the caller owns; no string, no struct, no state.
-        // 43, for `wz_dissect_live_open_bounded`: one symbol, two integers in and
-        // the handle written through a pointer the caller owns, released by
-        // `wz_dissect_live_close`; no string, no struct.
-        // 44, for `wz_dissect_selector_fields`: one symbol, a `char*` released
-        // by `wz_dissect_string_free`; no input, no struct, no state.
-        // 45, for `wz_dissect_live_selected_packets`: one symbol, a buffer of
-        // `uint64_t` the caller sized and an 80-byte struct of counts it owns.
-        // 46, for `wz_dissect_pcap_packets_of_link_type`: one symbol, 48-byte
-        // records into a buffer the caller sized; nothing copied or retained.
-        // 47, for `wz_dissect_pcap_custom_options_of_link_type`: one symbol,
-        // 32-byte records into a buffer the caller sized, joined to the packets
-        // of the 46 door by number; nothing copied or retained.
-        // 48, for the 47 door's record: 40 bytes, with the byte order of the
-        // section each option was read in; no symbol moves.
-        // 49, for `wz_dissect_pcap_local_options_of_link_type`: one symbol,
-        // 32-byte records into a buffer the caller sized, joined to the packets
-        // of the 46 door by number; nothing copied or retained.
-        // 50, for `wz_dissect_pcap_replay_lent` and `wz_dissect_live_follow_lent`:
-        // two symbols, and the handle retains the caller's container pointer.
-        // 51, for `wz_dissect_live_memory`: one symbol, a read of a handle that
-        // returns the `memory` document.
-        // 52, for `wz_dissect_selector_term`: one symbol, a `char*` released by
-        // `wz_dissect_string_free`; the node object and the selector typed cross
-        // as C strings the caller already holds, the verb as an `int`, and no
-        // struct is new.
-        // 53, for `wz_dissect_live_field_values_since`: one symbol, three C
-        // strings and a cursor in, a `char*` released by `wz_dissect_string_free`
-        // out; no struct is new.
-        // 54, for `wz_dissect_lifecycle_read`: one symbol, bytes in and a
-        // 104-byte struct the caller owns written; its words are static strings
-        // of the library, which the memory rule now names; nothing retained.
-        // 55, for `wz_dissect_live_row_facts_since` and
-        // `wz_dissect_live_row_facts_take`: two symbols, the bytes into a buffer
-        // the caller owns; what does not fit stays in the handle until taken.
-        // 56, for `wz_dissect_transport_layout_e2e`: one symbol, the unit as
-        // bytes and the profile as a C string in, a `char*` released by
-        // `wz_dissect_string_free` out; no struct is new.
-        // 57, for `wz_dissect_pcap_summary_keyed`,
-        // `wz_dissect_pcap_session_table_keyed` and `wz_dissect_live_add_keylog`:
-        // three symbols, a key log's bytes in beside what the older doors take;
-        // the handle keeps the secrets it names and hands none back; no struct
-        // is new.
-        // 58, for `wz_dissect_live_selection_declaring` and
-        // `wz_dissect_live_selection_since_declaring`: two symbols, the
-        // declaration text a C string beside what the older doors take, a
-        // `char*` released by `wz_dissect_string_free` out; the handle keeps a
-        // selection memory per selector and declaration text; no struct is new.
-        // 59, for `wz_dissect_live_field_values_since_window`: one symbol, the
-        // values door with one more integer in, a `char*` released by
-        // `wz_dissect_string_free` out; no struct is new.
-        // 60, for `wz_dissect_selector_bind_in_zone`: one symbol, the binder
-        // with one integer more in, a `char*` released by
-        // `wz_dissect_string_free` out; no struct is new.
-        // 61, for `wz_dissect_live_open_with`: one symbol, a sized struct the
-        // caller owns in (read under the size it writes, nothing kept of it)
-        // and the handle out, released by `wz_dissect_live_close`.
-        // 62, for that struct growing two fields at its end; no symbol moves.
-        // 63, for `wz_dissect_live_follow_next`: one symbol, a container's bytes
-        // in and a `uint64_t` the caller owns out; nothing is retained of the
-        // bytes and no struct is new.
-        // 64, for that struct growing `chain_bytes`; no symbol moves.
-        // 65, for `wz_dissect_selector_bind_in_tz`: one symbol, the binder with
-        // one string more in, a `char*` released by `wz_dissect_string_free`
-        // out; no struct is new.
-        // 66, for `wz_dissect_live_follow_next_lent` and
-        // `wz_dissect_live_oldest_container`: two symbols, the first retaining
-        // the caller's container pointer as the lending doors do, the second two
-        // `uint64_t` the caller owns out. No struct is new.
-        // 67, for the options struct growing `stream_bytes_total`; no symbol
-        // moves.
-        // 68, for `wz_dissect_live_release_containers`: one symbol, an integer
-        // in and a `uint64_t` the caller owns out; it retains nothing and lets
-        // go of the caller's containers below that number. No struct is new.
-        // 69, for `wz_dissect_live_row_facts_since_flagged` and
-        // `wz_dissect_live_session_table_since`: two symbols; the first is the
-        // row-facts door with a `uint32_t` of flags more in and the same buffer
-        // rule, the second a cursor in and a `char*` released by
-        // `wz_dissect_string_free` out. The handle keeps the heads it handed out
-        // and the session rows it wrote; no struct is new.
-        // 70, for `WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS`: a flag value of that
-        // door and no symbol; a library before 70 refuses it.
-        // 71, for `wz_dissect_live_settled_ns`: one symbol, a `uint64_t` the
-        // caller owns out; nothing retained.
-        // 72, for `wz_dissect_pcap_transfers` and
-        // `wz_dissect_live_transfers_since`: two symbols, each a `char*`
-        // released by `wz_dissect_string_free` out. The handle keeps the rows it
-        // wrote; no struct is new.
-        // 73, for `wz_dissect_declarations_from_proto_many`: one symbol, a
-        // `char*` released by `wz_dissect_string_free`, and a new struct it
-        // takes, `wz_dissect_proto_binding`, read during the call.
-        // 74, for `wz_dissect_live_field_values_asked` and
-        // `wz_dissect_live_row_facts_limited`: two symbols, a `char*` released
-        // by `wz_dissect_string_free` and a buffer the caller owns, and a new
-        // struct the first takes, `wz_dissect_value_question`, read during the
-        // call.
-        // 76, for no symbol: `wz_dissect_lifecycle_answer` states its size and
-        // lies as `wz_capi_c_lifecycle_read_t` does, and the progress callback takes
-        // `user` last.
-        assert_eq!(wz_dissect_abi_version(), 76);
+        assert_eq!(wz_dissect_abi_version(), 77);
     }
 
     /// R311y913 (unregistered item 435) — THE LINKED SURFACE CAN SAY WHAT IT
@@ -12494,18 +9781,19 @@ mod tests {
             )),
             "the described-format field types must be reported: {doc}"
         );
-        // R311y932 (item 451) — the doors axis is IN the document, and the
-        // subsumption is what a C consumer could not learn anywhere else.
+        // Every function that reads a whole capture is listed by name.
+        let mut listed = String::new();
+        let mut door = Some(Door::FIRST);
+        while let Some(d) = door {
+            if !listed.is_empty() {
+                listed.push(',');
+            }
+            listed.push_str(&format!("{{\"name\":\"{}\"}}", d.name()));
+            door = d.next();
+        }
         assert!(
-            doc.contains(concat!(
-                "\"subsumed_by",
-                "\":\"wz_dissect_pcap_census_where_limited\""
-            )),
-            "the surfaces document must name the current census door: {doc}"
-        );
-        assert!(
-            doc.contains(concat!("\"subsumed_by", "\":null")),
-            "and must mark the doors that are themselves current: {doc}"
+            doc.contains(&format!(",\"functions\":[{listed}]")),
+            "the functions are listed once, each by its name: {doc}"
         );
         // The braces are counted rather than parsed: this crate cannot reach
         // `wz_capture`'s scanner, which is `pub(crate)` there, and a balance
@@ -12522,53 +9810,14 @@ mod tests {
         );
     }
 
-    /// R311y932 (open-debt item 451) — EVERY PCAP DOOR THIS ABI EXPORTS SAYS
-    /// WHETHER IT IS THE CURRENT SHAPE.
+    /// The functions list names every `wz_dissect_pcap_*` symbol the header exports
+    /// and no other.
     ///
-    /// # What was unmeasured
-    ///
-    /// Five doors were subsumed and none removed, which is right: a published
-    /// symbol is one a consumer already links. But the header lists fifteen
-    /// symbols in one run and states the subsumption NOWHERE -- measured, by
-    /// reading it for the words subsume, supersede, prefer and instead. The
-    /// Rust doc says it and a C consumer does not read the Rust doc.
-    ///
-    /// # The population is the HEADER, not this enum
-    ///
-    /// The set is taken from `wz_dissect.h` and the walk must match it exactly.
-    /// Transcribing the list here would let the enum and the ABI drift in
-    /// either direction: a door added to the header and not the walk would be
-    /// undescribed, and a name misspelled in the walk would describe a door
-    /// that does not exist.
-    /// The function list goes out under `functions` and, at the revision that announces its
-    /// old key retiring, under that key with the same rows. Red if either key is dropped
-    /// from the emitter or the two lists come apart.
+    /// The set is taken from `wz_dissect.h` and the walk must match it exactly: a
+    /// door added to the header and not the walk would be undescribed, and a name
+    /// misspelled in the walk would describe a door that does not exist.
     #[test]
-    fn the_function_list_goes_out_under_its_name_and_its_retiring_key_alike() {
-        let doc = call_readable_surfaces();
-        let list = |key: &str| -> String {
-            let opens = format!(",\"{key}\":[");
-            let at = doc
-                .find(&opens)
-                .unwrap_or_else(|| panic!("no `{key}` list in {doc}"));
-            let rest = &doc[at + opens.len() - 1..];
-            rest[..=rest.find(']').expect("the list closes")].to_owned()
-        };
-        let functions = list("functions");
-        assert!(
-            functions.starts_with(&format!("[{{\"name\":\"{}\"", Door::FIRST.name())),
-            "the list opens with the first function: {functions}"
-        );
-        assert_eq!(list("doors"), functions);
-    }
-
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test decodes whole captures many times over, which takes the interpreter \
-                  hours; the lighter tests of this module cross the same doors"
-    )]
-    fn every_pcap_door_the_header_exports_says_whether_it_is_current() {
+    fn the_functions_list_names_every_pcap_door_the_header_exports() {
         const HEADER: &str = include_str!("../include/wz_dissect.h");
 
         let mut exported: Vec<&str> = HEADER
@@ -12579,53 +9828,17 @@ mod tests {
         exported.dedup();
         assert!(
             !exported.is_empty(),
-            "no pcap door was read out of the header, so this test measured \
-             nothing"
+            "no pcap door was read out of the header, so this test measured nothing"
         );
 
         let mut walked: Vec<&str> = Vec::new();
-        let mut subsumed = 0usize;
         let mut door = Some(Door::FIRST);
         while let Some(d) = door {
             walked.push(d.name());
-            if let Some(current) = d.subsumed_by() {
-                assert_ne!(current, d, "{} cannot subsume itself", d.name());
-                assert!(
-                    current.subsumed_by().is_none(),
-                    "{} points at {}, which is itself subsumed -- the reader \
-                     would have to follow a chain",
-                    d.name(),
-                    current.name()
-                );
-                subsumed += 1;
-            }
             door = d.next();
         }
-        let mut sorted = walked.clone();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(
-            sorted, exported,
-            "the walk and the header's pcap doors disagree -- a door added to \
-             one and not the other is exactly what this pins"
-        );
-        // R2766 (open debt 788) — SIX, and the sixth is argued rather than
-        // absorbed: `wz_dissect_pcap_fields_limited` became a subsumed door
-        // when `wz_dissect_pcap_fields_where_limited` arrived taking a
-        // SELECTOR beside everything it takes. That is the same reading item
-        // 451 made of the census family, one family over. The count moved
-        // because the ABI moved (16 -> 17), which is what this assertion asks
-        // a reader to check rather than to update quietly.
-        // (ABI 57) — NINE. The two summary doors and the session table door
-        // joined the keyed doors, which take a key log beside everything they
-        // take and answer them byte for byte without one; each has its witness
-        // in `every_subsumed_door_has_a_witness_that_its_successor_answers_the_same_bytes`.
-        assert_eq!(
-            subsumed, 9,
-            "item 451 counted five subsumed doors, R2766 made it six and the \
-             keyed doors nine; a different number again means \
-             the ABI moved and this comment is what should be re-read"
-        );
+        walked.sort_unstable();
+        assert_eq!(walked, exported);
     }
 
     /// A synthetic end-to-end profile on one line, as a declaration carries it:
@@ -13073,28 +10286,7 @@ mod tests {
         cap: usize,
         declarations: &str,
     ) -> Result<String, c_int> {
-        let text = CString::new(declarations).expect("no interior NUL");
-        let mut out: *mut c_char = core::ptr::null_mut();
-        let rc = unsafe {
-            wz_dissect_pcap_fields_with_payloads(
-                bytes.as_ptr(),
-                bytes.len(),
-                cap,
-                text.as_ptr(),
-                &mut out,
-            )
-        };
-        if rc != WZ_DISSECT_OK {
-            assert!(out.is_null(), "an error must not hand back a string");
-            return Err(rc);
-        }
-        assert!(!out.is_null(), "OK must come with a string");
-        let s = unsafe { std::ffi::CStr::from_ptr(out) }
-            .to_str()
-            .expect("utf8")
-            .to_string();
-        unsafe { wz_dissect_string_free(out) };
-        Ok(s)
+        call_fields_asked(bytes, cap, None, Some(declarations), WZ_DISSECT_LIMITS_NONE)
     }
 
     /// R2100 (open-debt item 509) — EVERY DOCUMENT THIS ABI BUILDS SAYS ITS OWN
@@ -13189,21 +10381,17 @@ mod tests {
             (rev::SELECTOR_FIELDS, vec![call_selector_fields()]),
             (rev::DECLARATIONS_DIAGNOSE, decl),
             (rev::KEYEXPR_DIAGNOSE, keyexpr),
-            // Every shape the `.proto` door writes: the success, a place in a
-            // file, a whole file, and an argument. The key set differs by
-            // branch, so a pin over one would leave the others' keys unwatched.
-            (rev::DECLARATIONS_FROM_PROTO, from_proto_documents()),
-            // And the many-key door's, over the same shapes and a refused pair.
-            (
-                rev::DECLARATIONS_FROM_PROTO_MANY,
-                from_proto_many::documents(),
-            ),
-            // The three doors of ABI 34, each over every shape it writes, for the
+            // Every shape the `.proto` door writes: the success, a pair refused
+            // at a place, as a whole file and as an argument, and the schema
+            // refused. The key set differs by branch, so a pin over one would
+            // leave the others' keys unwatched.
+            (rev::DECLARATIONS_FROM_PROTO, from_proto_many::documents()),
+            // The three doors below, each over every shape it writes, for the
             // same reason: a success and each refusal carry different keys.
             (rev::KEYEXPR_RELATE, keyexpr_relate_documents()),
             (rev::DECLARATIONS_MATCH, declarations_match_documents()),
             (rev::PROTO_MESSAGE, proto_message_documents()),
-            // The message list of ABI 36, over a list and each refusal it writes.
+            // The message list, over a list and each refusal it writes.
             (rev::PROTO_MESSAGE_LIST, proto_message_list_documents()),
             // Every shape the two protected-frame doors write, for the same
             // reason: the refusal names its text by whichever position key
@@ -13269,8 +10457,7 @@ mod tests {
                 failures.push(format!(
                     "{name}: the key set moved.\n     saw {union:?}\n  pinned {pinned:?}\n\
                      If that is deliberate, APPEND a revision to \
-                     `doc_revision::DOCUMENT_HISTORY`; if a key is going away, announce \
-                     it in the previous revision's `retiring` first."
+                     `doc_revision::DOCUMENT_HISTORY`."
                 ));
             }
         }
@@ -13403,19 +10590,12 @@ mod tests {
             // Declares no plane either.
             (
                 rev::DECLARATIONS_FROM_PROTO,
-                from_proto_documents()
-                    .into_iter()
-                    .next()
-                    .expect("a document"),
-            ),
-            (
-                rev::DECLARATIONS_FROM_PROTO_MANY,
                 from_proto_many::documents()
                     .into_iter()
                     .next()
                     .expect("a document"),
             ),
-            // None of the three doors of ABI 34 declares a plane.
+            // None of the three doors below declares a plane.
             (
                 rev::KEYEXPR_RELATE,
                 keyexpr_relate_documents()
@@ -13673,15 +10853,10 @@ mod tests {
                     call_keyexpr_diagnose("a//b"),
                 ],
             ),
-            // All four shapes: the failure branch OMITS its position keys and
-            // must never write a `null` in their place.
-            (rev::DECLARATIONS_FROM_PROTO, from_proto_documents()),
-            // The many-key door's: neither a refusal nor a refused pair does.
-            (
-                rev::DECLARATIONS_FROM_PROTO_MANY,
-                from_proto_many::documents(),
-            ),
-            // Every shape of the three doors of ABI 34, for the same reason: no
+            // Every shape: neither a refusal nor a refused pair writes a `null` in
+            // the place of a position key it omits.
+            (rev::DECLARATIONS_FROM_PROTO, from_proto_many::documents()),
+            // Every shape of the three doors below, for the same reason: no
             // refusal writes a top-level `null`, and the `null` members of a
             // field row or of a match are members and not a plane.
             (rev::KEYEXPR_RELATE, keyexpr_relate_documents()),
@@ -13868,6 +11043,7 @@ mod tests {
             wz_dissect_selector_bind(
                 text.as_ptr(),
                 table.as_ref().map_or(core::ptr::null(), |t| t.as_ptr()),
+                core::ptr::null(),
                 &mut out,
             )
         };
@@ -13883,36 +11059,6 @@ mod tests {
         s
     }
 
-    /// Drive the zone binder the way C does: the document on OK, the code on
-    /// anything else.
-    fn call_selector_bind_in_zone(
-        selector: &str,
-        names: Option<&str>,
-        minutes: c_int,
-    ) -> Result<String, c_int> {
-        let text = CString::new(selector).expect("no interior NUL");
-        let table = names.map(|n| CString::new(n).expect("no interior NUL"));
-        let mut out: *mut c_char = core::ptr::null_mut();
-        let rc = unsafe {
-            wz_dissect_selector_bind_in_zone(
-                text.as_ptr(),
-                table.as_ref().map_or(core::ptr::null(), |t| t.as_ptr()),
-                minutes,
-                &mut out,
-            )
-        };
-        if rc != WZ_DISSECT_OK {
-            assert!(out.is_null(), "a refused call handed back a string");
-            return Err(rc);
-        }
-        let s = unsafe { std::ffi::CStr::from_ptr(out) }
-            .to_str()
-            .expect("utf8")
-            .to_string();
-        unsafe { wz_dissect_string_free(out) };
-        Ok(s)
-    }
-
     /// Drive the rule binder the way C does: the document on OK, the code on
     /// anything else.
     fn call_selector_bind_in_tz(
@@ -13925,7 +11071,7 @@ mod tests {
         let tz = CString::new(rule).expect("no interior NUL");
         let mut out: *mut c_char = core::ptr::null_mut();
         let rc = unsafe {
-            wz_dissect_selector_bind_in_tz(
+            wz_dissect_selector_bind(
                 text.as_ptr(),
                 table.as_ref().map_or(core::ptr::null(), |t| t.as_ptr()),
                 tz.as_ptr(),
@@ -13946,7 +11092,7 @@ mod tests {
 
     /// Every shape the binder's verdict takes, success first.
     /// Drive the node sentence the way C does.
-    fn call_selector_term(node: &str, verb: c_int, selector: Option<&str>) -> String {
+    fn call_selector_term(node: &str, verb: u8, selector: Option<&str>) -> String {
         let node = CString::new(node).expect("no interior NUL");
         let typed = selector.map(|s| CString::new(s).expect("no interior NUL"));
         let mut out: *mut c_char = core::ptr::null_mut();
@@ -14117,8 +11263,11 @@ mod tests {
         let mut out: *mut c_char = core::ptr::null_mut();
         let rc = unsafe {
             wz_dissect_declarations_from_proto(
-                key.as_ptr(),
-                root.as_ptr(),
+                &WzDissectProtoBinding {
+                    key_pattern: key.as_ptr(),
+                    root_message: root.as_ptr(),
+                },
+                1,
                 entries.as_ptr(),
                 entries.len(),
                 root_file,
@@ -14181,19 +11330,6 @@ mod tests {
             .collect::<String>()
             .parse()
             .unwrap_or_else(|_| panic!("{key} is not a count in {doc}"))
-    }
-
-    /// One document of each shape the `.proto` door writes: the success, a
-    /// refusal at a place in a file, a refusal of the file as a whole, and a
-    /// refusal of an argument. The first is the success, for the callers that
-    /// need only one.
-    fn from_proto_documents() -> Vec<String> {
-        vec![
-            from_proto_one("demo/sensor", "Reading", READING),
-            from_proto_one("demo/sensor", "Reading", "message Reading { int32 a = 1 }"),
-            from_proto_one("demo/sensor", "Missing", READING),
-            from_proto_one("", "Reading", READING),
-        ]
     }
 
     const READING: &str = "syntax = \"proto3\";\n\
@@ -14307,7 +11443,7 @@ mod tests {
 
         let doc = call_from_proto("demo/sensor", "google.protobuf.FieldOptions", &files, 0)
             .expect("the door answers");
-        assert!(doc.contains("\"ok\":false"), "{doc}");
+        assert!(doc.contains("\"refused\":[{\"pair\":0,"), "{doc}");
         assert_eq!(json_string(&doc, "file"), "fieldopts/options.proto");
         assert_eq!(
             (json_count(&doc, "line"), json_count(&doc, "column")),
@@ -14376,7 +11512,7 @@ mod tests {
     fn the_position_keys_are_absent_where_they_do_not_apply() {
         let whole = from_proto_one("demo/sensor", "Nope", READING);
         assert!(
-            whole.contains("\"ok\":false,\"file\":\"a.proto\",\"reason\":"),
+            whole.contains("\"refused\":[{\"pair\":0,\"file\":\"a.proto\",\"reason\":"),
             "{whole}"
         );
         assert!(
@@ -14389,7 +11525,10 @@ mod tests {
         );
 
         let argument = from_proto_one("demo/a\nb", "Reading", READING);
-        assert!(argument.contains("\"ok\":false,\"reason\":"), "{argument}");
+        assert!(
+            argument.contains("\"refused\":[{\"pair\":0,\"reason\":"),
+            "{argument}"
+        );
         assert!(!argument.contains("\"file\""), "{argument}");
         assert_eq!(
             json_string(&argument, "message"),
@@ -14474,7 +11613,7 @@ mod tests {
         // An empty file defines nothing: the root message is not there.
         let doc = call_from_proto("k", "M", &[("empty.proto", b"")], 0).expect("answers");
         assert!(
-            doc.contains("\"ok\":false,\"file\":\"empty.proto\",\"reason\":"),
+            doc.contains("\"refused\":[{\"pair\":0,\"file\":\"empty.proto\",\"reason\":"),
             "{doc}"
         );
     }
@@ -14500,8 +11639,11 @@ mod tests {
             let mut out: *mut c_char = core::ptr::null_mut();
             let rc = unsafe {
                 wz_dissect_declarations_from_proto(
-                    key,
-                    root,
+                    &WzDissectProtoBinding {
+                        key_pattern: key,
+                        root_message: root,
+                    },
+                    1,
                     files,
                     count,
                     root_file,
@@ -14519,8 +11661,11 @@ mod tests {
         let mut ok_out: *mut c_char = core::ptr::null_mut();
         let rc = unsafe {
             wz_dissect_declarations_from_proto(
-                key.as_ptr(),
-                root.as_ptr(),
+                &WzDissectProtoBinding {
+                    key_pattern: key.as_ptr(),
+                    root_message: root.as_ptr(),
+                },
+                1,
                 &entry,
                 1,
                 0,
@@ -14754,33 +11899,13 @@ mod tests {
         paths: &str,
         after: u64,
     ) -> String {
-        let (decls, sel, paths) = (
-            CString::new(declarations).expect("no NUL"),
-            CString::new(selector).expect("no NUL"),
-            CString::new(paths).expect("no NUL"),
-        );
-        let mut out: *mut c_char = core::ptr::null_mut();
-        let rc = unsafe {
-            wz_dissect_live_field_values_since(
-                handle,
-                decls.as_ptr(),
-                sel.as_ptr(),
-                paths.as_ptr(),
-                after,
-                &mut out,
-            )
-        };
-        assert_eq!(rc, WZ_DISSECT_OK, "field_values_since rc");
-        let doc = unsafe { std::ffi::CStr::from_ptr(out) }
-            .to_str()
-            .expect("utf-8")
-            .to_string();
-        unsafe { wz_dissect_string_free(out) };
-        doc
+        call_field_values_window(handle, declarations, selector, paths, after, 0)
+            .expect("field_values_since answers")
     }
 
-    /// `wz_dissect_live_field_values_since_window` on `handle`: the document, or
-    /// the code it refused with (and then no string).
+    /// `wz_dissect_live_field_values_since` on `handle`, asking each line of
+    /// `paths` of every message: the document, or the code it refused with (and
+    /// then no string).
     fn call_field_values_window(
         handle: *mut live::LiveDissection,
         declarations: &str,
@@ -14789,18 +11914,30 @@ mod tests {
         after: u64,
         max_rows: u64,
     ) -> Result<String, c_int> {
-        let (decls, sel, paths) = (
+        let (decls, sel) = (
             CString::new(declarations).expect("no NUL"),
             CString::new(selector).expect("no NUL"),
-            CString::new(paths).expect("no NUL"),
         );
+        let paths: Vec<CString> = paths
+            .lines()
+            .map(|path| CString::new(path).expect("no NUL"))
+            .collect();
+        let questions: Vec<WzDissectValueQuestion> = paths
+            .iter()
+            .map(|path| WzDissectValueQuestion {
+                path: path.as_ptr(),
+                keyexpr: core::ptr::null(),
+            })
+            .collect();
         let mut out: *mut c_char = core::ptr::null_mut();
         let rc = unsafe {
-            wz_dissect_live_field_values_since_window(
+            wz_dissect_live_field_values_since(
                 handle,
                 decls.as_ptr(),
                 sel.as_ptr(),
-                paths.as_ptr(),
+                questions.as_ptr(),
+                questions.len(),
+                0,
                 after,
                 max_rows,
                 &mut out,
@@ -14855,7 +11992,18 @@ mod tests {
                 continue;
             }
             let doc = handle
-                .field_values_since("demo/sensor=json", "", &any, "$.temp", cursor)
+                .field_values_since(
+                    "demo/sensor=json",
+                    "",
+                    &any,
+                    &[wz_capture::field_values::Question {
+                        path: "$.temp",
+                        keyexpr: None,
+                    }],
+                    wz_capture::value_limit::ValueLimit::NONE,
+                    cursor,
+                    0,
+                )
                 .expect("a document");
             let through = json_count(&doc, "through_seq") as u64;
             // What the handle holds is the newest three of each list, and nine
@@ -14872,7 +12020,7 @@ mod tests {
         assert!(handle.values_work().messages_folded <= cursor, "each once");
     }
 
-    /// (ABI 59) THE VALUES WINDOW WRITES EACH RECORD ONCE, A WINDOW AT A TIME,
+    /// THE VALUES WINDOW WRITES EACH RECORD ONCE, A WINDOW AT A TIME,
     /// and hands back the cursor that starts the next.
     ///
     /// Three samples on a covered key, read whole by the unbounded door on one
@@ -14952,15 +12100,20 @@ mod tests {
             call_field_values_window(handle, declarations, "", "", 0, 1),
             Err(WZ_DISSECT_ERR_INVALID_ARG)
         );
-        let paths = CString::new("$.temp").expect("no NUL");
+        let question = WzDissectValueQuestion {
+            path: c"$.temp".as_ptr(),
+            keyexpr: core::ptr::null(),
+        };
         let empty = CString::new("").expect("no NUL");
         assert_eq!(
             unsafe {
-                wz_dissect_live_field_values_since_window(
+                wz_dissect_live_field_values_since(
                     handle,
                     empty.as_ptr(),
                     empty.as_ptr(),
-                    paths.as_ptr(),
+                    &question,
+                    1,
+                    0,
                     0,
                     1,
                     core::ptr::null_mut(),
@@ -14970,11 +12123,13 @@ mod tests {
         );
         assert_eq!(
             unsafe {
-                wz_dissect_live_field_values_since_window(
+                wz_dissect_live_field_values_since(
                     core::ptr::null_mut(),
                     empty.as_ptr(),
                     empty.as_ptr(),
-                    paths.as_ptr(),
+                    &question,
+                    1,
+                    0,
                     0,
                     1,
                     core::ptr::null_mut(),
@@ -15008,6 +12163,8 @@ mod tests {
                         core::ptr::null(),
                         0,
                         text.as_ptr(),
+                        0,
+                        0,
                         0,
                         0,
                         core::ptr::null_mut(),
@@ -15574,6 +12731,8 @@ mod tests {
         let rc = unsafe {
             wz_dissect_e2e_open(
                 profile.as_ptr(),
+                core::ptr::null(),
+                core::ptr::null(),
                 if frame.is_empty() {
                     core::ptr::null()
                 } else {
@@ -15754,15 +12913,16 @@ mod tests {
         assert!(out.is_null());
     }
 
-    /// Drive `wz_dissect_e2e_open_body` the way C does.
+    /// Drive `wz_dissect_e2e_open` with a body the way C does.
     fn call_e2e_open_body(profile: &str, body: &str, frame: &[u8]) -> Result<String, c_int> {
         let profile = CString::new(profile).expect("no interior NUL");
         let body = CString::new(body).expect("no interior NUL");
         let mut out: *mut c_char = core::ptr::null_mut();
         let rc = unsafe {
-            wz_dissect_e2e_open_body(
+            wz_dissect_e2e_open(
                 profile.as_ptr(),
                 body.as_ptr(),
+                core::ptr::null(),
                 if frame.is_empty() {
                     core::ptr::null()
                 } else {
@@ -15775,7 +12935,7 @@ mod tests {
         take_document(rc, out)
     }
 
-    /// Drive `wz_dissect_e2e_open_expecting` the way C does.
+    /// Drive `wz_dissect_e2e_open` with an expectation the way C does.
     fn call_e2e_open_expecting(
         profile: &str,
         expected: &str,
@@ -15785,8 +12945,9 @@ mod tests {
         let expected = CString::new(expected).expect("no interior NUL");
         let mut out: *mut c_char = core::ptr::null_mut();
         let rc = unsafe {
-            wz_dissect_e2e_open_expecting(
+            wz_dissect_e2e_open(
                 profile.as_ptr(),
+                core::ptr::null(),
                 expected.as_ptr(),
                 if frame.is_empty() {
                     core::ptr::null()
@@ -15875,7 +13036,7 @@ mod tests {
     /// VALUES IT WAS BUILT FROM, through the ABI.
     ///
     /// `wz_dissect_proto_encode` writes the bytes, `wz_dissect_e2e_wrap` puts the
-    /// header around them, and `wz_dissect_e2e_open_body` reads the header and
+    /// header around them, and `wz_dissect_e2e_open` reads the header and
     /// the body in one call: the `sint32` reads as `-3` and not as the varint
     /// `5` the schema-less walk shows, at the frame offset the header ends at.
     #[test]
@@ -15934,9 +13095,10 @@ mod tests {
                     with_out: bool| {
             let mut out: *mut c_char = core::ptr::null_mut();
             let rc = unsafe {
-                wz_dissect_e2e_open_body(
+                wz_dissect_e2e_open(
                     profile,
                     body,
+                    core::ptr::null(),
                     frame,
                     len,
                     if with_out {
@@ -16198,6 +13360,8 @@ mod tests {
             let rc = unsafe {
                 wz_dissect_e2e_open(
                     profile,
+                    core::ptr::null(),
+                    core::ptr::null(),
                     frame,
                     len,
                     if with_out {
@@ -16510,7 +13674,7 @@ mod tests {
             0,
         )
         .expect("the declaration door answers");
-        assert!(declared.contains("\"ok\":false"), "{declared}");
+        assert!(declared.contains("\"refused\":[{\"pair\":0,"), "{declared}");
         assert!(
             doc.contains("\"name\":\"parent\"") && doc.contains("\"message_type\":\"demo.Shape\""),
             "{doc}"
@@ -16805,9 +13969,9 @@ mod tests {
     ///
     /// # The discriminator
     ///
-    /// One capture, two doors. [`wz_dissect_pcap_fields`] must carry no payload
-    /// block at all and [`wz_dissect_pcap_fields_with_payloads`] must carry a
-    /// decoded one, so the evidence is the DIFFERENCE: a build that decoded
+    /// One capture, asked twice. [`wz_dissect_pcap_fields`] must carry no payload
+    /// block at all without declarations and must carry a
+    /// decoded one with them, so the evidence is the DIFFERENCE: a build that decoded
     /// unconditionally passes the second half alone, and a build whose new
     /// symbol quietly ignored its declarations passes the first.
     ///
@@ -17087,7 +14251,7 @@ mod tests {
         );
     }
 
-    /// (ABI 28) ONE KEY EXPRESSION IS JUDGED, AND THE VERDICT NAMES THE PLACE.
+    /// ONE KEY EXPRESSION IS JUDGED, AND THE VERDICT NAMES THE PLACE.
     ///
     /// The exact bytes of both branches, so the order of keys is a thing a
     /// consumer reading the header can rely on, and the offset is the byte the
@@ -17215,10 +14379,28 @@ mod tests {
     /// LINKTYPE_ETHERNET, which is what `udp_packet` above builds.
     const LINKTYPE_ETHERNET: u32 = 1;
 
+    /// The options of a live handle under the preset `limits` alone.
+    fn under(limits: u8) -> WzDissectLiveOptions {
+        WzDissectLiveOptions {
+            limits,
+            ..WzDissectLiveOptions::ZERO
+        }
+    }
+
+    /// The options of a live handle under the live tap's preset with the message
+    /// ceilings `per_flow` and `total`.
+    fn under_ceilings(per_flow: u64, total: u64) -> WzDissectLiveOptions {
+        WzDissectLiveOptions {
+            frames_per_flow: per_flow,
+            frames_total: total,
+            ..under(WZ_DISSECT_LIMITS_LIVE_TAP)
+        }
+    }
+
     /// One live handle at the given preset, or the error code.
-    fn open_live(limits: c_int) -> Result<*mut live::LiveDissection, c_int> {
+    fn open_live(limits: u8) -> Result<*mut live::LiveDissection, c_int> {
         let mut handle: *mut live::LiveDissection = core::ptr::null_mut();
-        let rc = unsafe { wz_dissect_live_open(limits, &mut handle) };
+        let rc = unsafe { wz_dissect_live_open(&under(limits), &mut handle) };
         if rc != WZ_DISSECT_OK {
             return Err(rc);
         }
@@ -17993,7 +15175,9 @@ mod tests {
     fn live_selection(handle: *mut live::LiveDissection, selector: &str) -> Result<String, c_int> {
         let expr = std::ffi::CString::new(selector).expect("no interior NUL");
         let mut out: *mut c_char = core::ptr::null_mut();
-        let rc = unsafe { wz_dissect_live_selection(handle, expr.as_ptr(), &mut out) };
+        let rc = unsafe {
+            wz_dissect_live_selection(handle, core::ptr::null(), expr.as_ptr(), &mut out)
+        };
         if rc != WZ_DISSECT_OK {
             assert!(out.is_null(), "an error must hand back no string");
             return Err(rc);
@@ -18016,8 +15200,15 @@ mod tests {
     ) -> Result<String, c_int> {
         let expr = std::ffi::CString::new(selector).expect("no interior NUL");
         let mut out: *mut c_char = core::ptr::null_mut();
-        let rc =
-            unsafe { wz_dissect_live_selection_since(handle, expr.as_ptr(), after_seq, &mut out) };
+        let rc = unsafe {
+            wz_dissect_live_selection_since(
+                handle,
+                core::ptr::null(),
+                expr.as_ptr(),
+                after_seq,
+                &mut out,
+            )
+        };
         if rc != WZ_DISSECT_OK {
             assert!(out.is_null(), "an error must hand back no string");
             return Err(rc);
@@ -18047,7 +15238,7 @@ mod tests {
         Ok(doc)
     }
 
-    /// `wz_dissect_live_selection_declaring` under `declarations` and
+    /// `wz_dissect_live_selection` under `declarations` and
     /// `selector`, the way C calls it.
     fn live_selection_declaring(
         handle: *mut live::LiveDissection,
@@ -18057,13 +15248,12 @@ mod tests {
         let text = std::ffi::CString::new(declarations).expect("no interior NUL");
         let expr = std::ffi::CString::new(selector).expect("no interior NUL");
         let mut out: *mut c_char = core::ptr::null_mut();
-        let rc = unsafe {
-            wz_dissect_live_selection_declaring(handle, text.as_ptr(), expr.as_ptr(), &mut out)
-        };
+        let rc =
+            unsafe { wz_dissect_live_selection(handle, text.as_ptr(), expr.as_ptr(), &mut out) };
         answered(rc, out)
     }
 
-    /// `wz_dissect_live_selection_since_declaring` under `declarations` and
+    /// `wz_dissect_live_selection_since` under `declarations` and
     /// `selector` after `after_seq`, the way C calls it.
     fn live_selection_since_declaring(
         handle: *mut live::LiveDissection,
@@ -18075,7 +15265,7 @@ mod tests {
         let expr = std::ffi::CString::new(selector).expect("no interior NUL");
         let mut out: *mut c_char = core::ptr::null_mut();
         let rc = unsafe {
-            wz_dissect_live_selection_since_declaring(
+            wz_dissect_live_selection_since(
                 handle,
                 text.as_ptr(),
                 expr.as_ptr(),
@@ -18327,15 +15517,33 @@ mod tests {
         let mut out: *mut c_char = core::ptr::null_mut();
         unsafe {
             assert_eq!(
-                wz_dissect_live_selection_since(core::ptr::null_mut(), good.as_ptr(), 0, &mut out),
+                wz_dissect_live_selection_since(
+                    core::ptr::null_mut(),
+                    core::ptr::null(),
+                    good.as_ptr(),
+                    0,
+                    &mut out
+                ),
                 WZ_DISSECT_ERR_INVALID_ARG
             );
             assert_eq!(
-                wz_dissect_live_selection_since(handle, core::ptr::null(), 0, &mut out),
+                wz_dissect_live_selection_since(
+                    handle,
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    0,
+                    &mut out
+                ),
                 WZ_DISSECT_ERR_INVALID_ARG
             );
             assert_eq!(
-                wz_dissect_live_selection_since(handle, good.as_ptr(), 0, core::ptr::null_mut()),
+                wz_dissect_live_selection_since(
+                    handle,
+                    core::ptr::null(),
+                    good.as_ptr(),
+                    0,
+                    core::ptr::null_mut()
+                ),
                 WZ_DISSECT_ERR_INVALID_ARG
             );
         }
@@ -18613,7 +15821,7 @@ mod tests {
             let rc = wz_dissect_live_census(replayed, c"".as_ptr(), &mut out);
             assert_eq!(rc, WZ_DISSECT_OK, "the census of a replayed handle");
             wz_dissect_string_free(out);
-            let rc = wz_dissect_live_fields_since_window(
+            let rc = wz_dissect_live_fields_since(
                 replayed,
                 core::ptr::null(),
                 0,
@@ -18630,7 +15838,7 @@ mod tests {
         vec![nothing, read, census]
     }
 
-    /// (ABI 51, open-debt item 924, D7) A HANDLE SAYS WHAT IT HOLDS, and what it
+    /// A HANDLE SAYS WHAT IT HOLDS, and what it
     /// says grows when the handle has read more.
     ///
     /// An empty handle holds no row; a replayed one holds the rows it read, as
@@ -18778,7 +15986,7 @@ mod tests {
         unsafe { wz_dissect_live_close(handle) };
     }
 
-    /// (ABI 43) THE BOUNDED OPEN SETS BOTH CEILINGS, REPORTS THEM, AND THEY BITE.
+    /// THE OPEN SETS BOTH CEILINGS, REPORTS THEM, AND THEY BITE.
     ///
     /// `0` for either leaves the live-tap preset's figure (10 000 per flow, 100 000
     /// in all). Chosen figures arrive in the `caps` group the retention document
@@ -18789,12 +15997,12 @@ mod tests {
     #[test]
     fn the_bounded_open_sets_both_ceilings_reports_them_and_they_bite() {
         assert_eq!(
-            unsafe { wz_dissect_live_open_bounded(5, 8, core::ptr::null_mut()) },
+            unsafe { wz_dissect_live_open(&under_ceilings(5, 8), core::ptr::null_mut()) },
             WZ_DISSECT_ERR_INVALID_ARG
         );
         let open = |per_flow: u64, total: u64| {
             let mut handle: *mut live::LiveDissection = core::ptr::null_mut();
-            let rc = unsafe { wz_dissect_live_open_bounded(per_flow, total, &mut handle) };
+            let rc = unsafe { wz_dissect_live_open(&under_ceilings(per_flow, total), &mut handle) };
             assert_eq!(rc, WZ_DISSECT_OK, "open_bounded({per_flow}, {total})");
             assert!(!handle.is_null(), "OK must come with a handle");
             handle
@@ -20455,7 +17663,7 @@ mod tests {
     /// THE ROWS AND THE CENSUS COUNT THE SAME QUERIES, through the doors a C
     /// caller has.
     ///
-    /// The consumer's defect, end to end: `wz_dissect_pcap_census_where` counted
+    /// The consumer's defect, end to end: `wz_dissect_pcap_census` counted
     /// the queries a capture held and `wz_dissect_live_selection` said `unjudged`
     /// of every one of their rows. On this capture, for each of three selectors
     /// the `yes` rows are the exchange plane's `requests` and `completed` plus the
@@ -20578,23 +17786,33 @@ mod tests {
         let mut out: *mut c_char = core::ptr::null_mut();
         unsafe {
             assert_eq!(
-                wz_dissect_live_selection(core::ptr::null_mut(), good.as_ptr(), &mut out),
+                wz_dissect_live_selection(
+                    core::ptr::null_mut(),
+                    core::ptr::null(),
+                    good.as_ptr(),
+                    &mut out
+                ),
                 WZ_DISSECT_ERR_INVALID_ARG
             );
             assert_eq!(
-                wz_dissect_live_selection(handle, core::ptr::null(), &mut out),
+                wz_dissect_live_selection(handle, core::ptr::null(), core::ptr::null(), &mut out),
                 WZ_DISSECT_ERR_INVALID_ARG
             );
             assert_eq!(
-                wz_dissect_live_selection(handle, good.as_ptr(), core::ptr::null_mut()),
+                wz_dissect_live_selection(
+                    handle,
+                    core::ptr::null(),
+                    good.as_ptr(),
+                    core::ptr::null_mut()
+                ),
                 WZ_DISSECT_ERR_INVALID_ARG
             );
             assert_eq!(
-                wz_dissect_live_selection(handle, not_utf8.as_ptr(), &mut out),
+                wz_dissect_live_selection(handle, core::ptr::null(), not_utf8.as_ptr(), &mut out),
                 WZ_DISSECT_ERR_INVALID_ARG
             );
             assert_eq!(
-                wz_dissect_live_selection(handle, bad.as_ptr(), &mut out),
+                wz_dissect_live_selection(handle, core::ptr::null(), bad.as_ptr(), &mut out),
                 WZ_DISSECT_ERR_SELECTOR
             );
         }
@@ -20667,7 +17885,15 @@ mod tests {
             (capture.as_ptr(), capture.len())
         };
         let rc = unsafe {
-            wz_dissect_live_fields_since(handle, bytes, len, declarations.as_ptr(), after, &mut out)
+            wz_dissect_live_fields_since(
+                handle,
+                bytes,
+                len,
+                declarations.as_ptr(),
+                after,
+                0,
+                &mut out,
+            )
         };
         assert_eq!(rc, WZ_DISSECT_OK, "live fields since rc");
         let doc = unsafe { std::ffi::CStr::from_ptr(out) }
@@ -20678,7 +17904,7 @@ mod tests {
         doc
     }
 
-    /// `wz_dissect_live_fields_since_window` with no declarations.
+    /// `wz_dissect_live_fields_since` with no declarations.
     fn live_fields_window(
         handle: *mut live::LiveDissection,
         capture: &[u8],
@@ -20688,7 +17914,7 @@ mod tests {
         live_fields_window_declaring(handle, capture, after, max_rows, "")
     }
 
-    /// `wz_dissect_live_fields_since_window` under `declarations`.
+    /// `wz_dissect_live_fields_since` under `declarations`.
     fn live_fields_window_declaring(
         handle: *mut live::LiveDissection,
         capture: &[u8],
@@ -20699,7 +17925,7 @@ mod tests {
         let declarations = std::ffi::CString::new(declarations).expect("no NUL");
         let mut out: *mut c_char = core::ptr::null_mut();
         let rc = unsafe {
-            wz_dissect_live_fields_since_window(
+            wz_dissect_live_fields_since(
                 handle,
                 capture.as_ptr(),
                 capture.len(),
@@ -20738,6 +17964,8 @@ mod tests {
                 declarations.as_ptr(),
                 after,
                 0,
+                0,
+                0,
                 buf.as_mut_ptr(),
                 buf.len(),
                 &mut needed,
@@ -20765,7 +17993,7 @@ mod tests {
             .count()
     }
 
-    /// (ABI 55) THE ROW-FACTS DOOR STEPS ON ITS OWN MEMORY. Over a capture that
+    /// THE ROW-FACTS DOOR STEPS ON ITS OWN MEMORY. Over a capture that
     /// grows, each step writes the rows the field document writes for the same
     /// window, through a buffer that holds them or through the take; and a field
     /// document asked between two steps changes nothing the row-facts door does.
@@ -20845,7 +18073,7 @@ mod tests {
         }
     }
 
-    /// `wz_dissect_live_row_facts_since_flagged` from `after` under `flags`,
+    /// `wz_dissect_live_row_facts_since` from `after` under `flags`,
     /// through a buffer of `cap` bytes and the take when it did not fit, as
     /// [`live_row_facts`] drives the door without flags.
     fn live_row_facts_flagged(
@@ -20859,7 +18087,7 @@ mod tests {
         let mut buf = vec![0u8; cap];
         let mut needed = 0usize;
         let rc = unsafe {
-            wz_dissect_live_row_facts_since_flagged(
+            wz_dissect_live_row_facts_since(
                 handle,
                 capture.as_ptr(),
                 capture.len(),
@@ -20867,6 +18095,7 @@ mod tests {
                 after,
                 0,
                 flags,
+                0,
                 buf.as_mut_ptr(),
                 buf.len(),
                 &mut needed,
@@ -21051,7 +18280,7 @@ mod tests {
         (out, short)
     }
 
-    /// (ABI 69) WITH NO FLAG THE FLAGGED DOOR IS THE ROW-FACTS DOOR, byte for
+    /// WITH NO FLAG THE FLAGGED DOOR IS THE ROW-FACTS DOOR, byte for
     /// byte, step after step of a growing capture; a flag this build does not
     /// know is refused with `needed` 0, as a null pointer is.
     #[test]
@@ -21088,7 +18317,7 @@ mod tests {
         for flags in [4u32, 1 << 31, u32::MAX] {
             let mut needed = 999usize;
             let rc = unsafe {
-                wz_dissect_live_row_facts_since_flagged(
+                wz_dissect_live_row_facts_since(
                     flagged,
                     core::ptr::null(),
                     0,
@@ -21096,6 +18325,7 @@ mod tests {
                     0,
                     0,
                     flags,
+                    0,
                     core::ptr::null_mut(),
                     0,
                     &mut needed,
@@ -21109,7 +18339,7 @@ mod tests {
         }
         let mut needed = 999usize;
         let rc = unsafe {
-            wz_dissect_live_row_facts_since_flagged(
+            wz_dissect_live_row_facts_since(
                 core::ptr::null_mut(),
                 core::ptr::null(),
                 0,
@@ -21117,6 +18347,7 @@ mod tests {
                 0,
                 0,
                 WZ_DISSECT_ROW_FACTS_CHANGED_HEADS,
+                0,
                 core::ptr::null_mut(),
                 0,
                 &mut needed,
@@ -21129,7 +18360,7 @@ mod tests {
         }
     }
 
-    /// (ABI 69) THE FLAGGED DOOR LEAVES OUT ONLY THE HEADS THE CONSUMER HOLDS.
+    /// THE FLAGGED DOOR LEAVES OUT ONLY THE HEADS THE CONSUMER HOLDS.
     /// Two handles step one capture of many flows, a few of which gain a row at
     /// each step: one asks with no flag, the other with
     /// `WZ_DISSECT_ROW_FACTS_CHANGED_HEADS`, and a consumer that puts the
@@ -21189,7 +18420,7 @@ mod tests {
         assert!(bytes.1 < bytes.0, "the flag saved no byte: {bytes:?}");
     }
 
-    /// (ABI 69) A DOCUMENT LEFT IN THE HANDLE never reached the consumer, so the
+    /// A DOCUMENT LEFT IN THE HANDLE never reached the consumer, so the
     /// next call writes every head. The control is the same steps with the
     /// document taken: the third call then leaves heads out.
     #[test]
@@ -21212,7 +18443,7 @@ mod tests {
             // The same capture again from its cursor, sized and then taken or not.
             let mut needed = 0usize;
             let rc = unsafe {
-                wz_dissect_live_row_facts_since_flagged(
+                wz_dissect_live_row_facts_since(
                     h,
                     early.as_ptr(),
                     early.len(),
@@ -21220,6 +18451,7 @@ mod tests {
                     cursor,
                     0,
                     WZ_DISSECT_ROW_FACTS_CHANGED_HEADS,
+                    0,
                     core::ptr::null_mut(),
                     0,
                     &mut needed,
@@ -21240,7 +18472,7 @@ mod tests {
             if fail {
                 let mut failed = 1usize;
                 let rc = unsafe {
-                    wz_dissect_live_row_facts_since_flagged(
+                    wz_dissect_live_row_facts_since(
                         h,
                         early.as_ptr(),
                         early.len(),
@@ -21248,6 +18480,7 @@ mod tests {
                         cursor,
                         0,
                         1 << 31,
+                        0,
                         core::ptr::null_mut(),
                         0,
                         &mut failed,
@@ -21602,7 +18835,7 @@ mod tests {
         let declarations = std::ffi::CString::new(declarations).expect("no NUL");
         let mut needed = 0usize;
         let rc = unsafe {
-            wz_dissect_live_row_facts_since_flagged(
+            wz_dissect_live_row_facts_since(
                 handle,
                 capture.as_ptr(),
                 capture.len(),
@@ -21610,6 +18843,7 @@ mod tests {
                 after,
                 max_rows,
                 flags,
+                0,
                 core::ptr::null_mut(),
                 0,
                 &mut needed,
@@ -21625,7 +18859,7 @@ mod tests {
         buf
     }
 
-    /// (ABI 70) THE NUMBERED-KEY FLAG IS LOSSLESS AT THE DOOR. Over captures of
+    /// THE NUMBERED-KEY FLAG IS LOSSLESS AT THE DOOR. Over captures of
     /// every kind the door reads -- stream rows with a scouting flow beside them,
     /// a decoded payload, an end-to-end block, a completed fragment chain, a TLS
     /// flow and a QUIC flow opened with the keys they carry, a published run
@@ -21740,7 +18974,7 @@ mod tests {
         }
     }
 
-    /// (ABI 70) THE FORM MAY CHANGE FROM ONE CALL TO THE NEXT, and the handle's
+    /// THE FORM MAY CHANGE FROM ONE CALL TO THE NEXT, and the handle's
     /// memory holds one form: a call in the other form writes what a handle
     /// that never wrote a document writes from the same cursor (every head,
     /// rows from the cursor), and the calls after it, in the same form, what
@@ -21883,7 +19117,7 @@ mod tests {
         }
     }
 
-    /// (ABI 41) A window of `0` is the door that has none, byte for byte, and the
+    /// A window of `0` is the door that has none, byte for byte, and the
     /// door refuses what the door it widens refuses.
     #[test]
     fn a_window_of_zero_is_fields_since_and_the_arguments_are_refused_alike() {
@@ -21909,7 +19143,7 @@ mod tests {
         let mut out: *mut c_char = core::ptr::null_mut();
         for (name, rc) in [
             ("null handle", unsafe {
-                wz_dissect_live_fields_since_window(
+                wz_dissect_live_fields_since(
                     core::ptr::null_mut(),
                     file.as_ptr(),
                     file.len(),
@@ -21920,7 +19154,7 @@ mod tests {
                 )
             }),
             ("null declarations", unsafe {
-                wz_dissect_live_fields_since_window(
+                wz_dissect_live_fields_since(
                     windowed,
                     file.as_ptr(),
                     file.len(),
@@ -21931,7 +19165,7 @@ mod tests {
                 )
             }),
             ("null out", unsafe {
-                wz_dissect_live_fields_since_window(
+                wz_dissect_live_fields_since(
                     windowed,
                     file.as_ptr(),
                     file.len(),
@@ -21954,7 +19188,7 @@ mod tests {
         }
     }
 
-    /// (ABI 41) THE WINDOWS OF A HANDLE, taken in order from the cursor each hands
+    /// THE WINDOWS OF A HANDLE, taken in order from the cursor each hands
     /// back, are the rows of the one document: each row once, none missing, no window
     /// longer than it was asked to be, and the last window ends at the highest number
     /// the handle issued.
@@ -22569,7 +19803,7 @@ mod tests {
         (rc, Some(doc))
     }
 
-    /// (ABI 42) A STOPPED CENSUS leaves a whole handle: the call answers CANCELLED and
+    /// A STOPPED CENSUS leaves a whole handle: the call answers CANCELLED and
     /// no string, and the next census is the one a handle that was never stopped
     /// writes, byte for byte. The memory the stopped call was advancing is dropped, so
     /// nothing it folded is folded twice.
@@ -22618,7 +19852,7 @@ mod tests {
         }
     }
 
-    /// (ABI 42) A callback that never stops is only told how far the walk has got:
+    /// A callback that never stops is only told how far the walk has got:
     /// the figures never go down, `done` never passes `total`, it is asked more than
     /// once on a long capture, and the document is the one with no callback at all.
     #[test]
@@ -22660,7 +19894,7 @@ mod tests {
         }
     }
 
-    /// (ABI 42) A STOPPED FIELD DOCUMENT leaves the memory that remembers between
+    /// A STOPPED FIELD DOCUMENT leaves the memory that remembers between
     /// calls dropped and not half-advanced: the call after it writes the whole
     /// document a handle that was never stopped writes.
     #[test]
@@ -22700,6 +19934,7 @@ mod tests {
                 file.len(),
                 declarations.as_ptr(),
                 0,
+                0,
                 &mut out,
             )
         };
@@ -22714,7 +19949,7 @@ mod tests {
         }
     }
 
-    /// (ABI 42) A null handle is refused.
+    /// A null handle is refused.
     #[test]
     fn set_progress_refuses_a_null_handle() {
         assert_eq!(
@@ -23649,14 +20884,14 @@ mod tests {
         unsafe { wz_dissect_live_close(handle) };
     }
 
-    /// THE DECLARING SELECTION DOORS DECIDE WHAT THE OLDER DOORS LEAVE UNDECIDED.
-    /// Over a run of pushes, `e2e == none` is `undecided` on every push through the
-    /// doors that take no declarations; under an empty declaration text no rule
+    /// A SELECTION UNDER A DECLARATION TEXT DECIDES WHAT ONE WITH NONE LEAVES UNDECIDED.
+    /// Over a run of pushes, `e2e == none` is `undecided` on every push under a null
+    /// text; under an empty declaration text no rule
     /// covers any key, so every push is `none`, decided. The since door keeps a
     /// memory per selector AND declaration text, and refuses a text the
     /// declarations door refuses.
     #[test]
-    fn the_declaring_selection_doors_decide_the_e2e_terms_the_older_doors_leave() {
+    fn a_selection_under_a_text_decides_the_e2e_terms_one_with_none_leaves() {
         let file = wz_capture::fixtures::push_run_capture(
             20,
             wz_capture::fixtures::RunTransport::Datagram,
@@ -23715,16 +20950,11 @@ mod tests {
         let mut out: *mut c_char = core::ptr::null_mut();
         unsafe {
             assert_eq!(
-                wz_dissect_live_selection_declaring(
-                    handle,
-                    core::ptr::null(),
-                    good.as_ptr(),
-                    &mut out
-                ),
+                wz_dissect_live_selection(handle, core::ptr::null(), good.as_ptr(), &mut out),
                 WZ_DISSECT_ERR_INVALID_ARG
             );
             assert_eq!(
-                wz_dissect_live_selection_since_declaring(
+                wz_dissect_live_selection_since(
                     core::ptr::null_mut(),
                     text.as_ptr(),
                     good.as_ptr(),
@@ -23734,7 +20964,7 @@ mod tests {
                 WZ_DISSECT_ERR_INVALID_ARG
             );
             assert_eq!(
-                wz_dissect_live_selection_since_declaring(
+                wz_dissect_live_selection_since(
                     handle,
                     text.as_ptr(),
                     good.as_ptr(),
@@ -24510,6 +21740,7 @@ mod tests {
                     0,
                     good.as_ptr(),
                     0,
+                    0,
                     &mut out
                 ),
                 WZ_DISSECT_ERR_INVALID_ARG
@@ -24520,6 +21751,7 @@ mod tests {
                     core::ptr::null(),
                     4,
                     good.as_ptr(),
+                    0,
                     0,
                     &mut out
                 ),
@@ -24533,6 +21765,7 @@ mod tests {
                     0,
                     core::ptr::null(),
                     0,
+                    0,
                     &mut out
                 ),
                 WZ_DISSECT_ERR_INVALID_ARG
@@ -24544,6 +21777,7 @@ mod tests {
                     0,
                     good.as_ptr(),
                     0,
+                    0,
                     core::ptr::null_mut()
                 ),
                 WZ_DISSECT_ERR_INVALID_ARG
@@ -24554,6 +21788,7 @@ mod tests {
                     core::ptr::null(),
                     0,
                     bad.as_ptr(),
+                    0,
                     0,
                     &mut out
                 ),
@@ -24849,7 +22084,9 @@ mod tests {
     #[test]
     fn the_live_doors_refuse_nulls_and_unknown_presets() {
         assert_eq!(
-            unsafe { wz_dissect_live_open(WZ_DISSECT_LIMITS_LIVE_TAP, core::ptr::null_mut()) },
+            unsafe {
+                wz_dissect_live_open(&under(WZ_DISSECT_LIMITS_LIVE_TAP), core::ptr::null_mut())
+            },
             WZ_DISSECT_ERR_INVALID_ARG,
             "a null out-parameter"
         );
@@ -25077,7 +22314,7 @@ mod tests {
     }
 
     /// One replay handle over `bytes`, or the error code.
-    fn replay(bytes: &[u8], limits: c_int) -> Result<*mut live::LiveDissection, c_int> {
+    fn replay(bytes: &[u8], limits: u8) -> Result<*mut live::LiveDissection, c_int> {
         let mut handle: *mut live::LiveDissection = core::ptr::null_mut();
         let rc =
             unsafe { wz_dissect_pcap_replay(bytes.as_ptr(), bytes.len(), limits, &mut handle) };
@@ -25902,7 +23139,7 @@ mod tests {
         (rc, out)
     }
 
-    /// (ABI 39) THE FIGURE NAMES THE PREFIX THAT WAS READ, EXACTLY.
+    /// THE FIGURE NAMES THE PREFIX THAT WAS READ, EXACTLY.
     ///
     /// For a cut of a pcapng and of a classic pcap, at every byte offset: the
     /// door reports what the handle consumed (the same number the Rust accessor
@@ -25998,7 +23235,7 @@ mod tests {
         }
     }
 
-    /// (ABI 39) A null handle or a null out is refused, and `out` is not written.
+    /// A null handle or a null out is refused, and `out` is not written.
     #[test]
     fn followed_refuses_null_arguments_and_writes_nothing() {
         assert_eq!(
@@ -26021,7 +23258,7 @@ mod tests {
         (rc, out)
     }
 
-    /// (ABI 40) A null handle or a null out is refused and `out` is not written;
+    /// A null handle or a null out is refused and `out` is not written;
     /// the count is held to `1..=64` and the number in effect is what is written.
     #[test]
     fn set_selector_memories_refuses_nulls_and_holds_the_count_to_its_bounds() {
@@ -26040,7 +23277,7 @@ mod tests {
         unsafe { wz_dissect_live_close(h) };
     }
 
-    /// (ABI 40) TWO SELECTORS ASKED IN TURN OVER AN UNCHANGED CAPTURE.
+    /// TWO SELECTORS ASKED IN TURN OVER AN UNCHANGED CAPTURE.
     ///
     /// With one memory (the default) every ask after the first begins the walk
     /// again, because the selector before it took the memory. With two, the second

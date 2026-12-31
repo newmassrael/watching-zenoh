@@ -134,13 +134,12 @@ fn dissect_record_clocks(pushes: &[u64]) -> Vec<u64> {
     }
 
     let mut handle: *mut wz_capi_dissect::live::LiveDissection = core::ptr::null_mut();
+    let options = wz_capi_dissect::WzDissectLiveOptions {
+        limits: wz_capi_dissect::WZ_DISSECT_LIMITS_NONE,
+        ..wz_capi_dissect::WzDissectLiveOptions::ZERO
+    };
     assert_eq!(
-        unsafe {
-            wz_capi_dissect::wz_dissect_live_open(
-                wz_capi_dissect::WZ_DISSECT_LIMITS_NONE,
-                &mut handle,
-            )
-        },
+        unsafe { wz_capi_dissect::wz_dissect_live_open(&options, &mut handle) },
         wz_capi_dissect::WZ_DISSECT_OK
     );
     for ts_ns in pushes {

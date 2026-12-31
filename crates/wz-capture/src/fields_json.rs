@@ -13918,8 +13918,7 @@ pub(crate) mod tests {
             stray.is_empty(),
             "the field document emits {stray:?}, which no revision declares; if that \
              is deliberate, APPEND a revision to `doc_revision::DOCUMENT_HISTORY` \
-             carrying the new set — and if a key is going away, announce it in the \
-             previous revision's `retiring` first"
+             carrying the new set"
         );
         assert!(
             seen.len() >= crate::doc_revision::FIELDS_R1_KEYS.len(),
@@ -15722,16 +15721,20 @@ pub(crate) mod tests {
         // not read, and a date its clock skips and one it shows twice.
         let cet = "CET-1CEST,M3.5.0,M10.5.0/3";
         let bind_verdicts: Vec<String> = alloc::vec![
-            crate::filter::bind_json("kind == put", None),
-            crate::filter::bind_json(r#"node == cam or not node != lidar"#, Some(names)),
-            crate::filter::bind_json(r#"node == radar"#, Some(names)),
-            crate::filter::bind_json(r#"node == twin"#, Some(r#"{"twin":"a1b2","twin":"c3d4"}"#),),
-            crate::filter::bind_json("node ==", Some(names)),
-            crate::filter::bind_json("node == cam", Some("[]")),
-            crate::filter::bind_json_in_tz("time > 12:04", None, cet),
-            crate::filter::bind_json_in_tz("time > 12:04", None, "CET-1CEST"),
-            crate::filter::bind_json_in_tz("time > 2026-03-29T02:30", None, cet),
-            crate::filter::bind_json_in_tz("time > 2026-10-25T02:30", None, cet),
+            crate::filter::bind_json("kind == put", None, None),
+            crate::filter::bind_json(r#"node == cam or not node != lidar"#, Some(names), None),
+            crate::filter::bind_json(r#"node == radar"#, Some(names), None),
+            crate::filter::bind_json(
+                r#"node == twin"#,
+                Some(r#"{"twin":"a1b2","twin":"c3d4"}"#),
+                None
+            ),
+            crate::filter::bind_json("node ==", Some(names), None),
+            crate::filter::bind_json("node == cam", Some("[]"), None),
+            crate::filter::bind_json("time > 12:04", None, Some(cet)),
+            crate::filter::bind_json("time > 12:04", None, Some("CET-1CEST")),
+            crate::filter::bind_json("time > 2026-03-29T02:30", None, Some(cet)),
+            crate::filter::bind_json("time > 2026-10-25T02:30", None, Some(cet)),
         ];
         // The node sentence, over a success and one node per word of its
         // `refusal`, for the binder's reason.

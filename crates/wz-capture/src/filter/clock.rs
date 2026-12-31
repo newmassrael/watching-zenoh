@@ -21,8 +21,8 @@
 //! * A LITERAL WITH NO OFFSET IS READ IN UTC. Which zone a reader's clock shows
 //!   is not something a capture carries, so the language reads the one zone
 //!   every clock can be compared in, and a consumer that shows times in another
-//!   has the binder write its offset onto every literal that has none
-//!   ([`crate::filter::bind_json_in_zone`]) before a door reads the selector.
+//!   has the binder write its zone onto every literal that has none
+//!   ([`crate::filter::bind_json`]) before a door reads the selector.
 //!   A zone that changes its clock is a POSIX TZ rule in brackets after the
 //!   time (`filter::tz` reads it).
 //!

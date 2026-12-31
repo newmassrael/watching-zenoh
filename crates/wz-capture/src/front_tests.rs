@@ -10,7 +10,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::e2e_row_tests::{Wire, LINKS};
-use crate::field_values::{field_values_since, ValuesAsk, ValuesMemory};
+use crate::field_values::{field_values_since, of_every_message, ValuesAsk, ValuesMemory};
 use crate::field_values_tests::{as_begun, Numbered};
 use crate::fields_json::{fields_json_since_remembering_progress, FieldsMemory, Since, Trees};
 use crate::filter::Filter;
@@ -71,7 +71,7 @@ fn values(
             declarations: text,
             selector: "",
             filter: &any,
-            asked: paths.into(),
+            asked: &of_every_message(paths),
             limit: ValueLimit::at_most(limit),
             after_seq: 0,
             through_seq: u64::MAX,

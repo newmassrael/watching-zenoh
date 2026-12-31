@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `wz_dissect_transport_message_in`, held against the session document.
+//! `wz_dissect_transport_message` under a session, held against the session document.
 //!
 //! # The oracle
 //!
@@ -265,13 +265,13 @@ fn context_text(document: &str) -> &str {
     panic!("an unterminated context: {}", &document[start..]);
 }
 
-/// Drive the new door the way C does.
+/// Drive the door under a session the way C does.
 fn call_in(context: &str, bytes: &[u8], base: usize) -> Result<String, c_int> {
     let text = std::ffi::CString::new(context).expect("no interior NUL");
     let mut out: *mut c_char = core::ptr::null_mut();
     // SAFETY: a NUL-terminated context, a readable slice, a writable `out`.
     let rc = unsafe {
-        wz_dissect_transport_message_in(text.as_ptr(), bytes.as_ptr(), bytes.len(), base, &mut out)
+        wz_dissect_transport_message(text.as_ptr(), bytes.as_ptr(), bytes.len(), base, &mut out)
     };
     if rc != WZ_DISSECT_OK {
         assert!(out.is_null(), "an error must hand back no string");
@@ -449,7 +449,7 @@ fn a_lowlatency_sessions_messages_read_through_the_door_as_the_document_reads_th
 
 /// The control. A session whose data is framed is read the same by both doors,
 /// so handing it a context changes nothing: the new door equals the document AND
-/// the old door, message for message, `Frame` and `Fragment` included.
+/// the door with no session, message for message, `Frame` and `Fragment` included.
 #[test]
 fn a_framed_sessions_messages_read_through_the_door_as_they_did_without_it() {
     let session = framed_session();
@@ -492,7 +492,7 @@ fn the_spans_of_the_door_follow_base() {
 }
 
 /// What the context does NOT decide: a bare network header with no lowlatency
-/// agreed is exactly what the old door says. This is the documented behaviour
+/// agreed is exactly what the door says with no session. This is the documented behaviour
 /// for `false`, `null` and `negotiated: false`.
 #[test]
 fn without_an_agreed_lowlatency_the_door_is_the_context_free_door() {
@@ -550,7 +550,7 @@ fn a_context_that_is_not_a_context_is_the_argument_error() {
     let bad = [0xFFu8, 0xFE, 0];
     let mut out: *mut c_char = core::ptr::null_mut();
     let rc = unsafe {
-        wz_dissect_transport_message_in(bad.as_ptr().cast(), push.as_ptr(), push.len(), 0, &mut out)
+        wz_dissect_transport_message(bad.as_ptr().cast(), push.as_ptr(), push.len(), 0, &mut out)
     };
     assert_eq!(rc, WZ_DISSECT_ERR_INVALID_ARG);
     assert!(out.is_null());
@@ -564,15 +564,11 @@ fn null_arguments_and_undecodable_bytes_are_refused_by_code() {
     // SAFETY: the null arguments are the point; nothing is dereferenced.
     unsafe {
         assert_eq!(
-            wz_dissect_transport_message_in(core::ptr::null(), bytes.as_ptr(), 2, 0, &mut out),
+            wz_dissect_transport_message(context.as_ptr(), core::ptr::null(), 0, 0, &mut out),
             WZ_DISSECT_ERR_INVALID_ARG
         );
         assert_eq!(
-            wz_dissect_transport_message_in(context.as_ptr(), core::ptr::null(), 0, 0, &mut out),
-            WZ_DISSECT_ERR_INVALID_ARG
-        );
-        assert_eq!(
-            wz_dissect_transport_message_in(
+            wz_dissect_transport_message(
                 context.as_ptr(),
                 bytes.as_ptr(),
                 2,
@@ -584,7 +580,7 @@ fn null_arguments_and_undecodable_bytes_are_refused_by_code() {
     }
     let lean = r#"{"negotiated":true,"lowlatency":true}"#;
     // No bytes, and a message with a tail: both are bytes that are not one
-    // message, in the one code the context-free door uses for it.
+    // message, in the one code the door has for it.
     assert_eq!(call_in(lean, &[], 0), Err(WZ_DISSECT_ERR_DECODE));
     assert_eq!(
         call_in(lean, &[0x1A, 7, 0xEE], 0),
@@ -593,9 +589,9 @@ fn null_arguments_and_undecodable_bytes_are_refused_by_code() {
     assert!(call_in(lean, &bytes, 0).is_ok());
 }
 
-/// The old door keeps its contract: it has no session and says so.
+/// With no session the door says so.
 #[test]
-fn the_context_free_door_is_unchanged() {
+fn a_message_read_with_no_session_says_so() {
     let tree = call_transport(&response_final_message()).expect("reads");
     assert!(tree.starts_with("{\"name\":\"Unknown\""), "{tree}");
 }
