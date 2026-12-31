@@ -134,9 +134,9 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
     fn joined_beside(&mut self) -> Option<bool> {
         None
     }
-    /// The holder heeds the tokens of the group's members since the last step, or those of more keys, and
-    /// whether it asked the group for those that stand there ([`MulticastDispatcher::tokens_heard`]). Told
-    /// once.
+    /// The holder heeds the tokens of the group's members since this was asked last, or those of more keys,
+    /// and whether it asked the group for those that stand there
+    /// ([`MulticastDispatcher::tokens_heard`]). Asked before each datagram read and at the step's end.
     fn heeds_tokens(&mut self) -> Option<bool> {
         None
     }
@@ -1216,6 +1216,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     ) -> ReadOne
     where
         L: GroupLink + ?Sized,
+        H: GroupHost<L>,
         Q: GroupChains<MAX_PEERS, G, W2, Resume = P>,
         R: MulticastStatsRecorder + ?Sized,
         E: EventSink + ?Sized,
@@ -1224,6 +1225,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     {
         let table = &mut *parts.table;
         let link = &mut *parts.link;
+        let host = &mut *parts.host;
         let chains = &mut *parts.chains;
         let resume = &mut self.resume;
         let (mut now_ms, may_stop) = (self.walk.now_ms, self.walk.may_stop);
@@ -1238,6 +1240,8 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
                 }
                 events.goes_on(Some(now_ms));
             }
+            // Ahead of what the datagram says, which may answer the ask the holder made.
+            tell_heeds::<L, H, E, MAX_PEERS, G, W2>(table, host, now_ms, events);
             let walked_from = resume.take();
             // A kept datagram walked on from where it stopped was counted at its first walk.
             if walked_from.is_none() {
@@ -1309,19 +1313,11 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         self.read_to_bound = read_to_bound;
         let table = &mut *parts.table;
         let chains = &mut *parts.chains;
+        let now_ms = self.walk.now_ms;
+        tell_heeds::<L, H, E, MAX_PEERS, G, W2>(table, parts.host, now_ms, events);
         // The reads' records let the lock go, and the step's end reads the table, the chains and the
         // due under it.
         let mut events = Held::of(events);
-        let now_ms = self.walk.now_ms;
-        if let Some(stand) = parts.host.heeds_tokens() {
-            let mut from = 0;
-            while let Some((next, duties)) =
-                table.get(events.hold()).tokens_heard(from, stand, now_ms)
-            {
-                tell_duties(&mut events, duties);
-                from = next;
-            }
-        }
         // The group is to be asked, behind the JOIN of this step where one left.
         let members = table.exclusive(events.hold());
         if members.takes_ask(now_ms, own) {
@@ -1416,6 +1412,32 @@ pub enum ReadOne {
     Kept,
     /// None: the socket held no datagram.
     Empty,
+}
+
+/// Tell `table` at `now_ms` that the holder heeds the tokens of the group's members, where it does so
+/// since this was asked last ([`GroupHost::heeds_tokens`]), and `events` what is done with it.
+#[inline(always)]
+fn tell_heeds<L, H, E, const MAX_PEERS: usize, G, W2>(
+    table: &mut TableRef<'_, MAX_PEERS, G, W2>,
+    host: &mut H,
+    now_ms: u64,
+    events: &mut E,
+) where
+    L: GroupLink + ?Sized,
+    H: GroupHost<L>,
+    E: EventSink + ?Sized,
+    G: TableGrowth,
+    W2: MemberRow,
+{
+    let Some(stand) = host.heeds_tokens() else {
+        return;
+    };
+    let mut events = Held::of(events);
+    let mut from = 0;
+    while let Some((next, duties)) = table.get(events.hold()).tokens_heard(from, stand, now_ms) {
+        tell_duties(&mut events, duties);
+        from = next;
+    }
 }
 
 /// What a step's reads ask of their clock ([`StepClock`]).

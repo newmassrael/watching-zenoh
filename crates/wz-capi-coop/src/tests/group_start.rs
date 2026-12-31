@@ -2925,12 +2925,12 @@ fn a_token_on_the_key_of_one_whose_end_was_lost_is_told() {
 /// stood: soon, and once. One that asks for none is told nothing of what stood where nothing was lost,
 /// and once at most by an ask made again: of a member that may leave its group for an ask of the tokens
 /// that stand they are asked for as those to come are, whose answer names no ask. The CONTROLs are the
-/// same with nothing lost, where the group is asked but once by each: as the session meets those that
-/// stood, for their tokens too where the subscriber's ask left before that, and by the
-/// subscriber. Turned red by an ask whose end nobody waits for (`GroupTx::note_history_asked`), by one
-/// made again though it was answered (`MulticastDispatcher::note_history_answered`), or by none made
-/// again beside such a member (`MulticastDispatcher::asks_tokens_again`). Run under each seed of
-/// `SEEDS`.
+/// same with nothing lost, where the group is asked but once by each: as the session joins and as it
+/// meets those that stood, for their tokens too where the subscriber's ask left before that, and by the
+/// subscriber. Turned red by an ask whose end nobody waits for (`GroupTx::note_heeds`), by one made again
+/// though it was answered, as where the answer is read ahead of the note of its ask
+/// (`group_step::tell_heeds`), or by none made again (`group_member.scxml`, `Awaited`). Run under each seed
+/// of `SEEDS`.
 #[test]
 fn a_history_whose_ask_the_group_lost_is_asked_for_again() {
     use super::group_stack::Fate;
@@ -2978,14 +2978,9 @@ fn a_history_whose_ask_the_group_lost_is_asked_for_again() {
             let most = usize::from(loses.is_some());
             assert!(unasked.lock().unwrap().len() <= most, "{case}");
             let asks = asks_that_stand_of(&network, 2);
-            // One met behind the subscriber's ask is asked for its tokens by the session, too. An ask made
-            // again is of two Interests that ask for what stands: for the tokens, and for the rest.
-            let most = match (loses, stands) {
-                (Some(_), true) => 4,
-                (Some(_), false) => 5,
-                (None, true) => 2,
-                (None, false) => 3,
-            };
+            // As the session joins, as it meets the first, and by the subscriber. An ask made again is of
+            // two Interests that ask for what stands: for the tokens, and for the rest.
+            let most = if loses.is_some() { 5 } else { 3 };
             assert!((2..=most).contains(&asks), "{asks} asks, {case}");
             for session in [&first[0], &late] {
                 SessionDrive::close(&**session);
