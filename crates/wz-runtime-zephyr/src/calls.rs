@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The socket calls whose answers a stream's waits, reads and writes are made of: Zephyr's, and in
-//! a test build those of a stack in memory, so what a wait asks of the stack, and what is made of
-//! its answer, is told with no socket. A host's own calls of the same names are no stand-in for them:
+//! The socket calls whose answers a stream's waits, reads and writes and a datagram's sends are made
+//! of: Zephyr's, and in a test build those of a stack in memory, so what a call asks of the stack,
+//! and what is made of its answer, is told with no socket. A host's own calls of the same names are no stand-in for them:
 //! they are another stack's, whose address families number otherwise and whose room is its own.
 
 #[cfg(test)]
-pub(crate) use in_memory::{close, errno, getsockopt, poll, recv, send, setsockopt};
+pub(crate) use in_memory::{close, errno, getsockopt, poll, recv, send, sendto, setsockopt};
 #[cfg(not(test))]
-pub(crate) use zephyr_sys::socket::{close, getsockopt, poll, recv, send, setsockopt};
+pub(crate) use zephyr_sys::socket::{close, getsockopt, poll, recv, send, sendto, setsockopt};
 
 /// The calling thread's `errno`, asked right after the call that failed, in the numbers of
 /// `zephyr_sys::errno`.
@@ -19,7 +19,7 @@ pub(crate) fn errno() -> core::ffi::c_int {
     unsafe { crate::net::wz_net_errno() }
 }
 
-/// A stack of the test's own: streams whose bytes and room it sets, and the polls made on them.
+/// A stack of the test's own: sockets whose bytes and room it sets, and the polls made on them.
 #[cfg(test)]
 pub(crate) mod in_memory {
     use core::ffi::{c_int, c_short, c_void};
@@ -27,9 +27,10 @@ pub(crate) mod in_memory {
     use std::collections::BTreeMap;
     use std::vec::Vec;
 
-    use zephyr_sys::errno::EAGAIN;
+    use zephyr_sys::errno::{EAGAIN, ENOBUFS};
     use zephyr_sys::socket::{
-        PollFd, SockLen, MSG_DONTWAIT, POLLIN, POLLOUT, SOL_SOCKET, SO_ERROR, SO_KEEPALIVE,
+        PollFd, SockLen, Sockaddr, MSG_DONTWAIT, POLLIN, POLLOUT, SOL_SOCKET, SO_ERROR,
+        SO_KEEPALIVE,
     };
 
     /// A poll the stack was asked: each descriptor with the events asked of it, and the time given
@@ -173,6 +174,34 @@ pub(crate) mod in_memory {
         match taken {
             Ok(taken) => isize::try_from(taken).expect("no more than a buffer holds"),
             Err(error) => failed(error),
+        }
+    }
+
+    /// The whole datagram, or the failure of a stack that has no buffer for all of it.
+    pub(crate) unsafe fn sendto(
+        fd: c_int,
+        _: *const c_void,
+        len: usize,
+        flags: c_int,
+        _: *const Sockaddr,
+        _: SockLen,
+    ) -> isize {
+        assert_eq!(flags, MSG_DONTWAIT, "a send that waits holds up its thread");
+        let refused = on(fd, |socket| {
+            if socket.broken != 0 {
+                return socket.broken;
+            }
+            match socket.room.checked_sub(len) {
+                Some(left) => {
+                    socket.room = left;
+                    0
+                }
+                None => ENOBUFS,
+            }
+        });
+        match refused {
+            0 => isize::try_from(len).expect("no more than a buffer holds"),
+            error => failed(error),
         }
     }
 

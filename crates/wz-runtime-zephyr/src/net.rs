@@ -35,6 +35,8 @@ use core::mem::size_of;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
 use wz_runtime_coop::datagram_loss::{socket_rows, DatagramLoss, LossRows};
+#[cfg(test)]
+use wz_runtime_coop::group_transport::GroupSend;
 use wz_runtime_coop::group_transport::{GroupInterface, GroupTransport};
 pub use wz_runtime_coop::link_storage::{RxRegion, TxRegion};
 use wz_runtime_coop::udp_link::Received;
@@ -43,16 +45,17 @@ use wz_session_core::group_locator::sent_by_own;
 use wz_session_core::link::{LinkCause, LinkCauseKind, LostCause};
 use zephyr_sys::errno;
 use zephyr_sys::socket::{
-    bind, getsockname, poll, recvfrom, sendto, setsockopt, socket, IpMreqn, PollFd, SockLen,
-    Sockaddr, SockaddrIn, SockaddrIn6, SockaddrStorage, AF_INET, AF_INET6, IPPROTO_IP, IPPROTO_UDP,
-    IP_ADD_MEMBERSHIP, IP_DROP_MEMBERSHIP, IP_MULTICAST_TTL, MSG_DONTWAIT, MSG_TRUNC, POLLIN,
-    SOCK_DGRAM,
+    bind, getsockname, poll, recvfrom, socket, IpMreqn, PollFd, SockLen, Sockaddr, SockaddrIn,
+    SockaddrIn6, SockaddrStorage, AF_INET, AF_INET6, IPPROTO_IP, IPPROTO_UDP, IP_ADD_MEMBERSHIP,
+    IP_DROP_MEMBERSHIP, IP_MULTICAST_TTL, MSG_DONTWAIT, MSG_TRUNC, POLLIN, SOCK_DGRAM,
 };
 #[cfg(wz_net_ipv6)]
 use zephyr_sys::socket::{
     Ipv6Mreq, IPPROTO_IPV6, IPV6_ADD_MEMBERSHIP, IPV6_DROP_MEMBERSHIP, IPV6_MULTICAST_HOPS,
     IPV6_MULTICAST_IF,
 };
+
+use crate::calls::{sendto, setsockopt};
 
 extern "C" {
     /// `k_msleep(ms)` — a `static inline` in Zephyr's headers, so the board
@@ -707,8 +710,7 @@ impl ZephyrUdpSocket {
         if sent == bytes.len() as isize {
             Ok(())
         } else if sent < 0 {
-            // SAFETY: reads the calling thread's `errno`, set by the `sendto` above.
-            Err(ZephyrNetError::SendRefused(unsafe { wz_net_errno() }))
+            Err(ZephyrNetError::SendRefused(crate::calls::errno()))
         } else {
             Err(ZephyrNetError::Send(sent))
         }
@@ -1180,6 +1182,78 @@ impl<const RX: usize> Drop for ZephyrGroupTransport<RX> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::calls::in_memory::{break_stream, make_room, stream};
+
+    /// The board's address hook, which the carrier of a group is read by: an interface that is up.
+    #[no_mangle]
+    extern "C" fn wzApplicationGetIpv4Address(out: *mut u8) -> i32 {
+        // SAFETY: the caller's pointer is to four live, writable octets.
+        unsafe { out.cast::<[u8; 4]>().write([192, 0, 2, 1]) };
+        1
+    }
+
+    /// A datagram socket of the stack in memory with buffers for `room` bytes, which it closes.
+    fn bound(room: usize) -> ZephyrUdpSocket {
+        let fd = stream(room, false);
+        ZephyrUdpSocket {
+            fd,
+            local: SocketAddr::from(([192, 0, 2, 1], 7446)),
+            times_out: true,
+            _close: crate::fd::FdClose::new(fd),
+        }
+    }
+
+    /// A datagram the stack has no buffer for is refused at once, as one with no room for it now,
+    /// and the next leaves once the stack has one: the wait for that is the link's, bounded by what
+    /// its sender may wait, and never the stack's own, which lasts seconds
+    /// (`CONFIG_NET_SOCKET_MAX_SEND_WAIT`). Turned red by a send that lets the stack wait
+    /// (`ZephyrUdpSocket::send_to`), which the stack in memory refuses.
+    #[test]
+    fn a_datagram_the_stack_has_no_buffer_for_is_refused_at_once() {
+        let socket = bound(8);
+        let peer = SocketAddr::from(([192, 0, 2, 2], 7447));
+        assert_eq!(socket.send_to(peer, b"first"), Ok(()));
+        let refused = socket.send_to(peer, b"second").expect_err("no buffer");
+        assert_eq!(refused, ZephyrNetError::SendRefused(errno::ENOBUFS));
+        assert_eq!(
+            ZephyrUdpSocket::lost_datagram(&refused),
+            Some(DatagramLoss::NoRoom)
+        );
+        make_room(socket.fd, 100);
+        assert_eq!(socket.send_to(peer, b"second"), Ok(()));
+    }
+
+    /// A group tells its sender what the socket made of each datagram: taken, refused for want of a
+    /// buffer and left to be offered again, or refused for good, which ends the group's link: its
+    /// carrier is down and it sends nothing more. Turned red by the provided form, which answers
+    /// that every datagram left (`GroupTransport::try_send_to_group`), or a link that outlives its
+    /// socket.
+    #[test]
+    fn a_group_says_what_its_socket_made_of_each_datagram() {
+        let socket = bound(8);
+        let fd = socket.fd;
+        let mut group = ZephyrGroupTransport::<64> {
+            socket: Some(socket),
+            group: SocketAddr::from(([224, 0, 0, 224], 7446)),
+            interface: GroupInterface::Routing,
+            rx: [0; 64],
+            rx_error: None,
+            cut: 0,
+        };
+        assert_eq!(group.try_send_to_group(b"first"), GroupSend::Sent);
+        assert_eq!(group.try_send_to_group(b"second"), GroupSend::Full);
+        make_room(fd, 100);
+        assert_eq!(group.try_send_to_group(b"second"), GroupSend::Sent);
+        break_stream(fd, errno::ENETDOWN);
+        assert_eq!(group.try_send_to_group(b"third"), GroupSend::Failed);
+        assert!(group.carrier_up(), "the interface may come back");
+        break_stream(fd, errno::ENODEV);
+        assert_eq!(group.try_send_to_group(b"fourth"), GroupSend::Lost);
+        assert!(!group.open());
+        assert!(!group.carrier_up());
+        assert_eq!(group.try_send_to_group(b"fifth"), GroupSend::Failed);
+    }
 
     /// A dial over Zephyr's sockets passes over the NIC its endpoint names and binds as one that
     /// names none, as zenoh-pico's Zephyr open does. Turned red (no build) by the constant set
