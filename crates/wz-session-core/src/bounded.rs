@@ -321,6 +321,12 @@ pub trait Storage: 'static {
     /// Finals in the queryables' plane, so a face's tables there keep neither, in no byte.
     type PeerStages: crate::session_tables::Presence;
 
+    /// Whether a table of the queries answered keeps the replies refused for want of room, which their
+    /// makers make again, and the key of their prints ([`FinalHolds`](crate::query_rows::FinalHolds)):
+    /// the lent policy's alone, whose engine refuses a reply so. Elsewhere they take no byte, and code that
+    /// says one was refused is a type error.
+    type RefusedReplies: crate::session_tables::Presence;
+
     /// Whether a peer's side of this policy may hold a handle on our own id space, which its host
     /// installs (`SubscriberPeer::set_own_mapping_space`): the policies of a session that owns
     /// its tables. A face of one session's tables holds none: it is handed that session's own
@@ -1291,6 +1297,7 @@ impl Storage for Heap {
     type KeyLen = u32;
     type Keys = InlineKeys;
     type PeerStages = crate::session_tables::Present;
+    type RefusedReplies = crate::session_tables::Absent;
     type OwnHandle = crate::session_tables::Present;
     type PlanPresence = KeyPlans;
     type Offset = u32;
@@ -1350,6 +1357,7 @@ impl Storage for Static {
     type KeyLen = crate::caps::KeyLen;
     type Keys = InlineKeys;
     type PeerStages = crate::session_tables::Present;
+    type RefusedReplies = crate::session_tables::Absent;
     type OwnHandle = crate::session_tables::Present;
     type PlanPresence = crate::session_tables::Absent;
     type Offset = u16;
@@ -1420,6 +1428,7 @@ impl Storage for Lent {
     type KeyLen = crate::caps::KeyLen;
     type Keys = crate::key_arena::LentKeys;
     type PeerStages = crate::session_tables::Present;
+    type RefusedReplies = crate::session_tables::Present;
     #[cfg(not(test))]
     type OwnHandle = crate::session_tables::Absent;
     type PlanPresence = KeyPlans;
@@ -1504,6 +1513,7 @@ impl Storage for Region {
     type KeyLen = crate::caps::KeyLen;
     type Keys = crate::key_arena::LentKeys;
     type PeerStages = crate::session_tables::Absent;
+    type RefusedReplies = crate::session_tables::Absent;
     type OwnHandle = crate::session_tables::Absent;
     type PlanPresence = KeyPlans;
     type Offset = u32;
@@ -1588,6 +1598,7 @@ impl Storage for OnUse {
     type KeyLen = u32;
     type Keys = InlineKeys;
     type PeerStages = crate::session_tables::Present;
+    type RefusedReplies = crate::session_tables::Absent;
     type OwnHandle = crate::session_tables::Absent;
     type PlanPresence = KeyPlans;
     type Offset = u32;
