@@ -18,7 +18,7 @@ use wz_session_core::sink::SampleRef;
 use super::super::sim::{each_seed, IpEngine, Sim, StandIn, STAND_IN_AT};
 use super::super::{config_zid, CatchAll, Command, Stated, ROUTER_ZID};
 use super::{declare, reply_own};
-use crate::{CoopConfig, EngineHold};
+use crate::EngineHold;
 
 /// The key of every query.
 const ASKED: &str = "demo/line/asked";
@@ -412,7 +412,7 @@ fn a_query_with_no_room_has_the_puts_of_another_peer_go_first() {
             |sim, config| {
                 beside = Some(sim.tcp_stand_in(BESIDE_AT, 0xc8, CatchAll::None));
                 config
-                    .with(|config| CoopConfig {
+                    .with(|config| crate::CoopConfig {
                         whatami: wz_session_core::WhatAmI::Peer,
                         ..config
                     })
