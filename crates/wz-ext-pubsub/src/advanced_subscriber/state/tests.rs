@@ -147,11 +147,32 @@ fn a_loss_to_take_back_outlives_the_next_one_noted() {
     assert!(!state.takes_back(), "once");
 }
 
+/// Every case of the one rule of a history's debts (`Counted::owed`): what is counted as one more node owes
+/// the end of its answer, by what stands counted and what came of that node. What tells takes back its own
+/// count alone, so one of a node nothing tells of is for good, and is one with what stands.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_history_is_one_count_that_its_own_debtors_values_alone_take_back() {
+    use CameOf::{LetGo, Nothing as None, Numbers, Times, Told};
+    use Counted::{ForGood, Nothing, TakenBack, UntilTold};
+    let all = [None, Told, Numbers, Times, LetGo];
+    let of = |stands: Counted| all.map(|came| stands.owed(came));
+    let good = (ForGood, true);
+    let until = (UntilTold, true);
+    assert_eq!(of(Nothing), [good, until, until, good, (Nothing, false)]);
+    let stands = (UntilTold, false);
+    let kept = (ForGood, false);
+    assert_eq!(of(UntilTold), [kept, stands, stands, kept, stands]);
+    assert_eq!(of(ForGood), [kept; 5]);
+    let told = (TakenBack, false);
+    assert_eq!(of(TakenBack), [good, told, until, good, told]);
+}
+
 /// A node nothing came of is counted once for a history, whatever is counted of it before: where the
 /// numbers of another's are to tell what is counted they take nothing back any more, and where they did it
 /// is counted anew. The CONTROL is the count they take back with no such node. Turned red by a silent node
 /// that leaves the count to those numbers, or by one taken for counted once they told
-/// (`State::count_silent`).
+/// (`Counted::owed`).
 #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
 #[test]
 fn a_silent_node_is_counted_once_whatever_the_numbers_of_others_tell() {
@@ -169,11 +190,11 @@ fn a_silent_node_is_counted_once_whatever_the_numbers_of_others_tell() {
             .set(SourceState::TELLS, true);
         state.count_unheard();
         if before {
-            state.count_silent();
+            state.count_owed(CameOf::Nothing);
         }
         state.numbers_tell(&SourceKey::Sequenced(key));
         if after {
-            state.count_silent();
+            state.count_owed(CameOf::Nothing);
         }
         state.count_unheard();
         assert_eq!(
