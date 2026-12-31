@@ -28146,10 +28146,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Tell every face whose link is up everything the session holds again, as a link that has
     /// just come up is told: each face's replay begun under one take of the session's lock, then
     /// each face's first turn made as a look's is (`Self::replay_face`). The count of faces whose
-    /// first turn did not give their replay up. `None` once the session is closed.
+    /// first turn did not give their replay up. `None` once the session is closed, and where its close
+    /// came before a face was told (`Self::overtaken`).
     #[cfg(wz_plans)]
     pub(super) fn redeclare_faces(&self) -> Option<usize> {
-        let (now_us, begun) = {
+        let (now_us, begun, owing) = {
             let mut live = self.live()?;
             let core = &mut live.0;
             let now_us = core.engine.clock.now_us();
@@ -28164,12 +28165,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     begun = begun.saturating_add(1);
                 }
             }
-            (now_us, begun)
+            // Noted under the hold that began them, so a close that comes before a face's turn finds
+            // what the face is owed.
+            (now_us, begun, self.note_owing(core))
         };
         let given_up = (0..self.direct.slots().len())
             .filter(|&at| self.replay_face(at, now_us) == Some(TurnEnd::EndsLink))
             .count();
-        Some(begun.saturating_sub(given_up))
+        (!self.overtaken(owing)).then(|| begun.saturating_sub(given_up))
     }
 
     /// `decide` on the session's state under its lock, into the plan of a slot of the session's
@@ -28247,10 +28250,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the session's lock let go of, then its legs written (`Self::write_plan`), then its slot
     /// given back: what those writes came to, a refusal being that of the change whose refusal is the
     /// operation's answer (`Made::whole`).
-    ///
-    /// The close tells the faces what they are owed once, as it begins (`Self::write_rows_left`), and
-    /// from its mark on no write tells them more. So a face owed something still, read after the
-    /// writes and with a close under way, hears of it no more; and with none, the close to come tells it.
     #[cfg(wz_plans)]
     #[inline(never)]
     fn finish_plan(
@@ -28291,13 +28290,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for at in waits.places() {
             refused |= self.write_told_of(at, true, whole);
         }
-        let untold = |at| {
-            let face = self.direct.get(at);
-            face.is_some_and(|face| face.words.owes.owes_told())
-        };
         let written = if refused {
             super::AtWrite::Refused
-        } else if !owing.is_empty() && self.is_closing() && owing.places().any(untold) {
+        } else if self.overtaken(owing) {
             super::AtWrite::Closed
         } else {
             super::AtWrite::Told
@@ -28307,6 +28302,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.write_plan(PlanWrite::Plan(&slot), own);
         }
         written
+    }
+
+    /// Whether the session's close came before one of the faces `owing` was told what it is owed, asked
+    /// by an operation once its writes are made.
+    ///
+    /// The close tells the faces what they are owed once, as it begins (`Self::write_rows_left`), and
+    /// from its mark on no write tells them more. So a face owed something still, read after the
+    /// writes and with a close under way, hears of it no more; and with none, the close to come tells it.
+    #[cfg(wz_plans)]
+    #[inline(always)]
+    fn overtaken(&self, owing: super::ToldFaces) -> bool {
+        let untold = |at| {
+            let face = self.direct.get(at);
+            face.is_some_and(|face| face.words.owes.owes_told())
+        };
+        !owing.is_empty() && self.is_closing() && owing.places().any(untold)
     }
 
     /// Write the legs of the plan in `slot` to each face: each under that face's own send place,
