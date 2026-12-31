@@ -520,9 +520,10 @@ zext_internal_channel_reply_check(const zext_owned_channel_reply_t *channel);
 
 /* The numbers zext_object_pool_get_kind reports one pool by: each kind of
  * object the program holds keeps its number in every build (a number between
- * them is a kind whose objects take no slot), and after the kinds comes the
- * payload arena, the last number (ZEXT_OBJECT_POOL_KINDS - 1). Typed as the
- * function's kind parameter, size_t. */
+ * them is a kind whose objects take no slot), and the payload arena keeps 24
+ * in every version. A kind a later version adds takes a number from 25 on:
+ * ZEXT_OBJECT_POOL_KINDS is how many numbers this header knows, and may grow.
+ * Typed as the function's kind parameter, size_t. */
 #define ZEXT_OBJECT_POOL_KIND_SESSION ((size_t)0)
 #define ZEXT_OBJECT_POOL_KIND_SAMPLE ((size_t)6)
 #define ZEXT_OBJECT_POOL_KIND_REPLY ((size_t)7)
@@ -1275,7 +1276,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_scout_in(z_moved_config_t *config,
 #define ZEXT_CONFIG_PLAN_VIOLATIONS ((size_t)10)
 #define ZEXT_LIMIT_ID_BYTES ((size_t)48)
 
-/* A limit that refuses the open of a config. */
+/* A limit that refuses the open of a config. Its size and the two numbers
+ * above are fixed with this header, as a plan holds an array of it: what more
+ * is to be said takes a member at the end of zext_config_plan_t. */
 typedef struct zext_limit_violation_t {
   char limit[ZEXT_LIMIT_ID_BYTES]; /* its id, MAX_FACES or the like, and NUL */
   size_t stated;                   /* what the config states */
