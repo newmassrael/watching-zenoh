@@ -12959,7 +12959,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for PlannedRequ
 struct RequestLeg<'r, 'a> {
     send: &'r GetSend<'a>,
     /// The request's wait, which says when it is over (`SendWait::is_over`).
-    #[cfg(wz_request_waits)]
+    #[cfg(all(wz_request_waits, wz_owes_answers))]
     wait: &'r SendWait,
     /// What the get's issue does before the request waits for a link's room
     /// (`Session::hold_for_the_wait`).
@@ -24880,7 +24880,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wait = SendWait::of(false).of_an_ask();
         let leg = RequestLeg {
             send,
-            #[cfg(wz_request_waits)]
+            #[cfg(all(wz_request_waits, wz_owes_answers))]
             wait: &wait,
             #[cfg(wz_send_waits)]
             on_wait: &|| {
@@ -24920,7 +24920,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wait = SendWait::of(false).of_an_ask();
         let leg = RequestLeg {
             send,
-            #[cfg(wz_request_waits)]
+            #[cfg(all(wz_request_waits, wz_owes_answers))]
             wait: &wait,
             #[cfg(test)]
             refuse_at: self.takes.refuse_own_at.load(Ordering::Relaxed),
@@ -25093,7 +25093,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.bound_by_the_get(send.send, wait);
         let leg = RequestLeg {
             send: send.send,
-            #[cfg(wz_request_waits)]
+            #[cfg(all(wz_request_waits, wz_owes_answers))]
             wait,
             #[cfg(test)]
             refuse_at: self.takes.refuse_own_at.load(Ordering::Relaxed),
@@ -27459,10 +27459,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         core.exclude_refused_now(at);
                     }
                 }
-                // A snapshot the session answers itself, as its first hold noted.
+                // A snapshot the session answers itself, as its first hold noted. One of a session that
+                // holds no token has been handed each of them: it is told a key once all the same.
                 #[cfg(wz_own_snapshot)]
-                if owes_own {
-                    tables_mut(&mut core.app).answer_by_own_tokens(get, Some(0));
+                if answers_itself {
+                    tables_mut(&mut core.app).answer_by_own_tokens(get, owes_own.then_some(0));
                 }
                 #[cfg(feature = "router")]
                 if routes {

@@ -937,7 +937,10 @@ impl SendWait {
     /// and nothing of it is kept for another.
     #[cfg(all(
         wz_send_waits,
-        any(wz_request_waits, all(wz_send_lock, feature = "link-report"))
+        any(
+            all(wz_request_waits, wz_owes_answers),
+            all(feature = "link-report", any(wz_request_waits, wz_send_lock))
+        )
     ))]
     pub(super) fn is_over(&self) -> bool {
         #[cfg(wz_request_waits)]
@@ -1020,10 +1023,11 @@ impl SendWait {
         self.lost.get() == Some(true)
     }
 
-    /// Whether a link the message waited on, or the session, is gone, whatever the session answers.
+    /// Whether a link the message waited on, or the session, is gone with no link having taken the
+    /// message, whatever the session answers.
     #[cfg(all(feature = "publish-targets", wz_promises))]
     pub(super) fn gone(&self) -> bool {
-        self.lost.get().is_some()
+        self.lost.get().is_some() && !self.took.get()
     }
 
     /// A pass of the message is made to `legs` faces, those it waited on: each says what became of
