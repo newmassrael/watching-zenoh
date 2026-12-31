@@ -3402,6 +3402,10 @@ pub mod session_slot_pool_mcu {
 #[cfg(feature = "session-multicast")]
 pub mod multicast_dispatch;
 
+// Whether a member of that table goes on in the life it was heard in last.
+#[cfg(feature = "session-multicast")]
+mod member_life;
+
 // The proof a reach of a group's member table asks for: that the lock the table is read and
 // changed under is held.
 #[cfg(feature = "session-multicast")]

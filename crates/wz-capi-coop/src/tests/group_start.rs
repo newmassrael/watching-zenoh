@@ -1507,7 +1507,7 @@ fn a_session_counts_its_entities_from_a_place_of_its_own_where_it_joins_a_group(
 /// within a lease of its start. No JOIN says of such a life that it sent anything, so the one that
 /// begins the next may be taken for one of the same life come late. The CONTROLs are the token told
 /// there, and that no JOIN left the node behind it. Turned red by a life so begun taken for the same
-/// (`PeerSlot::began_again`), or by the group not asked then for its members' tokens
+/// (`PeerSlot::life`), or by the group not asked then for its members' tokens
 /// (`NodeDebt::may_have_said`). Run under each seed of `SEEDS`.
 #[test]
 fn a_token_said_behind_the_last_join_ends_with_its_life() {
@@ -1716,7 +1716,7 @@ fn token_at(number: u64, id: u64) -> Vec<u8> {
 /// them then where it counts from 0, and else for none, as the one it is held to hold it may have
 /// taken back in that datagram. The CONTROLs are the asks for the rest at each return and at each JOIN
 /// after, and its own word of its token, told. Turned red by a life told by its number's half of the
-/// ring (`PeerSlot::FRAMES_UNHEARD`), by one of any address (`PeerSlot::resumes`), by a loss that
+/// ring (`member_life`), by one of any address (`PeerSlot::life_from`), by a loss that
 /// asks for nothing in the life it lies in (`NodeDebt::is_unread`), or by a token held to stand past
 /// one (`MulticastDispatcher::may_have_said_at`). Run under each seed of `SEEDS`.
 #[test]
