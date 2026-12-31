@@ -202,7 +202,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     #[cfg(wz_owes_answers)]
     engine.push(("answers_owed", offset_of!(Engine, answers_owed)));
     #[cfg(wz_owes_answers)]
-    engine.push(("requests_kept", offset_of!(Engine, requests_kept)));
+    engine.push(("records_kept", offset_of!(Engine, records_kept)));
     #[cfg(wz_owes_answers)]
     engine.push(("owed_wait_us", offset_of!(Engine, owed_wait_us)));
     #[cfg(feature = "node-clock")]

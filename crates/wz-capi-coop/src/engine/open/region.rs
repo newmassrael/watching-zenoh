@@ -774,10 +774,10 @@ pub(in crate::engine) unsafe fn lend_session<
             // take.
             admitted_lookup(config, room)
         });
-        // The place of the Requests the reader keeps, none for a session of datagram links alone.
+        // The place of the records the reader keeps, none for a session of datagram links alone.
         #[cfg(wz_owes_answers)]
-        parked::KeptRequests::init_at(
-            NonNull::new_unchecked(addr_of_mut!((*engine_at.as_ptr()).requests_kept)),
+        parked::KeptRecords::init_at(
+            NonNull::new_unchecked(addr_of_mut!((*engine_at.as_ptr()).records_kept)),
             crate::arena::HandlePlace::laid(
                 &laid,
                 plan.session().kept_at(),

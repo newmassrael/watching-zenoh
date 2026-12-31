@@ -2412,6 +2412,19 @@ pub(crate) fn may_be_left(header: u8) -> bool {
     answers(header)
 }
 
+/// What became of a record read behind a Request its host keeps to hand later
+/// ([`EventSink::keep_in_line`](crate::driver_loop::EventSink::keep_in_line)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InLine {
+    /// The host keeps it, to hand in its turn.
+    Kept,
+    /// It stays unread where the link holds it, to be read again by a later walk.
+    Left,
+    /// The host has no room to keep it, or need of it now: the walk hands it as one that stands behind
+    /// nothing.
+    Handed,
+}
+
 /// Whether `mid` names a TRANSPORT message (OAM, INIT, OPEN, CLOSE, KEEPALIVE, FRAME, FRAGMENT
 /// or JOIN) and not a network one. A Frame's records are network messages, and the next
 /// transport message of a batch (a second Frame header: the sender puts a message of the other
@@ -2530,6 +2543,7 @@ pub(crate) fn walk_each_record<'f>(
         let mut admitting = Admitting {
             each,
             ingress,
+            over: false,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             rules,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
@@ -2568,6 +2582,7 @@ pub(crate) fn walk_each_record<'f>(
         rules,
         each,
         counted,
+        over: false,
     };
     #[cfg(not(all(
         any(feature = "routing-namespace", feature = "multicast-declarations"),
@@ -2614,6 +2629,8 @@ struct Counting<'c, E> {
     rules: crate::ext_admit::ChainRules,
     each: &'c mut E,
     counted: &'c mut dyn FnMut(&RecordClass<'_>),
+    /// Whether the records are stepped over: each is counted as it is handed, or as it is kept.
+    over: bool,
 }
 
 #[cfg(all(
@@ -2660,7 +2677,9 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
         one: WalkedRecord<'_, 'f>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         let handed = self.each.take_record(one);
-        count_handed(&one, self.counted);
+        if !self.over {
+            count_handed(&one, self.counted);
+        }
         handed
     }
 
@@ -2692,6 +2711,26 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
     }
 
     #[inline(always)]
+    fn stands_behind(&mut self) -> bool {
+        self.each.stands_behind()
+    }
+
+    #[inline(always)]
+    fn step_over(&mut self, over: bool) {
+        self.over = over;
+        self.each.step_over(over);
+    }
+
+    #[inline(always)]
+    fn keep_in_line(&mut self, wire: &[u8]) -> InLine {
+        let kept = self.each.keep_in_line(wire);
+        if kept == InLine::Kept {
+            count_unlent(self.rules, wire, self.counted);
+        }
+        kept
+    }
+
+    #[inline(always)]
     fn asked_read(&mut self, read: bool, request: bool) -> bool {
         self.each.asked_read(read, request)
     }
@@ -2703,7 +2742,7 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
 
     fn take_known(&mut self, rest: &[u8]) -> usize {
         let known = self.each.take_known(rest);
-        count_known(
+        count_unlent(
             self.rules,
             rest.get(..known).unwrap_or_default(),
             self.counted,
@@ -2748,6 +2787,9 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
 struct Admitting<'c, 'i, E> {
     each: &'c mut E,
     ingress: Option<&'i mut dyn crate::lent_ingress::LentIngress>,
+    /// Whether the records are stepped over: each is offered to the namespace, whose verdict of one a
+    /// declaration before it changes, as it is handed, and counted then or as it is kept.
+    over: bool,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     rules: crate::ext_admit::ChainRules,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
@@ -2796,7 +2838,9 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
     ) -> Result<(), crate::parse_error::InboundParseError> {
         let handed = self.each.take_record(one);
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-        count_handed(&one, self.counted);
+        if !self.over {
+            count_handed(&one, self.counted);
+        }
         handed
     }
 
@@ -2823,6 +2867,27 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
     }
 
     #[inline(always)]
+    fn stands_behind(&mut self) -> bool {
+        self.each.stands_behind()
+    }
+
+    #[inline(always)]
+    fn step_over(&mut self, over: bool) {
+        self.over = over;
+        self.each.step_over(over);
+    }
+
+    #[inline(always)]
+    fn keep_in_line(&mut self, wire: &[u8]) -> InLine {
+        let kept = self.each.keep_in_line(wire);
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        if kept == InLine::Kept {
+            count_unlent(self.rules, wire, self.counted);
+        }
+        kept
+    }
+
+    #[inline(always)]
     fn asked_read(&mut self, read: bool, request: bool) -> bool {
         self.each.asked_read(read, request)
     }
@@ -2835,7 +2900,7 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
     fn take_known(&mut self, rest: &[u8]) -> usize {
         let known = self.each.take_known(rest);
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-        count_known(
+        count_unlent(
             self.rules,
             rest.get(..known).unwrap_or_default(),
             self.counted,
@@ -2871,8 +2936,8 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
         ask: impl FnOnce(&mut dyn crate::lent_ingress::LentIngress) -> bool,
     ) -> bool {
         match &mut self.ingress {
-            Some(ingress) => ask(&mut **ingress),
-            None => true,
+            Some(ingress) if !self.over => ask(&mut **ingress),
+            _ => true,
         }
     }
 
@@ -2909,9 +2974,10 @@ fn count_handed(one: &WalkedRecord<'_, '_>, counted: &mut dyn FnMut(&RecordClass
     }
 }
 
-/// Count the Pushes `known` holds, which the consumer knew by their bytes and handed itself
-/// ([`EachRecord::take_known`]), with `counted`: each by the class of its own body, read as the walk
-/// reads one it lends.
+/// Count the records `known` holds, which no walk lent, with `counted`: the Pushes the consumer knew by
+/// their bytes and handed itself ([`EachRecord::take_known`]), and one it keeps to hand in its turn
+/// ([`EachRecord::keep_in_line`]). Each by the class of its own body, read as the walk reads one it
+/// lends.
 #[cfg(all(
     feature = "codec-frame",
     feature = "transport-stats",
@@ -2928,7 +2994,7 @@ fn count_handed(one: &WalkedRecord<'_, '_>, counted: &mut dyn FnMut(&RecordClass
         wz_group_frames
     )
 ))]
-fn count_known(
+fn count_unlent(
     rules: crate::ext_admit::ChainRules,
     known: &[u8],
     counted: &mut dyn FnMut(&RecordClass<'_>),
@@ -3018,6 +3084,21 @@ pub(crate) trait EachRecord<'f> {
     /// the same bytes. Asked of each such record before it is read, the first of a walk too.
     fn leaves_answer(&mut self, _ahead: &[u8]) -> bool {
         false
+    }
+
+    /// Whether a record read now stands behind a Request the consumer keeps to hand later, and is kept
+    /// with it ([`Self::keep_in_line`]). Asked as a walk begins, and behind each Request.
+    fn stands_behind(&mut self) -> bool {
+        false
+    }
+
+    /// The records read from here on are stepped over (`over`): read and judged, and handed to
+    /// nobody; or handed again.
+    fn step_over(&mut self, _over: bool) {}
+
+    /// `wire` is a record stepped over behind a Request the consumer keeps: what becomes of it.
+    fn keep_in_line(&mut self, _wire: &[u8]) -> InLine {
+        InLine::Handed
     }
 
     /// Whether the consumer does nothing with the Interest the walk reads next: it is read and judged
