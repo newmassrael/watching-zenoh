@@ -1455,7 +1455,8 @@ fn a_group_lost_in_a_wait_for_its_room_is_joined_again_after_the_wait() {
 /// wait lets go of it. The CONTROL is that the session closed inside the wait. Turned red by a wait that
 /// names the group's socket and holds nothing of it (`Session::sleep_on_what_is_named`), or by one that
 /// leaves the link in its row (`Session::let_go_link`).
-#[cfg(wz_behind_waiters)]
+// Where the put waits with the session's send lock held, a close of another thread waits for that lock.
+#[cfg(all(wz_behind_waiters, not(wz_lock_held_in_room_wait)))]
 #[test]
 fn a_full_groups_socket_is_open_until_the_put_that_waits_for_it_lets_go_of_it() {
     each_seed(|seed| {

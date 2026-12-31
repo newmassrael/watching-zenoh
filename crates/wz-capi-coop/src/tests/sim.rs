@@ -2812,7 +2812,11 @@ pub(super) fn room_again(peer: SocketAddr) {
         feature = "queryable",
         feature = "std"
     ),
-    all(feature = "group", wz_behind_waiters)
+    all(
+        feature = "group",
+        wz_behind_waiters,
+        any(feature = "liveliness", not(wz_lock_held_in_room_wait))
+    )
 ))]
 pub(super) fn names_closed() -> usize {
     WORLD.with(World::net).state().names_closed
