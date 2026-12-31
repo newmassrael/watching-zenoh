@@ -10,7 +10,7 @@
 //! its link, behind another holder of its place, past its wait or with no room in the plan, so
 //! reads as a send that did not leave. One left to wait for its link's room reads by what ends the
 //! wait (`ReportedLegs::left_waiting`): cut off where the link or the session goes, dropped where the
-//! wait is given up. A group is noted once its leg was written or not, by its
+//! wait is given up. Its report is told that end alone, once, for a report counts what it is told. A group is noted once its leg was written or not, by its
 //! slot alone, or by each member where the report asks it. A send its link's end cut off is noted
 //! or settled as such (`LinkOutcome::Aborted`), and a write's group that held no member is told so
 //! (`LinkReason::NoPeer`).
@@ -32,6 +32,9 @@ const UNNOTED: u16 = u16::MAX;
 pub(super) struct ReportedLegs<'r> {
     report: ReportRef<'r>,
     entries: [core::cell::Cell<u16>; super::registry::LEG_FACES],
+    /// The places of the legs left waiting for their links' room (`Self::left_waiting`), each until
+    /// it is settled: those still here as the call lets go of its report were cut off.
+    waits: core::cell::Cell<crate::arena::DroppedOn>,
     /// How many entries a write's take noted for the members of the group at each place, from the
     /// entry `entries` keeps for that place: its leg settles them all (`Self::keep_members`).
     #[cfg(all(feature = "group", wz_write_reports))]
@@ -47,6 +50,7 @@ impl<'r> ReportedLegs<'r> {
         Self {
             report,
             entries: [const { core::cell::Cell::new(UNNOTED) }; super::registry::LEG_FACES],
+            waits: core::cell::Cell::new(crate::arena::DroppedOn::none(0)),
             #[cfg(all(feature = "group", wz_write_reports))]
             members: [const { core::cell::Cell::new(0) }; super::registry::LEG_FACES],
             #[cfg(all(feature = "group", wz_write_reports))]
@@ -158,6 +162,7 @@ impl<'r> ReportedLegs<'r> {
     /// found none.
     #[cfg(all(feature = "group", wz_write_reports))]
     pub(super) fn note_group(&self, at: usize, link: FaceLink, outcome: LinkOutcome) {
+        self.waits_no_more(at);
         let kept = self.members.get(at).map_or(0, core::cell::Cell::get);
         if kept == 0 {
             let entry = self.report.note(slot_of(link), None, outcome);
@@ -188,15 +193,16 @@ impl<'r> ReportedLegs<'r> {
     // Out of line: a get settles a leg at each place it may end, and a write at its own.
     #[inline(never)]
     pub(super) fn settle(&self, at: usize, outcome: LinkOutcome) {
+        self.waits_no_more(at);
         if let Some(entry) = self.entry_of(at) {
             self.report.settle(entry, outcome);
         }
     }
 
     /// The legs of the faces `on` found no room on their links. A wait with nothing held may end
-    /// with no pass that finds the link, or the session, still there, so a leg left waiting reads
-    /// as one its link's end cut off until a pass settles it; one `given_up`, whose sender waits no
-    /// more, is dropped.
+    /// with no pass that finds the link, or the session, still there, so a leg left waiting that no
+    /// pass settles is cut off by its link's end, told as the call lets go of its report
+    /// (`Drop`); one `given_up`, whose sender waits no more, is dropped.
     #[cfg(any(
         wz_issue_waits,
         all(
@@ -214,15 +220,27 @@ impl<'r> ReportedLegs<'r> {
     ))]
     #[inline(never)]
     pub(super) fn left_waiting(&self, on: &crate::arena::DroppedOn, given_up: bool) {
-        let outcome = if given_up {
-            LinkOutcome::Dropped
-        } else {
-            LinkOutcome::Aborted
-        };
+        let mut waits = self.waits.get();
         let mut from = 0;
         while let Some(at) = on.next_from(from) {
             from = at.saturating_add(1);
-            self.settle(at, outcome);
+            if given_up {
+                self.settle(at, LinkOutcome::Dropped);
+            } else {
+                waits.insert(at);
+            }
+        }
+        if !given_up {
+            self.waits.set(waits);
+        }
+    }
+
+    /// The leg at place `at` waits for its link's room no more, its end known.
+    fn waits_no_more(&self, at: usize) {
+        let mut waits = self.waits.get();
+        if waits.contains(at) {
+            waits.set(at, false);
+            self.waits.set(waits);
         }
     }
 
@@ -233,6 +251,20 @@ impl<'r> ReportedLegs<'r> {
             .map(core::cell::Cell::get)
             .filter(|entry| *entry != UNNOTED)
             .map(usize::from)
+    }
+}
+
+impl Drop for ReportedLegs<'_> {
+    /// The call is over: a leg it left waiting that no pass settled lost its link in the wait.
+    fn drop(&mut self) {
+        let waits = self.waits.get();
+        let mut from = 0;
+        while let Some(at) = waits.next_from(from) {
+            from = at.saturating_add(1);
+            if let Some(entry) = self.entry_of(at) {
+                self.report.settle(entry, LinkOutcome::Aborted);
+            }
+        }
     }
 }
 
@@ -681,6 +713,76 @@ mod tests {
             Some(LinkOutcome::Refused(LinkRefusal::Unstated)),
             "a place noted past the room settles nothing"
         );
+    }
+
+    /// A leg left waiting for its link's room is told its report once, by what ended the wait:
+    /// dropped where it was given up or a later pass dropped it, sent where a pass was taken, and cut
+    /// off where the call let go of its report with no pass having come to it. Turned red by a report
+    /// told of a wait before it ended (`ReportedLegs::left_waiting`), whose counts take none of it
+    /// back, or by one told nothing of a leg its link's end cut off.
+    #[cfg(any(
+        wz_issue_waits,
+        all(
+            wz_write_reports,
+            feature = "push",
+            any(
+                wz_send_waits,
+                all(
+                    feature = "publish-reached-targets",
+                    feature = "admission-retry",
+                    feature = "listen"
+                )
+            )
+        )
+    ))]
+    #[test]
+    fn a_leg_left_waiting_is_told_once_by_what_ended_its_wait() {
+        /// The ends a report is told, one after another.
+        #[derive(Debug, Default)]
+        struct Told(Mutex<Vec<(usize, LinkOutcome)>>);
+        impl LinkReport for Told {
+            fn note(
+                &self,
+                _: Option<LinkSlot>,
+                _: Option<&SessionZid>,
+                _: LinkOutcome,
+            ) -> Option<usize> {
+                Some(7)
+            }
+            fn settle(&self, entry: usize, outcome: LinkOutcome) {
+                self.0.lock().unwrap().push((entry, outcome));
+            }
+        }
+        let on_the_first = || {
+            let mut on = crate::arena::DroppedOn::none(0);
+            on.insert(0);
+            on
+        };
+        type End<'a> = &'a dyn Fn(&ReportedLegs<'_>);
+        let ends: [(End<'_>, LinkOutcome); 4] = [
+            (
+                &|legs| legs.left_waiting(&on_the_first(), true),
+                LinkOutcome::Dropped,
+            ),
+            (
+                &|legs| legs.settle(0, LinkOutcome::Dropped),
+                LinkOutcome::Dropped,
+            ),
+            (&|legs| legs.settle(0, LinkOutcome::Sent), LinkOutcome::Sent),
+            (&|_| {}, LinkOutcome::Aborted),
+        ];
+        for (end, outcome) in ends {
+            let told = Told::default();
+            let legs = ReportedLegs::new(ReportRef::of(&told));
+            legs.note_face(0, FaceLink::UNNAMED, None, LinkOutcome::Dropped);
+            for _pass in 0..2 {
+                legs.left_waiting(&on_the_first(), false);
+            }
+            assert!(told.0.lock().unwrap().is_empty(), "it waits: {outcome:?}");
+            end(&legs);
+            drop(legs);
+            assert_eq!(*told.0.lock().unwrap(), [(7, outcome)]);
+        }
     }
 
     /// The mark of a drop its answer does not tell (`SessionLinkActions::note_untold_drop`) takes no

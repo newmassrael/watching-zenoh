@@ -2629,6 +2629,18 @@
 "wz-capi-coop:tests::close_drain:::d6b26028 query" = ""
 "wz-capi-coop:tests::close_drain:::d6b26028 queryable" = ""
 "wz-capi-coop:tests::close_drain:::d6b26028 std" = ""
+
+# How long a close listens to a peer, in a build whose close may ask that peer what it read
+# (`close-confirm`).
+"wz-capi-coop:tests::close_quiet:::62fbfd12" = "wz-capi-coop|hook|tests::close_quiet::|"
+"wz-capi-coop:tests::close_quiet:::62fbfd12 close-tells-peers" = ""
+"wz-capi-coop:tests::close_quiet:::62fbfd12 listen" = ""
+"wz-capi-coop:tests::close_quiet:::62fbfd12 push" = ""
+"wz-capi-coop:tests::close_quiet:::62fbfd12 query" = ""
+"wz-capi-coop:tests::close_quiet:::62fbfd12 queryable" = ""
+
+# What the close of a session waits for and says of what never left, in the two builds of
+# `tests::close_drain` above.
 "wz-capi-coop:tests::close_rest:::6a163cc5" = "wz-capi-coop|hook|tests::close_rest::|"
 "wz-capi-coop:tests::close_rest:::6a163cc5 -default" = ""
 "wz-capi-coop:tests::close_rest:::6a163cc5 connectivity" = ""
