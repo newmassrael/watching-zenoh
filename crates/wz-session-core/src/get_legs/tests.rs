@@ -199,16 +199,15 @@ fn a_gets_notes_fold_once_into_what_it_owes() {
     );
     // 1 had no room at first and then took it; 2 took it and its gate answered; 3 ended under the
     // send; 70 refused it.
-    assert!(!LegNotes::<2>::lost(&[0]).any(), "no place named");
-    let mut notes = LegNotes::<2>::lost(&[1 << 1]);
+    assert!(!LegNotes::<2>::unasked(&[0]).any(), "no place named");
+    let mut notes = LegNotes::<2>::unasked(&[1 << 1]);
     assert!(notes.any());
     assert!(notes.given_back(&planned).contains(1), "not taken so far");
     notes.took(1);
-    notes.note(LegNote::Gone, 2);
-    notes.note(LegNote::Lost, 3);
-    notes.note(LegNote::Gone, 3);
-    notes.note(LegNote::Lost, 70);
-    notes.note(LegNote::Lost, 200);
+    notes.note(LegNote::Answered, 2);
+    notes.note(LegNote::Ended, 3);
+    notes.note(LegNote::Refused, 70);
+    notes.note(LegNote::Refused, 200);
     assert!(notes.any());
     let taken = notes.taken(&planned);
     assert!(taken.contains(1) && taken.contains(2) && taken.len() == 2);
@@ -221,14 +220,62 @@ fn a_gets_notes_fold_once_into_what_it_owes() {
     let refused = back.less(&notes.passed());
     assert_eq!(refused.len(), 1, "only the refusal is the get's");
     assert!(refused.contains(70));
-    assert!(
-        notes.ended(3) && !notes.ended(2),
-        "a gate's answer is no end of the link"
-    );
-    assert!(
-        !notes.has(LegNote::Lost, 200),
+    assert_eq!(
+        [1, 2, 3, 70, 200].map(|at| notes.noted(at)),
+        [
+            None,
+            Some(LegNote::Answered),
+            Some(LegNote::Ended),
+            Some(LegNote::Refused),
+            None,
+        ],
         "a place past the table is noted nowhere"
     );
+}
+
+/// A face has the last note alone, whatever its earlier sends came to, and each note says what the
+/// issue reads of it: whether the leg goes back to the get's row, whether that is a refusal of the
+/// get's, whether its link has no room for the request, and whether it leaves the view. The CONTROL
+/// is the face whose link took the request since. Turned red by a note that keeps a bit of the one
+/// before, or by a link with no room that leaves the view.
+#[test]
+fn a_faces_last_note_says_what_became_of_its_leg() {
+    // The place of a face in the second word.
+    const AT: usize = 65;
+    let mut planned = LegPlaces::<2>::NONE;
+    let _ = planned.insert(AT);
+    let each = [
+        (LegNote::Full, [true, true, true, false]),
+        (LegNote::Refused, [true, true, false, true]),
+        (LegNote::Left, [true, true, false, false]),
+        (LegNote::Ended, [true, false, false, true]),
+        (LegNote::Passed, [true, false, false, false]),
+        (LegNote::Answered, [true, false, false, false]),
+    ];
+    for (before, _) in each {
+        for (note, says) in each {
+            let mut notes = LegNotes::<2>::NONE;
+            notes.note(before, AT);
+            notes.note(note, AT);
+            assert_eq!(notes.noted(AT), Some(note), "{note:?} after {before:?}");
+            let back = notes.given_back(&planned);
+            let read = [
+                back.contains(AT),
+                back.less(&notes.passed()).contains(AT),
+                notes.full().contains(AT),
+                notes.leaves_view(AT),
+            ];
+            assert_eq!(read, says, "{note:?} after {before:?}");
+            assert_eq!(
+                notes.taken(&planned).is_empty(),
+                note != LegNote::Answered,
+                "{note:?}: a leg its gate answered went out"
+            );
+            notes.took(AT);
+            assert_eq!(notes.noted(AT), None, "CONTROL: taken after {note:?}");
+            assert!(notes.given_back(&planned).is_empty(), "CONTROL: {note:?}");
+        }
+    }
 }
 
 /// A set names several places where two of its bits are set, in one word or in two, and not where

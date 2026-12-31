@@ -1092,10 +1092,7 @@ impl LinkLeg<'_> {
         }
         let (key, parts) = self.push_on(actions);
         match actions.offer_push_qos(key, parts, self.put.send, ask) {
-            Some(Ok(Probed::Sent)) => (Ok(0), Some(Offered::Took)),
-            Some(Ok(Probed::NoRoom)) => (Ok(0), Some(Offered::NoRoom)),
-            Some(Ok(Probed::Chain)) => (Err(FanoutError::RetriedChain), None),
-            Some(Err(error)) => (leg_failure_on(actions, error).map_or(Ok(0), Err), None),
+            Some(sent) => offered(actions, sent),
             None => self.offer_owned(actions, key, ask),
         }
     }
@@ -1103,7 +1100,7 @@ impl LinkLeg<'_> {
     /// [`Self::offer_to`] for a put its link does not take from its parts (a kind or metadata a
     /// build without the lent publication writes only as the owned message, a session that
     /// rewrites the keys it originates): the owned message offered without waiting
-    /// (`SessionLinkActions::try_send_network_message_qos`), each pass building it again: the
+    /// (`SessionLinkActions::send_owned_put`), each pass building it again: the
     /// message is not kept past an offer the link had no room for.
     #[cfg(all(feature = "admission-retry", feature = "listen"))]
     pub(in crate::engine) fn offer_owned<C: ClockSource + 'static, D: ?Sized + DynSink>(
@@ -1112,21 +1109,26 @@ impl LinkLeg<'_> {
         key: NamedKey<'_>,
         ask: EgressAsk,
     ) -> (Result<usize, FanoutError>, Option<Offered>) {
-        use wz_session_core::session_actions::Unsent;
-        let msg = match self.owned_push(actions, key) {
-            Ok(msg) => msg,
-            Err(refused) => return (Err(refused), None),
-        };
-        let wz_session_core::session_actions::SendAs {
-            reliable,
-            express,
-            priority,
-        } = self.put.send;
-        match actions.try_send_network_message_asked(&msg, reliable, express, priority, ask) {
-            Ok(()) => (Ok(0), Some(Offered::Took)),
-            Err(Unsent::NoRoom) => (Ok(0), Some(Offered::NoRoom)),
-            Err(Unsent::Chain) => (Err(FanoutError::RetriedChain), None),
-            Err(Unsent::Failed(error)) => (leg_failure_on(actions, error).map_or(Ok(0), Err), None),
+        let sent = (self.owned_push(actions, key))
+            .and_then(|msg| self.send_owned(actions, &msg, PushAsk::Offer(ask)));
+        match sent {
+            Ok(sent) => offered(actions, sent),
+            Err(refused) => (Err(refused), None),
+        }
+    }
+
+    /// `msg`, the owned Push of the put (`Self::owned_push`, `Self::shm_push`), asked of the link
+    /// of `actions` as `how` says, as the put's parts are (`SessionLinkActions::send_put`): what the
+    /// link answered. Refused for a message that is no Push, which no put builds.
+    pub(in crate::engine) fn send_owned<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+        msg: &NetworkMessage,
+        how: PushAsk,
+    ) -> Result<Result<Probed, SendWireError>, FanoutError> {
+        match msg {
+            NetworkMessage::Push(push) => Ok(actions.send_owned_put(push, self.put.send, how)),
+            _ => Err(FanoutError::ExceedsCapacity),
         }
     }
 
@@ -1507,39 +1509,18 @@ impl LinkLeg<'_> {
         how: FaceSend,
         buffer: &wz_session_core::extshm::ShmSendHandle,
     ) -> Option<LegSent> {
-        use wz_session_core::session_actions::Unsent;
-        let ShmMessage { msg, reservation } = match self.shm_push(actions, buffer)? {
-            Ok(message) => message,
-            Err(refused) => return Some(LegSent::of(Some(refused), LegFate::TookNothing)),
-        };
-        let wz_session_core::session_actions::SendAs {
-            reliable,
-            express,
-            priority,
-        } = self.put.send;
-        // A send that may not wait passes a link with no room by, as the bytes' probe does, and
-        // sends a chain of fragments as the caller's own send. The link's egress gate is asked
-        // whether the put leaves once: by the probe, or by the send of a put no probe offered.
-        let sent = if how == FaceSend::Probe {
-            match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
-                Ok(()) => Ok(()),
-                Err(Unsent::NoRoom) => return Some(LegSent::of(None, LegFate::NoRoom)),
-                Err(Unsent::Chain) => actions.send_network_message_asked(
-                    msg,
-                    reliable,
-                    express,
-                    priority,
-                    EgressAsk::Qos,
-                ),
-                Err(Unsent::Failed(error)) => Err(error),
+        let sent = self.shm_push(actions, buffer)?.and_then(|message| {
+            let ShmMessage { msg, reservation } = message;
+            let sent = self.send_owned(actions, &msg, push_ask(how))?;
+            if sent == Ok(Probed::Sent) {
+                reservation.commit();
             }
-        } else {
-            actions.send_network_message_asked(msg, reliable, express, priority, asked_by(how))
-        };
-        if sent.is_ok() {
-            reservation.commit();
-        }
-        Some(leg_sent(actions, sent.map(|()| Probed::Sent), false))
+            Ok(sent)
+        });
+        Some(match sent {
+            Ok(sent) => leg_sent(actions, sent, counts_refused_itself(how)),
+            Err(refused) => LegSent::of(Some(refused), LegFate::TookNothing),
+        })
     }
 
     /// [`Self::offer_to`] of the put as the descriptor of `buffer` (`Self::shm_push`), offered
@@ -1557,29 +1538,18 @@ impl LinkLeg<'_> {
         buffer: &wz_session_core::extshm::ShmSendHandle,
         ask: EgressAsk,
     ) -> Option<(Result<usize, FanoutError>, Option<Offered>)> {
-        use wz_session_core::session_actions::Unsent;
-        let ShmMessage { msg, reservation } = match self.shm_push(actions, buffer)? {
-            Ok(message) => message,
-            Err(refused) => return Some((Err(refused), None)),
-        };
-        let wz_session_core::session_actions::SendAs {
-            reliable,
-            express,
-            priority,
-        } = self.put.send;
-        Some(
-            match actions.try_send_network_message_asked(&msg, reliable, express, priority, ask) {
-                Ok(()) => {
-                    reservation.commit();
-                    (Ok(0), Some(Offered::Took))
-                }
-                Err(Unsent::NoRoom) => (Ok(0), Some(Offered::NoRoom)),
-                Err(Unsent::Chain) => (Err(FanoutError::RetriedChain), None),
-                Err(Unsent::Failed(error)) => {
-                    (leg_failure_on(actions, error).map_or(Ok(0), Err), None)
-                }
-            },
-        )
+        let sent = self.shm_push(actions, buffer)?.and_then(|message| {
+            let ShmMessage { msg, reservation } = message;
+            let sent = self.send_owned(actions, &msg, PushAsk::Offer(ask))?;
+            if sent == Ok(Probed::Sent) {
+                reservation.commit();
+            }
+            Ok(sent)
+        });
+        Some(match sent {
+            Ok(sent) => offered(actions, sent),
+            Err(refused) => (Err(refused), None),
+        })
     }
 
     /// [`Leg::send_to`] of a take's leg under the name the link's sends are made under. A link that does not
@@ -1613,18 +1583,12 @@ impl LinkLeg<'_> {
         if let Some(sent) = actions.send_put(key, parts, send, push_ask(how)) {
             return leg_sent(actions, sent, counts_refused_itself(how));
         }
-        let wz_session_core::session_actions::SendAs {
-            reliable,
-            express,
-            priority,
-        } = send;
-        let push = match self.owned_push(actions, key) {
-            Ok(push) => push,
-            Err(refused) => return LegSent::of(Some(refused), LegFate::TookNothing),
-        };
-        let ask = asked_by(how);
-        let sent = actions.send_network_message_asked(push, reliable, express, priority, ask);
-        leg_sent(actions, sent.map(|()| Probed::Sent), false)
+        let sent = (self.owned_push(actions, key))
+            .and_then(|msg| self.send_owned(actions, &msg, push_ask(how)));
+        match sent {
+            Ok(sent) => leg_sent(actions, sent, counts_refused_itself(how)),
+            Err(refused) => LegSent::of(Some(refused), LegFate::TookNothing),
+        }
     }
 }
 
@@ -4187,8 +4151,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None => offer(&reached),
                 Some(passed) => {
                     let by = |at| Leg::Taken(&leg).passed_by(at);
-                    let (first, late) = self.send_handing_over(&reached, passed, by, offer);
-                    late.map_or(first, |late| first.and(late))
+                    self.judged_at_its_end(&wait, || {
+                        let (first, late) = self.send_handing_over(&reached, passed, by, offer);
+                        late.map_or(first, |late| first.and(late))
+                    })
                 }
             };
             #[cfg(all(feature = "group", feature = "multicast-beside-unicast", wz_send_waits))]
@@ -4669,9 +4635,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(groups) => self.legs_with_groups(leg, faces, wait, groups),
                 None => self.legs_unheld(leg, faces, wait),
             };
-            let (first, late) =
-                self.send_handing_over(reached, passed, |at| leg.passed_by(at), send);
-            return first.or(late.flatten());
+            return self.judged_at_its_end(wait, || {
+                let (first, late) =
+                    self.send_handing_over(reached, passed, |at| leg.passed_by(at), send);
+                first.or(late.flatten())
+            });
         }
         self.legs_with_groups(leg, reached, wait, groups)
     }
@@ -4719,8 +4687,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
     ) -> Option<FanoutError> {
         let send = |faces: &DroppedOn| self.legs_unheld(leg, faces, wait);
-        let (first, late) = self.send_handing_over(reached, passed, |at| leg.passed_by(at), send);
-        first.or(late.flatten())
+        self.judged_at_its_end(wait, || {
+            let (first, late) =
+                self.send_handing_over(reached, passed, |at| leg.passed_by(at), send);
+            first.or(late.flatten())
+        })
     }
 
     /// Whether the first pass of a put's legs (`Self::legs_unheld`) is judged on all of its faces
@@ -4841,9 +4812,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         );
         #[cfg(all(wz_send_waits, wz_counts_refused))]
-        if legs.wait.settles_refused() {
-            self.count_given_up(&refused);
-        }
+        self.lost_on(legs.wait, &refused);
         failed
     }
 
@@ -5214,8 +5183,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn given_up_for(&self, over: bool, wait: &SendWait, no_room: &DroppedOn) {
         #[cfg(wz_counts_refused)]
-        if over && wait.settles_refused() {
-            self.count_given_up(no_room);
+        if over {
+            self.lost_on(wait, no_room);
         }
         #[cfg(not(wz_counts_refused))]
         let _ = (over, wait, no_room);
@@ -6877,8 +6846,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let send = held.take().unwrap_or_else(|| self.send_held());
             self.put_by_passes(leg, faces, wait, send)
         };
-        let (first, late) = self.send_handing_over(reached, passed, |at| leg.passed_by(at), pass);
-        late.map_or(first, |late| first.and(late))
+        self.judged_at_its_end(wait, || {
+            let (first, late) =
+                self.send_handing_over(reached, passed, |at| leg.passed_by(at), pass);
+            late.map_or(first, |late| first.and(late))
+        })
     }
 
     /// The put `put` as each link is sent it ([`LinkLeg`]), read off the session's tables:
@@ -8040,13 +8012,19 @@ const fn counts_refused_itself(how: FaceSend) -> bool {
     cfg!(all(wz_face_places, wz_send_waits, wz_counts_refused)) && matches!(how, FaceSend::Spent)
 }
 
-/// How a send made as `how` says asks a link's egress gate of the put it sends: its QoS alone
-/// where a probe already asked whether it leaves (`FaceSend::Spent`), and whole otherwise.
-fn asked_by(how: FaceSend) -> EgressAsk {
-    if how == FaceSend::Spent {
-        EgressAsk::Qos
-    } else {
-        EgressAsk::Admission
+/// What an offer of a retried put that the link of `actions` answered `sent` came to: whether the
+/// link took it or had no room for it, or the put's failure (`leg_failure_on`). A chain is offered
+/// to none.
+#[cfg(all(feature = "admission-retry", feature = "listen"))]
+fn offered<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    sent: Result<Probed, SendWireError>,
+) -> (Result<usize, FanoutError>, Option<Offered>) {
+    match sent {
+        Ok(Probed::Sent) => (Ok(0), Some(Offered::Took)),
+        Ok(Probed::NoRoom) => (Ok(0), Some(Offered::NoRoom)),
+        Ok(Probed::Chain) => (Err(FanoutError::RetriedChain), None),
+        Err(error) => (leg_failure_on(actions, error).map_or(Ok(0), Err), None),
     }
 }
 
