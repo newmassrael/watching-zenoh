@@ -450,13 +450,11 @@ mod tests {
     }
 
     /// A cell lent under its caller's guard is counted at its rank and named to whoever asks whose
-    /// the holds are, set aside with the rest for a step of another thread's, and keeps no value:
-    /// a value two threads take under a lend alone fails, as under no lock. The CONTROL is the same
-    /// two takes under the lock taken. Turned red by a lend that names nothing, one left on a step
-    /// run as another thread's, or one the lockset check counts as a lock.
+    /// the holds are, and set aside with the rest for a step of another thread's. That it keeps no
+    /// value is `searches::a_value_two_threads_take_under_a_lend_alone_fails`. Turned red by a lend
+    /// that names nothing, or one left on a step run as another thread's.
     #[test]
-    fn a_lent_cell_is_named_and_keeps_no_value() {
-        use std::panic::{catch_unwind, AssertUnwindSafe};
+    fn a_lent_cell_is_named() {
         let (cell, lock) = (0_u8, 0_u16);
         let held = || {
             let mut at = std::vec::Vec::new();
@@ -478,31 +476,6 @@ mod tests {
             assert_eq!(held(), (std::vec![lock_at, cell_at], true));
         }
         assert_eq!(held(), (std::vec::Vec::new(), true), "both let go of");
-        for (lends, kept) in [(false, true), (true, false)] {
-            let value = Held::wrap(0_u32);
-            let mark = || match lends {
-                true => RankHeld::lent(HoldRank::ReadSlot, &cell),
-                false => RankHeld::tried(HoldRank::ReadSlot, &cell),
-            };
-            let take = || {
-                let _mark = mark();
-                Held::with(&value, |count| *count += 1);
-            };
-            // Under a lock of its own first, so the second thread's take narrows a set.
-            {
-                let _own = RankHeld::tried(HoldRank::Session, &lock);
-                take();
-            }
-            let second = std::thread::scope(|threads| {
-                threads
-                    .spawn(|| {
-                        let _expected = wz_test_panics::expected();
-                        catch_unwind(AssertUnwindSafe(take)).is_ok()
-                    })
-                    .join()
-            });
-            assert_eq!(second.ok(), Some(kept), "lent: {lends}");
-        }
     }
 
     /// A thread may hold more locks than a list keeps beside each other: a read that leads a pass
@@ -573,6 +546,32 @@ mod tests {
                     !taken_holding(&value, &[&b]),
                     "a second thread under another lock fails"
                 );
+            });
+        }
+
+        /// A value two threads take under a cell lent to each alone fails, as under no lock. The
+        /// CONTROL is the same two takes under the lock taken. Turned red by a lend the lockset check
+        /// counts as a lock.
+        #[test]
+        fn a_value_two_threads_take_under_a_lend_alone_fails() {
+            check(|| {
+                let (cell, lock) = (0_u8, 0_u16);
+                for (lends, kept) in [(false, true), (true, false)] {
+                    let value = Held::wrap(0);
+                    let take = || {
+                        let _mark = match lends {
+                            true => RankHeld::lent(HoldRank::ReadSlot, &cell),
+                            false => RankHeld::tried(HoldRank::ReadSlot, &cell),
+                        };
+                        Held::with(&value, |count| *count += 1);
+                    };
+                    // Under a lock of its own first, so the second thread's take narrows a set.
+                    {
+                        let _own = RankHeld::tried(HoldRank::Session, &lock);
+                        take();
+                    }
+                    assert_eq!(passes_holding(&[], take), kept, "lent: {lends}");
+                }
             });
         }
 
