@@ -4833,11 +4833,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.debt_at(row).is_some_and(NodeDebt::may_have_said)
     }
 
-    /// Whether an ask of what the members declared has one ahead of it for them to say their tokens
-    /// again (`crate::interest_build::TOKENS_AGAIN`): one of them may have declared a token, or taken
-    /// one back, where this node did not hear.
+    /// Whether an ask of what the members declared that is not for the tokens that stand has one ahead
+    /// of it for them to say their tokens again (`crate::interest_build::TOKENS_AGAIN`): one of them may
+    /// have declared a token, or taken one back, where this node did not hear, or owes those that stand
+    /// ([`Self::owes_tokens`]), as no node leaves the group for this one.
     pub fn asks_tokens_again(&self) -> bool {
-        self.peers.iter().any(|peer| peer.debt.may_have_said())
+        let mut debts = self.peers.iter().map(|peer| &peer.debt);
+        debts.any(|debt| debt.may_have_said() || debt.owes_tokens())
     }
 
     /// Whether what the loss of the member at row `row` told gone may be over, as only an answer of its

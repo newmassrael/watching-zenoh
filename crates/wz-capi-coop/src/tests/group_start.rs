@@ -2480,12 +2480,13 @@ fn a_token_on_the_key_of_one_whose_end_was_lost_is_told() {
 
 /// A subscriber that asks for the tokens that stand is told them though the group loses the one
 /// datagram of its ask, or of the answer, whether it is declared as its session joins or once that
-/// stood: soon, and once. One that asks for none is told nothing of what stood by the ask made again.
-/// The CONTROLs are the same with nothing lost, where the group is asked but once by each: as the
+/// stood: soon, and once. One that asks for none is told nothing of what stood where nothing was lost,
+/// and once at most by an ask made again: of a member that may leave its group for an ask of the tokens
+/// that stand they are asked for as those to come are, whose answer names no ask. The CONTROLs are the same with nothing lost, where the group is asked but once by each: as the
 /// session joins, and by the subscriber. Turned red by an ask whose end nobody waits for
 /// (`GroupTx::note_history_asked`), by one made again though it was answered
-/// (`MulticastDispatcher::note_history_answered`), or by an ask made again whose answer is news
-/// (`NodeDebt::asked_in_vain`). Run under each seed of `SEEDS`.
+/// (`MulticastDispatcher::note_history_answered`), or by none made again beside such a member
+/// (`MulticastDispatcher::asks_tokens_again`). Run under each seed of `SEEDS`.
 #[test]
 fn a_history_whose_ask_the_group_lost_is_asked_for_again() {
     use super::group_stack::Fate;
@@ -2528,11 +2529,10 @@ fn a_history_whose_ask_the_group_lost_is_asked_for_again() {
             turns.for_ms(JOIN_MS + JOIN_MS / 2);
             assert_eq!(*left.lock().unwrap(), None, "CONTROL: {case}");
             assert_eq!(*heard.lock().unwrap(), [key_of(1)], "{case}");
-            if loses != Some(ANSWER) {
-                assert_eq!(*unasked.lock().unwrap(), [""; 0], "{case}");
-            }
             turns.for_ms(8 * JOIN_MS);
             assert_eq!(*heard.lock().unwrap(), [key_of(1)], "once, {case}");
+            let most = usize::from(loses.is_some());
+            assert!(unasked.lock().unwrap().len() <= most, "{case}");
             let asks = asks_that_stand_of(&network, 2);
             let most = if loses.is_some() { 4 } else { 2 };
             assert!((2..=most).contains(&asks), "{asks} asks, {case}");
