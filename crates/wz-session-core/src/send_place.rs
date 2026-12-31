@@ -2173,7 +2173,7 @@ impl PlaceState {
         // A build that counts no loss settles a frame that went out in as few steps.
         if cfg!(wz_place_loss) && offered == PlaceOffer::Sent && self.holds == Holds::Frame {
             self.frame_sent(io);
-            return false;
+            return Batched::Done;
         }
         let given_up = offered != PlaceOffer::Sent && self.gives_up(io, offered, own);
         self.settle(io, offered, if given_up { 0 } else { own });

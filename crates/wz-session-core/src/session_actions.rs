@@ -14413,7 +14413,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Read the form of the group's datagrams off its parameters, where nothing left on the link yet: no
     /// handshake offers a group's compression or its conduits, and its members read every datagram of
-    /// the link as the parameters say, the first among them.
+    /// the link as the parameters say, the first among them. Its conduits keep no batch the link
+    /// refused, which no walk offers again.
     #[cfg(all(
         feature = "session-multicast",
         feature = "codec-join",
@@ -14423,8 +14424,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ))]
     #[inline(always)]
     fn settle_group(&self, params: &crate::multicast_params::MulticastParams) {
-        #[cfg(any(feature = "transport-compression", feature = "transport-qos"))]
+        #[cfg(any(
+            feature = "transport-compression",
+            feature = "transport-qos",
+            wz_group_keeps_none
+        ))]
         if !self.is_established() {
+            #[cfg(wz_group_keeps_none)]
+            self.tx.conduits.keeps_none();
             #[cfg(feature = "transport-compression")]
             {
                 self.fact_is_compression(|compresses| *compresses = params.compression);
