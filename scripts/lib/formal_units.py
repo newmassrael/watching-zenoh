@@ -88,8 +88,10 @@ says so only of the run it was asked for; the modules of the transport chart are
 that moves the SCE pin, so a generator that declares one constant more leaves every configuration beside them
 short of it, unread until the lane's night. `--check` compares the two with no TLC (`constant_findings`): each
 configuration of docs/formal, with the module its manifest runs it on (or, for one no manifest names, the one
-module of its directory), gives every constant that module and those it extends declare, and no other name. The
-events a manifest states as `outside` are the value of `Outside`, as the judge gives them.
+module of its directory), gives every constant that module and those it extends declare, and no other name but a
+model value: one given as itself (`a = a`) that the value of a constant holds (`Senders = {a, b}`), which TLC
+makes with no declaration. The events a manifest states as `outside` are the value of `Outside`, as the judge
+gives them.
 
     python3 scripts/lib/formal_units.py --check
 """
@@ -548,6 +550,7 @@ _CONSTANTS = re.compile(rf"^[ \t]*CONSTANTS?\s+({_CONSTANT}(?:\s*,\s*{_CONSTANT}
 _EXTENDS = re.compile(rf"^[ \t]*EXTENDS\s+({_TLA_NAME}(?:\s*,\s*{_TLA_NAME})*)", re.M)
 _DEFINED = re.compile(rf"^[ \t]*({_TLA_NAME})[ \t]*(?:\([^)]*\))?[ \t]*==(?!=)", re.M)
 _GIVEN = re.compile(rf"({_TLA_NAME})\s*(=|<-)")
+_AS_ITSELF = re.compile(rf"\b({_TLA_NAME})\s*=\s*\1\b")
 
 
 def tla_code(text: str) -> str:
@@ -584,11 +587,22 @@ def read_module(text: str) -> Module:
                   frozenset(_DEFINED.findall(code)))
 
 
+def _given(text: str) -> str:
+    """What stands under the CONSTANTS of a configuration."""
+    parts = _CONFIG_WORD.split(tla_code(text))
+    return "\n".join(body for word, body in zip(parts[1::2], parts[2::2]) if word in ("CONSTANT", "CONSTANTS"))
+
+
 def read_config(text: str) -> dict[str, str]:
     """The names the CONSTANTS of a configuration give, each with the word it gives it by, `=` or `<-`."""
-    parts = _CONFIG_WORD.split(tla_code(text))
-    return {name: how for word, body in zip(parts[1::2], parts[2::2]) if word in ("CONSTANT", "CONSTANTS")
-            for name, how in _GIVEN.findall(body)}
+    return dict(_GIVEN.findall(_given(text)))
+
+
+def model_values(text: str) -> frozenset[str]:
+    """The names the CONSTANTS of a configuration give as themselves and another's value there holds."""
+    given = _given(text)
+    held = set(re.findall(_TLA_NAME, _GIVEN.sub(" ", _AS_ITSELF.sub(" ", given))))
+    return frozenset(_AS_ITSELF.findall(given)) & held
 
 
 def runs_of(manifest: dict) -> dict[tuple[str, str], bool]:
@@ -669,13 +683,15 @@ def constant_findings(root: Path) -> tuple[list[str], int]:
     findings = []
     for (config, module), outside in sorted(of.items()):
         declared, defined = closure(module, config.parent)
-        given = read_config(text_of(config))
+        said = text_of(config)
+        given, values = read_config(said), model_values(said)
         where = f"{config.relative_to(root)} ({module})"
         short = sorted(declared - given.keys() - ({OUTSIDE} if outside else set()))
         if short:
             findings.append(f"{where} gives no value to {', '.join(short)}, which TLC starts no search without")
         # An operator may be replaced by another (`<-`), and by nothing else.
-        spare = sorted(n for n, how in given.items() if n not in declared and not (how == "<-" and n in defined))
+        spare = sorted(n for n, how in given.items()
+                       if n not in declared | values and not (how == "<-" and n in defined))
         if spare:
             findings.append(f"{where} gives {', '.join(spare)}, which neither the module nor one it extends declares")
     return findings, len(of)
@@ -1142,6 +1158,9 @@ def selftest() -> int:
     expect("a module's own names are read", said_of == Module(("N", "Naturals"), frozenset("ADEF"), frozenset("P")), said_of)
     gave = read_config('SPECIFICATION Spec\nCONSTANTS A = {a1, a2} \\* Z = 1\n  D <- Doc E = "Q = 1"\nINVARIANTS I\nCONSTANT F = 1\n')
     expect("a configuration's names are read", gave == {"A": "=", "D": "<-", "E": "=", "F": "="}, gave)
+    # Red if a name given as itself that no value holds is read as a model value, or one whose name begins another's.
+    values = model_values('CONSTANTS a = a b = b c = cc d = d A = {a} B = b D = {dd}\nINVARIANTS d\nCONSTANT e = e E <- e\n')
+    expect("a configuration's model values are read", values == frozenset("abe"), values)
 
     def constants_of(config: str, module: str = "CONSTANTS A, B\nOp == 1\n", run: dict | None = None,
                      more: dict[str, str] | None = None) -> tuple[list[str], int] | str:
@@ -1168,6 +1187,7 @@ def selftest() -> int:
         ("the module's own constant left out", constants_of(whole.replace("  B = 2\n", "")), "no value to B,"),
         ("an extended module's constant left out", constants_of(whole.replace("  Part = TRUE\n", "")), "no value to Part,"),
         ("a name no module declares", constants_of(whole.replace("B = 2", "B = 2\n  Gone = 3")), "gives Gone, which"),
+        ("a name given as itself that no value holds", constants_of(whole.replace("B = 2", "B = 2\n  v = v")), "gives v, which"),
         ("an operator given a value", constants_of(whole.replace("B = 2", "B = 2\n  Op = 3")), "gives Op, which"),
         ("Outside where the manifest states no events", constants_of(whole, "CONSTANTS A, B, Outside\n"), "no value to Outside,"),
         ("a constant of a configuration no manifest names",
@@ -1177,6 +1197,7 @@ def selftest() -> int:
     for name, got in [
         ("an operator replaced by another", constants_of(whole.replace("B = 2", "B = 2\n  Op <- Other"))),
         ("Outside given by the manifest", constants_of(whole, "CONSTANTS A, B, Outside\n", {"outside": ["e"]})),
+        ("a model value a constant's value holds", constants_of(whole.replace("B = 2", "v = v\n  B = {v}"))),
     ]:
         expect(f"{name} holds", got == ([], 1), got)
     for name, got, says in [
