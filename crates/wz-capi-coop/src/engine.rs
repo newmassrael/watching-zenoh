@@ -27297,39 +27297,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // (`Self::settle_issue`): in its first round, the legs it gives back. A face whose link
                         // ended under the write, which the session passes over, is not asked, as one whose link
                         // went before the walk is not: no refusal of its is the get's.
-                        #[cfg(any(feature = "group", feature = "local-queryable", wz_issue_waits))]
+                        #[cfg(any(
+                            feature = "group",
+                            feature = "local-queryable",
+                            wz_issue_waits,
+                            wz_asks_again
+                        ))]
                         let mut back =
                             core::mem::replace(&mut given_back, registry::LinkLegs::NONE);
                         #[cfg(not(any(
                             feature = "group",
                             feature = "local-queryable",
-                            wz_issue_waits
+                            wz_issue_waits,
+                            wz_asks_again
                         )))]
                         let back = core::mem::replace(&mut given_back, registry::LinkLegs::NONE);
                         if !back.less(&notes.passed()).is_empty() {
                             unsent = Some(unsent_refusal(send.refused.get()));
                         }
-                        // A column's get stands on for the links that had no room, which its column asks
+                        // A column's get goes on owing the links that had no room, which its column asks
                         // again once one has some.
                         #[cfg(wz_asks_again)]
                         let mut waited = registry::LinkLegs::NONE;
-                        // Those the router sent it to are links of the get as its own are.
+                        // Those the router sent it to are links of the get as its own are, and owe a leg of their
+                        // own from here on: the router's stands for those that took it.
                         #[cfg(all(wz_asks_again, feature = "router"))]
-                        let unasked = {
-                            let mut legs =
-                                core::mem::replace(&mut left_by_router, registry::LinkLegs::NONE);
-                            legs.owe_links(back.words());
-                            legs
-                        };
+                        let routed =
+                            core::mem::replace(&mut left_by_router, registry::LinkLegs::NONE);
                         #[cfg(all(wz_asks_again, not(feature = "router")))]
-                        let unasked = &back;
+                        let routed = registry::LinkLegs::NONE;
                         #[cfg(wz_asks_again)]
-                        if !unasked.is_empty() && send.stands_for_room() {
-                            let left = unasked.less(&notes.passed());
-                            if unasked::leave_unasked(core, get, &left) {
+                        if !(back.is_empty() && routed.is_empty()) && send.stands_for_room() {
+                            let mut left = back;
+                            left.owe_links(routed.words());
+                            let left = left.less(&notes.passed());
+                            waited = unasked::leave_unasked(core, get, &left, &routed);
+                            if !waited.is_empty() {
                                 self.unasked.store(true, Ordering::Release);
                                 issued = issued.saturating_add(1);
-                                waited = left;
+                                back = back.less(&waited);
+                            }
+                            // The router's own leg, given back where none took the request, is no link's.
+                            let untold = left.less(&waited).next_owed(0);
+                            if untold.is_some_and(|at| at < registry::LEG_PLACES) {
+                                send.cut_by(GetFate::Unasked);
                             }
                         }
                         // A link that refused the request written after the take leaves the view at the
