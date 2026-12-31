@@ -5006,10 +5006,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             .next
             .asked
             .store(step | beside, Ordering::Relaxed);
+        let mut holed = false;
         for peer in self.peers.iter().filter(|peer| !peer.debt.is_free()) {
+            holed |= peer.debt.at() == NodeDebt::HOLED;
             if peer.debt.asked(tokens) {
                 self.begins(&peer.debt, NodeDebt::BEATS, false);
             }
+        }
+        // What was lost since the last ask is asked for by this one alone, where the next may be
+        // leases away. The time each has to answer goes on as it was.
+        if holed && !self.owes_join.again.beats() {
+            self.owes_join.again.asks(NodeDebt::BEATS, false);
         }
     }
 
@@ -9046,7 +9053,8 @@ mod tests {
             assert_eq!(asked, [1, 3, 5, 7, 15, 31, 63], "{case}");
             event(&mut d, now_ms);
             let more = asks_for(&mut d, &mut now_ms, LEASE_MS, states);
-            assert_eq!(more.len() >= 4, again, "{more:?}, {case}");
+            // One that begins again has the beats its life before had left to answer in.
+            assert_eq!(more.len() >= 3, again, "{more:?}, {case}");
             assert!(again || more.is_empty(), "{more:?}, {case}");
         }
     }
