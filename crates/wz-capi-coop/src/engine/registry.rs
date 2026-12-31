@@ -1078,22 +1078,6 @@ pub(super) trait FaceGroups {
             .filter(|held| held == node)
             .map(|_| 0)
     }
-
-    /// The tag past `after` of another address the node that says a record of the face at place `at` of
-    /// `faces` under the tag `sender` stands at there.
-    #[cfg(all(feature = "group", feature = "query"))]
-    fn tag_beside(
-        faces: &FaceTable<Self>,
-        at: usize,
-        sender: u64,
-        after: Option<u64>,
-    ) -> Option<u64>
-    where
-        Self: RowParts + Sized,
-    {
-        let _ = (faces, at, sender, after);
-        None
-    }
 }
 
 /// One place of the session's face table: the face's row, what its watchers are still to be told
@@ -1351,11 +1335,6 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         })
     }
 
-    #[cfg(all(feature = "group", feature = "query"))]
-    fn tag_beside(&self, at: usize, sender: u64, after: Option<u64>) -> Option<u64> {
-        Rec::tag_beside(self, at, sender, after)
-    }
-
     // Out of line: asked of a token whose key another row of the session holds, which few are.
     #[cfg(all(feature = "liveliness", wz_counts_others))]
     #[inline(never)]
@@ -1487,10 +1466,6 @@ pub(super) trait FaceSets {
     /// there ([`FaceGroups::tag_at`]). None at the token's own place.
     #[cfg(all(feature = "liveliness", wz_counts_others))]
     fn token_beside(&self, token: (usize, u64), at: usize) -> Option<u64>;
-
-    /// [`FaceGroups::tag_beside`] of the face at place `at`.
-    #[cfg(all(feature = "group", feature = "query"))]
-    fn tag_beside(&self, at: usize, sender: u64, after: Option<u64>) -> Option<u64>;
 
     /// The first place at or after `from` that holds a face, with the face's set: the step of a walk
     /// that goes on from a place in a later hold ([`next_known_token`]).
@@ -2390,13 +2365,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         if tag == 0 {
             return;
         }
-        let at = face.at();
-        self.app.tables.end_member(handle, at, tag);
-        let mut after = None;
-        while let Some(other) = self.faces.tag_beside(at, tag, after) {
-            self.app.tables.end_member(handle, at, other);
-            after = Some(other);
-        }
+        self.app.tables.end_member(handle, face.at(), tag);
     }
 
     /// What a lost link of face `id` takes with it: what its peer declared, what was under way over it
@@ -5392,11 +5361,6 @@ pub(super) mod test_faces {
         /// The sets a test lays out name no node.
         #[cfg(all(feature = "liveliness", wz_counts_others))]
         fn token_beside(&self, _: (usize, u64), _: usize) -> Option<u64> {
-            None
-        }
-
-        #[cfg(all(feature = "group", feature = "query"))]
-        fn tag_beside(&self, _: usize, _: u64, _: Option<u64>) -> Option<u64> {
             None
         }
 

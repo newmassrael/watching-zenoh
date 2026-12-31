@@ -91,11 +91,10 @@ pub struct PeerCommon<W: WordCell = core::cell::Cell<u64>, N = ()> {
     /// The millisecond the peer was last heard in, on the session's monotonic clock.
     heard_ms: W,
     /// The lease the peer is held to, in milliseconds: the one it stated, before the transport's
-    /// own cap ([`Self::lapsed`]).
-    lease_ms: W,
-    /// The protocol patch level the peer's fragment chains are read under
-    /// ([`crate::extpatch::negotiate_patch`]).
-    patch: W,
+    /// own cap ([`Self::lapsed`]). Below it, in the lowest bit, whether the peer's fragment chains are read
+    /// under the start and drop markers. Whoever holds the peer's handshake or its group's frames writes
+    /// either, so no two writers part the word.
+    terms: W,
     /// The gates of the peer's channels, one pair per conduit.
     gates: RxConduitWords<W>,
 }
@@ -112,6 +111,19 @@ const _: () = assert!(
 /// those let go of in that time. The silence a peer's numbers are taken to go on past
 /// (`near` of `sources/algorithms/member_life.scxml`).
 const KEPT_LEASES: u64 = 6;
+
+/// The bit of a peer's terms its lease leaves (`PeerCommon::terms`).
+const MARKERS: u64 = 1;
+
+/// The lease a peer that stated `lease_ms` is held to: no clock comes to the end of the longest.
+const fn held_lease(lease_ms: u64) -> u64 {
+    const LONGEST_MS: u64 = u64::MAX >> 1;
+    if lease_ms > LONGEST_MS {
+        LONGEST_MS
+    } else {
+        lease_ms
+    }
+}
 
 impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
     /// A row that holds no peer, its gates on the ring of `mask`.
@@ -140,8 +152,7 @@ impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
                 noted: N::default(),
                 gates: RxConduitWords::new(mask),
                 heard_ms: W::new(0),
-                lease_ms: W::new(0),
-                patch: W::new(u64::from(crate::extpatch::NO_PATCH)),
+                terms: W::new(0),
             } in_place {}
         );
     }
@@ -152,7 +163,7 @@ impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
     pub fn admit(&mut self, zid: SessionZid, whatami: WhatAmI, lease_ms: u64, now_ms: u64) {
         self.zid = Some(zid);
         self.whatami = Some(whatami);
-        self.lease_ms.store(lease_ms, Ordering::Relaxed);
+        self.hold_to(lease_ms);
         self.heard(now_ms);
     }
 
@@ -163,8 +174,7 @@ impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
         self.whatami = None;
         self.gates.clear();
         self.heard_ms.store(0, Ordering::Relaxed);
-        self.lease_ms.store(0, Ordering::Relaxed);
-        self.read_chains_at(crate::extpatch::NO_PATCH);
+        self.terms.store(0, Ordering::Relaxed);
     }
 
     /// Note `noted` of the peer the row holds.
@@ -217,18 +227,28 @@ impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
 
     /// Hold the peer to `lease_ms` from now on: a lease adopted, or restated by a JOIN.
     pub fn hold_to(&self, lease_ms: u64) {
-        self.lease_ms.store(lease_ms, Ordering::Relaxed);
+        let markers = self.terms.load(Ordering::Relaxed) & MARKERS;
+        self.terms
+            .store(held_lease(lease_ms) << 1 | markers, Ordering::Relaxed);
+    }
+
+    /// Whether `lease_ms` is the lease the peer is held to.
+    #[cfg(feature = "session-multicast")]
+    pub(crate) fn is_held_to(&self, lease_ms: u64) -> bool {
+        self.lease_ms() == Some(held_lease(lease_ms))
     }
 
     /// The lease the peer is held to, as it stated it; `None` for a row that holds no peer.
     pub fn lease_ms(&self) -> Option<u64> {
         self.zid?;
-        Some(self.lease_ms.load(Ordering::Relaxed))
+        Some(self.terms.load(Ordering::Relaxed) >> 1)
     }
 
     /// Read the peer's fragment chains under the patch level `patch` from now on.
     pub fn read_chains_at(&self, patch: u8) {
-        self.patch.store(u64::from(patch), Ordering::Relaxed);
+        let lease = self.terms.load(Ordering::Relaxed) & !MARKERS;
+        let markers = u64::from(crate::extpatch::has_fragmentation_markers(patch));
+        self.terms.store(lease | markers, Ordering::Relaxed);
     }
 
     /// The peer's link is gone and the next one is not yet admitted: every channel back to having
@@ -243,8 +263,7 @@ impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
     /// Whether the peer's fragment chains are read under the start and drop markers.
     #[inline]
     pub fn honours_fragment_markers(&self) -> bool {
-        u8::try_from(self.patch.load(Ordering::Relaxed))
-            .is_ok_and(crate::extpatch::has_fragmentation_markers)
+        self.terms.load(Ordering::Relaxed) & MARKERS != 0
     }
 
     /// The millisecond the peer was last heard in.
@@ -261,7 +280,7 @@ impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
         Some(
             self.heard_ms
                 .load(Ordering::Relaxed)
-                .saturating_add(self.lease_ms.load(Ordering::Relaxed))
+                .saturating_add(self.terms.load(Ordering::Relaxed) >> 1)
                 .saturating_add(1),
         )
     }
@@ -386,6 +405,25 @@ mod common_tests {
         assert_eq!(peer.admit_head(head(false, 9)), RxAdmit::Accept);
         peer.clear();
         assert_eq!(peer.admit_head(head(true, 3)), RxAdmit::Accept);
+    }
+
+    /// The lease and the reading of the chains share a word, and neither moves the other, whatever lease a
+    /// peer states. Turned red by a store of the one that lets go of the other (`PeerCommon::hold_to`,
+    /// `PeerCommon::read_chains_at`), or by a longest lease that takes the bit of the other
+    /// (`held_lease`).
+    #[test]
+    fn a_lease_and_the_markers_leave_each_other_be() {
+        for lease_ms in [0, 1, 20, u64::MAX >> 1, u64::MAX] {
+            let peer = admitted(lease_ms, 0);
+            assert!(!peer.honours_fragment_markers(), "{lease_ms}");
+            peer.read_chains_at(1);
+            assert_eq!(peer.lease_ms(), Some(lease_ms.min(u64::MAX >> 1)));
+            peer.hold_to(lease_ms);
+            assert!(peer.honours_fragment_markers(), "{lease_ms}");
+            peer.read_chains_at(0);
+            assert_eq!(peer.lease_ms(), Some(lease_ms.min(u64::MAX >> 1)));
+            assert!(!peer.honours_fragment_markers(), "{lease_ms}");
+        }
     }
 
     /// Chains are read under the markers only once a patch level that has them is set, and not

@@ -8,15 +8,12 @@
 //! answered: a duty is done before the next is, and all of an event's before the next event.
 
 use crate::group_member::{
-    GroupMemberActions, GroupMemberDueEnum as Due, GroupMemberMachine, GroupMemberPolicy,
+    GroupMemberActions, GroupMemberCompiled, GroupMemberDueEnum as Due, GroupMemberHeld,
     GroupMemberVerdictEnum,
 };
 use crate::member_duty::{Duties, Duty};
 use crate::member_life::{HeldLife, MemberLife};
-use core::cell::{Cell, RefCell};
-use sce_rust_runtime::helpers::session_id::SessionId;
-
-const MEMBER_NODE_SESSION_ID: SessionId = sce_rust_runtime::session_id!("group-member");
+use core::cell::Cell;
 
 /// What a turn of the machine had done so far, empty between two turns.
 #[derive(Default)]
@@ -53,6 +50,7 @@ performs! {
     await_end => AwaitEnd,
     stand_line => StandLine,
     stand_old => StandOld,
+    stand_former => StandFormer,
     end_line => EndLine,
     sweep_asked => SweepAsked,
     sweep_rest => SweepRest,
@@ -101,15 +99,15 @@ struct Hours {
     /// When it was asked last, or a subscriber of the session's asked it. Of no meaning in a beat that
     /// has made no ask.
     asked: Cell<Instant>,
-    /// When the lines of a life that may be over end.
-    former: Cell<Option<Instant>>,
+    /// When the lines of a life that may be over end. Of no meaning where none are held.
+    former: Cell<Instant>,
 }
 
 impl Hours {
     const fn new() -> Self {
         Self {
             asked: Cell::new(Instant(0)),
-            former: Cell::new(None),
+            former: Cell::new(Instant(0)),
         }
     }
 
@@ -135,13 +133,13 @@ impl Hours {
     }
 }
 
-/// One node of a group: its machine, at rest between two events, and its hours.
+/// One node of a group: its machine, put down between two events, and its hours.
 ///
 /// It is given its events through a shared reference: the group's table is held shared while the records
 /// of a frame are handed out, and what they say of the node is given to it there. No event of it is
 /// given within another, as nothing is handed out while the machine turns.
 pub struct MemberNode {
-    machine: RefCell<GroupMemberMachine<Recorded>>,
+    machine: Cell<GroupMemberHeld>,
     hours: Hours,
     /// The life held of it, of one whose JOINs say the number of theirs.
     pub(crate) life: Cell<HeldLife>,
@@ -149,37 +147,42 @@ pub struct MemberNode {
     here: Cell<bool>,
     /// It stood at more than one address, and no address of its was told gone since.
     pub(crate) far: Cell<bool>,
+    /// Lines are held that end at an hour of its (`Hours::former`).
+    former: Cell<bool>,
 }
 
 impl MemberNode {
     /// A node that is not known of.
     pub fn new() -> Self {
-        let mut machine = GroupMemberMachine::new(GroupMemberPolicy::new_with_checked_session_id(
-            MEMBER_NODE_SESSION_ID,
-            Recorded::default(),
-        ));
-        machine.initialize().unwrap_or_else(|never| match never {});
         Self {
-            machine: RefCell::new(machine),
+            machine: Cell::new(GroupMemberHeld::INITIAL),
             hours: Hours::new(),
             life: Cell::new(HeldLife::default()),
             here: Cell::new(false),
             far: Cell::new(false),
+            former: Cell::new(false),
         }
     }
 
     /// Give the machine one event at `now_ms`, by `event`, which calls the door of the machine the event
-    /// has. What of its duties is the node's own is done here.
+    /// has. What of its duties is the node's own is done here. An event the machine did not come to rest
+    /// behind is one that did not come: none of its duties is done, and the node is as it was.
     pub fn give(
         &self,
         now_ms: u64,
-        event: impl FnOnce(&mut GroupMemberMachine<Recorded>),
+        event: impl FnOnce(&mut GroupMemberCompiled<Recorded>),
     ) -> Duties {
-        let duties = {
-            let mut machine = self.machine.borrow_mut();
-            event(&mut machine);
-            machine.actions().0.take()
-        };
+        let mut machine = GroupMemberCompiled::from_held(self.machine.get(), Recorded::default());
+        event(&mut machine);
+        match machine.held() {
+            Ok(held) => self.machine.set(held),
+            Err(why) => {
+                debug_assert!(false, "a node's machine does not rest: {why:?}");
+                crate::diag_warn!("group: a word of a node was not read to its end ({why:?})");
+                return Duties::NONE;
+            }
+        }
+        let duties = machine.actions().0.take();
         for duty in duties {
             match duty {
                 Duty::Came => self.here.set(true),
@@ -199,24 +202,25 @@ impl MemberNode {
 
     /// Which event of its time it waits for, and how many asks of its beat were made.
     pub fn due(&self) -> (Due, u8) {
-        self.read(|policy| (policy.due(), policy.asks()))
+        let held = self.held();
+        (held.due(), held.asks())
+    }
+
+    /// The machine at rest, which says of itself what its document publishes.
+    pub(crate) fn held(&self) -> GroupMemberHeld {
+        self.machine.get()
     }
 
     /// The states the machine is in.
     #[cfg(feature = "test-doors")]
     pub fn states(&self) -> crate::group_member::GroupMemberConfiguration {
-        self.machine.borrow().get_active_states()
+        GroupMemberCompiled::from_held(self.held(), Recorded::default()).get_active_states()
     }
 
     /// Whether lines are held that end with a life that may be over ([`Self::former_ends`]).
     #[cfg(feature = "test-doors")]
     pub fn doubts_former(&self) -> bool {
-        self.hours.former.get().is_some()
-    }
-
-    /// What the machine says of itself, by `read`.
-    pub fn read<T>(&self, read: impl FnOnce(&GroupMemberPolicy<Recorded>) -> T) -> T {
-        read(self.machine.borrow().policy())
+        self.former.get()
     }
 
     /// When the event of its time that comes next does, as it was asked last ([`Duty::SayAsk`]) and its
@@ -230,17 +234,18 @@ impl MemberNode {
     /// lease of that life from now, where no word confirms them. One that was to end them before is of a
     /// life ahead of that one, and ends none of them sooner.
     pub fn former_ends(&self, ends_ms: u64) {
-        self.hours.former.set(Some(Instant::of(ends_ms)));
+        self.former.set(true);
+        self.hours.former.set(Instant::of(ends_ms));
     }
 
     /// No line is left that ends so ([`Duty::SweepFormer`], [`Duty::DropLines`]).
     pub fn former_ended(&self) {
-        self.hours.former.set(None);
+        self.former.set(false);
     }
 
     /// When those lines end (`former.over`).
     pub fn former_ms(&self, now_ms: u64) -> Option<u64> {
-        self.hours.former.get().map(|ends| ends.at_ms(now_ms))
+        (self.former.get()).then(|| self.hours.former.get().at_ms(now_ms))
     }
 }
 

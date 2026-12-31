@@ -12,7 +12,7 @@
 
 use super::*;
 use crate::group_member::{
-    GroupMemberAnswerEndRef, GroupMemberDueEnum as Due, GroupMemberEvent, GroupMemberMachine,
+    GroupMemberAnswerEndRef, GroupMemberCompiled, GroupMemberDueEnum as Due, GroupMemberEvent,
     GroupMemberNodeFrameRef, GroupMemberNodeJoinRef, GroupMemberTokensHeardRef,
     GroupMemberWordEndRef, GroupMemberWordTokenRef,
 };
@@ -40,8 +40,9 @@ pub(super) struct NodeSeat {
     /// The row of the address it was met at last. It stands where any of the node's does.
     last: Cell<u16>,
     /// The numbers held at that address before the JOIN that has yet to be gone on from
-    /// ([`Held::was`]).
-    was: Cell<Option<Numbers>>,
+    /// ([`Held::was`]). Of no meaning but where they are held ([`Self::was`]).
+    was: Cell<Numbers>,
+    holds_was: Cell<bool>,
     node: MemberNode,
 }
 
@@ -50,8 +51,24 @@ impl NodeSeat {
         Self {
             taken: false,
             last: Cell::new(0),
-            was: Cell::new(None),
+            was: Cell::new(Numbers {
+                heard: 0,
+                stated: 0,
+            }),
+            holds_was: Cell::new(false),
             node: MemberNode::new(),
+        }
+    }
+
+    /// The numbers held before a JOIN that has yet to be gone on from, `None` where there is no such JOIN.
+    fn was(&self) -> Option<Numbers> {
+        self.holds_was.get().then(|| self.was.get())
+    }
+
+    fn hold_was(&self, was: Option<Numbers>) {
+        self.holds_was.set(was.is_some());
+        if let Some(was) = was {
+            self.was.set(was);
         }
     }
 }
@@ -89,8 +106,19 @@ pub struct Lapsed {
 /// The end of an answer a node said, as `group_member.scxml` reads it (`member_answer_schema.scxml`).
 pub type AnswerEnd = GroupMemberAnswerEndRef;
 
-/// How a node said a token, as the same document reads it (`member_token_schema.scxml`).
-pub type TokenSaid = GroupMemberWordTokenRef;
+/// How a node said a token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TokenSaid {
+    /// In an answer to the last ask this session made, by that ask's id.
+    pub ours: bool,
+    /// In an answer, to whoever asked.
+    pub asked: bool,
+}
+
+/// Whether the word of the node of the tag `sender` came from the address it was met at last.
+fn is_here(sender: u64) -> bool {
+    sender & crate::wire_id::MET_ELSEWHERE_SINCE == 0
+}
 
 /// A row's number in the 16 bits a row names another by.
 fn short(row: usize) -> u16 {
@@ -216,7 +244,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         &self,
         home: usize,
         now_ms: u64,
-        event: impl FnOnce(&mut GroupMemberMachine<Recorded>),
+        event: impl FnOnce(&mut GroupMemberCompiled<Recorded>),
     ) -> NodeDuties {
         let Some(seat) = self.seat(home) else {
             return NodeDuties::NONE;
@@ -232,7 +260,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         &self,
         home: usize,
         now_ms: u64,
-        event: impl FnOnce(&mut GroupMemberMachine<Recorded>),
+        event: impl FnOnce(&mut GroupMemberCompiled<Recorded>),
     ) -> NodeDuties {
         let duties = self.turn(home, now_ms, event);
         self.wakes_for(home, now_ms);
@@ -381,7 +409,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if let (Some(other), Some(seat)) = (other, self.seat(home)) {
             if usize::from(seat.last.get()) == row {
                 seat.last.set(short(other));
-                seat.was.set(None);
+                seat.hold_was(None);
             }
         }
         other.is_some()
@@ -452,7 +480,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             numbers: row
                 .and_then(|row| self.peers.get(row))
                 .and_then(PeerSlot::numbers),
-            was: seat.and_then(|seat| seat.was.get()).filter(|_| last),
+            was: seat.and_then(|seat| seat.was()).filter(|_| last),
         };
         judge_join(said, sent, ring, held)
     }
@@ -496,7 +524,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             match duty {
                 Duty::DoubtLife => {
                     anew = true;
-                    seat.was.set(before);
+                    seat.hold_was(before);
                     if let Some(ends_ms) = ends_ms {
                         seat.node.former_ends(ends_ms);
                     }
@@ -504,16 +532,18 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 Duty::DoubtLifeAgain => {
                     anew = true;
                     if !last {
-                        seat.was.set(before);
+                        seat.hold_was(before);
                     }
                 }
                 Duty::EndLife => {
                     anew = true;
-                    seat.was.set(None);
+                    seat.hold_was(None);
                 }
                 Duty::KeepFormer => {
                     anew = false;
-                    if let Some(was) = seat.was.take().filter(|_| last) {
+                    let was = seat.was().filter(|_| last);
+                    seat.hold_was(None);
+                    if let Some(was) = was {
                         if let Some(slot) = self.peers.get_mut(row) {
                             slot.goes_back_to(was);
                         }
@@ -523,8 +553,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
         }
         if let Some(seat) = self.seat(home) {
-            if seat.node.read(|policy| policy.proved()) {
-                seat.was.set(None);
+            if seat.node.held().proved() {
+                seat.hold_was(None);
             }
         }
         anew
@@ -532,7 +562,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// Meet the JOIN of a member that stands or is to: `found` the row it stands in, `here` the row of the
     /// JOIN's address where its node is known there, and `left` what the going of another node that had the
-    /// address came to: that address is free, so none of this node's makes room for it.
+    /// address came to: that address is free, so none of this node's makes room for it. What it says of its
+    /// node's life is read under either rule; under zenoh's the numbers held of a member stand but where
+    /// that life is another, a JOIN of its being no more than a message heard from it.
     pub(super) fn meet_node(
         &mut self,
         join: &HeardJoin,
@@ -653,7 +685,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         met.duties = self.turn(home, now_ms, |node| node.process_node_join_with(said));
         if let Some(seat) = self.seat(home) {
             if !was_last {
-                seat.was.set(None);
+                seat.hold_was(None);
                 seat.last.set(short(row));
             }
             seat.node
@@ -667,8 +699,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         // One that states what it did before may have begun again too, neither life having sent anything
         // reliably: the numbers of its best-effort channel are those it states now.
         let anew = doubted || restates;
+        let stands_on = found.is_some() && ZENOH_JOIN_RULE_BUILT && join.judges_rejoin;
         if let Some(slot) = self.peers.get_mut(row) {
-            slot.seed_from_join(baseline, qos_next_sns, anew);
+            if doubted || !stands_on {
+                slot.reseed(ring, &baseline, qos_next_sns, anew);
+            }
+            slot.states(sent, baseline.lease_ms);
         }
         #[cfg(feature = "group-key-form")]
         if let Some(slot) = self.peers.get(row) {
@@ -716,26 +752,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         rows.filter(|(_, slot)| slot.stands() && !slot.told.holds())
             .min_by_key(|(_, slot)| slot.rx.lapse_due_ms())
             .map(|(at, _)| at)
-    }
-
-    /// A member's JOIN that seeds nothing, under zenoh's rule, was heard in row `row`: a number of its
-    /// reliable channel passed over is a hole all the same.
-    pub(super) fn hears_join(&mut self, row: usize, sent: sn::Sn, now_ms: u64) -> NodeDuties {
-        let Some(slot) = self.peers.get(row) else {
-            return NodeDuties::NONE;
-        };
-        slot.rx.heard(now_ms);
-        let (lost, anew) = {
-            let gates = slot.rx.gates();
-            (gates.lost_before(sent), gates.numbers_anew(sent))
-        };
-        if anew {
-            self.owes_join.owe(now_ms, true);
-        }
-        if lost && self.is_met_last(row) {
-            return self.holes(row, now_ms);
-        }
-        NodeDuties::NONE
     }
 
     /// Something the node of row `row` said was not heard.
@@ -788,7 +804,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let Some((row, slot, seat)) = known else {
             return HeadIngest::UnknownPeer;
         };
-        let (proved, adrift) = (seat.node).read(|policy| (policy.proved(), policy.adrift()));
+        let (proved, adrift) = {
+            let held = seat.node.held();
+            (held.proved(), held.adrift())
+        };
         let elsewhere = usize::from(seat.last.get()) != row;
         let gates = slot.rx.gates();
         let next = || {
@@ -836,7 +855,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 return unknown;
             }
             slot.rx.heard(now_ms);
-            if seat.node.read(|policy| policy.adrift()) {
+            if seat.node.held().adrift() {
                 return HeadMet::of(stale);
             }
             let mut met = HeadMet::of(slot.gated(row, head));
@@ -850,7 +869,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             life: Some(seat.node.life.get()),
             last,
             numbers: before,
-            was: seat.was.get(),
+            was: seat.was(),
         };
         let Judged { life, was } =
             judge_frame(sn::from_wire(head.sn), slot.rx.gates().ring(), held);
@@ -872,7 +891,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         };
         let reads = self
             .seat(home)
-            .is_some_and(|seat| seat.node.here() && seat.node.read(|policy| policy.reads()));
+            .is_some_and(|seat| seat.node.here() && seat.node.held().reads());
         if !stands && reads {
             met.arrived = self.rises(row, now_ms);
         }
@@ -976,12 +995,16 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// The node of the tag `sender` said a token.
     pub fn word_token(&self, sender: u64, said: TokenSaid, now_ms: u64) -> NodeDuties {
-        self.given(sender, now_ms, |node| node.process_word_token_with(said))
+        let TokenSaid { ours, asked } = said;
+        let here = is_here(sender);
+        self.given(sender, now_ms, |node| {
+            node.process_word_token_with(GroupMemberWordTokenRef { ours, asked, here });
+        })
     }
 
     /// The node of the tag `sender` took back something it declared.
     pub fn word_end(&self, sender: u64, now_ms: u64) -> NodeDuties {
-        let here = sender & crate::wire_id::MET_ELSEWHERE_SINCE == 0;
+        let here = is_here(sender);
         self.given(sender, now_ms, |node| {
             node.process_word_end_with(GroupMemberWordEndRef { here });
         })
@@ -991,8 +1014,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// say: a declaration lost, as one is that goes with its datagram.
     #[cold]
     pub fn word_unread(&self, sender: u64, now_ms: u64) -> NodeDuties {
-        let row = self.row_tagged(sender);
-        row.map_or(NodeDuties::NONE, |row| self.holes(row, now_ms))
+        #[cfg(feature = "group-key-form")]
+        if let Some(slot) = (self.row_tagged(sender)).and_then(|row| self.peers.get(row)) {
+            slot.list.missed();
+        }
+        self.given(sender, now_ms, |node| {
+            node.process_event(GroupMemberEvent::WordUnread);
+        })
     }
 
     /// The node of the tag `sender` ended an answer.
@@ -1015,7 +1043,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         &self,
         sender: u64,
         now_ms: u64,
-        event: impl FnOnce(&mut GroupMemberMachine<Recorded>),
+        event: impl FnOnce(&mut GroupMemberCompiled<Recorded>),
     ) -> NodeDuties {
         self.home_tagged(sender)
             .map_or(NodeDuties::NONE, |home| self.give(home, now_ms, event))
@@ -1043,7 +1071,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.owes_join.next.has(NextAsk::HELD, true);
         }
         let heard = GroupMemberTokensHeardRef { stand };
-        let event = |node: &mut GroupMemberMachine<Recorded>| node.process_tokens_heard_with(heard);
+        let event =
+            |node: &mut GroupMemberCompiled<Recorded>| node.process_tokens_heard_with(heard);
         self.gives_each(from, now_ms, event, |_| true)
     }
 
@@ -1052,7 +1081,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// the ask is sure to leave, and before a word of its answers is read.
     pub fn asks_node(&self, from: usize, now_ms: u64) -> Option<(usize, NodeDuties)> {
         let event =
-            |node: &mut GroupMemberMachine<Recorded>| node.process_event(GroupMemberEvent::AskDue);
+            |node: &mut GroupMemberCompiled<Recorded>| node.process_event(GroupMemberEvent::AskDue);
         self.gives_each(from, now_ms, event, |seat| self.asks_by(seat, now_ms))
     }
 
@@ -1060,7 +1089,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         &self,
         from: usize,
         now_ms: u64,
-        event: impl FnOnce(&mut GroupMemberMachine<Recorded>),
+        event: impl FnOnce(&mut GroupMemberCompiled<Recorded>),
         which: impl Fn(&NodeSeat) -> bool,
     ) -> Option<(usize, NodeDuties)> {
         let mut homes = from..self.peers.len();
@@ -1115,7 +1144,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let homes = 0..self.peers.len();
         let seats = homes.filter_map(|home| self.seat(home));
         let mut asked = seats.filter(|seat| self.asks_by(seat, now_ms));
-        let tokens = |seat: &NodeSeat| seat.node.read(|policy| policy.tokens());
+        let tokens = |seat: &NodeSeat| seat.node.held().tokens();
         asked.next().map(|first| tokens(first) || asked.any(tokens))
     }
 
@@ -1417,6 +1446,50 @@ mod tests {
             told(d.word_token(tag, said(true), 1_000)),
             [Duty::StandLine]
         );
+    }
+
+    /// A word of a node that says the number of its life, from an address it was met elsewhere since, is
+    /// read neither as a token nor as the end of one, and the node is to be asked; of one that does not,
+    /// the token stands as the life before may have said it, till that address falls silent. A word no row
+    /// could read is asked for of either. The CONTROL is the word from where it was met last. Turned red
+    /// by such a word read as one of the life held (`is_here`).
+    #[test]
+    fn a_word_from_an_address_left_is_of_no_life_known() {
+        let says = SaidLife {
+            number: 7,
+            changes: 0,
+        };
+        for life in [None, Some(says)] {
+            let stands = || {
+                let mut d = table::<4>();
+                let _ = joins(&mut d, (ZID_A, SRC_A), life, 0, 1_000);
+                let _ = joins(&mut d, (ZID_A, SRC_B), life, 0, 1_000);
+                (d.sender_at(0), d)
+            };
+            let said = TokenSaid {
+                ours: false,
+                asked: false,
+            };
+            let (tag, d) = stands();
+            let control = told(d.word_token(tag, said, 1_000));
+            assert_eq!(control, [Duty::StandLine], "CONTROL: {life:?}");
+            assert_eq!(told(d.word_end(tag, 1_000)), [Duty::EndLine], "CONTROL");
+            let left = tag | crate::wire_id::MET_ELSEWHERE_SINCE;
+            let (_, d) = stands();
+            let token = told(d.word_token(left, said, 1_000));
+            if life.is_some() {
+                assert!(token.is_empty());
+                assert_eq!(d.ask_due(1_000), Some(true));
+            } else {
+                assert_eq!(token, [Duty::StandFormer]);
+            }
+            let (_, d) = stands();
+            assert_eq!(told(d.word_end(left, 1_000)), [Duty::LinesUnsure]);
+            assert_eq!(d.ask_due(1_000), Some(true));
+            let (_, d) = stands();
+            assert_eq!(told(d.word_unread(tag, 1_000)), [Duty::LinesUnsure]);
+            assert_eq!(d.ask_due(1_000), Some(true));
+        }
     }
 
     /// A node a word of was lost is asked behind the JOIN it is owed, once, and the ask ends as the node's

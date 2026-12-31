@@ -11164,16 +11164,6 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
         let (row, _) = members.find(|(_, member)| member.zid == *node)?;
         group.tag_at(row)
     }
-
-    #[cfg(feature = "query")]
-    fn tag_beside(
-        faces: &FaceTable<Self>,
-        at: usize,
-        sender: u64,
-        after: Option<u64>,
-    ) -> Option<u64> {
-        group_at(faces, at)?.tag_beside(sender, after)
-    }
 }
 
 /// See the form that joins groups: a build that joins none has a groups' store of no place.
@@ -28072,7 +28062,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     get,
                                     at,
                                     finals,
-                                    members.filter_map(|(row, _)| group::member_tag(row)),
+                                    members.filter_map(|(row, _)| group?.tag_at(row)),
                                 );
                                 if !owed {
                                     // A group the get's row has no count for: asked nothing, told why when no

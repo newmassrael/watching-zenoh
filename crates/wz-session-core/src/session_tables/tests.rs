@@ -7657,27 +7657,6 @@ fn a_member_that_leaves_ends_what_it_owed_every_get() {
     }
 }
 
-/// A node that stands at two addresses of its group owes one Final, for both: the end of one leaves the
-/// get waiting for it at the other, wherever it was asked, and the end of the last ends the get. Turned
-/// red by an address that ended taken as its node gone (`SessionTables::member_goes_on`).
-#[cfg(feature = "session-multicast")]
-#[test]
-fn a_node_that_goes_on_at_another_address_owes_its_final_there() {
-    const FROM: u64 = 1;
-    const TO: u64 = 2;
-    let mut tables = keys_open(latched_tables());
-    let get = asked_of_members(&mut tables, GetKind::Query, ASKED_AT, &[FROM]);
-    tables.member_goes_on(ASKED_AT, FROM, TO);
-    tables.member_left(ASKED_AT, FROM);
-    tables.end_left(ASKED_AT, |over| owing(&[(7, &[TO])], over));
-    let stands = tables.kept_pending_get(get).map(|row| row.fate());
-    assert_eq!(stands, Some(GetFate::Standing), "its node stands yet");
-    tables.member_left(ASKED_AT, TO);
-    tables.end_left(ASKED_AT, |over| owing(&[], over));
-    let ended = tables.kept_pending_get(get).map(|row| row.fate());
-    assert_eq!(ended, Some(GetFate::Lost), "and nowhere now");
-}
-
 /// A member of a second group a get asks, or of a row past those the get tells apart, may owe it while
 /// it stands, and no longer: once none of its group stands the get ends. A link that owes the get is no
 /// group's, and is waited for. Turned red by a member untold apart taken as one that said its Final.

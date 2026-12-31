@@ -1236,30 +1236,20 @@ impl<W: MemberRow> PeerSlot<W> {
         }
     }
 
-    /// Store the per-peer state a JOIN advertises: the per-channel RX SN
-    /// baselines (§3.2 `init_rx_seq`: baseline = one before, so the first
-    /// frame at exactly `next_sn` passes the half-window gate) and the
-    /// announcer's lease window (R311ks). One home, mirroring zenoh-pico's
-    /// adjacent copies at both the admit and refresh sites
-    /// (multicast/rx.c:388-394 / 453-456). The numbers go back only where `anew`.
-    fn seed_from_join(
-        &mut self,
-        baseline: JoinBaseline,
-        qos_next_sns: Option<[crate::sn::MulticastRxPair; crate::qos::Priority::NUM]>,
-        anew: bool,
-    ) {
-        let mask = sn::mask_from_res(baseline.sn_res);
-        let next = next_reliable(&baseline, qos_next_sns.as_ref());
-        self.reseed(mask, &baseline, qos_next_sns, anew);
+    /// The member's JOIN stated `next` for its reliable channel, and `lease_ms`.
+    fn states(&mut self, next: sn::Sn, lease_ms: u64) {
         // One that came late says of the member what was heard of it by now, which its next is past.
         let gates = self.rx.gates();
         let late = !gates.admits(crate::qos::Priority::DEFAULT, true, next);
         let past = gates.last_reliable().filter(|_| late).unwrap_or(next);
         self.rx.note(sn::to_wire(past) as u32);
-        self.rx.hold_to(baseline.lease_ms);
+        self.rx.hold_to(lease_ms);
     }
 
-    /// The gates seeded from `baseline` and the pairs its JOIN states, going back only where `anew`.
+    /// The gates seeded from `baseline` and the pairs its JOIN states, going back only where `anew`: each
+    /// at one before the number stated, so the frame of exactly that number passes the half-window gate
+    /// (§3.2 `init_rx_seq`), as zenoh-pico does at a member's admission and at each JOIN of its
+    /// (`vendor/zenoh-pico/src/transport/multicast/rx.c`:388-394, 453-456).
     fn reseed(
         &self,
         mask: sn::Sn,
@@ -2958,7 +2948,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     let same_offer = qos_next_sns.is_none();
                     !(same_offer
                         && peer.rx.whatami() == Some(baseline.whatami)
-                        && peer.rx.lease_ms() == Some(baseline.lease_ms))
+                        && peer.rx.is_held_to(baseline.lease_ms))
                 }
                 _ => false,
             };
@@ -3035,26 +3025,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.count_refusal();
             return refused(left, JoinRefuse::PeerTableFull);
         }
-        let met = match found.filter(|_| judges_rejoin) {
-            // Under zenoh's rule a member's JOIN of its admission's terms is a message heard from it,
-            // and seeds nothing.
-            Some(idx) => JoinMet {
-                duties: self.hears_join(
-                    idx,
-                    next_reliable(&baseline, qos_next_sns.as_ref()),
-                    now_ms,
-                ),
-                ..JoinMet::of(JoinOutcome::Refreshed)
-            },
-            None => self.meet_node(
-                &join,
-                (baseline, qos_next_sns),
-                (here, left),
-                leaves,
-                room,
-                &mut on_evict,
-            ),
-        };
+        let met = self.meet_node(
+            &join,
+            (baseline, qos_next_sns),
+            (here, left),
+            leaves,
+            room,
+            &mut on_evict,
+        );
         #[cfg(feature = "reassembly")]
         if let Some(slot) = self
             .find_by_src(src)
@@ -7187,7 +7165,7 @@ mod tests {
 
     /// A JOIN that comes behind the frames it was sent ahead of, however many, asks nothing of its
     /// member, owes it no JOIN and moves none of its numbers back: the frame after them is the next.
-    /// Turned red by the numbers of such a JOIN seeded back (`PeerSlot::seed_from_join`).
+    /// Turned red by the numbers of such a JOIN seeded back (`PeerSlot::reseed`).
     #[test]
     fn a_join_behind_the_frames_it_was_sent_ahead_of_moves_no_number_back() {
         for behind in [1, 2, 5] {
