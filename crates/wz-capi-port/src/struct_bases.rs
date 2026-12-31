@@ -122,6 +122,8 @@ struct_bases! {
     zext_segment_put_options_t: 16, 8;
     zext_segment_result_t: 32, 24;
     zext_send_report_t: 16, 12;
+    zext_send_wait_options_t: 32, 32;
+    zext_send_wait_report_t: 32, 32;
     zext_session_counts_t: 128, 128;
     zext_session_facts_t: 40, 28;
     zext_session_memory_row_t: 56, 32;

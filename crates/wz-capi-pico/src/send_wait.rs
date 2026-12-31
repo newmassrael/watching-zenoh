@@ -20,8 +20,8 @@ use crate::result::{
     ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
 };
 use crate::session::{engine_ref, session_handle, z_loaned_session_t, PicoSessionHandle};
-use crate::sized::{Out, SizedOut};
-use crate::sized_in::{read_in, SizedIn};
+use crate::sized::Out;
+use crate::sized_in::read_in;
 
 /// How far a wait waits (`zext_send_wait_options_t::level`).
 pub type zext_send_wait_level_t = u8;
@@ -99,14 +99,13 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
-unsafe impl SizedIn for zext_send_wait_options_t {
-    const BASE: usize = size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_send_wait_options_t, reserved: [
+    reserved_size,
+    reserved,
+]);
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_send_wait_report_t {
-    const BASE: usize = size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_send_wait_report_t);
 
 /// What a wait found as it ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -309,7 +308,7 @@ mod tests {
     #[test]
     fn the_door_refuses_what_it_does_not_know() {
         // SAFETY: a null session, the rule's struct and a null report.
-        the_size_rule_holds(&options(), Z_ERR_NULL, |at| unsafe {
+        the_size_rule_holds::<zext_send_wait_options_t>(&options(), Z_ERR_NULL, |at| unsafe {
             zext_session_send_wait(null(), at, null_mut())
         });
         for level in [ZEXT_SEND_WAIT_WRITTEN, ZEXT_SEND_WAIT_TAKEN] {
