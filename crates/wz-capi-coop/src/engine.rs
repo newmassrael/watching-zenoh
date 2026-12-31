@@ -8778,10 +8778,6 @@ struct EndingGets {
     /// Whether the session tells a get cut short (`get-tells-cut-short`).
     tells_cut: bool,
     joined: Option<Joined>,
-    /// The links with no room for a column's get, as of the hold the next get is taken under
-    /// (`unasked`).
-    #[cfg(wz_asks_again)]
-    full: registry::LinkLegs,
 }
 
 #[cfg(feature = "query")]
@@ -8791,11 +8787,6 @@ impl<Abi: EngineCallbacks> EndsGets<CoopRows<Abi>> for EndingGets {
             self.joined = join_latch(row.join().map(NonNull::from));
         }
         row.end_as(outcome_of(fate, short));
-    }
-
-    #[cfg(wz_asks_again)]
-    fn full_links(&self) -> &[u64] {
-        self.full.words()
     }
 
     fn tells_cut(&self) -> bool {
@@ -24805,20 +24796,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             joins: joins && !ended_walk,
             tells_cut: core.0.engine.policy.get_tells_cut_short(),
             joined: None,
-            #[cfg(wz_asks_again)]
-            full: registry::LinkLegs::NONE,
         };
         let mut cursor = 0;
         loop {
-            #[cfg(wz_asks_again)]
-            if self.leaves_unasked() {
-                ending.full = unasked::unasked_faces(&core.0);
-            }
             let tables = tables_mut(&mut core.0.app);
             let Some(mut taken) = tables.take_get(picked, &mut cursor, &mut ending) else {
                 break;
             };
             let joined = ending.joined.take();
+            // The node of a leg it left is told apart from one that comes to its place after.
+            #[cfg(feature = "advanced")]
+            let nodes = core.0.engine.get_room.nodes_came();
             // A get the hand-out took left the tables, what it held, its error and its drop still
             // to come with no lock held: owed until they are over, so a cancellation of its owner's
             // gets, or the close, that finds it gone waits for them. A canceller waits for its own.
@@ -24850,11 +24838,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // What it held, then that it was cut short, by the one body of every get's call, from
             // its row in hand. The program's drop runs in it: a delivery, as every callback is, where the walk is not
             // one already.
+            let hand = pinned::GetHand::Ended {
+                taken: &mut taken,
+                #[cfg(feature = "advanced")]
+                nodes,
+            };
             if ended_walk {
-                self.call_get(pinned::GetHand::Ended(&mut taken));
+                self.call_get(hand);
             } else {
-                self.deliveries
-                    .within(|| self.call_get(pinned::GetHand::Ended(&mut taken)));
+                self.deliveries.within(|| self.call_get(hand));
             }
             // What it held is given back where it lies, with no lock taken for it: the next hold
             // that holds a reply fills its rows.
@@ -33040,8 +33032,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::node_after`]: the first of the faces whose links came up past the
-    /// `since`th node, or had room again past it, as `of` says, that is up still. A node that went
-    /// meanwhile has nothing to ask.
+    /// `since`th node, as `of` says, that is up still. A node that went meanwhile has nothing to ask.
     // Read and noted under the lock a link comes up under.
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
     #[cold]
@@ -33099,17 +33090,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.awaits_node_after(since, None) || self.awaits_node() {
             return NextNode::Awaited;
         }
-        let is_one = self.live().is_some_and(|mut held| {
-            let room = &mut held.0.engine.get_room;
-            let is_one = room.last_is(of, since);
-            if !is_one {
-                room.awaits_node();
-            }
-            is_one
-        });
-        if !is_one {
-            return NextNode::Awaited;
-        }
         NextNode::Came {
             count: self.nodes_came(),
             node: None,
@@ -33165,8 +33145,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let count = place.facts.came(wz_capi_port::Comers::Later);
             let after = count.wrapping_sub(since);
             let asked = count != 0 && (after == 0 || after > u32::MAX / 2);
-            #[cfg(wz_asks_again)]
-            let asked = asked && !place.facts.is_unasked();
             heard = Some(if asked {
                 tables_mut(&mut core.app).heard_of_face(owner, at, LINK)
             } else {

@@ -303,7 +303,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         let now_us = core.now_us();
         #[cfg(wz_asks_again)]
-        let full = unasked::unasked_faces(core);
+        let full = tables_mut(&mut core.app).unasked_links();
         let out: Vec<(PendingGetHandle, u64, Vec<usize>)> = tables(&core.app)
             .kept_pending_get_rows()
             .filter(|(_, row)| row.fate() == GetFate::Standing)

@@ -132,6 +132,13 @@ impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
         })
     }
 
+    /// Whether it ended by itself with legs still owed ([`Self::asked`], [`Self::unasked`]).
+    #[cfg(feature = "reply-loss-marks")]
+    pub fn left_legs(&self) -> bool {
+        use crate::get_legs::LegColumn;
+        self.end.hands() && !(self.asked.is_empty() && self.unasked.is_empty())
+    }
+
     /// Whether a reply is handed with its timestamp, as its row answered it.
     pub fn exposes(&self) -> bool {
         self.expose || !crate::timestamp_visibility::HIDES

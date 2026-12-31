@@ -956,16 +956,86 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 });
                 left.made()
             }
-            GetHand::Ended(taken) => {
+            GetHand::Ended {
+                taken,
+                #[cfg(feature = "advanced")]
+                nodes,
+            } => {
                 if let Some(callback) = &taken.callback {
-                    self.deliveries
-                        .within(|| get::hand_ended::<Abi>(taken, callback));
+                    self.deliveries.within(|| {
+                        get::hand_ended::<Abi>(taken, callback);
+                        #[cfg(feature = "advanced")]
+                        if taken.left_legs() && callback.reply().owned_context().is_some() {
+                            self.tell_legs(taken, callback, nodes);
+                        }
+                    });
                 }
                 // The callback its row left is dropped here, with no lock held.
                 drop(taken.callback.take());
                 None
             }
         }
+    }
+
+    /// Tell the column whose get `taken` is of its end with the legs left of it, each as it stands as it
+    /// is told: a node whose link had no room for the get, but where its time passed first and there is
+    /// none still, one that answered nothing, or
+    /// one reached no more, whose place may be another's that came past the `nodes` the session had come
+    /// to as the get was taken. A leg of the router's or of a group's names no node, and is not told.
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[cold]
+    #[inline(never)]
+    fn tell_legs(&self, taken: &TakenGet<Abi>, callback: &GetLatched<Abi>, nodes: u32) {
+        use wz_capi_port::LegLeft;
+        use wz_session_core::get_legs::LegColumn;
+        let mut from = 0;
+        let mut next = || loop {
+            let (asked, unasked) = (taken.asked.next_link(from), taken.unasked.next_link(from));
+            let at = match (asked, unasked) {
+                (Some(asked), Some(unasked)) => asked.min(unasked),
+                (at, None) | (None, at) => at?,
+            };
+            from = at.saturating_add(1);
+            #[cfg(any(feature = "local-queryable", wz_own_snapshot))]
+            if at == registry::LOCAL_PLACE {
+                return Some(LegLeft::Silent(named(Some(self.zid))));
+            }
+            if at >= registry::LEG_PLACES {
+                continue;
+            }
+            let Some(peer) = self.peer_since(at, nodes) else {
+                return Some(LegLeft::Gone);
+            };
+            #[cfg(wz_asks_again)]
+            if unasked == Some(at) && (taken.end != GetFate::TimedOut || self.has_room(at)) {
+                return Some(LegLeft::Unasked(named(peer)));
+            }
+            return Some(LegLeft::Silent(named(peer)));
+        };
+        /// The node of a leg, in a build that asks a get of one node by name.
+        fn named(peer: Option<SessionZid>) -> Option<SessionZid> {
+            peer.filter(|_| cfg!(feature = "get-to-peer"))
+        }
+        (callback.reply()).tell_end(wz_capi_port::LegsLeft::new(&mut next));
+    }
+
+    /// What the link of the face at place `at` says of its peer, while it is reached still and by the
+    /// link it was as the session had come to reach `nodes` nodes.
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    fn peer_since(&self, at: usize, nodes: u32) -> Option<Option<SessionZid>> {
+        let held = self.live()?;
+        let core = &held.0;
+        let (_, place) = core.faces.placed().find(|(held, _)| *held == at)?;
+        #[cfg(feature = "listen")]
+        let came = place.facts.came(wz_capi_port::Comers::Later);
+        #[cfg(not(feature = "listen"))]
+        let came = core.engine.get_room.nodes_came();
+        // The count wraps, so a node came after another where it is less than half of it on.
+        let after = came.wrapping_sub(nodes);
+        let stood = after == 0 || after > u32::MAX / 2;
+        FaceRec::facts(place)
+            .filter(|_| stood)
+            .map(|facts| facts.peer)
     }
 
     /// Hand what waited for a call of a get that is over ([`Self::get_call_ended`]): the replies that
@@ -1222,7 +1292,12 @@ pub(super) enum GetHand<'w, 'r, Abi: EngineCallbacks> {
     Reply(&'w ReplyRef<'r>, GetCall<Abi>),
     /// A get an end of gets took out of the tables, handed what it held, then its timeout, where the
     /// taker has its callback in hand.
-    Ended(&'w mut TakenGet<Abi>),
+    Ended {
+        taken: &'w mut TakenGet<Abi>,
+        /// The nodes the session had come to reach as it was taken (`GetRoom::nodes_came`).
+        #[cfg(feature = "advanced")]
+        nodes: u32,
+    },
 }
 
 /// Give back what `news` holds of the key arena of the session `held` is of, the news handed: before a
