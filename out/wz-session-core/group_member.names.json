@@ -2,7 +2,7 @@
   "format": "sce-name-table",
   "v": 1,
   "machine": "group_member",
-  "source_hash": "02f9ea31182b5e7b7fbbc2049adeccdff259541f1438bf09a8ff281de6c7a331",
+  "source_hash": "95626e9f6f9a0c418fae988f8e23aaecb401777ae697de796d4341d936d9c68d",
   "states": [
     "Member",
     "Life",
@@ -17,6 +17,7 @@
     "NoWay"
   ],
   "events": [
+    "address.over",
     "answer.end",
     "ask.due",
     "beat.over",
