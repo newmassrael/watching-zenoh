@@ -1088,14 +1088,14 @@ mod answer_tests {
     fn an_answer_the_engine_refuses_is_an_error_to_its_maker() {
         let sample = SampleBuilder::put(KeyExpr::try_from("demo/a").expect("a key"), "body");
         let sample: Sample = sample.into();
-        let answers = || {
+        let of_each_kind = || {
             let error = Answer::Err {
                 payload: ZBytes::from("why"),
                 encoding: Encoding::default(),
             };
             [Answer::Sample(sample.clone()), error]
         };
-        for (taken, refused) in answers().into_iter().zip(answers()) {
+        for (taken, refused) in of_each_kind().into_iter().zip(of_each_kind()) {
             assert!(answered(taken, Ok(())).is_ok(), "CONTROL");
             let refused = answered(refused, Err(Refused::NoRoom)).expect_err("refused");
             let source = refused.source().map(ToString::to_string);
