@@ -27088,7 +27088,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some(query) => self
                         .route_get(rid, keyexpr, query, &send, ended)
                         .is_some_and(|routed| {
-                            if !routed.refused.is_empty() {
+                            // What a column's get waits for the room of is told once it waits no more.
+                            #[cfg(wz_asks_again)]
+                            let waits = send.stands_for_room();
+                            #[cfg(not(wz_asks_again))]
+                            let waits = false;
+                            if !waits && !routed.refused.is_empty() {
                                 send.cut_by(GetFate::Unasked);
                             }
                             left_by_router = routed.refused;
@@ -27303,25 +27308,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // again once one has some.
                 #[cfg(wz_asks_again)]
                 let mut waited = registry::LinkLegs::NONE;
-                // Those the router sent it to are links of the get as its own are.
+                // Those the router sent it to are links of the get as its own are, and owe a leg of their
+                // own from here on: the router's stands for those that took it.
                 #[cfg(all(wz_asks_again, feature = "router"))]
-                let unasked = {
-                    let mut legs =
-                        core::mem::replace(&mut left_by_router, registry::LinkLegs::NONE);
-                    legs.owe_links(back.words());
-                    legs
-                };
+                let routed = core::mem::replace(&mut left_by_router, registry::LinkLegs::NONE);
                 #[cfg(all(wz_asks_again, not(feature = "router")))]
-                let unasked = &back;
+                let routed = registry::LinkLegs::NONE;
                 #[cfg(wz_asks_again)]
-                if !unasked.is_empty() && send.stands_for_room() {
-                    waited = unasked::leave_unasked(core, get, &unasked.less(&notes.passed()));
+                if !(back.is_empty() && routed.is_empty()) && send.stands_for_room() {
+                    let mut left = back;
+                    left.owe_links(routed.words());
+                    let left = left.less(&notes.passed());
+                    waited = unasked::leave_unasked(core, get, &left, &routed);
                     if !waited.is_empty() {
                         self.unasked.store(true, Ordering::Release);
                         issued = issued.saturating_add(1);
                         back = back.less(&waited);
                     }
-                    if !back.less(&notes.passed()).is_empty() {
+                    // The router's own leg, given back where none took the request, is no link's.
+                    let untold = left.less(&waited).next_owed(0);
+                    if untold.is_some_and(|at| at < registry::LEG_PLACES) {
                         send.cut_by(GetFate::Unasked);
                     }
                 }

@@ -35,13 +35,15 @@ pub(super) fn wanted_room(why: Option<SendWireError>) -> bool {
 
 /// The links of the faces `left` had no room for the request of the column's get `get`: it goes on owing
 /// the legs of those the answer names, and waits for their room. Not that of a link whose session is over,
-/// nor any of a get that is.
+/// nor any of a get that is. A link of `routed` was asked by the router, whose one leg stands for all it
+/// asked, so it owes one of its own from here on.
 #[cold]
 #[inline(never)]
 pub(super) fn leave_unasked<L, C, Abi>(
     core: &mut EngineState<L, C, Abi>,
     get: PendingGetHandle,
     left: &registry::LinkLegs,
+    routed: &registry::LinkLegs,
 ) -> registry::LinkLegs
 where
     L: CoopLinks + 'static,
@@ -60,8 +62,13 @@ where
     let mut from = 0;
     while let Some(at) = left.next_owed(from) {
         from = at.saturating_add(1);
-        let place = core.faces.face_mut(at).filter(|_| owed.owes(at));
-        if place.is_some_and(|place| place.facts.leave_unasked()) {
+        let place = core.faces.face_mut(at);
+        if !(owed.owes(at) || routed.owes(at))
+            || !place.is_some_and(|place| place.facts.leave_unasked())
+        {
+            continue;
+        }
+        if owed.owes(at) || tables_mut(&mut core.app).owe_leg(get, at, LegOwes::Final) {
             let _ = waits.owe(at, LegOwes::Final);
         }
     }
