@@ -33,51 +33,63 @@
       "runs": [
         {
           "config": "GroupMemberKnowledge.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 164278
         },
         {
           "config": "GroupMemberKnowledge_cut.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 888144
         },
         {
           "config": "GroupMemberKnowledge_hidden.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 94941
         },
         {
           "config": "GroupMemberKnowledge_live.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 18770
         },
         {
           "config": "GroupMemberKnowledge_live_life.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 85368
         },
         {
           "config": "GroupMemberKnowledge_live_cut.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 141425
         },
         {
           "config": "GroupMemberKnowledge_live_late.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 30790
         },
         {
           "config": "GroupMemberKnowledge_live_late_life.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 77454
         },
         {
           "config": "GroupMemberKnowledge_live_paths.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 21996
         },
         {
           "config": "GroupMemberKnowledge_live_other.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 147763
         },
         {
           "config": "GroupMemberKnowledge_live_beat.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 13633
         },
         {
           "config": "GroupMemberKnowledge_live_at_once.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 17632
         },
         {
           "config": "GroupMemberKnowledge_at_once.cfg",
@@ -523,7 +535,8 @@
       "runs": [
         {
           "config": "GroupAskHarm.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 5647
         },
         {
           "config": "GroupAskHarm_number_in_a_list.cfg",
@@ -582,15 +595,18 @@
       "runs": [
         {
           "config": "GroupAskBeat.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 509
         },
         {
           "config": "GroupAskBeat_losses.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 556
         },
         {
           "config": "GroupAskBeat_mute.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 2496
         },
         {
           "config": "GroupAskBeat_last_within_lease.cfg",
@@ -630,7 +646,8 @@
       "runs": [
         {
           "config": "GroupRowStore.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 541
         },
         {
           "config": "GroupRowStore_without_standing.cfg",
