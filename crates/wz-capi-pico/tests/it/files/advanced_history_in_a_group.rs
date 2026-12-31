@@ -468,6 +468,7 @@ fn a_member_that_never_answers_stays_counted_past_the_numbers_it_puts() {
 /// What a publisher that came after the subscriber puts is handed on once its own cache gave all of its
 /// answer, and not once another member, whose cache keeps its questions, was waited for. Turned red by a
 /// question of one source's history that every member of its group is waited for (`ask_node_of`).
+#[cfg(feature = "get-to-peer")]
 #[test]
 fn a_late_publishers_values_wait_for_its_own_answer_alone() {
     const LIMIT_MS: u64 = 1_000;
