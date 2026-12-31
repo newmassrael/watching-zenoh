@@ -9544,18 +9544,20 @@ fn pump_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallback
 
 /// A turn that reads the peer of the row `read` out, for its answer too where the link's session asked
 /// it (`SessionDatagramLink::read_out_turn`, `SessionDatagramLink::asking_turn`); one of no link has
-/// ended.
+/// ended. The caller holds the row's read slot and no send place, so what a send moves is not read
+/// here: the answer is told by what the session alone is made of.
 #[inline]
 fn read_out_link<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     read: &RowRead<L, C, Abi>,
     now_us: u64,
 ) -> wz_runtime_coop::session_drive::CloseTurn {
     use wz_runtime_coop::session_drive::{CloseTurn, SessionDatagramLink};
+    use wz_session_core::close_confirm::CloseAsks;
     let Some(pump) = pump_of(read) else {
         return CloseTurn::Ended;
     };
-    match records_of(read).and_then(|records| records.actions.end_question()) {
-        Some(question) => pump.link().asking_turn(&question, true, now_us),
+    match records_of(read).and_then(|records| records.actions.answer_awaited()) {
+        Some(answer) => pump.link().asking_turn(CloseAsks::Hears(&answer), now_us),
         None => pump.link().read_out_turn(now_us),
     }
 }

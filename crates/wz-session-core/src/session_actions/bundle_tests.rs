@@ -3078,7 +3078,13 @@ fn a_question_is_asked_of_no_other_peer() {
     use crate::link::LinkKind::{Tcp, Udp};
     let asks = |params, kind, role, accepted| {
         let (actions, _link) = bundle_beside(params, kind, role, accepted);
-        actions.end_question().is_some()
+        let asked = actions.end_question().is_some();
+        assert_eq!(
+            actions.answer_awaited().is_some(),
+            asked,
+            "heard as it is asked"
+        );
+        asked
     };
     assert!(asks(params_asking(), Tcp, WhatAmI::Peer, true), "CONTROL");
     assert!(!asks(params(), Tcp, WhatAmI::Peer, true), "a wait alone");

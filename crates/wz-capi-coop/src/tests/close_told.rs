@@ -141,6 +141,59 @@ fn put(engine: &IpEngine) {
     );
 }
 
+/// The close of a session that asks a peer which dialled it what it read (`close-confirm`), beside a
+/// put of another thread: the read that hears the answer reads nothing a send moves, so the close ends
+/// with its Close read. Of the drawn schedules alone: the close waits an answer out, past more points
+/// than a search of every one ends in minutes over. Turned red, in a build that checks what each value is taken under
+/// (`wz_runtime_coop::sync::OwnerHeld`), by a reader that makes the question whole
+/// (`SessionLinkActions::end_question`), whose number is read of the send half with no place held.
+#[cfg(all(feature = "close-tells-peers", feature = "query"))]
+#[test]
+fn a_close_that_asks_its_peer_beside_a_put_is_told_to_it() {
+    use std::net::SocketAddr;
+    use wz_session_core::WhatAmI;
+    let listens_at = SocketAddr::new(super::sim::SESSION_HOST, 7447);
+    let peer_host = std::net::IpAddr::from([10, 0, 0, 3]);
+    super::sim::drawn_schedules(move |sim| {
+        sim.reset_takes_unread();
+        let config = super::client_config()
+            .with(|config| crate::CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: super::config_zid(0xa1),
+                ..asks
+            })
+            .listen(vec![format!("tcp/{listens_at}")]);
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_close_confirm(wz_session_core::policy::CloseConfirm::Query)
+            .expect("a host build allows every value");
+        let engine = sim
+            .open_ip_keyed(
+                super::sim::SESSION_HOST,
+                config,
+                policy,
+                crate::OpenKeyIds::none(),
+            )
+            .expect("the session opens");
+        let peer = sim
+            .dialler()
+            .tcp(peer_host, listens_at, 0xc1, WhatAmI::Peer, CatchAll::None);
+        sim.rest(&engine);
+        assert_eq!(engine.faces_up(), 1, "CONTROL: the peer's link");
+        assert!(!peer.read_a_close(), "CONTROL: no Close was read");
+        scope(|threads| {
+            let other = threads.spawn(|| put(&engine));
+            SessionDrive::close(&*engine);
+            other.join();
+        });
+        sim.turns_to_rest();
+        assert!(peer.read_a_close(), "the peer read the session's Close");
+    });
+}
+
 /// A step of the read that sends the keep-alive its link is due.
 #[test]
 fn a_close_beside_a_step_is_told_to_the_peer() {

@@ -220,7 +220,14 @@ pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
     any(
         feature = "router",
         feature = "local-queryable",
-        all(feature = "push", feature = "listen", feature = "lease-beside-read")
+        all(
+            feature = "push",
+            feature = "listen",
+            any(
+                feature = "lease-beside-read",
+                all(feature = "close-tells-peers", feature = "query")
+            )
+        )
     )
 ))]
 pub(super) fn drawn_schedules(test: impl Fn(&Sim) + Sync + Send + 'static) {
