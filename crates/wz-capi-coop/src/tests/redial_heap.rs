@@ -14,7 +14,8 @@
 //! over the host's links, whose arena reservations are their subject.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use std::backtrace::Backtrace;
+use std::cell::{Cell, RefCell};
 #[cfg(wz_link_pipeline)]
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -53,6 +54,8 @@ thread_local! {
     static GIVEN: Cell<Option<usize>> = const { Cell::new(None) };
     /// The longest block the thread took while it counted.
     static LONGEST: Cell<usize> = const { Cell::new(0) };
+    /// The stack that asked for the allocation [`refused_at`] refused last on the thread.
+    static ASKED_BY: RefCell<Option<Backtrace>> = const { RefCell::new(None) };
 }
 
 #[cfg(wz_link_pipeline)]
@@ -141,13 +144,21 @@ impl Counting {
         if !COUNTING.try_with(Cell::get).unwrap_or(false) {
             return false;
         }
-        GIVEN
+        let refuses = GIVEN
             .try_with(|given| {
                 let left = given.get();
                 given.set(left.and_then(|left| left.checked_sub(1)));
                 left == Some(0)
             })
-            .unwrap_or(false)
+            .unwrap_or(false);
+        if refuses {
+            // Its own allocations are no part of what is counted; its names are read only where a
+            // test tells them ([`TellsTheRefused`]).
+            uncounted(|| {
+                ASKED_BY.with(|asked| *asked.borrow_mut() = Some(Backtrace::force_capture()))
+            });
+        }
+        refuses
     }
 
     /// Whether the heap refuses an allocation of `layout` on this thread now: the one
@@ -340,9 +351,40 @@ pub(crate) fn refusal_owed() -> bool {
     feature = "tls-rustls"
 ))]
 pub(crate) fn refused_at(given: usize, f: impl FnOnce()) -> (i64, bool) {
+    ASKED_BY.with(RefCell::take);
+    let _tells = TellsTheRefused(given);
     GIVEN.with(|left| left.set(Some(given)));
     let held = held_after(f);
     (held, GIVEN.with(Cell::take).is_none())
+}
+
+/// Tells, where the test fails inside a [`refused_at`], which allocation was refused and the stack
+/// that asked for it.
+#[cfg(any(
+    feature = "link-dispatch",
+    feature = "tls-mbedtls",
+    feature = "tls-rustls"
+))]
+struct TellsTheRefused(usize);
+
+#[cfg(any(
+    feature = "link-dispatch",
+    feature = "tls-mbedtls",
+    feature = "tls-rustls"
+))]
+impl Drop for TellsTheRefused {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            COUNTING.with(|on| on.set(false));
+            match ASKED_BY.with(RefCell::take) {
+                Some(asked) => eprintln!(
+                    "the allocation after {} was refused, asked by\n{asked}",
+                    self.0
+                ),
+                None => eprintln!("the allocation after {} was not reached", self.0),
+            }
+        }
+    }
 }
 
 /// What `f` returns, none of what it allocates refused by a [`refused_at`] around it: what a test
