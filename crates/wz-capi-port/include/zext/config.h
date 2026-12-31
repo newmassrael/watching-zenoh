@@ -249,6 +249,8 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * Under either value a peer whose link carried none of the program's messages
  * (no value, declaration or answer, and nothing that takes one back) is asked
  * nothing and not waited for: it has nothing of the program's left to read.
+ * Such a peer may see its link break off in place of the session's Close where
+ * the session had not read all the peer sent, as with zenoh-pico.
  * A name zenoh's config does not have, a value of a form it
  * does not take (null for an object such as connect or scouting among them),
  * a member stated twice, mode "router", more than one locator of
