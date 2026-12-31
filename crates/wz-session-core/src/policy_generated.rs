@@ -1990,30 +1990,35 @@ impl Default for LossClose {
 /// goes to the group, and what a routing node hands on to a group names its keys whole. The
 /// session's JOIN says which list it holds. A member shows that it holds the list by saying
 /// it in its own, or, where its JOIN says none, by naming a key by a number of the list
-/// that it did not declare. It shows that it does not by saying another list, by declaring
-/// a key of its own, or by declaring something on a key of the list with the key whole, and
-/// that wins over what it showed before, until it starts again. While a member has shown
-/// neither, as a zenoh-pico or a zenoh without the list, or a node that says nothing, the
-/// group is named keys whole. A node that only listens shows nothing: the configuration
-/// states it by its zid (zext/key-ids/holders), and it is held to have the list from its
-/// first JOIN on, until it shows that it does not, which the log says once with its zid. A
-/// node stated by mistake that shows nothing hears no value named by a number, and neither
-/// end is told. So is a group just joined or joined again, for two of the session's JOIN
-/// intervals and 5.5 seconds at the least, in which the nodes that stood there are met. A
-/// node whose JOIN says no list is held to have the same one from the first such number on:
-/// that its list is another, or a shorter one, cannot be told. No number of a member that
-/// says another list is read. The value says nothing of how the session reads: with either,
-/// one that holds a list reads by it a number of a member whose JOIN says none, until the
-/// member shows that it does not hold it. Where a message of a member met as it started was
-/// lost before it named a key by a number, the number may be of a declaration that was
-/// lost, and only `shared`, here or as the group's key-wire-form, or a statement that the
-/// node holds the list, has it read. Of a member that stood before the session joined, what
-/// it declared is not known, and its numbers are read. The log says when the group goes
-/// over to numbers or back, with how many members hold it back and the first of them, and
-/// warns of a member that says another list, each at the first, the second, the fourth and
-/// each doubling of the times. A session opened with `shared` and no list is refused, and
-/// so is one in a build without the group-key-form capability, which has only `whole`. A
-/// link is named keys as key-wire-form says, whatever this one.
+/// that it did not declare, where the session heard all it said reliably before that: from
+/// its first message on, or since it ended an answer to the session's ask for the keys it
+/// numbers. A member met later, or one something of was lost, may have declared the number
+/// unheard, and the group is named keys whole until then. It shows that it does not by
+/// saying another list, by declaring a key of its own, or by declaring something on a key
+/// of the list with the key whole, and that wins over what it showed before, until it
+/// starts again. While a member has shown neither, as a zenoh-pico or a zenoh without the
+/// list, or a node that says nothing, the group is named keys whole. A node that only
+/// listens shows nothing: the configuration states it by its zid (zext/key-ids/holders),
+/// and it is held to have the list from its first JOIN on, until it shows that it does not,
+/// which the log says once with its zid. A node stated by mistake that shows nothing hears
+/// no value named by a number, and neither end is told. So is a group just joined or joined
+/// again, for two of the session's JOIN intervals and 5.5 seconds at the least, in which
+/// the nodes that stood there are met. A node whose JOIN says no list is held to have the
+/// same one from such a number on: that its list is another, or a shorter one, cannot be
+/// told. No number of a member that says another list is read. The value says nothing of
+/// how the session reads: with either, one that holds a list reads by it a number of a
+/// member whose JOIN says none, until the member declares a key by such a number or takes
+/// one back. Where a message of the member was lost before it named a key by a number, or
+/// it stood before the session joined, the number may be of a declaration that was not
+/// heard. Only `shared`, here or as the group's key-wire-form, or a statement that the node
+/// holds the list, has it read all the same; without either, what the member says by such a
+/// number is dropped and counted until it ended an answer to the session's ask for the keys
+/// it numbers. The log says when the group goes over to numbers or back, with how many
+/// members hold it back and the first of them, and warns of a member that says another
+/// list, each at the first, the second, the fourth and each doubling of the times. A
+/// session opened with `shared` and no list is refused, and so is one in a build without
+/// the group-key-form capability, which has only `whole`. A link is named keys as
+/// key-wire-form says, whatever this one.
 /// Upstream: Names a key on a group whole, or by the id of a declaration its members heard
 /// where the build's multicast declarations are on
 /// (`vendor/zenoh-pico/src/session/keyexpr.c` @

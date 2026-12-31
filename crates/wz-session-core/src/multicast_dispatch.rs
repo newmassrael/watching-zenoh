@@ -1437,10 +1437,6 @@ pub struct MulticastDispatcher<
     /// dispatcher was built. A peer that is turned away announces itself again each join interval,
     /// so this counts beacons and not peers: it says the table is full, which nothing else does.
     join_refusals: u32,
-    /// Whether a node was turned away for want of room ([`Self::count_refusal`]) and the table has had
-    /// none since a member was admitted ([`Self::turns_away`]).
-    #[cfg(wz_group_counts_loss)]
-    turned_away: bool,
     /// How many JOINs the node's rule refused for what they advertise
     /// ([`crate::multicast_join::judge_join`]) since this dispatcher was built: a member whose
     /// terms are not the node's is heard from no further, and this is what says so. Beacons, as
@@ -1592,7 +1588,8 @@ impl<'t, const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> TableRef<'t, M
         any(
             feature = "routing-namespace",
             feature = "multicast-declarations",
-            feature = "multicast-ingress-gate"
+            feature = "multicast-ingress-gate",
+            all(wz_hears_lists, feature = "reassembly")
         ),
         feature = "codec-frame",
         feature = "codec-join",
@@ -2105,8 +2102,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 owes_join: _,
                 ask_ms: _,
                 join_refusals: _,
-                #[cfg(wz_group_counts_loss)]
-                    turned_away: _,
                 incompatible_joins: _,
                 seated: _,
                 #[cfg(feature = "routing-namespace")]
@@ -2152,8 +2147,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             addr_of_mut!((*at).owes_join).write(JoinDebt::none());
             addr_of_mut!((*at).ask_ms).write(WordCell::new(0));
             addr_of_mut!((*at).join_refusals).write(0);
-            #[cfg(wz_group_counts_loss)]
-            addr_of_mut!((*at).turned_away).write(false);
             addr_of_mut!((*at).incompatible_joins).write(0);
             addr_of_mut!((*at).seated).write(0);
             #[cfg(feature = "routing-namespace")]
@@ -2177,7 +2170,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         dispatcher
     }
     /// The tag of the member in row `peer_idx` ([`Self::sender_at`]), under which the walk hands
-    /// its records: `None` where the group's members are not kept apart.
+    /// its records, which came on its reliable channel or not (`reliable`): `None` where the group's
+    /// members are not kept apart.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -2186,7 +2180,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn member_sender(&self, peer_idx: usize) -> Option<u64> {
+    pub(crate) fn member_sender(&self, peer_idx: usize, reliable: bool) -> Option<u64> {
         let sender = self.config.scope_members.then(|| {
             // A word from an address the node was met at another since says so beside the tag.
             let elsewhere = u64::from(!self.is_met_last(peer_idx));
@@ -2197,13 +2191,22 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         // A member whose numbers are not read in the session's list says so beside its tag, which
         // every reader of its keys is handed.
         #[cfg(feature = "group-key-form")]
-        if let (Some(list), Some(slot)) = (&self.key_list, self.peers.get(peer_idx)) {
-            // A build that hears nothing of what its members show cannot tell a loss that matters.
-            let vouched = list.forms().vouched || cfg!(not(wz_hears_lists));
-            if !slot.list.is_read(vouched) {
+        if let Some(slot) = (self.key_list.as_ref()).and_then(|_| self.peers.get(peer_idx)) {
+            // A build that hears nothing of what its members show reads those alone that say the list
+            // or are stated to hold it, by its zid or by a form of the group.
+            let vouched = || {
+                self.key_list
+                    .as_ref()
+                    .is_some_and(|list| list.forms().vouched)
+            };
+            let reads = slot.list.is_read(reliable && cfg!(wz_hears_lists))
+                || (slot.list.may_hold() && vouched());
+            if !reads {
                 return sender.map(|sender| sender | crate::wire_id::HOLDS_NO_LIST);
             }
         }
+        #[cfg(not(feature = "group-key-form"))]
+        let _ = reliable;
         sender
     }
 
@@ -2264,9 +2267,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
     ) -> bool {
         use crate::peer_list::Evidence;
-        let Some((list, slot)) = (self.key_list.as_ref().zip(self.peers.get(row)))
-            .filter(|(list, slot)| list.forms().listens() || slot.list.is_stated())
-        else {
+        let Some((list, slot)) = self.key_list.as_ref().zip(self.peers.get(row)) else {
             return false;
         };
         let facts = crate::judged::JudgedFacts::of_record(record);
@@ -2305,9 +2306,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[cfg(wz_hears_lists)]
     #[inline]
     pub(crate) fn awaits_shown(&self, row: usize) -> bool {
-        (self.key_list.as_ref().zip(self.peers.get(row))).is_some_and(|(list, slot)| {
-            (list.forms().listens() || slot.list.is_stated()) && slot.list.awaits()
-        })
+        (self.key_list.as_ref())
+            .and_then(|_| self.peers.get(row))
+            .is_some_and(|slot| slot.list.awaits())
     }
 
     /// Whether the group is named keys by the numbers of the session's list from the step at `now_ms`
@@ -2407,10 +2408,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// Count a JOIN turned away for want of room.
     fn count_refusal(&mut self) {
         self.join_refusals = self.join_refusals.saturating_add(1);
-        #[cfg(wz_group_counts_loss)]
-        {
-            self.turned_away = true;
-        }
     }
 
     /// Whether the table turns nodes away: one's JOIN found no room, and no member was admitted since
@@ -3123,8 +3120,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             owes_join,
             ask_ms,
             join_refusals,
-            #[cfg(wz_group_counts_loss)]
-            turned_away,
             incompatible_joins,
             seated: _,
             #[cfg(feature = "routing-namespace")]
@@ -3162,10 +3157,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         *owes_join = JoinDebt::none();
         ask_ms.store(0, Ordering::Relaxed);
         *join_refusals = 0;
-        #[cfg(wz_group_counts_loss)]
-        {
-            *turned_away = false;
-        }
         *incompatible_joins = 0;
         #[cfg(feature = "routing-namespace")]
         {
@@ -3923,7 +3914,9 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    let sender = dispatcher.get(on_event.hold()).member_sender(peer_idx);
+    let sender = dispatcher
+        .get(on_event.hold())
+        .member_sender(peer_idx, reliable);
     // A completed chain that does not decode ends its walk where it fails, and nothing more is
     // owed to the sender of a datagram on a group: the error is not reported. A member's chain is
     // read whole, so no record buffer is kept for it across fragments.
@@ -3954,9 +3947,22 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     #[cfg(any(
         feature = "routing-namespace",
         feature = "multicast-declarations",
-        feature = "multicast-ingress-gate"
+        feature = "multicast-ingress-gate",
+        wz_hears_lists
     ))]
     let rows = unsafe { dispatcher.across_records() };
+    // What a whole message of a member shows of its keys is heard first, as a `Frame`'s records are.
+    #[cfg(wz_hears_lists)]
+    let lacks = core::cell::Cell::new(false);
+    #[cfg(wz_hears_lists)]
+    let look = |record: &crate::driver_loop::InPlaceRecord<'_, '_>| {
+        lacks.set(lacks.get() | rows.hear_shown(peer_idx, record));
+        true
+    };
+    #[cfg(wz_hears_lists)]
+    let awaits = reliable && rows.awaits_shown(peer_idx);
+    #[cfg(wz_hears_lists)]
+    let face = face.with_hears(awaits.then_some((&look as &crate::driver_loop::Look<'_>, &lacks)));
     // The member's declarations and namespace, and its aliases, ask of each record of the chain as
     // of a `Frame`'s.
     #[cfg(feature = "multicast-declarations")]
@@ -4540,9 +4546,9 @@ mod tests {
 
     /// Whether a member's numbers are read by the session's list follows what the last JOIN of the
     /// member said, and is said beside its tag, which stays the row's: the same list is read, whether the
-    /// session names its own keys by it or not, another is not, one that says none is by either session,
-    /// and one that was heard say nothing yet is not, the next member of its row among them. The CONTROL is the group with no list, whose tags carry no
-    /// mark. Turned red by a row that keeps what its last member said
+    /// session names its own keys by it or not, another is not, nor is one that says none in a life met
+    /// late where no form of the group vouches for it, and one that was heard say nothing yet is not, the next member of its row among them. The
+    /// CONTROL is the group with no list, whose tags carry no mark. Turned red by a row that keeps what its last member said
     /// (`PeerSlot::leave`), or by a member read before it said (`Said::Unheard`).
     #[cfg(all(feature = "group-key-form", feature = "alloc", wz_group_frames))]
     #[test]
@@ -4556,7 +4562,7 @@ mod tests {
             assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
             let row = d.peer_index_by_src(SRC_A).expect("A's row");
             let marked = |d: &MulticastDispatcher<2>| {
-                let sender = d.member_sender(row).expect("members kept apart");
+                let sender = d.member_sender(row, true).expect("members kept apart");
                 assert_eq!(sender_tag(sender), d.sender_at(row), "the row's own tag");
                 sender & HOLDS_NO_LIST != 0
             };
@@ -4565,14 +4571,14 @@ mod tests {
             let forms = GroupForms {
                 names,
                 vouched: names,
-                asks_keys: false,
             };
             d.set_key_list(Some(GroupList::new(ids.clone(), forms)));
             assert!(marked(&d), "it said nothing since the list came");
             for (told, reads) in [
                 (Some(digest), true),
                 (Some(digest ^ 1), false),
-                (None, true),
+                // Nothing it said since is known to be the first of its life: the form alone vouches.
+                (None, names),
                 (Some(digest), true),
             ] {
                 d.hear_list(SRC_A, told);
@@ -4593,6 +4599,129 @@ mod tests {
         }
     }
 
+    /// A member whose first message was lost is read by the session's list again once it ended an answer to
+    /// this session's own ask for the keys it numbers, whichever of the asks that are for them it ends,
+    /// and not by one that says a number of its own. What it said by a number meanwhile is owed still, by
+    /// the ask it answered so or by the one behind that. The CONTROLs are an ask for no keys, one whose
+    /// answer something was lost of, one made before the member was met, and another member's, which is not
+    /// taken. Turned red by any of them that settles the member (`PeerList::heard_whole`,
+    /// `MulticastDispatcher::takes_anothers`), or by an answer taken for the whole that names what was
+    /// dropped (`MulticastDispatcher::note_answered`).
+    #[cfg(wz_hears_lists)]
+    #[test]
+    fn a_member_doubted_by_a_loss_is_settled_by_an_answer_with_its_keys() {
+        use crate::peer_list::Evidence;
+        use crate::shared_key_ids::{GroupForms, GroupList, KeyIds};
+        use crate::wire_id::HOLDS_NO_LIST;
+        let ids = KeyIds::new([(1, "lab/listed")]).expect("a valid list");
+        let forms = GroupForms {
+            names: false,
+            vouched: false,
+        };
+        let reads_at = |d: &MulticastDispatcher<2>, row| {
+            d.member_sender(row, true).expect("members kept apart") & HOLDS_NO_LIST == 0
+        };
+        let reads = |d: &MulticastDispatcher<2>| reads_at(d, 0);
+        let loses = |d: &MulticastDispatcher<2>, src, sn| {
+            let heard = d.admit_member_head(src, frame_head(true, sn), 1);
+            assert!(matches!(heard.verdict(), Some(RxAdmit::Gap { .. })));
+        };
+        let doubted = || {
+            let mut d = running_with::<2>(MulticastConfig::new(5_000).scoping_members());
+            d.set_key_list(Some(GroupList::new(ids.clone(), forms)));
+            assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+            d.hear_list(SRC_A, None);
+            assert!(reads(&d) && !d.asks_keyexprs(), "CONTROL: nothing lost");
+            loses(&d, SRC_A, 1);
+            assert!(!reads(&d) && d.asks_keyexprs());
+            d
+        };
+        let d = doubted();
+        d.wants_ask();
+        assert!(!d.takes_anothers(100_000, true), "it may have begun before");
+        d.note_asked(false);
+        assert!(d.note_answered(0), "CONTROL: what it declares is whole");
+        assert!(!reads(&d) && d.asks_keyexprs(), "it was asked for no key");
+
+        let d = doubted();
+        d.note_asked(false);
+        d.note_keyexprs_asked(false);
+        loses(&d, SRC_A, 3);
+        assert!(!d.note_answered(0));
+        assert!(!reads(&d), "its answer may have begun with a key");
+        d.note_asked(false);
+        d.note_keyexprs_asked(false);
+        assert!(d.note_answered(0));
+        assert!(reads(&d) && !d.asks_keyexprs());
+
+        let d = doubted();
+        assert!(!d.asks_keys_ahead(), "nothing it named is owed");
+        d.note_dropped(0);
+        d.note_unread(0);
+        assert!(d.asks_returned() && d.asks_keys_ahead());
+        d.note_asked(false);
+        d.note_keyexprs_asked(false);
+        d.note_dropped(0);
+        assert!(!d.asks_returned(), "it is asked already");
+        assert!(!d.note_answered(0), "what it said by number was dropped");
+        assert!(reads(&d), "and is read from here on");
+        d.note_asked(false);
+        assert!(d.note_answered(0));
+
+        // One met late that nothing was lost of is asked for its keys alone first.
+        let mut d = running_with::<2>(MulticastConfig::new(5_000).scoping_members());
+        d.set_key_list(Some(GroupList::new(ids.clone(), forms)));
+        let late = JoinBaseline {
+            next_sn_reliable: 40,
+            ..sn0()
+        };
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, late, 0), JoinOutcome::Admitted);
+        d.hear_list(SRC_A, None);
+        d.note_dropped(0);
+        assert!(d.asks_keyexprs() && !d.asks_keys_ahead());
+        d.note_asked(false);
+        d.note_keyexprs_asked(false);
+        assert!(d.asks_keys_ahead(), "it is yet to answer");
+        assert!(!d.note_answered(0), "what it said by number was dropped");
+        assert!(!d.asks_keyexprs() && !d.asks_keys_ahead());
+
+        let d = doubted();
+        d.note_dropped(0);
+        d.note_asked(false);
+        d.note_keyexprs_asked(true);
+        assert!(d.asked_keys_ahead() && !reads(&d));
+        assert!(d.note_keys_told(0) && reads(&d), "by the ask ahead");
+        assert!(!d.note_keys_told(0), "once");
+        assert!(d.note_answered(0), "the ask behind it says the rest");
+
+        let d = doubted();
+        d.note_asked(false);
+        d.note_keyexprs_asked(true);
+        assert!(d.note_answered(0));
+        assert!(!reads(&d), "the ask behind it names no key");
+
+        let mut d = doubted();
+        d.note_asked(false);
+        d.note_keyexprs_asked(true);
+        let met = d.ingest_join(ZID_B, SRC_B, sn0(), 0);
+        assert_eq!(met, JoinOutcome::Admitted);
+        d.hear_list(SRC_B, None);
+        loses(&d, SRC_B, 1);
+        assert!(
+            !d.note_keys_told(1) && !reads_at(&d, 1),
+            "met since the ask"
+        );
+        assert!(d.note_keys_told(0) && reads(&d), "CONTROL");
+
+        let d = doubted();
+        d.note_asked(false);
+        d.note_keyexprs_asked(false);
+        let row = d.peers.get(0).expect("its row");
+        row.list.hears(Evidence::Declared);
+        assert!(d.note_answered(0), "it says what it declares");
+        assert!(!reads(&d) && !d.asks_keyexprs(), "for its life");
+    }
+
     /// A member the deployment states to hold the session's list is held to and read by it from its first
     /// JOIN on, whether or not the session names the group's keys by it, and again in a row it takes
     /// later; one of a list of its own is neither. The CONTROL is the member beside it, of which
@@ -4610,7 +4739,6 @@ mod tests {
             let forms = GroupForms {
                 names,
                 vouched: false,
-                asks_keys: false,
             };
             d.set_key_list(Some(
                 GroupList::new(ids.clone(), forms).held_by(holders.clone()),
@@ -9630,7 +9758,7 @@ mod tests {
         d.ingest_join(ZID_B, SRC_B, sn0(), 0);
         let tag = |d: &MulticastDispatcher<2>, src| {
             d.peer_index_by_src(src)
-                .and_then(|row| d.member_sender(row))
+                .and_then(|row| d.member_sender(row, true))
         };
         let (first, second) = (tag(&d, SRC_A), tag(&d, SRC_B));
         assert!(first.is_some_and(|tag| tag != 0), "0 is no member's tag");

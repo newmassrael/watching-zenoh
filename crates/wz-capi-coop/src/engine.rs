@@ -16152,8 +16152,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let (asked, left) = push.together(|| {
             let first = tables_mut(app).take_entity_id()?;
             let mut nth = first;
-            // The asks for tokens have the two ids before the ask's own, taken here too, and all are of
-            // one four: the count of a session's asks goes from its last on to its first behind the last
+            // The asks for tokens have the two ids before the ask's own, and the one for keys the one ahead
+            // of those, taken here too, and all are of one four: the count of a session's asks goes from its last on to its first behind the last
             // of one (`multicast_dispatch::group_ask_id`).
             while !group::counts_ask(nth, tokens) || tokens && nth.wrapping_sub(first) < 2 {
                 nth = tables_mut(app).take_entity_id()?;
@@ -16174,6 +16174,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 tokens,
                 key,
             };
+            // Whether those that stand were asked for, by this session's hearing or beside the keys.
             #[cfg(feature = "liveliness")]
             let mut told = None;
             #[cfg(feature = "liveliness")]
@@ -16185,7 +16186,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                     let id = tables_mut(app).take_entity_id()?;
                     if let Some((_, key)) = next_verbatim(tables(app), group.nth(), from) {
                         // Whether it left is the whole's to say (`GroupTx::together`).
-                        verbatim &= group.ask_tokens_held(push, (id, key), None);
+                        let beside = group::Beside::default();
+                        verbatim &= group.ask_tokens_held(push, (id, key), beside);
                     }
                     from = past;
                 }
@@ -16203,7 +16205,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 };
                 told = Some(own);
             }
-            if !group.ask_returned(push, id) {
+            #[cfg(feature = "liveliness")]
+            if ahead {
+                let keys = own(push.keys_ask(id), true, false, None);
+                group.answer_own(push, tables(app), &keys);
+            }
+            let keyexprs = group.declarations().declares_keyexprs() || (doubts && !ahead);
+            if !group.ask_returned(push, id, keyexprs) {
                 return None;
             }
             // Behind the last ask: a member takes them for its own as it reads that one, and reads the
