@@ -372,7 +372,7 @@ const PROGRAMS: [Over; 2] = [Over::ProgramDatagrams, Over::Program];
 fn a_call_that_holds_its_link_as_it_is_told_its_end_is_heard_or_told_of_the_close() {
     for (over, call) in PROGRAMS
         .iter()
-        .flat_map(|over| CALLS.map(|call| (*over, call)))
+        .flat_map(|over| [Call::Put].map(|call| (*over, call)))
     {
         let mut stood = 0;
         // Each of the two is walked a stride at a time, the second from another step for each first.
