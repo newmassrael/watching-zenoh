@@ -1269,6 +1269,17 @@ mod row_guard {
             written
         }
 
+        /// The join is let go of with no end written, by the holder of the session's lock, who holds
+        /// the read slot too: whether it ran until here.
+        #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
+        pub(super) fn give_up(&self, _: Hold<'_>) -> bool {
+            let ran = !self.came();
+            if ran {
+                self.0.store(OVER, Ordering::Relaxed);
+            }
+            ran
+        }
+
         /// The join is let go of: over where its session left no end to read.
         pub(super) fn let_go(&self, _: ReadSlot<'_>) {
             if !self.came() {
@@ -2905,10 +2916,15 @@ impl<
     }
 
     /// Count one message for the group that the session dropped before it reached the group's send
-    /// part, among those the group's link told it it dropped.
-    #[cfg(all(feature = "link-facts", any(wz_behind_waiters, wz_face_writes)))]
-    pub(super) fn count_dropped(&self) {
-        self.cells().count_told_drop();
+    /// part, among those the group's link told it it dropped: whether the join holds a link still, as
+    /// what one let go of had lost was read already (`EngineState::read_group_end`).
+    #[cfg(feature = "link-facts")]
+    pub(super) fn count_dropped(&self) -> bool {
+        let stands = self.link.borrow().is_some();
+        if stands {
+            self.cells().count_told_drop();
+        }
+        stands
     }
 
     /// What the group's join counted (`transport-stats`): what its link sent and dropped, the
@@ -3242,6 +3258,13 @@ impl<
     /// members it held go with it.
     pub(super) fn take_end(&self) -> bool {
         self.cells().end.take(self.held())
+    }
+
+    /// The join is let go of by a look, which holds the row's read slot: whether it is one whose end
+    /// none read, so what it counted is the session's to keep yet (`EngineState::retire_join`).
+    #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
+    pub(super) fn give_up(&self) -> bool {
+        self.cells().end.give_up(self.held())
     }
 
     /// The group's address and the port its socket was bound on, where its stack named them.
@@ -4459,8 +4482,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// otherwise, as a group whose session tells it its entities, or less, is. Written from its
     /// parts by the session core's publication writer, as a link's is, framed with the sequence
     /// number of its channel and written by this call.
-    /// A group whose first JOIN did not leave yet, or whose session ended, is sent nothing: one joined
-    /// again answers as its row does (`Session::lost_group`). A group whose link was lost, before the put
+    /// A group whose first JOIN did not leave yet, or whose session ended, is sent nothing
+    /// (`GroupsSent::MISSED`): one joined again answers as its row does (`Session::lost_group`). A group whose link was lost, before the put
     /// or by its send, answers so (`FanoutError::LinkLost`) in a session that tells of a write its
     /// link failed (`SessionLinkActions::fails_unsent`), as zenoh-pico's put answers a send its
     /// link failed (`vendor/zenoh-pico/src/transport/common/tx.c` @
@@ -4493,12 +4516,16 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             };
             sent.map(row)
         } else {
-            Some(GroupsSent::NONE)
+            Some(GroupsSent::MISSED)
         };
         // Read once behind the send, which answers for the loss before it and by it alike.
         if lost::<C, K>(&self.actions) {
             if !self.actions.fails_unsent() {
-                return Some(GroupsSent::NONE);
+                // One the link was offered was counted as it met the loss.
+                return Some(match sent {
+                    Some(sent) if !sent.is_missed() => GroupsSent::NONE,
+                    _ => GroupsSent::MISSED,
+                });
             }
             // A send that met the loss was noted by what its stack said.
             #[cfg(feature = "call-cause")]
@@ -4753,7 +4780,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 
     /// The get that asked under the name `sender` asks this group no more, its own time over: a chain
     /// the group's link keeps for it is no one's.
-    #[cfg(all(wz_request_waits, wz_owes_answers))]
+    #[cfg(wz_request_waits)]
     #[cold]
     pub(super) fn asks_no_more(&self, sender: u64) {
         self.actions.give_chain(&|kept| kept == sender, 0);

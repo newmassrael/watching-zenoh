@@ -1562,12 +1562,27 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     pub fn way_number(&self) -> Option<u32> {
         #[cfg(feature = "rx-push")]
         if let Some(crate::network_message::Publication::Push(push)) = self.push_read() {
-            let entries = crate::ext_view::walked(push.view.extensions.as_option());
-            let number =
-                crate::ext_nodeid::read_z64_of(entries, crate::way_number::WAY_NUMBER_EXT_HEADER)?;
-            return u32::try_from(number).ok();
+            // Most have no chain to walk for one.
+            push.view.extensions.as_option()?;
+            return Self::number_in_chain(push);
         }
         None
+    }
+
+    /// [`Self::way_number`] of a Push with extensions.
+    // Out of line: the walk of the chain would lie in the frame its asker calls the subscribers under.
+    #[cfg(all(
+        feature = "group-link-once",
+        feature = "storage-profile",
+        feature = "rx-push",
+        any(feature = "pubsub-put", feature = "pubsub-delete")
+    ))]
+    #[inline(never)]
+    fn number_in_chain(push: &crate::network_message::PushRead<'_>) -> Option<u32> {
+        let entries = crate::ext_view::walked(push.view.extensions.as_option());
+        let number =
+            crate::ext_nodeid::read_z64_of(entries, crate::way_number::WAY_NUMBER_EXT_HEADER)?;
+        u32::try_from(number).ok()
     }
 
     /// The Request, as its view: its keyexpr and body ranges of the frame, and its extension chains as
@@ -2239,6 +2254,24 @@ pub trait EventSink {
     ))]
     fn kept_request(&mut self, record: InPlaceRecord<'_, '_>) {
         self.record(record);
+    }
+
+    /// The record left in this host's place ([`Self::ask_place`]), lent where it lies, a Request its
+    /// reader kept ([`Self::kept_request`]) where `kept`: a host that calls its program under the hand
+    /// takes it so, with no copy of it under the callback. Defaults to the record's hand of a copy.
+    fn record_left(&mut self, record: &InPlaceRecord<'_, '_>, kept: bool) {
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            feature = "rx-request",
+            feature = "session-unicast",
+            feature = "storage-profile"
+        ))]
+        if kept {
+            return self.kept_request(*record);
+        }
+        let _ = kept;
+        self.record(*record);
     }
 
     /// One inbound `Fragment`, staged into its chain where its unit lies. Defaults to the event
@@ -2983,22 +3016,13 @@ impl AskPlace {
     pub fn hand_request<S: EventSink + ?Sized>(&mut self, sink: &mut S) {
         #[cfg(wz_asked_requests)]
         if self.left {
-            // SAFETY: a record lies in the room, which this place alone reaches.
-            let left = unsafe { (*self.room.as_ptr()).left.assume_init_ref() };
+            // SAFETY: a record lies in the room, and nothing of it is read past its let-go below.
+            let left = unsafe { self.lying() };
+            let kept = matches!(left.ask, Asked::Kept(_)) && sink.keeps_requests();
             // The record is of that kind alone, so the host's hand of it asks no kind.
             if let Asked::Request(ask) | Asked::Kept(ask) = &left.ask {
-                let record = InPlaceRecord {
-                    record: RecordView::Asked(ask, left.record.request_read()),
-                    ..left.record
-                };
-                #[cfg(feature = "session-unicast")]
-                if sink.keeps_requests() && matches!(left.ask, Asked::Kept(_)) {
-                    sink.kept_request(record);
-                } else {
-                    sink.record(record);
-                }
-                #[cfg(not(feature = "session-unicast"))]
-                sink.record(record);
+                left.record.record = RecordView::Asked(ask, left.record.request_read());
+                sink.record_left(&left.record, kept);
                 self.let_go();
             }
         }
@@ -3011,8 +3035,8 @@ impl AskPlace {
     pub fn hand_answer<S: EventSink + ?Sized>(&mut self, sink: &mut S) {
         #[cfg(wz_asked_replies)]
         if self.left {
-            // SAFETY: a record lies in the room, which this place alone reaches.
-            let left = unsafe { (*self.room.as_ptr()).left.assume_init_ref() };
+            // SAFETY: a record lies in the room, and nothing of it is read past its let-go below.
+            let left = unsafe { self.lying() };
             let said = match &left.ask {
                 Asked::Request(_) | Asked::Kept(_) => return,
                 Asked::Reply(ask) => Some(RecordView::Replied(Ok(ask))),
@@ -3024,16 +3048,31 @@ impl AskPlace {
                     .response_read()
                     .map(|view| RecordView::Replied(Err(view))),
             };
-            if let Some(record) = said {
-                sink.record(InPlaceRecord {
-                    record,
-                    ..left.record
-                });
+            if let Some(said) = said {
+                left.record.record = said;
+                sink.record_left(&left.record, false);
             }
             self.let_go();
         }
         #[cfg(not(wz_asked_replies))]
         let _ = sink;
+    }
+
+    /// The record that lies here, where it lies: handed so, it takes no room of the frame its hand
+    /// calls the program under.
+    ///
+    /// # Safety
+    ///
+    /// One lies here, and what is lent of it is read no more once it is let go of
+    /// ([`Self::let_go`]) or another is left.
+    #[cfg(wz_asked_requests)]
+    #[inline(always)]
+    unsafe fn lying<'a>(&self) -> &'a mut LeftAsk<'a, 'a> {
+        // SAFETY: the room holds a record by the caller, this place alone reaches it, and the
+        // lifetimes alone are changed, as where it was laid (`Self::lie`).
+        unsafe {
+            &mut *core::ptr::addr_of_mut!((*self.room.as_ptr()).left).cast::<LeftAsk<'a, 'a>>()
+        }
     }
 
     /// Let go of the record left here, if one was.
@@ -3663,6 +3702,10 @@ struct LentRecords<'w, 'f, F: ?Sized, K> {
     /// Whether the records handed so far have been ended ([`EventSink::end_records`]): behind a
     /// Request, until another record is taken.
     ended: bool,
+    /// Whether the frame carried an extension chain ([`LentWalk::has_ext`]), which one that held no
+    /// record is told with.
+    #[cfg(feature = "alloc")]
+    has_ext: bool,
     knows: K,
 }
 
@@ -3806,7 +3849,9 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
         self.lends = !over;
     }
 
-    #[inline(always)]
+    // Out of line: the record lies in this frame, under none of the callbacks of those handed.
+    #[cold]
+    #[inline(never)]
     fn keep_in_line(&mut self, wire: &[u8]) -> crate::network_message::InLine {
         // A record all the same, kept, left or handed behind this.
         self.dispatched = true;
@@ -4159,7 +4204,7 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
     let mut records = LentRecords::<F, K> {
-        on_event: &mut *on_event,
+        on_event,
         place: &walk.place,
         may_stop: walk.may_stop,
         lends: walk.lends,
@@ -4170,6 +4215,8 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
         asks,
         dispatched: false,
         ended: false,
+        #[cfg(feature = "alloc")]
+        has_ext: walk.has_ext,
         knows,
     };
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
@@ -4192,9 +4239,19 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
             None => None,
         },
     );
-    let (dispatched, ended) = (records.dispatched, records.ended);
+    // Read off what the walk carried: the walk and the host lie once under the callbacks.
+    let LentRecords {
+        on_event,
+        place,
+        lends,
+        dispatched,
+        ended,
+        #[cfg(feature = "alloc")]
+        has_ext,
+        ..
+    } = records;
     // Nothing was handed, so nothing is owed and no frame is told.
-    if !walk.lends {
+    if !lends {
         core::hint::cold_path();
         return walked;
     }
@@ -4205,9 +4262,9 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
     let walked = walked?;
     if !dispatched {
         tell_empty_frame(
-            &walk.place,
+            place,
             #[cfg(feature = "alloc")]
-            walk.has_ext,
+            has_ext,
             on_event,
         );
     }
@@ -7514,6 +7571,98 @@ mod kept_request_tests {
         ))
         .expect("the kept query is read");
         assert_eq!(host.handed, [(false, query.to_vec(), true)]);
+    }
+
+    /// A record left for its host is lent to it where it lies, in the room and in no frame of the hand,
+    /// a kept Request told as one and an answer as a Request is. Turned red by a hand of a copy
+    /// (`AskPlace::hand_request`, `AskPlace::hand_answer`), which would lie under the callback.
+    #[cfg(wz_asked_requests)]
+    #[test]
+    fn a_record_left_is_lent_where_it_lies() {
+        use crate::driver_loop::{AskPlace, AskRoom, InPlaceRecord};
+
+        struct Lent {
+            room: core::ops::Range<usize>,
+            place: Option<AskPlace>,
+            handed: Vec<(RecordKind, bool)>,
+        }
+
+        impl EventSink for Lent {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn record_left(&mut self, record: &InPlaceRecord<'_, '_>, kept: bool) {
+                let at = core::ptr::from_ref(record).addr();
+                assert!(self.room.contains(&at), "the record handed is a copy");
+                self.handed.push((record.kind(), kept));
+            }
+
+            fn takes_asks(&self) -> bool {
+                true
+            }
+
+            fn ask_place(&mut self) -> Option<&mut AskPlace> {
+                self.place.as_mut()
+            }
+
+            fn hand_asked(&mut self) {
+                if let Some(mut place) = self.place.take() {
+                    place.hand(self);
+                    self.place = Some(place);
+                }
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        let query = crate::request_build::laid_out::literal(5, "demo/sent");
+        let mut room = AskRoom::new();
+        let place = core::ptr::NonNull::from(&mut room);
+        let at = place.addr().get();
+        let mut host = Lent {
+            room: at..at.saturating_add(size_of::<AskRoom>()),
+            // SAFETY: `hand_asked` hands what is left whenever it is asked, and the room outlives the
+            // host and is reached by nothing else.
+            place: Some(unsafe { AskPlace::under_walk(place) }),
+            handed: Vec::new(),
+        };
+        host.walk_lent(&mut LentWalk::kept(
+            &query,
+            &"demo/resolved",
+            true,
+            Priority::Data,
+        ))
+        .expect("the kept query is read");
+        #[allow(unused_mut)]
+        let mut wire = query.to_vec();
+        #[cfg(wz_asked_replies)]
+        wire.extend_from_slice(
+            &crate::response_final_build::build_response_final(6, crate::sample::QosLevel::DEFAULT)
+                .try_as_borrowed()
+                .expect("a view")
+                .encode_to_vec(),
+        );
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+        let mut walk = LentWalk::new(
+            crate::ext_admit::ChainRules::PICO,
+            &wire,
+            true,
+            0,
+            Priority::Data,
+            false,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            &mut uncounted,
+        );
+        host.walk_lent(&mut walk).expect("the records are read");
+        assert_eq!(
+            host.handed,
+            [
+                (RecordKind::Request, true),
+                (RecordKind::Request, false),
+                #[cfg(wz_asked_replies)]
+                (RecordKind::ResponseFinal, false),
+            ]
+        );
     }
 
     /// A reply is handed once, its view let go of, and the end of a request's replies after it, to a

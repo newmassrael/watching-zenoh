@@ -1525,7 +1525,8 @@ pub unsafe extern "C" fn z_open(
     options: *const z_open_options_t,
 ) -> ZResult {
     guarded(|| {
-        let opened = match taken_config(zs, config) {
+        let _told = crate::ffi::HandsOn;
+        match taken_config(zs, config) {
             Ok(cfg) => open_of(
                 zs,
                 OpenOf::Session(cfg),
@@ -1536,11 +1537,7 @@ pub unsafe extern "C" fn z_open(
                 None,
             ),
             Err(code) => code,
-        };
-        // What the open told the library's log is handed on as it returns, on the caller's
-        // thread, which holds nothing of the session now.
-        wz_session_core::diag::flush();
-        opened
+        }
     })
 }
 
@@ -1643,13 +1640,10 @@ pub(crate) unsafe fn open_before_links(
     start_later: bool,
     before: &mut dyn BeforeLinks,
 ) -> ZResult {
-    let opened = match taken_config(zs, config) {
+    match taken_config(zs, config) {
         Ok(cfg) => open_of(zs, OpenOf::Session(cfg), options, start_later, Some(before)),
         Err(code) => code,
-    };
-    // As `z_open` hands on what its open told the library's log.
-    wz_session_core::diag::flush();
-    opened
+    }
 }
 
 /// The config [`z_open`] is moved, taken out of the caller's place, or the code `z_open` answers
@@ -1958,6 +1952,33 @@ fn judge_material(
         reading.tls = SessionTls::default();
     }
     Ok(())
+}
+
+/// The config of an open judged, what it runs on written at `place`: its last judgement
+/// ([`judge_material`]) and then what the opening reads of it ([`JudgedOpen::of`]). A frame of its
+/// own where the values lie in the open's room, so the open's deepest step runs over neither what
+/// was judged in nor a second [`JudgedOpen`].
+#[cfg_attr(wz_open_ahead, inline(never))]
+#[cfg_attr(not(wz_open_ahead), inline(always))]
+fn judge<'a, 't, 'r: 't, 'cfg>(
+    cfg: &'t ConfigState,
+    purpose: crate::open_purpose::OpenPurpose,
+    reading: &'t mut OpenReading<'r, 'cfg>,
+    place: ValuePlace<'a, JudgedOpen<'t, 'cfg>>,
+) -> Result<ValueWritten<'a, JudgedOpen<'t, 'cfg>>, ZResult> {
+    #[cfg(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    ))]
+    judge_material(cfg, purpose, reading)?;
+    #[cfg(not(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    )))]
+    let _ = purpose;
+    Ok(place.write(JudgedOpen::of(cfg, reading)?))
 }
 
 /// What the tables of a config state for its open, each admitted for the config's endpoints, its
@@ -4249,7 +4270,7 @@ mod listen_set_open_tests {
     fn listening(listens: &[&str]) -> ConfigState {
         let mut cfg = ConfigState::default();
         let values = listens.iter().map(|listen| (Z_CONFIG_LISTEN_KEY, *listen));
-        assert_eq!(cfg.entries.insert_each(values), Z_OK);
+        assert_eq!(cfg.entries.insert_each(&values), Z_OK);
         cfg
     }
 
@@ -8481,20 +8502,13 @@ unsafe fn place_in<'a>(
         purpose.admit_held(&held),
         crate::process_pool::OpenRefusal::code
     );
-    #[cfg(any(
-        feature = "tls-mbedtls",
-        feature = "transport-link-tls",
-        feature = "transport-link-quic"
-    ))]
     let mut reading = reading;
-    #[cfg(any(
-        feature = "tls-mbedtls",
-        feature = "transport-link-tls",
-        feature = "transport-link-quic"
-    ))]
-    judge_material(placed, purpose, &mut reading)?;
-    let judged =
-        ValuePlace::new(place_within(&mut room.judged)).write(JudgedOpen::of(placed, &reading)?);
+    let judged = judge(
+        placed,
+        purpose,
+        &mut reading,
+        ValuePlace::new(place_within(&mut room.judged)),
+    )?;
     let mut beside = ValuePlace::new(place_within(&mut room.beside)).write(OpenBeside::none());
     #[cfg(feature = "session-groups")]
     let mut listed = Vec::new();
@@ -10714,6 +10728,8 @@ unsafe fn closing_handle<'a>(
 #[inline(always)]
 unsafe fn close_by(zs: *mut z_loaned_session_t, close: impl FnOnce(&HeldDrive) -> bool) -> ZResult {
     guarded(|| {
+        // The ends of the session's links are among what a close tells.
+        let _told = crate::ffi::HandsOn;
         let handle = match closing_handle(zs) {
             Ok(handle) => handle,
             Err(code) => return code,
@@ -10726,9 +10742,6 @@ unsafe fn close_by(zs: *mut z_loaned_session_t, close: impl FnOnce(&HeldDrive) -
         // delivers nothing, and pico clears its listener maps in `z_close`.
         #[cfg(feature = "connectivity")]
         engine_ref(handle).close_face_watchers();
-        // What the close told the library's log, the ends of the session's links among it, is
-        // handed on as it returns, on the caller's thread.
-        wz_session_core::diag::flush();
         Z_OK
     })
 }

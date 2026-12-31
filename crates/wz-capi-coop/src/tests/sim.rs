@@ -2851,7 +2851,7 @@ pub(super) fn end_stream_beside(at: SocketAddr) {
     any(
         not(wz_in_place),
         not(feature = "threads"),
-        all(feature = "listen", feature = "query", feature = "queryable")
+        all(feature = "listen", feature = "query")
     )
 ))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2884,7 +2884,7 @@ pub(super) enum Leaves {
     any(
         not(wz_in_place),
         not(feature = "threads"),
-        all(feature = "listen", feature = "query", feature = "queryable")
+        all(feature = "listen", feature = "query")
     )
 ))]
 pub(super) fn leave_stream_beside(at: SocketAddr, leaves: Leaves) {
@@ -9576,28 +9576,48 @@ impl TeamSession {
         self.engine.clone()
     }
 
-    /// The one owner of the team, taken from the world for a thread of a search to turn
-    /// ([`TurnedOwner::turn`]): the world turns none until it is given back
+    /// The owner of the team made first, taken from the world for the test, or a thread of a search,
+    /// to turn ([`TurnedOwner::turn`]): the world does not turn it until it is given back
     /// ([`Self::give_owner_back`]).
-    #[cfg(all(
-        feature = "model",
-        feature = "push",
-        wz_face_places,
-        wz_runtime_link_owes
+    #[cfg(any(
+        all(
+            feature = "model",
+            feature = "push",
+            wz_face_places,
+            wz_runtime_link_owes
+        ),
+        all(
+            feature = "ticker",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "std"
+        )
     ))]
     pub(super) fn take_owner(&self) -> TurnedOwner {
         let mut owners = self.owners.borrow_mut();
-        assert_eq!(owners.len(), 1, "the team has one owner");
+        assert!(!owners.is_empty(), "the pool made the team's owners");
         owners.remove(0)
     }
 
     /// Give the world back the owner [`Self::take_owner`] took, which it turns from here only
     /// where the wait of its last turn would end.
-    #[cfg(all(
-        feature = "model",
-        feature = "push",
-        wz_face_places,
-        wz_runtime_link_owes
+    #[cfg(any(
+        all(
+            feature = "model",
+            feature = "push",
+            wz_face_places,
+            wz_runtime_link_owes
+        ),
+        all(
+            feature = "ticker",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "std"
+        )
     ))]
     pub(super) fn give_owner_back(&self, owner: TurnedOwner) {
         self.owners.borrow_mut().push(owner);
@@ -9605,12 +9625,22 @@ impl TeamSession {
 
     /// End the driven read the team is armed in, as a driver its executor drops does: the world
     /// turns the seat no more, and the owners hold their faces still.
-    #[cfg(all(
-        feature = "model",
-        feature = "push",
-        feature = "local-subscriber",
-        wz_face_places,
-        wz_runtime_link_owes
+    #[cfg(any(
+        all(
+            feature = "model",
+            feature = "push",
+            feature = "local-subscriber",
+            wz_face_places,
+            wz_runtime_link_owes
+        ),
+        all(
+            feature = "ticker",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "std"
+        )
     ))]
     pub(super) fn end_driver(&self) {
         self.engine.end_driven_reader(self.run);

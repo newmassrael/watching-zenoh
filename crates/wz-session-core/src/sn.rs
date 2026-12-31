@@ -1468,6 +1468,35 @@ mod tests {
         assert_eq!(every.channel(Priority::Background, true), 1 << 15);
     }
 
+    /// A frame numbered on any channel moves what a place numbered in all by one, over the wrap of a
+    /// channel's count and of the sum. Turned red by a sum that stands still, or by one that leaves a
+    /// conduit or a channel of it out.
+    #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+    #[test]
+    fn what_a_place_numbered_moves_with_every_channel() {
+        use crate::qos::Priority;
+        let mut every = PlaceSn::<[[Sn; 2]; Priority::NUM]>::new(0, 0x7F);
+        assert_eq!(every.numbered(), 0);
+        for (numbered, priority, reliable) in [
+            (1, Priority::Control, false),
+            (2, Priority::RealTime, true),
+            (3, Priority::Data, true),
+            (4, Priority::Data, false),
+            (5, Priority::Data, true),
+            (6, Priority::Background, false),
+        ] {
+            every.mint_on(priority, reliable, 0x7F);
+            assert_eq!(every.numbered(), numbered, "{priority:?}, {reliable}");
+        }
+
+        let mut one = ConduitSn::new(Sn::MAX, 0x7F);
+        assert_eq!(one.numbered(), Sn::MAX - 1, "the sum wraps");
+        one.mint_on(Priority::DEFAULT, false, 0x7F);
+        assert_eq!(one.numbered(), Sn::MAX, "a count wraps");
+        one.mint_on(Priority::DEFAULT, true, 0x7F);
+        assert_eq!(one.numbered(), 0, "both wrapped");
+    }
+
     /// A peer has as many channels as a place that sends on every conduit the build carries, and a
     /// place's ring is the one its sender stated last. Turned red by a count of channels that is not
     /// two a conduit, or by a ring that stays the one the place was made with.

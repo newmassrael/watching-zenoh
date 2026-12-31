@@ -49,6 +49,20 @@ pub(crate) fn aside(call: impl FnOnce() -> crate::result::ZResult) -> crate::res
     crate::call_cause::aside(|| boundary::aside(call))
 }
 
+/// Hands on what the library's log was told while an export ran, as it is dropped at the export's end,
+/// whichever way that is: the program waits for no later call to read why it was refused. Made as the
+/// first value of a body whose thread may be the only one that hands on, so all that the body holds of
+/// the library is let go of before it.
+#[must_use]
+pub(crate) struct HandsOn;
+
+impl Drop for HandsOn {
+    #[inline(always)]
+    fn drop(&mut self) {
+        wz_session_core::diag::flush();
+    }
+}
+
 /// A pico closure `{ context, call, drop }` adopted from the C side, generic
 /// over the plane's `call` signature.
 ///
@@ -472,6 +486,25 @@ impl InCallback {
             return unsafe { Self::call_inside_write(call, argument, context) };
         }
         let before = wz_session_core::write_failure::record_aside();
+        // SAFETY: the caller's.
+        unsafe { Self::call_before_record(call, argument, context, before) };
+    }
+
+    /// The call of [`Self::call_beside_failure`], and `before`, the thread's record, back after it.
+    ///
+    /// # Safety
+    /// [`Self::call`]'s.
+    // The last call of its caller, whose frame is gone by then: the record alone lies under the
+    // callback, not what was kept over the call that took it.
+    #[cfg(feature = "call-cause")]
+    #[cold]
+    #[inline(never)]
+    unsafe fn call_before_record(
+        call: wz_capi_port::CCall,
+        argument: *const core::ffi::c_void,
+        context: *mut core::ffi::c_void,
+        before: [usize; wz_session_core::write_failure::RECORD_WORDS],
+    ) {
         // SAFETY: the caller's, inside the mark.
         Self::mark(|| unsafe { Self::call_marked(call, argument, context) });
         wz_session_core::write_failure::record_back(before);
