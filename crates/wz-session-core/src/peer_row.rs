@@ -93,7 +93,7 @@ pub struct PeerCommon<W: WordCell = core::cell::Cell<u64>, N = ()> {
     /// remembers, where it stood and till when it is kept ([`Self::remember`]).
     heard_ms: W,
     /// The lease the peer is held to, in milliseconds: the one it stated, before the transport's
-    /// own cap ([`Self::lapsed`]); of one the row remembers, when that ran out ([`Self::remember`]).
+    /// own cap ([`Self::lapsed`]).
     lease_ms: W,
     /// The protocol patch level the peer's fragment chains are read under
     /// ([`crate::extpatch::negotiate_patch`]).
@@ -182,34 +182,17 @@ impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
     /// Hold the peer no more and remember it: one let go of while it may still stand, which its table
     /// knows by its id when it is met again, by `at`, what its table makes of the address it stood at,
     /// and by its gates, which stay where it was heard last. It is kept for [`KEPT_LEASES`] of its own
-    /// from then ([`Self::is_kept`]), and when its lease ran out stays known
-    /// ([`Self::had_lapsed`]). A table clears the row ([`Self::clear`]) before it admits
-    /// another peer to it.
+    /// from then ([`Self::is_kept`]). A table clears the row ([`Self::clear`]) before it admits another
+    /// peer to it.
     pub fn remember(&mut self, at: u32) {
         self.whatami = None;
         let lease_ms = self.lease_ms.load(Ordering::Relaxed);
         let heard_ms = self.heard_ms.load(Ordering::Relaxed);
         let until_ms = heard_ms.saturating_add(lease_ms.saturating_mul(KEPT_LEASES));
-        let lapse_ms = self.lapse_due_ms().unwrap_or(0);
-        let lapse_ms = lapse_ms.min(heard_ms.saturating_add(i32::MAX as u64));
         let word = until_ms.wrapping_shl(REMEMBERED_AT_BITS) | u64::from(at);
         self.heard_ms.store(word, Ordering::Relaxed);
-        let word = lapse_ms.wrapping_shl(REMEMBERED_AT_BITS);
-        self.lease_ms.store(word, Ordering::Relaxed);
+        self.lease_ms.store(0, Ordering::Relaxed);
         self.read_chains_at(crate::extpatch::NO_PATCH);
-    }
-
-    /// Whether the lease of the peer the row remembers had run out at `at_ms` ([`Self::lapse_due_ms`]),
-    /// a time within 24 days of that.
-    pub(crate) fn had_lapsed(&self, at_ms: u64) -> bool {
-        let lapse_ms = self.lease_ms.load(Ordering::Relaxed) >> REMEMBERED_AT_BITS;
-        let since_ms = (at_ms as u32).wrapping_sub(lapse_ms as u32);
-        self.zid.is_some() && since_ms <= u32::MAX >> 1
-    }
-
-    /// The millisecond the peer the row holds was last heard in.
-    pub(crate) fn heard_at_ms(&self) -> u64 {
-        self.heard_ms.load(Ordering::Relaxed)
     }
 
     /// A frame of the remembered peer, of head `head`, arrived and was not read: `numbers` of its
@@ -219,19 +202,17 @@ impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
     pub(crate) fn turn_away(&self, head: RxHead, numbers: u32) {
         let sn = crate::sn::from_wire(head.sn);
         if self.gates.admits(head.priority, head.reliable, sn) {
-            let held = self.turned_away();
-            let more = u64::from(numbers.min(u32::MAX.wrapping_sub(held)));
-            let word = self.lease_ms.load(Ordering::Relaxed);
-            self.lease_ms
-                .store(word.wrapping_add(more), Ordering::Relaxed);
+            let held = u64::from(self.turned_away());
+            let held = held.saturating_add(numbers.into());
+            self.lease_ms.store(held, Ordering::Relaxed);
         }
     }
 
     /// How many numbers of the remembered peer are known not to be lost though none was read
-    /// ([`Self::turn_away`]), kept below when its lease ran out ([`Self::remember`]).
+    /// ([`Self::turn_away`]), kept in the word of the lease, which such a row has none of.
     #[cfg(wz_group_counts_loss)]
     pub(crate) fn turned_away(&self) -> u32 {
-        self.lease_ms.load(Ordering::Relaxed) as u32
+        u32::try_from(self.lease_ms.load(Ordering::Relaxed)).unwrap_or(u32::MAX)
     }
 
     /// What [`Self::remember`] was told of the address of the peer the row remembers.
@@ -489,24 +470,6 @@ mod common_tests {
         }
     }
 
-    /// The end of a remembered peer's lease stays known, over the end of the bits it is held by too and
-    /// of a lease longer than they tell apart. Turned red by an end read of the clock's 0, or by one of
-    /// a lease not cut to them.
-    #[test]
-    fn a_remembered_peer_is_known_by_when_its_lease_ran_out() {
-        for heard_ms in [10, u64::from(u32::MAX) - 50] {
-            let mut peer = admitted(100, heard_ms);
-            let due_ms = peer.lapse_due_ms().expect("a peer stands");
-            peer.remember(7);
-            assert!(!peer.had_lapsed(due_ms - 1) && peer.had_lapsed(due_ms));
-            peer.clear();
-            assert!(!peer.had_lapsed(due_ms), "of nobody");
-        }
-        let mut peer = admitted(u64::MAX, 10);
-        peer.remember(7);
-        assert!(!peer.had_lapsed(1 << 30));
-    }
-
     /// The numbers a remembered peer's frames say were not lost are counted, those of a frame behind
     /// what was heard are not, and none moves the gates. Turned red by a count that takes every frame,
     /// or by one kept for the next peer remembered.
@@ -521,7 +484,6 @@ mod common_tests {
         peer.turn_away(head(true, 7), 1);
         peer.turn_away(head(true, 5), 1);
         assert_eq!(peer.turned_away(), 3);
-        assert!(!peer.had_lapsed(110) && peer.had_lapsed(111), "as it was");
         assert_eq!(peer.gates().last_reliable(), Some(from_wire(5)));
         peer.clear();
         assert_eq!(peer.turned_away(), 0);
