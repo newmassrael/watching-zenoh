@@ -1202,7 +1202,6 @@
 "feature wz-runtime-coop runtime" = "unclassified"
 "feature wz-runtime-coop scouting-static" = "unclassified"
 "feature wz-runtime-coop secure-stream" = "unclassified"
-"feature wz-runtime-coop sends-wait" = "unclassified"
 "feature wz-runtime-coop serial" = "unclassified"
 "feature wz-runtime-coop session-extqos" = "unclassified"
 "feature wz-runtime-coop session-slot" = "unclassified"
