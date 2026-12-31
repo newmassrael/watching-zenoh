@@ -250,6 +250,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         task.on.store(os::current_word(), Ordering::Release);
         let mut scratch = Vec::new();
         while let Some((meta, came, in_lane)) = self.next_dispatched(task, run, &mut scratch) {
+            #[cfg(test)]
+            self.takes.dispatched.fetch_add(1, Ordering::Relaxed);
             let sample = LaneSample::of(&scratch, &meta);
             let record = sample.record();
             if let Some(held) = self.live() {
