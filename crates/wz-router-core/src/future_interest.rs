@@ -722,7 +722,14 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// told nothing more of what no interest it still holds asks for: that is forgotten here and
     /// not retracted, and its withdrawal reaches the face no more, as upstream's peer hat forgets it
     /// (`zenoh/src/net/routing/hat/peer/interests.rs` @
-    /// `.remove_simple_resource_interest(msg.id);`). Upstream's record of the tokens it declared
+    /// `.remove_simple_resource_interest(msg.id);`).
+    ///
+    /// What an interest it still holds asks for stays, whenever that interest was asked. Upstream
+    /// counts for a declaration the interests that asked for it as it was told, and not one in later
+    /// declarations alone that came after (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
+    /// `fn maybe_propagate_subscriber(` returns at a declaration told already): it forgets the
+    /// declaration with the first interest, and the face, which still asks, is never told that it
+    /// went. Here the face is told. Upstream's record of the tokens it declared
     /// outlives the interest under either hat, so the end of an interest in tokens is
     /// `remove_interest` for both.
     pub fn end_interest(&mut self, keys: &mut KeyTree, face: FaceId, interest_id: u64) -> bool {
@@ -1618,6 +1625,28 @@ mod tests {
             let next = push(&mut s, &mut keys, "demo/a");
             assert_eq!(next, if peer { [3] } else { [1] }, "peer: {peer}");
         }
+    }
+
+    /// An interest that comes after a declaration was told, and asks for later ones alone, keeps it
+    /// once the interest it was told for ends: the face is told its withdrawal, and is not told the
+    /// declaration a second time. Turned red by an `end_interest` that reads only the interests a
+    /// declaration was told for.
+    #[test]
+    fn an_interest_asked_after_a_declaration_was_told_keeps_it() {
+        let mut keys = KeyTree::new(keys());
+        let mut s = FutureSubStore::new(&mut keys);
+        s.store_peer_hat_interest(&mut keys, face(1), 7, "demo/**".to_owned(), EACH);
+        let told = s.pushes_for_new(&mut keys, "demo/a", Some(face(9)), |_, _, _, _| ());
+        assert_eq!(told.len(), 1);
+        s.store_peer_hat_interest(&mut keys, face(1), 8, "demo/a".to_owned(), EACH);
+        assert!(s.end_interest(&mut keys, face(1), 7));
+        let again = s.pushes_for_new(&mut keys, "demo/a", Some(face(9)), |_, _, _, _| ());
+        assert_eq!(again, [], "it holds the declaration");
+        assert_eq!(
+            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| false),
+            [(face(1), "demo/a".to_owned(), 1_u64)]
+        );
+        s.assert_faces();
     }
 
     /// An aggregate interest asks for its own target alone, so what a peer hat's face was told of a
