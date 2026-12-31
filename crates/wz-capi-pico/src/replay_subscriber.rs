@@ -1381,6 +1381,8 @@ unsafe fn undeclared(
     let Some(released) = zeroed_bytes(options.held_cell) else {
         return Err(Z_ERR_SYSTEM_OUT_OF_MEMORY);
     };
+    let places = AskPlaces::new(options.slot_count).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+    let queries = OwnToken::new().ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     let mut room = Counted::<Shared>::try_room().ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     write_fields!(room.place().as_mut_ptr(), Shared {
         // The loan's words, copied as a C program copies the struct its header declares.
@@ -1394,6 +1396,9 @@ unsafe fn undeclared(
             over: false,
         }),
         losses: AtomicU32::new(0),
+        no_room: AtomicBool::new(false),
+        queries: queries,
+        places: places,
     } in_place {
         // The long values are taken where they lie: the closure would carry a copy of what it is given.
         state => |at: *mut ThreadsMutex<State>| {
@@ -1408,7 +1413,6 @@ unsafe fn undeclared(
                 released: released,
                 dropped: Dropped::default(),
                 joiner: joiner.take(),
-                next_request: 0,
             } in_place {});
         },
     });
@@ -1464,7 +1468,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
         let made = undeclared(
             this_, session, keyexpr, suffix, receiver, callback, options, &mut view,
         );
-        // Its place is taken before anything is declared, which nothing is refused after.
+        // Its place is taken before anything is declared.
         let mut handle = match made {
             Ok(handle) => handle,
             Err(code) => return code,

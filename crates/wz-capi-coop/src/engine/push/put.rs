@@ -4033,7 +4033,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(wz_send_waits, feature = "multicast-beside-unicast"))]
             None,
         );
-        (Some(Answer::Through(record.keyexpr)), sent.answer())
+        (
+            Some(Answer::Through(record.keyexpr)),
+            self.answer_of_groups(sent),
+        )
     }
 
     /// [`Self::put_on_faces`] of a put whose caller asked for a report of its sends, `asked`: kept

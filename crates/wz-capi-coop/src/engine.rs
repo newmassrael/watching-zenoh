@@ -28278,6 +28278,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             #[cfg(feature = "get-to-peer")]
                             let owed = owed
                                 && only.is_none_or(|node| rows.admit_answers_only_of(get, node));
+                            // Asked on a wider key where one datagram holds no ask that names its own,
+                            // so it is narrowed to that.
+                            #[cfg(feature = "liveliness-get")]
+                            let owed = owed && {
+                                let tx = place.as_mut().and_then(|place| place.tx());
+                                let whole =
+                                    request.is_some() || tx.is_none_or(|tx| tx.asks_whole(keyexpr));
+                                whole || rows.admit_answers_only_on(get, keyexpr)
+                            };
                             Some(owed)
                         });
                         if let Some(owed) = owed {
@@ -28303,9 +28312,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                         shm,
                                     ),
                                     #[cfg(feature = "liveliness-get")]
-                                    None => {
-                                        group.ask_tokens((tx, room), send.rid.get(), keyexpr, sent)
-                                    }
+                                    None => group.ask_tokens((tx, room), send.rid.get(), keyexpr),
                                     #[cfg(not(feature = "liveliness-get"))]
                                     None => group::GroupAsked::Unwritten,
                                 };
@@ -33172,7 +33179,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.leave_group_rows();
         // Out of this frame: what the session is released in lies under none of the waits and the
         // drops behind it.
-        if !self.release() {
+        #[cfg(feature = "threads")]
+        let mut ends = None;
+        if !self.release(
+            #[cfg(feature = "threads")]
+            &mut ends,
+        ) {
             #[cfg(feature = "threads")]
             if waits && !self.drops_here() {
                 self.close_again(
@@ -33185,9 +33197,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return;
         }
-        // From here on every other close waits for this one (`Self::close_again`).
-        #[cfg(feature = "threads")]
-        let ends = EndsForTheOthers(self);
         // On one thread a close after this one, one from a callback let go of below among them, has
         // no call to wait for, and what this one leaves is a read's, whose frame lies below it.
         #[cfg(not(feature = "threads"))]
@@ -33317,9 +33326,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The close's one hold of the session, which releases it: its links are told their end, no key
     /// is counted, no get and no job runs from here on. Whether this close released it, and not one
-    /// before.
+    /// before: from then on every other close waits for this one (`Self::close_again`), whose end, or
+    /// unwind, `ends` tells them.
     #[inline(never)]
-    fn release(&self) -> bool {
+    fn release<'s>(
+        &'s self,
+        #[cfg(feature = "threads")] ends: &mut Option<EndsForTheOthers<'s, L, C, Abi>>,
+    ) -> bool {
         // Each link's Close is one send more, made under the session's send lock as zenoh-pico's is
         // (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
         // `ret = _z_transport_tx_send_t_msg(&ztu->_common, &cm, NULL);`): a read the program makes
@@ -33331,6 +33344,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // close lets them go all the same, whoever said the session closed first.
         if core::mem::replace(&mut guard.0.engine.released, true) {
             return false;
+        }
+        #[cfg(feature = "threads")]
+        {
+            *ends = Some(EndsForTheOthers(self));
         }
         #[cfg(wz_reads_out_beside)]
         self.reading_out.set_open(false);
