@@ -228,8 +228,8 @@ acceptance of `Selected`:
 - its `FACE_REVISION` must be at most the face's `REVISION`, because a package written against a
   later face may rely on a meaning this one lacks.
 
-A refusal stops the build with a sentence naming both numbers. `wz-plugin-abi` holds a plugin to
-the same rule at `dlopen`.
+A refusal stops the build with a sentence naming both numbers. `wz-library-abi` holds a library
+a host loads to the same rule at `dlopen`.
 
 ## 7. The gate
 

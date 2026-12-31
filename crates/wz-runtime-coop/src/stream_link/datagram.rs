@@ -114,8 +114,8 @@ enum SendsTo {
 type BehindGate = LookGate<u8, 3>;
 
 /// What becomes of a datagram the socket has no room for.
-#[cfg(any(wz_sends_wait, feature = "keeps-rest"))]
-const NO_ROOM: LinkSendOutcome = LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
+#[cfg(any(wz_sends_wait, feature = "keeps-rest", feature = "fragment-pacing"))]
+pub(super) const NO_ROOM: LinkSendOutcome = LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
 
 /// The tick a datagram link waits for a datagram ([`SERVICE_WAIT_MS`]), as its idle wait. A
 /// build whose tick is naught does not compile, so the arm that takes the least tick is never met.

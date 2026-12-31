@@ -1146,16 +1146,31 @@ mod tests {
     /// Whether the chunks `a` relate to the chunks `b`, by the table of their prefixes: a row for each
     /// chunk of `a`, a cell for each of `b`. It keeps every way a `**` was read, where the walk keeps
     /// one place to go back to, and answers for keys of any depth under every setting of the switches.
+    /// For the inclusion, a `**` of `b` before a `*` whose run ends in a `**` is passed over: it may
+    /// stand for no chunk, and whatever it stands for is that `**`'s to take.
     fn relate_by_table(a: &[&str], b: &[&str], relation: u8, wild: [bool; 3]) -> bool {
         let [single, double, dsl] = wild;
         let a_star = |chunk: &str| double && chunk == "**";
         let b_star = |chunk: &str| double && relation != MATCHES && chunk == "**";
+        let runs_into_a_star = |from: &[&str]| {
+            single
+                && double
+                && relation != MATCHES
+                && relation != INTERSECTS
+                && from[0] == "*"
+                && from.iter().find(|chunk| **chunk != "*") == Some(&"**")
+        };
         let mut row = std::vec![false; b.len() + 1];
         row[0] = true;
         for (at, right) in b.iter().enumerate() {
             row[at + 1] = row[at] && relation == INTERSECTS && b_star(right);
         }
-        for left in a {
+        for (index, left) in a.iter().enumerate() {
+            if runs_into_a_star(&a[index..]) {
+                for (at, right) in b.iter().enumerate() {
+                    row[at + 1] |= row[at] && b_star(right);
+                }
+            }
             let mut next = std::vec::Vec::with_capacity(row.len());
             next.push(a_star(left) && row[0]);
             for (at, right) in b.iter().enumerate() {
@@ -1210,8 +1225,8 @@ mod tests {
     /// The walk answers each relation as the table of the prefixes does: for every pair of sequences of
     /// one to three chunks over every kind of chunk with every wildcard on, and for every pair of one or
     /// two chunks and of malformed and over-deep keys under every setting of the switches. Turned red
-    /// by a `**` on both sides that goes on in another place than the last chunks of both, and by an
-    /// empty chunk no reading passes.
+    /// by a `**` on both sides that goes on in another place than the last chunks of both, by an
+    /// empty chunk no reading passes, and by a `*/**` that covers `**` or not `**/a`.
     #[test]
     fn the_walk_answers_what_the_table_answers_under_every_switch() {
         let n = TABLE_ALPHABET.len();

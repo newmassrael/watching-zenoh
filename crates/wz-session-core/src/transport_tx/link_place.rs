@@ -100,6 +100,10 @@ impl<'r, 'a, R: SessionRuntime> LinkWire<'r, 'a, R> {
 impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
     const KEEPS_CHAINS: bool = !R::SENDS_END_IN_CALL;
 
+    fn loses_let_go(&self) -> bool {
+        self.route.group == super::RouteGroup::default()
+    }
+
     /// As the link the conduit routes to is asked (`TxRoute::links_wait`).
     #[cfg(wz_data_send)]
     fn waits_for_room(&self) -> bool {

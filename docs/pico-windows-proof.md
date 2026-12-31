@@ -186,7 +186,12 @@ the same commit. `manifest.json` there states the commit, the package's name and
 MSVC toolset and CMake, and the digest of every file, and a run refuses the directory where any differs
 (the package's where `--package <zip>` is given beside it). A program holds nothing of the host that
 built it: the adapter it names for `lo`, its ports and its groups it is told as it starts
-(`WZ_PICO_PLAY_ADDRESSES`, read by `crates/wz-capi-pico/tests/c/upstream/play_addresses.c`). `--list`
+(`WZ_PICO_PLAY_ADDRESSES`, read by `crates/wz-capi-pico/tests/c/upstream/play_addresses.c`). For another
+package whose headers and import library are the same, `--build-into <another empty dir> --from <that
+dir>` compiles nothing: it lays the same programs in beside the new package's DLL, after it has compared by
+their digests everything they were compiled of (`materials` in the manifest, which `--package <zip>
+--materials` prints alone), and refuses where any part differs. The manifest then names both the build
+that compiled the programs and the package they are played for. `--list`
 says of each scenario the most seconds its turn can take and the seconds it took in the run
 `scripts/lib/pico_upstream_seconds.json` names; `--record-seconds <log> --source <the run>` rewrites that
 record from the log of a run.

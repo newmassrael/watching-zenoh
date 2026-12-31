@@ -12,10 +12,14 @@
 //! two forbidden ones, `#` and `?`) and a letter, which is enough for every rule of the language to
 //! be reached by a short string.
 //!
+//! One answer is not upstream's: an inclusion that holds by zenoh's own definition and that its walk
+//! misses (`wz_family_differential::upstream_misses_inclusion`), which wz answers by the definition.
+//!
 //! Each case is written once, in a macro that expands it for the crate named, so both crates are run
 //! by the same source and the comparison is between two values of one shape.
 
 use rand::{rngs::StdRng, SeedableRng};
+use wz_family_differential::upstream_misses_inclusion;
 
 /// What a failed parse says, without the place it was raised at (the file and line of each crate):
 /// the message and the error number.
@@ -310,19 +314,58 @@ fn valid(alphabet: &[char], max_len: usize) -> Vec<String> {
         .collect()
 }
 
+/// Hold the relations of `a` and `b` equal in both crates, but for an inclusion upstream misses, which
+/// wz answers and upstream takes for an intersection. Returns whether the pair is such a one.
+#[track_caller]
+fn assert_related_alike(a: &str, b: &str) -> bool {
+    let (up, wz) = (c_up::relations(a, b), c_wz::relations(a, b));
+    if up == wz {
+        return false;
+    }
+    assert!(
+        upstream_misses_inclusion(a, b),
+        "`{a}` against `{b}`: upstream {up:?}, wz {wz:?}"
+    );
+    assert_eq!(
+        (up, wz),
+        ((true, false, 1), (true, true, 2)),
+        "`{a}` against `{b}`"
+    );
+    true
+}
+
+/// The judge of the one difference allowed takes the pairs of its class whose every key is covered,
+/// and no other: not a `**` that may stand for too few chunks, not a verbatim chunk, and not a pair
+/// upstream answers itself.
+#[test]
+fn an_inclusion_upstream_misses_is_told_by_the_keys_the_two_name() {
+    for (a, b, missed) in [
+        ("*/**", "**/a", true),
+        ("a/*/**/x", "a/**/b/x", true),
+        ("*/*/**", "**/a/**/b", true),
+        ("*/**", "**", false),
+        ("*/*/**", "**/a", false),
+        ("*/**", "**/@v", false),
+        ("a/*/**/x", "a/**/x", false),
+        ("*/**", "a/**", false),
+        ("**/a", "*/**", false),
+    ] {
+        assert_eq!(upstream_misses_inclusion(a, b), missed, "`{a}` over `{b}`");
+        assert_eq!(assert_related_alike(a, b), missed, "`{a}` over `{b}`");
+    }
+}
+
 #[test]
 fn both_crates_relate_every_pair_of_short_key_expressions_alike() {
     let all = valid(&['a', '/', '*', '$', '@'], 6);
     assert!(all.len() > 200, "only {} key expressions", all.len());
+    let mut missed = 0usize;
     for a in &all {
         for b in &all {
-            assert_eq!(
-                c_up::relations(a, b),
-                c_wz::relations(a, b),
-                "`{a}` against `{b}`"
-            );
+            missed += usize::from(assert_related_alike(a, b));
         }
     }
+    assert!(missed > 0, "no pair reached an inclusion upstream misses");
 }
 
 #[test]
@@ -344,11 +387,7 @@ fn both_crates_relate_generated_pairs_alike() {
         assert_eq!(c_up::parse(a), Ok(()), "upstream refuses `{a}`");
         assert_eq!(c_wz::parse(a), Ok(()), "wz refuses `{a}`");
         for b in pool.iter().chain(&upstream_pool) {
-            assert_eq!(
-                c_up::relations(a, b),
-                c_wz::relations(a, b),
-                "`{a}` against `{b}`"
-            );
+            assert_related_alike(a, b);
         }
     }
 }
@@ -393,7 +432,8 @@ fn the_generator_of_wz_makes_key_expressions_that_are_already_canon() {
 /// crate in every build and its storage manager calls through `zenoh::key_expr::keyexpr`: every key
 /// expression of a small alphabet, and a generator's longer ones, against every short prefix. The
 /// list of `strip_prefix` is compared in its order, since a caller matches on its slice, and every
-/// remainder either crate gives is a key expression upstream's parser accepts.
+/// remainder either crate gives is a key expression upstream's parser accepts. The list is free of a
+/// remainder another one includes, so wz's lacks the one upstream keeps where it misses the inclusion.
 #[test]
 fn both_crates_strip_every_short_prefix_alike() {
     let targets = valid(&['a', 'b', '/', '*', '$', '@'], 6);
@@ -408,6 +448,7 @@ fn both_crates_strip_every_short_prefix_alike() {
         .map(|k| k.to_string())
         .collect();
     let (mut several, mut stripped, mut refused, mut overflowed) = (0usize, 0usize, 0usize, 0usize);
+    let mut redundant = 0usize;
     for target in targets.iter().chain(&generated) {
         assert_eq!(
             c_up::nonwild_prefix(target),
@@ -416,11 +457,20 @@ fn both_crates_strip_every_short_prefix_alike() {
         );
         for prefix in &prefixes {
             let wz = c_wz::strip_prefix(target, prefix);
-            assert_eq!(
-                c_up::strip_prefix(target, prefix),
-                wz,
-                "`{target}` without `{prefix}`"
-            );
+            let up = c_up::strip_prefix(target, prefix);
+            let mut needed = up.clone();
+            needed.retain(|rest| !up.iter().any(|by| upstream_misses_inclusion(by, rest)));
+            if needed.len() == up.len() {
+                assert_eq!(up, wz, "`{target}` without `{prefix}`");
+            } else {
+                // A remainder taken out of a list moves its last one into the place, so the rest are
+                // compared as a set.
+                redundant += 1;
+                let mut given = wz.clone();
+                given.sort();
+                needed.sort();
+                assert_eq!(needed, given, "`{target}` without `{prefix}`");
+            }
             several += usize::from(wz.len() > 1);
             for rest in &wz {
                 assert_eq!(
@@ -458,6 +508,11 @@ fn both_crates_strip_every_short_prefix_alike() {
     assert!(
         several > 0 && stripped > 0 && refused > 0,
         "several {several}, stripped {stripped}, refused {refused}"
+    );
+    // Among the inputs is `**/b/aa/*/**` without `b/*`, of which upstream gives itself beside `*/**`.
+    assert!(
+        redundant > 0,
+        "no list held a remainder another one includes"
     );
     // The inputs reach upstream's overflow, so the case above is exercised and not assumed: the
     // target `**/a` without the namespace `a@` is among them.

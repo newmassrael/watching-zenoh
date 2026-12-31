@@ -1019,6 +1019,10 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/word.rs` | excluded: test | The words of the crate's own locks: `core`'s atomics re-exported in every build but the `model` feature's, whose wrappers tell the model checker (`model.rs`) of each access, a test build's alone; no logic of its own in a library a program links. |
 | `crates/wz-keyexpr-match/src/lib.rs` | S2, S6 | |
 | `crates/wz-keyexpr-match/src/tests/benches/mod.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-library-abi/src/lib.rs` | S10 | |
+| `crates/wz-library-abi/src/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-library-host/src/lib.rs` | S10 | |
+| `crates/wz-library-host/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-link-cause/src/lib.rs` | S9 | |
 | `crates/wz-link-lwip/src/datagram.rs` | S9 | |
 | `crates/wz-link-lwip/src/ethernet.rs` | S9 | |
@@ -1115,6 +1119,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-platform/src/sync.rs` | S7 | |
 | `crates/wz-platform/src/tls_material.rs` | S7 | |
 | `crates/wz-plugin-abi/src/lib.rs` | S10 | |
+| `crates/wz-plugin-abi/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-quic/src/conformance.rs` | excluded: test | The vectors of RFC 9001 appendix A as a check of whatever fills the crypto trait, compiled under `cfg(any(test, feature = "conformance"))` (`lib.rs:21`); the feature's only consumer is a dev-dependency (`wz-tls-mbedtls`'s tests). |
 | `crates/wz-quic/src/crypto.rs` | S9 | |
 | `crates/wz-quic/src/keys.rs` | S9 | |
@@ -2064,6 +2069,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-storage-host/src/replication/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-storage-host/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-storage-volumes/src/dynamic_volume.rs` | S5 | |
+| `crates/wz-storage-volumes/src/dynamic_volume/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-storage-volumes/src/lib.rs` | S5 | |
 | `crates/wz-storage-volumes/src/volume_build.rs` | S5 | |
 | `crates/wz-storage-volumes/src/volume_build/tests.rs` | excluded: test | Test-only file by its name. |
@@ -2113,6 +2119,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-tls-rustls/src/trust.rs` | S9 | |
 | `crates/wz-tls-rustls/src/verify.rs` | S9 | |
 | `crates/wz-volume-abi/src/lib.rs` | S10 | |
+| `crates/wz-volume-abi/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-workload/src/arrivals.rs` | S10 | |
 | `crates/wz-workload/src/lib.rs` | S10 | |
 | `crates/wz-workload/src/mutation.rs` | S10 | |
@@ -2374,6 +2381,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/info.rs` | S6 | |
 | `crates/wz-zenoh/src/api/key_expr.rs` | S6 | |
 | `crates/wz-zenoh/src/api/liveliness.rs` | S6 | |
+| `crates/wz-zenoh/src/api/library_plugin.rs` | S6 | |
 | `crates/wz-zenoh/src/api/loader.rs` | S6 | |
 | `crates/wz-zenoh/src/api/matching.rs` | S6 | |
 | `crates/wz-zenoh/src/api/mod.rs` | S6 | |

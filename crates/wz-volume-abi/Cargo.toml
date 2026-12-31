@@ -1,23 +1,16 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# wz-volume-abi — the §5.24 host<->VOLUME C ABI contract (R311y497).
+# wz-volume-abi -- the C ABI of a storage volume a host loads as a library: its table of calls and the
+# records that cross with it. The host (`wz-storage-volumes`, behind
+# `storage-mgr-dynamic-volume-loading`) and the volume (any library, built by anyone with any
+# compiler) each link it on their own.
 #
-# The storage-side twin of `wz-plugin-abi`, and a separate crate for the same
-# reason: it is the one thing both sides of a `dlopen` boundary must agree on, so
-# it can live in neither of them. The host (wz-runtime-tokio's loader, behind
-# `storage-mgr-dynamic-volume-loading`) and the volume (any `cdylib`, built by
-# anyone, at any time, with any compiler version) each link it INDEPENDENTLY.
+# The rules every loaded library shares are `wz-library-abi`'s. The plugin's table is not in this
+# crate: a plugin's author would link a storage's calls, and one major for both would refuse every
+# plugin when a volume's table changes.
 #
-# It is NOT merged into wz-plugin-abi even though the two are shaped alike. A
-# plugin is started and stopped; a volume creates stores that are put to, deleted
-# from, enumerated and dropped. Merging them would make every plugin author link
-# a storage vtable they never fill, and — worse — would tie the two ABI version
-# numbers together, so a storage-side field append would invalidate every
-# existing plugin `.so` for no reason. Two boundaries, two contracts.
-#
-# `no_std` + zero dependencies, everything `repr(C)`: Rust has no stable ABI and
-# this boundary is a real one. A volume can be written in C with no Rust at all.
+# `no_std`, and `wz-library-abi` its one dependency.
 
 [package]
 name = "wz-volume-abi"
@@ -28,10 +21,13 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 readme.workspace = true
-description = "Host<->volume C ABI contract for watching-zenoh dynamic storage volumes: entry symbol, vtable, stored-entry record, and the compatibility descriptor both sides link independently."
+description = "The C ABI of a storage volume a wz host loads as a library: its table of calls and the records that cross with it."
 
 [lib]
 path = "src/lib.rs"
+
+[dependencies]
+wz-library-abi = { path = "../wz-library-abi" }
 
 [dev-dependencies]
 wz-test-panics = { path = "../wz-test-panics" }
