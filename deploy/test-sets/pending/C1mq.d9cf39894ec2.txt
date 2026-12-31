@@ -1,7 +1,0 @@
-# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
-# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
-# Filed by the landing queue's test-sets action; a name leaves only by a row of
-# removed.toml.
-
-"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::link_cause::a_stream_closed_inside_a_frame_is_told_apart_from_one_closed_between_two" = ""
-"C1mq app-transport-doors :: wz-capi-pico|tests/it/main.rs|files::app_transport_doors::link_cause::a_stream_ended_over_what_its_peer_sent_is_told_as_that" = ""
