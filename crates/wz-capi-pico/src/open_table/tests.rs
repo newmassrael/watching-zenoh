@@ -11,9 +11,7 @@ use super::frame::{own_digest, Table, BOUND, HEAD_BYTES, NO_TABLE, REVISION};
 use super::revision_1;
 use super::values::zext_open_value_t;
 use crate::abi::{z_loaned_keyexpr_t, z_owned_config_t};
-use crate::config::{
-    ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_CONFIG_SESSION_ZID_KEY,
-};
+use crate::config::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_CONFIG_SESSION_ZID_KEY};
 use crate::config_policy::tests::Config;
 use crate::open_declared::tests::{counted_closure, subscriber};
 use crate::open_declared::{zext_open_options_t, ZEXT_DECLARE_SUBSCRIBER};
@@ -502,6 +500,7 @@ fn a_table_that_waits_for_a_transport_is_refused_without_one() {
 #[cfg(feature = "open-table-tool")]
 mod made {
     use super::*;
+    use crate::config::ConfigState;
     use crate::open_table::door::{
         zext_open_table_from_config, zext_open_table_to_text, ZEXT_OPEN_TABLE_ASKS_VALUES,
         ZEXT_OPEN_TABLE_BOUND,

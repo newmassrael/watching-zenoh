@@ -301,6 +301,17 @@ pub(crate) enum Cell<'t> {
     Long(u64),
     /// At a multiple of 4 from the table's front.
     Raw(&'t [u8]),
+    #[cfg_attr(
+        not(any(
+            feature = "entity-link-table",
+            feature = "link-settings",
+            feature = "open-table-tool"
+        )),
+        expect(
+            dead_code,
+            reason = "no part of this build is read for a row's own rows"
+        )
+    )]
     Rows(Rows<'t>),
 }
 

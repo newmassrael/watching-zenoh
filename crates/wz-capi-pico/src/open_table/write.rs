@@ -454,7 +454,6 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
 #[cfg(feature = "link-settings")]
 fn write_path(out: &mut Out, path: &wz_session_core::link_settings::LinkPath) {
     use super::state::path_task::{LEASE_APART, RECEIVE};
-    use wz_session_core::policy_binding::PolicyValue;
     let wz_session_core::link_settings::PathTasks {
         receive,
         lease_apart,
