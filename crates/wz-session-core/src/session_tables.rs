@@ -9590,13 +9590,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(feature = "storage-profile")]
         let held = self.held_lend();
         let entry = Self::get_entry(&mut self.pending_gets, lend, handle)?;
-        #[cfg(feature = "reply-loss-marks")]
-        let owed = *entry.get()?.owed();
+        Self::count_abandoned(entry.get()?, &mut self.abandoned, &[]);
         Self::retire_entry(
             entry,
-            #[cfg(feature = "reply-loss-marks")]
-            owed,
-            &mut self.abandoned,
             #[cfg(feature = "storage-profile")]
             self.held.lend(held, &self.keys),
             mark,
@@ -9615,26 +9611,32 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .into_entry(handle)
     }
 
+    /// The narrow id the get of `row` was asked under counted in `abandoned` for each link that owes
+    /// it a Final still, but for those it waited for the room of (`unasked`): until the get is
+    /// retired, in this hold, its row holds the id.
+    #[inline]
+    fn count_abandoned(
+        row: &PendingGet<F, P>,
+        abandoned: &mut abandoned::Abandoned,
+        unasked: &[u64],
+    ) {
+        if row.narrow() != 0 {
+            abandoned.count(Self::LINK_PLACES, row.narrow(), row.owed(), unasked);
+        }
+    }
+
     /// Retire the get of `entry`, `mark` run on its callback first, and let go of what its row
-    /// still holds back in `held` ([`Self::cancel_get`]). The narrow id it was asked under is counted
-    /// in `abandoned` for each link that owes it a Final still (`owed`, where a get may wait for the
-    /// room of a link it was not asked of): until here the row held it.
+    /// still holds back in `held` ([`Self::cancel_get`]). What its links may still answer is counted
+    /// before ([`Self::count_abandoned`]).
     // Compiled into the take that found the row (`Self::take_get`), which looks it up once.
     #[inline]
     fn retire_entry(
         mut entry: Entry<'_, kind::PendingGet, PendingGet<F, P>>,
-        #[cfg(feature = "reply-loss-marks")] owed: F::GetLegs,
-        abandoned: &mut abandoned::Abandoned,
         #[cfg(feature = "storage-profile")] mut held: crate::reply_hold::HeldView<'_, P>,
         mark: impl FnOnce(&ReplyCallback<F>),
     ) -> Option<Removal<PendingGet<F, P>>> {
         let row = entry.get()?;
         mark(&row.callback);
-        if row.narrow() != 0 {
-            #[cfg(not(feature = "reply-loss-marks"))]
-            let owed = row.owed;
-            abandoned.count(Self::LINK_PLACES, row.narrow(), &owed);
-        }
         // The row may stay pinned for a call that runs on; nothing reads its chain after this.
         #[cfg(feature = "storage-profile")]
         let mut chain = row.held.get();

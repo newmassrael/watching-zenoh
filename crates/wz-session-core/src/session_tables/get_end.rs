@@ -178,15 +178,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             row.give_fate(stop);
         }
         #[cfg(feature = "reply-loss-marks")]
-        let owed = {
+        let unasked = {
             use crate::get_legs::LegColumn;
-            let mut owed = *row.owed();
-            if row.waits_for_room() && owed.owes_one_of(ender.full_links()) {
+            if row.waits_for_room() && row.owed().owes_one_of(ender.full_links()) {
                 row.leave_unasked();
-                owed.take_links(ender.full_links());
+                ender.full_links()
+            } else {
+                &[]
             }
-            owed
         };
+        #[cfg(not(feature = "reply-loss-marks"))]
+        let unasked = &[];
+        Self::count_abandoned(row, &mut self.abandoned, unasked);
         let (end, short) = (row.fate(), row.short());
         let expose = row.shows_time();
         let told = end.cut_short() && ender.tells_cut();
@@ -203,9 +206,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // leaves the table, to be handed through and dropped once the session is let go.
         let callback = match Self::retire_entry(
             entry,
-            #[cfg(feature = "reply-loss-marks")]
-            owed,
-            &mut self.abandoned,
             #[cfg(feature = "storage-profile")]
             self.held.lend(held_lend, &self.keys),
             |callback| ender.mark(callback, end, short),
