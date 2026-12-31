@@ -828,16 +828,11 @@ fn refused_in_turn(world: &Arc<World>, node: &Node, between: impl Fn()) -> usize
     })
 }
 
-/// `run`, handed the options of a subscriber of two rows and pieces, whose storage goes after it.
+/// `run`, handed the options of a subscriber of two rows and pieces.
 fn with_options<R>(world: &World, run: impl FnOnce(&zext_replay_subscriber_options_t) -> R) -> R {
-    // SAFETY: zeroed blocks are the null ones, which the doors write.
-    let mut slots: Vec<zext_replay_publisher_slot_t> = vec![unsafe { core::mem::zeroed() }; 2];
-    let mut held = vec![0_u8; 68];
     run(&zext_replay_subscriber_options_t {
-        slots: slots.as_mut_ptr(),
-        slot_count: slots.len(),
-        held: held.as_mut_ptr(),
-        held_len: held.len(),
+        slot_count: 2,
+        held_count: 1,
         held_cell: 64,
         progress_ms: 3_000,
         round_ms: 9_000,
@@ -856,9 +851,12 @@ fn make(
     given: usize,
     meanwhile: impl FnOnce(),
 ) -> (ZResult, bool) {
-    // SAFETY: zeroed blocks are the null ones, which the doors write; the options' storage and the
-    // count stand past the subscriber, which is dropped here.
+    // SAFETY: zeroed blocks are the null ones, which the doors write; the storage and the count stand
+    // past the subscriber, which is dropped here.
     unsafe {
+        let mut len = 0;
+        assert_eq!(zext_replay_subscriber_storage_size(options, &mut len), Z_OK);
+        let storage = ProgramStorage::holding(len, 1);
         let mut key: z_view_keyexpr_t = core::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
         let mut receiver = judge();
@@ -871,8 +869,10 @@ fn make(
         );
         let mut subscriber = zext_owned_replay_subscriber_t::null_value();
         let answer = crate::test_heap::refused_at(given, || {
-            zext_replay_subscriber_new(
+            zext_replay_subscriber_new_in(
                 &mut subscriber,
+                storage.at(),
+                storage.bytes(),
                 z_session_loan(&**node),
                 z_view_keyexpr_loan(&key),
                 c"/ask".as_ptr(),
