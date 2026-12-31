@@ -27913,7 +27913,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                             && room == RoomAsk::Tries
                                         {
                                             if over {
-                                                #[cfg(wz_owes_answers)]
                                                 tx.asks_no_more(sender);
                                                 return asked;
                                             }
