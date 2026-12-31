@@ -510,8 +510,8 @@ mod searches {
                     if by_the_library {
                         listener.driven_by_the_library();
                     }
-                    let mut made = None;
                     let (own, stood) = scope(|threads| {
+                        let mut made = None;
                         holding(listener, || {
                             let own = threads.spawn(|| {
                                 if !close_stands {
