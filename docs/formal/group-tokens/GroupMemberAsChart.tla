@@ -143,10 +143,11 @@ Duty(r, name, what, tokens) ==
     CASE name = "Call_lines__unsure" -> [r EXCEPT !.sure = {}]
       [] name = "Call_doubt__life" ->
            [r EXCEPT !.sure = {}, !.former = r.lines, !.older = r.former, !.recent = {},
-                     !.kept = {}, !.late = FALSE, !.short = FALSE]
+                     !.kept = {}, !.late = FALSE, !.short = FALSE, !.leased = TRUE]
       [] name = "Call_doubt__life__again" ->
            [r EXCEPT !.sure = {}, !.former = r.lines, !.recent = {}, !.kept = {},
                      !.late = FALSE, !.short = FALSE]
+      [] name = "Call_lease__lines" -> [r EXCEPT !.leased = TRUE]
       [] name = "Call_keep__former" ->
            [r EXCEPT !.former = r.older, !.older = {}, !.late = FALSE, !.short = FALSE]
       [] name = "Call_end__life" ->
@@ -169,7 +170,8 @@ Duty(r, name, what, tokens) ==
       [] name = "Call_end__line" -> Ends(r, what)
       [] name = "Call_sweep__asked" ->
            [Less(r, r.asked) EXCEPT !.kept = @ \ r.asked, !.recent = @ \ r.asked]
-      [] name = "Call_sweep__former" -> [Less(r, r.former) EXCEPT !.former = {}, !.older = {}]
+      [] name = "Call_sweep__former" ->
+           [Less(r, r.former) EXCEPT !.former = {}, !.older = {}, !.leased = FALSE]
       [] name = "Call_drop__lines" -> [NoRow EXCEPT !.id = r.id]
       [] name \in {"Call_came", "Call_await__end", "Call_sweep__rest"} -> r
       [] name = "Call_went" -> [r EXCEPT !.told = {}]
@@ -210,9 +212,12 @@ After(k, event, what) ==
                                   !.adrift = m.data.adrift, !.proved = m.data.proved]]
 
 \* The row the other has, and the chart says which time the row waits for. How many asks went out
-\* since a whole answer is a history of the model's, and the lease of the former lines the engine's.
+\* since a whole answer is a history of the model's. Lines the other has end with a lease have one here;
+\* one that runs with no such line ends none.
 Comes(k, r) ==
-    [k.row EXCEPT !.since = r.since, !.leased = r.leased] = r /\ k.data.due = DueOf(r)
+    /\ [k.row EXCEPT !.since = r.since, !.leased = r.leased] = r
+    /\ r.leased /\ r.former # {} => k.row.leased
+    /\ k.data.due = DueOf(r)
 
 -----------------------------------------------------------------------------
 \* The engine's part: the events of each thing that befalls a row.
