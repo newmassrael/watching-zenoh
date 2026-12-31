@@ -72,6 +72,24 @@ pub struct PluginTable {
     >,
     /// Stops the plugin. Called once for each that started.
     pub stop: Option<unsafe extern "C" fn(plugin: Instance)>,
+    /// Says to `to` what the plugin states of itself, as `of` asks: `STATUS_REPORT`, `STATUS_PLUGINS`
+    /// or `STATUS_SPACE` of `wz-library-abi`. Each value is JSON. `query` is the key expression that is
+    /// asked, which spares a plugin what it does not name: the host leaves that out. `root` is the
+    /// key the plugin's part of the space hangs off. Each is not stated where `of` has no use for it.
+    ///
+    /// An answer other than `OK` says nothing, which is how a plugin answers an `of` it does not
+    /// know. The host leaves out a line that is not as `of` has it.
+    ///
+    /// None where the plugin states nothing of itself. The first shape ends before it.
+    pub status: Option<
+        unsafe extern "C" fn(
+            plugin: Instance,
+            of: u32,
+            query: Text,
+            root: Text,
+            to: Sink<Line>,
+        ) -> c_int,
+    >,
 }
 
 // SAFETY: `repr(C)`, every field a `Text` or an `Option` of a function pointer, and the first shape
@@ -127,7 +145,8 @@ const _: () = {
     assert!(offset_of!(PluginTable, long_version) == 4 * WORD);
     assert!(offset_of!(PluginTable, start) == 6 * WORD);
     assert!(offset_of!(PluginTable, stop) == 7 * WORD);
-    assert!(size_of::<PluginTable>() == 8 * WORD);
+    assert!(offset_of!(PluginTable, status) == 8 * WORD);
+    assert!(size_of::<PluginTable>() == 9 * WORD);
 };
 
 #[cfg(test)]

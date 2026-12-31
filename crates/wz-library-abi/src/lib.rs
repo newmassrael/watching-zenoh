@@ -165,6 +165,18 @@ pub const LOG_DEBUG: u32 = 4;
 /// Every step.
 pub const LOG_TRACE: u32 = 5;
 
+/// Asks a library's `status` for the report of the instance: one line, whose value is
+/// `{"level": "Info" | "Warning" | "Error", "messages": [..]}`, the messages left out where there are
+/// none.
+pub const STATUS_REPORT: u32 = 1;
+/// Asks a library's `status` for the plugins the instance runs: one line for each, under its id, whose
+/// value is its record: `name`, `id`, `version`, `long_version`, `path`, `state`
+/// (`"Declared"`, `"Loaded"` or `"Started"`) and `report`, as [`STATUS_REPORT`] has it.
+pub const STATUS_PLUGINS: u32 = 2;
+/// Asks a library's `status` for the instance's part of the host's admin space: one line for each key
+/// below the root, under the whole key, whose value is what the space answers there.
+pub const STATUS_SPACE: u32 = 3;
+
 /// What a host offers a library, handed to the call that begins an instance.
 ///
 /// It is never null, is that instance's own, and stands unchanged from that call until the call that

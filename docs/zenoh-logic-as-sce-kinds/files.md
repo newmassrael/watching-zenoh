@@ -2367,6 +2367,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/info.rs` | S6 | |
 | `crates/wz-zenoh/src/api/key_expr.rs` | S6 | |
 | `crates/wz-zenoh/src/api/liveliness.rs` | S6 | |
+| `crates/wz-zenoh/src/api/library_plugin.rs` | S6 | |
 | `crates/wz-zenoh/src/api/loader.rs` | S6 | |
 | `crates/wz-zenoh/src/api/matching.rs` | S6 | |
 | `crates/wz-zenoh/src/api/mod.rs` | S6 | |

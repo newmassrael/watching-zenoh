@@ -140,35 +140,54 @@ impl std::error::Error for Refused {}
 impl Refused {
     /// Makes a call that says to the sink it is handed why it refuses, and reads its answer.
     pub fn unless_ok(call: impl FnOnce(Sink<Line>) -> c_int) -> Result<(), Self> {
-        /// Adds one line to the reason.
-        unsafe extern "C" fn take(ctx: *mut c_void, said: *const Line) -> c_int {
-            // SAFETY: `ctx` is the reason below, which outlives the call and is reached through this
-            // pointer alone while it runs; the line is the library's, lent for this call, and says
-            // its size in its first field.
-            let (reason, value) = unsafe {
-                let line = read_sized(said, (&raw const (*said).size).read());
-                (&mut *ctx.cast::<String>(), line.value.bytes())
-            };
-            let Some(value) = value else { return OK };
-            if !reason.is_empty() {
-                reason.push_str("; ");
-            }
-            reason.push_str(&String::from_utf8_lossy(value));
-            OK
-        }
-        let mut reason = String::new();
-        let code = call(Sink {
-            ctx: ptr::from_mut(&mut reason).cast(),
-            say: take,
-        });
+        let (code, said) = said(call);
         if code == OK {
             return Ok(());
         }
-        if reason.is_empty() {
-            reason = format!("it gave no reason (code {code})");
-        }
+        let reasons: Vec<_> = said
+            .iter()
+            .filter_map(|line| line.value.as_deref().map(String::from_utf8_lossy))
+            .filter(|reason| !reason.is_empty())
+            .collect();
+        let reason = if reasons.is_empty() {
+            format!("it gave no reason (code {code})")
+        } else {
+            reasons.join("; ")
+        };
         Err(Self { reason })
     }
+}
+
+/// A line a library said, copied out of the call. A text it did not state is `None`, and one it did
+/// is not known to be UTF-8.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub key: Option<Vec<u8>>,
+    pub value: Option<Vec<u8>>,
+}
+
+/// Makes a call that says lines to the sink it is handed: its answer, and the lines in their order.
+pub fn said(call: impl FnOnce(Sink<Line>) -> c_int) -> (c_int, Vec<Said>) {
+    /// Keeps one line.
+    unsafe extern "C" fn take(ctx: *mut c_void, line: *const Line) -> c_int {
+        // SAFETY: `ctx` is the list below, which outlives the call and is reached through this
+        // pointer alone while it runs; the line is the library's, lent for this call, and says its
+        // size in its first field.
+        unsafe {
+            let line = read_sized(line, (&raw const (*line).size).read());
+            (*ctx.cast::<Vec<Said>>()).push(Said {
+                key: line.key.bytes().map(<[u8]>::to_vec),
+                value: line.value.bytes().map(<[u8]>::to_vec),
+            });
+        }
+        OK
+    }
+    let mut lines = Vec::new();
+    let code = call(Sink {
+        ctx: ptr::from_mut(&mut lines).cast(),
+        say: take,
+    });
+    (code, lines)
 }
 
 /// The call that begins an instance, as a table answers it.

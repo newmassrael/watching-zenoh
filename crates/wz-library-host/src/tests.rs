@@ -364,6 +364,29 @@ fn a_file_with_no_entry_is_told_by_its_path_and_symbol() {
         .starts_with("this program exports no `wz_kind_entry`: "));
 }
 
+/// Turned red by a text that was not stated kept as an empty one, or by bytes changed on the way.
+#[test]
+fn what_a_library_says_is_kept_as_it_said_it() {
+    let (code, lines) = said(|to| {
+        for (key, value) in [(Text::NONE, Text::lend("")), (Text::lend("k"), Text::NONE)] {
+            let line = Line {
+                size: size_of::<Line>() as u32,
+                key,
+                value,
+            };
+            // SAFETY: this call's sink, and a line that outlives the call.
+            assert_eq!(unsafe { (to.say)(to.ctx, &line) }, OK);
+        }
+        7
+    });
+    assert_eq!(code, 7);
+    let kept = |key: Option<&str>, value: Option<&str>| Said {
+        key: key.map(|key| key.as_bytes().to_vec()),
+        value: value.map(|value| value.as_bytes().to_vec()),
+    };
+    assert_eq!(lines, [kept(None, Some("")), kept(Some("k"), None)]);
+}
+
 /// Turned red by an answer that is not `OK` read as one.
 #[test]
 fn every_answer_but_ok_refuses() {

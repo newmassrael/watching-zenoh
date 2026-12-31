@@ -15,7 +15,8 @@
 //!
 //! What it does is what a test can see: it says to the host's log that it started and that it stopped,
 //! and appends the same to the file its document names as `journal`. It refuses a document that states
-//! `"refuse": true`, so a host's way with a plugin that will not start is one a test can take.
+//! `"refuse": true`, so a host's way with a plugin that will not start is one a test can take. Asked
+//! what it states of itself, it has a report, one plugin of its own and one key of the admin space.
 
 #[cfg(test)]
 use wz_test_panics as _;
@@ -26,6 +27,7 @@ use std::io::{self, Write as _};
 
 use wz_library_abi::{
     read_sized, Entry, HostTable, Instance, Line, Sink, Text, ERR, LOG_INFO, LOG_WARN, OK,
+    STATUS_PLUGINS, STATUS_REPORT, STATUS_SPACE,
 };
 use wz_plugin_abi::PluginTable;
 
@@ -35,6 +37,8 @@ struct Plugin {
     host: *const HostTable,
     /// The file its document names, open for as long as it runs.
     journal: Option<File>,
+    /// How many lines it wrote.
+    lines: u32,
 }
 
 impl Plugin {
@@ -46,6 +50,7 @@ impl Plugin {
     unsafe fn say(&mut self, level: u32, line: &str) {
         // SAFETY: the caller's contract.
         unsafe { tell(self.host, level, line) };
+        self.lines += 1;
         let written = self.journal.as_mut().map(|file| writeln!(file, "{line}"));
         if let Some(Err(e)) = written {
             // SAFETY: the caller's contract.
@@ -116,7 +121,11 @@ unsafe extern "C" fn start(
         // SAFETY: this call's sink.
         Err(e) => return unsafe { refuse(why, &format!("its journal does not open: {e}")) },
     };
-    let mut plugin = Plugin { host, journal };
+    let mut plugin = Plugin {
+        host,
+        journal,
+        lines: 0,
+    };
     if document.contains("\"refuse\":true") {
         // SAFETY: this call's table and sink.
         return unsafe {
@@ -139,12 +148,48 @@ unsafe extern "C" fn stop(plugin: Instance) {
     unsafe { plugin.say(LOG_INFO, "stopped") };
 }
 
+/// Says what the plugin states of itself. A question it does not know it answers with `ERR`.
+unsafe extern "C" fn status(
+    plugin: Instance,
+    of: u32,
+    _query: Text,
+    root: Text,
+    to: Sink<Line>,
+) -> c_int {
+    // SAFETY: `start` made it of a `Box`, it is not stopped, and no other call on it runs.
+    let plugin = unsafe { &*plugin.cast::<Plugin>() };
+    let (key, value) = match of {
+        STATUS_REPORT => {
+            let value = r#"{"level":"Info","messages":["an example"]}"#;
+            (String::new(), String::from(value))
+        }
+        STATUS_PLUGINS => {
+            let value = r#"{"name":"part","id":"part","long_version":null,"path":"__static_lib__","state":"Started","report":{"level":"Info"}}"#;
+            (String::from("part"), String::from(value))
+        }
+        STATUS_SPACE => {
+            // SAFETY: the host's text, of this call.
+            let root = unsafe { root.as_str() }.unwrap_or_default();
+            (format!("{root}/lines"), plugin.lines.to_string())
+        }
+        _ => return ERR,
+    };
+    let line = Line {
+        size: size_of::<Line>() as u32,
+        key: Text::lend(&key),
+        value: Text::lend(&value),
+    };
+    // SAFETY: the host's sink, of this call; the line outlives it.
+    unsafe { (to.say)(to.ctx, &line) }
+}
+
 static TABLE: PluginTable = PluginTable {
     name: Text::from_static("wz_example"),
     version: Text::from_static(env!("CARGO_PKG_VERSION")),
     long_version: Text::from_static(env!("WZ_PLUGIN_LONG_VERSION")),
     start: Some(start),
     stop: Some(stop),
+    status: Some(status),
 };
 
 static ENTRY: Entry<PluginTable> = Entry::new(&TABLE);

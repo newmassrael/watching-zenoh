@@ -57,18 +57,19 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::Arc,
 };
 
 use serde_json::Value;
 use wz_admin::adminspace::{AdminPlugin, AdminPluginState, NOT_LOADED_PLUGIN_PATH};
 use wz_library_abi::Text;
-use wz_library_host::{Opened, Running};
+use wz_library_host::Opened;
 use wz_open_plan::plugin_search_dirs::PLUGIN_LIBRARY_PREFIX;
 use wz_plugin_abi::{PluginTable, ENTRY_SYMBOL};
 use wz_storage::storage_plugin_config::STORAGE_MANAGER_PLUGIN;
 use zenoh_util::LibLoader;
 
-use crate::api::plugin_control::PluginReport;
+use crate::api::{library_plugin::LibraryPlugin, plugin_control::PluginReport};
 
 /// Whether the library was loaded from one of `paths`: the same file, however it is named.
 fn loaded_from_one_of(library: &Opened<PluginTable>, paths: &[String]) -> bool {
@@ -185,10 +186,10 @@ pub(crate) struct Failure {
 enum Slot {
     /// Named, with no library loaded for it: not found, refused, or not looked up.
     Declared { name: String, report: PluginReport },
-    /// A library loaded for it, with the instance of it that runs, which stops as it is dropped.
+    /// A library loaded for it, with the plugin that runs from it.
     Live {
         library: Opened<PluginTable>,
-        running: Option<Running<PluginTable>>,
+        running: Option<Arc<LibraryPlugin>>,
         report: PluginReport,
     },
 }
@@ -331,13 +332,13 @@ impl Libraries {
                 );
             }
         }
-        let started = library
-            .begin(&request.id, Some(&document.to_string()))
-            .map_err(|refused| {
+        let started = LibraryPlugin::start(library, &request.id, &document.to_string()).map_err(
+            |refused| {
                 report.add_error(refused.to_string());
                 format!("Plugin \"{}\" failed to start: {refused}", request.id)
-            })?;
-        *running = Some(started);
+            },
+        )?;
+        *running = Some(Arc::new(started));
         tracing::info!(
             "Successfully started plugin {} from {:?}",
             request.id,
@@ -402,7 +403,8 @@ impl Libraries {
             running, report, ..
         }) = self.slots.get_mut(id)
         {
-            if running.take().is_some() {
+            if let Some(plugin) = running.take() {
+                plugin.stop();
                 report.clear();
                 tracing::debug!("Plugin `{}` stopped", id);
             }
@@ -439,54 +441,46 @@ impl Libraries {
     /// The admin space's record of each plugin the section named, in key order: the library's
     /// path, versions and state for one loaded, and upstream's record of one not loaded, which
     /// states no version since no library yielded one. One that does not run states what kept it
-    /// from running.
-    pub(crate) fn records(&self) -> Vec<AdminPlugin> {
+    /// from running. One that does is beside its record, to be asked what it states of itself once
+    /// this value is let go of.
+    pub(crate) fn records(&self) -> Vec<(AdminPlugin, Option<Arc<LibraryPlugin>>)> {
         self.slots
             .iter()
             .map(|(id, slot)| match slot {
-                Slot::Declared { name, report } => AdminPlugin {
-                    id: id.clone(),
-                    name: name.clone(),
-                    version: None,
-                    long_version: None,
-                    path: String::from(NOT_LOADED_PLUGIN_PATH),
-                    state: AdminPluginState::Declared,
-                    report: serde_json::to_string(report).ok(),
-                    status_leaves: Vec::new(),
-                    subplugins: Vec::new(),
-                },
+                Slot::Declared { name, report } => {
+                    let record = AdminPlugin {
+                        path: String::from(NOT_LOADED_PLUGIN_PATH),
+                        report: serde_json::to_string(report).ok(),
+                        ..AdminPlugin::wz_static(id, name, None, AdminPluginState::Declared)
+                    };
+                    (record, None)
+                }
                 Slot::Live {
                     library,
                     running,
                     report,
-                } => AdminPlugin {
-                    id: id.clone(),
-                    name: stated(library, |table| table.name).unwrap_or_default(),
-                    version: stated(library, |table| table.version),
-                    long_version: stated(library, |table| table.long_version),
-                    path: library.path().display().to_string(),
-                    state: if running.is_some() {
-                        AdminPluginState::Started
-                    } else {
-                        AdminPluginState::Loaded
-                    },
-                    // The ABI carries no getter of a running plugin's report, of its own part of
-                    // the space or of its sub-plugins.
-                    report: if running.is_some() {
-                        None
-                    } else {
-                        serde_json::to_string(report).ok()
-                    },
-                    status_leaves: Vec::new(),
-                    subplugins: Vec::new(),
-                },
+                } => {
+                    let (state, report) = match running {
+                        Some(_) => (AdminPluginState::Started, None),
+                        None => (AdminPluginState::Loaded, serde_json::to_string(report).ok()),
+                    };
+                    let name = stated(library, |table| table.name).unwrap_or_default();
+                    let record = AdminPlugin {
+                        version: stated(library, |table| table.version),
+                        long_version: stated(library, |table| table.long_version),
+                        path: library.path().display().to_string(),
+                        report,
+                        ..AdminPlugin::wz_static(id, &name, None, state)
+                    };
+                    (record, running.clone())
+                }
             })
             .collect()
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
 
@@ -499,7 +493,7 @@ mod tests {
 
     /// The example plugin's library, the test fixture of that name. Nothing links it, so what it is
     /// built from is in no dep-info: its sources and its build script's are declared beside it.
-    fn example_plugin() -> PathBuf {
+    pub(in crate::api) fn example_plugin() -> PathBuf {
         wz_codegen_build::data_dir("crates/wz-plugin-example");
         wz_codegen_build::data_dir("crates/wz-plugin-abi");
         wz_codegen_build::data_dir("crates/wz-library-abi");
@@ -509,6 +503,14 @@ mod tests {
 
     fn none() -> BTreeSet<String> {
         BTreeSet::new()
+    }
+
+    fn records(libraries: &Libraries) -> Vec<AdminPlugin> {
+        libraries
+            .records()
+            .into_iter()
+            .map(|(record, _)| record)
+            .collect()
     }
 
     fn record<'a>(records: &'a [AdminPlugin], id: &str) -> &'a AdminPlugin {
@@ -644,7 +646,7 @@ mod tests {
             failures[0].message.contains("/nonexistent/wz-no-plugin.so"),
             "{failures:?}"
         );
-        let records = libraries.records();
+        let records = records(&libraries);
         let declared = record(&records, "absent");
         assert_eq!(declared.state, AdminPluginState::Declared);
         assert_eq!(declared.path, NOT_LOADED_PLUGIN_PATH);
@@ -667,7 +669,7 @@ mod tests {
             &none(),
         );
         assert!(failures.is_empty(), "{failures:?}");
-        let records = libraries.records();
+        let records = records(&libraries);
         let declared = record(&records, "wzwit");
         assert_eq!(declared.state, AdminPluginState::Declared);
         assert_eq!(told(declared), json!({ "level": "Info" }));
@@ -698,7 +700,7 @@ mod tests {
             "{failures:?}"
         );
         assert_eq!(
-            record(&libraries.records(), "wzwit").state,
+            record(&records(&libraries), "wzwit").state,
             AdminPluginState::Declared
         );
     }
@@ -718,7 +720,7 @@ mod tests {
             &application,
         );
         assert!(failures.is_empty(), "{failures:?}");
-        assert!(libraries.records().is_empty());
+        assert!(records(&libraries).is_empty());
     }
 
     /// Turned red by a plugin that does not start from the path its document names, a record that
@@ -735,7 +737,7 @@ mod tests {
         let mut libraries = Libraries::default();
         let failures = libraries.apply(&the_example(&so), &LibLoader::empty(), &none());
         assert!(failures.is_empty(), "{failures:?}");
-        let records = libraries.records();
+        let records = records(&libraries);
         let started = record(&records, "wz_example");
         assert_eq!(started.state, AdminPluginState::Started);
         assert_eq!(started.path, canonical(&so));
@@ -760,7 +762,7 @@ mod tests {
         let dropped = libraries.apply(&json!({}), &LibLoader::empty(), &none());
         assert!(dropped.is_empty(), "{dropped:?}");
         assert_eq!(
-            record(&libraries.records(), "wz_example").state,
+            record(&records(&libraries), "wz_example").state,
             AdminPluginState::Loaded
         );
         assert_eq!(libraries.running().count(), 0);
@@ -769,7 +771,7 @@ mod tests {
         let named = libraries.apply(&the_example(&so), &LibLoader::empty(), &none());
         assert!(named.is_empty(), "{named:?}");
         assert_eq!(
-            record(&libraries.records(), "wz_example").state,
+            record(&records(&libraries), "wz_example").state,
             AdminPluginState::Started
         );
     }
@@ -802,7 +804,7 @@ mod tests {
             "{failures:?}"
         );
         assert_eq!(
-            record(&libraries.records(), "wz_example").state,
+            record(&records(&libraries), "wz_example").state,
             AdminPluginState::Loaded
         );
         assert_eq!(libraries.running().count(), 0);
@@ -833,7 +835,7 @@ mod tests {
             &none(),
         );
         assert_eq!(refused.len(), 1, "{refused:?}");
-        let records = libraries.records();
+        let records = records(&libraries);
         let loaded = record(&records, "wz_example");
         assert_eq!(loaded.state, AdminPluginState::Loaded);
         assert_eq!(loaded.path, canonical(&so));
@@ -851,7 +853,7 @@ mod tests {
 
         let started = libraries.apply(&the_example(&so), &LibLoader::empty(), &none());
         assert!(started.is_empty(), "{started:?}");
-        let records = libraries.records();
+        let records = records(&libraries);
         assert_eq!(
             told(record(&records, "wz_example")),
             json!({ "level": "Info" })
@@ -859,7 +861,7 @@ mod tests {
 
         let stopped = libraries.apply(&json!({}), &LibLoader::empty(), &none());
         assert!(stopped.is_empty(), "{stopped:?}");
-        let records = libraries.records();
+        let records = records(&libraries);
         let loaded = record(&records, "wz_example");
         assert_eq!(loaded.state, AdminPluginState::Loaded);
         assert_eq!(told(loaded), json!({ "level": "Info" }));
@@ -887,7 +889,7 @@ mod tests {
             &none(),
         );
         assert!(failures.is_empty(), "{failures:?}");
-        let records = libraries.records();
+        let records = records(&libraries);
         let found = record(&records, "ex");
         assert_eq!(found.state, AdminPluginState::Started);
         assert!(
@@ -920,7 +922,7 @@ mod tests {
         let moved = json!({ "wz_example": { "__path__": "/nonexistent/b.so" } });
         let failures = libraries.apply(&moved, &LibLoader::empty(), &none());
         assert!(failures.is_empty(), "{failures:?}");
-        let records = libraries.records();
+        let records = records(&libraries);
         let restarted = record(&records, "wz_example");
         assert_eq!(restarted.state, AdminPluginState::Started);
         assert_eq!(restarted.path, canonical(&so));
