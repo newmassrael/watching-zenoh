@@ -158,6 +158,22 @@ record of that cites the ruling (DEFECT_RULING) and waits for no other word. The
 a program that states the value: a value no longer taken, a name that goes and every other change are
 the owner's to approve by themselves. The finding says which of the two it is and what to write.
 
+## Struct bases
+
+A program sizes a struct by its struct_size, and a door refuses one whose struct_size is short of the
+struct's base: the bytes the struct had when it took its size, or fewer where its text says so. A base
+that grew would refuse every program built before, and no header shows it, so each is a number written
+once in STRUCT_BASES, for a pointer of 64 bits and for one of 32, and no door derives it from the
+layout, which a new member moves.
+
+The table is held to what it says (base_findings). A row the base's table has keeps its numbers and
+its place in the table, unless a change that its approver approved (a meaning or a break) names the
+struct in backticks. A struct the baselines hold ends its base where a member begins, or at its end, and
+at the same member for both widths. Each struct with a struct_size that a function takes, or that such
+a struct points to, has a row; a closure's call hands its struct on and reads none of it, and a struct
+only a callback is given is sized by the library, so neither asks one. And each row is read by a source
+of the library, whose sources state no base another way.
+
 ## Approvers
 
 Who approved a change is said to every reader of the register, of the baselines and of the data a
@@ -313,6 +329,10 @@ For each family:
 6f. against the base's declaration, each policy, each value it takes and the value it is at
    where a program states none, and each profile and what it states, is as it was, or a record or a
    new revision says it is not (section Policies): policy_findings, profile_findings.
+
+6g. each row of the table of struct bases is as the base's table has it, or an approved change names its
+   struct; each ends at one member of the struct for both widths; each struct a program sizes has
+   one, which a door reads (section Struct bases): base_findings.
 
    The base's corrections are the first rows of the register's, as its revisions are;
    What a revision says reaches no package: a manual carries no revision history (owner,
@@ -565,6 +585,8 @@ class Family:
     # The directories of the headers of the libraries a package holds beside the family's that no
     # register numbers.
     unnumbered: tuple[Path, ...] = ()
+    # What the C name of each struct of the family that a program sizes begins with (section Struct bases).
+    sized: str = ""
     # The original whose ABI the family's library stands in for, where a program states a policy to it by
     # its name and the catalog declares the policies (section Policies), or None.
     policies_of: str | None = None
@@ -1203,7 +1225,7 @@ PICO = Family(
     headers=Path(ZEXT_INCLUDE),
     thread_sources=CRATES,
     beside=((Path("crates/wz-capi-pico/examples/c"), ".c"), (Path("crates/wz-capi-pico/examples/c"), ".h")),
-    baselines=BASELINES, policies_of="zenoh-pico")
+    baselines=BASELINES, sized="zext_", policies_of="zenoh-pico")
 CAPI_C = Family(
     name="capi-c", register=C_REGISTER, rows="symbol", head=C_HEAD, catalog=C_HEADER,
     read_catalog=catalog_capi_c, catalog_noun="function wz_capi_c.h declares", row_re=C_DOOR_RE,
@@ -1213,7 +1235,7 @@ CAPI_C = Family(
     headers=Path("crates/wz-capi-c/include"),
     thread_sources=CRATES,
     beside=((Path("crates/wz-capi-dissect/include"), ".h"),),
-    baselines=None,
+    baselines=None, sized="wz_capi_c_",
     unnumbered=(Path("crates/wz-capi-dissect/include"), Path("crates/wz-capi-replay/include")))
 FAMILIES = (PICO, CAPI_C)
 BY_NAME = {family.name: family for family in FAMILIES}
@@ -1335,6 +1357,14 @@ def documents_fs(root: Path, family: Family | None = None) -> list[str]:
               if path.is_file() and any(word in path.read_text(encoding="utf-8", errors="replace")
                                         for word in DEFINES_API)]
     return sorted({path.relative_to(root).as_posix() for path in found})
+
+
+def doors_fs(root: Path, family: Family) -> list[str]:
+    """The sources of 'family' that state or read the base of a struct (BASE_WORDS)."""
+    return sorted(path.relative_to(root).as_posix() for directory in family.token_dirs
+                  for path in (root / directory).rglob("*.rs")
+                  if path.is_file() and any(word in path.read_text(encoding="utf-8", errors="replace")
+                                            for word in BASE_WORDS))
 
 
 def _documents(family: Family) -> list[tuple[Path, str]]:
@@ -1531,6 +1561,130 @@ def policy_findings(base: dict[str, dict], now: dict[str, dict], said: list[str]
     return list(dict.fromkeys(out))
 
 
+STRUCT_BASES = Path("crates/wz-capi-port/src/struct_bases.rs")
+BASES_RE = re.compile(r"^struct_bases! \{\n(.*?)^\}", re.S | re.M)
+BASE_ROW = re.compile(r"(\w+): (\d+), (\d+);")
+#: What a source that states or reads a base holds one of.
+BASE_WORDS = ("sized_in!(", "sized_out!(", "struct_bases::", "SizedIn for", "SizedOut for")
+BASE_READ = re.compile(r"\bsized_(?:in|out)!\(unsafe (\w+)|\bstruct_bases::(\w+)")
+BASE_BY_HAND = re.compile(r"\bunsafe impl\b[^;{]*?\bSized(?:In|Out) for (\w+)")
+LAID_OUT = re.compile(r"struct <\w+> size=(\d+) \{(struct_size@0:.*)\}")
+MEMBER = re.compile(r"(\w+)@(\d+):")
+POINTED_TO = re.compile(r"@\d+:(?:const )?(?:struct <)?(\w+)>? \*(?=;|\Z)")
+HANDS_ON = re.compile(r"\w+_closure_\w+_call")
+
+
+@dataclass(frozen=True)
+class SizedDoors:
+    """What check 6g reads beside the tree's own table: the base's table, or None where the base has none or
+    is not judged, and the sources of each family that hold one of BASE_WORDS (doors_fs), by its name."""
+
+    base: str | None
+    sources: dict[str, list[str]]
+
+
+def struct_bases(text: str, where: str) -> dict[str, tuple[int, int]]:
+    """The rows of the table 'text': each struct's base for a pointer of 64 bits and for one of 32."""
+    block = BASES_RE.search(text)
+    if block is None:
+        raise Refusal(f"{where}: holds no struct_bases! table")
+    rows: dict[str, tuple[int, int]] = {}
+    for line in map(str.strip, block.group(1).splitlines()):
+        if not line or line.startswith("//"):
+            continue
+        row = BASE_ROW.fullmatch(line)
+        if row is None:
+            raise Refusal(f"{where}: {line!r} is no row: <struct>: <base at 64 bits>, <base at 32 bits>;")
+        if row.group(1) in rows:
+            raise Refusal(f"{where}: {row.group(1)} has two rows")
+        rows[row.group(1)] = (int(row.group(2)), int(row.group(3)))
+    return rows
+
+
+def sized_layouts(baselines: list[dict]) -> dict[str, dict[int, set[tuple[int, tuple[tuple[str, int], ...]]]]]:
+    """Each struct of 'baselines' that begins with struct_size: by the bytes of a size_t, the layouts it has
+    there, a size and the offset of each member."""
+    out: dict[str, dict[int, set]] = {}
+    for baseline in baselines:
+        types = baseline.get("types", {})
+        said = types.get("size_t", "")
+        while said.startswith("typedef "):
+            said = types.get(said.split(" = ", 1)[1], "")
+        word = re.search(r" size=(\d+)\Z", said)
+        for name, entry in types.items():
+            laid = LAID_OUT.fullmatch(entry)
+            if laid is None:
+                continue
+            if word is None:
+                raise Refusal(f"a baseline that lays out {name} says no size of size_t")
+            members = tuple((m.group(1), int(m.group(2))) for m in MEMBER.finditer(laid.group(2)))
+            out.setdefault(name.removeprefix("struct <").removesuffix(">"), {}).setdefault(
+                int(word.group(1)), set()).add((int(laid.group(1)), members))
+    return out
+
+
+def ends_at(base: int, size: int, members: tuple[tuple[str, int], ...], shared: set[str]) -> str | None:
+    """The first member of 'shared', the ones every width has, that a base of 'base' bytes leaves out, "" where
+    it leaves out none; None where it ends inside a member or holds none past struct_size's start."""
+    if base <= 0 or base not in {size, *(at for _, at in members)}:
+        return None
+    return next((name for name, at in members if at >= base and name in shared), "")
+
+
+def sized_by_programs(baselines: list[dict], layouts: dict) -> set[str]:
+    """The structs of 'layouts' a function of 'baselines' takes, and those they point to."""
+    asked = {name for baseline in baselines for door, said in baseline.get("functions", {}).items()
+             if not HANDS_ON.fullmatch(door) for name in C_NAME.findall(said) if name in layouts}
+    entries = {name: [baseline.get("types", {}).get(f"struct <{name}>", "") for baseline in baselines] for name in layouts}
+    left = list(asked)
+    while left:
+        for entry in entries[left.pop()]:
+            new = {name for name in POINTED_TO.findall(entry.rstrip("}")) if name in layouts} - asked
+            asked |= new
+            left += new
+    return asked
+
+
+def base_findings(family: Family, rows: dict[str, tuple[int, int]], was: dict[str, tuple[int, int]],
+                  baselines: list[dict], sources: dict[str, str], said: list[str]) -> list[str]:
+    """What the table of struct bases 'rows' says wrong of the structs of 'family' (check 6g): 'was' is the
+    base's table, 'sources' the family's doors by path, 'said' what each approved change tells a reader."""
+    out = []
+    mine = {name: row for name, row in rows.items() if name.startswith(family.sized)}
+    for name, old in was.items():
+        if not name.startswith(family.sized) or mine.get(name) == old or not untold(said, name):
+            continue
+        now = "has none now" if name not in mine else "is {}, {} now".format(*mine[name])
+        out.append(f"{STRUCT_BASES}: the base of {name} was {old[0]}, {old[1]} and {now}: a program built before is "
+                   f"sized by the old one, and no approved change (a meaning or a break) names `{name}`")
+    layouts = sized_layouts(baselines)
+    for name, row in mine.items():
+        widths = layouts.get(name, {})
+        shared = set.intersection(*({member for member, _ in members} for laid in widths.values() for _, members in laid)) \
+            if widths else set()
+        ends = set()
+        for base, word in zip(row, (8, 4)):
+            for size, members in widths.get(word, ()):
+                end = ends_at(base, size, members, shared)
+                if end is None:
+                    out.append(f"{STRUCT_BASES}: the base of {name} with a pointer of {word * 8} bits, {base}, is "
+                               f"where none of its members begins, nor its end, {size}")
+                else:
+                    ends.add(end)
+        if len(ends) > 1:
+            out.append(f"{STRUCT_BASES}: the two bases of {name} end before different members: "
+                       + ", ".join(end or "its end" for end in sorted(ends)))
+    for name in sorted(sized_by_programs(baselines, layouts) - set(mine)):
+        out.append(f"{STRUCT_BASES}: {name} is a struct a program sizes, and has no row")
+    read = {a or b for text in sources.values() for a, b in BASE_READ.findall(text)}
+    out += [f"{STRUCT_BASES}: no source of {family.name} reads the base of {name}: sized_in! or sized_out! states it"
+            for name in mine if name not in read]
+    out += [f"{path}: states the base of {name} by hand: sized_in! or sized_out! reads it from {STRUCT_BASES}"
+            for path, text in sorted(sources.items()) for name in BASE_BY_HAND.findall(text)
+            if name.startswith(family.sized)]
+    return out
+
+
 def approved_words(base: dict | None, register: dict, records: list[dict]) -> list[str]:
     """What each approved change this tree makes tells a reader: the summaries of 'records' that are a
     meaning's or a break's, and those of the revisions of 'register' the base's 'base' has not,
@@ -1578,12 +1732,12 @@ def corrected_register(root: Path, family: Family | None = None) -> dict:
 
 def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, str | None],
           documents: dict[str, list[str]], families: tuple[Family, ...] = FAMILIES,
-          declared: str | None = None) -> list[str]:
+          declared: str | None = None, sized: SizedDoors | None = None) -> list[str]:
     """The findings of a tree (section Check), read with 'read', whose pending records are 'names';
     'notes' are the files of each family that may hold a note of a revision (notes_fs), 'bases'
     the base's register of each family and 'documents' its package headers, baselines and
     sources of threads (documents_fs), each by the family's name; 'declared' is the base's
-    declaration of the policies (CATALOG)."""
+    declaration of the policies (CATALOG) and 'sized' what check 6g reads, or None to leave it out."""
     try:
         trees = _trees(read, families)
         records = pending_records(read, names, trees)
@@ -1636,6 +1790,18 @@ def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, 
                     findings += policy_findings(policy_answers(declared, before, family.policies_of), answers, said)
                     findings += profile_findings(profile_values(declared, before),
                                                  profile_values(stated, str(CATALOG)), answers, said)
+            if sized is not None:
+                table = read(STRUCT_BASES)
+                was = struct_bases(sized.base, "the base's table") if sized.base is not None else {}
+                if table is None and was:
+                    raise Refusal(f"{STRUCT_BASES}: gone, and the base has it")
+                if table is not None:
+                    findings += base_findings(
+                        family, struct_bases(table, str(STRUCT_BASES)), was,
+                        [json.loads(body) for path, body in held_by[family.name].items()
+                         if family.baselines and path.endswith(".json")],
+                        {path: read(Path(path)) or "" for path in sized.sources.get(family.name, [])},
+                        approved_words(base, register, mine))
         except Refusal as err:
             findings.append(str(err))
         findings += told_findings(register, mine, family)
@@ -1954,17 +2120,25 @@ def documents_git(spec: str, family: Family | None = None, root: Path = ROOT) ->
     return sorted({*shipped, *named, *defining})
 
 
+def doors_git(spec: str, family: Family, root: Path = ROOT) -> list[str]:
+    """doors_fs of the index (spec ':') or of a commit."""
+    return sorted(path for path in _holding_git(spec, BASE_WORDS, family.token_dirs, root) if path.endswith(".rs"))
+
+
 def added_findings(root: Path, base: str, head: str, families: tuple[Family, ...] = FAMILIES) -> list[str]:
     """The findings of the commit 'head' of the repository at 'root' that the commit 'base' it grew
     from has not (--added): a finding of both is the base's, and refuses no change that stands on it.
     And its additions that add no name (nameless_additions), which its landing would refuse to file."""
-    def found(rev: str, bases: dict[str, str | None], declared: str | None = None) -> list[str]:
+    def found(rev: str, bases: dict[str, str | None], declared: str | None = None,
+              table: str | None = None) -> list[str]:
         spec = f"{rev}:"
         return check(read_git(spec, root), pending_git(spec, root),
                      {family.name: notes_git(spec, family, root) for family in families}, bases,
-                     {family.name: documents_git(spec, family, root) for family in families}, families, declared)
+                     {family.name: documents_git(spec, family, root) for family in families}, families, declared,
+                     SizedDoors(table, {family.name: doors_git(spec, family, root) for family in families}))
     at_base = read_git(f"{base}:", root)
-    mine = found(head, {family.name: at_base(family.register) for family in families}, at_base(CATALOG))
+    mine = found(head, {family.name: at_base(family.register) for family in families}, at_base(CATALOG),
+                 at_base(STRUCT_BASES))
     # The base is asked only of a finding, as a check takes seconds and most changes bring none.
     before = found(base, {}) if mine else []
     return ([finding for finding in mine if finding not in before]
@@ -2408,6 +2582,7 @@ def selftest() -> int:
     word_arms(arm, base)
     restate_process_arms(arm)
     policy_arms(arm, base)
+    struct_base_arms(arm)
     landing_arms(arm, base, text)
     base_arms(arm)
     capi_c_arms(arm, base, text)
@@ -3182,6 +3357,67 @@ def base_arms(arm) -> None:
         arm("base: a bx.toml that gives none is refused", refused)
 
 
+def struct_base_arms(arm) -> None:
+    """The table of struct bases (check 6g): each rule on a table that keeps it and on one that breaks it."""
+    def table(*rows: str) -> str:
+        return "struct_bases! {\n    // Up to b.\n" + "".join(f"    {row}\n" for row in rows) + "}\n"
+
+    def baseline(word: int, **entries: str) -> dict:
+        size_t = {8: "unsigned long", 4: "unsigned int"}[word]
+        return {"functions": {"zext_do": "int zext_do(const zext_a_t *)",
+                              "zext_closure_x_call": "void zext_closure_x_call(const zext_told_t *)"},
+                "types": {"size_t": f"typedef size_t = {size_t}", size_t: f"base {size_t} size={word}",
+                          **{f"struct <{name}>": f"struct <{name}> {entry}" for name, entry in entries.items()}}}
+
+    wide = baseline(8, zext_a_t="size=32 {struct_size@0:size_t; b@8:uint8_t; in@16:const zext_b_t *; late@24:int}",
+                    zext_b_t="size=16 {struct_size@0:size_t; x@8:int}",
+                    zext_told_t="size=16 {struct_size@0:size_t; x@8:int}", zext_plain_t="size=4 {x@0:int}")
+    narrow = baseline(4, zext_a_t="size=16 {struct_size@0:size_t; b@4:uint8_t; in@8:const zext_b_t *; late@12:int}",
+                      zext_b_t="size=8 {struct_size@0:size_t; x@4:int}",
+                      zext_told_t="size=8 {struct_size@0:size_t; x@4:int}", zext_plain_t="size=4 {x@0:int}")
+    held = {"zext_a_t": (24, 12), "zext_b_t": (16, 8)}
+    source = {"a.rs": "sized_in!(unsafe zext_a_t);\nlet n = crate::struct_bases::zext_b_t;\n"}
+
+    def found(rows=held, was=held, baselines=(wide, narrow), sources=source, said=()) -> list[str]:
+        return base_findings(PICO, rows, was, list(baselines), sources, list(said))
+
+    arm("struct bases: the table is read, its comments are not rows",
+        struct_bases(table("zext_a_t: 24, 12;", "zext_b_t: 16, 8;"), "t") == held)
+    refused = []
+    for text in ("", table("zext_a_t: 24;"), table("zext_a_t: 24, 12;", "zext_a_t: 24, 12;")):
+        try:
+            struct_bases(text, "t")
+        except Refusal as err:
+            refused.append(str(err))
+    arm("struct bases: no table, a row that is none and a struct with two rows are each refused", len(refused) == 3, refused)
+    arm("struct bases: a table as the base has it passes, a base short of a struct that grew among its rows",
+        found() == [], found())
+    grown = {**held, "zext_a_t": (32, 16)}
+    arm("struct bases: a base that moved to the struct's new end is refused",
+        len(found(grown)) == 1 and "was 24, 12 and is 32, 16 now" in found(grown)[0], found(grown))
+    arm("struct bases: a row taken away is refused, whatever a baseline still holds of it",
+        any("has none now" in f for f in found({"zext_b_t": (16, 8)})), found({"zext_b_t": (16, 8)}))
+    arm("struct bases: an approved change that names the struct lets it move, and one that names another does not",
+        found(grown, said=["`zext_a_t` asks for late."]) == [] and len(found(grown, said=["`zext_b_t` moved."])) == 1)
+    arm("struct bases: a new row is no change of an old one", found(was={"zext_b_t": (16, 8)}) == [])
+    inside = found({**held, "zext_a_t": (20, 12)}, was={})
+    arm("struct bases: a base inside a member is refused, by its width",
+        len(inside) == 1 and "64 bits, 20," in inside[0], inside)
+    apart = found({**held, "zext_a_t": (24, 8)}, was={})
+    arm("struct bases: two widths that end before different members are refused",
+        len(apart) == 1 and "before different members: in, late" in apart[0], apart)
+    rowless = found({"zext_a_t": (24, 12)}, was={}, sources={"a.rs": "sized_in!(unsafe zext_a_t);"})
+    arm("struct bases: a struct another points to is one a program sizes; one a closure's call hands on is not",
+        len(rowless) == 1 and "zext_b_t is a struct a program sizes" in rowless[0], rowless)
+    unread = found(sources={"a.rs": "sized_in!(unsafe zext_a_t);"})
+    arm("struct bases: a row no door reads is refused", len(unread) == 1 and "reads the base of zext_b_t" in unread[0], unread)
+    by_hand = found(sources={**source, "b.rs": "unsafe impl SizedIn for zext_a_t {}\nunsafe impl SizedIn for Grown {}\n"})
+    arm("struct bases: an impl written by hand is refused, and a test's own type is not",
+        len(by_hand) == 1 and by_hand[0].startswith("b.rs: ") and "zext_a_t" in by_hand[0], by_hand)
+    arm("struct bases: the other library's rows are its own to judge",
+        found({**held, "wz_capi_c_a_t": (1, 1)}, was={**held, "wz_capi_c_b_t": (1, 1)}) == [])
+
+
 def landing_arms(arm, base: dict, text: str) -> None:
     """Two lanes from one base, each adding a capability, merged by git onto the trunk in either
     order and filed after each merge, as the queue lands them."""
@@ -3672,10 +3908,12 @@ def main(argv: list[str]) -> int:
                 read, names = read_fs(ROOT), pending_fs(ROOT)
                 notes = {family.name: notes_fs(ROOT, family) for family in FAMILIES}
                 documents = {family.name: documents_fs(ROOT, family) for family in FAMILIES}
+                doors = {family.name: doors_fs(ROOT, family) for family in FAMILIES}
             else:
                 read, names = read_git(spec), pending_git(spec)
                 notes = {family.name: notes_git(spec, family) for family in FAMILIES}
                 documents = {family.name: documents_git(spec, family) for family in FAMILIES}
+                doors = {family.name: doors_git(spec, family) for family in FAMILIES}
         except Refusal as err:
             print(f"abi_register: FAIL {err}", file=sys.stderr)
             return 1
@@ -3688,8 +3926,9 @@ def main(argv: list[str]) -> int:
         for family in FAMILIES:
             bases[family.name], compared = base_register(family, grew_from)
             print(f"abi_register: {family.name}: {compared}")
-        declared = read_git(f"{grew_from}:")(CATALOG) if grew_from is not None else None
-        findings = check(read, names, notes, bases, documents, declared=declared)
+        at_base = read_git(f"{grew_from}:") if grew_from is not None else lambda _: None
+        findings = check(read, names, notes, bases, documents, declared=at_base(CATALOG),
+                         sized=SizedDoors(at_base(STRUCT_BASES), doors))
         for finding in findings:
             print(f"abi_register: FAIL {finding}", file=sys.stderr)
         if findings:
