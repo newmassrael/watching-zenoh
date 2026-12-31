@@ -314,8 +314,9 @@ fn a_tokens_end_tells_a_member_that_never_held_it_of_none_come_alive() {
 }
 
 /// The end of one of two entities on a key tells a matching listener of another member's nothing
-/// while the second stands, whatever that member heard of the two as they were declared, and a
-/// member that held them is told of no match once both ended. Turned red by the entity said ahead of
+/// while the second stands, and is told of no match once both ended. A member that lost both
+/// declarations finds the one that stands by asking, as the end says that something went unheard, and
+/// is told of the match then. Turned red by the entity said ahead of
 /// its end as news (`UNASKED_INTEREST_ID` left out of its envelope), or by one a member reads as an
 /// entity of its sender's (`GroupFace::on_declare`). Run under each seed of `SEEDS`.
 #[test]
@@ -360,13 +361,10 @@ fn an_end_tells_a_matching_listener_nothing_while_another_entity_stands() {
                 }
                 first.undeclare_entity(one);
                 turns.for_ms(200);
-                assert_eq!(*told.lock().unwrap(), before, "{kind:?} {heard:?}");
+                assert_eq!(*told.lock().unwrap(), [true], "{kind:?} {heard:?}");
                 first.undeclare_entity(other);
                 turns.for_ms(200);
-                let (all, lost) = (vec![true, false], Vec::new());
-                let told = told.lock().unwrap().clone();
-                let expected = if heard == Heard::Lost { lost } else { all };
-                assert_eq!(told, expected, "{kind:?} {heard:?}");
+                assert_eq!(*told.lock().unwrap(), [true, false], "{kind:?} {heard:?}");
                 for member in [second, first] {
                     SessionDrive::close(&*member);
                 }
