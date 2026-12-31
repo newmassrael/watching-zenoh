@@ -301,6 +301,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/gossip/grown.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/gossip/held.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/group.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/group/life_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/engine/held_close.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/held_nodes.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/history_gates.rs` | S7 | |
@@ -544,6 +545,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group_stack.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_restarted.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_restarted/life.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_restarted/life/gets.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_start.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_unjoined.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_wire.rs` | excluded: test | Test-only file by its name. |
@@ -1750,8 +1752,10 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/member_row.rs` | S1 | |
 | `crates/wz-session-core/src/metadata.rs` | S3 | |
 | `crates/wz-session-core/src/member_life.rs` | S1 | |
+| `crates/wz-session-core/src/member_life/count_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/member_node.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_dispatch.rs` | S1 | |
+| `crates/wz-session-core/src/multicast_dispatch/nodes/said_life_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/multicast_join.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_member_scope.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_params.rs` | S1 | |
