@@ -864,13 +864,13 @@ fn a_history_asked_for_before_the_first_link_is_asked_once_as_it_comes() {
 #[test]
 fn a_publisher_that_started_again_is_heard_in_its_order() {
     let mut wrong = Vec::new();
-    for numbered in [true, false] {
+    for (numbered, own) in [(true, true), (true, false), (false, true), (false, false)] {
         for (before, kept) in [(6, 2), (4, 3), (2, 6), (2, 3), (3, 2)] {
             // SAFETY: the handles are of that frame, over sessions of its world's.
-            let (heard, lost) = unsafe { heard_of_two_lives(numbered, before, kept) };
+            let (heard, lost) = unsafe { heard_of_two_lives((numbered, own), before, kept) };
             if (heard.as_slice(), lost) != (&(0..=before + kept).collect::<Vec<_>>(), 0) {
                 wrong.push(format!(
-                    "numbered {numbered}, {before} and then {kept} and one: {heard:?}, {lost} lost"
+                    "numbered {numbered}, own stamps {own}, {before} and then {kept} and one: {heard:?}, {lost} lost"
                 ));
             }
         }
@@ -879,8 +879,13 @@ fn a_publisher_that_started_again_is_heard_in_its_order() {
 }
 
 /// What a subscriber hears, and counts lost, of a publisher that puts `before` values, starts again under
-/// the same id, puts `kept` with no link and one more as its link comes up.
-unsafe fn heard_of_two_lives(numbered: bool, before: usize, kept: usize) -> (Vec<usize>, u64) {
+/// the same id, puts `kept` with no link and one more as its link comes up: `numbered` or not, stamped by
+/// its own session or by the subscriber's.
+unsafe fn heard_of_two_lives(
+    (numbered, own): (bool, bool),
+    before: usize,
+    kept: usize,
+) -> (Vec<usize>, u64) {
     const STAMPED: usize = 64;
     let of = Late {
         numbered,
@@ -909,10 +914,12 @@ unsafe fn heard_of_two_lives(numbered: bool, before: usize, kept: usize) -> (Vec
             let publisher = publisher(&of, &node, KEYS[0]);
             (node, publisher)
         };
+        let (node, first) = starts();
+        world.turns_to_rest();
         // Each stamped a second after the one before by its program, whose life is as long.
         let mut now: z_timestamp_t = core::mem::zeroed();
-        let stamped = z_timestamp_new(&mut now, z_session_loan(asking.place()));
-        assert_eq!(stamped, Z_OK);
+        let by = if own { &node } else { &asking };
+        assert_eq!(z_timestamp_new(&mut now, z_session_loan(by.place())), Z_OK);
         let put = |publisher: &_, nth: usize| {
             let bytes = sample_of(nth, STAMPED);
             let mut payload: z_owned_bytes_t = core::mem::zeroed();
@@ -938,8 +945,6 @@ unsafe fn heard_of_two_lives(numbered: bool, before: usize, kept: usize) -> (Vec
             world.turns_to_rest();
         };
 
-        let (node, first) = starts();
-        world.turns_to_rest();
         assert!((0..before).all(|nth| put(&first, nth) == Z_OK));
         world.turns_to_rest();
         ends(node, first);
