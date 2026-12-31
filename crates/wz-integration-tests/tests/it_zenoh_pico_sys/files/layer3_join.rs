@@ -305,6 +305,7 @@ fn zenoh_pico_reads_join(wire: &[u8]) -> Option<PicoJoin> {
 /// of it neither leaves the group nor meets another node in it. The CONTROL is the same entry marked
 /// mandatory, which it refuses, so it did read the entry. Turned red by either written as an extension
 /// a reader must know, or one whose length a reader that passes it over reads otherwise.
+// wz-proves: codec-join wz->pico partial
 #[test]
 fn a_join_that_says_what_is_wzs_own_is_read_by_zenoh_pico_as_one_that_says_none() {
     use wz_codecs::whatami::WhatAmI;

@@ -542,7 +542,7 @@ fn closed_beside_a_kept_socket(
 }
 
 /// The most waits a close makes of a peer that answers what it asked: the peer's turn, and the read.
-#[cfg(all(feature = "close-tells-peers", feature = "query"))]
+#[cfg(feature = "query")]
 const ROUND_TRIP_MS: u64 = 4;
 
 /// The default lease, as zenoh-pico's peer states it, which is as long as the close's linger.
@@ -653,20 +653,49 @@ fn a_close_over_a_stream_that_takes_nothing_asks_once_it_does() {
     });
 }
 
-/// A session that states nothing of `close-confirm` asks the peer nothing, as zenoh-pico's, so one that read all and holds
-/// its socket is waited for for the linger, as one that says nothing.
-/// Turned red by a question asked under either value (`SessionLinkActions::end_question`), or by a
-/// build whose sessions ask with nothing stated.
+/// How long, in milliseconds, the close of a session under the policy `states` leaves of its config's
+/// took beside a peer that read all and holds its socket, as zenoh-pico's does.
 #[cfg(feature = "query")]
-#[test]
-fn a_close_that_waits_alone_beside_such_a_peer_takes_its_linger() {
+fn closed_beside_a_peer_that_read_all(states: impl Fn(&mut SessionPolicy)) -> u64 {
     let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
-    let (stand_in, engine, at) = behind(&sim, PICO);
+    let (stand_in, engine, at) = behind_under(&sim, PICO, states);
     stand_in.thaw();
     sim.turns_to_rest();
     let took_ms = closed_beside_a_kept_socket(&sim, &engine, at, 0, || {});
     assert_eq!(heard(&stand_in), PUTS, "CONTROL");
+    took_ms
+}
+
+/// A session that waits alone (`close-confirm` `wait`) asks the peer nothing, as zenoh-pico's, so one
+/// that read all and holds its socket is waited for for the linger, as one that says nothing: under
+/// whichever value the build's sessions state nothing for.
+/// Turned red by a question asked under either value (`SessionLinkActions::end_question`).
+#[cfg(feature = "query")]
+#[test]
+fn a_close_that_waits_alone_beside_such_a_peer_takes_its_linger() {
+    let took_ms = closed_beside_a_peer_that_read_all(|policy| {
+        policy
+            .select_close_confirm(wz_session_core::policy::CloseConfirm::Wait)
+            .expect("a host build allows every value");
+    });
     assert_eq!(took_ms * 1_000, LINGER_US);
+}
+
+/// A session that states nothing of `close-confirm` closes as its build says: after the linger, as
+/// zenoh-pico's, where that is `wait`, and at the peer's answer where it is `query`.
+/// Turned red by a close that asks, or waits alone, whatever its session's policy says
+/// (`SessionLinkActions::asks_at_end`).
+#[cfg(feature = "query")]
+#[test]
+fn a_close_with_nothing_stated_ends_as_its_build_says() {
+    let took_ms = closed_beside_a_peer_that_read_all(|_| {});
+    let build = wz_session_core::policy::CloseConfirm::default();
+    let asks = build == wz_session_core::policy::CloseConfirm::Query;
+    if cfg!(feature = "close-tells-peers") && asks {
+        assert!(took_ms <= ROUND_TRIP_MS, "the close took {took_ms} ms");
+    } else {
+        assert_eq!(took_ms * 1_000, LINGER_US, "{build:?}");
+    }
 }
 
 /// A peer whose queryables hold every query they were handed, one of them on every key, answers what

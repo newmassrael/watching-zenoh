@@ -10,7 +10,8 @@
  *            session's batches and leave when the program flushes, when a batch is full,
  *            when a message must leave at once, or when the session sends a keep-alive;
  *   flush    zp_batch_flush sends what the window holds and keeps it open, so the next
- *            burst is gathered again;
+ *            burst is gathered again; a zp_batch_start on an open window answers
+ *            _Z_ERR_GENERIC and changes nothing;
  *   stop     zp_batch_stop sends what is left and closes the window: puts leave one by one
  *            again.
  *
@@ -120,7 +121,9 @@ int main(void) {
               ex_counter_get(&heard.count) - base, BURST);
         base += BURST;
 
-        /* Still on after the flush: a second burst, sent by the stop. */
+        /* Still on after the flush: a second start is refused, and a second burst is sent by
+         * the stop. */
+        CHECK(zp_batch_start(s) == _Z_ERR_GENERIC, "zp_batch_start on an open window");
         burst(s, base);
         CHECK(zp_batch_stop(s) == Z_OK, "zp_batch_stop");
         CHECK(ex_wait_for(&heard.count, base + BURST, 5000), "on, stopped: %d of %d puts arrived",

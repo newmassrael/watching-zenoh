@@ -332,7 +332,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Rest between two looks for the room of the groups that wait for it, `us` at most where a link is
     /// owed something too, and else for all that is left of the close's wait: how long the rest was
     /// bounded at. A group whose room no wait of the stack names here is looked at each `us`: one on a
-    /// transport of the program's, whose room wakes the session's read.
+    /// transport of the program's, whose room wakes the session's read. The link of each socket named is
+    /// held until the rest ends: a close made by another thread may take the group apart meanwhile.
     #[cfg(feature = "group")]
     #[cold]
     #[inline(never)]
@@ -344,13 +345,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut rooms = BoundedVec::<LinkWait, MOST, Static>::new_static();
         let mut named = !self.links_owe();
         let mut asks = false;
+        #[cfg(wz_waits_beside)]
+        let mut links = crate::engine::HeldLinks::none(self);
+        #[cfg(wz_waits_beside)]
+        let mut holds = |at| links.hold(at);
+        #[cfg(not(wz_waits_beside))]
+        let holds = |_: usize| true;
         if let Some(held) = self.unreleased() {
             for group in crate::engine::groups_of(&held.0.faces).joins() {
                 if !group.waits_for_room() {
                     continue;
                 }
                 match self.rooms.room_of(group.at()) {
-                    Some(on @ WaitOn::Socket(_)) if self.rooms.waits().waits_for_room(on) => {
+                    Some(on @ WaitOn::Socket(_))
+                        if self.rooms.waits().waits_for_room(on) && holds(group.at()) =>
+                    {
                         named &= rooms.push(LinkWait::room(on)).is_ok();
                     }
                     _ => {

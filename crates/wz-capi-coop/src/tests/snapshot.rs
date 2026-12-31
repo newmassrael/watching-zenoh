@@ -628,7 +628,7 @@ fn a_snapshot_is_handed_a_key_its_session_answered_once() {
 /// once, in a session of the one link it dialled too: that node is a client, whose tokens the session
 /// answers from its tables. The session holds no token of its own. The CONTROL is a session told none of
 /// its own, which is handed each. Turned red by a session that hands each key once only where it holds a
-/// token (`registry::KnownWalk::step_peers`), and by a build whose snapshot reads a key's rows from a
+/// token (`registry::KnownWalk::step_snapshot`), and by a build whose snapshot reads a key's rows from a
 /// list its engine lent no rows of the peers' for (`wz_peer_pools` of `build.rs`): each token is then the
 /// first on its key.
 #[cfg(feature = "liveliness-to-self")]
@@ -2111,7 +2111,7 @@ mod searches {
     /// peer's is handed while some of its own are ahead (`own_answered`). CONTROL: in some schedule an answer of the peer's found no room and was left where its
     /// link holds it, to be read on. Turned red by one admitted with no place taken for it
     /// (`DirectSink::leaves_behind` answering no), which the session lets go of, or by an own token let
-    /// go of where it finds no room (`Session::hand_own_tokens`), its walk moved past it.
+    /// go of where it finds no room (`Session::hand_tokens`), its walk moved past it.
     #[test]
     fn a_snapshot_with_room_for_one_waiting_reply_loses_none() {
         let left = Arc::<AtomicUsize>::default();
@@ -2240,7 +2240,7 @@ mod searches {
     /// session is told each token or each key. The call stands
     /// from before the issue hands the first of them till the issue returned, so of the three it is left
     /// all but one find the one place taken. CONTROL: a call stood so. Turned red by a walk moved past a token its get did not take, by tokens left to nobody
-    /// (`Session::hand_own_tokens`), by the leg they are owed on ended by the issue
+    /// (`Session::hand_tokens`), by the leg they are owed on ended by the issue
     /// (`Session::hand_known_tokens`), or by a row that keeps no key to read them on
     /// (`ReplyAcceptance::Unjudged`).
     fn own_tokens_beside_a_standing_call(told: crate::LivelinessToSelf) {
