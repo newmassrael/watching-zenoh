@@ -2978,10 +2978,17 @@ fn a_history_whose_ask_the_group_lost_is_asked_for_again() {
             let most = usize::from(loses.is_some());
             assert!(unasked.lock().unwrap().len() <= most, "{case}");
             let asks = asks_that_stand_of(&network, 2);
-            // As the session joins, as it meets the first, and by the subscriber. An ask made again is of
-            // two Interests that ask for what stands: for the tokens, and for the rest.
-            let most = if loses.is_some() { 5 } else { 3 };
-            assert!((2..=most).contains(&asks), "{asks} asks, {case}");
+            // One of what is not a token is made as the session joins and one as it meets the first, and
+            // the subscriber's is one. Met behind the subscriber's ask, the first is asked for its tokens
+            // beside the rest, which a lost ask of the subscriber's is made again by. An answer that was
+            // lost shows as a hole, for which both are asked again.
+            let met = if stands { 1 } else { 2 };
+            let again = match loses {
+                Some(ANSWER) => 2,
+                Some(_) if stands => 2,
+                _ => 0,
+            };
+            assert_eq!(asks, 2 + met + again, "{case}");
             for session in [&first[0], &late] {
                 SessionDrive::close(&**session);
             }
