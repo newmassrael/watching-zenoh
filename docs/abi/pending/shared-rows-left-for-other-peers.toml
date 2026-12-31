@@ -1,0 +1,13 @@
+summary = '''
+What one peer may take of a session's shared rows is bounded, so that some are left for the next: of the
+rows past the 16 kept for its link (`MAX_REMOTE_DECLS`, `SESSION_MAX_REMOTE_DECLS`,
+`SESSION_MAX_PEER_KEYEXPR_ALIASES`, `SESSION_MAX_INBOUND_SUB_INTERESTS`), a peer, or a member of a group,
+takes one while it holds fewer than eight times what is left. With the limits a library has where none is
+stated, that is 15,544 declarations of a kind for one peer of a session of several links. The peers' keys
+leave a thirty-second part of `KEY_ARENA_BYTES` to the session's own. Before, the first peer to ask could
+take all of either, and the next peer's declarations, or the session's own, were refused. The peer of a
+session of one link takes every row, as before.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that one peer cannot take what every other needs, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"

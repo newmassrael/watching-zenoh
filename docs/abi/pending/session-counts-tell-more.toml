@@ -1,0 +1,14 @@
+summary = '''
+Three counts of a session and its links tell what they left out. `messages_dropped` of
+`zext_session_counts_t` counts a message that does not decode, of a group's member or sent in fragments,
+with what followed it; a message of a kind the library does not read, in a library that writes no log too;
+and a token of a group's member away past its lease whose row another took. `frames_refused` counts the
+frames of a member let go of as its lease ran out, until its next JOIN, and, while the table turns nodes
+away or the row of such a member is another's, those of a node whose first JOIN has not come: before, those
+a full table turned away alone. `frames_lost_this_life` of `zext_link_facts_t` counts the frames of
+messages, and no Close, KeepAlive or message of the handshake that a lost link did not write, which it
+counted before.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a count tells every loss it names, and nothing that is none, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"

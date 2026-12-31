@@ -1,0 +1,12 @@
+family = "capi-c"
+summary = '''
+`ze_advanced_publisher_put` answers a sample the session did not send with the code `z_publisher_put` gives
+for it: `Z_ESESSION_CLOSED` on a session that closed, `WZ_CAPI_C_E_VALUE_TOO_LARGE` for one too large to
+send, `Z_EGENERIC` for one that may not be dropped and that a link had no room for. Before, it answered
+`Z_OK` for each of these but one whose wait was over. `ze_advanced_publisher_delete` answers so too, with
+`Z_EGENERIC` on a session that closed, where it answered `Z_EINVAL` for every refusal. A sample dropped for
+congestion is `Z_OK` from both.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a caller is told of a sample that no node was sent, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"

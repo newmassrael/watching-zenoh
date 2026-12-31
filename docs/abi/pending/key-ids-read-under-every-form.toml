@@ -1,0 +1,12 @@
+summary = '''
+The key-wire form of a session, a link or a group (`key-wire-form`, `group-key-form`,
+`zext_config_set_key_wire_form`) says how the session names the keys it sends, and nothing of how it reads.
+A session that holds a dictionary of key ids reads in it an id that a peer which tells of no dictionary did
+not declare, under every form, until the peer declares another key under one of the ids; so it does of a
+group's member. Where a message of the peer's was lost before it named a key by an id, the id is read only
+under `shared` or where the config states that the peer holds the dictionary. Before, such an id was read
+there alone whatever was lost, and what it named was dropped under `declared`.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that how a node writes its own keys is no reason to drop what another said, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"
