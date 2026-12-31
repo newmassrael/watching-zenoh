@@ -17652,7 +17652,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         None if *again != 0 => {
                             cold_path();
                             *walked = self.direct.walked();
-                            *left = core::mem::take(again) - 1;
+                            *left = core::mem::take(again).saturating_sub(1);
                             walked.next()
                         }
                         face => {
