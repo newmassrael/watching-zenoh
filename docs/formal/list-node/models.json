@@ -13,15 +13,18 @@
       "runs": [
         {
           "config": "ListNodeEvidence.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "ListNodeEvidence_two_threads.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "ListNodeEvidence_overlap_two.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "ListNodeEvidence_reads.cfg",

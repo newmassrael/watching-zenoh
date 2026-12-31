@@ -1,7 +1,7 @@
 # TLA+ model of what shows that a member names keys by the list
 
 Status: 2026-12-31. The code follows it (`crates/wz-session-core/src/peer_list.rs`). A run that holds
-has its state count in `models.json` once TLC has run it; one without a count is not measured yet.
+has its state count in `models.json` once TLC has run it; a count of 1 stands for one not measured yet.
 
 A session that holds a list of key numbers hears a member of its group that says no list name a key by a
 number of it. The member may hold the list and never announce it, or be a node of zenoh-pico that gave a
