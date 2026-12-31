@@ -27416,7 +27416,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             .unwrap_or(true);
                     if ask(id, false, tokens) == Wrote::Took {
                         // An answer to an ask that left the tokens out says nothing of them.
-                        let asked = &mut |kind, _: Option<&str>| tokens || kind != DeclKind::Token;
+                        let asked = &mut |kind, _: Option<&str>| {
+                            tokens || kind != wz_session_core::declare::remote::DeclKind::Token
+                        };
                         row.peer.remote_mut().mark_unheard(asked);
                         if !tokens && reask.asks_anew() {
                             super::dropped::tell_of_link_to(
