@@ -413,6 +413,43 @@ mod models {
         });
     }
 
+    /// The steps made before the first thread starts are no part of the search: each happens before
+    /// every step of a thread started later, so however many they are the search makes the same runs,
+    /// and no thread reads a store older than the last of them. Turned red by a history of those
+    /// steps that a later load may read back into.
+    #[test]
+    fn steps_before_the_first_thread_give_the_search_nothing_to_choose() {
+        let runs_after = |steps: u32| {
+            check_with(Search::default(), move || {
+                let shared = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+                for step in 1..=steps {
+                    shared.0.store(step, Ordering::Relaxed);
+                    fence(Ordering::SeqCst);
+                    let _ = shared.0.fetch_or(0, Ordering::AcqRel);
+                    assert_eq!(shared.0.load(Ordering::SeqCst), step);
+                }
+                let thread = {
+                    let shared = Arc::clone(&shared);
+                    spawn_fn(move || {
+                        assert_eq!(shared.0.load(Ordering::Relaxed), steps);
+                        shared.1.store(1, Ordering::Release);
+                    })
+                    .expect("a thread of the model")
+                };
+                assert_eq!(shared.0.load(Ordering::Relaxed), steps);
+                let _ = shared.1.load(Ordering::Acquire);
+                thread.join();
+                assert_eq!(shared.1.load(Ordering::Relaxed), 1);
+            })
+        };
+        let runs = runs_after(0);
+        assert!(
+            runs > 1,
+            "CONTROL: the threads' own steps have orders: {runs}"
+        );
+        assert_eq!(runs_after(1_000), runs);
+    }
+
     /// A `Relaxed` flag read by a thread that starts after its writer, searched within
     /// `preemptions`: with none of them the reader runs after the writer has ended.
     fn message_passing_within(preemptions: usize) {
