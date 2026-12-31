@@ -768,7 +768,7 @@ fn follow_level(sink_set: bool) {
 /// (`zext_object_pool_place`) does so before it sets a sink.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a table with no `write`; `Z_EINVAL` for a `struct_size` short of
-/// `write`'s end; `ZEXT_ERR_UNSUPPORTED` for a `struct_size` past this library's table whose
+/// the base; `ZEXT_ERR_UNSUPPORTED` for a `struct_size` past this library's table whose
 /// bytes past it are not all zero, or when the process's log was taken by another logger;
 /// `Z_ERR_SYSTEM_OUT_OF_MEMORY` when no context is reserved and its memory has none to give;
 /// `ZEXT_ERR_LOG_REENTERED` from inside the sink's `write` or `drop`. Nothing changed on an
