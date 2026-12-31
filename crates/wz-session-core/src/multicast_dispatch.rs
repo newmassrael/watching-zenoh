@@ -9373,9 +9373,9 @@ mod tests {
 
     /// The end of this session's own link is the end of a member its lease let go of before it too: the
     /// member goes on in no life of before, wherever it numbers on from, so one that sent nothing since
-    /// is owed for as one that did, and beside a node that is not known the group is asked for no token of it. So too of one no row
-    /// remembers, forgotten before that end or after it. The CONTROLs are the same with the link up
-    /// throughout. Turned red by that end marked on the members that stand alone
+    /// is owed for as one that did, and beside a node that is not known the group is asked for no token
+    /// of it. So too of one no row remembers, forgotten before that end or after it. The CONTROLs are
+    /// the same with the link up throughout. Turned red by that end marked on the members that stand alone
     /// (`MulticastDispatcher::session_duties`, `FORGOTTEN_BY_LINK`).
     #[test]
     fn the_end_of_the_own_link_ends_a_member_its_lease_let_go_of_before() {
