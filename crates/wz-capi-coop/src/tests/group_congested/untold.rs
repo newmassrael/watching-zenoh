@@ -542,19 +542,21 @@ fn a_close_waits_for_the_room_the_programs_stack_makes_for_its_group() {
     }
 }
 
-/// The end of what a session asked its group, a liveliness subscriber's Interest, which its full
-/// socket refuses and keeps none of, is told within the row's tick of the socket's room, once. The
+/// The end of what a session asked its group, a publisher's Interest, which its full socket refuses
+/// and keeps none of, is told within the row's tick of the socket's room, once. The
 /// CONTROLs are the same end told at once while the socket has room, and nothing taken while it has
-/// none. Turned red by an end the socket refused taken as told (the `InterestEnds` arm of
-/// `tell_group`), or by a row whose due leaves it out (`GroupFace::owe_ends`).
-#[cfg(all(feature = "app-transport", not(wz_told_at_once)))]
+/// none. A liveliness subscriber's ask has none (`docs/group-token-knowledge.md`, rule 4). Turned red by
+/// an end the socket refused taken as told (the `InterestEnds` arm of `tell_group`), or by a row whose
+/// due leaves it out (`GroupFace::owe_ends`).
+#[cfg(all(feature = "app-transport", feature = "push", not(wz_told_at_once)))]
 #[test]
 fn an_asks_end_the_full_socket_refuses_is_told_within_the_rows_tick() {
     use std::sync::atomic::Ordering::SeqCst;
-    use wz_capi_port::{ListenerAsk, LivelinessSink, SessionDrive, WireKey};
+    use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
     use wz_runtime_coop::ClockSource;
     use wz_session_core::app_link_table::ProgramEvent;
-    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    use wz_session_core::declare_form::InterestAsk;
+    use wz_session_core::locality::Locality;
 
     use super::{each_seed, Sim};
 
@@ -569,29 +571,32 @@ fn an_asks_end_the_full_socket_refuses_is_told_within_the_rows_tick() {
             }
         };
         let took = || socket.took.lock().unwrap().len();
-        let subscribe = || {
+        let publisher_on = |key: &str| {
             member
-                .declare_entity_on_wire(
-                    "demo/untold/**",
-                    WireKey::literal(),
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    key,
+                    &WireKey::literal(),
+                    Some(InterestAsk {
+                        mapping_id: 0,
+                        suffix: Some(key),
+                        aggregate: false,
+                    }),
+                    Locality::Remote,
                     None,
-                    ListenerAsk::liveliness_subscriber(
-                        false,
-                        LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
-                    ),
                 )
-                .expect("the subscriber is declared")
+                .expect("the publisher's filter is declared")
                 .id
         };
-        let first = subscribe();
-        let second = subscribe();
+        let first = publisher_on("demo/untold/1");
+        let second = publisher_on("demo/untold/2");
         step();
         let asked = took();
-        member.undeclare_entity(first);
+        member.undeclare_write_filter(first);
         step();
         assert_eq!(took(), asked + 1, "CONTROL: an end told with room");
         socket.full.store(true, SeqCst);
-        member.undeclare_entity(second);
+        member.undeclare_write_filter(second);
         step();
         assert_eq!(took(), asked + 1, "CONTROL: the full socket takes nothing");
         socket.full.store(false, SeqCst);
