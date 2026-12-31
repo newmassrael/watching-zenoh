@@ -19,7 +19,7 @@ use wz_session_core::json5::{self, Json5Value};
 
 use crate::datagram_tests::{frame_carrying, push, sender_space};
 use crate::e2e_row_tests::{Wire, LINKS};
-use crate::field_values::{field_values_since, ValuesAsk, ValuesMemory};
+use crate::field_values::{field_values_since, of_every_message, ValuesAsk, ValuesMemory};
 use crate::field_values_tests::Numbered;
 use crate::fields_json::fields_json;
 use crate::payload::formats::{
@@ -339,7 +339,7 @@ fn values(wire: &mut Wire, text: &str, paths: &str) -> Json5Value {
             declarations: text,
             selector: "",
             filter: &any,
-            asked: paths.into(),
+            asked: &of_every_message(paths),
             limit: crate::value_limit::ValueLimit::NONE,
             after_seq: 0,
             through_seq: u64::MAX,
@@ -479,7 +479,7 @@ pub(crate) fn values_documents_for_the_gates() -> Vec<String> {
             declarations: &text,
             selector: "",
             filter: &any,
-            asked: "$.temp".into(),
+            asked: &of_every_message("$.temp"),
             limit: crate::value_limit::ValueLimit::NONE,
             after_seq: 0,
             through_seq: u64::MAX,

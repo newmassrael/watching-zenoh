@@ -1,0 +1,13 @@
+summary = '''
+`zext_put_options_t`, `zext_delete_options_t`, `zext_publisher_put_options_t` and
+`zext_publisher_delete_options_t` have the same members in the same order: `destination`, `attachment`,
+`report`, `link_report`, `targets`, `target_count`, `links`, `qos`, `retry`, `fallback`,
+`targets_mode`, `destination_by` and one `reserved`, 88 bytes on a 64-bit target and 64 on a 32-bit one. A
+member a write has no use of is `ZEXT_ERR_UNSUPPORTED` when it is stated: `destination_by` of any but a
+put, and the `links` of a publisher's write, whose links its declaration states. `zext_link_cause_t` has
+`native` before `kind`, and `zext_transfer_endpoint_event_t` its pointers first and its bytes last, its
+`asks` a `bool`.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31.'''
+approved_by = "the owner, 2026-12-31"

@@ -136,7 +136,7 @@ typedef uint32_t zext_capability_t;
 /* ================================================ types */
 
 /* Which library this is, as zext_version_info writes it. 24 bytes on a
- * 64-bit target, 20 on a 32-bit one. Since revision
+ * 64-bit target, 16 on a 32-bit one. Since revision
  * @abi-revision(zext-final-form).
  *
  *   abi_major  the library's ABI major (ZEXT_ABI_MAJOR of its header)
@@ -148,7 +148,9 @@ typedef struct zext_version_info_t {
     uint32_t abi_major;
     uint32_t revision;
     zext_layout_t layout;
-    uint32_t reserved;
+#if SIZE_MAX > 0xFFFFFFFFu
+    uint8_t reserved[4]; /* zero */
+#endif
 } zext_version_info_t;
 
 /* ================================================ functions */
@@ -178,7 +180,7 @@ typedef struct zext_version_info_t {
  * declares it.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL out; Z_EINVAL for a struct_size short of
- * the struct, nothing written. */
+ * the base, nothing written. */
 ZEXT_API z_result_t ZEXT_CALL zext_version_info(zext_version_info_t *out);
 
 /* Whether the library was built with the capability cap (a ZEXT_CAP_*). An

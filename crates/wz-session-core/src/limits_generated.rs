@@ -876,7 +876,8 @@ impl LimitSpec for MaxSessionGroups {
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = lent_capacity(caps::MAX_SESSION_GROUPS);
-    const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT, UNSELECTED);
+    const DOMAIN: LimitDomain =
+        LimitDomain::of_count_within(Self::CAPACITY, 8, Self::DEFAULT, UNSELECTED);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
 

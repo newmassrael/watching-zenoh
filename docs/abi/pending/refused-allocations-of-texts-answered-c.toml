@@ -1,7 +1,7 @@
 summary = '''
 The `z_string_*` and `z_string_array_*` functions, and the others that write an owned string, answer a
 heap with no room for the text: `Z_EINVAL` with the null string from the ones that return a code
-(`WZ_CAPI_C_E_FULL` from `wz_capi_c_config_device_requires` and `wz_capi_c_e2e_sender_wrap`), the
+(`WZ_CAPI_C_E_FULL` from `wz_capi_c_config_get_device_requires` and `wz_capi_c_e2e_sender_protect`), the
 null string or array from the ones that return nothing, and the unchanged length from the two that add
 to an array. `z_declare_subscriber` answers `Z_EUNAVAILABLE`, nothing declared and the closure's drop
 run once. `wz_capi_c_segment_sender_new`, `_put` and `_split` answer `WZ_CAPI_C_E_FULL` for a sender or

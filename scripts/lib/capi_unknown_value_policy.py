@@ -150,7 +150,9 @@ def family_of(macro: str) -> str:
 
 def as_int(raw: str) -> int | None:
     """The integer a macro's replacement list denotes, or None."""
-    text = raw.strip().rstrip("uU").strip("()").strip().rstrip("uU")
+    # A member of a typed family is cast: `((wz_dissect_kind_t)3)`.
+    text = re.sub(r"\(\s*wz_dissect_\w+_t\s*\)", "", raw)
+    text = text.strip().rstrip("uU").strip("()").strip().rstrip("uU")
     try:
         return int(text, 0)
     except ValueError:
@@ -162,8 +164,8 @@ def spans(text: str) -> list[tuple[str, int, int]]:
 
     The span runs from the end of the PREVIOUS `#define` to this family's
     FIRST one, which is the block a reader of that family is already looking
-    at. A marker outside every span pins nothing, and is refused for the
-    reason `capi_header_subsumption.py` refuses a floating subsumption note.
+    at. A marker outside every span pins nothing, and is refused: a
+    reader of the family never meets it.
     """
     out: list[tuple[str, int, int]] = []
     seen: set[str] = set()
@@ -202,6 +204,13 @@ DAMAGE_PROBES: tuple[tuple[str, str, str], ...] = (
         "newer-build with a hole",
         "/* @unknown ZZ newer-build */\n"
         "#define WZ_DISSECT_ZZ_A 1\n#define WZ_DISSECT_ZZ_C 3\n",
+        "NOT contiguous",
+    ),
+    (
+        "newer-build with a hole, its members cast",
+        "/* @unknown ZZ newer-build */\n"
+        "#define WZ_DISSECT_ZZ_A ((wz_dissect_zz_t)1)\n"
+        "#define WZ_DISSECT_ZZ_C ((wz_dissect_zz_t)3)\n",
         "NOT contiguous",
     ),
     (

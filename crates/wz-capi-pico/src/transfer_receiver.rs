@@ -45,7 +45,7 @@ use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::refusal_slot::{refuse_document, refuse_told};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// What one frame did.
 pub type zext_transfer_outcome_t = u8;
@@ -158,9 +158,7 @@ impl Default for zext_transfer_shape_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct, which the door
 // refuses as it refuses a program's.
-unsafe impl crate::sized_in::SizedIn for zext_transfer_shape_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_transfer_shape_t);
 
 /// How a receiver lets an open transfer go, sized by the program (`crate::sized_options`); 0 states
 /// no limit.
@@ -195,9 +193,7 @@ impl Default for zext_transfer_receiver_options_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct.
-unsafe impl crate::sized_in::SizedIn for zext_transfer_receiver_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_transfer_receiver_options_t);
 
 /// The answer to one frame, as C reads it, written into a struct the program sized
 /// (`crate::sized`). A number that does not apply is 0.
@@ -275,9 +271,7 @@ impl Default for zext_transfer_receipt_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_transfer_receipt_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_transfer_receipt_t);
 
 /// What a receiver has done since it was made, across its streams, written into a struct the
 /// program sized (`crate::sized`). Each count stops at its largest value.
@@ -321,9 +315,7 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_transfer_counts_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_transfer_counts_t);
 
 /// One transfer completed or let go, as the closure reads it: 56 bytes on a 64-bit target, 40 on
 /// a 32-bit one. Sized by its first field, as every struct a callback is handed is.
@@ -332,35 +324,34 @@ unsafe impl SizedOut for zext_transfer_counts_t {
 pub struct zext_transfer_event_t {
     /// The bytes of this struct the library filled: its size.
     pub struct_size: usize,
-    /// Zero: `struct_size` takes 8 bytes on every target.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// The transfer's number.
-    pub transfer: u64,
     /// The stream it was joined in.
     pub stream: usize,
-    /// `ZEXT_TRANSFER_ENDING_NONE` for a completed transfer, else what let it go.
-    pub ending: zext_transfer_ending_t,
-    /// Zero: `message` lies at a whole word on every target.
-    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
     /// The joined message when it completed, valid only during the call; null when it was let go.
     pub message: *const u8,
     /// The bytes it had received: the whole message when it completed.
     pub received: usize,
+    /// The transfer's number.
+    pub transfer: u64,
     /// The message's whole length.
     pub total: u64,
+    /// `ZEXT_TRANSFER_ENDING_NONE` for a completed transfer, else what let it go.
+    pub ending: zext_transfer_ending_t,
+    /// Zero.
+    pub reserved: [u8; 7],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    const W: usize = size_of::<usize>();
-    assert!(offset_of!(zext_transfer_event_t, transfer) == 8);
-    assert!(offset_of!(zext_transfer_event_t, stream) == 16);
-    assert!(offset_of!(zext_transfer_event_t, ending) == 16 + W);
-    assert!(offset_of!(zext_transfer_event_t, message) == 16 + 2 * W);
-    assert!(offset_of!(zext_transfer_event_t, received) == 16 + 3 * W);
-    assert!(offset_of!(zext_transfer_event_t, total) == 16 + 4 * W);
-    assert!(size_of::<zext_transfer_event_t>() == 24 + 4 * W);
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_transfer_event_t, stream) == WORD);
+    assert!(offset_of!(zext_transfer_event_t, message) == 2 * WORD);
+    assert!(offset_of!(zext_transfer_event_t, received) == 3 * WORD);
+    assert!(offset_of!(zext_transfer_event_t, transfer) == 4 * WORD);
+    assert!(offset_of!(zext_transfer_event_t, total) == 8 + 4 * WORD);
+    assert!(offset_of!(zext_transfer_event_t, ending) == 16 + 4 * WORD);
+    assert!(offset_of!(zext_transfer_event_t, reserved) == 17 + 4 * WORD);
+    assert!(size_of::<zext_transfer_event_t>() == 24 + 4 * WORD);
 };
 
 // The size and alignment the core states for the doors' library, whose view holds an event as
@@ -395,11 +386,10 @@ impl zext_transfer_event_t {
     fn blank(transfer: u64, stream: usize) -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             transfer,
             stream,
             ending: ZEXT_TRANSFER_ENDING_NONE,
-            reserved: [0; core::mem::size_of::<usize>() - 1],
+            reserved: [0; 7],
             message: core::ptr::null(),
             received: 0,
             total: 0,
@@ -700,7 +690,7 @@ fn one_stream(shape: &zext_transfer_shape_t, unit: OffsetUnit) -> Option<(Transf
 /// bit per segment of it.
 ///
 /// Returns `Z_ERR_NULL` for a null `shape` or `out`; `Z_EINVAL` for a `struct_size` short of the
-/// struct, a `total_max` or `segment_bytes` of 0, or a size past what one object may span;
+/// base, a `total_max` or `segment_bytes` of 0, or a size past what one object may span;
 /// `Z_OK` otherwise.
 ///
 /// # Safety
@@ -757,7 +747,7 @@ pub unsafe extern "C" fn zext_transfer_receiver_options_default(
 /// Returns `Z_ERR_NULL` for a null `this_`, `storage`, `shape` or `segment_profile_json`, a null protection
 /// or its gravestone, or the gravestone of a time base; `ZEXT_ERR_UNSUPPORTED` for a time base in a
 /// build without the time base's doors; `Z_EINVAL` for text that is not UTF-8, a `struct_size`
-/// short of its struct, a shape `zext_transfer_receiver_storage_size` refuses, or a storage shorter
+/// short of its base, a shape `zext_transfer_receiver_storage_size` refuses, or a storage shorter
 /// than `streams` times one stream's; `_Z_ERR_CONFIG_INVALID_VALUE` for a segment profile refused,
 /// a shape whose `streams` is not the protection's, or a `segment_bytes` that is not the profile's;
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the receiver; `Z_OK` otherwise.
@@ -851,8 +841,8 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
         let Some(need) = per_stream.checked_mul(shape.streams) else {
             return Z_EINVAL;
         };
-        if storage.fits(1, need).is_err() {
-            return Z_EINVAL;
+        if len < need {
+            return crate::ffi::short_storage(need, len);
         }
         let clock = match Clock::of(time_base) {
             Ok(clock) => clock,
@@ -892,7 +882,7 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
 /// verdict. The closure is told first of a transfer the frame let go, then of the one it completed.
 ///
 /// Returns `Z_OK` with the receipt, whatever its outcome; `Z_EINVAL` for a stream the protection does
-/// not have (the receipt zeroed, nothing moved), and for a `struct_size` short of its struct, nothing
+/// not have (the receipt zeroed, nothing moved), and for a `struct_size` short of its base, nothing
 /// written then; `Z_ERR_NULL` for a null receiver or receipt, the gravestone, or a null frame with a
 /// length.
 ///
@@ -1022,7 +1012,7 @@ pub unsafe extern "C" fn zext_transfer_receiver_get_phase(
 /// What the receiver has done since it was made, across its streams, written to `out`.
 ///
 /// Returns `Z_ERR_NULL` for a null receiver, the gravestone or a null `out`; `Z_EINVAL` for a
-/// `struct_size` short of the struct, nothing written then; `Z_OK` otherwise.
+/// `struct_size` short of the base, nothing written then; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or a loaned receiver; `out` is null or a struct of `struct_size` writable bytes.
@@ -1856,9 +1846,10 @@ mod tests {
     fn a_silent_transfer_is_let_go_by_the_poll() {
         use crate::time_base::{
             zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
-            zext_time_base_new, zext_time_base_t,
+            zext_time_base_new_in, zext_time_base_storage_size, zext_time_base_t,
         };
         use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
+        use wz_host_test_support::program_storage::ProgramStorage;
 
         unsafe extern "C" fn now_ns(context: *mut c_void) -> u64 {
             (*context.cast_const().cast::<AtomicU64>()).load(SeqCst)
@@ -1882,11 +1873,9 @@ mod tests {
         // SAFETY: as above; the time base is held by the receiver until its drop.
         unsafe {
             let mut time_base: zext_owned_time_base_t = core::mem::zeroed();
-            // All zero, as a C program gives it.
-            let base_storage: &mut crate::time_base::zext_time_base_storage_t =
-                alloc::boxed::Box::leak(alloc::boxed::Box::new(core::mem::zeroed()));
+            let base = ProgramStorage::leaked(zext_time_base_storage_size);
             assert_eq!(
-                zext_time_base_new(&mut time_base, base_storage, &calls),
+                zext_time_base_new_in(&mut time_base, base.at(), base.bytes(), &calls),
                 Z_OK
             );
             let mut judge = protection();

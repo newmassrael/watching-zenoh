@@ -4,10 +4,10 @@
 //! `wz_capi_c_session_step`: one step of a session the program runs on its own cycle, and what it
 //! did and left when the program asks for a report.
 //!
-//! A door wz has and zenoh-c has not, declared in `wz_capi_c.h` beside `wz_capi_c_config_drive`;
+//! A door wz has and zenoh-c has not, declared in `wz_capi_c.h` beside `wz_capi_c_config_set_drive`;
 //! the pico ABI's `zext_session_step` is the same step under that ABI's names. zenoh-c has no call
 //! that steps a session on the program's thread: its runtime does that work. A session the
-//! application drives (`wz_capi_c_config_drive`) has no read task, and the program steps it with
+//! application drives (`wz_capi_c_config_set_drive`) has no read task, and the program steps it with
 //! this door once a cycle on its drive thread: in the step the session reads what its links hold,
 //! keeps each lease, dials a lost link again, runs what is due and hands what it read to the
 //! callbacks, on the caller's thread. A step of a session the library drives is refused while its
@@ -19,7 +19,7 @@ use crate::abi::z_loaned_session_t;
 use crate::result::{
     ZResult, WZ_CAPI_C_E_READ_TASK_RUNS, WZ_CAPI_C_E_UNSUPPORTED, Z_ENULL, Z_ESESSION_CLOSED, Z_OK,
 };
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// The result code of a step: `Z_OK`, or why the session was not stepped.
 pub(crate) fn result_of(stepped: Result<(), StepRefused>) -> ZResult {
@@ -53,10 +53,7 @@ pub struct wz_capi_c_session_step_report_t {
     pub writes_not_sent: u32,
     /// How many of the session's links are up after the step: an application-driven open is done
     /// once this is above 0.
-    pub faces_up: u16,
-    /// Zero. It names the bytes a C compiler would pad the struct with, so a field a later build
-    /// appends lies past every byte this build's `struct_size` covers.
-    pub reserved: u16,
+    pub faces_up: u32,
 }
 
 impl Default for wz_capi_c_session_step_report_t {
@@ -68,15 +65,12 @@ impl Default for wz_capi_c_session_step_report_t {
             sends_not_made: 0,
             writes_not_sent: 0,
             faces_up: 0,
-            reserved: 0,
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for wz_capi_c_session_step_report_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe wz_capi_c_session_step_report_t);
 
 /// Step `session` once on the calling thread, waiting for input at most `timeout_ms`
 /// milliseconds (0: only what is ready now; the session's own wait of a quiet link bounds it as
@@ -88,7 +82,7 @@ unsafe impl SizedOut for wz_capi_c_session_step_report_t {
 /// off the drive thread of a session the application drives; `WZ_CAPI_C_E_STEP_REENTERED` from
 /// inside a step or a call into the program's transport; `Z_ESESSION_CLOSED` for a closed session;
 /// `Z_ENULL` for a null session; `Z_EINVAL` for a report whose `struct_size` is short of the
-/// struct, the session not stepped then. `report` is written only with `Z_OK`. A step made while
+/// base, the session not stepped then. `report` is written only with `Z_OK`. A step made while
 /// another thread's step reads the session, or from inside a callback, reads nothing and answers
 /// `Z_OK` at once, its report written.
 ///
@@ -127,7 +121,7 @@ pub unsafe extern "C" fn wz_capi_c_session_step(
                         next_due_ms: done.next_due_ms,
                         sends_not_made: done.sends_not_made,
                         writes_not_sent: done.writes_not_sent,
-                        faces_up: done.faces_up,
+                        faces_up: done.faces_up.into(),
                         ..Default::default()
                     });
                 }
@@ -168,7 +162,7 @@ mod tests {
         );
     }
 
-    /// A report a byte short of its struct is refused untouched, before the session is read.
+    /// A report a byte short of its base is refused untouched, before the session is read.
     /// Turned red by a door that reads the session, or writes the report, before its size.
     #[test]
     fn a_report_short_of_its_struct_is_refused_untouched() {
@@ -207,10 +201,6 @@ mod tests {
         assert_eq!(
             offset_of!(wz_capi_c_session_step_report_t, faces_up),
             word + 12
-        );
-        assert_eq!(
-            offset_of!(wz_capi_c_session_step_report_t, reserved),
-            word + 14
         );
         assert_eq!(size_of::<wz_capi_c_session_step_report_t>(), word + 16);
     }

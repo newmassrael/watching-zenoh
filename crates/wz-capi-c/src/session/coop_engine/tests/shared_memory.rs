@@ -310,14 +310,14 @@ mod link_gate {
                 options.cache.is_enabled = true;
                 options.cache.max_samples = 4;
                 options.sample_miss_detection.is_enabled = true;
-                let ext = wz_capi_c_advanced_publisher_ext_t {
-                    struct_size: std::mem::size_of::<wz_capi_c_advanced_publisher_ext_t>(),
+                let ext = wz_capi_c_advanced_publisher_options_t {
+                    struct_size: std::mem::size_of::<wz_capi_c_advanced_publisher_options_t>(),
                     link_history_ms: GATE_MS,
                     reserved: [0; 4],
                 };
                 let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
                 assert_eq!(
-                    wz_capi_c_declare_advanced_publisher_ext(
+                    wz_capi_c_declare_advanced_publisher(
                         z_session_loan(&*writer),
                         &mut publisher,
                         ke,

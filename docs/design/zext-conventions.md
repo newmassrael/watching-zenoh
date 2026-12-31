@@ -130,8 +130,12 @@ program ask a question it cannot act on.
 **Rule.** Every sized struct's first member is `size_t struct_size`, which
 the program sets to `sizeof` the struct it compiled with. A door reads no
 further than `struct_size` and writes no further than it. A
-`struct_size` short of the struct's revision-1 form is refused with
-`Z_EINVAL`. A longer one whose tail beyond the library's struct holds a
+`struct_size` short of the struct's base is refused with `Z_EINVAL`: the
+bytes the whole struct has when the ABI major starts, a table of calls too
+(an optional call is NULL, not left out), a number written once for each struct
+(`crates/wz-capi-port/src/struct_bases.rs`) and never read from the layout,
+which a member a revision of the major adds moves. `abi_register.py --check`
+holds each to the headers' layout (check 6i). A longer one whose tail beyond the library's struct holds a
 non-zero byte is refused too: that tail is a member the library does not
 know. This is the rule of `zext.h`'s SIZED STRUCTS preamble
 (`docs/design/zext-abi-extensibility.md`, `crates/wz-capi-pico/src/sized.rs`),
@@ -155,7 +159,9 @@ tail (`openat2`, `clone3`).
 ### V3a. `reserved_size` after `struct_size`
 
 **Rule.** When a sized struct holds a `uint64_t`, or any other member that is
-8-aligned on every target, the member right after `struct_size` is
+8-aligned on every target, and the pointers and `size_t` members between
+`struct_size` and the first of those are even in number, the member right
+after `struct_size` is
 
 ```c
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -166,15 +172,38 @@ tail (`openat2`, `clone3`).
 and its Rust mirror is `pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()]`,
 zero bytes on a 64-bit target, held by const offset assertions. Every later
 member then sits at one offset on every target. The hole is not filled by
-widening a meaningful member to `size_t`, and members are not reordered only
-to hide it. A struct with no 8-aligned member has no such member; its holes
-are `reserved*` bytes of a fixed width (S1).
+widening a meaningful member to `size_t`. A struct with no 8-aligned member,
+or with an odd number of words after `struct_size`, which V3b puts before the
+first, has no hole there and no such member; `abi_register.py --check` refuses it
+(check 6h). One struct has it for another reason: `zext_open_table_t`, which holds no pointer and is stored, so
+its bytes are the same on every target.
 
 **Rationale.** On x86 Windows `size_t` is 4 bytes and `uint64_t` is
 8-aligned in a struct, so a `size_t` first member leaves a 4-byte hole there
 and nowhere else. No member of one fixed width fills a hole that exists on one
 target only, and an implicit hole breaks S1. Naming it once, with one
 spelling, lets the gate (G2) and every reader treat it alike.
+
+### V3b. One order of members
+
+**Rule.** The members of a sized struct after `struct_size` lie from the widest
+to the narrowest: pointers and `size_t`, then 64, 32 and 16 bits, then arrays
+of bytes, then single bytes. What is left to the struct's alignment is ONE
+member at its end, `reserved`, zero, as long as the alignment asks on each
+pointer width: `uint8_t reserved[sizeof(size_t) - 1]` after one byte, and in an
+`#if SIZE_MAX > 0xFFFFFFFFu` where a 32-bit target needs none. No other member is
+named as reserved: one the library uses, in storage it lends or a row a program
+holds, is named for what it keeps. Within a width the members a program must
+state come first and those of one subject lie together. The structs of one
+family (the four writes' options) have one order and one size. A new major
+lays every struct out again by this rule; within a major a member is appended
+(V3), into the reserved bytes where it fits them.
+
+`abi_register.py --check` lays every struct of the headers out on each pointer
+width and refuses one that lies otherwise (check 6h).
+
+**Rationale.** Ordered so, a struct has no hole inside, needs no reserved member
+there, and is no larger than its members on either pointer width.
 
 ### V4. `zext_version_info` is always exported
 
@@ -516,7 +545,11 @@ context)` builds it, and the door that takes it takes the moved form. Its
 `call` is `void call(const T *event, void *context)`: context last, as in
 zenoh-pico. A callback that runs only inside the call that takes it (a
 visitor, such as `zext_segment_piece_fn`) is a function pointer plus a
-context, with the context also last. A vtable (`zext_transport_t`,
+context, with the context also last. A callback the library calls again and
+again for an answer (`zext_clock_read_fn`, `zext_snapshot_source_fn`) is told
+no event, so it has no closure type: the door that registers it takes `read`,
+`drop` and `context`, in that order, and owns the three as a closure from the
+call on, also when it refuses them. A vtable (`zext_transport_t`,
 `zext_time_base_t`) passes its context first, as the receiver. A type never
 mixes the two orders.
 

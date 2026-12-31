@@ -213,6 +213,9 @@ unsafe extern "C" fn on_watch_drop(context: *mut c_void) {
 struct Source {
     reading: Cell<[u8; 32]>,
     says: Cell<bool>,
+    /// How many times it was set, and let go of.
+    sets: Cell<u32>,
+    drops: Cell<u32>,
 }
 
 unsafe extern "C" fn read_source(out: *mut zext_resource_reading_t, context: *mut c_void) -> i8 {
@@ -222,11 +225,17 @@ unsafe extern "C" fn read_source(out: *mut zext_resource_reading_t, context: *mu
     }
     let out = &mut *out;
     let bytes = source.reading.get();
-    out.available = bytes[0];
+    out.available = u16::from_le_bytes([bytes[0], bytes[13]]);
     out.cpu_permille = u16::from_le_bytes([bytes[1], bytes[2]]);
     out.tasks = u16::from_le_bytes([bytes[3], bytes[4]]);
     out.heap_in_use = u64::from_le_bytes(bytes[5..13].try_into().expect("eight bytes"));
+    out.reserved = u16::from(bytes[14]);
     0
+}
+
+unsafe extern "C" fn drop_source(context: *mut c_void) {
+    let source = &*(context as *const Source);
+    source.drops.set(source.drops.get() + 1);
 }
 
 /// A view of a key the program holds for the call.
@@ -289,9 +298,8 @@ impl Entities {
             let every = z_view_keyexpr_loan(&self.keys[0]);
             let one = |kind, keyexpr, data| zext_declaration_t {
                 struct_size: size,
-                reserved_size: [0; 8 - core::mem::size_of::<usize>()],
                 kind,
-                reserved_kind: [0; 7],
+                reserved: [0; core::mem::size_of::<usize>() - 1],
                 keyexpr,
                 data,
             };
@@ -398,9 +406,10 @@ fuzz_target!(|data: &[u8]| {
     }
     // SAFETY: a null source; the snapshot reads none after this.
     assert_eq!(
-        unsafe { zext_snapshot_set_source(None, core::ptr::null_mut()) },
+        unsafe { zext_snapshot_set_source(None, None, core::ptr::null_mut()) },
         Z_OK
     );
+    assert_eq!(source.drops.get(), source.sets.get());
     drop(source);
     drop(entities);
 });
@@ -411,8 +420,7 @@ fn step_report(far: &mut FarEnd, cut: u8) {
         next_due_ms: u32::MAX,
         sends_not_made: u32::MAX,
         writes_not_sent: u32::MAX,
-        faces_up: u16::MAX,
-        reserved: u16::MAX,
+        faces_up: u32::MAX,
     };
     // SAFETY: the session is live; `report` is writable for its size.
     let rc = unsafe { zext_session_step(far.session(), 0, &mut report) };
@@ -426,7 +434,7 @@ fn step_report(far: &mut FarEnd, cut: u8) {
             rc, Z_EINVAL,
             "session_step with a report short of its own struct"
         );
-        assert_eq!(report.faces_up, u16::MAX, "a refused report was written");
+        assert_eq!(report.faces_up, u32::MAX, "a refused report was written");
         return;
     }
     if rc == Z_OK {
@@ -436,7 +444,7 @@ fn step_report(far: &mut FarEnd, cut: u8) {
             report.faces_up
         );
     } else {
-        assert_eq!(report.faces_up, u16::MAX, "a report was written with {rc}");
+        assert_eq!(report.faces_up, u32::MAX, "a report was written with {rc}");
         far.step();
     }
 }
@@ -731,7 +739,7 @@ impl Statement {
             report: Box::new(zext_send_report_t {
                 struct_size: core::mem::size_of::<zext_send_report_t>(),
                 outcome: u8::MAX,
-                reserved: [0; 7],
+                reserved: [0; core::mem::size_of::<usize>() - 1],
             }),
             destination,
             attachment: Box::new(unsafe { core::mem::zeroed() }),
@@ -863,9 +871,7 @@ fn publisher(far: &FarEnd, entities: &Entities, a: &mut Reader) {
     let cut = last % 2 == 1;
     settings.is_matching = last >> 1 & 1;
     if cut {
-        // A byte short of the whole is a program built before `retry`, which is taken: the first
-        // version ends where `is_timestamped` begins.
-        settings.struct_size = core::mem::offset_of!(zext_publisher_settings_t, is_timestamped) - 1;
+        settings.struct_size -= 1;
     }
     // SAFETY: a live publisher; `settings` is readable for its size.
     let rc = unsafe { zext_publisher_set_settings(publisher, &settings) };
@@ -884,7 +890,7 @@ fn publisher(far: &FarEnd, entities: &Entities, a: &mut Reader) {
     if cut {
         assert_eq!(
             rc, Z_EINVAL,
-            "publisher_set_settings of a struct short of its first version"
+            "publisher_set_settings of a struct short of its size"
         );
     }
     let mut after: zext_publisher_settings_t = unsafe { core::mem::zeroed() };
@@ -984,9 +990,19 @@ fn snapshot(far: &FarEnd, source: &Source, taken: &mut bool, a: &mut Reader) {
             source.says.set(reading[31] & 1 == 0);
             // SAFETY: `source` outlives the setting, which the input clears at its end.
             let rc = unsafe {
-                zext_snapshot_set_source(Some(read_source), source as *const Source as *mut c_void)
+                zext_snapshot_set_source(
+                    Some(read_source),
+                    Some(drop_source),
+                    source as *const Source as *mut c_void,
+                )
             };
             assert_eq!(rc, Z_OK, "snapshot_set_source");
+            assert_eq!(
+                source.drops.get(),
+                source.sets.get(),
+                "the source set before is let go of, and the one set now is not"
+            );
+            source.sets.set(source.sets.get() + 1);
         }
         1 => {
             // SAFETY: a live session.

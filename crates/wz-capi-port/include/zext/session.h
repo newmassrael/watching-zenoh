@@ -121,8 +121,7 @@ typedef struct zext_session_step_report_t {
   uint32_t next_due_ms;
   uint32_t sends_not_made;
   uint32_t writes_not_sent;
-  uint16_t faces_up;
-  uint16_t reserved; /* zero */
+  uint32_t faces_up;
 } zext_session_step_report_t;
 
 /* One step of a session the program runs on its own cycle, on the calling
@@ -214,7 +213,7 @@ typedef struct zext_session_step_report_t {
  * its links did not come up (link-activation at-first-run);
  * ZEXT_ERR_UNSUPPORTED from a library that runs every session on a thread of
  * its own; ZEXT_ERR_NULL for a NULL session; Z_EINVAL for a report whose
- * struct_size is short of the struct, the session not stepped then.
+ * struct_size is short of the base, the session not stepped then.
  * @arm(multi-threaded)
  * ZEXT_ERR_READ_TASK_RUNS while the session's read task runs (the open started
  * it, or zp_start_read_task did since), nothing read.
@@ -280,7 +279,7 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                connect key has it dialled again without end, a client's as
  *                a peer's, since the open returned before it could fail;
  *                otherwise it is passed over and never dialled again. A group
- *                reported CLOSED while the open is under way fails the open
+ *                reported closed while the open is under way fails the open
  *                as a group whose link did not open. A step that ends the
  *                session so answers ZEXT_ERR_SESSION_CLOSED, as every step after
  *                it does. Where Z_CONFIG_LISTEN_TIMEOUT_KEY is -1 the tries
@@ -516,7 +515,7 @@ typedef uint8_t zext_task_policy_t;
 #define ZEXT_TASK_POLICY_SYSTEM ((zext_task_policy_t)0)
 #define ZEXT_TASK_POLICY_FIFO ((zext_task_policy_t)1)
 #define ZEXT_TASK_POLICY_ROUND_ROBIN ((zext_task_policy_t)2)
-#define ZEXT_TASK_NAME_BYTES ((size_t)16)
+#define ZEXT_TASK_NAME_BYTES ((size_t)16) /* the same in this major */
 
 /* Since revision @abi-revision(task-attributes): what a thread the library
  * starts for a task of a session is started with, keyed by the task's index.
@@ -525,13 +524,13 @@ typedef uint8_t zext_task_policy_t;
  * stack_bytes: the bytes of the thread's stack. affinity: the CPUs it may run
  * on, bit n CPU n, those of the thread that starts it with 0; on Linux and
  * Android those that thread may run on, on Windows those of the process's
- * mask, on another host none. priority_stated 1:
+ * mask, on another host none. priority_stated true:
  * it runs at priority under policy, ZEXT_TASK_POLICY_SYSTEM the host's
  * time-sharing scheduler on its own scale (the thread's nice value on Linux and
  * Android, -20 the highest and 19 the lowest; a SetThreadPriority level on
  * Windows: -15, -2 to 2, 15), ZEXT_TASK_POLICY_FIFO and
  * ZEXT_TASK_POLICY_ROUND_ROBIN POSIX's SCHED_FIFO and SCHED_RR between the
- * host's least and most level, none on Windows; 0: at the priority of the
+ * host's least and most level, none on Windows; false: at the priority of the
  * thread that starts it, policy and priority then 0.
  * @arm(multi-threaded)
  * start_ms, in a build with task-deadlines: how long a start of the read task
@@ -543,13 +542,12 @@ typedef uint8_t zext_task_policy_t;
  * Both are the read task's alone: a path's task starts and stops with it.
  * @arm-end
  *
- * Since revision @abi-revision(task-names): name, the name each thread of the
+ * name: the name each thread of the
  * task is given, copied by the function: at most ZEXT_TASK_NAME_BYTES - 1 bytes
  * of printable ASCII and a NUL, empty for the library's own. It is shown where
  * the host names a thread (Linux and Android, as the kernel's 16 bytes; Apple's
  * hosts; Windows, as the thread's description) and left out elsewhere, never
- * refused. A program built before it sizes the struct short of it and states no
- * name. */
+ * refused. */
 typedef struct zext_task_attributes_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -558,12 +556,13 @@ typedef struct zext_task_attributes_t {
   uint64_t stack_bytes; /* 0: the host's default; of "lease", the library's */
   uint64_t affinity;    /* 0: the starting thread's CPUs */
   int32_t priority;
-  zext_task_policy_t policy; /* ZEXT_TASK_POLICY_* */
-  uint8_t priority_stated;   /* 1: priority under policy; 0: the starter's */
-  uint8_t reserved[2];       /* zero */
   uint32_t start_ms;         /* 0: a start waits until each thread begins */
   uint32_t stop_ms;          /* 0: a stop waits until every thread ends */
   char name[ZEXT_TASK_NAME_BYTES]; /* NUL-ended; empty: the library's */
+  zext_task_policy_t policy; /* ZEXT_TASK_POLICY_* */
+  bool priority_stated;      /* true: priority under policy; false: the
+                                starter's */
+  uint8_t reserved[2];       /* zero */
 } zext_task_attributes_t;
 
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
@@ -629,7 +628,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_session_set_history_queryables(
  * the kind's defaults) and owned handle as its declare function takes them. A
  * publisher and a token take no closure. Sized by the program as the structs
  * above are: every element of an array states sizeof the struct it was
- * compiled with, the same in every element. */
+ * compiled with, the same in every element, which is the step from one element
+ * to the next. The struct of each kind and the union of them keep their size
+ * in this major: what a kind comes to state besides, and what a later kind
+ * states past the union, takes a member at the end of zext_declaration_t. */
 typedef struct zext_declaration_subscriber_t {
   z_moved_closure_sample_t *callback;
   const z_subscriber_options_t *options;
@@ -668,17 +670,15 @@ typedef union zext_declaration_data_t {
 #endif
 } zext_declaration_data_t;
 
-/* One entity declared with the open: its kind, its key expression and its
- * kind's member. */
+/* One entity declared with the open: its key expression, its kind's member and
+ * its kind. 48 bytes on a 64-bit target and 24 on a 32-bit one, with no
+ * padding. */
 typedef struct zext_declaration_t {
   size_t struct_size;
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
-  zext_declaration_kind_t kind; /* ZEXT_DECLARE_* */
-  uint8_t reserved_kind[7];     /* zero */
   const z_loaned_keyexpr_t *keyexpr;
   zext_declaration_data_t data;
+  zext_declaration_kind_t kind;         /* ZEXT_DECLARE_*: the member read */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } zext_declaration_t;
 
 /* When zext_open opens the session's links (zext_open_options_t's start). */
@@ -688,15 +688,15 @@ typedef uint32_t zext_open_start_t;
 
 /* What zext_open adds to z_open, sized by the program:
  * declarations, an array of count elements, are declared into the session
- * before any of its links is opened; start says when the links open. A
- * program sized before start states none and has the open's one step. */
+ * before any of its links is opened; start says when the links open. */
 typedef struct zext_open_options_t {
   size_t struct_size;
   zext_declaration_t *declarations;
   size_t count;
-  zext_open_start_t start;  /* ZEXT_OPEN_START_*; since revision
-                               @abi-revision(open-start-later) */
-  uint32_t reserved_start;  /* zero */
+  zext_open_start_t start;  /* ZEXT_OPEN_START_* */
+#if SIZE_MAX > 0xFFFFFFFFu
+  uint8_t reserved[4]; /* zero */
+#endif
 } zext_open_options_t;
 
 /* What a step of zext_close that fails does (zext_close_options_t's
@@ -736,23 +736,23 @@ typedef uint32_t zext_close_pending_t;
  * ZEXT_CLOSE_STAY_CLOSING waits for the session's threads and the callbacks
  * in flight, 0 for the close that waits as z_close does. timeout_ms does not
  * bound the sends of the undeclarations and of the CLOSE message, which the
- * session's queue settings bound as any other. A program sized before
- * on_failure states none and has z_close's behaviour. */
+ * session's queue settings bound as any other. */
 typedef struct zext_close_options_t {
   size_t struct_size;
   zext_declaration_t *declarations;
   size_t count;
   zext_close_failure_t on_failure;
   zext_close_pending_t pending;
-  uint32_t timeout_ms;       /* milliseconds; since revision
-                                @abi-revision(close-waits-for-threads) */
-  uint32_t reserved_timeout; /* zero */
+  uint32_t timeout_ms; /* milliseconds */
+#if SIZE_MAX > 0xFFFFFFFFu
+  uint8_t reserved[4]; /* zero */
+#endif
 } zext_close_options_t;
 
 #if defined(ZEXT_FEATURE_OPEN_DECLARED) && ZEXT_FEATURE_OPEN_DECLARED == 1
 /* Fill options with the defaults: no declaration. Written no further than
  * its struct_size, which is kept; nothing for NULL or a struct_size short of
- * the struct.
+ * the base.
  * Requires: open-declared. Stable. */
 ZEXT_API void ZEXT_CALL zext_open_options_default(zext_open_options_t *options);
 ZEXT_API void ZEXT_CALL
@@ -766,14 +766,14 @@ zext_close_options_default(zext_close_options_t *options);
  * not opened: every entity is left null, every callback dropped, the config
  * consumed, and the answer is the failed step's (z_open's, or the kind's
  * declare function's). Before anything is taken, the config consumed:
- * Z_EINVAL for an ext whose struct_size is short of the struct;
+ * Z_EINVAL for an ext whose struct_size is short of the base;
  * ZEXT_ERR_UNSUPPORTED for a longer one with a byte set past this library's;
  * ZEXT_ERR_NULL for a NULL session, a NULL array of a count, a NULL keyexpr or
  * entity, or no callback for a subscriber or a queryable; Z_EINVAL for an
- * element's struct_size short of the struct or not the same in every element,
+ * element's struct_size short of the base or not the same in every element,
  * or a kind no ZEXT_DECLARE_* names; ZEXT_ERR_UNSUPPORTED for a reserved byte
- * set, for a kind this build does not declare, and from a library that takes no
- * declarations at the open. An array refused for its sizes is left as it
+ * or a byte past this library's element set, for a kind this build does not
+ * declare, and from a library that takes no declarations at the open. An array refused for its sizes is left as it
  * was. Z_EINVAL, the config consumed and every callback dropped, for a start
  * no ZEXT_OPEN_START_* names. With ZEXT_OPEN_START_LATER the session is
  * prepared: made, its memory taken and its array declared, with no link opened, no socket bound
@@ -852,7 +852,9 @@ zext_session_start(const z_loaned_session_t *session);
  * z_close and z_session_drop return once every drop of a closure of the
  * session is over, one that runs on another thread too, except when called
  * from inside such a drop. So the caller must hold no lock that a drop waits
- * for.
+ * for. A thread that is inside a function of the library, this one among them,
+ * must not be ended from outside (pthread_cancel, TerminateThread): a session
+ * may then neither close nor be dropped.
  * WHAT A CLOSE SENDS FIRST. All that was answered 0 (a put, a reply, a
  * declaration) is written before the Close. The whole close waits for that
  * room for the limit LINK_CLOSE_LINGER_US at most (10 seconds by default),
@@ -885,16 +887,15 @@ zext_session_start(const z_loaned_session_t *session);
  * unless stated. With "query" the peer is asked, and the close returns as soon
  * as it answered; zext/config.h states which peers can be asked.
  * ZEXT_ERR_NULL for a NULL session or a NULL array of a count; Z_EINVAL for an
- * ext whose struct_size is short of the struct (its base is the struct
- * before on_failure), a member no ZEXT_CLOSE_* of the build reads (in a build
+ * ext whose struct_size is short of the base,
+ * a member no ZEXT_CLOSE_* of the build reads (in a build
  * without session-state, ZEXT_CLOSE_STAY_CLOSING and
  * ZEXT_CLOSE_PENDING_REFUSE_KEPT among them), a
  * timeout_ms or a ZEXT_CLOSE_PENDING_REFUSE_KEPT with another on_failure than
  * ZEXT_CLOSE_STAY_CLOSING, a ZEXT_CLOSE_PENDING_REFUSE_KEPT with a timeout_ms
  * of 0, or an array whose sizes zext_open refuses; ZEXT_ERR_UNSUPPORTED for a
- * reserved byte set and for an ext longer than this library's with a byte set
- * past it; nothing undeclared
- * or closed on these.
+ * reserved byte set and for an ext or an element longer than this library's
+ * with a byte set past it; nothing undeclared or closed on these.
  * Requires: open-declared. Stable. */
 ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
                                          const z_close_options_t *options,
@@ -945,8 +946,8 @@ typedef struct zext_open_table_t {
 #endif
   uint32_t table_format; /*  8 how the bytes after this struct are laid out */
   uint32_t table_size;   /* 12 every byte, this struct included */
-  uint8_t digest[32];    /* 16 */
-  zext_open_table_flags_t flags; /* 48 ZEXT_OPEN_TABLE_* */
+  zext_open_table_flags_t flags; /* 16 ZEXT_OPEN_TABLE_* */
+  uint8_t digest[32];            /* 20 */
   uint8_t reserved[4];           /* 52 zero */
 } zext_open_table_t;
 
@@ -973,9 +974,6 @@ struct zext_loaned_entropy_t;
  * sockets, clock and random bytes and the build's memory serve. */
 typedef struct zext_open_device_t {
   size_t struct_size;
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
   const z_id_t *zid; /* the session's id, in place of the table's; or NULL */
   /* The open takes a reference of its own of each of the three. */
   const struct zext_loaned_transport_t *transport;
@@ -988,7 +986,7 @@ typedef struct zext_open_device_t {
   size_t value_count;
   uint8_t owned_address[16]; /* the node's own address, in place of the table's */
   uint8_t owned_address_len; /* 0: none, 4: IPv4, 16: IPv6 */
-  uint8_t reserved[7];       /* zero */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } zext_open_device_t;
 
 /* A device that brings nothing, its size stated. */
@@ -1022,7 +1020,7 @@ typedef struct zext_open_device_t {
  * owned_address in a library that derives no id from one. Z_EINVAL for a table
  * that is not at a multiple of 4 (bytes read from a file are copied to one that
  * is), for bytes that are no table, a table_size other than len among them, a
- * device whose struct_size is short of the struct, or a length of owned_address
+ * device whose struct_size is short of the base, or a length of owned_address
  * other than 0, 4 and 16. ZEXT_ERR_CONFIG_INVALID_VALUE for a
  * value the table names and device does not bring, one it does not name and one
  * brought twice, the log naming it, and for a table that asks a transport and is
@@ -1103,22 +1101,18 @@ typedef uint8_t zext_session_phase_t;
 #define ZEXT_SESSION_CLOSED ((zext_session_phase_t)5)
 
 /* Where a session is in its life, sized by the program, struct_size first:
- * 16 bytes on every target. busy is 1 while the session owes its program a
+ * 16 bytes on a 64-bit target, 8 on a 32-bit one. busy is true while the session owes its program a
  * get's end or a query's Final (what ZEXT_CLOSE_PENDING_REFUSE waits for),
- * 0 otherwise and for a closed session. open_failure, since revision
- * @abi-revision(open-failure-code), is why the links of a session whose open
+ * false otherwise and for a closed session. open_failure is why the links of a session whose open
  * returned before them did not come up, which closed it: the code z_open would
  * have answered, 0 for none failed and for a session whose open or start
  * answered itself. */
 typedef struct zext_session_state_t {
   size_t struct_size;
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
   zext_session_phase_t phase; /* ZEXT_SESSION_* */
-  uint8_t busy;
+  bool busy;
   z_result_t open_failure;
-  uint8_t reserved[5]; /* zero */
+  uint8_t reserved[sizeof(size_t) - 3]; /* zero */
 } zext_session_state_t;
 
 #if defined(ZEXT_FEATURE_SESSION_STATE) && ZEXT_FEATURE_SESSION_STATE == 1
@@ -1130,9 +1124,9 @@ typedef struct zext_session_state_t {
  * runs: the context of a closure is the program's to free once the closure's
  * drop has been called, or once a close made outside every callback has
  * returned. ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for a struct_size
- * short of the struct. out is written only with Z_OK.
+ * short of the base. out is written only with Z_OK.
  * Since revision @abi-revision(session-state).
- * Requires: session-state. Experimental. */
+ * Requires: session-state. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_get_state(const z_loaned_session_t *session,
                        zext_session_state_t *out);

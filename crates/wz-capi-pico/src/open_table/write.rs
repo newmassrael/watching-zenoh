@@ -393,8 +393,8 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
         }
         out.part(Part::KeySet, &|out| {
             let (text, ends, offsets, members, entities) = set.arrays();
-            // SAFETY (each): a `u16`, a `u16` by another name, and a row of two bytes and a `u16` at
-            // 2, none with a byte of no member's.
+            // SAFETY (each): a `u32`, a `u32` by another name, and a row of two bytes, a `u16` at 2
+            // and a `u32` at 4, none with a byte of no member's.
             let [ends, offsets] = [ends, offsets].map(|row| unsafe { bytes_of(row) });
             let members = unsafe { bytes_of(members) };
             let entities = unsafe { bytes_of(entities) };

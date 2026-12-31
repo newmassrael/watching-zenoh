@@ -80,8 +80,8 @@ mod models {
     use wz_capi_pico::session_task::{zext_session_task_arm, zext_session_task_cancel};
     use wz_capi_pico::time_base::{
         zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_advanced,
-        zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new,
-        zext_time_base_t,
+        zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new_in,
+        zext_time_base_storage_size, zext_time_base_t,
     };
     use wz_capi_pico::zid::{
         z_closure_zid, z_closure_zid_move, z_id_t, z_info_peers_zid, z_info_routers_zid,
@@ -109,6 +109,7 @@ mod models {
     };
     use wz_host_sync::model::{self, Sampled, Search};
     use wz_host_sync::Mutex;
+    use wz_host_test_support::program_storage::ProgramStorage;
     use wz_session_core::caps::PICO_CONNECT_TIMEOUT_MS;
     use wz_session_core::limit_binding::LimitSpec;
     use wz_session_core::limits::PicoUnicastBatchBytes;
@@ -3478,14 +3479,9 @@ mod models {
                     now_ns: Some(program_now_ns),
                     drop: None,
                 };
+                let storage = ProgramStorage::leaked(zext_time_base_storage_size);
                 assert_eq!(
-                    zext_time_base_new(
-                        &mut time_base,
-                        Box::leak(Box::new(
-                            wz_capi_pico::time_base::zext_time_base_storage_t::new()
-                        )),
-                        &calls
-                    ),
+                    zext_time_base_new_in(&mut time_base, storage.at(), storage.bytes(), &calls),
                     Z_OK
                 );
                 let mut config: z_owned_config_t = std::mem::zeroed();
@@ -4803,12 +4799,12 @@ mod models {
                 assert_eq!(zext_replay_publisher_storage_size(&shape, &mut size), Z_OK);
                 storage.resize(size, 0);
                 let mut cache: zext_owned_replay_publisher_t = std::mem::zeroed();
-                let made = zext_replay_publisher_new(
+                let made = zext_replay_publisher_new_in(
                     &mut cache,
+                    storage.as_mut_ptr().cast(),
+                    storage.len(),
                     z_session_loan(session),
                     z_publisher_loan(publisher),
-                    storage.as_mut_ptr(),
-                    storage.len(),
                     &shape,
                     std::ptr::null_mut(),
                 );

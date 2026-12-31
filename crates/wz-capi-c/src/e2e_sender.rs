@@ -46,7 +46,7 @@
 //! # Refusals are documents
 //!
 //! A text this library was handed and refused is a successful DIAGNOSIS, the rule
-//! every document door in this tree keeps: [`wz_capi_c_e2e_sender_wrap`] returns
+//! every document door in this tree keeps: [`wz_capi_c_e2e_sender_protect`] returns
 //! `Z_OK` and writes the `e2e_wrap` document, `"ok":false` with the reason and
 //! the place, so the return value says whether the call was well formed and the
 //! document says whether a frame was built. The constructor is the exception that
@@ -75,7 +75,7 @@ use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK
 use crate::string::{copy_into, null_string};
 
 /// What the counter does after the frame that carried its largest value.
-pub type wz_capi_c_e2e_rollover_t = i32;
+pub type wz_capi_c_e2e_rollover_t = u8;
 
 /// Refuse the next frame. The default a caller should pass unless it has a rule
 /// that says otherwise.
@@ -230,7 +230,7 @@ pub unsafe extern "C" fn wz_capi_c_e2e_sender_new(
 /// `this_` null or a valid loaned sender; `values_json` a NUL-terminated C
 /// string; `payload` readable for `payload_len` bytes; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_e2e_sender_wrap(
+pub unsafe extern "C" fn wz_capi_c_e2e_sender_protect(
     this_: *const wz_capi_c_loaned_e2e_sender_t,
     values_json: *const c_char,
     payload: *const u8,
@@ -273,7 +273,7 @@ pub unsafe extern "C" fn wz_capi_c_e2e_sender_wrap(
 /// # Safety
 /// `this_` null or a valid loaned sender; `out` null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_e2e_sender_next(
+pub unsafe extern "C" fn wz_capi_c_e2e_sender_get_next(
     this_: *const wz_capi_c_loaned_e2e_sender_t,
     out: *mut u64,
 ) -> bool {
@@ -300,7 +300,7 @@ pub unsafe extern "C" fn wz_capi_c_e2e_sender_next(
 /// # Safety
 /// `this_` null or a valid loaned sender.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_e2e_sender_set(
+pub unsafe extern "C" fn wz_capi_c_e2e_sender_set_next(
     this_: *const wz_capi_c_loaned_e2e_sender_t,
     value: u64,
 ) -> ZResult {

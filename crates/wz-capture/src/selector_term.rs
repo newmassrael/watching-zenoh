@@ -68,14 +68,12 @@ impl Verb {
     pub const ALL: [Self; 3] = [Self::Filter, Self::Add, Self::Exclude];
 
     /// The verb of a C ABI number: 0, 1, 2 in the order of [`Self::ALL`].
-    pub fn from_code(code: i32) -> Option<Self> {
-        usize::try_from(code)
-            .ok()
-            .and_then(|i| Self::ALL.get(i).copied())
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
     }
 
     /// The verb's C ABI number, which [`Self::from_code`] reads back.
-    pub const fn code(self) -> i32 {
+    pub const fn code(self) -> u8 {
         match self {
             Self::Filter => 0,
             Self::Add => 1,

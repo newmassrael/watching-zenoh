@@ -367,11 +367,11 @@ fn key_set_of(
         text: text.as_ptr().cast(),
         text_len: text.len(),
         ends: ends.as_ptr().cast(),
-        key_count: count::<u16>(ends)?,
+        key_count: count::<u32>(ends)?,
         offsets: offsets.as_ptr().cast(),
-        offset_count: count::<u16>(offsets)?,
+        offset_count: count::<u32>(offsets)?,
         members: members.as_ptr().cast(),
-        member_count: count::<u16>(members)?,
+        member_count: count::<u32>(members)?,
         entities: entities.as_ptr().cast(),
         entity_count: count::<zext_key_set_entity_t>(entities)?,
     };
@@ -423,7 +423,7 @@ mod tests {
         let [slot] = state.peer_slots else {
             panic!("one peer's row: {:?}", state.peer_slots);
         };
-        assert_eq!((slot.zid, slot.zid_len, slot.slot), ([0xa1; 16], 16, 3));
+        assert_eq!((slot.zid, slot.zid_len, slot.slot), ([0xa1; 16], 16, 35));
         assert!(within(core::ptr::from_ref(slot).cast()));
         let (text, ends, _, _, entities) = state.key_set.as_ref().expect("a key set").arrays();
         assert_eq!((text, ends), ("lab/ks/outlab/ks/pub", [10, 20].as_slice()));

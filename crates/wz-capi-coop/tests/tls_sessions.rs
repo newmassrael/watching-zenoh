@@ -13,7 +13,8 @@
 //! program from one alone.
 //!
 //! This binary does not use the shared library helper that starts a small arena for the other
-//! tests: the arena under test is the one the provider starts for itself.
+//! tests: the arena under test is of the bytes a program is told these sessions take
+//! (`wz_capi_coop::tls::arena_for`), placed at an address of no alignment.
 //!
 //! The system layer (`docs/deterministic-tests.md` section 4): the listener's count is judged once
 //! every client was answered or refused, never by a while in which no more came; [`STALL`] only names
@@ -26,13 +27,15 @@ use wz_test_panics as _;
 #[path = "../../wz-tls-mbedtls/tests/common/mod.rs"]
 mod common;
 
+use std::num::NonZeroUsize;
+use std::ptr::NonNull;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rcgen::ExtendedKeyUsagePurpose;
 
 use common::{Authority, End};
-use wz_capi_coop::tls::{HostTls, HOST_ARENA};
+use wz_capi_coop::tls::{arena_for, place_arena, HostTls};
 use wz_platform::tls_material::CapiTlsConfig;
 use wz_runtime_coop::stream_link::{StreamDial, StreamListen, StreamSocket};
 use wz_runtime_posix::host;
@@ -151,8 +154,18 @@ fn provider(config: &CapiTlsConfig) -> Provider {
         .unwrap_or_else(|e| panic!("the config makes a provider: {e}"))
 }
 
+/// Turned red by a key store of a fixed size, or by an arena told shorter than its sessions take, their
+/// handshakes all under way at once.
 #[test]
 fn a_host_holds_more_sessions_than_the_librarys_default_key_store_could() {
+    let told = arena_for(2 * HELD).expect("a size for the sessions of this process");
+    let arena: &'static mut [u8] = vec![0u8; told + 1].leak();
+    let odd = arena.as_ptr().align_offset(2) ^ 1;
+    let base = NonNull::from(&mut arena[odd..]).cast::<u8>();
+    let len = NonZeroUsize::new(told).expect("a size of no bytes");
+    // SAFETY: `told` bytes from `base`, leaked and reached by nothing else from here on.
+    unsafe { place_arena(base, len) }.expect("placed before the library starts");
+
     let authority = Authority::new();
     let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
     let listening = provider(&listen_config(&server));
@@ -205,7 +218,7 @@ fn a_host_holds_more_sessions_than_the_librarys_default_key_store_could() {
     let (peak, blocks) = arena_peak().expect("this build measures the arena");
     std::println!(
         "{HELD} connections, both ends in this process: arena peak {peak} B in {blocks} blocks \
-         of {HOST_ARENA} B"
+         of {told} B"
     );
-    assert!(peak < HOST_ARENA, "the sessions fit the least arena");
+    assert!(peak < told, "the sessions fit the arena told");
 }

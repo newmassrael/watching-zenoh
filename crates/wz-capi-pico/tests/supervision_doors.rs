@@ -27,7 +27,7 @@ use wz_capi_pico::closures::{
 use wz_capi_pico::result::{Z_EINVAL, Z_ERR_GENERIC, Z_OK};
 use wz_capi_pico::supervision::{
     zext_supervision_check, zext_supervision_expiry_t, zext_supervision_feed,
-    zext_supervision_get_healthy, zext_supervision_get_state, zext_supervision_set_hook,
+    zext_supervision_get_healthy, zext_supervision_get_state, zext_supervision_set_callback,
     zext_supervision_start, zext_supervision_stop, ZEXT_SUPERVISION_ARMED,
     ZEXT_SUPERVISION_DISARMED, ZEXT_SUPERVISION_EXPIRED, ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT,
 };
@@ -97,7 +97,7 @@ fn arms() {
     // SAFETY: a closure built above, moved once.
     unsafe {
         assert_eq!(
-            zext_supervision_set_hook(zext_closure_supervision_move(&mut owned)),
+            zext_supervision_set_callback(zext_closure_supervision_move(&mut owned)),
             Z_OK
         );
     }
@@ -191,7 +191,7 @@ fn arms() {
     assert_eq!(seen.drops.load(Ordering::SeqCst), 0);
     // SAFETY: a null hook clears.
     unsafe {
-        assert_eq!(zext_supervision_set_hook(std::ptr::null_mut()), Z_OK);
+        assert_eq!(zext_supervision_set_callback(std::ptr::null_mut()), Z_OK);
     }
     assert_eq!(seen.drops.load(Ordering::SeqCst), 1);
     assert_eq!(zext_supervision_start(0, 100), Z_OK);

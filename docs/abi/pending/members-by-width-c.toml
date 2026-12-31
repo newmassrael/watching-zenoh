@@ -1,0 +1,10 @@
+family = "capi-c"
+summary = '''
+The members of `wz_capi_c_event_t`, `wz_capi_c_link_cause_t` and `wz_capi_c_lifecycle_words_t` lie from the
+widest to the narrowest after `struct_size` and the pointers, with one reserved member at the end: `sequence`,
+`timestamp` and `source` before `kind`; `native` before `kind`; `generation` before `has_generation`. Their
+sizes are as they were, and the first two lie as `zext_event_t` and `zext_link_cause_t` do.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

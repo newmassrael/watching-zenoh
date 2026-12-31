@@ -3920,7 +3920,7 @@ mod tests {
     /// hand-written one. The body is the 126 bytes it captured.
     #[test]
     fn a_proto_declared_message_field_is_walked_into_its_fields() {
-        use crate::proto_schema::{declarations_from_proto, ProtoFile};
+        use crate::proto_schema::{declared_alone, ProtoFile};
 
         let schema = "syntax = \"proto3\";\npackage demo;\n\
              message Point { uint32 x_cm = 5; uint32 y_cm = 6; string frame = 7; }\n\
@@ -3930,8 +3930,8 @@ mod tests {
             name: "pose.proto",
             text: schema.as_bytes(),
         }];
-        let declared = declarations_from_proto("demo/**", "demo.Pose", &files, 0)
-            .expect("the consumer's schema");
+        let declared =
+            declared_alone("demo/**", "demo.Pose", &files, 0).expect("the consumer's schema");
 
         let mut map = FormatMap::new();
         map.declare_all(&declared.text)

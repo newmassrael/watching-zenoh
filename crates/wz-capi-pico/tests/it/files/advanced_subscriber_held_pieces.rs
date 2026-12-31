@@ -201,7 +201,7 @@ fn held_samples_are_handed_from_the_bytes_they_are_held_in() {
                 release: Some(count_release),
                 release_context: &released as *const AtomicUsize as *mut c_void,
                 overflow: ZEXT_HISTORY_EVICT_OLDEST,
-                reserved: [0; 7],
+                reserved: [0; core::mem::size_of::<usize>() - 1],
             },
             ..zext_advanced_subscriber_options_t::DEFAULT
         };

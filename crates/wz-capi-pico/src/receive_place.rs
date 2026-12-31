@@ -11,7 +11,6 @@
 //! so the program may drop its own hold with a receive still out.
 
 use core::ffi::c_void;
-use core::mem::size_of;
 
 use wz_session_core::app_link_table::LentPlace;
 use wz_session_core::app_transport::{AppTransport, TransportHold};
@@ -19,8 +18,8 @@ use wz_session_core::app_transport::{AppTransport, TransportHold};
 use crate::app_transport::{refusal_code, transport_of, zext_link_t, zext_loaned_transport_t};
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
-use crate::sized::{Out, SizedOut};
-use crate::sized_in::{read_in, SizedIn};
+use crate::sized::Out;
+use crate::sized_in::read_in;
 
 /// A place of the session's that the program's stack receives into. `struct_size` is the program's
 /// `sizeof` of the struct (`crate::sized`). `data` and `len` are where the stack writes and the
@@ -39,14 +38,10 @@ pub struct zext_receive_place_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the place that names none.
-unsafe impl SizedIn for zext_receive_place_t {
-    const BASE: usize = size_of::<zext_receive_place_t>();
-}
+crate::sized_in::sized_in!(unsafe zext_receive_place_t);
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_receive_place_t {
-    const BASE: usize = size_of::<zext_receive_place_t>();
-}
+crate::sized::sized_out!(unsafe zext_receive_place_t as zext_receive_place_written);
 
 impl zext_receive_place_t {
     /// The place `lent` on `link`, whose hold of the transport is the word `hold`.
@@ -79,7 +74,7 @@ impl zext_receive_place_t {
 /// No call of the program's is made.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL transport or place; Z_EINVAL for a `struct_size` short of the
-/// struct, or while a place of the link is lent; ZEXT_ERR_LINK_FULL where none is free,
+/// base, or while a place of the link is lent; ZEXT_ERR_LINK_FULL where none is free,
 /// the program's `drained` following once one has; ZEXT_ERR_LINK_UNKNOWN, ZEXT_ERR_LINK_NOT_OPEN and
 /// ZEXT_ERR_LINK_CLOSED as `zext_transport_received` answers them; ZEXT_ERR_LINK_KIND for a link
 /// that is no stream.
@@ -119,7 +114,7 @@ pub unsafe extern "C" fn zext_transport_receive_lend(
 /// Z_OK, with `data` NULL where none is free, the program's `drained` following once one
 /// has; Z_OK with `data` NULL and no `drained` for a `len` of 0, whatever became of the link and
 /// its session: the place is given back. Z_ERR_NULL for a NULL place or one whose `data` is NULL;
-/// Z_EINVAL for a `struct_size` short of the struct, a place whose loan ended before, a `link` that
+/// Z_EINVAL for a `struct_size` short of the base, a place whose loan ended before, a `link` that
 /// is not the one lent on, or a `len` past the place, which fails the link; ZEXT_ERR_LINK_CLOSED for
 /// a link closing or closed and ZEXT_ERR_LINK_UNKNOWN for one whose close returned, its bytes not
 /// taken.
@@ -172,16 +167,17 @@ pub unsafe extern "C" fn zext_transport_receive_commit(
 mod tests {
     use super::*;
     use crate::app_transport::{
-        zext_link_kind_t, zext_link_result_t, zext_owned_transport_t, zext_transport_drop,
-        zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
-        zext_transport_received, zext_transport_storage_t, zext_transport_t,
-        ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_FAILED, ZEXT_LINK_OK,
+        zext_link_kind_t, zext_link_result_t, zext_owned_transport_t, zext_transport_closed,
+        zext_transport_drop, zext_transport_loan, zext_transport_move, zext_transport_new_in,
+        zext_transport_received, zext_transport_storage_size, zext_transport_t, ZEXT_LINK_FAILED,
+        ZEXT_LINK_OK,
     };
     use crate::result::{
         ZEXT_ERR_LINK_CLOSED, ZEXT_ERR_LINK_FULL, ZEXT_ERR_LINK_KIND, ZEXT_ERR_LINK_UNKNOWN,
     };
     use core::cell::{Cell, RefCell};
     use core::ffi::c_char;
+    use wz_host_test_support::program_storage::ProgramStorage;
     use wz_session_core::app_link_table::{AppLinkKind, StreamHold};
     use wz_session_core::limit_binding::Quota;
 
@@ -293,15 +289,15 @@ mod tests {
             drained: Some(on_drained),
             drop: Some(on_drop),
             datagram_facts: 0,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         let mut this = zext_owned_transport_t {
             handle: core::ptr::null_mut(),
         };
-        let storage = Box::leak(Box::new(zext_transport_storage_t::new()));
+        let storage = ProgramStorage::leaked(zext_transport_storage_size);
         // SAFETY: `this` is writable, the storage the test's own, `calls` a whole table.
         assert_eq!(
-            unsafe { zext_transport_new(&mut this, storage, &calls) },
+            unsafe { zext_transport_new_in(&mut this, storage.at(), storage.bytes(), &calls) },
             Z_OK
         );
         this
@@ -422,8 +418,7 @@ mod tests {
             let mut place = lend(&this, link);
             if closed_by_the_program {
                 // SAFETY: a live transport.
-                let code =
-                    unsafe { zext_transport_event(loan(&this), link, ZEXT_LINK_EVENT_CLOSED) };
+                let code = unsafe { zext_transport_closed(loan(&this), link, core::ptr::null()) };
                 assert_eq!(code, Z_OK);
             }
             if let_go_by_the_session {

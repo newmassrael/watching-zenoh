@@ -11,7 +11,7 @@ use crate::link_cause::zext_cause_kind_t;
 use crate::refusal::{refusal_code, Door};
 use crate::result::{ZResult, ZEXT_ERR_NOT_FOUND, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 use wz_capi_port::{EndpointFacts, SessionApi};
 use wz_session_core::link_restriction::LinkSlot;
 
@@ -24,8 +24,6 @@ pub struct zext_endpoint_facts_t {
     /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
-    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
-    pub reserved_size: [u8; 8 - size_of::<usize>()],
     /// How often the session tried it since it opened, saturating.
     pub tries: u32,
     /// How many tries in a row came to no link, the last one among them: 0 while it is up.
@@ -42,13 +40,15 @@ pub struct zext_endpoint_facts_t {
 
 // The layout `zext.h` declares, the same on every target.
 const _: () = {
-    use core::mem::offset_of;
-    assert!(offset_of!(zext_endpoint_facts_t, tries) == 8);
-    assert!(offset_of!(zext_endpoint_facts_t, failed) == 12);
-    assert!(offset_of!(zext_endpoint_facts_t, native) == 16);
-    assert!(offset_of!(zext_endpoint_facts_t, kind) == 20);
-    assert!(offset_of!(zext_endpoint_facts_t, up) == 21);
-    assert!(size_of::<zext_endpoint_facts_t>() == 24);
+    use core::mem::{offset_of, size_of};
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_endpoint_facts_t, tries) == WORD);
+    assert!(offset_of!(zext_endpoint_facts_t, failed) == 4 + WORD);
+    assert!(offset_of!(zext_endpoint_facts_t, native) == 8 + WORD);
+    assert!(offset_of!(zext_endpoint_facts_t, kind) == 12 + WORD);
+    assert!(offset_of!(zext_endpoint_facts_t, up) == 13 + WORD);
+    assert!(offset_of!(zext_endpoint_facts_t, reserved) == 14 + WORD);
+    assert!(size_of::<zext_endpoint_facts_t>() == 16 + WORD);
 };
 
 impl zext_endpoint_facts_t {
@@ -56,7 +56,6 @@ impl zext_endpoint_facts_t {
     fn of(facts: EndpointFacts) -> Self {
         Self {
             struct_size: 0,
-            reserved_size: [0; 8 - size_of::<usize>()],
             tries: facts.tries,
             failed: facts.failed,
             native: facts.cause.native,
@@ -69,14 +68,12 @@ impl zext_endpoint_facts_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The base is the whole struct: no program was sized
 // before any of its fields.
-unsafe impl SizedOut for zext_endpoint_facts_t {
-    const BASE: usize = size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_endpoint_facts_t);
 
 /// Write what came of the endpoint of `session` that `slot` numbers the links of into `out`, as it
 /// stands now, with no callback: nothing is sent and nothing waits.
 ///
-/// `Z_ERR_NULL` for a NULL `session` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
+/// `Z_ERR_NULL` for a NULL `session` or `out`; `Z_EINVAL` for a `struct_size` short of the base;
 /// `ZEXT_ERR_NOT_FOUND` for a `slot` the session has no endpoint in; `Z_ERR_SESSION_CLOSED` for a
 /// session its program closed. One that closed by itself, its links over, answers what came of each
 /// endpoint until its program closes it. `out` is written only with `Z_OK`.
@@ -131,7 +128,6 @@ mod tests {
         );
         let before = zext_endpoint_facts_t {
             struct_size: size_of::<zext_endpoint_facts_t>(),
-            reserved_size: [0; 8 - size_of::<usize>()],
             tries: 1,
             failed: 2,
             native: 3,
