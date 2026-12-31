@@ -47,14 +47,15 @@ pub(super) struct HandingOver {
     links_wait: bool,
 }
 
-/// A send to a gateway left out of the route of a put while a send to an older one waited for room:
-/// it is looked at again once that one was made ([`OnTables::left_out`]).
+/// A send to a gateway left out of the route of a put or a query while a send to an older one waited
+/// for room: it is looked at again once that one was made ([`OnTables::left_out`]). A query's
+/// branch to the gateway is open until then.
 pub(super) struct PassedGateway {
     pub(super) gateway: FaceId,
-    /// The other faces the put went to.
+    /// The other faces it went to.
     pub(super) beside: Vec<FaceId>,
     pub(super) msg: NetworkMessage,
-    /// Held back from no face: the gateway was picked as one the put goes to.
+    /// Held back from no face: the gateway was picked as one it goes to.
     pub(super) egress: Egress<'static>,
 }
 
@@ -320,7 +321,9 @@ impl<
         })
     }
 
-    /// Send `left`, whose gateway was left out as its put was routed, where it is not now.
+    /// Send `left`, whose gateway was left out as its put or query was routed, where it is not now. A
+    /// query's branch to one that is still goes with nothing told: the older gateways carry the
+    /// query past it.
     pub(super) fn look_at_left_out(&self, left: PassedGateway) {
         let PassedGateway {
             gateway,
@@ -329,6 +332,9 @@ impl<
             egress,
         } = left;
         if self.left_out(gateway, |id, _| beside.contains(&id)) {
+            if let Some(branch) = Branch::of(gateway, &msg) {
+                self.let_go_unsent(branch, false);
+            }
             return;
         }
         if let Some(state) = self.tables.faces.get(&gateway) {
