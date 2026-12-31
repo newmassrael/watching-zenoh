@@ -4641,6 +4641,60 @@ fn a_history_left_unasked_of_a_node_that_went_is_asked_of_the_next() {
     assert_eq!(*delivered.lock().unwrap(), [13]);
 }
 
+/// A history whose node went before its link had room for the get, the first of every publisher's or the
+/// second that node was asked by, is counted as one its link was cut from: at the end of a get's time, or
+/// not at all where a node came to ask over. The CONTROL is the count a millisecond before. Turned red by
+/// such a get taken for one that was answered (`AskedOver::Gone`), whose short history nothing counts.
+#[test]
+fn a_history_left_unasked_of_a_node_that_went_is_counted_unless_a_node_comes() {
+    for (second, comes) in [(false, true), (false, false), (true, true), (true, false)] {
+        let case = format!("second {second}, comes {comes}");
+        let losses = AtomicU64::new(0);
+        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+        let mut words = Vec::new();
+        let given = AtomicU64::new(0);
+        let script = Script::new(1);
+        let lent = lent_core_over(
+            &mut core,
+            &mut words,
+            bytes_of_records(4, &sample(0, 0).record()),
+            crate::advanced_cache::Overflow::EvictOldest,
+            &given,
+        );
+        // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+        let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+        let (subscriber, delivered) = asking_history_in(&script, lent);
+        let lost = || losses.load(Ordering::SeqCst);
+        script.time_comes(1_000);
+        if second {
+            script.callback(0)(&sample(4, 14).record());
+            script.reply(0, 0, &reply(3, 13));
+            script.time_out_leg(0, 0);
+        }
+        let get = usize::from(second);
+        assert_eq!(script.get_count(), get + 1, "CONTROL: {case}");
+        script.leave_unasked(get, 0);
+        let brought: &[u8] = if second { &[13, 14] } else { &[] };
+        assert_eq!(*delivered.lock().unwrap(), brought, "{case}");
+        assert_eq!(script.get_count(), get + 1, "nobody to ask, {case}");
+        if comes {
+            script.came.fetch_add(1, Ordering::SeqCst);
+            tell_room(&script, false);
+            assert_eq!(script.get_count(), get + 2, "its next node, {case}");
+            script.answer_leg(get + 1, 0);
+        }
+        let by = 1_000 + get_timeout();
+        script.time_comes(by - 1);
+        tell_room(&script, false);
+        assert_eq!(lost(), 0, "CONTROL: it is not over, {case}");
+        script.time_comes(by);
+        tell_room(&script, true);
+        assert_eq!(lost(), u64::from(!comes), "{case}");
+        drop(subscriber);
+        drop(script);
+    }
+}
+
 /// A recovery its node was not asked by is asked again at once, over in a time of its own, and what the
 /// hole held waits for it. Turned red by one that says the hole is gone, or by its count kept twice,
 /// which holds the samples for ever.

@@ -3730,6 +3730,23 @@ fn with_qos(
     Ok(msg)
 }
 
+/// Whether `link` takes a frame of `class` and `priority` now, with nothing waited for: a driver answers
+/// it by the room of its own, whether or not it promises any.
+#[cfg(any(
+    feature = "transport-keepalive",
+    wz_requests_stay,
+    all(wz_data_send, feature = "alloc")
+))]
+#[inline]
+fn takes_frame_now<D: BoxedLinkDriver + ?Sized>(
+    link: &D,
+    class: crate::reliability::Reliability,
+    priority: Priority,
+) -> bool {
+    let now = crate::link::RoomWait::Drop { wait_us: 0 };
+    link.wait_for_room_for(class, priority, now).room != crate::link::LinkRoom::Congested
+}
+
 /// What a send of `msg` the link's egress gate refused answers: a request's sender waits for its
 /// Final, which never comes, so it is told ([`SendWireError::EgressRefused`]); any other message
 /// is consumed as one the link sent.
@@ -15860,6 +15877,31 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }))
     }
 
+    /// Whether the link a message of `reliable` and `priority` leaves on takes a frame of it now, nothing
+    /// waited for and nothing promised: what a sender asks that comes back for the room a send of its
+    /// did not find. Every link answers it, where one that keeps no promises answers
+    /// [`Self::try_reserve_wire_frames`] with room whatever it holds. Not of a session that sends
+    /// nothing now.
+    #[cfg(wz_data_send)]
+    #[cfg(feature = "alloc")]
+    pub fn takes_message_now(&self, reliable: bool, priority: Priority) -> bool {
+        if self.congestion_close_ordered() || !self.session_send_available() {
+            return false;
+        }
+        #[cfg(feature = "codec-linkstate")]
+        if self.sends_held() {
+            return false;
+        }
+        let priority = self.conduit_priority(priority);
+        let reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
+        self.route()
+            .with_conduit_link(reliability, priority, |link| {
+                // The send reports what became of a retired link.
+                link.hold()
+                    .is_none_or(|driver| takes_frame_now(&*driver, reliability, priority))
+            })
+    }
+
     /// `msg` as the link's egress gate leaves it, asked as `ask` says, with the express flag and
     /// the band it then leaves with, for a sender that asks the link for room before it sends
     /// (`Self::try_reserve_wire_frames`): the send under that room asks the gate nothing
@@ -21957,14 +21999,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn takes_answer_now(&self) -> bool {
         #[cfg(wz_requests_stay)]
         {
-            use crate::link::{LinkRoom, RoomWait};
             self.link.tx.hold().is_none_or(|link| {
-                let now = RoomWait::Drop { wait_us: 0 };
-                let (class, priority) = (
-                    crate::reliability::Reliability::Reliable,
-                    crate::qos::Priority::Data,
-                );
-                link.wait_for_room_for(class, priority, now).room != LinkRoom::Congested
+                let class = crate::reliability::Reliability::Reliable;
+                takes_frame_now(&*link, class, crate::qos::Priority::Data)
             })
         }
         #[cfg(not(wz_requests_stay))]
@@ -21978,15 +22015,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "transport-keepalive")]
     #[inline(always)]
     fn link_has_room_now(&self) -> bool {
-        use crate::link::{LinkRoom, RoomWait};
         !R::SENDS_END_IN_CALL
             || self.link.tx.hold().is_none_or(|link| {
-                let now = RoomWait::Drop { wait_us: 0 };
-                let (class, priority) = (
-                    crate::reliability::Reliability::Reliable,
-                    crate::qos::Priority::Control,
-                );
-                link.wait_for_room_for(class, priority, now).room != LinkRoom::Congested
+                let class = crate::reliability::Reliability::Reliable;
+                takes_frame_now(&*link, class, crate::qos::Priority::Control)
             })
     }
 
