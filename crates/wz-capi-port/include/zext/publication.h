@@ -304,7 +304,10 @@ typedef uint8_t zext_send_outcome_t;
  * handed the write: this report, in a build with publication-fallback, and
  * messages_lost_this_life (zext/links.h) on each link tell of the drop there.
  * Before revision @abi-revision(peer-put-past-full-links) every peer's write
- * was answered as under that policy. */
+ * was answered as under that policy. A write that may not be dropped
+ * (Z_CONGESTION_CONTROL_BLOCK) and whose wait for room is spent in a session
+ * whose tx-expiry-keeps-session policy is off answers Z_OK in every mode, as
+ * its link is closed for it: the code tells no drop, and this report does. */
 #define ZEXT_SEND_DROPPED ((zext_send_outcome_t)3)
 /* Refused, as the code says; nothing sent. Where the code says the links took
  * none, link_report tells a lack of room (an entry reads ZEXT_SEND_DROPPED)

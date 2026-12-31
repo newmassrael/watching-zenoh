@@ -399,10 +399,7 @@ impl<'t> Row<'t> {
     pub(crate) fn rows(&self, at: usize) -> Rows<'t> {
         match self.cell(at) {
             Cell::Rows(rows) => rows,
-            _ => Rows {
-                bytes: Bytes(&[]),
-                fields: &[],
-            },
+            _ => Rows::NONE,
         }
     }
 }
@@ -415,6 +412,12 @@ pub(crate) struct Rows<'t> {
 }
 
 impl<'t> Rows<'t> {
+    /// No row.
+    const NONE: Self = Self {
+        bytes: Bytes(&[]),
+        fields: &[],
+    };
+
     /// The next row, as `read` reads its bytes.
     fn next_as<R>(
         &mut self,
@@ -444,13 +447,16 @@ impl<'t> Rows<'t> {
 impl<'t> Iterator for Rows<'t> {
     type Item = Result<Row<'t>, ZResult>;
 
+    #[inline(never)]
     fn next(&mut self) -> Option<Self::Item> {
         self.next_as(Row::of)
     }
 }
 
 /// The digest of this library's build, as bytes.
-pub(crate) const fn own_digest() -> [u8; DIGEST_BYTES] {
+pub(crate) const OWN_DIGEST: [u8; DIGEST_BYTES] = own_digest();
+
+const fn own_digest() -> [u8; DIGEST_BYTES] {
     const fn digit(hex: u8) -> u8 {
         match hex {
             b'0'..=b'9' => hex.wrapping_sub(b'0'),
@@ -539,8 +545,7 @@ impl<'t> Table<'t> {
     /// Whether this library opens the table: one bound to another build is refused, and one made by
     /// another is told in the log.
     pub(crate) fn admit_build(&self) -> Result<(), ZResult> {
-        const OWN: [u8; DIGEST_BYTES] = own_digest();
-        if *self.digest == OWN {
+        if *self.digest == OWN_DIGEST {
             return Ok(());
         }
         if self.flags & BOUND != 0 {
@@ -550,51 +555,69 @@ impl<'t> Table<'t> {
         Ok(())
     }
 
-    /// Its parts, in their order. A part that is none ends the walk behind its refusal.
-    pub(crate) fn parts(
-        &self,
-    ) -> impl Iterator<Item = Result<Stated<'t>, ZResult>> + Clone + use<'t> {
-        let mut parts = self.parts;
-        let mut last = 0;
-        core::iter::from_fn(move || {
-            if parts.0.is_empty() {
-                return None;
-            }
-            let part = parts.word().zip(parts.counted()).and_then(|(word, body)| {
-                let number = word & 0xffff;
-                // Each once, in the order of their numbers.
-                (number > core::mem::replace(&mut last, number)).then_some((number, word, body))
-            });
-            let Some((number, word, body)) = part else {
-                parts = Bytes(&[]);
-                return Some(Err(NO_TABLE));
-            };
-            Some(Ok(match Part::of(number) {
-                Some(part) => Stated::Rows(
-                    part,
-                    Rows {
-                        bytes: Bytes(body),
-                        fields: part.fields(),
-                    },
-                ),
-                None => Stated::Unknown {
-                    number,
-                    len: body.len(),
-                    refused: word & NOT_PASSED_OVER != 0,
-                },
-            }))
-        })
+    /// Its parts, in their order.
+    pub(crate) fn parts(&self) -> Parts<'t> {
+        Parts {
+            bytes: self.parts,
+            last: 0,
+        }
     }
 
-    /// The rows of `part`, none where the table has none. The table was read whole before.
-    pub(crate) fn rows_of(&self, part: Part) -> impl Iterator<Item = Row<'t>> + Clone + use<'t> {
+    /// The rows of `part`, none where the table has none.
+    pub(crate) fn rows_of(&self, part: Part) -> Rows<'t> {
         self.parts()
-            .filter_map(move |stated| match stated {
+            .find_map(|stated| match stated {
                 Ok(Stated::Rows(held, rows)) if held == part => Some(rows),
                 _ => None,
             })
-            .flatten()
-            .filter_map(Result::ok)
+            .unwrap_or(Rows::NONE)
+    }
+}
+
+/// The parts of a table, one after another. A part that is none ends the walk behind its refusal.
+pub(crate) struct Parts<'t> {
+    bytes: Bytes<'t>,
+    /// The number of the part before.
+    last: u32,
+}
+
+impl<'t> Iterator for Parts<'t> {
+    type Item = Result<Stated<'t>, ZResult>;
+
+    // Out of line: each reader walks the parts, and each inlined carried the whole reading.
+    #[inline(never)]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.bytes.0.is_empty() {
+            return None;
+        }
+        let part = self
+            .bytes
+            .word()
+            .zip(self.bytes.counted())
+            .and_then(|(word, body)| {
+                let number = word & 0xffff;
+                // Each once, in the order of their numbers.
+                (number > core::mem::replace(&mut self.last, number))
+                    .then_some((number, word, body))
+            });
+        let Some((number, word, body)) = part else {
+            self.bytes = Bytes(&[]);
+            return Some(Err(NO_TABLE));
+        };
+        Some(Ok(match Part::of(number) {
+            Some(part) => Stated::Rows(
+                part,
+                Rows {
+                    bytes: Bytes(body),
+                    fields: part.fields(),
+                },
+            ),
+            None => Stated::Unknown {
+                number,
+                len: body.len(),
+                refused: word & NOT_PASSED_OVER != 0,
+            },
+        }))
     }
 }
 
@@ -654,6 +677,8 @@ impl Out {
         out
     }
 
+    // Out of line, as [`Self::part`] is: a table is written of some fifty fields, each a call of it.
+    #[inline(never)]
     fn push(&mut self, raw: &[u8]) {
         if self.full || self.bytes.try_reserve(raw.len()).is_err() {
             self.full = true;
@@ -685,7 +710,8 @@ impl Out {
     }
 
     /// The length of what `write` writes, before it.
-    fn sized(&mut self, write: impl FnOnce(&mut Self)) {
+    #[inline(never)]
+    fn sized(&mut self, write: &dyn Fn(&mut Self)) {
         let at = self.bytes.len();
         self.word(0);
         let from = self.bytes.len();
@@ -716,7 +742,7 @@ impl Out {
     pub(crate) fn row(&mut self, puts: &[Put<'_>]) {
         let fields = self.fields;
         debug_assert_eq!(puts.len(), fields.len(), "a value for each field");
-        self.sized(|out| {
+        self.sized(&|out| {
             for (put, field) in puts.iter().zip(fields) {
                 match (*put, field.kind) {
                     (Put::Text(text), Kind::Text) => out.counted(&[text.as_bytes()]),
@@ -749,7 +775,8 @@ impl Out {
     }
 
     /// `part` of the rows `write` writes, and nothing where it writes none.
-    pub(crate) fn part(&mut self, part: Part, write: impl FnOnce(&mut Self)) {
+    #[inline(never)]
+    pub(crate) fn part(&mut self, part: Part, write: &dyn Fn(&mut Self)) {
         let at = self.bytes.len();
         self.word(u32::from(part as u16) | NOT_PASSED_OVER);
         let from = self.bytes.len().saturating_add(4);
@@ -776,7 +803,7 @@ impl Out {
             .copy_from_slice(front.as_flattened());
         bytes
             .get_mut(DIGEST_AT..FLAGS_AT)?
-            .copy_from_slice(&own_digest());
+            .copy_from_slice(&OWN_DIGEST);
         *bytes.get_mut(FLAGS_AT..)?.first_chunk_mut()? = (flags | asks).to_le_bytes();
         Some(bytes)
     }
