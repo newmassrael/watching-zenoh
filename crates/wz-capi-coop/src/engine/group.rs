@@ -1468,8 +1468,8 @@ pub(super) struct RowCells {
     /// word another thread may write while the session steps. What is asked or owed is marked by a holder of the row's send place, as
     /// one that sends the JOIN is; a member met, under the session's lock alone.
     awaits: AtomicU8,
-    /// The number of the life the session is ([`GroupsDrawn::life`]), and how often it said unasked,
-    /// or could not, that it made a declaration or took one back: what its JOINs say
+    /// The number of the life the session is ([`GroupsDrawn::life`]), and how often it said,
+    /// or could not, by a word that names no Interest, that it made a declaration or took one back: what its JOINs say
     /// ([`Self::says`]). Both stand across its joins of the group: a member that kept its row counts
     /// on, and what the session declared or took back between two joins is what it counts short.
     life: u32,
@@ -7174,7 +7174,7 @@ impl<
         })
     }
 
-    /// The node of the tag `sender` said unasked that something it declares changed
+    /// The node of the tag `sender` said by a word that names no Interest that something it declares changed
     /// (`MulticastDispatcher::change_heard`). Under the session's lock.
     pub(super) fn change_heard(&self, sender: u64) {
         if let Some(table) = self.member_table() {

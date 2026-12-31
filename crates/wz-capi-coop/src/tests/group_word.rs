@@ -28,6 +28,7 @@ use wz_session_core::keyexpr_match::keyexpr_intersects;
 use wz_session_core::multicast_dispatch::RowRead;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::transport_profile::owned::DeclareOwnedVariant;
+use wz_session_core::wire_id::entity_sender;
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 use wz_session_core_test_support as fx;
 
@@ -516,7 +517,7 @@ impl Group {
                 self.trace.push(format!("    {row:?}"));
             }
             for held in &tokens {
-                let (row, id) = (held.id >> 32, held.id as u32);
+                let (row, id) = (entity_sender(held.id), held.id as u32);
                 self.trace.push(format!(
                     "    token {row}:{id} {} holds {} unheard {}",
                     held.key, held.holds, held.unheard
@@ -557,7 +558,7 @@ impl Group {
             if u64::from(held.id as u32) < NAMELESS {
                 continue;
             }
-            let row = &read.rows[(held.id >> 32) as usize - 1];
+            let row = &read.rows[entity_sender(held.id) as usize - 1];
             if !waits(row) && !doubted(row) {
                 return Err("held of a node under no name it gave and not asked for".to_owned());
             }
@@ -814,7 +815,7 @@ impl Group {
             .tokens
             .iter()
             .map(|token| {
-                let row = &read.rows[(token.id >> 32) as usize - 1];
+                let row = &read.rows[entity_sender(token.id) as usize - 1];
                 let key = KEYS.iter().position(|key| *key == token.key).unwrap();
                 let at = at_and_node(row).0.map(|at| ats[at]);
                 (at, token.id as u32, keys[key], token.holds, token.unheard)

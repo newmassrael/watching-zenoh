@@ -129,7 +129,7 @@ use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 
 use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, SeqsGrow};
 use crate::slot_map::{ChainCounts, ChainLinks, ChainSlots, Side};
-use crate::wire_id::{entity_member, entity_sender, sender_entity_id};
+use crate::wire_id::{entity_member, entity_sender, member_ids, MEMBER_SHIFT};
 
 /// The most rows past its run a keyed table walks, in a build that hangs the rows of a larger one in a
 /// tree: a walk of this many costs what hanging a row does.
@@ -299,7 +299,7 @@ const HIGHEST_BIT: u8 = 2;
 /// The mark of a row whose ways part by the highest bit of an id under its sender's tag
 /// ([`sender_entity_id`]): a way that no row before it stops leads to one sender's rows alone, where
 /// the tag has any.
-const FIRST_BIT_OF_ONE_SENDER: u8 = HIGHEST_BIT + 32;
+const FIRST_BIT_OF_ONE_SENDER: u8 = HIGHEST_BIT + (u64::BITS - MEMBER_SHIFT) as u8;
 
 /// Past the mark of every row: a way down that no row stops.
 const EVERY_BIT: u8 = u8::MAX;
@@ -530,7 +530,7 @@ impl RawRows {
     /// As [`Self::recount`]'s.
     #[inline(never)]
     unsafe fn two_least(links: ChainLinks, first: u16, member: u64) -> [Option<u16>; 2] {
-        let from = sender_entity_id(member, 0);
+        let from = *member_ids(member).start();
         let way = Self::way(links, first, from, FIRST_BIT_OF_ONE_SENDER);
         let least = Self::outermost(links, way.under, way.at, Side::Low);
         // SAFETY: the caller's; a row of the tree is the table's.
@@ -568,10 +568,8 @@ impl RawRows {
             // SAFETY: the caller's.
             return unsafe { Self::hung_of(links, head, member) };
         }
-        let (from, end) = (
-            sender_entity_id(member, 0),
-            sender_entity_id(member, u64::MAX),
-        );
+        let ids = member_ids(member);
+        let (from, end) = (*ids.start(), *ids.end());
         let mut held = 0u16;
         loop {
             // SAFETY: the caller's; a row linked after a run's last starts the next.
@@ -2946,6 +2944,8 @@ impl SlotSpace {
 mod tests {
     use super::*;
     use crate::bounded::{Static, ARENA_ALIGN};
+    #[cfg(feature = "session-multicast")]
+    use crate::wire_id::sender_entity_id;
     use std::rc::Rc;
     use std::vec::Vec;
 
@@ -4398,7 +4398,8 @@ mod tests {
 
     /// How many rows each member of a group holds in a table is what a list of them counts, whatever is
     /// bound, let go of or passed by a retain, in tables whose rows are runs, hang in a tree or go from
-    /// one to the other, beside rows of ids a table numbers itself. Turned red by a row hung or taken
+    /// one to the other, beside rows of ids a table numbers itself, and at whichever address the member said
+    /// it. Turned red by a row hung or taken
     /// out uncounted (`RawRows::recount`), by a count left with a row that is none of the two least, or
     /// by a run read past another member's first id (`RawRows::held_of`).
     #[cfg(feature = "session-multicast")]
@@ -4425,7 +4426,11 @@ mod tests {
             let low = u64::from(draw(30)) << (8 * draw(3));
             let id = match draw(4) {
                 0 => crate::wire_id::MEMBER_IDS_END + low,
-                member => sender_entity_id(u64::from(member), low),
+                // At one of two addresses of the member.
+                member => {
+                    let address = u64::from(draw(2)) << crate::wire_id::ADDRESS_SHIFT;
+                    sender_entity_id(u64::from(member), low) | address
+                }
             };
             match draw(400) {
                 0 => {

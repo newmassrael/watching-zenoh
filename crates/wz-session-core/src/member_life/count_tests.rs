@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The count a node states in its JOINs of the words it said unasked, where it goes round, and the
-//! number 0, which says no life. A node counts on 32 bits and what is held of it on 31
+//! The count a node states in its JOINs of its declarations that name no Interest, where it goes round,
+//! and the number 0, which says no life. A node counts on 32 bits and what is held of it on 31
 //! (`sources/algorithms/member_join.scxml`).
 
 use super::{judge_join, Held, HeldLife, MemberLife, Numbers, SaidLife, CHANGES_RING};

@@ -218,8 +218,17 @@ impl<P: Storage> SubscriberPeer<P> {
                     .bind_alias(keys, key, crate::id_map::AliasRow::new(text));
             }
             DeclareVariant::CodecZenohUndeclKexpr(u) => {
-                self.naming
-                    .unbind_alias(keys, crate::wire_id::declared_sender_peer_key(sender, u.id));
+                let key = crate::wire_id::declared_sender_peer_key(sender, u.id);
+                // One the member declared at another of its addresses goes by its word at this one.
+                #[cfg(feature = "session-multicast")]
+                let key = {
+                    use crate::id_map::IdRead;
+                    let aliases = self.naming.aliases_ref(keys);
+                    let own = aliases.find(key).is_some();
+                    let said = (!own).then(|| crate::id_map::said_elsewhere(&aliases, key, &[0]));
+                    said.flatten().map_or(key, |(key, _)| key)
+                };
+                self.naming.unbind_alias(keys, key);
             }
             // The other arms are the dedicated registries', as in the owned form.
             DeclareVariant::CodecZenohDeclSubscriber(_)

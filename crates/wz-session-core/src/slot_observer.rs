@@ -3523,7 +3523,7 @@ mod tests {
         let second = crate::multicast_member_scope::MemberRows::of(2);
         assert_eq!(
             retract(&mut f, second),
-            [("subscriber", (2 << 32) | 2, 2)],
+            [("subscriber", crate::wire_id::sender_entity_id(2, 2), 2)],
             "the departure of the other ends its own"
         );
         assert_eq!(f.peers.remote_subscribers().declared_count(), 0);
@@ -3578,7 +3578,7 @@ mod tests {
         assert_eq!(held(&f), [4, 2, 1]);
         let kinds = |rows: Vec<(&'static str, u64, u64)>| -> Vec<_> {
             rows.into_iter()
-                .map(|(kind, id, sender)| (kind, id >> 32, sender))
+                .map(|(kind, id, sender)| (kind, crate::wire_id::entity_sender(id), sender))
                 .collect()
         };
         let entities = |sender| {
@@ -3713,7 +3713,7 @@ mod tests {
             retract(&mut f, MemberRows::of(0)).is_empty(),
             "0 is no member"
         );
-        let id = |sender: u64, id: u64| (sender << 32) | id;
+        let id = crate::wire_id::sender_entity_id;
         assert_eq!(
             retract(&mut f, MemberRows::of(1)),
             [

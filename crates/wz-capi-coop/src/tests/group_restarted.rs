@@ -1924,7 +1924,7 @@ mod at_addresses {
 
 /// What a member that hears all of a session's datagrams knows of it by them: each JOIN says one life,
 /// numbers that go on from the last frame's, and how often the session declared something or took it
-/// back but to answer an ask, whether that was said or found no link.
+/// back by a word that names no Interest, whether that was said or found no link.
 #[derive(Default)]
 struct HeardOf {
     read: usize,

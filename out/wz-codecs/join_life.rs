@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 3195a7e0b9efccd1beff9c72e0b80adccf015a7f7888e6fc6cf676d7975de21d
+// source-hash: a939d96b9ea99e218649cf189f6dc7ca504a7007d0fee7664864aa41d408d9eb
 // source: join_life.scxml
 // SCE-MAP: join_life.scxml:11 :: _forge_body
 
@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x3195a7e0b9efccd1;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xa939d96b9ea99e21;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -64,7 +64,7 @@ unsafe impl ::sce_forge_runtime::table::TableType for JoinLife {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0x3195a7e0b9efccd1,
+                document: 0xa939d96b9ea99e21,
                 codec: "join_life",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: "" },
             },
@@ -410,7 +410,7 @@ unsafe impl ::sce_forge_runtime::table::TableType for JoinLifeParts {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0x3195a7e0b9efccd1,
+                document: 0xa939d96b9ea99e21,
                 codec: "join_life",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },

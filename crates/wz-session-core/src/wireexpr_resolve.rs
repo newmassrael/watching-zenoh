@@ -716,7 +716,7 @@ impl<'a, P: Storage> PeerSpace<'a, P> {
                 crate::bounded::HeapOnly::granted(heap);
                 table.literal(id).map(|text| (text, None, None))
             }
-            PeerSpaceRepr::Aliases(table) => table.find(key).map(|row| {
+            PeerSpaceRepr::Aliases(table) => aliased::<P>(table, key).map(|row| {
                 (
                     KeyBacking::as_str(row.key()),
                     KeyBacking::held(row.key()),
@@ -749,10 +749,26 @@ impl<'a, P: Storage> PeerSpace<'a, P> {
                 table.literal(id)
             }
             PeerSpaceRepr::Aliases(table) => {
-                table.find(key).map(|row| KeyBacking::as_str(row.key()))
+                aliased::<P>(table, key).map(|row| KeyBacking::as_str(row.key()))
             }
         }
     }
+}
+
+/// The row `table` holds `key` in ([`crate::wire_id::sender_peer_key`]), or, of a group's member that
+/// declared nothing by that id at the address it speaks from, the one it declared by it at another: a
+/// node may number its keys once for all of them.
+#[inline(always)]
+fn aliased<'a, P: Storage>(
+    table: AliasesRef<'a, P>,
+    key: u64,
+) -> Option<&'a crate::id_map::PeerAliasRow<P>> {
+    let own = table.find(key);
+    #[cfg(feature = "session-multicast")]
+    if own.is_none() && key > u64::from(crate::wire_id::ExprId::MAX) {
+        return crate::id_map::said_elsewhere(&table, key, &[0]).map(|(_, row)| row);
+    }
+    own
 }
 
 /// The forms of a peer space only the growable policy makes, whose arms a bounded policy's reads
@@ -869,7 +885,8 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
         #[cfg(feature = "session-multicast")]
         if id == 0 {
             core::hint::cold_path();
-            return crate::wire_id::sender_entity_id(self.0.half.peer.sender, 0);
+            let member = crate::wire_id::sender_tag(self.0.half.peer.sender);
+            return crate::wire_id::sender_entity_id(member, 0);
         }
         id
     }

@@ -15,8 +15,8 @@
 //! target of a peer whose connection drops (`_Z_INTEREST_MSG_TYPE_CONNECTION_DROPPED`).
 //!
 //! Here the observer's rows are keyed by both too: every record a member sent reaches the observer
-//! under the member's tag, the subscriber, queryable and token ids of it with the tag in the high
-//! half (`scope`), and the keyexpr ids read and bound under it
+//! under the member's tag, the subscriber, queryable and token ids of it with the tag, and the address
+//! it spoke from, in the high half (`scope`), and the keyexpr ids read and bound under it
 //! ([`crate::wire_id::sender_peer_key`]). Upstream numbers an entity in 32 bits, so the low half
 //! is the id whole. The rows are the one record of what a member declared: when it leaves, the
 //! observer walks them by the member's tag ([`MemberRows`]) and is handed the undeclaration of
@@ -29,10 +29,7 @@
 //! each takes its part as a peer with a face of its own does ([`crate::row_pool`]).
 
 use crate::driver_loop::InPlaceRecord;
-use crate::wire_id::MEMBER_IDS_END;
-
-/// The tag bit an id of a member's rows has its tag from.
-const TAG_SHIFT: u32 = 32;
+use crate::wire_id::{id_sender, member_ids, ADDRESS_SHIFT, MEMBER_IDS_END, MEMBER_SHIFT};
 
 /// Read `declare` as the member tagged `sender`, or a link's one peer (0), declared it: the subscriber, queryable or token id
 /// it names put under the tag where the walk that read it holds it, and one that names no id to
@@ -77,13 +74,14 @@ pub(crate) fn past_member_keyexprs<I: Iterator<Item = u64>>(
 /// [`past_member_keyexprs`] of a member that may hold `most`.
 #[inline]
 fn past_keyexprs<I: Iterator<Item = u64>>(key: u64, most: usize, held: impl FnOnce() -> I) -> bool {
-    let sender = key >> TAG_SHIFT;
+    // Each address of a member has names of its own.
+    let sender = key >> ADDRESS_SHIFT;
     if sender == 0 {
         return false;
     }
     core::hint::cold_path();
     held()
-        .filter(|other| other >> TAG_SHIFT == sender && *other != key)
+        .filter(|other| other >> ADDRESS_SHIFT == sender && *other != key)
         .count()
         >= most
 }
@@ -207,7 +205,8 @@ impl MemberRows {
     /// The rows of the member tagged `sender` (`MulticastPeerLost::sender`): none for 0, the tag
     /// of a group that keeps no member apart.
     pub const fn of(sender: u64) -> Self {
-        let start = sender << TAG_SHIFT;
+        let ids = member_ids(sender);
+        let (start, end) = (*ids.start(), *ids.end());
         Self {
             kind: if sender == 0 {
                 None
@@ -216,14 +215,14 @@ impl MemberRows {
             },
             from: start,
             start,
-            end: start | u32::MAX as u64,
+            end,
             takes: Takes::Every,
         }
     }
 
     /// The rows of every member, for a group whose link is gone.
     pub const fn of_every_member() -> Self {
-        let start = 1 << TAG_SHIFT;
+        let start = 1 << MEMBER_SHIFT;
         Self {
             kind: Some(DeclKind::Subscriber),
             from: start,
@@ -294,7 +293,7 @@ impl Retraction {
                 0,
                 crate::qos::Priority::DEFAULT,
             )
-            .sent_by(self.id >> TAG_SHIFT),
+            .sent_by(id_sender(self.id)),
         );
     }
 
@@ -345,6 +344,7 @@ impl Retraction {
 mod tests {
     use super::*;
     use crate::id_map::{FixedIdMap, IdMap};
+    use crate::wire_id::sender_entity_id;
     use alloc::vec::Vec;
 
     /// The lent Declare a frame read in place carries for `declare`.
@@ -378,11 +378,11 @@ mod tests {
     /// Turned red by an id scoped by no tag, or one whose high bits are kept.
     #[test]
     fn an_id_reaches_the_observer_under_its_members_tag() {
-        assert_eq!(subscriber_from(1, 2), (1 << 32) | 2);
-        assert_eq!(subscriber_from(3, 2), (3 << 32) | 2);
+        assert_eq!(subscriber_from(1, 2), sender_entity_id(1, 2));
+        assert_eq!(subscriber_from(3, 2), sender_entity_id(3, 2));
         assert_eq!(
-            subscriber_from(1, (3 << 32) | 2),
-            (1 << 32) | 2,
+            subscriber_from(1, sender_entity_id(3, 2)),
+            sender_entity_id(1, 2),
             "no id names another member's row"
         );
         assert_eq!(subscriber_from(1, 0), 0, "0 names no id");
@@ -393,7 +393,7 @@ mod tests {
     /// takes the first id it meets, or one whose range leaves out either end.
     #[test]
     fn a_walk_finds_the_least_id_it_has_not_passed() {
-        let id = |sender: u64, id: u64| (sender << 32) | id;
+        let id = sender_entity_id;
         let first = |rows: &MemberRows, held: &[u64]| {
             let mut table = FixedIdMap::<(), 8>::default();
             for id in held {
@@ -426,7 +426,7 @@ mod tests {
     fn a_members_keyexprs_are_counted_by_its_tag() {
         const MOST: usize = 16;
         let most = MOST as u64;
-        let key = |sender: u64, id: u64| (sender << 32) | id;
+        let key = sender_entity_id;
         let held = || (1..=most).map(|id| key(1, id));
         assert!(past_keyexprs(key(1, most + 1), MOST, held));
         assert!(!past_keyexprs(key(1, 1), MOST, held), "a held id again");
@@ -493,7 +493,7 @@ mod tests {
         }
         assert_eq!(
             seen,
-            [(tag, Some((tag << 32) | 2)), (0, Some(2))],
+            [(tag, Some(sender_entity_id(tag, 2))), (0, Some(2))],
             "the member's record scoped and tagged, the record of none as it lies"
         );
     }

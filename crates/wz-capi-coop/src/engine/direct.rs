@@ -4729,7 +4729,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         core: &mut EngineState<L, C, Abi>,
         declare: LentDeclare<'_, '_, '_>,
     ) -> bool {
-        use wz_session_core::declare::remote::{named_entity, nameless, said_by_key};
+        use wz_session_core::declare::remote::{named_entity, said_by_key};
         // One no member said names the very row it takes away.
         if self.group.as_ref().is_none_or(|group| group.left) {
             return false;
@@ -4743,12 +4743,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let Some(place) = core.faces.get(at) else {
             return false;
         };
-        let names = |id| {
-            let id = wz_session_core::wire_id::sender_entity_id(sender, id);
-            place.row.peer.remote().key_of(kind, id).is_some()
-        };
+        let id = wz_session_core::wire_id::sender_entity_id(sender, id);
+        let rows = || place.row.peer.remote();
         // A token taken back by an id of none may be one no word of its node said.
-        if names(id) || !(names(nameless(id)) || taken_back && kind == DeclKind::Token) {
+        if rows().key_of(kind, id).is_some()
+            || !(taken_back && kind == DeclKind::Token || rows().said_before(kind, id).is_some())
+        {
             return false;
         }
         super::registry::name_entity(&mut core.app, &mut core.faces, at, declare)

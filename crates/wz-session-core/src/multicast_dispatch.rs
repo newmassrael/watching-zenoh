@@ -294,7 +294,7 @@ impl MulticastConfig {
     /// config at once: its rows, the fixed ones and the spare ones laid out past them
     /// ([`TableGrowth::SPARE`]), where no cap is stated, so a table grows only to a cap a
     /// configuration asked for; a stated cap as it is in a table that grows
-    /// ([`TableGrowth::GROWS`]), and the lesser of it and those rows otherwise, which
+    /// ([`TableGrowth::GROWS`]), up to the members an id tells apart (`wire_id::MOST_MEMBERS`), and the lesser of it and those rows otherwise, which
     /// [`MulticastDispatcher::stated_cap_fits`] refuses rather than leave the table holding fewer
     /// than the configuration says. What a table kept beside the members, one for each of them,
     /// is bounded by too.
@@ -302,7 +302,7 @@ impl MulticastConfig {
         let rows = fixed.saturating_add(Grow::SPARE);
         match self.max_sessions {
             None => rows,
-            Some(stated) if Grow::GROWS => stated,
+            Some(stated) if Grow::GROWS => stated.min(crate::wire_id::MOST_MEMBERS),
             Some(stated) => stated.min(rows),
         }
     }
@@ -2171,7 +2171,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let sender = self.config.scope_members.then(|| {
             // A word from an address the node was met at another since says so beside the tag.
             let elsewhere = u64::from(!self.is_met_last(peer_idx));
-            self.sender_at(peer_idx) | elsewhere.wrapping_mul(crate::wire_id::MET_ELSEWHERE_SINCE)
+            let home = self.home_at(peer_idx) == Some(peer_idx);
+            crate::wire_id::at_address(self.sender_at(peer_idx), peer_idx, home)
+                | elsewhere.wrapping_mul(crate::wire_id::MET_ELSEWHERE_SINCE)
         });
         // A member whose numbers are not read in the session's list says so beside its tag, which
         // every reader of its keys is handed.
