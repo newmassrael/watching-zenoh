@@ -496,6 +496,119 @@ fn a_put_leaves_as_the_program_says_its_stack_has_room() {
     }
 }
 
+/// The member that hears the gets: a group that holds none is asked nothing.
+#[cfg(all(feature = "query", feature = "queryable"))]
+const HEARS: u8 = 7;
+
+/// A member, its config changed by `tune`, that met one more on its group, whose stack takes nothing from
+/// here on.
+#[cfg(all(feature = "query", feature = "queryable"))]
+fn met_and_full(seed: u64, tune: impl FnOnce(&mut Stated)) -> Member {
+    let member = Member::stating(seed, None, tune, |_, _| {});
+    let link = member.stack.link.lock().unwrap().expect("the group joined");
+    member
+        .transport
+        .received(
+            link,
+            &crate::tests::group_wire::beacon(HEARS),
+            Some(&crate::tests::group_stack::source(HEARS)),
+        )
+        .expect("the transport takes the datagram");
+    member.sim.turns_to_rest();
+    SessionDrive::read(&*member.engine, false).expect("the session reads");
+    *member.stack.room.lock().unwrap() = 0;
+    member
+}
+
+/// What a get of `engine` asked of its group alone answers.
+#[cfg(all(feature = "query", feature = "queryable"))]
+fn get_by(engine: &Engine, congestion: CongestionControl) -> Result<usize, wz_capi_port::Refusal> {
+    use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+    let options = crate::tests::get::remote_get().with_congestion_control(congestion);
+    engine.issue_get(
+        &GetOrder::plain(
+            "demo/group/asked",
+            &WireKey::literal(),
+            GetOf::Query(options.ask()),
+        ),
+        None,
+        ReplyCallback::shared(|_| {}),
+    )
+}
+
+/// A get that waits for its group's stack waits as a put does
+/// ([`a_put_never_looks_at_the_programs_full_stack_by_the_clock`]): no wait of it is bounded at a look,
+/// and it is offered to the program no more often for a longer one. The CONTROL is that it waits. Turned
+/// red by a rest that names no room (`Session::rest_for_group`).
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_get_never_looks_at_the_programs_full_stack_by_the_clock() {
+    let offers_of = |congestion, wait_us: u64| {
+        let member = met_and_full(3, |config| {
+            config.tx_queue.wait_before_drop_us = wait_us;
+            config.tx_queue.wait_before_close_us = wait_us;
+        });
+        let offers = || member.stack.refused.load(SeqCst);
+        let before = offers();
+        let _ = member.sim.take_waits();
+        let (issued, took_us) = member.timed(|| get_by(&member.engine, congestion));
+        assert_eq!(
+            issued,
+            Err(wz_capi_port::Refusal::Unavailable),
+            "CONTROL: {congestion:?}, {wait_us} us"
+        );
+        assert!(took_us >= wait_us, "CONTROL: waited {took_us} us");
+        let waits = member.sim.take_waits();
+        assert!(
+            waits.iter().sum::<u64>() >= wait_us && !waits.contains(&LOOK_US),
+            "{congestion:?}, {wait_us} us: {waits:?}"
+        );
+        let offered = offers() - before;
+        SessionDrive::close(&*member.engine);
+        offered
+    };
+    for (congestion, _, _) in CLASSES {
+        let short = offers_of(congestion, 10 * LOOK_US);
+        assert_eq!(
+            offers_of(congestion, 100 * LOOK_US),
+            short,
+            "{congestion:?}"
+        );
+    }
+}
+
+/// A get that waits for its group's stack leaves as the program says it takes datagrams again, at that
+/// moment of the wait. CONTROL: what the program says is said inside the wait. Turned red by a rest the
+/// program's word does not end (`Session::rest_for_group`).
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_get_leaves_as_the_program_says_its_stack_has_room() {
+    /// When in the wait the program says so: less than either wait, and at no whole look of it.
+    const SAID_US: u64 = 2 * LOOK_US + LOOK_US / 2;
+    for (congestion, _, _) in CLASSES {
+        each_seed(|seed| {
+            let member = met_and_full(seed, |_| {});
+            let took = || member.stack.took.lock().unwrap().len();
+            let before = took();
+            let said = Arc::new(AtomicBool::new(false));
+            beside_the_next_withheld_room({
+                let (stack, transport) = (Arc::clone(&member.stack), member.transport.clone());
+                let (clock, said) = (member.sim.clock(), Arc::clone(&said));
+                move || {
+                    clock.advance_us(SAID_US);
+                    opens(&stack, &transport);
+                    said.store(true, SeqCst);
+                }
+            });
+            let issued = member.timed(|| get_by(&member.engine, congestion));
+            assert!(said.load(SeqCst), "CONTROL: {congestion:?}");
+            assert_eq!(issued, (Ok(1), SAID_US), "{congestion:?}");
+            assert_eq!(took(), before + 1, "{congestion:?}: once");
+            SessionDrive::close(&*member.engine);
+        });
+    }
+}
+
 /// A session its program steps waits for nothing on its group: a put the full stack does not take
 /// is told at once, whichever its class, and counted where it may be dropped: one that may not is its
 /// program's to make again, and no link took it. The CONTROL is the same put on a stack with room.
