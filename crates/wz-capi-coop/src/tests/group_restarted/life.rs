@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A node whose JOINs say the number of the life it is in and how many declarations and retractions it
-//! made in it that named no Interest (`docs/group-token-knowledge.md`), beside one whose JOINs say neither. A life is a
-//! session of the node's: one that joins its group again goes on in it, by its numbers and its count,
-//! and only a node that starts again is in another.
+//! made in it that named no Interest (`docs/group-token-knowledge.md`), beside one whose JOINs say
+//! neither. A life is a session of the node's: one that joins its group again goes on in it, by its
+//! numbers and its count, and only a node that starts again is in another.
 
 use super::*;
 
@@ -148,17 +148,19 @@ fn retraction(sn: u64, id: u64) -> Vec<u8> {
     encode_frame_with_declare(sn, fx::stamped(said), true)
 }
 
-/// The nodes go on for `ms`: at how many moments the session asked its group for tokens, by as many
-/// Interests as it takes.
-fn go_on(world: &mut Hears, nodes: &mut [Living], ms: u64) -> usize {
-    let mut asked = 0;
+/// The nodes go on for `ms`: at which of them the session asked its group for tokens, by as many
+/// Interests as that takes.
+fn go_on(world: &mut Hears, nodes: &mut [Living], ms: u64) -> Vec<u64> {
+    let mut asked = Vec::new();
     for ms in 1..=ms {
         world.passes_heard(1);
         if ms % BEACON_MS == 0 {
             nodes.iter().for_each(|node| node.beacons(world));
         }
         let asks = world.takes_asked();
-        asked += usize::from(asks.iter().any(|ask| ask.tokens));
+        if asks.iter().any(|ask| ask.tokens) {
+            asked.push(ms);
+        }
         for ask in asks {
             for node in &mut *nodes {
                 node.answers(world, ask);
@@ -168,7 +170,7 @@ fn go_on(world: &mut Hears, nodes: &mut [Living], ms: u64) -> usize {
     asked
 }
 
-fn goes_on(world: &mut Hears, node: &mut Living, ms: u64) -> usize {
+fn goes_on(world: &mut Hears, node: &mut Living, ms: u64) -> Vec<u64> {
     go_on(world, core::slice::from_mut(node), ms)
 }
 
@@ -191,7 +193,7 @@ fn settled<const N: usize>(
     let told = world.takes_told();
     assert_eq!(told.len(), N, "CONTROL: a token of each: {told:?}");
     let asked = go_on(&mut world, &mut nodes, LEASE_MS);
-    assert_eq!(asked, 0, "CONTROL: nothing is asked for any more");
+    assert_eq!(asked, [], "CONTROL: nothing is asked for any more");
     assert_eq!(world.takes_told(), [], "CONTROL: nothing more is told");
     (world, nodes)
 }
@@ -284,7 +286,7 @@ fn what_a_life_said_ahead_of_its_first_join_heard_is_asked_for_once() {
                 gone[0] <= SOON_MS && there[0] <= SOON_MS,
                 "{case}: {told:?}"
             );
-            assert_eq!(asked, 1, "{case}");
+            assert_eq!(asked.len(), 1, "{case}: {asked:?}");
         }
         SessionDrive::close(&*world.session);
     }
@@ -305,7 +307,7 @@ fn a_life_that_goes_to_another_address_goes_on() {
         assert!(stands(&told, OLD), "named {named}: {told:?}");
         if named {
             assert_eq!(told, []);
-            assert_eq!(asked, 0);
+            assert_eq!(asked, []);
         }
         SessionDrive::close(&*world.session);
     }
@@ -346,9 +348,10 @@ fn a_gap_is_asked_about_where_a_change_was_in_it() {
             };
             assert_eq!(kinds(&told), changed, "{case}");
             if named {
-                assert_eq!(asked, usize::from(missed != Missed::Values), "{case}");
+                let times = usize::from(missed != Missed::Values);
+                assert_eq!(asked.len(), times, "{case}: {asked:?}");
             } else {
-                assert!(asked > 0, "CONTROL: {case}");
+                assert!(!asked.is_empty(), "CONTROL: {case}");
             }
             SessionDrive::close(&*world.session);
         }
@@ -371,15 +374,15 @@ fn what_a_node_says_again_as_it_joins_again_is_counted() {
         let asked = goes_on(&mut world, &mut node, LEASE_MS);
         assert_eq!(world.takes_told(), [], "{case}");
         if named || reaches {
-            assert_eq!(asked, usize::from(!reaches), "{case}");
+            assert_eq!(asked.len(), usize::from(!reaches), "{case}: {asked:?}");
         } else {
-            assert!(asked > 0, "CONTROL: {case}");
+            assert!(!asked.is_empty(), "CONTROL: {case}");
         }
         node.declares(&world, (2, NEW), false);
         let asked = goes_on(&mut world, &mut node, LEASE_MS);
         assert_eq!(kinds(&world.takes_told()), [(Put, NEW)], "{case}");
         if named {
-            assert_eq!(asked, 1, "{case}");
+            assert_eq!(asked.len(), 1, "{case}: {asked:?}");
         }
         SessionDrive::close(&*world.session);
     }
@@ -402,7 +405,7 @@ fn what_a_node_changed_while_it_was_cut_off_is_asked_about_once() {
         node.beacons(&world);
         let asked = goes_on(&mut world, &mut node, LEASE_MS);
         assert_eq!(kinds(&world.takes_told()), changed);
-        assert_eq!(asked, 1, "{changed:?}");
+        assert_eq!(asked.len(), 1, "{changed:?}: {asked:?}");
         SessionDrive::close(&*world.session);
     }
 }
@@ -438,7 +441,7 @@ fn a_late_word_of_the_life_before_ends_nothing_of_the_next() {
         if named {
             assert_eq!(times(&told, Delete, OLD).len(), 1, "{case}: {told:?}");
             assert_eq!(times(&told, Put, OLD).len(), 1, "{case}: {told:?}");
-            assert_eq!(asked, usize::from(says_more), "{case}");
+            assert_eq!(asked.len(), usize::from(says_more), "{case}: {asked:?}");
         }
         SessionDrive::close(&*world.session);
     }
@@ -465,7 +468,7 @@ fn a_life_heard_again_past_its_lease_goes_on_where_it_was() {
         assert!(told[0].0 <= LEASE_MS, "named {named}: {told:?}");
         if named {
             assert!(told[0].0 <= SOON_MS, "{told:?}");
-            assert_eq!(asked, 0);
+            assert_eq!(asked, []);
         }
         SessionDrive::close(&*world.session);
     }
