@@ -4629,8 +4629,8 @@ mod tests {
     }
 
     /// A token the node of a group says again in the life it goes on in is that token, by an id and by its key
-    /// alone: it is told to nobody anew, and is of the life before no more. The CONTROL is another node's
-    /// on the key, which is news. Turned red by one said under a `0` read as another
+    /// alone: it is news to those alone that came since the doubt, and is of the life before no more. The
+    /// CONTROL is another node's on the key, which is news to every one. Turned red by one said under a `0` read as another
     /// (`RemoteTokens::told_declared`).
     #[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
     #[test]
@@ -4638,6 +4638,8 @@ mod tests {
         use crate::multicast_member_scope::MemberRows;
         use crate::wire_id::sender_entity_id;
         let aliases: HashMap<u64, String> = HashMap::new();
+        let every = super::super::remote::Audience::EVERY;
+        let since = super::super::remote::Audience::since(0);
         for id in [4, 0] {
             let mut peers =
                 crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
@@ -4651,28 +4653,30 @@ mod tests {
                     &mut sce_forge_runtime::codec::SceCursor::new(&wire),
                 )
                 .expect("it decodes");
-                peers.views_mut().remote.into_tokens().take_token_view(
+                let came = peers.views_mut().remote.into_tokens().take_token_view(
                     &declare.body,
                     &aliases,
                     false,
                     (&mut room).into(),
                     &mut news,
-                )
+                );
+                (came, news.to)
             };
-            assert_eq!(says(&mut peers, 1), DeclareCame::MOVED, "{id}");
+            assert_eq!(says(&mut peers, 1), (DeclareCame::MOVED, every), "{id}");
             peers.views_mut().remote.doubt_life(1, 0);
             let former = |peers: &crate::peer_tables::PeerTables<_>| {
                 MemberRows::former_of(1).next_in(peers).is_some()
             };
             assert!(former(&peers), "CONTROL: of the life before, {id}");
-            assert_eq!(says(&mut peers, 1), DeclareCame::NOTHING, "{id}");
+            assert_eq!(says(&mut peers, 1), (DeclareCame::MOVED, since), "{id}");
             assert!(!former(&peers), "{id}");
             assert_eq!(
                 peers.views_mut().remote.into_tokens().shared().count(),
                 1,
                 "{id}"
             );
-            assert_eq!(says(&mut peers, 2), DeclareCame::MOVED, "CONTROL: {id}");
+            let another = says(&mut peers, 2);
+            assert_eq!(another, (DeclareCame::MOVED, every), "CONTROL: {id}");
         }
     }
 

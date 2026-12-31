@@ -3197,4 +3197,3 @@
 "Msr :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan" = "times one thread, in table_sharing_tests::benches"
 "Msr :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::the_writes_of_an_admission_measured_against_the_faces_already_up" = "times one thread, in table_sharing_tests::benches"
 "Msr :: zenoh|src/lib.rs|api::session::tests::router_session::the_declarations_a_client_brings_its_router_measured_end_to_end" = "timed the tokio engine's router, which is gone; the tables are timed in table_sharing_tests::benches"
-"core :: wz-session-core|src/lib.rs|declare::liveliness_subscriber::tests::a_lost_link_keeps_the_rows_of_its_members_tokens" = "the end of a group's link is no end of its members' tokens, whose rows it does not walk: tests::group_start::a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone"

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A session asks its group once for the tokens its members hold as the first token of a member
-//! stands (`MulticastDispatcher::note_token_stands`): that the member says it in answer is what an
-//! answer without it is read by, once the member was lost and took it back unheard.
+//! What a session makes of a token its node took back where it was not heard, and that a token asks
+//! nothing of the group as its node first says it.
 
 use std::sync::{Arc, Mutex};
 
@@ -285,15 +284,15 @@ enum Beside {
     Declares,
 }
 
-/// A token a member took back where the session did not hear is told there no more as the member is
-/// back, and any other is, whichever node stands beside it, whether that one comes back too, and
-/// whether the member was lost with the session's link or by its lease. The session heard no other
-/// token of the member and lost nothing of it before, so what tells the two apart is its answer as its
-/// token stood. The CONTROLs are the member that holds its token on, and the one that began again with
-/// it. Turned red by no ask as the first token stands
-/// (`MulticastDispatcher::note_token_stands`).
+/// A token stands while its member does and is told gone as the member is past its lease, whichever node
+/// stands beside it and whether that one comes back too: the end of the session's own link is no end of
+/// it. Taken back where the session did not hear, it is told gone as the member's answer leaves it out,
+/// where the member has shown that its answers are whole, and else stands until its life is over. The
+/// CONTROLs are the member that holds its token on, and the one that began again with it. Turned red by
+/// a lost link that ends what its members declared (`EngineState::read_group_end`), or by an answer that
+/// lets go of nothing (`DirectSink::member_lines`).
 #[test]
-fn a_token_taken_back_unheard_is_not_there_again_beside_any_node() {
+fn a_token_taken_back_unheard_is_told_gone_where_an_answer_says_so() {
     use Meanwhile::{Anew, Nothing, Spoke, TookBack};
     let mut wrong = Vec::new();
     for own_link in [true, false] {
@@ -305,7 +304,10 @@ fn a_token_taken_back_unheard_is_not_there_again_beside_any_node() {
                             continue;
                         }
                         let told = lost_and_back(own_link, beside, meanwhile, answers, back);
-                        let right = if meanwhile == TookBack { "PD" } else { "PDP" };
+                        let mut right = String::from(if own_link { "P" } else { "PDP" });
+                        if meanwhile == TookBack && answers == Answers::Every {
+                            right.push('D');
+                        }
                         if told != right {
                             wrong.push(format!(
                                 "{told}, not {right}: link {own_link}, {beside:?}, {meanwhile:?}, {answers:?}, back {back}"
@@ -379,123 +381,41 @@ fn lost_and_back(
     told
 }
 
-/// Nodes that come together, each with a token, are asked about by few asks: one is for all whose
-/// token stands by then, the next waits twice as long after it, up to a beat of the lease, and none is
-/// made once each was asked for the token it holds. Whether they come at once or one behind another,
-/// as the session joins or long after. Turned red by an ask for each node, or by one that waits for
-/// none before it (`MulticastDispatcher::takes_ask`).
+/// A token is asked about by none as its node says it, whether something hears it or not, nor as another
+/// takes its place: a node whose words were all heard is known whole. The CONTROL is a node there before
+/// the session heard it, which may hold one said before. Turned red by an ask for a word that was heard
+/// (`MulticastDispatcher::word_token`).
 #[test]
-fn nodes_that_come_together_are_asked_about_together() {
-    for many in [2, 8, 64] {
-        for late in [false, true] {
-            for apart_ms in [0, STEP_MS, 10 * STEP_MS] {
-                let case = format!("{many} nodes {apart_ms} ms apart, late {late}");
-                let mut group = Group::opens();
-                group.hears(false);
-                if late {
-                    // The nodes met within a lease of the first are asked for all they declare.
-                    group.meets(Answers::Known, 0);
-                    group.passes(LEASE_MS + BEAT_MS);
-                }
-                group.asked();
-                let mut last_ms = 0;
-                for _ in 0..many {
-                    let node = group.meets(Answers::Known, 0);
-                    group.holds(node, (4, HELD));
-                    last_ms = group.now_ms;
-                    group.passes(apart_ms);
-                }
-                group.passes(2 * LEASE_MS);
-                let asked = group.asked();
-                assert!(
-                    asked.last().is_some_and(|at| *at >= last_ms),
-                    "the last is asked about: {asked:?}, {last_ms}, {case}"
-                );
-                // The pauses of the ladder: a sixteenth of a beat, and twice as long at each.
-                for (nth, pair) in asked.windows(2).enumerate() {
-                    let pause_ms = BEAT_MS >> 4_usize.saturating_sub(nth);
-                    assert!(
-                        pair[1] - pair[0] + STEP_MS >= pause_ms,
-                        "{pause_ms}: {asked:?}, {case}"
-                    );
-                }
-                let behind = asked.iter().filter(|at| **at > last_ms + BEAT_MS).count();
-                assert!(behind <= 1, "{asked:?}, {last_ms}, {case}");
-                assert_eq!(group.told(), "P".repeat(many), "each once, {case}");
-                group.closes();
+fn a_token_heard_as_its_node_says_it_is_asked_about_by_none() {
+    for hears in [None, Some(false), Some(true)] {
+        for (next, asks) in [(0, false), (40, true)] {
+            let case = format!("{hears:?}, from {next}");
+            let mut group = Group::opens();
+            if let Some(history) = hears {
+                group.hears(history);
             }
+            group.passes(LEASE_MS);
+            group.asked();
+            let nodes = [(); 3].map(|()| group.meets(Answers::Every, next));
+            for node in nodes {
+                group.holds(node, (4, HELD));
+            }
+            group.passes(2 * LEASE_MS);
+            let asked = group.asked();
+            assert_eq!(
+                !asked.is_empty(),
+                asks && hears == Some(true),
+                "{asked:?}, {case}"
+            );
+            for node in nodes {
+                group.takes_back(node);
+                group.holds(node, (5, LATER));
+            }
+            group.passes(2 * LEASE_MS);
+            assert_eq!(group.asked(), [], "of a later one, {case}");
+            let told = if hears.is_some() { "PPPDPDPDP" } else { "" };
+            assert_eq!(group.told(), told, "{case}");
+            group.closes();
         }
-    }
-}
-
-/// Past a lease with the first member it met, a session asks about a token as it stands, once in the
-/// life of its node: again for no later token, whether the node said the first in answer, ended its
-/// answer without it or gave none, and whatever became of it. The token of one that did not say it
-/// stands on. The CONTROL is the life the node begins next, whose first token is asked about. Turned
-/// red by an ask made again where none answered (`NodeDebt::is_unasked`), or by an answer without a
-/// token that ends one never said so (`MulticastDispatcher::told_tokens`).
-#[test]
-fn a_nodes_first_token_is_asked_about_once_in_its_life() {
-    for answers in [
-        Answers::Known,
-        Answers::Every,
-        Answers::Ends,
-        Answers::Nothing,
-    ] {
-        let case = format!("{answers:?}");
-        let mut group = Group::opens();
-        group.hears(false);
-        group.meets(Answers::Known, 0);
-        group.passes(LEASE_MS + BEAT_MS);
-        let node = group.meets(answers, 0);
-        group.passes(2 * BEAT_MS);
-        group.asked();
-        group.passes(LEASE_MS);
-        assert_eq!(group.asked(), [], "CONTROL: it holds none, {case}");
-        let from_ms = group.now_ms;
-        group.holds(node, (4, HELD));
-        group.passes(5 * LEASE_MS);
-        let asked = group.asked();
-        assert_eq!(asked.len(), 1, "{asked:?}, {case}");
-        assert!(asked[0] <= from_ms + BEAT_MS, "{asked:?}, {case}");
-        assert_eq!(group.told(), "P", "it stands on, {case}");
-
-        group.takes_back(node);
-        group.holds(node, (5, LATER));
-        group.passes(2 * LEASE_MS);
-        assert_eq!(group.asked(), [], "once, {case}");
-        assert_eq!(group.told(), "DP", "{case}");
-
-        group.nodes[node].next = 0;
-        group.joins(node);
-        group.passes(STEP_MS);
-        group.holds(node, (4, HELD));
-        group.passes(BEAT_MS);
-        assert!(!group.asked().is_empty(), "CONTROL: another life, {case}");
-        group.closes();
-    }
-}
-
-/// A session no subscriber of which hears a token asks about none, and asks about one that stands
-/// once as a subscriber comes, whether that one asks for the tokens that stand or for those to come
-/// alone. Turned red by an ask nothing hears the answer of (`GroupNotes::note_token_stands`), or by a
-/// token never asked about for it (`GroupTx::note_hears_on`,
-/// `MulticastDispatcher::note_history_asked`).
-#[test]
-fn a_token_is_asked_about_once_something_hears_it() {
-    for history in [false, true] {
-        let mut group = Group::opens();
-        group.meets(Answers::Known, 0);
-        group.passes(LEASE_MS + BEAT_MS);
-        let node = group.meets(Answers::Known, 0);
-        group.asked();
-        group.holds(node, (4, HELD));
-        group.passes(2 * LEASE_MS);
-        assert_eq!(group.asked(), [], "nothing hears it, history {history}");
-        group.hears(history);
-        group.passes(2 * LEASE_MS);
-        let asked = group.asked();
-        assert_eq!(asked.len(), 1, "{asked:?}, history {history}");
-        group.closes();
     }
 }
