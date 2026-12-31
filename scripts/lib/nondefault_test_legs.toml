@@ -5680,6 +5680,16 @@
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee router" = ""
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee routing-namespace" = ""
 
+# A column's get left out of a full link as its session becomes a node (`wz_asks_again` beside the router).
+"wz-capi-coop:tests::router_role::becomes::a_columns_get_:f8d0e032" = "wz-capi-coop|hook|tests::router_role::becomes::a_columns_get_|"
+"wz-capi-coop:tests::router_role::becomes::a_columns_get_:f8d0e032 advanced" = ""
+"wz-capi-coop:tests::router_role::becomes::a_columns_get_:f8d0e032 get-asks-answerers" = ""
+"wz-capi-coop:tests::router_role::becomes::a_columns_get_:f8d0e032 listen" = ""
+"wz-capi-coop:tests::router_role::becomes::a_columns_get_:f8d0e032 push" = ""
+"wz-capi-coop:tests::router_role::becomes::a_columns_get_:f8d0e032 query" = ""
+"wz-capi-coop:tests::router_role::becomes::a_columns_get_:f8d0e032 queryable" = ""
+"wz-capi-coop:tests::router_role::becomes::a_columns_get_:f8d0e032 router" = ""
+
 # A session of a closed key set that becomes a node: the only leg that builds the router beside the
 # closed set.
 "wz-capi-coop:tests::router_role::becomes::a_node_passes_on_what_its_key_set_takes:11824e0d" = "wz-capi-coop|hook|tests::router_role::becomes::a_node_passes_on_what_its_key_set_takes|"

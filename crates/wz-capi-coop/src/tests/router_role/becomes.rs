@@ -1093,6 +1093,51 @@ fn a_query_out_as_the_first_client_comes_is_answered_and_ends() {
     a_query_out_is_answered_as_the_first_client_comes(becoming_config);
 }
 
+/// A column's get the hub had no room to ask A before its first client came waits for that room after it,
+/// and is told of it: the router is told of no question A never had. Turned red by the leg of a link with
+/// no room moved to the router (`Session::move_gets`), whose Final then never comes.
+#[cfg(all(wz_asks_again, feature = "push", feature = "queryable"))]
+#[test]
+fn a_columns_get_left_out_as_the_first_client_comes_is_told_of_the_room() {
+    use crate::tests::unasked::{ended, of_a_column};
+    use wz_capi_port::GetOutcome;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::session_init_params::TxQueueConf;
+    let mut tag = 0;
+    each_seed(|seed| {
+        tag += 1;
+        let sim = Sim::new(seed);
+        let config = becoming_config().with(|config| CoopConfig {
+            tx_queue: TxQueueConf {
+                wait_before_close_us: 50_000,
+                wait_before_drop_us: 50_000,
+                no_progress_us: None,
+                expiry_keeps_session: true,
+                ..config.tx_queue
+            },
+            ..config
+        });
+        let (hub, at) = answering_hub(&sim, config);
+        let _a = peer_beside(&sim, &hub, at);
+        let from = sim.dialled_from(host(3), at).expect("A dialled");
+        sim.withhold_room(from);
+        let fill = || {
+            let blocks = wz_session_core::qos::CongestionControl::Block;
+            let options = PublishOptions::put().with_congestion_control(blocks);
+            hub.publish_on_wire_all(KEY, &WireKey::literal(), &[b'f'; 512], &options)
+        };
+        let full = (0..4_096).any(|_| fill().is_err());
+        assert!(full, "CONTROL: a put finds the link full");
+        assert_eq!(of_a_column(&hub, tag, 60_000), Ok(1), "seed {seed:#x}");
+        let _c = client_beside(&sim, at);
+        sim.turns_until("the hub to be a node", || hub.links_routed() == 2);
+        assert_eq!(ended(tag), None, "CONTROL: seed {seed:#x}: it waits");
+        sim.give_room(from);
+        sim.turns_with_time(1, "the get to end", || ended(tag).is_some());
+        assert_eq!(ended(tag), Some(GetOutcome::UNASKED), "seed {seed:#x}");
+    });
+}
+
 /// The same of a hub whose links agree on request ids of eight bits, where a query's id is not the
 /// one its row makes. Turned red by a router told the row's (`Session::move_gets` by
 /// `request_of`): A's reply reaches no get.

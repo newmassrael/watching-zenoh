@@ -8727,10 +8727,10 @@ struct DeclareLeft {
 
 /// The end a get a walk ends is told, by the fate the walk found it in or stopped it with
 /// (`GetsPicked::stops`), and by all its answer came `short` of. A refused get's callback was told its
-/// refusal already, which no later end replaces (`PortReply::refuse`), so it is told the end its answer gave
-/// it. What cut a get short is told the program by the error reply before its end. One made while links were still to be opened lost no node it asked: who asks for a history is told of
-/// each node the opening comes to (`Session::node_after`), and would ask all of them again
-/// for a cut.
+/// refusal already, which no later end replaces (`PortReply::refuse`), so it is told the end its answer
+/// gave it. What cut a get short is told the program by the error reply before its end. One made while
+/// links were still to be opened lost no node it asked: who asks for a history is told of each node the
+/// opening comes to (`Session::node_after`), and would ask all of them again for a cut.
 #[cfg(feature = "query")]
 fn outcome_of(fate: GetFate, short: ShortOf) -> wz_capi_port::GetOutcome {
     match fate {

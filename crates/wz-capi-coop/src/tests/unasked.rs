@@ -1086,7 +1086,7 @@ std::thread_local! {
 /// Ask, tagged `tag` and over in `timeout_ms`, a get a subscriber's column owns, as a machine that
 /// asks again does ([`GetsOwner::of_column`]).
 #[cfg(wz_asks_again)]
-fn of_a_column(engine: &IpEngine, tag: u64, timeout_ms: u32) -> Result<usize, Refusal> {
+pub(super) fn of_a_column(engine: &IpEngine, tag: u64, timeout_ms: u32) -> Result<usize, Refusal> {
     use wz_capi_port::{ListenerAsk, SubscriberSink};
 
     unsafe fn ends(_: *mut core::ffi::c_void, tag: u64, end: wz_capi_port::GetOutcome) {
@@ -1125,7 +1125,7 @@ fn of_a_column(engine: &IpEngine, tag: u64, timeout_ms: u32) -> Result<usize, Re
 
 /// How the get tagged `tag` ended, if it did.
 #[cfg(wz_asks_again)]
-fn ended(tag: u64) -> Option<wz_capi_port::GetOutcome> {
+pub(super) fn ended(tag: u64) -> Option<wz_capi_port::GetOutcome> {
     ENDED.with(|ended| {
         let ended = ended.borrow();
         let mut of_it = ended.iter().filter(|(of, _)| *of == tag);
