@@ -445,6 +445,8 @@ struct Carried {
     /// The asks, each of up to three Interests in one datagram (`docs/group-token-knowledge.md`, rules
     /// 2 and 5), and the Interests that end one.
     asks: usize,
+    /// The Interests in them.
+    asked: usize,
     ends: usize,
     /// The declarations, and the ends of answers.
     declares: usize,
@@ -569,6 +571,7 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
             *of += 1;
         });
         carried.asks += usize::from(asks != 0);
+        carried.asked += asks;
     }
     let wrong = miscounts(&network.datagrams.lock().unwrap());
     assert!(wrong.is_empty(), "{crowd:?}: {wrong:#?}");
@@ -675,8 +678,7 @@ fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
 /// Assert that the seeds of each scene of `lossy`, every scene once under each seed in one order,
 /// carried by their mean no more than six asks a member: the one of each of its two subscribers, and two
 /// of the four of row 10 of `docs/group-token-knowledge.md` each time a loss may show, as it meets the
-/// others and at the JOIN each says next. And beside the JOINs and what each member says of itself, no
-/// more than one datagram of each member for each of those: the ask, and the answers.
+/// others and at the JOIN each says next. What those have the group carry is held by [`holds`].
 #[cfg(all(feature = "interest-answer", feature = "push"))]
 fn hold_on_the_mean(lossy: &[(Crowd, Carried)]) {
     let seeds = wz_host_test_support::seeds::run_seeds().len();
@@ -688,14 +690,8 @@ fn hold_on_the_mean(lossy: &[(Crowd, Carried)]) {
             each.map(|(_, carried)| of(carried)).sum::<usize>() / seeds
         };
         let members = usize::from(crowd.count);
-        // Its subscriber, its token and its value.
-        let own = 3 * members;
-        let (asks, joins) = (mean(|of| of.asks), mean(|of| of.joins));
-        let bear = mean(|of| of.datagrams).saturating_sub(joins + own);
-        let most = 6 * members;
-        let said = format!("{crowd:?}: a mean of {asks} asks, and {bear} datagrams for them");
-        assert!(asks <= most, "{said}");
-        assert!(bear <= most * members, "{said}");
+        let asks = mean(|of| of.asks);
+        assert!(asks <= 6 * members, "{crowd:?}: a mean of {asks} asks");
     }
 }
 
@@ -744,10 +740,11 @@ fn holds(crowd: Crowd, carried: &Carried) {
     let members = usize::from(crowd.count);
     let lossless = crowd.loses == 0;
     // Twice what members of one subscriber each carried in 17 s before any asked again. Where datagrams
-    // are lost, beside the JOINs and what each says of itself (its subscriber, its token and its value),
-    // no more than one of each member for each ask: the ask, and the answers.
+    // are lost, the JOINs, what each says of itself (its subscriber, its token and its value), the asks,
+    // and for each Interest of those, as one datagram carries several, an answer of every other member.
+    let answers = carried.asked * (members - 1);
     let most = match (crowd.count, lossless) {
-        (_, false) => carried.joins + 3 * members + carried.asks * members,
+        (_, false) => carried.joins + 3 * members + carried.asks + answers,
         (0..=2, _) => 60,
         (3..=10, _) => 360,
         (11..=20, _) => 1_120,
