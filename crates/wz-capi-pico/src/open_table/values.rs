@@ -81,6 +81,14 @@ pub(crate) fn names_a_value(text: &str) -> bool {
     text.contains(OPEN)
 }
 
+/// Whether `text` is one the device fills: it names a value of the device's, and no name in it is
+/// none. What reads a config judges the text once it is filled, where the table is opened.
+#[cfg(feature = "open-table-tool")]
+pub(crate) fn is_the_devices_to_fill(text: &str) -> bool {
+    let pieces = pieces(text);
+    names_a_value(text) && pieces.clone().all(|piece| piece.is_ok())
+}
+
 /// Whether `text` is a value of the device's and nothing beside it.
 #[cfg(feature = "open-table-tool")]
 pub(crate) fn is_a_value(text: &str) -> bool {

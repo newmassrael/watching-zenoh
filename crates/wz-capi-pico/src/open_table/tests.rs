@@ -583,6 +583,40 @@ mod made {
         assert_eq!(bytes_of(&table)[8..40], own_digest());
     }
 
+    /// A document leaves an endpoint of its lists and its scouting group's address to the device by
+    /// naming a value in it, and is refused for a name that is none and for an endpoint beside one that
+    /// no open reads. Turned red by a document whose endpoints are judged before the device filled them
+    /// (`crate::config_members`), or by one that takes whatever holds the mark of a name.
+    #[test]
+    fn a_document_leaves_an_endpoint_to_the_device() {
+        let taken = |endpoints: &str, address: &str| {
+            Config::new().document(&format!(
+                r#"{{ connect: {{ endpoints: [{endpoints}] }}, listen: {{ endpoints: [{endpoints}] }},
+                    scouting: {{ multicast: {{ address: "{address}" }} }} }}"#
+            ))
+        };
+        let address = "${device:group}:7446";
+        for endpoints in [
+            r#""${device:whole}""#,
+            r#""tcp/${device:host}:${device:port}""#,
+            r#""tcp/192.0.2.1:\u0024{device:port}#iface=${device:iface}""#,
+        ] {
+            assert_eq!(taken(endpoints, address), Z_OK, "{endpoints}");
+        }
+        for (endpoints, address) in [
+            (r#""tcp/${device:no name}:7447""#, address),
+            (r#""tcp/${device:port""#, address),
+            (r#""tcp/${device:host}:7447", "nowhere""#, address),
+            (r#""tcp/${device:host}:7447""#, "${device:}:7446"),
+        ] {
+            assert_eq!(
+                taken(endpoints, address),
+                Z_ERR_CONFIG_INVALID_VALUE,
+                "{endpoints}, {address}"
+            );
+        }
+    }
+
     /// The locators of a key are read in the order the config reads them. Turned red by an order that
     /// is turned about in the writing or in the reading: the open dials the first first.
     #[test]
