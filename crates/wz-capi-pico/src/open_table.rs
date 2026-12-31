@@ -21,9 +21,9 @@
 //! device brings to the open ([`values`]).
 
 pub mod door;
-pub(crate) mod frame;
 #[cfg(test)]
-mod revision_1;
+mod format_1;
+pub(crate) mod frame;
 mod state;
 #[cfg(test)]
 mod tests;

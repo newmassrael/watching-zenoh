@@ -1363,6 +1363,7 @@ mod searches {
     use std::sync::Arc;
 
     use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+    use wz_host_sync::model::unsearched;
     use wz_host_sync::yield_now;
     use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks};
     use wz_session_core::locality::Locality;
@@ -1390,7 +1391,9 @@ mod searches {
 
     /// A link the seat turns between the end of a run and the end of the path's receive task of
     /// that run is not that task's: the stop, once it joined the task, leaves the link owned by
-    /// none, and the receive task of the next run is given it and hands out what comes over it.
+    /// none, and the receive task of the next run is given it and hands out what comes over it. What
+    /// is searched is that overlap, from the run's end to the join: the task's start before it and
+    /// the next run after it are one schedule each.
     /// CONTROL: in some schedule the task still took faces in once the seat had turned the link;
     /// and the next run's task owns it. Turned red by a face given to a task in any run but the
     /// one the task lets go of it in (`Session::give_path`): the row stays marked, and no thread
@@ -1441,7 +1444,7 @@ mod searches {
                 until("the task's body", || {}, || engine.path_reads(0));
                 run
             };
-            let run = begin();
+            let run = unsearched(begin);
             // The two halves of a stop, the seat's turn of the link between them.
             engine.end_reader_run();
             router.send(Command::Push(KEY, b"1"));
@@ -1453,20 +1456,22 @@ mod searches {
             seen.fetch_add(usize::from(engine.path_reads(0)), Ordering::SeqCst);
             engine.join_paths_of(run);
             assert_eq!(engine.rows_of_path_task(0), 0, "owned past its task's end");
-            let run = begin();
-            for n in 2..=3 {
-                router.send(Command::Push(KEY, b"1"));
-                until(
-                    "a put of the next run",
-                    || step(&engine),
-                    || heard.load(Ordering::SeqCst) == n,
-                );
-            }
-            assert_eq!(engine.rows_of_path_task(0), 1, "CONTROL: its own task's");
-            engine.end_reader_run();
-            engine.join_paths_of(run);
-            assert_eq!(engine.rows_of_path_task(0), 0);
-            SessionDrive::close(&*engine);
+            unsearched(|| {
+                let run = begin();
+                for n in 2..=3 {
+                    router.send(Command::Push(KEY, b"1"));
+                    until(
+                        "a put of the next run",
+                        || step(&engine),
+                        || heard.load(Ordering::SeqCst) == n,
+                    );
+                }
+                assert_eq!(engine.rows_of_path_task(0), 1, "CONTROL: its own task's");
+                engine.end_reader_run();
+                engine.join_paths_of(run);
+                assert_eq!(engine.rows_of_path_task(0), 0);
+                SessionDrive::close(&*engine);
+            });
         });
         assert!(
             beside_the_task.load(Ordering::SeqCst) > 0,

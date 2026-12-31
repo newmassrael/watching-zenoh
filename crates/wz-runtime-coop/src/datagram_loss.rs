@@ -24,6 +24,8 @@
 
 use wz_session_core::link::LinkDropCause;
 
+use crate::group_transport::GroupSend;
+
 /// Why a datagram socket's refused send lost that one datagram and not the socket: the next
 /// datagram goes as it would have (`DatagramSocket::lost_datagram`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +47,18 @@ impl DatagramLoss {
             Self::NoRoom => LinkDropCause::NoRoom,
             Self::Oversize => LinkDropCause::Oversize,
             Self::Refused => LinkDropCause::Refused,
+        }
+    }
+}
+
+/// What a group's socket made of a datagram it refused, by what the refusal lost: one with no room
+/// for it is offered it again, and one that sends no more takes the group's link with it.
+impl From<Option<DatagramLoss>> for GroupSend {
+    fn from(lost: Option<DatagramLoss>) -> Self {
+        match lost {
+            Some(DatagramLoss::NoRoom) => Self::Full,
+            Some(DatagramLoss::Oversize | DatagramLoss::Refused) => Self::Failed,
+            None => Self::Lost,
         }
     }
 }
@@ -119,6 +133,20 @@ pub const fn lwip_rows<C>(too_long: C, err_mem: C, err_buf: C, no_pbuf: C) -> Lo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A group's datagram refused for want of room alone is offered again, one refused otherwise is
+    /// lost, and a socket that sends no more ends the link. Turned red by a refusal read as another.
+    #[test]
+    fn a_groups_refused_datagram_is_what_the_refusal_lost() {
+        for (lost, made) in [
+            (Some(DatagramLoss::NoRoom), GroupSend::Full),
+            (Some(DatagramLoss::Oversize), GroupSend::Failed),
+            (Some(DatagramLoss::Refused), GroupSend::Failed),
+            (None, GroupSend::Lost),
+        ] {
+            assert_eq!(GroupSend::from(lost), made, "{lost:?}");
+        }
+    }
 
     /// A stack's numbers land in the rows of their names, a code of a socket that has ended loses
     /// no datagram alone, and every other code does. Turned red by a row that reads a datagram too
