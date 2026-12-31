@@ -60,7 +60,7 @@
 //! * Under `shared` a peer that announced itself a router is sent the declared form: a router
 //!   keeps the mappings it was declared, and the dictionary is its peers' and clients'.
 //! * A link stated `shared` whose peer announced another dictionary is of the `declared`
-//!   form (`LinkKeys::form`): the peer could not read an id it was not declared. The link's log says
+//!   form (`LinkKeys::naming`): the peer could not read an id it was not declared. The link's log says
 //!   so once.
 //! * A key with a wildcard chunk is sent by an id only when the dictionary holds that exact
 //!   pattern, and is never cut into an id and a rest: a pattern is matched as a whole by whoever
@@ -1223,27 +1223,55 @@ pub enum KeyWire<'k> {
     },
 }
 
-/// How `key` goes on the wire to a peer under `form`, the `key-wire-form` policy's value for the
-/// link to it. `named` is the id the sender names the whole key by, 0 where it names it by none:
+/// How a link names the keys it sends its peer ([`LinkKeys::naming`]): the `key-wire-form` stated for
+/// it, or the one it falls back to once its peer is known not to read that one. A type of its own,
+/// as a build whose domain is one form falls back to another all the same: read by that domain, as a
+/// stated form is, the fallback would be the form the peer does not read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyNaming {
+    /// By the ids this node declared to the peer.
+    Declared,
+    /// By the ids of the dictionary.
+    Shared,
+    /// Whole.
+    Literal,
+    /// Whole, but for a message whose key is declared just before its first use.
+    OnUse,
+}
+
+impl KeyNaming {
+    /// How a link stated `form` names keys while its peer reads that form.
+    pub fn of(form: KeyWireForm) -> Self {
+        match form.in_build() {
+            KeyWireForm::Declared => Self::Declared,
+            KeyWireForm::Shared => Self::Shared,
+            KeyWireForm::Literal => Self::Literal,
+            KeyWireForm::OnUse => Self::OnUse,
+        }
+    }
+}
+
+/// How `key` goes on the wire to a peer over a link that names keys as `naming` says. `named` is
+/// the id the sender names the whole key by, 0 where it names it by none:
 /// one of the dictionary's is the dictionary's id for the key, as a node declares no other key
 /// under it ([`crate::session_tables::SessionTables::hold_shared_key_ids`]), and no name costs less, so under `shared` the
 /// key goes as the sender names it. `peer_is_router` is what the peer announced at its handshake: a
 /// router is sent the declared form under `shared`.
 #[cfg(feature = "shared-key-ids")]
 pub fn key_wire<'k>(
-    form: KeyWireForm,
+    naming: KeyNaming,
     ids: &KeyIds,
     key: &'k str,
     named: ExprId,
     peer_is_router: bool,
 ) -> KeyWire<'k> {
-    match form.in_build() {
-        KeyWireForm::Declared => KeyWire::Declared,
-        KeyWireForm::Literal | KeyWireForm::OnUse => KeyWire::Literal,
-        KeyWireForm::Shared if peer_is_router || (named != 0 && ids.reserves(named)) => {
+    match naming {
+        KeyNaming::Declared => KeyWire::Declared,
+        KeyNaming::Literal | KeyNaming::OnUse => KeyWire::Literal,
+        KeyNaming::Shared if peer_is_router || (named != 0 && ids.reserves(named)) => {
             KeyWire::Declared
         }
-        KeyWireForm::Shared => ids.shared_wire(key),
+        KeyNaming::Shared => ids.shared_wire(key),
     }
 }
 
@@ -1440,12 +1468,12 @@ pub enum ReplyKey<'k> {
 /// and every other form keep the literal.
 #[cfg(feature = "shared-key-ids")]
 pub fn reply_key<'k>(
-    form: KeyWireForm,
+    naming: KeyNaming,
     request: RequestKey<'_>,
     query_key: &str,
     reply: &'k str,
 ) -> ReplyKey<'k> {
-    if form.in_build() != KeyWireForm::Shared || request.id == 0 || reply != query_key {
+    if naming != KeyNaming::Shared || request.id == 0 || reply != query_key {
         return ReplyKey::Literal;
     }
     // The request's rest is the tail of the query's key, which is the reply's key.
@@ -2308,7 +2336,7 @@ pub struct LinkKeys {
     /// node's, so a limit of its own and not `MAX_PENDING_QUERIES`.
     #[cfg(feature = "shared-key-ids")]
     noted_requests: u16,
-    /// The form the link was stated ([`Self::form`]).
+    /// The form the link was stated ([`Self::naming`]).
     form: KeyWireForm,
     #[cfg(feature = "shared-key-ids")]
     peer: PeerList,
@@ -2575,7 +2603,7 @@ impl LinkKeys {
     /// it announced itself as: under `shared`, to a peer that is no router.
     #[cfg(feature = "shared-key-ids")]
     pub(crate) fn names_by_ids(&self, peer_is_router: bool) -> Option<&KeyIds> {
-        let names = self.form() == KeyWireForm::Shared && !peer_is_router;
+        let names = self.naming() == KeyNaming::Shared && !peer_is_router;
         let holds = !self.loses || self.holds();
         self.ids.as_ref().filter(|_| names && holds)
     }
@@ -2800,18 +2828,18 @@ impl LinkKeys {
         self.ids.as_ref()
     }
 
-    /// The link's key-wire form: the one it was stated, but for `shared` `declared` once the peer
+    /// How the link names keys now: by the form it was stated, but for `shared` `declared` once the peer
     /// announced another dictionary, and `literal` where the link may lose the declarations it would
     /// stand on (`Self::goes_whole`). A peer known to number keys of its own
     /// (`Self::hear_key_declared`) is named keys by the entries it was told (`Self::owes_entry`).
-    pub fn form(&self) -> KeyWireForm {
-        let stated = self.form.in_build();
+    pub fn naming(&self) -> KeyNaming {
+        let stated = KeyNaming::of(self.form);
         #[cfg(feature = "shared-key-ids")]
-        if stated == KeyWireForm::Shared {
+        if stated == KeyNaming::Shared {
             return match self.peer.said() {
                 Said::Unheard | Said::Silent | Said::Same => stated,
-                Said::Other if self.loses => KeyWireForm::Literal,
-                Said::Other => KeyWireForm::Declared,
+                Said::Other if self.loses => KeyNaming::Literal,
+                Said::Other => KeyNaming::Declared,
             };
         }
         stated
@@ -2901,13 +2929,13 @@ impl LinkKeys {
             if self.goes_whole(peer_is_router) {
                 return KeyWire::Literal;
             }
-            return key_wire(self.form(), ids, key, named, peer_is_router);
+            return key_wire(self.naming(), ids, key, named, peer_is_router);
         }
         #[cfg(not(feature = "shared-key-ids"))]
         let _ = (key, named, peer_is_router);
-        match self.form() {
+        match self.naming() {
             // A key `on-use` names outside a first use (a token, a get, an Interest) goes whole.
-            KeyWireForm::Literal | KeyWireForm::OnUse => KeyWire::Literal,
+            KeyNaming::Literal | KeyNaming::OnUse => KeyWire::Literal,
             _ => KeyWire::Declared,
         }
     }
@@ -2921,7 +2949,7 @@ impl LinkKeys {
         if self.asked.is_some() {
             return true;
         }
-        self.form() == KeyWireForm::OnUse
+        self.naming() == KeyNaming::OnUse
     }
 
     /// Keep the key form of the request `rid` that arrived as `(id, suffix)` with the mapping bit
@@ -3000,7 +3028,7 @@ impl LinkKeys {
             suffix: Some(rest),
             sender_mapping: noted.form & 1 != 0,
         };
-        reply_key(self.form(), request, reply, reply)
+        reply_key(self.naming(), request, reply, reply)
     }
 
     /// The request `rid` is ended: its key form is not kept any more.
@@ -3157,24 +3185,24 @@ mod tests {
         assert_eq!(by_text, named_3, "CONTROL");
         for to_router in [false, true] {
             assert_eq!(
-                key_wire(KeyWireForm::Shared, &ids, key, 3, to_router),
+                key_wire(KeyNaming::Shared, &ids, key, 3, to_router),
                 KeyWire::Declared,
                 "{to_router}"
             );
         }
         for named in [0, 4] {
             assert_eq!(
-                key_wire(KeyWireForm::Shared, &ids, key, named, false),
+                key_wire(KeyNaming::Shared, &ids, key, named, false),
                 by_text,
                 "{named}"
             );
         }
         assert_eq!(
-            key_wire(KeyWireForm::Shared, &ids, "lab/other", 4, false),
+            key_wire(KeyNaming::Shared, &ids, "lab/other", 4, false),
             KeyWire::Literal
         );
         assert_eq!(
-            key_wire(KeyWireForm::Literal, &ids, key, 3, false),
+            key_wire(KeyNaming::Literal, &ids, key, 3, false),
             KeyWire::Literal
         );
     }
@@ -3440,27 +3468,27 @@ mod tests {
         let ids = dictionary();
         let key = "lab/rig/alpha";
         assert_eq!(
-            key_wire(KeyWireForm::Declared, &ids, key, 0, false),
+            key_wire(KeyNaming::Declared, &ids, key, 0, false),
             KeyWire::Declared
         );
         assert_eq!(
-            key_wire(KeyWireForm::Literal, &ids, key, 0, false),
+            key_wire(KeyNaming::Literal, &ids, key, 0, false),
             KeyWire::Literal
         );
         assert_eq!(
-            key_wire(KeyWireForm::Shared, &ids, key, 0, false),
+            key_wire(KeyNaming::Shared, &ids, key, 0, false),
             KeyWire::Shared {
                 id: 3,
                 suffix: None
             }
         );
         assert_eq!(
-            key_wire(KeyWireForm::Shared, &ids, key, 0, true),
+            key_wire(KeyNaming::Shared, &ids, key, 0, true),
             KeyWire::Declared,
             "a router keeps the mappings it was declared"
         );
         assert_eq!(
-            key_wire(KeyWireForm::Literal, &ids, key, 0, true),
+            key_wire(KeyNaming::Literal, &ids, key, 0, true),
             KeyWire::Literal,
             "the literal reads the same at a router"
         );
@@ -3485,12 +3513,7 @@ mod tests {
             sender_mapping: true,
         };
         assert_eq!(
-            reply_key(
-                KeyWireForm::Shared,
-                request,
-                "lab/rig/gamma",
-                "lab/rig/gamma"
-            ),
+            reply_key(KeyNaming::Shared, request, "lab/rig/gamma", "lab/rig/gamma"),
             ReplyKey::Mirrored {
                 id: 9,
                 suffix: Some("/gamma"),
@@ -3503,7 +3526,7 @@ mod tests {
             ..request
         };
         assert_eq!(
-            reply_key(KeyWireForm::Shared, receivers, "lab/rig", "lab/rig"),
+            reply_key(KeyNaming::Shared, receivers, "lab/rig", "lab/rig"),
             ReplyKey::Mirrored {
                 id: 9,
                 suffix: None,
@@ -3520,18 +3543,13 @@ mod tests {
             sender_mapping: true,
         };
         assert_eq!(
-            reply_key(
-                KeyWireForm::Shared,
-                request,
-                "lab/rig/gamma",
-                "lab/rig/delta"
-            ),
+            reply_key(KeyNaming::Shared, request, "lab/rig/gamma", "lab/rig/delta"),
             ReplyKey::Literal,
             "a reply on another key"
         );
         assert_eq!(
             reply_key(
-                KeyWireForm::Declared,
+                KeyNaming::Declared,
                 request,
                 "lab/rig/gamma",
                 "lab/rig/gamma"
@@ -3541,7 +3559,7 @@ mod tests {
         );
         assert_eq!(
             reply_key(
-                KeyWireForm::Literal,
+                KeyNaming::Literal,
                 request,
                 "lab/rig/gamma",
                 "lab/rig/gamma"
@@ -3554,12 +3572,7 @@ mod tests {
             sender_mapping: true,
         };
         assert_eq!(
-            reply_key(
-                KeyWireForm::Shared,
-                literal,
-                "lab/rig/gamma",
-                "lab/rig/gamma"
-            ),
+            reply_key(KeyNaming::Shared, literal, "lab/rig/gamma", "lab/rig/gamma"),
             ReplyKey::Literal,
             "a literal request keeps a literal reply"
         );
@@ -4116,7 +4129,7 @@ mod link_keys_tests {
         // Those of its own space it reads on, as it names keys by them to the peer.
         let read = keys.dictionary_read();
         assert_eq!(read, crate::driver_loop::DictionaryRead::Ours);
-        assert_eq!(keys.form(), KeyWireForm::Shared);
+        assert_eq!(keys.naming(), KeyNaming::Shared);
         let by_id = KeyWire::Shared {
             id: 41,
             suffix: None,
@@ -4137,15 +4150,18 @@ mod link_keys_tests {
         ] {
             let mut keys = LinkKeys::new(Some(dictionary()), form, NOTED);
             let _ = keys.admit_peer_ids(announced);
-            let before = (keys.reads_by_ids(), keys.form());
+            let before = (keys.reads_by_ids(), keys.naming());
             assert!(!keys.hear_key_declared(41, "lab/own"), "{form:?}");
-            assert_eq!((keys.reads_by_ids(), keys.form()), before, "{form:?}");
+            assert_eq!((keys.reads_by_ids(), keys.naming()), before, "{form:?}");
         }
         for form in [KeyWireForm::Declared, KeyWireForm::Literal] {
             let mut keys = LinkKeys::new(Some(dictionary()), form, NOTED);
             assert!(!keys.vouches() && keys.reads_by_ids(), "{form:?}");
             assert!(keys.hear_key_declared(41, "lab/own"), "{form:?}");
-            assert!(!keys.reads_by_ids() && keys.form() == form, "{form:?}");
+            assert!(
+                !keys.reads_by_ids() && keys.naming() == KeyNaming::of(form),
+                "{form:?}"
+            );
         }
     }
 
@@ -4266,7 +4282,7 @@ mod link_keys_tests {
             }
             assert_eq!(keys.keys_told(router), KeysTold::None, "{what}");
             assert!(!keys.owes_entry(41, router), "{what}");
-            assert_ne!(keys.form(), KeyWireForm::Declared, "{what}");
+            assert_ne!(keys.naming(), KeyNaming::Declared, "{what}");
         };
         for (mut keys, what) in peers {
             whole(&keys, false, what);
@@ -4301,7 +4317,7 @@ mod link_keys_tests {
                 (of(ids.clone(), form), false),
                 (of(ids, form).agreed(), true),
             ] {
-                assert_eq!(keys.form(), form, "CONTROL");
+                assert_eq!(keys.naming(), KeyNaming::of(form), "CONTROL");
                 assert_eq!(keys.keys_told(router), KeysTold::Every, "CONTROL: {form:?}");
                 let by = named.map(|(key, named)| keys.key_wire_under(key, named, router));
                 assert_eq!(by, [wire; 3], "CONTROL: {form:?}");
@@ -4344,7 +4360,8 @@ mod link_keys_tests {
     /// same is, told no key at all, and read in it whole. One that announced another, and a router
     /// whatever is stated of it, stay as they were. Turned red by a peer that showed the list still
     /// owed an entry (`LinkKeys::owes_entry`), named keys whole (`LinkKeys::names_by_ids`), read by its
-    /// declarations alone (`LinkKeys::dictionary_read`), or told a key (`LinkKeys::keys_told`).
+    /// declarations alone (`LinkKeys::dictionary_read`), or told a key (`LinkKeys::keys_told`); in a
+    /// build whose one form is `shared`, by a fallback read as that form (`KeyNaming`).
     #[test]
     fn a_link_names_keys_to_its_peer_by_what_the_peer_showed() {
         use DictionaryRead::{Every, Ours, Said, Vouched};
@@ -5929,7 +5946,7 @@ mod forms_tests {
     #[test]
     fn a_link_with_no_dictionary_names_a_key_by_its_form() {
         let declared = LinkKeys::of_form(KeyWireForm::Declared);
-        assert_eq!(declared.form(), KeyWireForm::Declared);
+        assert_eq!(declared.naming(), KeyNaming::Declared);
         assert_eq!(declared.key_wire("lab/rig", false), KeyWire::Declared);
         let literal = LinkKeys::of_form(KeyWireForm::Literal);
         assert_eq!(literal.key_wire("lab/rig", false), KeyWire::Literal);

@@ -14601,6 +14601,15 @@
 "wz-session-core:shared_key_ids::forms_tests:::643275c1" = "wz-session-core|hook|shared_key_ids::forms_tests::|"
 "wz-session-core:shared_key_ids::forms_tests:::643275c1 key-wire-forms" = ""
 
+# How a link names keys to a peer that holds another dictionary, where the build's one form is
+# `shared` (`WZ_POLICY_DOMAINS=defaults`): the one build in which a fallback read as the build's
+# form would name them by ids the peer never read. NOT YET MEASURED.
+"wz-session-core:shared_key_ids::link_keys_tests::a_link_names_keys_to_its_peer_by_what_the_peer_showed:7b40d59d" = "wz-session-core|hook|shared_key_ids::link_keys_tests::a_link_names_keys_to_its_peer_by_what_the_peer_showed|"
+"wz-session-core:shared_key_ids::link_keys_tests::a_link_names_keys_to_its_peer_by_what_the_peer_showed:7b40d59d @env:WZ_POLICY_DOMAINS=defaults" = ""
+"wz-session-core:shared_key_ids::link_keys_tests::a_link_names_keys_to_its_peer_by_what_the_peer_showed:7b40d59d @env:WZ_POLICY_KEY_WIRE_FORM=shared" = ""
+"wz-session-core:shared_key_ids::link_keys_tests::a_link_names_keys_to_its_peer_by_what_the_peer_showed:7b40d59d declare-keyexpr" = ""
+"wz-session-core:shared_key_ids::link_keys_tests::a_link_names_keys_to_its_peer_by_what_the_peer_showed:7b40d59d shared-key-ids" = ""
+
 # The cookie MAC's SHA-256 compiled small (`sha256-compact`: `sha2`'s rolled compression in
 # place of its unrolled one and of the SHA-NI form it picks at run time), which the pico ABI's
 # `os-host` selects. It moves how the digest is computed and not its value, so no `cfg` of the
