@@ -714,26 +714,26 @@ impl<
     }
 }
 
-// The bytes the holders of a group's state that name no type of the stack take on the 32-bit MCU
-// target, in the form `--no-default-features --features group` (`forms coop-group-image` of
-// scripts/lib/lane_forms.toml, which Layer G checks): the line the group's state, held in one row,
-// is held to. The holders that name the stack's types are read on the host
-// (`Session::GROUP_HELD_BYTES`).
+/// The most bytes a group's state takes on a 32-bit MCU, but for the holders that name a type of the
+/// stack, which are read on the host (`Session::GROUP_HELD_BYTES`). It is the sum that a device's
+/// memory is held to, so a holder may grow by what another gives back. Raised only as a decision to
+/// take more of every device.
+#[cfg(all(target_pointer_width = "32", target_os = "none"))]
+const GROUP_STATE_MOST: usize = 7_276;
+
+// In the form `--no-default-features --features group` (`forms coop-group-image` of
+// scripts/lib/lane_forms.toml, which Layer G checks).
 #[cfg(all(target_pointer_width = "32", target_os = "none"))]
 const _: () = {
     use core::mem::size_of;
+    let state = size_of::<GroupRow>()
+        + size_of::<MemberPlace>()
+        + size_of::<MemberRejoin>()
+        + size_of::<Option<GroupPlan>>();
     assert!(
-        size_of::<Option<MulticastParams>>() == 256,
-        "a join's parameters"
+        state <= GROUP_STATE_MOST,
+        "a group's state takes more than it may"
     );
-    assert!(size_of::<Option<JoinFacts>>() == 56, "a join's facts");
-    assert!(size_of::<RowCells>() == 56, "a group row's cells");
-    // Eight bytes of each of its 32 rows and 40 beside them say what a member's node declared and is
-    // still to say again after a loss, and when it is asked: a group with no router holds no other
-    // record of it, whatever kinds the build declares.
-    assert!(size_of::<MemberPlace>() == 6_544, "a group's member table");
-    assert!(size_of::<MemberRejoin>() == 32, "a group's member buffers");
-    assert!(size_of::<Option<GroupPlan>>() == 332, "a group's plan");
 };
 
 impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -1179,6 +1179,10 @@ const JOIN_UNTOLD: u8 = 32;
 /// A JOIN asked of the session (`RowCells::ask_join`) that has not left: the next message or the
 /// session's next step sends it, whichever comes first.
 const JOIN_ASKED: u8 = 128;
+/// What the group owes waits for its socket's room (`RowCells::for_room`).
+const NO_ROOM: u8 = 1;
+/// The host was asked for the group's interface for the JOIN that is yet to leave.
+const IFACE_ASKED: u8 = 2;
 /// A liveliness subscriber hears the group's tokens from here on.
 #[cfg(feature = "liveliness")]
 const HEEDS: u8 = 1;
@@ -1439,8 +1443,14 @@ pub(super) struct RowCells {
     /// order of every thread: what a send leaves the group either is seen by the read that settles its
     /// due, or finds the mark clear and wakes it (`GroupTx::arm_for_room`).
     /// Written in the read slot with the session's lock let go of, and cleared by a holder of the row's
-    /// send place that found the room itself (`GroupTx::keep_beside`).
-    for_room: crate::atomic::AtomicBool,
+    /// send place that found the room itself (`GroupTx::keep_beside`). Who waits for the room is the
+    /// send at the front of the row's line where one stands (`LinkRooms::is_waited_on`), else the
+    /// session's read, and its close once that began (`Session::rest_for_groups`): each is woken by the
+    /// stack as the room comes, and what is told of it asks the socket once.
+    ///
+    /// Beside it, in the same word ([`IFACE_ASKED`]), whether the JOIN that waits had the host asked for
+    /// the group's interface (`GroupPump::look_at_interface`), until it leaves.
+    for_room: AtomicU8,
     /// Whether the group's session ended, written by the step that ended it (`GroupPlace::walk_ends`,
     /// or its begin where the member table is gone, `GroupPlace::walk_begins`) and
     /// taken once by the face (`GroupFace::take_end`). Kept across the leave of the session's run,
@@ -1546,7 +1556,7 @@ impl RowCells {
     fn new(life: u32) -> Self {
         Self {
             took: UnderLock::new(Cell::new(false)),
-            for_room: crate::atomic::AtomicBool::new(false),
+            for_room: AtomicU8::new(0),
             end: JoinEnd::new(),
             #[cfg(wz_group_senders)]
             sender: InReadSlot::new(Cell::new(None)),
@@ -1588,7 +1598,7 @@ impl RowCells {
     /// before left in them goes, and no value of the whole is built to be copied over them.
     fn renew(&mut self) {
         self.took.get_mut().set(false);
-        *self.for_room.get_mut() = false;
+        *self.for_room.get_mut() = 0;
         self.end.renew();
         *self.awaits.get_mut() = 0;
         // What the group was owed of the declarations as its link went is said there by none.
@@ -1758,7 +1768,22 @@ impl RowCells {
     /// Whether what the group owes waits for its socket's room (`Self::for_room`).
     #[inline(always)]
     fn waits_for_room(&self) -> bool {
-        self.for_room.load(Ordering::SeqCst)
+        self.for_room.load(Ordering::SeqCst) & NO_ROOM != 0
+    }
+
+    /// Mark whether it does.
+    fn mark_waits_for_room(&self, waits: bool) {
+        if waits {
+            self.for_room.fetch_or(NO_ROOM, Ordering::SeqCst);
+        } else {
+            self.for_room.fetch_and(!NO_ROOM, Ordering::SeqCst);
+        }
+    }
+
+    /// Mark that the host is asked for the interface for the JOIN that is due or waits: whether it was
+    /// not since the last left.
+    fn asks_iface(&self) -> bool {
+        self.for_room.fetch_or(IFACE_ASKED, Ordering::Relaxed) & IFACE_ASKED == 0
     }
 
     /// A member met drops all this session sends until a JOIN of it, which the next message takes
@@ -1832,15 +1857,15 @@ impl RowCells {
         self.awaits.fetch_and(!what, Ordering::AcqRel) & what
     }
 
-    /// A JOIN left, `met` where a member met waited for it: what waited behind it goes at the
-    /// session's next look.
-    fn note_joined(&self, met: u8) {
+    /// A JOIN left, `asked` for by what waited for it: what waited behind it goes at the session's next
+    /// look, and the session's next step takes it for its beacon where one came due meanwhile.
+    fn note_joined(&self, asked: u8) {
         let left = if self.awaits(BEHIND_JOIN) {
             JOIN_LEFT
         } else {
             0
         };
-        if met | left != 0 {
+        if asked | left != 0 {
             self.await_join(JOIN_UNTOLD | left);
         }
     }
@@ -3409,7 +3434,7 @@ impl<
         }
         let on = self.facts().input()?;
         if matches!(on, WaitOn::AppLink(_)) && self.waits_for_room() {
-            return Some(LinkWait::input_or_room(on));
+            return Some(LinkWait::input_or_room(on).of_face(self.at()));
         }
         Some(LinkWait::input(on))
     }
@@ -5230,8 +5255,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         if !self.actions.is_established() {
             self.actions.enter_established();
         }
+        (self.cells().for_room).fetch_and(!IFACE_ASKED, Ordering::Relaxed);
+        #[cfg(wz_group_beside)]
+        if asked & JOIN_ASKED != 0 {
+            self.beacon_left();
+        }
         let met = asked & !JOIN_ASKED;
-        self.cells().note_joined(met);
+        self.cells().note_joined(asked);
         if met != 0 {
             let clock = &self.actions.clock;
             let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(clock);
@@ -5239,6 +5269,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.steps.answered_ms.set(now_ms as u32);
         }
         true
+    }
+
+    /// The JOIN asked of the session left beside the group's own sends: it is the beacon they are due
+    /// next, and the one after it is due an interval on, as a step's own is.
+    #[cfg(wz_group_beside)]
+    fn beacon_left(&self) {
+        let mut kept = self.steps.dues.get();
+        // The first JOIN, which begins the group, is its step's.
+        if kept.next.join_ms != 0 {
+            let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
+            let interval_ms = self.row.params().join_interval_ms;
+            kept.next.join_ms = wz_session_core::dues::next_due(0, now_ms, interval_ms);
+            self.steps.dues.set(kept);
+        }
     }
 
     /// A step's own sends at its due: the group's JOIN where `join`, then the end of its link's
@@ -5383,7 +5427,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             // The step that finds the room is kept by that callback.
             let cells = self.cells();
             if cells.waits_for_room() && has_room(self.facts().program_link()) {
-                cells.for_room.store(false, Ordering::SeqCst);
+                cells.mark_waits_for_room(false);
             }
             self.drive_held();
             let join = now_ms >= kept.next.join_ms;
@@ -6305,6 +6349,10 @@ where
     ) -> bool {
         let join = sends.join.is_some();
         if let Some(tx) = self.tx() {
+            // The step's own is no JOIN left beside it (`Self::joined_beside`).
+            if join {
+                tx.cells().take_awaits(JOIN_ASKED);
+            }
             tx.own_sends(join, sends.end_tick);
             return true;
         }
@@ -7343,7 +7391,13 @@ impl<
 
     /// The group's socket takes datagrams again: what waited for that goes at the step that found it.
     pub(super) fn room_came(&self) {
-        self.cells().for_room.store(false, Ordering::SeqCst);
+        self.cells().mark_waits_for_room(false);
+    }
+
+    /// The group's socket took nothing of what the session's close wrote: what is owed waits for the
+    /// notice of its room.
+    pub(super) fn room_lacks(&self) {
+        self.cells().mark_waits_for_room(true);
     }
 
     /// Whether Interests of members wait for their answer, and for no JOIN ([`Self::keep_asked`]).
@@ -7991,7 +8045,8 @@ impl<
 
     /// At the reading `now_us` of the session's clock, have the half that receives ask what became
     /// of the interface the group was joined by (`GroupReceive::look_at_interface`), where one of
-    /// two owes it: the session's beacon is due and the group's endpoint names an interface, or the
+    /// two owes it: the session's beacon came due and the group's endpoint names an interface, once until
+    /// a JOIN leaves however many steps owe it (`RowCells::asks_iface`), or the
     /// host refused the group a send, gave notice of a change, or found the interface away, and the
     /// time to ask is come (`Looks`). Where another took its place the half lays the link again there, and the address it
     /// sends from now is answered: the session goes on as it is, its members, numbers and
@@ -8007,8 +8062,12 @@ impl<
         let row = self.row.slot;
         let group = row.slot().udp();
         let refused = (self.looks).are_due(now_us, self.interface_told(), self.row.looks_apart_us);
+        // A beacon that comes due while a JOIN refused before it waits is that JOIN, as is one due as a
+        // JOIN left beside the steps.
         let beacon = group.is_some_and(|group| group.iface().is_some())
-            && (self.place().step_of()).is_some_and(|step| step.owes_beacon(now_ms));
+            && (self.place().step_of()).is_some_and(|step| step.owes_beacon(now_ms))
+            && !row.row().cells().awaits(JOIN_UNTOLD)
+            && row.row().cells().asks_iface();
         if !(beacon || refused) {
             return (false, None);
         }
@@ -8188,8 +8247,8 @@ impl<
     /// from being read ([`KeptDue::Held`]), or while a JOIN the socket refused is asked of its next step.
     /// A link that keeps its frame for its program's room asks for no time, nor does what waits behind
     /// that frame, nor what is owed while the link has no room, as `has_room` answers of the program's
-    /// link it is handed or else of the group's: the read's wait ends at the room
-    /// (`RowCells::for_room`), so no look of the row's before it finds any. A stack that names no room
+    /// link it is handed or else of the group's, asked as that begins and not again: a wait ends at the
+    /// room (`RowCells::for_room`), so no look of the row's before it finds any. A stack that names no room
     /// to wait for, or answers that it has some as it refuses, is offered what is owed on the tick.
     pub(super) fn due_us(
         &self,
@@ -8215,22 +8274,30 @@ impl<
         };
         let row = self.row.slot.row();
         let cells = row.cells();
-        // Ahead of the reads of what is owed (`RowCells::for_room`).
-        cells.for_room.store(false, Ordering::SeqCst);
-        let owes = self.owes_members() || cells.awaits(JOIN_ASKED);
-        #[cfg(feature = "interest-answer")]
-        let keeps_asks = cells.keeps_asks();
-        #[cfg(not(feature = "interest-answer"))]
-        let keeps_asks = false;
+        let owed = || {
+            #[cfg(feature = "interest-answer")]
+            let keeps_asks = cells.keeps_asks();
+            #[cfg(not(feature = "interest-answer"))]
+            let keeps_asks = false;
+            (self.owes_members() || cells.awaits(JOIN_ASKED), keeps_asks)
+        };
         // What the group had no room for goes behind what its link keeps, so the program's room is
         // what both wait for.
         #[cfg(feature = "multicast-send-hold")]
         let keeps = matches!(kept, KeptDue::At(wz_session_core::due_word::NO_DUE));
         #[cfg(not(feature = "multicast-send-hold"))]
         let keeps = false;
-        let for_room = keeps || (owes || keeps_asks) && !has_room(row.facts().program_link());
-        if for_room {
-            cells.for_room.store(true, Ordering::SeqCst);
+        let (mut owes, mut keeps_asks) = owed();
+        // What waits for the room already waits for the notice of it, and asks for none.
+        let mut for_room = cells.waits_for_room() && (keeps || owes || keeps_asks);
+        if !for_room {
+            // Ahead of the reads of what is owed (`RowCells::for_room`).
+            cells.mark_waits_for_room(false);
+            (owes, keeps_asks) = owed();
+            for_room = keeps || (owes || keeps_asks) && !has_room(row.facts().program_link());
+            if for_room {
+                cells.mark_waits_for_room(true);
+            }
         }
         #[cfg(wz_tx_coalesce)]
         let drive_owed = cells.owes_drive();

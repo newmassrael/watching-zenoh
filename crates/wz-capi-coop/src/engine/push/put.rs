@@ -2983,7 +2983,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::send_handed_now`), by its options or by the plain way it rides, which makes options
     /// of the same put; a bare put of a filter that keeps no plain way is not plain here, and is
     /// answered so before anything of it is dropped or counted, its caller's put by options being
-    /// the one that is. Otherwise it is the one drop counted, and answered as its drop.
+    /// the one that is. One whose faces taken are all links nodes keep it for is dropped nowhere: it is
+    /// answered as sent, and not counted. Otherwise it is the one drop counted, and answered as its drop.
     #[cfg(not(any(wz_face_places, wz_send_lock, wz_one_link)))]
     pub(in crate::engine) fn dropped_leg<'p>(
         &self,
@@ -2992,6 +2993,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         told: bool,
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))] faces: DroppedOn,
     ) -> Result<usize, FanoutError> {
+        #[cfg(all(
+            feature = "replay-cache",
+            wz_owes_answers,
+            wz_one_lock,
+            any(feature = "listen", feature = "group")
+        ))]
+        let (faces, dropped) = self.past_the_nodes(put, faces);
+        #[cfg(not(all(
+            feature = "replay-cache",
+            wz_owes_answers,
+            wz_one_lock,
+            any(feature = "listen", feature = "group")
+        )))]
+        let dropped = true;
         // A put kept for the faces it was not dropped on is theirs to receive, and its caller is
         // answered as for a put another face's link took (`SendWait::answer`); one those faces
         // lose before it is sent is dropped there, as any put a face loses.
@@ -3036,13 +3051,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
         let kept = false;
-        self.count_unsent_drop();
+        if dropped {
+            self.count_unsent_drop();
+        }
         asked.answer_first(self.dropped_answer(put));
-        if told && !kept {
+        if told && dropped && !kept {
             Err(FanoutError::HeldConduit)
         } else {
             Ok(0)
         }
+    }
+
+    /// `faces`, those `put` was dropped on, with each face added whose link a node keeps the put for
+    /// (`Self::narrow_put`), and whether it was dropped on one it goes to. The holder it is handed to
+    /// passes them all over, asking the nodes nothing: who sends a put to a link is decided as the put is
+    /// made, and a node let go of since kept it still.
+    #[cfg(all(
+        feature = "replay-cache",
+        wz_owes_answers,
+        wz_one_lock,
+        any(feature = "listen", feature = "group")
+    ))]
+    fn past_the_nodes(&self, put: &PutOn<'_>, mut faces: DroppedOn) -> (DroppedOn, bool) {
+        if !self.answered.asks() {
+            return (faces, true);
+        }
+        let places = 0..crate::arena::MAX_FACE_SETS;
+        let mut goes = DroppedOn::none(0);
+        places.clone().for_each(|at| goes.insert(at));
+        self.narrow_put(put.left_by(), &mut goes);
+        let dropped = places
+            .clone()
+            .any(|at| faces.contains(at) && goes.contains(at));
+        places
+            .filter(|&at| !goes.contains(at))
+            .for_each(|at| faces.insert(at));
+        (faces, dropped)
     }
 
     /// `put`'s legs where the faces share the session's lock or the dial role's face is the only

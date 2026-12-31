@@ -124,6 +124,66 @@ fn a_closed_node_passes_on_what_a_publisher_of_its_keys_says_on_its_own() {
     }
 }
 
+/// What a face declares is held where its key meets a key the node takes, or one derived of it, of
+/// each kind, and one that meets none is neither held nor counted as a message dropped. Turned red
+/// by a node that holds every declaration (`TakenKeys::admits_declared`), or by one that looks the
+/// whole text up alone.
+#[test]
+fn a_closed_node_holds_no_declaration_its_key_set_does_not_meet() {
+    use wz_session_core::queryable_info::QueryableInfo;
+    let derived = |key: &str| format!("{key}/@adv/pub/2e/7/_");
+    for (which, node, takes, takes_other) in nodes() {
+        client_of(&node, HEARER, 0xA1);
+        let held = || {
+            let tables = node.tables.read();
+            #[cfg(feature = "routing-token-tables")]
+            let tokens = tables.declarations_held(DeclKind::Token);
+            #[cfg(not(feature = "routing-token-tables"))]
+            let tokens = tables.declarations_held(DeclKind::Subscriber);
+            [
+                tables.declarations_held(DeclKind::Subscriber),
+                tables.declarations_held(DeclKind::Queryable),
+                tokens,
+            ]
+        };
+        let mut stand = 0;
+        for (id, (key, taken)) in (1..).zip([
+            (TAKEN.to_owned(), takes),
+            (derived(TAKEN), takes),
+            ("lab/ks/i$*".to_owned(), takes),
+            (OTHER.to_owned(), takes_other),
+            (derived(OTHER), takes_other),
+        ]) {
+            let (mapping_id, suffix) = (0, Some(key.as_str()));
+            let subscriber = LentDeclaration::Subscriber {
+                id,
+                mapping_id,
+                suffix,
+            };
+            bring(&node, HEARER, subscriber);
+            let queryable = LentDeclaration::Queryable {
+                id,
+                mapping_id,
+                suffix,
+                info: QueryableInfo::DEFAULT,
+            };
+            bring(&node, HEARER, queryable);
+            #[cfg(feature = "routing-token-tables")]
+            {
+                let token = LentDeclaration::Token {
+                    id,
+                    mapping_id,
+                    suffix,
+                };
+                bring(&node, HEARER, token);
+            }
+            stand += usize::from(taken);
+            assert_eq!(held(), [stand; 3], "{which}: {key}");
+        }
+        assert_eq!(node.dropped_outside_key_set(), 0, "{which}");
+    }
+}
+
 /// A reply is judged by its key as a sample is, and an error, which answers on none, is taken
 /// whatever the key it names. Turned red by replies routed back unjudged, or errors judged
 /// (`OnTables::forward_response`).

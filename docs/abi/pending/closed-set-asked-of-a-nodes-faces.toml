@@ -1,0 +1,9 @@
+summary = '''
+A router node whose session is on a closed key set (`zext_config_set_key_set`) holds a subscriber, a
+queryable or a token a link declares, and passes it on to its other links, where its key expression meets a
+key of the set or a key the library derives of one. Before, it held and passed on every one, though it
+passed on no message on a key outside the set.
+'''
+change = "meaning"
+reason = '''decided under the owner's standing instruction of 2026-12-31: what a node routes and what it holds to route it by are one rule, as they are in a session that is no node.'''
+approved_by = "the owner's delegate, 2026-12-31"

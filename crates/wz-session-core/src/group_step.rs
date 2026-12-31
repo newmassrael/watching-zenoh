@@ -1121,6 +1121,10 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             let dispatcher = table.exclusive(held);
             dispatcher.note_joined(now, to_all);
             self.answer_due_ms = dispatcher.join_due_ms();
+            // A beacon due by then is that JOIN, and the cadence goes on from it.
+            if to_all && now >= self.beacon_due_ms {
+                self.beacon_due_ms = next_due(0, now, params.join_interval_ms);
+            }
         }
         // The held due came: the deadlines are read anew at this step, the word marked as read so
         // a wait made meanwhile ends at no due already past. Before it nothing is read.
@@ -3350,6 +3354,52 @@ mod tests {
             "one met since, whose own waits twice as long"
         );
         assert_eq!(sent::<true>(Some(false), next_ms), [2, 2, 3]);
+    }
+
+    /// A JOIN a holder sent beside the steps as a beacon was due is that beacon, whose cadence goes on
+    /// from it: the step behind it sends none, and the next is due an interval on. One sent ahead of the
+    /// beacon's time moves it nowhere. The CONTROL is the beacon where none was sent. Turned red by a
+    /// step that sends the beacon behind that JOIN (`GroupHost::joined_beside`), or by one that takes
+    /// every JOIN sent beside for it.
+    #[test]
+    fn a_join_sent_beside_as_a_beacon_is_due_is_that_beacon() {
+        let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
+        let every_ms = mine.join_interval_ms;
+        // How many JOINs left by the steps at `now_ms`, before which the holder sent one where told.
+        let sent = |steps: &[(u64, bool)]| {
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            for &(now_ms, beside) in steps {
+                let outcome = step.step(
+                    StepInput {
+                        params: &mine,
+                        now_ms,
+                        most: NonZeroUsize::MIN,
+                        stop: false,
+                    },
+                    StepParts {
+                        table: &mut TableRef::of(&mut dispatcher),
+                        link: &mut wire,
+                        host: &mut Holder::<true>(beside.then_some(true)),
+                        chains: &mut NoChains,
+                    },
+                    &mut |_: IterationEvent<'_, '_>| {},
+                    &(),
+                );
+                assert!(outcome.is_none());
+            }
+            wire.sent.len()
+        };
+        let late_ms = every_ms + 7;
+        assert_eq!(sent(&[(0, false), (late_ms, false)]), 2, "CONTROL");
+        let beside = [(0, false), (late_ms, true), (late_ms + every_ms - 1, false)];
+        assert_eq!(sent(&beside), 1, "the beacon was the holder's");
+        let next = [(0, false), (late_ms, true), (late_ms + every_ms, false)];
+        assert_eq!(sent(&next), 2, "the next, an interval on");
+        let ahead = [(0, false), (every_ms - 1, true), (every_ms, false)];
+        assert_eq!(sent(&ahead), 2, "none was due yet");
     }
 
     /// The session's sink is asked before each datagram of a burst: a sink with room for two ends
