@@ -139,7 +139,7 @@ unsafe fn matching_links(
 /// same declarations, per link.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL `out` or publisher; `Z_EINVAL` for a `struct_size` short of
-/// the struct; `Z_ERR_SESSION_CLOSED` once the publisher's session is closed;
+/// the base; `Z_ERR_SESSION_CLOSED` once the publisher's session is closed;
 /// `ZEXT_ERR_UNSUPPORTED` for an engine with no answer by link. A refusal writes nothing.
 ///
 /// # Safety
@@ -281,7 +281,7 @@ fn put_links(out: &Out<zext_entity_links_t>, links: LinkRestriction) -> ZResult 
 /// reads it. zenoh-pico's declared key has no set to read.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL `out` or key; `Z_EINVAL` for a `struct_size` short of the
-/// struct; `Z_EINVAL` for a key that holds no declaration (a view, a key made with no session,
+/// base; `Z_EINVAL` for a key that holds no declaration (a view, a key made with no session,
 /// an entity's key), as `z_undeclare_keyexpr` refuses one. A refusal writes nothing.
 ///
 /// # Safety
@@ -329,7 +329,7 @@ unsafe fn row_holder<'a>(block: *const core::ffi::c_void) -> Result<SetHolder<'a
 /// to read.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL `out` or publisher; `Z_EINVAL` for a `struct_size` short of
-/// the struct; `Z_ERR_SESSION_CLOSED` once the publisher's session is closed;
+/// the base; `Z_ERR_SESSION_CLOSED` once the publisher's session is closed;
 /// `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no set. A refusal writes nothing.
 ///
 /// # Safety
@@ -435,7 +435,7 @@ mod tests {
     use crate::sized::a_short_struct_is_refused_untouched;
 
     /// A struct of no publisher or querier is refused `Z_ERR_NULL` and left as it was, and one
-    /// short of the struct is refused `Z_EINVAL` before the entity is read, untouched. Turned red
+    /// short of the base is refused `Z_EINVAL` before the entity is read, untouched. Turned red
     /// by a door that reads the entity first, or writes before it judges the struct.
     #[cfg(feature = "matching-links")]
     #[test]
@@ -469,7 +469,7 @@ mod tests {
         }
     }
 
-    /// Every set door refuses a struct of no entity `Z_ERR_NULL` and one short of the struct
+    /// Every set door refuses a struct of no entity `Z_ERR_NULL` and one short of the base
     /// `Z_EINVAL`, before the entity is read, and writes nothing either way. Turned red by a door
     /// that reads the entity first, or writes before it judges the struct.
     #[cfg(any(feature = "link-set-reads", feature = "keyexpr-on-links"))]

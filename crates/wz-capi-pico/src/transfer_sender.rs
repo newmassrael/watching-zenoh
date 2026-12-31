@@ -163,7 +163,7 @@ fn word(this_: *const zext_loaned_transfer_sender_t) -> *const *mut c_void {
     this_.cast::<*mut c_void>()
 }
 
-/// The program's result struct, or none for a null pointer; `Z_EINVAL` for one short of its struct.
+/// The program's result struct, or none for a null pointer; `Z_EINVAL` for one short of its base.
 ///
 /// # Safety
 /// `result` is null or a struct of `struct_size` writable bytes.
@@ -367,7 +367,7 @@ pub unsafe extern "C" fn zext_transfer_sender_new(
 /// the transfer started; the code of the put that failed, after `result.sent` frames; the code of the
 /// first frame a peer missed that another took, every frame sent (`crate::piece_put`); `Z_ERR_NULL`
 /// for a null sender or publisher, the gravestone, or a null message with a length. A `result` short
-/// of its struct is refused with `Z_EINVAL` before anything is sent, nothing written to it.
+/// of its base is refused with `Z_EINVAL` before anything is sent, nothing written to it.
 ///
 /// # Safety
 /// `this_` is null or a loaned sender; `publisher` is null or a loaned publisher; `message` is

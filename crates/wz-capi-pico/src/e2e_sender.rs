@@ -304,7 +304,7 @@ pub unsafe extern "C" fn zext_e2e_sender_protect(
 /// the frame takes the stream's next value whichever cell it carries.
 ///
 /// Returns what `zext_e2e_sender_protect` returns, and also `Z_ERR_NULL` for a null `cell`;
-/// `Z_EINVAL` for a `struct_size` of `cell` short of its struct, and for a cell part the frame
+/// `Z_EINVAL` for a `struct_size` of `cell` short of its base, and for a cell part the frame
 /// cannot state (a part the profile's cell does not name, a part derived from the node's address, a
 /// value that does not fit its part), `refusal` saying why; `ZEXT_ERR_UNSUPPORTED` for a reserved
 /// byte of `cell` set. A call that does not return `Z_OK` writes nothing to `out` and consumes no

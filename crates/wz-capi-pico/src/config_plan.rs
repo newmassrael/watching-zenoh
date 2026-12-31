@@ -220,7 +220,7 @@ impl ArenaMemory for OpenMeasure {
 /// `out`: the config is read as `z_open` reads it and is neither consumed nor changed, and nothing
 /// is opened, bound, joined or dialled. `Z_OK` with the plan, whose `violations` is not 0 where a
 /// limit refuses the open; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a `struct_size` short
-/// of the struct; the code `z_open` answers for a config it refuses for anything else. A refusal
+/// of the base; the code `z_open` answers for a config it refuses for anything else. A refusal
 /// writes nothing.
 ///
 /// # Safety

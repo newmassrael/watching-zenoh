@@ -286,7 +286,7 @@ pub(super) unsafe fn state_open(
 /// states what this library does not have, the log naming it, for what `device` brings and this
 /// library takes no such thing, for a reserved byte set, and for a 16-byte own address. `Z_EINVAL` for
 /// a table that is not at a multiple of 4, for bytes that are no table, a table whose length is not
-/// `len` among them, a `device` whose `struct_size` is short of the struct, or an own address of
+/// `len` among them, a `device` whose `struct_size` is short of the base, or an own address of
 /// another length than 0, 4 and 16. `Z_ERR_CONFIG_INVALID_VALUE` for a value the table names and
 /// `device` does not bring, one it does not name and one brought twice, and for a table that asks a
 /// transport and is handed none. Every other answer is `zext_open`'s for the config the table was made

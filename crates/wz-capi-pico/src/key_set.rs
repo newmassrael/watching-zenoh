@@ -151,7 +151,7 @@ pub(crate) unsafe fn judged(set: &zext_key_set_t) -> Result<KeyCatalogue<'static
 /// the set back; a second call replaces the first.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config or a NULL array of some elements; `Z_EINVAL` for a
-/// `struct_size` short of the struct; `Z_EINVAL` for a table that is not one;
+/// `struct_size` short of the base; `Z_EINVAL` for a table that is not one;
 /// `ZEXT_ERR_UNSUPPORTED` for a row that names a set of links in a build without
 /// `entity-link-table`. A refused call
 /// leaves the config as it was. `z_open` refuses with `Z_ERR_CONFIG_INVALID_VALUE` a config with a
@@ -256,7 +256,7 @@ mod tests {
 
     /// Each fault is refused by its code and the config keeps the table it held: a NULL config, a
     /// NULL array of some elements, text that is not UTF-8, a kind past the last, keys out of
-    /// order, a struct short of the struct, and in a build without a table of sets a row that names
+    /// order, a struct short of the base, and in a build without a table of sets a row that names
     /// a set; with that table such a row is taken and keeps its number. Turned red by a door that
     /// keeps a refused table, takes a kind unjudged, judges a set's number in the build that has
     /// the table or takes one in the build that has not, or answers a fault by another code.
@@ -315,7 +315,7 @@ mod tests {
                     ..two_keys()
                 },
                 Z_EINVAL,
-                "a struct short of the struct",
+                "a struct short of the base",
             ),
         ];
         for (set, code, case) in faults {

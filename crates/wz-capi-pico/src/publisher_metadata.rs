@@ -245,7 +245,7 @@ pub unsafe extern "C" fn zext_publisher_set_metadata(
 /// is undeclared; the encoding it was declared with is not among them
 /// (`zext_publisher_get_encoding`). Handed back to a change whole, it changes nothing. `Z_OK`;
 /// `Z_ERR_NULL` for a null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the
-/// struct; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone. Nothing is written when refused.
+/// base; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone. Nothing is written when refused.
 ///
 /// # Safety
 /// `publisher` is null or a live loaned publisher; `out` is null or a struct of `struct_size`
@@ -278,7 +278,7 @@ pub unsafe extern "C" fn zext_publisher_get_metadata(
 /// Write what `publisher`'s declaration reserved for it into `out` (`zext_publisher_options_t`):
 /// the members a change of its metadata may state, the most bytes of an encoding's schema and of
 /// an attachment, and the matching listeners, 0 for a publisher declared with none. `Z_OK`; `Z_ERR_NULL` for a
-/// null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the struct; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone.
+/// null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the base; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone.
 /// Nothing is written when refused.
 ///
 /// # Safety

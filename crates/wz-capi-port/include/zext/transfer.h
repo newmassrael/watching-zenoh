@@ -251,7 +251,7 @@ typedef struct zext_transfer_event_t {
 #if defined(ZEXT_FEATURE_TRANSFER_RECEIVER) && ZEXT_FEATURE_TRANSFER_RECEIVER == 1
 /* The bytes of storage one stream of shape takes: the longest message, then
  * one bit per segment of it. Z_OK; ZEXT_ERR_NULL for a NULL shape or out;
- * Z_EINVAL for a struct_size short of the struct, a total_max or
+ * Z_EINVAL for a struct_size short of the base, a total_max or
  * segment_bytes of 0, or a size past what one object may span. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_receiver_storage_size(
     const zext_transfer_shape_t *shape, size_t *out);
@@ -272,7 +272,7 @@ ZEXT_API void ZEXT_CALL zext_transfer_receiver_options_default(
  * segment_profile_json, a NULL or dropped protection, or a dropped time base;
  * ZEXT_ERR_UNSUPPORTED for a time base in a build without the time base's
  * functions; Z_EINVAL for text that is not UTF-8, a struct_size short of its
- * struct, a shape refused as zext_transfer_receiver_storage_size refuses it,
+ * base, a shape refused as zext_transfer_receiver_storage_size refuses it,
  * or a storage shorter than streams times the size of one stream;
  * ZEXT_ERR_CONFIG_INVALID_VALUE (-89) for a segment profile refused, a shape
  * whose streams is not the protection's, or segment_bytes that are not the
@@ -291,7 +291,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_receiver_new_in(
  * go, then of the one it completed.
  *
  * Z_OK with the receipt, whatever its outcome; Z_EINVAL for no such stream
- * (receipt zeroed, nothing moved) and for a struct_size short of its struct,
+ * (receipt zeroed, nothing moved) and for a struct_size short of its base,
  * nothing written then; ZEXT_ERR_NULL for a NULL or dropped receiver, a NULL
  * receipt, or a NULL frame with a length. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_receiver_receive(
@@ -318,7 +318,7 @@ ZEXT_API zext_transfer_phase_t ZEXT_CALL zext_transfer_receiver_get_phase(
 
 /* What the receiver has done, written to out. Z_OK; ZEXT_ERR_NULL for a NULL
  * or dropped receiver or a NULL out; Z_EINVAL for a struct_size short of the
- * struct, nothing written then. */
+ * base, nothing written then. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_receiver_get_counts(
     const zext_loaned_transfer_receiver_t *this_, zext_transfer_counts_t *out);
 
@@ -423,7 +423,7 @@ zext_transfer_sender_options_default(zext_transfer_sender_options_t *this_);
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL this_, segment_profile_json or values_json,
  * or a NULL or dropped protection; Z_EINVAL for text that is not UTF-8, a
- * struct_size short of the struct, or a rollover this library does not know;
+ * struct_size short of the base, or a rollover this library does not know;
  * ZEXT_ERR_UNSUPPORTED for a reserved byte of options set;
  * ZEXT_ERR_CONFIG_INVALID_VALUE (-89) for a segment profile or values refused,
  * a segment_bytes of 0 or not the profile's, a stream the protection does not
@@ -445,7 +445,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_new(
  * transfer started (result.sent says how far it went); the code of the put
  * that failed, after result.sent frames; ZEXT_ERR_NULL for a NULL or dropped
  * sender, a NULL publisher, or a NULL message with a length. A result whose
- * struct_size is short of the struct is refused with Z_EINVAL before anything
+ * struct_size is short of the base is refused with Z_EINVAL before anything
  * is sent, nothing written to it. A frame one peer took and another missed does
  * not stop the message: the code of the first such frame is answered once every
  * frame was put. */

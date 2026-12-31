@@ -74,7 +74,7 @@ crate::sized::sized_out!(unsafe zext_endpoint_facts_t);
 /// Write what came of the endpoint of `session` that `slot` numbers the links of into `out`, as it
 /// stands now, with no callback: nothing is sent and nothing waits.
 ///
-/// `Z_ERR_NULL` for a NULL `session` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
+/// `Z_ERR_NULL` for a NULL `session` or `out`; `Z_EINVAL` for a `struct_size` short of the base;
 /// `ZEXT_ERR_NOT_FOUND` for a `slot` the session has no endpoint in; `Z_ERR_SESSION_CLOSED` for a
 /// session its program closed. One that closed by itself, its links over, answers what came of each
 /// endpoint until its program closes it. `out` is written only with `Z_OK`.

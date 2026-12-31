@@ -559,7 +559,7 @@ typedef struct zext_link_cause_t {
  * cause of the link's end (zext_link_event_get_cause). A link closed with
  * ZEXT_LINK_EVENT_CLOSED alone ends as closed by its peer. Z_OK; ZEXT_ERR_NULL
  * for a NULL transport or cause; Z_EINVAL for a struct_size short of the
- * struct, a kind no ZEXT_LINK_CAUSE_* names, or one of 8 to 127 but
+ * base, a kind no ZEXT_LINK_CAUSE_* names, or one of 8 to 127 but
  * _NAME_NOT_FOUND, _SECURE and _NO_SOCKET: the others are the library's own
  * findings, or a call's; ZEXT_ERR_UNSUPPORTED for a reserved byte set and for a
  * longer struct with a byte set past this library's; ZEXT_ERR_LINK_UNKNOWN,
@@ -671,7 +671,7 @@ typedef struct zext_receive_place_t {
 
 /* Lend the place the next bytes of link are received into; place names no
  * loan that is out. Z_OK; ZEXT_ERR_NULL for a NULL transport or place;
- * Z_EINVAL for a struct_size short of the struct, or while a place of the link
+ * Z_EINVAL for a struct_size short of the base, or while a place of the link
  * is lent, which stays so; ZEXT_ERR_LINK_FULL when none is free (WHEN NONE IS
  * FREE); ZEXT_ERR_LINK_UNKNOWN, _NOT_OPEN or _CLOSED as
  * zext_transport_received answers them; ZEXT_ERR_LINK_KIND for a link that is
@@ -689,7 +689,7 @@ zext_transport_receive_lend(const zext_loaned_transport_t *transport,
  * more: the loan ends, and place is the next place of the link, or names none
  * (data NULL). Z_OK: the bytes are taken, or len was 0; ZEXT_ERR_NULL for a
  * NULL place, or one that names none; Z_EINVAL for a struct_size short of the
- * struct or a loan that ended before, nothing changed; Z_EINVAL for a link the
+ * base or a loan that ended before, nothing changed; Z_EINVAL for a link the
  * place was not lent on, and for a len past the place's, which fails the link
  * as the stack wrote past it; ZEXT_ERR_LINK_CLOSED for a link closing or
  * closed, and ZEXT_ERR_LINK_UNKNOWN once its close returned. Each of the last

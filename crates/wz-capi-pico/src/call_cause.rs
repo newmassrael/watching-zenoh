@@ -229,7 +229,7 @@ impl zext_call_cause_t {
 /// Write why the last call that failed on the calling thread failed into `out`.
 ///
 /// `Z_OK`, `out` written no further than its `struct_size`, also where no call failed, which reads
-/// `result` 0; `Z_ERR_NULL` for a NULL `out`; `Z_EINVAL` for a `struct_size` short of the struct.
+/// `result` 0; `Z_ERR_NULL` for a NULL `out`; `Z_EINVAL` for a `struct_size` short of the base.
 /// None of its answers is written to the record.
 ///
 /// # Safety

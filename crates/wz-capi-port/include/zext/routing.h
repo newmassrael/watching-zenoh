@@ -683,7 +683,7 @@ typedef struct zext_key_set_t {
  * config or a session opened from it stands (static const arrays). A NULL set
  * takes the set back; a second call replaces the first. Z_OK; ZEXT_ERR_NULL for
  * a NULL config or a NULL array with a count; Z_EINVAL for a struct_size
- * short of the struct; Z_EINVAL for text that is not UTF-8, a kind no
+ * short of the base; Z_EINVAL for text that is not UTF-8, a kind no
  * ZEXT_ENTITY_* names, or arrays that are no table; ZEXT_ERR_UNSUPPORTED
  * for a row that names a set of links (link_set) in a build without the
  * entity-link-table capability. A refused call leaves the
@@ -725,7 +725,7 @@ typedef struct zext_liveliness_token_state_t {
 
 #if defined(ZEXT_FEATURE_TOKEN_STATE) && ZEXT_FEATURE_TOKEN_STATE == 1
 /* Z_OK and the state (CLOSED included); ZEXT_ERR_NULL for a NULL token or out;
- * Z_EINVAL for a struct_size short of the struct; ZEXT_ERR_UNSUPPORTED for a
+ * Z_EINVAL for a struct_size short of the base; ZEXT_ERR_UNSUPPORTED for a
  * library that keeps no such record. A refusal writes nothing. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_liveliness_token_get_state(const z_loaned_liveliness_token_t *token,

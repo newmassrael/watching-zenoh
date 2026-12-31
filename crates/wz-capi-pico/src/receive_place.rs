@@ -74,7 +74,7 @@ impl zext_receive_place_t {
 /// No call of the program's is made.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL transport or place; Z_EINVAL for a `struct_size` short of the
-/// struct, or while a place of the link is lent; ZEXT_ERR_LINK_FULL where none is free,
+/// base, or while a place of the link is lent; ZEXT_ERR_LINK_FULL where none is free,
 /// the program's `drained` following once one has; ZEXT_ERR_LINK_UNKNOWN, ZEXT_ERR_LINK_NOT_OPEN and
 /// ZEXT_ERR_LINK_CLOSED as `zext_transport_received` answers them; ZEXT_ERR_LINK_KIND for a link
 /// that is no stream.
@@ -114,7 +114,7 @@ pub unsafe extern "C" fn zext_transport_receive_lend(
 /// Z_OK, with `data` NULL where none is free, the program's `drained` following once one
 /// has; Z_OK with `data` NULL and no `drained` for a `len` of 0, whatever became of the link and
 /// its session: the place is given back. Z_ERR_NULL for a NULL place or one whose `data` is NULL;
-/// Z_EINVAL for a `struct_size` short of the struct, a place whose loan ended before, a `link` that
+/// Z_EINVAL for a `struct_size` short of the base, a place whose loan ended before, a `link` that
 /// is not the one lent on, or a `len` past the place, which fails the link; ZEXT_ERR_LINK_CLOSED for
 /// a link closing or closed and ZEXT_ERR_LINK_UNKNOWN for one whose close returned, its bytes not
 /// taken.

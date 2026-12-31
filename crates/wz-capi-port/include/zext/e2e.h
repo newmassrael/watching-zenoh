@@ -473,7 +473,7 @@ zext_e2e_sender_protect(const zext_loaned_e2e_sender_t *this_, size_t stream,
  * cell cell gives, on the stream's one counter: the frame takes the stream's
  * next value whichever cell it carries. As zext_e2e_sender_protect, and also
  * ZEXT_ERR_NULL for a NULL cell; Z_EINVAL for a cell whose struct_size is
- * short of the struct, or a part the frame cannot state (one the profile's
+ * short of the base, or a part the frame cannot state (one the profile's
  * cell does not name, one derived from the node's address, a value that does
  * not fit its part), refusal saying why; ZEXT_ERR_UNSUPPORTED for a reserved
  * byte of cell set. Anything but Z_OK writes nothing to out and consumes no
@@ -632,7 +632,7 @@ zext_e2e_receiver_judge(const zext_loaned_e2e_receiver_t *this_, size_t stream,
  * judges it; the identifier, the length and every other listed field or part
  * are judged as the receiver was made. As zext_e2e_receiver_judge, and also
  * ZEXT_ERR_NULL for a NULL cell; Z_EINVAL for a cell whose struct_size is
- * short of the struct, or a part the receiver cannot expect (one the
+ * short of the base, or a part the receiver cannot expect (one the
  * profile's cell does not name, one derived from the node's address, one no
  * field of judge.expect judges, a value that does not fit its part), out
  * zeroed and nothing moved; ZEXT_ERR_UNSUPPORTED for a reserved byte of cell
@@ -667,7 +667,7 @@ zext_e2e_receiver_preset_counter(const zext_loaned_e2e_receiver_t *this_,
 
 /* With e2e-sender-demux: how many frames were judged in no slot, by reason,
  * written to out (Z_OK; ZEXT_ERR_NULL for a NULL receiver or out; Z_EINVAL
- * for a struct_size short of the struct, nothing written then), and the
+ * for a struct_size short of the base, nothing written then), and the
  * sender a slot holds (false for a free slot or no such slot). */
 #if defined(ZEXT_FEATURE_E2E_SENDER_DEMUX) && ZEXT_FEATURE_E2E_SENDER_DEMUX == 1
 ZEXT_API z_result_t ZEXT_CALL
@@ -702,7 +702,7 @@ zext_internal_e2e_receiver_check(const zext_owned_e2e_receiver_t *this_);
  * ZEXT_ERR_NOT_FOUND for a sample of a key no protected message of the node
  * names, a delete, a frame of no stream of its message, a sample of a
  * session whose config states no zext/e2e and a clone of a sample, out
- * zeroed; Z_EINVAL for a struct_size short of the struct, nothing written
+ * zeroed; Z_EINVAL for a struct_size short of the base, nothing written
  * then; ZEXT_ERR_NULL for a NULL sample or out. Requires: config-e2e. */
 #if defined(ZEXT_FEATURE_CONFIG_E2E) && ZEXT_FEATURE_CONFIG_E2E == 1
 ZEXT_API z_result_t ZEXT_CALL

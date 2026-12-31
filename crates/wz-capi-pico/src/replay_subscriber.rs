@@ -1462,7 +1462,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_get_phase(
 }
 
 /// What the subscriber counted, written to `out`. `Z_ERR_NULL` for a null subscriber, the
-/// gravestone or a null `out`; `Z_EINVAL` for a `struct_size` short of the struct, nothing written
+/// gravestone or a null `out`; `Z_EINVAL` for a `struct_size` short of the base, nothing written
 /// then.
 ///
 /// # Safety
@@ -1693,7 +1693,7 @@ mod tests {
 
     /// The struct of a program that has no count of a cause, 88 bytes, holds other counts where the
     /// causes lie: it is refused, untouched, and not written up to its size. Turned red by a base that
-    /// ends short of the struct.
+    /// ends short of the base.
     #[test]
     fn a_counts_struct_with_no_causes_is_refused_untouched() {
         let mut out = zext_replay_subscriber_counts_t {

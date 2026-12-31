@@ -814,7 +814,7 @@ crate::sized::sized_in!(unsafe wz_capi_c_advanced_publisher_ext_t);
 /// not gated.
 ///
 /// Every code `ze_declare_advanced_publisher` answers; `Z_EINVAL` for an `ext` whose
-/// `struct_size` is short of the struct, or a gate asked of options that enable no cache;
+/// `struct_size` is short of the base, or a gate asked of options that enable no cache;
 /// `WZ_CAPI_C_E_UNSUPPORTED` for a longer `ext` with a member this build lacks, a reserved byte
 /// set, a gate asked of a build without `link-history-gate`, or a gate the session's engine does
 /// not keep; `Z_EUNAVAILABLE` for a gate past the session's table of gated publishers. A refused declaration leaves `publisher` in its gravestone state.
@@ -2364,7 +2364,7 @@ mod tests {
 
     /// The statement beside the options reads its wait, and refuses what this build lacks: a
     /// reserved byte set, and a wait stated in a build without `link-history-gate`; a null one and
-    /// one of zeros state nothing, and one short of the struct is refused as the size rule
+    /// one of zeros state nothing, and one short of the base is refused as the size rule
     /// refuses it. Turned red by the reserved bytes not read, or a wait taken by a build that
     /// keeps no gate.
     #[test]

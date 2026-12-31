@@ -550,7 +550,7 @@ pub unsafe extern "C" fn wz_capi_c_transport_event(
 /// `WZ_CAPI_C_LINK_EVENT_CLOSED` closes it; the bytes the session has not read are still read first.
 ///
 /// `Z_OK`; `Z_ENULL` for a NULL transport or cause; `Z_EINVAL` for a `struct_size` short of the
-/// struct or a kind no `WZ_CAPI_C_LINK_CAUSE_*` names; `WZ_CAPI_C_E_UNSUPPORTED` for a
+/// base or a kind no `WZ_CAPI_C_LINK_CAUSE_*` names; `WZ_CAPI_C_E_UNSUPPORTED` for a
 /// reserved byte set, and for a longer struct with a byte set past this build's;
 /// `WZ_CAPI_C_E_LINK_UNKNOWN` for a link the transport does not hold; `WZ_CAPI_C_E_LINK_CLOSED` for a link already closed and still held, whose cause
 /// is not taken.

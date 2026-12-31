@@ -2250,7 +2250,7 @@ pub unsafe extern "C" fn zext_replay_publisher_get_phase(
 }
 
 /// What the cache counted, written to `out`. `Z_ERR_NULL` for a null cache, the gravestone or a
-/// null `out`; `Z_EINVAL` for a `struct_size` short of the struct, nothing written then.
+/// null `out`; `Z_EINVAL` for a `struct_size` short of the base, nothing written then.
 ///
 /// # Safety
 /// `this_` is null or a loaned cache; `out` is null or a struct of `struct_size` writable bytes.

@@ -67,7 +67,7 @@ subscriber, a payload, a querier, a matching listener, a declaration watch: each
 session's table, a publisher's and a querier's their write filter's, which its limit bounds). The three pools of payload blocks follow the kinds.
 
 **Answers.** `Z_OK`; `Z_ERR_NULL` for a NULL `out`; `Z_EINVAL` for a `struct_size` short of the
-struct (nothing written), a number at or past `ZEXT_OBJECT_POOL_KINDS`, or a gap;
+base (nothing written), a number at or past `ZEXT_OBJECT_POOL_KINDS`, or a gap;
 `ZEXT_ERR_UNSUPPORTED` for a kind this build keeps no pool of (a reply in a build without queries,
 a session or an entity on the cooperative engine, each of which lies in its session's own arena,
 whose limits bound it; the build's plans give such a kind no slot bytes). With no pools

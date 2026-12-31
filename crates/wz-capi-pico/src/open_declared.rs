@@ -477,7 +477,7 @@ const OPEN_DEFAULTS: crate::option_defaults::Defaults =
     crate::option_defaults::defaults!(sized zext_open_options_t);
 
 /// Fill `options` with no declaration, no further than its `struct_size`, which is kept; nothing
-/// for a null one or a `struct_size` short of the struct.
+/// for a null one or a `struct_size` short of the base.
 ///
 /// # Safety
 /// `options` is null or holds `struct_size` writable bytes.
@@ -853,10 +853,10 @@ impl BeforeLinks for Declaring<'_> {
 /// A step that fails undoes every step before it, in reverse, and the session is not opened: every
 /// handle is left null, every closure dropped and the config consumed, and the door answers the
 /// failed step's code (`z_open`'s, or the kind's declare door's). Before anything is taken, the
-/// config consumed: `Z_EINVAL` for an `ext` whose `struct_size` is short of the struct, and
+/// config consumed: `Z_EINVAL` for an `ext` whose `struct_size` is short of the base, and
 /// `ZEXT_ERR_UNSUPPORTED` for a longer one with a byte set past this build's; `Z_ERR_NULL` for a
 /// null session, array (with a count), key, handle, or closure of a subscriber or queryable;
-/// `Z_EINVAL` for an element's `struct_size` short of the struct or not the same in every
+/// `Z_EINVAL` for an element's `struct_size` short of the base or not the same in every
 /// element, a start no `ZEXT_OPEN_START_*` names, or a kind no `ZEXT_DECLARE_*` names; an array
 /// refused for its sizes, or a null array, is left as it was. `ZEXT_ERR_UNSUPPORTED` for a reserved
 /// byte set, a kind this build does not declare, and for declarations on the tokio engine.
@@ -983,7 +983,7 @@ unsafe fn consume_config(config: *mut z_moved_config_t) {
 ///
 /// `ext` NULL, or a count of 0 with no member set, is `z_close`. `Z_ERR_NULL` for a null
 /// session, or a null array of a count; `Z_EINVAL` for an `ext` whose `struct_size` is short of
-/// the struct, or a member as `CloseWay::of` refuses it, or an array whose sizes `zext_open`
+/// the base, or a member as `CloseWay::of` refuses it, or an array whose sizes `zext_open`
 /// refuses; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, a longer `ext` with a byte set past
 /// this build's, and for
 /// a close that waits for the session's threads in a build without `close-keep-closing`;
@@ -1555,7 +1555,7 @@ pub(crate) mod tests {
     }
 
     /// The array is read at the stride its first element states: an empty array of no pointer is
-    /// none, a null array of a count is `Z_ERR_NULL`, a size short of the struct, not a stride of
+    /// none, a null array of a count is `Z_ERR_NULL`, a size short of the base, not a stride of
     /// it, or not the same in every element is `Z_EINVAL`, and a larger struct a later program
     /// was compiled with is read at its own stride. Turned red by an element read at the library's
     /// size instead of the program's, or a size that differs between elements taken.
@@ -1748,7 +1748,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The options structs are read by their size: one short of the struct is `Z_EINVAL` and one
+    /// The options structs are read by their size: one short of the base is `Z_EINVAL` and one
     /// longer with a byte set past this build's is `ZEXT_ERR_UNSUPPORTED`, the open's config
     /// consumed and its session left null, nothing closed; the defaults write no further than the
     /// program's size. Turned red by a door that reads an options struct past its size, or keeps

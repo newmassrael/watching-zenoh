@@ -86,7 +86,7 @@ crate::sized::sized_out!(unsafe wz_capi_c_session_step_report_t);
 /// off the drive thread of a session the application drives; `WZ_CAPI_C_E_STEP_REENTERED` from
 /// inside a step or a call into the program's transport; `Z_ESESSION_CLOSED` for a closed session;
 /// `Z_ENULL` for a null session; `Z_EINVAL` for a report whose `struct_size` is short of the
-/// struct, the session not stepped then. `report` is written only with `Z_OK`. A step made while
+/// base, the session not stepped then. `report` is written only with `Z_OK`. A step made while
 /// another thread's step reads the session, or from inside a callback, reads nothing and answers
 /// `Z_OK` at once, its report written.
 ///
@@ -166,7 +166,7 @@ mod tests {
         );
     }
 
-    /// A report a byte short of its struct is refused untouched, before the session is read.
+    /// A report a byte short of its base is refused untouched, before the session is read.
     /// Turned red by a door that reads the session, or writes the report, before its size.
     #[test]
     fn a_report_short_of_its_struct_is_refused_untouched() {

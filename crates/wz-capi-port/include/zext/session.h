@@ -203,7 +203,7 @@ typedef struct zext_session_step_report_t {
  * its links did not come up (link-activation at-first-run);
  * ZEXT_ERR_UNSUPPORTED from a library that runs every session on a thread of
  * its own; ZEXT_ERR_NULL for a NULL session; Z_EINVAL for a report whose
- * struct_size is short of the struct, the session not stepped then.
+ * struct_size is short of the base, the session not stepped then.
  * @arm(multi-threaded)
  * ZEXT_ERR_READ_TASK_RUNS while the session's read task runs (the open started
  * it, or zp_start_read_task did since), nothing read.
@@ -741,7 +741,7 @@ typedef struct zext_close_options_t {
 #if defined(ZEXT_FEATURE_OPEN_DECLARED) && ZEXT_FEATURE_OPEN_DECLARED == 1
 /* Fill options with the defaults: no declaration. Written no further than
  * its struct_size, which is kept; nothing for NULL or a struct_size short of
- * the struct.
+ * the base.
  * Requires: open-declared. Stable. */
 ZEXT_API void ZEXT_CALL zext_open_options_default(zext_open_options_t *options);
 ZEXT_API void ZEXT_CALL
@@ -755,11 +755,11 @@ zext_close_options_default(zext_close_options_t *options);
  * not opened: every entity is left null, every callback dropped, the config
  * consumed, and the answer is the failed step's (z_open's, or the kind's
  * declare function's). Before anything is taken, the config consumed:
- * Z_EINVAL for an ext whose struct_size is short of the struct;
+ * Z_EINVAL for an ext whose struct_size is short of the base;
  * ZEXT_ERR_UNSUPPORTED for a longer one with a byte set past this library's;
  * ZEXT_ERR_NULL for a NULL session, a NULL array of a count, a NULL keyexpr or
  * entity, or no callback for a subscriber or a queryable; Z_EINVAL for an
- * element's struct_size short of the struct or not the same in every element,
+ * element's struct_size short of the base or not the same in every element,
  * or a kind no ZEXT_DECLARE_* names; ZEXT_ERR_UNSUPPORTED for a reserved byte
  * set, for a kind this build does not declare, and from a library that takes no
  * declarations at the open. An array refused for its sizes is left as it
@@ -866,8 +866,8 @@ zext_session_start(const z_loaned_session_t *session);
  * No function reads these numbers once the session is closed. That a message
  * arrived is known by an answer of the peer's alone.
  * ZEXT_ERR_NULL for a NULL session or a NULL array of a count; Z_EINVAL for an
- * ext whose struct_size is short of the struct (its base is the struct
- * before on_failure), a member no ZEXT_CLOSE_* of the build reads (in a build
+ * ext whose struct_size is short of the base (the struct before on_failure),
+ * a member no ZEXT_CLOSE_* of the build reads (in a build
  * without session-state, ZEXT_CLOSE_STAY_CLOSING and
  * ZEXT_CLOSE_PENDING_REFUSE_KEPT among them), a
  * timeout_ms or a ZEXT_CLOSE_PENDING_REFUSE_KEPT with another on_failure than
@@ -1003,7 +1003,7 @@ typedef struct zext_open_device_t {
  * owned_address in a library that derives no id from one. Z_EINVAL for a table
  * that is not at a multiple of 4 (bytes read from a file are copied to one that
  * is), for bytes that are no table, a table_size other than len among them, a
- * device whose struct_size is short of the struct, or a length of owned_address
+ * device whose struct_size is short of the base, or a length of owned_address
  * other than 0, 4 and 16. ZEXT_ERR_CONFIG_INVALID_VALUE for a
  * value the table names and device does not bring, one it does not name and one
  * brought twice, the log naming it, and for a table that asks a transport and is
@@ -1111,7 +1111,7 @@ typedef struct zext_session_state_t {
  * runs: the context of a closure is the program's to free once the closure's
  * drop has been called, or once a close made outside every callback has
  * returned. ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for a struct_size
- * short of the struct. out is written only with Z_OK.
+ * short of the base. out is written only with Z_OK.
  * Since revision @abi-revision(session-state).
  * Requires: session-state. Experimental. */
 ZEXT_API z_result_t ZEXT_CALL

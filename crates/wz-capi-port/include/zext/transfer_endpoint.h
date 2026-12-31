@@ -452,7 +452,7 @@ typedef struct zext_transfer_binding_options_t {
 #if defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && ZEXT_FEATURE_TRANSFER_ENDPOINT == 1
 /* The bytes of storage an endpoint of shape takes: places times
  * place_bytes. Z_OK; ZEXT_ERR_NULL for a NULL shape or out; Z_EINVAL for a
- * struct_size short of the struct, a size past what one object may span, or
+ * struct_size short of the base, a size past what one object may span, or
  * more places or messages than a 32-bit number counts. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_storage_size(
     const zext_transfer_endpoint_shape_t *shape, size_t *out);
@@ -478,7 +478,7 @@ ZEXT_API void ZEXT_CALL zext_transfer_endpoint_options_default(
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL this_ or protocol_json, or a NULL storage
  * where the shape takes some; Z_EINVAL for text that is not UTF-8, a
- * struct_size short of its struct, a shape zext_transfer_endpoint_storage_
+ * struct_size short of its base, a shape zext_transfer_endpoint_storage_
  * size refuses, or a storage shorter than it says; ZEXT_ERR_UNSUPPORTED for
  * a reserved byte of the options set; ZEXT_ERR_CONFIG_INVALID_VALUE (-89)
  * for a protocol refused, one with no piece, a piece_bytes longer than a
@@ -601,7 +601,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_get_next_due(
  * zext_transfer_endpoint_settle says what came of it, or what was received
  * meanwhile makes it needless. Z_OK; ZEXT_ERR_NOT_FOUND when there is none,
  * out holding no sample; ZEXT_ERR_NULL for a NULL or dropped endpoint or a
- * NULL out; Z_EINVAL for a struct_size short of the struct, nothing written
+ * NULL out; Z_EINVAL for a struct_size short of the base, nothing written
  * then, and for an endpoint bound to a session, whose session takes its
  * samples, out holding no sample. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_next_put(
@@ -617,7 +617,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_settle(
 
 /* Write what the endpoint counted since it was made into out. Z_OK;
  * ZEXT_ERR_NULL for a NULL or dropped endpoint or a NULL out; Z_EINVAL for a
- * struct_size short of the struct; nothing is written on an error. Since
+ * struct_size short of the base; nothing is written on an error. Since
  * revision @abi-revision(transfer-endpoint-learns). */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_get_counts(
     const zext_loaned_transfer_endpoint_t *this_,
@@ -626,7 +626,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_get_counts(
 /* Write what came of a message since the last event into out. Z_OK;
  * ZEXT_ERR_NOT_FOUND when there is none, out holding ZEXT_TRANSFER_EVENT_
  * NONE; ZEXT_ERR_NULL for a NULL or dropped endpoint or a NULL out; Z_EINVAL
- * for a struct_size short of the struct, nothing written then. */
+ * for a struct_size short of the base, nothing written then. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_next_event(
     const zext_loaned_transfer_endpoint_t *this_,
     zext_transfer_endpoint_event_t *out);
@@ -734,7 +734,7 @@ ZEXT_API void ZEXT_CALL zext_transfer_binding_options_default(
  * with a count, a NULL key, or a dropped time base; Z_EINVAL for an endpoint
  * bound already, a count that is not the protocol's number of channels, a
  * key that is not UTF-8 or that no put names (empty, or with a wildcard), or
- * a struct_size short of the options, refusal saying why;
+ * a struct_size short of the base, refusal saying why;
  * ZEXT_ERR_UNSUPPORTED for a reserved byte of the options set, a session
  * whose library names no link's node, and a time base in a build without the
  * time base; ZEXT_ERR_POLICY_OFF for a protocol that puts to one node on a

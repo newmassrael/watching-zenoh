@@ -371,7 +371,7 @@ pub unsafe extern "C" fn zext_message_catalog_find_node(
 /// The entry of message `index`, written to `out`, which is zeroed on every error but a short one.
 ///
 /// Returns `Z_OK`; `Z_EINVAL` for a message the catalog does not have; `Z_ERR_NULL` for a
-/// null argument or the gravestone; `Z_EINVAL` for a `struct_size` short of the struct, nothing
+/// null argument or the gravestone; `Z_EINVAL` for a `struct_size` short of the base, nothing
 /// written then.
 ///
 /// # Safety

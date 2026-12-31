@@ -537,7 +537,7 @@ pub unsafe extern "C" fn zext_instance_keyer_get_instances(
 /// instance is counted, and `out` says why and whether it carries a report.
 ///
 /// Returns `Z_OK` whatever `out` says; `Z_ERR_NULL` for a null keyer or `out`, the gravestone, or a
-/// null payload with a length; `Z_EINVAL` for a `struct_size` short of the struct, nothing
+/// null payload with a length; `Z_EINVAL` for a `struct_size` short of the base, nothing
 /// written or counted then.
 ///
 /// # Safety
@@ -586,7 +586,7 @@ pub unsafe extern "C" fn zext_instance_keyer_index(
 /// The report of the drops held since the last one, when the description's interval has passed at
 /// `now_ms`: `true`, with `out` saying why the latest of them was dropped and how many there were.
 /// `false`, with `out` zeroed, when none is due, and for a null argument or the gravestone; `false`
-/// with nothing written or taken for a `struct_size` short of the struct.
+/// with nothing written or taken for a `struct_size` short of the base.
 ///
 /// # Safety
 /// `this_` is null or a loaned keyer; `out` is null or a struct of `struct_size` writable bytes.
@@ -616,7 +616,7 @@ pub unsafe extern "C" fn zext_instance_keyer_flush(
 }
 
 /// How many samples were dropped, by reason, written to `out`. `Z_ERR_NULL` for a null keyer, the
-/// gravestone or a null `out`; `Z_EINVAL` for a `struct_size` short of the struct, nothing
+/// gravestone or a null `out`; `Z_EINVAL` for a `struct_size` short of the base, nothing
 /// written then.
 ///
 /// # Safety
@@ -737,7 +737,7 @@ pub unsafe extern "C" fn zext_instance_keyer_set_last(
 /// that keeps its streams per sender (instance keys and sender slots are exclusive on one message)
 /// or keeps fewer streams than the keyer has instances; `Z_EINVAL` for a frame the receiver cannot
 /// judge (a counter of another profile's width), and for a `struct_size` of `key` or `verdict`
-/// short of its struct, neither written then; `Z_ERR_NULL` for a null keyer, receiver, `key` or
+/// short of its base, neither written then; `Z_ERR_NULL` for a null keyer, receiver, `key` or
 /// `verdict`, the gravestone, or a null frame with a length. A call that does not return `Z_OK`
 /// counts nothing.
 ///
@@ -823,7 +823,7 @@ pub unsafe extern "C" fn zext_instance_keyer_judge(
 ///
 /// Returns `Z_OK`; `Z_EINVAL` when the payload is no instance of the keyer (`key` says why; it was
 /// counted, no frame was built and no counter value consumed) or the sender refuses the frame, and
-/// for a `struct_size` of `key` short of its struct, nothing written then; `Z_ERR_OVERFLOW` when `capacity` is less than the frame (`zext_e2e_sender_get_frame_size`);
+/// for a `struct_size` of `key` short of its base, nothing written then; `Z_ERR_OVERFLOW` when `capacity` is less than the frame (`zext_e2e_sender_get_frame_size`);
 /// `_Z_ERR_CONFIG_INVALID_VALUE` for a sender that keeps fewer streams than the keyer has
 /// instances; `Z_ERR_NULL` for a null keyer, sender, `out`, `written` or `key`, the gravestone, or
 /// a null payload with a length. A call that does not return `Z_OK` writes nothing to `out`.

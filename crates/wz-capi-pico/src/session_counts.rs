@@ -73,7 +73,7 @@ crate::sized::sized_out!(unsafe zext_session_counts_t);
 /// nothing is sent and nothing waits.
 ///
 /// `Z_OK`, `out` written no further than its `struct_size`; `Z_ERR_NULL` for a NULL `session`
-/// or `out`; `Z_EINVAL` for a `struct_size` short of the struct; `Z_ERR_SESSION_CLOSED` for a
+/// or `out`; `Z_EINVAL` for a `struct_size` short of the base; `Z_ERR_SESSION_CLOSED` for a
 /// closed session. `out` is written only with `Z_OK`.
 ///
 /// # Safety

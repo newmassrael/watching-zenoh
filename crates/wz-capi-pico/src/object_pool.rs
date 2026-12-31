@@ -531,7 +531,7 @@ pub unsafe extern "C" fn zext_object_pool_place(
 /// their slots and the bytes those take, those in use, the most in use at once and the objects they
 /// refused. `Z_OK`;
 /// `Z_ERR_NULL` for a NULL `out`; `Z_EINVAL` for a `class` past the last, or for a `struct_size`
-/// short of the struct, nothing written then.
+/// short of the base, nothing written then.
 #[no_mangle]
 pub unsafe extern "C" fn zext_object_pool_get_class(
     class: usize,
@@ -564,7 +564,7 @@ pub unsafe extern "C" fn zext_object_pool_get_class(
 /// one of its slots, and while pools are reserved its slots and their bytes, those in use, the
 /// most in use at once and the objects it refused; the payload arena's in bytes, with its largest
 /// free block. `Z_OK`; `Z_ERR_NULL` for a NULL `out`;
-/// `Z_EINVAL` for a `struct_size` short of the struct, or a number no kind has (past the last,
+/// `Z_EINVAL` for a `struct_size` short of the base, or a number no kind has (past the last,
 /// or a gap), nothing written then; `ZEXT_ERR_UNSUPPORTED` for a kind this build keeps no pool
 /// of, nothing written.
 #[no_mangle]
@@ -898,7 +898,7 @@ mod tests {
         assert_eq!(unsafe { stated(ptr::null()) }, Err(Z_ERR_NULL));
     }
 
-    /// The report of a class is refused, untouched, to a struct a byte short of the struct.
+    /// The report of a class is refused, untouched, to a struct a byte short of the base.
     /// Turned red by a write before the size is read.
     #[test]
     fn a_class_report_short_of_the_struct_is_refused_untouched() {

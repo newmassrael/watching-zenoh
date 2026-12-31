@@ -190,7 +190,7 @@ unsafe fn open_session<'a>(
 /// the session's links by its peer and its two ends.
 ///
 /// `Z_OK`, `out` written no further than its `struct_size`; `Z_ERR_NULL` for a NULL
-/// `session`, `link` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
+/// `session`, `link` or `out`; `Z_EINVAL` for a `struct_size` short of the base;
 /// `Z_ERR_SESSION_CLOSED` for a closed session; `ZEXT_ERR_LINK_UNKNOWN` when no link of the
 /// session is `link` (it went since, or its ends were taken out of the value);
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room to write a link's ends to compare
@@ -235,7 +235,7 @@ pub unsafe extern "C" fn zext_link_get_facts(
 /// that routes counts them one peer at a time.
 ///
 /// `Z_OK`, `out` written no further than its `struct_size`; `Z_ERR_NULL` for a NULL
-/// `session` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
+/// `session` or `out`; `Z_EINVAL` for a `struct_size` short of the base;
 /// `Z_ERR_SESSION_CLOSED` for a closed session. `out` is written only with `Z_OK`.
 ///
 /// # Safety
@@ -329,7 +329,7 @@ mod tests {
 
     /// A struct that ends before any of its counts is refused untouched, a link's facts as the links'
     /// counts, and one a later build grew is written this build's fields alone. Turned red by a base
-    /// short of the struct, or a write past this build's.
+    /// short of the base, or a write past this build's.
     #[test]
     fn a_program_is_written_every_count_of_a_link_or_nothing() {
         assert_eq!(

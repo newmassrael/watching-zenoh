@@ -447,7 +447,7 @@ mod tests {
     }
 
     /// A report the door cannot fill is refused before anything is written: a NULL array with
-    /// room, a size short of the struct, a reserved byte set. No room and no array counts every
+    /// room, a size short of the base, a reserved byte set. No room and no array counts every
     /// send past it. Turned red by `ReportOut::of` taking any of the refused ones.
     #[test]
     fn a_report_the_door_cannot_fill_is_refused() {

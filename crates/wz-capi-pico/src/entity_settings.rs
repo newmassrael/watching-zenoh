@@ -224,7 +224,7 @@ unsafe fn set_settings(
 
 /// Write the settings of `subscriber` into `out`: its allowed origin, as a change last left it,
 /// stated alone. `Z_OK`; `Z_ERR_NULL` for a null `subscriber` or `out`; `Z_EINVAL` for a
-/// `struct_size` short of the struct and for a liveliness subscriber, which has no such settings;
+/// `struct_size` short of the base and for a liveliness subscriber, which has no such settings;
 /// `Z_ERR_ENTITY_UNKNOWN` for a subscriber whose declaration no longer stands;
 /// `Z_ERR_SESSION_CLOSED` for one of a closed session; `ZEXT_ERR_UNSUPPORTED` from an engine that
 /// reads no standing entity's settings. Nothing is written when refused.
@@ -246,7 +246,7 @@ pub unsafe extern "C" fn zext_subscriber_get_settings(
 /// subscriber from every peer it was declared to, under its id, and it hears its session alone; one
 /// that admits them again declares it to them under the same id. Refused, the subscriber left as
 /// it was: `Z_ERR_NULL` for a null `subscriber` or `settings`; `Z_EINVAL` for a `struct_size`
-/// short of the struct, a completeness stated, an origin `z_locality_t` does not name, and a
+/// short of the base, a completeness stated, an origin `z_locality_t` does not name, and a
 /// liveliness subscriber; `ZEXT_ERR_UNSUPPORTED` for a member this library does not have (a bit of
 /// `stated`, a reserved byte or a byte past its struct that is not zero), for an origin admitting
 /// the session's own samples alone in a build that delivers none (`local-subscriber`), which takes

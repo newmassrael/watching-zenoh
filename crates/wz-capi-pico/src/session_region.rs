@@ -298,7 +298,7 @@ pub struct zext_session_region_state_t {
 crate::sized::sized_out!(unsafe zext_session_region_state_t);
 
 /// The library's record of the region at `base`, in `out`. `Z_OK`; `Z_ERR_NULL` for a NULL
-/// argument; `Z_EINVAL` for a `struct_size` short of the struct, a base not aligned to
+/// argument; `Z_EINVAL` for a `struct_size` short of the base, a base not aligned to
 /// `ZEXT_SESSION_REGION_ALIGN`, or a head that holds no record of the library's. A refusal writes
 /// nothing.
 ///

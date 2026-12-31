@@ -493,7 +493,7 @@ fn word(this_: *const zext_loaned_transfer_endpoint_t) -> *const *mut c_void {
 /// receives at once times the longest of them.
 ///
 /// Returns `Z_ERR_NULL` for a null `shape` or `out`; `Z_EINVAL` for a `struct_size` short of the
-/// struct, a size past what one object may span, or more places or messages than a 32-bit number
+/// base, a size past what one object may span, or more places or messages than a 32-bit number
 /// counts; `Z_OK` otherwise.
 ///
 /// # Safety
@@ -529,7 +529,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_options_default(
 /// when it is not it holds the gravestone on success and, on `Z_ERR_CONFIG_INVALID_VALUE`, the reason.
 ///
 /// Returns `Z_ERR_NULL` for a null `this_` or `protocol_json`, or a null `storage` where the shape
-/// takes some; `Z_EINVAL` for text that is not UTF-8, a `struct_size` short of its struct, a shape
+/// takes some; `Z_EINVAL` for text that is not UTF-8, a `struct_size` short of its base, a shape
 /// `zext_transfer_endpoint_storage_size` refuses, or a storage shorter than it says;
 /// `ZEXT_ERR_UNSUPPORTED` for a reserved byte of the options set; `Z_ERR_CONFIG_INVALID_VALUE` for a
 /// protocol refused, one with no piece, a `piece_bytes` longer than a piece can be or other than
@@ -781,7 +781,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_get_next_due(
 ///
 /// Returns `Z_OK` with the sample; `ZEXT_ERR_NOT_FOUND` when there is none to put, `out` holding no
 /// sample; `Z_ERR_NULL` for a null endpoint, the gravestone or a null `out`; `Z_EINVAL` for a
-/// `struct_size` short of the struct, nothing written then, and for an endpoint bound to a session,
+/// `struct_size` short of the base, nothing written then, and for an endpoint bound to a session,
 /// whose session takes its samples, `out` holding no sample.
 ///
 /// # Safety
@@ -817,7 +817,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_settle(
 /// receiver whose node the program did not say.
 ///
 /// Returns `Z_ERR_NULL` for a null endpoint, the gravestone or a null `out`; `Z_EINVAL` for a
-/// `struct_size` short of the struct; nothing is written then; `Z_OK` otherwise.
+/// `struct_size` short of the base; nothing is written then; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or a loaned endpoint; `out` is null or a struct of `struct_size` writable bytes.
@@ -835,7 +835,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_get_counts(
 ///
 /// Returns `Z_OK` with the event; `ZEXT_ERR_NOT_FOUND` when there is none, `out` holding
 /// `ZEXT_TRANSFER_EVENT_NONE`; `Z_ERR_NULL` for a null endpoint, the gravestone or a null `out`;
-/// `Z_EINVAL` for a `struct_size` short of the struct, nothing written then.
+/// `Z_EINVAL` for a `struct_size` short of the base, nothing written then.
 ///
 /// # Safety
 /// `this_` is null or a loaned endpoint; `out` is null or a struct of `struct_size` writable bytes.

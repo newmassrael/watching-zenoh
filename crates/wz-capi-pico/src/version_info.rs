@@ -78,7 +78,7 @@ pub const LAYOUT: zext_layout_t = bit_if(LAYOUT_SWITCHES[0].1, ZEXT_LAYOUT_MULTI
 /// major, the revision and the layout bits, its reserved word zero. In every build.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` (`ZEXT_ERR_NULL`) for a null `out`; `Z_EINVAL` for a
-/// `struct_size` short of the struct, nothing written.
+/// `struct_size` short of the base, nothing written.
 ///
 /// # Safety
 /// `out` is null or valid and writable for `struct_size` bytes.

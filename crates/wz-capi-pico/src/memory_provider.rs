@@ -361,7 +361,7 @@ fn provide_tls(provided: Option<Provided>) -> bool {
 /// Take the memory of `area` from what `memory` states, or with a null `memory` from the library
 /// again. `Z_OK`; `Z_EINVAL` for an area no build has, a `memory` that states neither a region nor
 /// functions, or both, a region off its alignment or of no bytes, a `struct_size` short of the
-/// struct, and while the area holds memory of either; `ZEXT_ERR_UNSUPPORTED` for an area this build
+/// base, and while the area holds memory of either; `ZEXT_ERR_UNSUPPORTED` for an area this build
 /// has not, or a `memory` with a member it has not. A refusal changes nothing.
 ///
 /// # Safety

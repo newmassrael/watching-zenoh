@@ -104,7 +104,7 @@ crate::sized::sized_out!(unsafe zext_session_step_report_t);
 /// 0 with nothing to do on a session the library drives, which does nothing and answers `Z_OK`;
 /// `ZEXT_ERR_UNSUPPORTED` for a session whose engine runs it on a thread of its
 /// own; `Z_ERR_NULL` for a null session; `Z_EINVAL` for a report whose `struct_size` is short
-/// of the struct, the session not stepped then. `report` is written only with `Z_OK`. A session
+/// of the base, the session not stepped then. `report` is written only with `Z_OK`. A session
 /// has one reader at a time: a step made while another thread's read or step reads it, or from
 /// inside a callback, reads nothing and answers `Z_OK` at once, its report written. Under the
 /// `concurrent-reads` policy a step with a `timeout_ms` waits for the other to finish instead.
@@ -258,7 +258,7 @@ mod tests {
         );
     }
 
-    /// A report a byte short of its struct is refused untouched, before the session is read.
+    /// A report a byte short of its base is refused untouched, before the session is read.
     /// Turned red by a door that reads the session, or writes the report, before its size.
     #[test]
     fn a_report_short_of_its_struct_is_refused_untouched() {

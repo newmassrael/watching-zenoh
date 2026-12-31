@@ -354,7 +354,7 @@ pub unsafe extern "C" fn zext_e2e_receiver_new(
 /// keying the receiver chooses the stream, and `stream` must be 0.
 ///
 /// Returns `Z_OK` with the verdict, whatever it says; `Z_EINVAL` for a stream the receiver does
-/// not have (the verdict is zeroed and nothing moved), and for a `struct_size` short of the struct,
+/// not have (the verdict is zeroed and nothing moved), and for a `struct_size` short of the base,
 /// nothing written then; `Z_ERR_NULL` for a null receiver or `out`, the gravestone, or a null
 /// frame with a length.
 ///
@@ -381,7 +381,7 @@ pub unsafe extern "C" fn zext_e2e_receiver_judge(
 /// are judged as the receiver was made, and nothing of the receiver's expected values changes.
 ///
 /// Returns what `zext_e2e_receiver_judge` returns, and also `Z_ERR_NULL` for a null `cell`;
-/// `Z_EINVAL` for a `struct_size` of `cell` short of its struct, and for a stated part the
+/// `Z_EINVAL` for a `struct_size` of `cell` short of its base, and for a stated part the
 /// receiver cannot expect (one the profile's cell does not name, one derived from the node's
 /// address, one no field of `judge.expect` judges, a value that does not fit its part), the
 /// verdict zeroed and nothing moved; `ZEXT_ERR_UNSUPPORTED` for a reserved byte of `cell` set.
@@ -457,7 +457,7 @@ unsafe fn judge_door(
 /// Under sender keying `stream` is a slot.
 ///
 /// Returns `Z_OK` with the verdict; `Z_EINVAL` for a stream the receiver does not have (the
-/// verdict is zeroed), and for a `struct_size` short of the struct, nothing written then;
+/// verdict is zeroed), and for a `struct_size` short of the base, nothing written then;
 /// `Z_ERR_NULL` for a null receiver or `out`, or the gravestone.
 ///
 /// # Safety
@@ -519,7 +519,7 @@ pub unsafe extern "C" fn zext_e2e_receiver_preset_counter(
 
 /// How many frames were judged in no slot, written to `out`: of a sender a bound list does not
 /// name, and of a sender for whom every slot was taken. `Z_ERR_NULL` for a null receiver, the
-/// gravestone or a null `out`; `Z_EINVAL` for a `struct_size` short of the struct, nothing
+/// gravestone or a null `out`; `Z_EINVAL` for a `struct_size` short of the base, nothing
 /// written then.
 ///
 /// # Safety

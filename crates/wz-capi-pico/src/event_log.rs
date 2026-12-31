@@ -170,7 +170,7 @@ pub unsafe extern "C" fn zext_event_emit(
 /// next, 0 at the start; it moves past the event read, or past the events that were lost. `out`
 /// receives the result; the event's integers go to `args`, up to `args_capacity` of them (`args`
 /// may be null when the capacity is 0). `Z_ERR_NULL` for a null `cursor` or `out`, or a null `args`
-/// with a capacity; `Z_EINVAL` for a `struct_size` short of the struct, nothing read or written
+/// with a capacity; `Z_EINVAL` for a `struct_size` short of the base, nothing read or written
 /// and the cursor where it was; `ZEXT_ERR_PROCESS_NOT_OPEN` or `ZEXT_ERR_PROCESS_RELEASED` when
 /// there is no log to read, nothing written and the cursor where it was.
 ///

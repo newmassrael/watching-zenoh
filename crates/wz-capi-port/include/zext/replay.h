@@ -241,7 +241,7 @@ typedef struct zext_moved_replay_publisher_t {
 
 /* The storage a cache of shape takes, written to out (0 on every error). Z_OK;
  * ZEXT_ERR_NULL for a NULL shape or out; Z_EINVAL for a struct_size short of
- * the struct or a shape with no depth, instance or frame room;
+ * the base or a shape with no depth, instance or frame room;
  * ZEXT_ERR_UNSUPPORTED for a longer shape with a member this library does not
  * have; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a size past what an object may
  * take. */

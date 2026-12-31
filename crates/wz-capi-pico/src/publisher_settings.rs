@@ -249,7 +249,7 @@ fn changed(
 /// control, priority, reliability, express flag, destination, timestamping, whether it takes
 /// matching listeners and, with the `publish-retry` capability, retry, as a change last left them.
 /// `Z_OK`; `Z_ERR_NULL` for a null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of
-/// the struct; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone. Nothing is written when refused.
+/// the base; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone. Nothing is written when refused.
 ///
 /// # Safety
 /// `publisher` is null or a live loaned publisher; `out` is null or a struct of `struct_size`
@@ -291,7 +291,7 @@ pub unsafe extern "C" fn zext_publisher_get_settings(
 /// (`ZEXT_ERR_POLICY_OFF`); those it has are told as before.
 /// Refused, the publisher left as it was: `Z_ERR_NULL` for a null `publisher` or `settings`;
 /// `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone;
-/// `Z_EINVAL` for a `struct_size` short of the struct, a value a member's enum does not name,
+/// `Z_EINVAL` for a `struct_size` short of the base, a value a member's enum does not name,
 /// or a destination admitting the session's own entities on a publisher
 /// declared for one node; `ZEXT_ERR_POLICY_OFF` for a retry while the session's
 /// `publisher-admission-retry` is off; the code of a session with no room to keep a retry in;
@@ -341,7 +341,7 @@ pub unsafe extern "C" fn zext_publisher_set_settings(
 /// (`crate::publisher_metadata`), or the one it was declared with. The text is of its id in the
 /// library's table and the schema lies where the publisher keeps it, valid until its metadata is
 /// changed or it is undeclared. `Z_OK`; `Z_ERR_NULL`
-/// for a null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
+/// for a null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the base;
 /// `ZEXT_ERR_NOT_FOUND` for a publisher with no encoding; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone. Nothing is
 /// written when refused.
 ///

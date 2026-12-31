@@ -127,7 +127,7 @@ const _: () = {
 crate::sized::sized_out!(unsafe zext_segment_result_t);
 
 /// The program's result struct, or none when it passed null: `Z_EINVAL` for one whose
-/// `struct_size` is short of the struct.
+/// `struct_size` is short of the base.
 ///
 /// # Safety
 /// `result` is null or a struct of `struct_size` writable bytes.
@@ -400,7 +400,7 @@ unsafe fn split_reporting(
 /// piece a peer missed that another took, `result.sent` being every piece
 /// (`crate::piece_put`); `Z_ERR_NULL` for a null
 /// sender or publisher, the gravestone, or a null message with a length. A `result` whose
-/// `struct_size` is short of the struct is refused with `Z_EINVAL` before anything is sent, with
+/// `struct_size` is short of the base is refused with `Z_EINVAL` before anything is sent, with
 /// nothing written to it and `refusal` left the gravestone.
 ///
 /// # Safety
@@ -485,7 +485,7 @@ pub unsafe extern "C" fn zext_segment_sender_put(
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, after `result.sent` pieces, when there was no room to join the
 /// next piece where payloads are kept (the transfer number is used);
 /// `Z_ERR_NULL` for a null sender or `emit`, the gravestone, or a null message with a length. A
-/// `result` whose `struct_size` is short of the struct is refused with `Z_EINVAL` before any piece,
+/// `result` whose `struct_size` is short of the base is refused with `Z_EINVAL` before any piece,
 /// with nothing written to it and `refusal` left the gravestone.
 ///
 /// # Safety
@@ -699,7 +699,7 @@ mod tests {
     }
     use super::*;
 
-    /// Both doors refuse, untouched, a result a byte short of its struct, before the sender is
+    /// Both doors refuse, untouched, a result a byte short of its base, before the sender is
     /// read. Turned red by a write before the size is read.
     #[test]
     fn a_result_short_of_its_struct_is_refused_untouched() {

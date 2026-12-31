@@ -199,7 +199,7 @@ ZEXT_API bool ZEXT_CALL
 zext_instance_keyer_flush(const zext_loaned_instance_keyer_t *this_,
                           uint64_t now_ms, zext_instance_key_t *out);
 /* The drops by reason, into out. ZEXT_ERR_NULL for a NULL argument; Z_EINVAL
- * for a struct_size short of the struct, nothing written then. */
+ * for a struct_size short of the base, nothing written then. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_instance_keyer_get_counts(const zext_loaned_instance_keyer_t *this_,
                                zext_instance_keyer_counts_t *out);

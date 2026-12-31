@@ -692,7 +692,7 @@ fn one_stream(shape: &zext_transfer_shape_t, unit: OffsetUnit) -> Option<(Transf
 /// bit per segment of it.
 ///
 /// Returns `Z_ERR_NULL` for a null `shape` or `out`; `Z_EINVAL` for a `struct_size` short of the
-/// struct, a `total_max` or `segment_bytes` of 0, or a size past what one object may span;
+/// base, a `total_max` or `segment_bytes` of 0, or a size past what one object may span;
 /// `Z_OK` otherwise.
 ///
 /// # Safety
@@ -749,7 +749,7 @@ pub unsafe extern "C" fn zext_transfer_receiver_options_default(
 /// Returns `Z_ERR_NULL` for a null `this_`, `storage`, `shape` or `segment_profile_json`, a null protection
 /// or its gravestone, or the gravestone of a time base; `ZEXT_ERR_UNSUPPORTED` for a time base in a
 /// build without the time base's doors; `Z_EINVAL` for text that is not UTF-8, a `struct_size`
-/// short of its struct, a shape `zext_transfer_receiver_storage_size` refuses, or a storage shorter
+/// short of its base, a shape `zext_transfer_receiver_storage_size` refuses, or a storage shorter
 /// than `streams` times one stream's; `_Z_ERR_CONFIG_INVALID_VALUE` for a segment profile refused,
 /// a shape whose `streams` is not the protection's, or a `segment_bytes` that is not the profile's;
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the receiver; `Z_OK` otherwise.
@@ -884,7 +884,7 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
 /// verdict. The closure is told first of a transfer the frame let go, then of the one it completed.
 ///
 /// Returns `Z_OK` with the receipt, whatever its outcome; `Z_EINVAL` for a stream the protection does
-/// not have (the receipt zeroed, nothing moved), and for a `struct_size` short of its struct, nothing
+/// not have (the receipt zeroed, nothing moved), and for a `struct_size` short of its base, nothing
 /// written then; `Z_ERR_NULL` for a null receiver or receipt, the gravestone, or a null frame with a
 /// length.
 ///
@@ -1014,7 +1014,7 @@ pub unsafe extern "C" fn zext_transfer_receiver_get_phase(
 /// What the receiver has done since it was made, across its streams, written to `out`.
 ///
 /// Returns `Z_ERR_NULL` for a null receiver, the gravestone or a null `out`; `Z_EINVAL` for a
-/// `struct_size` short of the struct, nothing written then; `Z_OK` otherwise.
+/// `struct_size` short of the base, nothing written then; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or a loaned receiver; `out` is null or a struct of `struct_size` writable bytes.

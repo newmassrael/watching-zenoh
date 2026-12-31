@@ -236,7 +236,7 @@ impl Lent {
 /// the cause the session was told, unstated for a link that came or a session told none.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL `event` or `out`; Z_EINVAL for a `struct_size` of `out` short
-/// of its struct, nothing written.
+/// of its base, nothing written.
 ///
 /// # Safety
 /// `event` is null or a loaned event of this library; `out` is null or holds `struct_size`

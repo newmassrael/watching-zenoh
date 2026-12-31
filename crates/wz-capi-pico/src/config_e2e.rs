@@ -702,7 +702,7 @@ pub(crate) fn put_protected(
 /// `ZEXT_ERR_NOT_FOUND` for a sample of a key no protected message of the node names, a delete,
 /// a frame of no stream of its message, a sample of a session whose config states no `zext/e2e`
 /// and a sample kept past its callback, `out` zeroed; `Z_EINVAL` for a `struct_size` of `out`
-/// short of the struct, nothing written; `Z_ERR_NULL` for a null `sample` or `out`.
+/// short of the base, nothing written; `Z_ERR_NULL` for a null `sample` or `out`.
 ///
 /// # Safety
 /// `sample` is null or a loaned sample of this library; `out` is null or a struct of

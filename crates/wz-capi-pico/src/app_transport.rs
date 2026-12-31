@@ -474,7 +474,7 @@ pub unsafe extern "C" fn zext_transport_event(
 /// `ZEXT_LINK_EVENT_CLOSED` closes it; the bytes the session has not read are still read first.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL transport or cause; Z_EINVAL for a `struct_size` short of the
-/// struct or a kind no `ZEXT_LINK_CAUSE_*` names; ZEXT_ERR_UNSUPPORTED for a reserved byte set, and
+/// base or a kind no `ZEXT_LINK_CAUSE_*` names; ZEXT_ERR_UNSUPPORTED for a reserved byte set, and
 /// for a longer struct with a byte set past this build's; ZEXT_ERR_LINK_UNKNOWN for a link the transport does not hold;
 /// ZEXT_ERR_LINK_CLOSED for a link already closed and still held, whose cause is not taken.
 ///
