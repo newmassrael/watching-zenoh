@@ -37,7 +37,9 @@ before, and row 11 ends it. A token said from an address that is not the one the
 may be of that life too: it is held as one of it, and one confirmed before stays so.
 
 The end of the session's own link says nothing of a member: what it declared is told gone as the
-member's own lease ends, and stands where the session joins again within it.
+member's own lease ends, and stands where the session joins again within it. A session whose policy
+`token-end-on-link-loss` is `at-once` has each member end with the link, as zenoh-pico does, and tells
+what it declared alive again as the member is heard (row 2).
 
 ## Rules
 

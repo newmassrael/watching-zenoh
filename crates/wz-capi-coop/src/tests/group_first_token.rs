@@ -11,6 +11,7 @@ use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSa
 use wz_session_core::frame_encode::encode_frame_with_declare;
 use wz_session_core::interest_build::interest_body;
 use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::policy::{SessionPolicy, TokenEndOnLinkLoss};
 use wz_session_core::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant, InterestOwned};
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 use wz_session_core_test_support as fx;
@@ -89,10 +90,14 @@ fn is_for_the_held(asked: &InterestOwned, named: &[(u64, String)]) -> bool {
 impl Group {
     /// Of a session that joined, and asked what it asks as it does.
     fn opens() -> Self {
+        Self::opens_under(SessionPolicy::defaults())
+    }
+
+    fn opens_under(policy: SessionPolicy) -> Self {
         let turns = Turns::new(1);
         let network = Arc::new(Network::default());
         let session = turns
-            .open(&network, 1, member_config(1, GROUP))
+            .open_under(&network, 1, member_config(1, GROUP), policy)
             .expect("the member joins");
         let mut group = Self {
             turns,
@@ -381,6 +386,68 @@ fn lost_and_back(
     let told = group.told();
     group.closes();
     told
+}
+
+/// What the end of the session's own link to the group does to the tokens of its nodes is what the policy
+/// `token-end-on-link-loss` says. By the default nothing: a node heard again within its lease never went,
+/// and one that is not is told gone once, as its own lease is over. `at-once` is zenoh-pico's: each is told
+/// gone as the link ends, and alive again as it is heard. The CONTROL is each told alive. Turned red by
+/// a policy the group's table does not read (`MulticastConfig::of_group`), by a link's end that tells
+/// nothing under `at-once` (`MulticastDispatcher::silent_ms`), or by one lease read for every node.
+#[test]
+fn a_lost_link_ends_the_tokens_of_its_nodes_as_the_policy_says() {
+    /// How far apart the two nodes are heard last: more than a beat.
+    const APART_MS: u64 = 3_000;
+    /// The session is told of its link's end, and has not joined its group again.
+    const SOON_MS: u64 = 100;
+    for end in [TokenEndOnLinkLoss::AtLeaseEnd, TokenEndOnLinkLoss::AtOnce] {
+        for back in [false, true] {
+            let case = format!("{end:?}, back {back}");
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_token_end_on_link_loss(end)
+                .expect("a build that holds groups admits both values");
+            let mut group = Group::opens_under(policy);
+            group.hears(false);
+            let nodes = [(); 2].map(|()| group.meets(Answers::Every, 0));
+            for (node, key) in nodes.into_iter().zip([HELD, LATER]) {
+                group.holds(node, (4, key));
+            }
+            group.passes(APART_MS);
+            assert_eq!(group.told(), "PP", "CONTROL: {case}");
+            for node in nodes {
+                group.nodes[node].up = false;
+                if node == nodes[0] {
+                    group.passes(APART_MS);
+                }
+            }
+            group.network.cut(1);
+            group.passes(SOON_MS);
+            let at_once = end == TokenEndOnLinkLoss::AtOnce;
+            let with_link = if at_once { "DD" } else { "" };
+            assert_eq!(group.told(), with_link, "with the link: {case}");
+            if back {
+                for node in nodes {
+                    group.nodes[node].up = true;
+                }
+                group.passes(3 * LEASE_MS);
+                let again = if at_once { "PP" } else { "" };
+                assert_eq!(group.told(), again, "heard again: {case}");
+            } else {
+                // Of the first, and of the second: heard last within a beat of when it was heard no more.
+                let one = if at_once { "" } else { "D" };
+                group.passes(LEASE_MS - APART_MS - BEAT_MS - 2 * SOON_MS);
+                assert_eq!(group.told(), "", "before either lease: {case}");
+                group.passes(BEAT_MS + 2 * SOON_MS);
+                assert_eq!(group.told(), one, "with the first's lease: {case}");
+                group.passes(APART_MS - BEAT_MS - 2 * SOON_MS);
+                assert_eq!(group.told(), "", "before the second's lease: {case}");
+                group.passes(3 * LEASE_MS);
+                assert_eq!(group.told(), one, "with the second's lease: {case}");
+            }
+            group.closes();
+        }
+    }
 }
 
 /// A history says of no token that its node may have taken back where the session did not hear, by the

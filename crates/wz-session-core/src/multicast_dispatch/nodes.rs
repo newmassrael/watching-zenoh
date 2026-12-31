@@ -311,12 +311,21 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 .is_some_and(|due_ms| due_ms <= now_ms)
     }
 
+    /// Whether the group's nodes went with the link the session lost to them (`token-end-on-link-loss`).
+    pub(super) fn ends_with_link(&self) -> bool {
+        self.config.token_end.get() == crate::policy::TokenEndOnLinkLoss::AtOnce
+    }
+
     /// When the latest lease of the node's addresses is over, of a member that stands at none: the
-    /// group's link was lost, and is not known to have taken the node with it.
+    /// group's link was lost, and is not known to have taken the node with it. By then already where the
+    /// session says that it did ([`Self::ends_with_link`]).
     fn silent_ms(&self, home: usize, seat: &NodeSeat) -> Option<u64> {
         let last = self.peers.get(usize::from(seat.last.get()))?;
         if last.stands() || !seat.node.here() {
             return None;
+        }
+        if self.ends_with_link() {
+            return Some(0);
         }
         let leases = self.rows_of(home).map(|(_, slot)| slot.rx.lapse_due_ms());
         leases.flatten().max()
@@ -1847,6 +1856,40 @@ mod tests {
         assert!(d.stop().release());
         assert_eq!(d.sender_at(0), 0, "nobody");
         assert!(walks(&mut d, 60_000).is_empty());
+    }
+
+    /// Under `token-end-on-link-loss` = `at-once` each node went with the link the session lost to it, which
+    /// the next walk tells once whether the session runs again by then or not; the walk is due as the link
+    /// ends, and a node heard after it is one that came back. One that was let go of before is told of no
+    /// more. The CONTROL is the session that kept its link. Turned red by a walk that waits for the lease
+    /// there (`MulticastDispatcher::silent_ms`), or by one that is not due (`MulticastDispatcher::session_duties`).
+    #[test]
+    fn a_node_goes_with_the_link_of_a_session_that_says_so() {
+        use crate::policy::TokenEndOnLinkLoss;
+        let config = MulticastConfig {
+            token_end: crate::policy_binding::Bound::select(TokenEndOnLinkLoss::AtOnce)
+                .expect("a build that holds a table admits it"),
+            ..MulticastConfig::new(LEASE_MS).scoping_members()
+        };
+        for returns in [false, true] {
+            let mut d = Table::<2>::new(config);
+            assert_eq!(d.create(), OPEN_LINK);
+            assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+            let met = joins(&mut d, (ZID_A, SRC_A), None, 0, 1_000);
+            assert_eq!(told(met.duties), [Duty::Came]);
+            assert!(walks(&mut d, 1_500).is_empty(), "CONTROL: its link stands");
+            assert!(d.first_lapse_ms() > 1_500, "CONTROL");
+            assert!(d.notify_link_lost().release());
+            assert!(d.first_lapse_ms() <= 1_500, "{returns}: due at once");
+            if returns {
+                d.renew(config);
+                assert_eq!(d.create(), OPEN_LINK);
+                assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+            }
+            let went = [(false, [Duty::Went].into())];
+            assert_eq!(walks(&mut d, 1_500), went, "{returns}");
+            assert!(walks(&mut d, 60_000).is_empty(), "{returns}: once");
+        }
     }
 
     /// A full table hears a node at the address it is met at: the one it had makes room, which is no
