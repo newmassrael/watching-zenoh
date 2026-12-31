@@ -31563,7 +31563,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether a group's link keeps a chain under the name of a send whose call waits itself
     /// (`room_wait::waits_itself`): between two calls none does, as such a send is not come back with.
-    #[cfg(all(test, wz_face_places, wz_send_waits, feature = "group"))]
+    /// Built where its reader is (`group_congested::refused::host`).
+    #[cfg(all(
+        test,
+        wz_face_places,
+        wz_send_waits,
+        feature = "group",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        any(feature = "threads", feature = "link-facts"),
+        feature = "udp-listen"
+    ))]
     pub(crate) fn groups_keep_a_calls_chain(&self) -> bool {
         #[cfg(feature = "multicast-beside-unicast")]
         let mut rows = self.direct.group_rows();
