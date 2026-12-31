@@ -915,7 +915,8 @@ def cargo_command(manifest: pathlib.Path, crate: str, target: str, configs: list
     """The cargo command that builds the library `crate` of the workspace of `manifest` for
     `target`: locked to its lock, by `profile` (the dev profile when None), each configuration of
     `configs` named in order (a file's path, or a `KEY=VALUE` of cargo's), and the features of
-    `feature_args`; `tool` `rustc` hands `rustc_args` to the library's own compile. The one
+    `feature_args`; `tool` `rustc` hands `rustc_args` to the library's own compile, after the one that keeps
+    the paths they hold out of the name cargo gives it (`build_normalization.SHIP_UNNAMED`). The one
     composition of the library's build, wz's packages and a pinning repository's alike."""
     argv = ["cargo", tool, "--manifest-path", str(manifest), "-p", crate, "--lib", "--locked"]
     if profile is not None:
@@ -930,7 +931,7 @@ def cargo_command(manifest: pathlib.Path, crate: str, target: str, configs: list
     if rustc_args:
         if tool != "rustc":
             raise Refusal("arguments of the library's own compile are handed by `cargo rustc` alone")
-        argv += ["--", *rustc_args]
+        argv += ["--", build_normalization.SHIP_UNNAMED, *rustc_args]
     return argv
 
 
@@ -1753,7 +1754,7 @@ def selftest() -> int:
            and package_argv[package_argv.index("--config") + 1] == "k='v'" and "--locked" in package_argv
            and package_argv[package_argv.index("--target-dir") + 1] == str(pathlib.Path("/t"))
            and "--message-format=json" in package_argv
-           and package_argv[-3:] == ["--", "-C", "link-arg=/Brepro"])
+           and package_argv[-4:] == ["--", "--remap-path-prefix=_=_", "-C", "link-arg=/Brepro"])
     expect("the library's own arguments are refused to a `cargo build`, which hands them to no compile",
            refused(lambda: cargo_command(pathlib.Path("/p/Cargo.toml"), "p", "t", [], [], rustc_args=("-x",)),
                    "cargo rustc"))

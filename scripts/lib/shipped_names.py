@@ -108,6 +108,10 @@ checked file by file.
   report, which such a library's panic handler does not read in a release build, so none is linked.
   A build that asks for the report (`panic-report-formatted`) keeps them by design and is not held
   to this rule.
+* In the symbols of a Windows library (`symbol_findings`), which are kept beside the package and name
+  its functions by design: a directory of the build, in any case and by either separator. The
+  library's identity is a digest of them, so one such name makes the library another in another
+  directory.
 
 Exit 0 when nothing is found, 1 on a finding, 2 on a refusal.
 """
@@ -135,6 +139,7 @@ from urllib.parse import unquote_to_bytes
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import build_normalization  # noqa: E402  (the packaging rule and the library's graph)
 import elf_facts  # noqa: E402  (the one reader of an ELF's sections)
+import pdb_facts  # noqa: E402  (the one reader of a PDB's streams)
 
 #: The shortest run read, as `strings` reads by default.
 MIN_RUN = 4
@@ -522,6 +527,45 @@ def findings(data: bytes, rule: Rule, what: str) -> list[str]:
                 out.append(f"{what}: {kind}: {matched!r}")
     out += [f"{what}: {kind}: {count - SHOWN} more" for kind, count in counted.items() if count > SHOWN]
     return out
+
+
+def build_directories(paths: Iterable[str]) -> list[str]:
+    """The absolute paths of `paths` that lie under no other of them, as `symbol_findings` reads them:
+    in lower case, by `\\`, with no separator after them."""
+    folded = {path.replace("/", "\\").rstrip("\\").lower() for path in paths
+              if re.match(r"[\\/]|[A-Za-z]:[\\/]", path)}
+    kept: list[str] = []
+    for path in sorted(folded - {""}, key=lambda path: (len(path), path)):
+        if not any(path.startswith(f"{above}\\") for above in kept):
+            kept.append(path)
+    return kept
+
+
+def symbol_findings(data: bytes, rule: Rule, what: str) -> list[str]:
+    """The directories of the build (`rule`'s mapped paths, `build_directories`) the symbols `data` of the
+    Windows library file `what` name, each once with the first text that holds it. Each stream is read
+    whole, since the container cuts a text at its blocks, and in any case and by either separator,
+    since a compiler records a path as it was given it. A file that is no PDB is a finding."""
+    try:
+        streams = pdb_facts.msf_streams(data)
+    except pdb_facts.PdbError as err:
+        return [f"{what}: symbols that cannot be read: {err}"]
+    patterns = [(directory, re.compile(b"|".join(
+        re.escape(directory.encode(encoding)) + rb"(?![a-z0-9_.-])" for encoding in ("utf-8", "utf-16-le"))))
+        for directory in build_directories(rule.forbidden)]
+    found: dict[str, tuple[int, str]] = {}
+    for stream in streams:
+        folded = stream.replace(b"/", b"\\").lower()
+        for directory, pattern in patterns:
+            for match in pattern.finditer(folded):
+                count, first = found.get(directory, (0, ""))
+                if not count:
+                    text = stream[match.start():match.start() + 200]
+                    wide = match.end() - match.start() > len(directory.encode("utf-8"))
+                    first = text.decode("utf-16-le" if wide else "utf-8", "replace").split("\0")[0]
+                found[directory] = (count + 1, first)
+    return [f"{what}: a directory of the build in the symbols: {first!r}" + (f", {count} times" if count > 1 else "")
+            for count, first in found.values()]
 
 
 def uninhabited_findings(data: bytes, what: str) -> list[str]:
@@ -1430,6 +1474,24 @@ def selftest() -> int:
         found = findings(data, rule, "f")
         return len(found) >= 1 and all(f.startswith(f"f: {kind}") for f in found)
 
+    built = Rule(forbidden=("C:\\w\\Wz", "C:\\w\\Wz\\target", "C:\\w\\Wz\\a.rs", "D:/cargo/", "src/lib.rs", "/srv/t"))
+    expect("the directories of a build are its absolute paths under no other, folded",
+           build_directories(built.forbidden) == ["\\srv\\t", "c:\\w\\wz", "d:\\cargo"])
+    token = b"_target\\release\\part.o\0src/lib.rs\0C:\\w\\Wzzard\\x.h\0"
+    expect("symbols that name the build's directories by their tokens, and another directory, are clean",
+           symbol_findings(pdb_facts.msf_file([b"", token, None]), built, "w.pdb") == [])
+    # The first name starts six bytes before its stream's block ends, and the block after it in the file
+    # is another stream's, as a linker leaves them, so no run of the file's own bytes holds it.
+    cut = b"x" * 506 + b"c:/W/wz/Target/a.c\0"
+    symbols = pdb_facts.msf_file([token, cut, "C:\\w\\Wz\\b.h".encode("utf-16-le"), b"d:\\cargo\0"])
+    symbols = (symbols[:5 * 512] + symbols[6 * 512:7 * 512] + symbols[5 * 512:6 * 512] + symbols[7 * 512:]).replace(
+        struct.pack("<3I", 4, 5, 6), struct.pack("<3I", 4, 6, 5))
+    expect("a directory of the build in the symbols is found, in another case, by another separator, over the "
+           "cut of two blocks and as UTF-16, once with its count",
+           b"c:/W/wz/Target" not in symbols and symbol_findings(symbols, built, "w.pdb")
+           == ["w.pdb: a directory of the build in the symbols: 'c:/W/wz/Target/a.c', 2 times",
+               "w.pdb: a directory of the build in the symbols: 'd:\\\\cargo'"])
+    expect("symbols that are none are a finding", len(symbol_findings(b"none", built, "w.pdb")) == 1)
     expect("a mapped path left as it was is found",
            any("a mapped path" in f for f in findings(b"/srv/tree/crates/a/src/lib.rs", rule, "f")))
     expect("a drive path is found", one(b"D:\\a\\tree\\x", "a drive path"))
