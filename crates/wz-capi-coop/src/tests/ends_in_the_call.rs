@@ -818,15 +818,24 @@ fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
 }
 
 /// A program's close made on one thread while a send of another's waits for its link's room in its
-/// own call, holding the send lock the links' Close is written under.
-#[cfg(all(feature = "listen", wz_send_lock, not(wz_runtime_link_owes)))]
+/// own call, holding the send lock the links' Close is written under. The two are threads of the model
+/// checker's run and take their turns in one order: the close goes on until it waits, and then the send.
+#[cfg(all(
+    feature = "listen",
+    feature = "model",
+    wz_send_lock,
+    not(wz_runtime_link_owes)
+))]
 mod beside_a_close {
     use std::cell::RefCell;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    use std::time::{Duration, Instant};
 
     use wz_capi_port::FanoutError;
+    use wz_host_sync::model::{stand_back_after, switch_point};
+    use wz_host_sync::spawn_fn;
+    use wz_runtime_coop::session_drive::LOOK_US;
 
+    use super::super::sim::in_one_order_of;
     use super::*;
 
     /// How long a send that may not be dropped waits for room in the tests of a close beside it, in
@@ -872,6 +881,11 @@ mod beside_a_close {
         (peers, client)
     }
 
+    /// Run `test` in a world of each seed, its threads' turns in the one order it names.
+    fn each_seed_in_one_order(test: impl Fn(&Sim, u64) + Copy + Send + 'static) {
+        each_seed(|seed| in_one_order_of(seed, move |sim| test(sim, seed)));
+    }
+
     /// Run `send`, and close `client` on another thread inside the first wait for room it makes,
     /// `after_us` of that wait spent: what `send` came to, and how long the close took by the world's
     /// clock, in microseconds. CONTROL: a wait was made, and the close waited behind it.
@@ -881,32 +895,31 @@ mod beside_a_close {
         after_us: u64,
         send: impl FnOnce() -> T,
     ) -> (T, u64) {
-        /// The most the closing thread is waited for before the test fails rather than hangs.
-        const STALL: Duration = Duration::from_secs(30);
-        /// The turns a close that waits for nothing is given to return in.
-        const TURNS: usize = 1_000;
         let closer = Rc::new(RefCell::new(None));
+        let held_us = Arc::<Mutex<Option<u64>>>::default();
         let (begun, session, clock) = (Rc::clone(&closer), client.clone(), sim.clock());
+        let took = Arc::clone(&held_us);
         sim.beside_withheld_room(move || {
             clock.advance_us(after_us);
             let (closing, from_us) = (session.clone(), clock.now_us());
-            let thread = std::thread::spawn(move || {
+            let returned = Arc::clone(&took);
+            let thread = spawn_fn(move || {
                 SessionDrive::close(&*closing);
-                clock.now_us() - from_us
+                *returned.lock().unwrap() = Some(clock.now_us() - from_us);
             });
-            let deadline = Instant::now() + STALL;
-            while !SessionDrive::is_closed(&*session) {
-                assert!(Instant::now() < deadline, "the close never began");
-                std::thread::yield_now();
-            }
-            (0..TURNS).for_each(|_| std::thread::yield_now());
-            assert!(!thread.is_finished(), "the close waits behind the send");
-            *begun.borrow_mut() = Some(thread);
+            // The close goes on until it waits or returned.
+            stand_back_after(0, 0);
+            switch_point();
+            assert!(SessionDrive::is_closed(&*session), "the close began");
+            assert_eq!(*took.lock().unwrap(), None, "it waits behind the send");
+            *begun.borrow_mut() = Some(thread.expect("the run starts a thread"));
         });
         let sent = send();
         let closer = closer.borrow_mut().take();
         let closer = closer.expect("CONTROL: the close was made inside a wait");
-        (sent, closer.join().expect("the close returns"))
+        closer.join();
+        let held_us = held_us.lock().unwrap().take();
+        (sent, held_us.expect("the close returns"))
     }
 
     /// A blocking put of `payload` to the session's peers alone.
@@ -929,11 +942,10 @@ mod beside_a_close {
     #[test]
     fn a_close_beside_a_put_in_its_call_ends_within_its_ten_seconds() {
         for after_us in [0, CLOSE_US * 7 / 10] {
-            each_seed(|seed| {
-                let sim = Sim::new(seed);
-                let (_peers, client) = opened_waiting(&sim, &[STAND_IN_AT]);
+            each_seed_in_one_order(move |sim, seed| {
+                let (_peers, client) = opened_waiting(sim, &[STAND_IN_AT]);
                 sim.withhold_room(STAND_IN_AT);
-                let (sent, held_us) = closed_inside_the_wait_of(&sim, &client, after_us, || {
+                let (sent, held_us) = closed_inside_the_wait_of(sim, &client, after_us, || {
                     blocking_put(&client, b"blocking")
                 });
                 assert!(
@@ -957,16 +969,20 @@ mod beside_a_close {
     /// put waited its whole bound. Turned red by a close that counts its time from the put's end.
     #[test]
     fn a_close_beside_a_put_that_waits_takes_the_puts_wait_off_its_own_time() {
-        each_seed(|seed| {
-            let sim = Sim::new(seed);
-            let (_router, client) = opened(&sim, true);
+        each_seed_in_one_order(|sim, seed| {
+            let (_router, client) = opened(sim, true);
             sim.withhold_room(STAND_IN_AT);
             let from = sim.clock().now_us();
-            let (put_us, held_us) = closed_inside_the_wait_of(&sim, &client, 0, || {
+            let (put_us, held_us) = closed_inside_the_wait_of(sim, &client, 0, || {
                 let _ = blocking_put(&client, b"blocking");
                 sim.clock().now_us() - from
             });
-            assert_eq!(put_us, WAIT_US, "CONTROL: the put's bound (seed {seed:#x})");
+            // The close goes on as the put lets go of the send lock, and may look once at the link
+            // before this thread reads the clock.
+            assert!(
+                (WAIT_US..=WAIT_US + LOOK_US).contains(&put_us),
+                "CONTROL: the put's bound: {put_us} us (seed {seed:#x})"
+            );
             assert_eq!(held_us, CLOSE_US, "the close's one time (seed {seed:#x})");
         });
     }
@@ -979,9 +995,8 @@ mod beside_a_close {
         /// Fragments the put leaves in, one a write.
         const WRITES: usize = 8;
         const TAKES_EVERY_US: u64 = CLOSE_US * 2 / 5;
-        each_seed(|seed| {
-            let sim = Sim::new(seed);
-            let (_peers, client) = opened_waiting(&sim, &[STAND_IN_AT]);
+        each_seed_in_one_order(|sim, seed| {
+            let (_peers, client) = opened_waiting(sim, &[STAND_IN_AT]);
             sim.withhold_room(STAND_IN_AT);
             let from_us = sim.clock().now_us();
             for write in 1..=WRITES as u64 {
@@ -990,7 +1005,7 @@ mod beside_a_close {
             let given = sim.rooms_on_the_clock();
             let long = vec![0x5a; WRITES * usize::from(super::super::client_config().batch_size)];
             let (sent, held_us) =
-                closed_inside_the_wait_of(&sim, &client, 0, || blocking_put(&client, &long));
+                closed_inside_the_wait_of(sim, &client, 0, || blocking_put(&client, &long));
             assert!(sim.rooms_on_the_clock() < given, "CONTROL");
             assert!(
                 held_us <= CLOSE_US,
@@ -1005,13 +1020,12 @@ mod beside_a_close {
     #[test]
     fn the_waits_of_several_links_are_one_ten_seconds_of_the_close() {
         const BESIDE_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
-        each_seed(|seed| {
-            let sim = Sim::new(seed);
+        each_seed_in_one_order(|sim, seed| {
             let ats = [STAND_IN_AT, BESIDE_AT];
-            let (_peers, client) = opened_waiting(&sim, &ats);
+            let (_peers, client) = opened_waiting(sim, &ats);
             ats.iter().for_each(|&at| sim.withhold_room(at));
             let (sent, held_us) =
-                closed_inside_the_wait_of(&sim, &client, 0, || blocking_put(&client, b"blocking"));
+                closed_inside_the_wait_of(sim, &client, 0, || blocking_put(&client, b"blocking"));
             assert!(
                 held_us <= CLOSE_US,
                 "the close took {held_us} us (seed {seed:#x})"
@@ -1026,9 +1040,8 @@ mod beside_a_close {
     fn a_close_beside_an_answer_the_read_makes_ends_within_its_ten_seconds() {
         const REPLIES: usize = 3;
         let blocking = QosLevel::from_parts(Priority::Data, CongestionControl::Block, false);
-        each_seed(|seed| {
-            let sim = Sim::new(seed);
-            let (peers, client) = opened_waiting(&sim, &[STAND_IN_AT]);
+        each_seed_in_one_order(move |sim, seed| {
+            let (peers, client) = opened_waiting(sim, &[STAND_IN_AT]);
             let made: Arc<Mutex<Vec<bool>>> = Arc::default();
             let into = made.clone();
             declare(&client, "demo/late/**", move |engine, query, row| {
@@ -1040,7 +1053,7 @@ mod beside_a_close {
             sim.rest(&client);
             sim.withhold_room(STAND_IN_AT);
             peers[0].send(Command::QueryOf(50, "demo/late/a", blocking));
-            let ((), held_us) = closed_inside_the_wait_of(&sim, &client, 0, || {
+            let ((), held_us) = closed_inside_the_wait_of(sim, &client, 0, || {
                 while made.lock().unwrap().is_empty() {
                     sim.turn();
                     let _ = SessionDrive::step_once(&*client, 0);

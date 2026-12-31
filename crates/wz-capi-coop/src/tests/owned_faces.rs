@@ -1300,6 +1300,43 @@ fn a_connection_arriving_while_the_faces_are_owned_is_taken_at_once() {
     });
 }
 
+/// A listener that takes one handshake at once names its port to its driver again as soon as the
+/// one under way ended, not at the driver's next wake: a second client is taken with no wait's
+/// bound spent. The port is held while the handshake runs, so the entries the seat put meanwhile
+/// leave it out, and the turn that ends the handshake serves the session once its read stood up.
+/// CONTROL: the first face owned and the world at rest as the second client dials. Turned red by
+/// a wait gathered for the driver on the entries kept from before that turn
+/// (`Session::driven_waits`). Run under each seed of `SEEDS`.
+#[test]
+fn a_listener_of_one_handshake_at_once_names_its_port_again_as_it_ends() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (engine, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| {
+                config.max_faces = 3;
+                config.accept_pending = 1;
+                config.idle_wait_ms = BOUND_MS;
+                config.lease_ms = 4 * u64::from(BOUND_MS);
+            },
+            |config| reading(config, ConcurrentReads::On),
+        );
+        let listener = sim.hand_team(engine, 1);
+        let _first = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("CONTROL: the first face owned", || owned(&listener) == 1);
+        sim.turns_to_rest();
+        let dialled_us = sim.clock().now_us();
+        let _second = world_client(&sim, &endpoint, 4, 0xc2);
+        sim.turns_until("the second client's face, owned", || owned(&listener) == 2);
+        assert_eq!(
+            sim.clock().now_us(),
+            dialled_us,
+            "the connection was taken with no wait's bound spent"
+        );
+    });
+}
+
 /// A face whose link its peer closes while an owner of the team owns it goes down at once, not at
 /// the seat's wait bound, and its owner gives it back to the seat: the owner's wait on its set
 /// ends at the close, its turn of the face reads the link's end, and a face whose end is over is
