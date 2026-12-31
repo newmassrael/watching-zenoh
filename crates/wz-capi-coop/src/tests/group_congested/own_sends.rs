@@ -306,7 +306,7 @@ fn a_member_met_beside_a_full_group_is_told_once_its_room_comes() {
                     let _steps = sim.beside_stepping(
                         &own,
                         std::rc::Rc::new(move || {
-                            #[cfg(all(feature = "lease-beside-read", wz_group_beside))]
+                            #[cfg(wz_own_lease_tests)]
                             let _ = beside.own_lease_turn();
                             let _ = beside.read_as_its_own(0);
                         }),
