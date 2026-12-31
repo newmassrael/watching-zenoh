@@ -2048,6 +2048,8 @@ impl<S: MulticastSocket, L: RxBytes> HostGroupTransport<S, L> {
 impl<S: MulticastSocket, L: RxBytes> Drop for HostGroupReceive<S, L> {
     #[inline(never)]
     fn drop(&mut self) {
+        // Before the joined socket, to which a host may be telling one now.
+        self.notices = None;
         // SAFETY: each is dropped once, here, and nothing reads it after.
         unsafe {
             ManuallyDrop::drop(&mut self.read);
@@ -2153,7 +2155,7 @@ impl<S: MulticastSocket, L: RxBytes> HostGroupReceive<S, L> {
     /// the group is quiet and the host gives notices: how the read goes on, `None` where the wait
     /// ended with no input to read.
     fn waits_for(&mut self, ms: c_int) -> Option<Awaited> {
-        let part = match &self.notices {
+        let part = match self.notices.as_mut().filter(|_| Notices::WAITED_FOR) {
             Some(notices) if self.quiet_us >= QUIET_MS.unsigned_abs() * 1_000 => {
                 let (noticed, input) = notices.wait(ms);
                 self.changed |= noticed;
@@ -2183,12 +2185,15 @@ impl<S: MulticastSocket, L: RxBytes> HostGroupReceive<S, L> {
     }
 
     /// A read that waited for nothing found the joined socket empty. The first after a datagram says
-    /// that its burst is read out, and is asked nothing more; one after it was made for something
-    /// else, as a notice is, whose wait stays ready until it is taken.
+    /// that its burst is read out, and is asked nothing more where a notice keeps the wait ready
+    /// until it is taken; one after it was made for something else, as a notice is.
     fn found_empty(&mut self) {
-        if self.quiet_us == 0 {
-            self.quiet_us = 1;
-        } else if (self.notices.as_ref()).is_some_and(Notices::came) {
+        let read_out = self.quiet_us == 0;
+        self.quiet_us = self.quiet_us.max(1);
+        if Notices::WAITED_FOR && read_out {
+            return;
+        }
+        if self.notices.as_mut().is_some_and(Notices::came) {
             self.changed = true;
         }
     }
@@ -2748,10 +2753,9 @@ wz_runtime_coop::with_heap_link_seams! {
 
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
             let read = self.read.as_ref()?;
-            match &self.notices {
-                Some(notices) => notices.wait_on(),
-                None => read.input_wait(),
-            }
+            (self.notices.as_ref())
+                .and_then(Notices::wait_on)
+                .or_else(|| read.input_wait())
         }
 
         fn interfaces_changed(&self) -> bool {
@@ -2801,8 +2805,9 @@ wz_runtime_coop::with_heap_link_seams! {
 
         // Closing the joined socket is leaving the group: the host drops its memberships with it.
         fn close(&mut self) {
-            *self.read = None;
+            // As the half's drop orders them.
             self.notices = None;
+            *self.read = None;
             self.held = None;
             self.kept = false;
             #[cfg(feature = "group-rx-burst")]

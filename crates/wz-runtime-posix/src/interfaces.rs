@@ -49,9 +49,27 @@ mod netlink;
 wz_runtime_coop::with_heap_link_seams! {
     #[cfg(all(target_os = "linux", feature = "host-multicast"))]
     pub(crate) mod notices;
-    #[cfg(all(not(target_os = "linux"), feature = "host-multicast"))]
+    #[cfg(all(windows, feature = "host-multicast"))]
+    #[path = "interfaces/windows_notices.rs"]
+    pub(crate) mod notices;
+    #[cfg(all(not(any(target_os = "linux", windows)), feature = "host-multicast"))]
     #[path = "interfaces/no_notices.rs"]
     pub(crate) mod notices;
+
+    /// Say once in the process that the host gives no notice of its interfaces: a group on one asks
+    /// for it at its beacons and its refused sends alone.
+    #[cfg(all(any(target_os = "linux", windows), feature = "host-multicast"))]
+    #[cold]
+    fn no_notices_given() {
+        use core::sync::atomic::{AtomicBool, Ordering};
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            wz_session_core::diag_warn!(
+                "the host gives no notice of its interfaces: a group whose interface is made again \
+                 is joined again at its next beacon"
+            );
+        }
+    }
 }
 wz_runtime_coop::without_heap_link_seams! {
     #[cfg(feature = "host-multicast")]
