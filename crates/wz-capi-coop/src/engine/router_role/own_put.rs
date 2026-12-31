@@ -52,7 +52,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// its key. A payload that lies in a buffer of shared memory is routed as the buffer
     /// (`FaceRouter::publish_shm_own`): each face whose peer reads its protocol is sent its
     /// descriptor, any other its bytes, as the session's own legs send it without the router. The
-    /// session's own subscribers are handed it by the session (`Self::publish_to_subscribers`),
+    /// session's own subscribers are handed it by the session (`Self::own_leg`),
     /// so the router is asked for the faces alone. Answered as
     /// the session's own legs answer it (`Self::routed_answer`), and refused when the router cannot
     /// build it. A put addressed to one node (`OwnWay::node`) is sent to that node's face alone, where
