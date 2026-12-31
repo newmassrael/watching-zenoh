@@ -2105,104 +2105,221 @@ mod searches {
         );
     }
 
+    /// How far the two threads of [`beside_a_standing_call`] are.
+    #[derive(Default)]
+    struct Turns {
+        /// The links were asked, and the issue waits for a call of the other thread's.
+        asked: bool,
+        /// That call stands.
+        stands: bool,
+        /// The issue returned.
+        issued: bool,
+    }
+
+    #[derive(Default)]
+    struct Met(Mutex<Turns>, wz_host_sync::Condvar);
+
+    impl Met {
+        fn wait(&self, so: impl Fn(&Turns) -> bool) {
+            let mut turns = self.0.lock();
+            while !so(&turns) {
+                turns = self.1.wait(turns);
+            }
+        }
+        fn note(&self, note: impl FnOnce(&mut Turns)) {
+            note(&mut self.0.lock());
+            self.1.notify_all();
+        }
+    }
+
+    /// The key of the peer's token whose call stands.
+    const STANDS: &str = "demo/snap/peer";
+
+    /// The keys a snapshot of `engine` is handed, in order, and none of its messages let go of: a call of
+    /// it with the answer of its one peer asked, a token on [`STANDS`], stands on another thread from before the issue hands the first
+    /// token the session knows till the issue returned, having asked `legs`.
+    fn beside_a_standing_call(sim: &Sim, engine: &IpEngine, legs: usize) -> Vec<String> {
+        let met = Arc::<Met>::default();
+        let hook = met.clone();
+        engine.takes.mid_issue.set(Box::new(move || {
+            hook.note(|turns| turns.asked = true);
+            hook.wait(|turns| turns.stands);
+        }));
+        let leg = scope(|threads| {
+            let (inside, over) = (met.clone(), met.clone());
+            let asking = threads.spawn(move || {
+                let (issued, leg) =
+                    ask_running(engine, "demo/snap/**", GetOf::tokens(0), None, move || {
+                        let first = {
+                            let turns = inside.0.lock();
+                            turns.asked && !turns.stands
+                        };
+                        if first {
+                            inside.note(|turns| turns.stands = true);
+                            inside.wait(|turns| turns.issued);
+                        }
+                    });
+                over.note(|turns| turns.issued = true);
+                assert_eq!(issued, Ok(legs));
+                leg
+            });
+            // Read only from here on, so the peer's answer is not there before the call that stands.
+            met.wait(|turns| turns.asked);
+            sim.reads_until(engine, "the issue to return", || met.0.lock().issued);
+            asking.join()
+        });
+        sim.reads_until(engine, "the snapshot to end", || leg.lock().ended);
+        assert!(met.0.lock().stands, "CONTROL");
+        let counts = wz_capi_port::SessionApi::session_counts(engine);
+        let dropped = counts.map_or(0, |counts| counts.messages_dropped);
+        let handed = keys(&leg);
+        assert_eq!(dropped, 0, "none let go of: {handed:?}");
+        handed
+    }
+
+    /// Limits with room for one reply to wait.
+    fn room_for_one() -> SessionLimits {
+        super::super::entity_tables::lowered(|l| l.select_max_pending_replies(Quota::at_most(1)))
+    }
+
+    /// Declare a token of the session's own on each of `keys`.
+    fn hold_own(engine: &IpEngine, keys: &[&'static str]) {
+        for key in keys {
+            engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .expect("the engine has liveliness");
+        }
+    }
+
     /// The session's own tokens that find no room to wait in while a call of their get stands on
-    /// another thread are handed as that call ends, and the get is told of none lost. The call stands
+    /// another thread are handed as that call ends, and the get is told of none lost, whether the
+    /// session is told each token or each key. The call stands
     /// from before the issue hands the first of them till the issue returned, so of the three it is left
     /// all but one find the one place taken. CONTROL: a call stood so. Turned red by a walk moved past a token its get did not take, by tokens left to nobody
-    /// (`Session::hand_own_tokens`), or by the leg they are owed on ended by the issue
-    /// (`Session::hand_known_tokens`).
-    #[test]
-    fn own_tokens_with_no_room_beside_a_standing_call_are_handed_as_it_ends() {
+    /// (`Session::hand_own_tokens`), by the leg they are owed on ended by the issue
+    /// (`Session::hand_known_tokens`), or by a row that keeps no key to read them on
+    /// (`ReplyAcceptance::Unjudged`).
+    fn own_tokens_beside_a_standing_call(told: crate::LivelinessToSelf) {
         const OWN: [&str; 4] = ["demo/snap/a", "demo/snap/b", "demo/snap/c", "demo/snap/d"];
-        const PEER: &str = "demo/snap/peer";
-        /// How far the two threads are.
-        #[derive(Default)]
-        struct Turns {
-            /// The links were asked, and the issue waits for a call of the other thread's.
-            asked: bool,
-            /// That call stands.
-            stands: bool,
-            /// The issue returned.
-            issued: bool,
-        }
-        #[derive(Default)]
-        struct Met(Mutex<Turns>, wz_host_sync::Condvar);
-        impl Met {
-            fn wait(&self, so: impl Fn(&Turns) -> bool) {
-                let mut turns = self.0.lock();
-                while !so(&turns) {
-                    turns = self.1.wait(turns);
-                }
-            }
-            fn note(&self, note: impl FnOnce(&mut Turns)) {
-                note(&mut self.0.lock());
-                self.1.notify_all();
-            }
-        }
-        every_schedule(|sim| {
+        every_schedule(move |sim| {
             let router = sim.stand_in(CatchAll::None);
-            let limits = super::super::entity_tables::lowered(|l| {
-                l.select_max_pending_replies(Quota::at_most(1))
-            });
-            let config = sim.config().under(limits).with(|config| CoopConfig {
-                liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
-                ..config
-            });
+            let config = sim
+                .config()
+                .under(room_for_one())
+                .with(|config| CoopConfig {
+                    liveliness_to_self: Some(told),
+                    ..config
+                });
             let engine = sim.open_ip(config);
-            for key in OWN {
-                engine
-                    .declare_entity_on_wire(
-                        key,
-                        WireKey::literal(),
-                        None,
-                        wz_capi_port::ListenerAsk::token(()),
-                    )
-                    .expect("the engine has liveliness");
-            }
-            router.send(Command::HoldToken(10, PEER));
+            hold_own(&engine, &OWN);
+            router.send(Command::HoldToken(10, STANDS));
             sim.reads_until(&engine, "the router to hold its token", || {
                 router.seen(|s| s.held == 1)
             });
-            let met = Arc::<Met>::default();
-            let hook = met.clone();
-            engine.takes.mid_issue.set(Box::new(move || {
-                hook.note(|turns| turns.asked = true);
-                hook.wait(|turns| turns.stands);
-            }));
-            let session: &IpEngine = &engine;
-            let leg = scope(|threads| {
-                let (inside, over) = (met.clone(), met.clone());
-                let asking = threads.spawn(move || {
-                    let (issued, leg) =
-                        ask_running(session, "demo/snap/**", GetOf::tokens(0), None, move || {
-                            let first = {
-                                let turns = inside.0.lock();
-                                turns.asked && !turns.stands
-                            };
-                            if first {
-                                inside.note(|turns| turns.stands = true);
-                                inside.wait(|turns| turns.issued);
-                            }
-                        });
-                    over.note(|turns| turns.issued = true);
-                    assert_eq!(issued, Ok(2), "the peer and the session itself");
-                    leg
-                });
-                // Read only from here on, so the peer's answer is not there before the call that stands.
-                met.wait(|turns| turns.asked);
-                sim.reads_until(&engine, "the issue to return", || met.0.lock().issued);
-                asking.join()
-            });
-            sim.reads_until(&engine, "the snapshot to end", || leg.lock().ended);
-            assert!(met.0.lock().stands, "CONTROL");
-            let leg = leg.lock();
-            let counts = wz_capi_port::SessionApi::session_counts(&*engine);
-            let dropped = counts.map_or(0, |counts| counts.messages_dropped);
-            let mut handed: Vec<_> = leg.replies.iter().map(|(_, key, _)| &**key).collect();
-            assert_eq!(dropped, 0, "none let go of: {handed:?}");
-            // In no set order: the one that waited is behind those the standing call goes on with.
-            handed.sort_unstable();
-            assert_eq!(handed, [OWN[0], OWN[1], OWN[2], OWN[3], PEER]);
+            // The peer and the session itself.
+            let handed = beside_a_standing_call(sim, &engine, 2);
+            assert_eq!(handed, [OWN[0], OWN[1], OWN[2], OWN[3], STANDS]);
         });
+    }
+
+    #[test]
+    fn own_tokens_with_no_room_beside_a_standing_call_are_handed_as_it_ends() {
+        own_tokens_beside_a_standing_call(crate::LivelinessToSelf::EachToken);
+    }
+
+    #[cfg(feature = "liveliness-by-key")]
+    #[test]
+    fn own_keys_with_no_room_beside_a_standing_call_are_handed_as_it_ends() {
+        own_tokens_beside_a_standing_call(crate::LivelinessToSelf::EachKey);
+    }
+
+    /// The tokens of a client the session does not ask, handed from its own tables, are handed as a call
+    /// of the get that stands on another thread ends where they find it standing, each key once,
+    /// behind those of the session's own where it is told of them; and the get, which the router beside
+    /// the client answers, is told of none lost. CONTROL: a call stood so. Turned red by a token the walk moved past with no
+    /// place for it, by the client's leg ended by the issue that left its tokens
+    /// (`Session::hand_known_tokens`), or by tokens left to nobody
+    /// (`Session::hand_tokens_left`).
+    #[cfg(all(feature = "listen", feature = "queryable"))]
+    fn a_clients_tokens_beside_a_standing_call(told: Option<crate::LivelinessToSelf>) {
+        use std::net::SocketAddr;
+
+        use wz_session_core::WhatAmI;
+
+        use super::super::sim::host;
+
+        const CLIENTS: [&str; 3] = ["demo/snap/a", "demo/snap/b", "demo/snap/both"];
+        const OWN: [&str; 3] = ["demo/snap/both", "demo/snap/c", "demo/snap/d"];
+        every_schedule(move |sim| {
+            let at = SocketAddr::new(host(2), 7447);
+            let config = super::super::client_config()
+                .under(room_for_one())
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    liveliness_to_self: told,
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: super::super::config_zid(0xa1),
+                    ..asks
+                })
+                .listen(vec![format!("tcp/{at}")]);
+            let engine = sim.open_ip_on(host(2), config);
+            let dialled = |last: u8, zid: u8, whatami: WhatAmI| {
+                let faces = engine.faces_up();
+                let node =
+                    sim.tcp_stand_in_dialling_with(host(last), at, zid, whatami, CatchAll::None);
+                sim.reads_until(&engine, "the node's face", || {
+                    sim.turn();
+                    engine.faces_up() == faces + 1
+                });
+                node
+            };
+            let client = dialled(3, 0xc1, WhatAmI::Client);
+            let router = dialled(4, 0xb1, WhatAmI::Router);
+            for (id, key) in (1..).zip(CLIENTS) {
+                client.send(Command::DeclareToken(id, key));
+            }
+            router.send(Command::HoldToken(10, STANDS));
+            sim.reads_until(&engine, "the nodes' tokens", || {
+                sim.turn();
+                router.seen(|s| s.held == 1)
+            });
+            sim.rest(&engine);
+            let (mut keys, mut legs) = (CLIENTS.to_vec(), 1);
+            if told.is_some() {
+                hold_own(&engine, &OWN);
+                (keys, legs) = ([&CLIENTS[..], &OWN[1..]].concat(), 2);
+            }
+            keys.push(STANDS);
+            assert_eq!(beside_a_standing_call(sim, &engine, legs), keys);
+        });
+    }
+
+    #[cfg(all(feature = "listen", feature = "queryable"))]
+    #[test]
+    fn a_clients_tokens_with_no_room_beside_a_standing_call_are_handed_as_it_ends() {
+        a_clients_tokens_beside_a_standing_call(None);
+    }
+
+    #[cfg(all(feature = "listen", feature = "queryable"))]
+    #[test]
+    fn a_clients_tokens_behind_the_sessions_own_are_handed_as_a_standing_call_ends() {
+        a_clients_tokens_beside_a_standing_call(Some(crate::LivelinessToSelf::EachToken));
+    }
+
+    #[cfg(all(
+        feature = "listen",
+        feature = "queryable",
+        feature = "liveliness-by-key"
+    ))]
+    #[test]
+    fn a_clients_tokens_behind_the_sessions_own_keys_are_handed_as_a_standing_call_ends() {
+        a_clients_tokens_beside_a_standing_call(Some(crate::LivelinessToSelf::EachKey));
     }
 }
