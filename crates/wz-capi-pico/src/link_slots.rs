@@ -18,5 +18,10 @@ pub struct zext_link_set_t {
 }
 
 /// How a declaration's set of links is read, bits of `ZEXT_LINK_RULE_*` (`entity-link-rules`): zero
-/// for the reading with no rule.
+/// for the reading with no rule. A build has it where a declaration states one.
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publisher-metadata",
+    feature = "switch-doors"
+))]
 pub type zext_link_rule_t = u8;
