@@ -178,6 +178,8 @@ impl PeerList {
     const OWN: u8 = 0b100 << 2;
     /// It is asked for the keys it numbers, and nothing it said on its reliable channel was missed since.
     const ASKED: u8 = 0b101 << 2;
+    /// Something it said there was missed, and it is to be asked for them.
+    const MISSED: u8 = 0b110 << 2;
     /// It declared an entity on a key of the list in full: it is named keys in full for its life.
     const IN_FULL: u8 = 1 << 5;
     /// Something it said by a number of the list was dropped ([`Self::drops_number`]).
@@ -286,14 +288,14 @@ impl PeerList {
 
     /// Something it said on its reliable channel was missed: a declaration of a number, it may be.
     pub fn missed(&self) {
-        if matches!(self.known(), Self::WHOLE | Self::ASKED) {
-            self.knows(0);
+        if matches!(self.known(), 0 | Self::WHOLE | Self::ASKED) {
+            self.knows(Self::MISSED);
         }
     }
 
     /// The session asked it for each key it numbers.
     pub fn asked(&self) {
-        if self.known() == 0 {
+        if matches!(self.known(), 0 | Self::MISSED) {
             self.knows(Self::ASKED);
         }
     }
@@ -325,7 +327,9 @@ impl PeerList {
     /// Whether what may have been missed of it alone leaves some of its numbers unread
     /// ([`Self::is_read`]): it is asked for with the keys it numbers ([`Self::heard_whole`]).
     pub fn is_doubted(&self) -> bool {
-        self.said() == Said::Silent && !self.is_stated() && matches!(self.known(), 0 | Self::ASKED)
+        self.said() == Said::Silent
+            && !self.is_stated()
+            && matches!(self.known(), 0 | Self::MISSED | Self::ASKED)
     }
 
     /// Something it said by a number of the list was dropped: whether that is the first of its life, for
@@ -344,6 +348,12 @@ impl PeerList {
     /// Whether it said something by a number of the list that was dropped, and is doubted still.
     pub fn owes_dropped(&self) -> bool {
         self.is_doubted() && self.bits() & Self::DROPPED != 0
+    }
+
+    /// Whether that is owed by one that was asked for its keys and is yet to answer, or something was
+    /// missed of: one met late that was asked nothing yet may well answer the first ask.
+    pub fn is_mute(&self) -> bool {
+        self.owes_dropped() && self.known() != 0
     }
 
     /// What it has shown.
@@ -796,8 +806,9 @@ mod tests {
 
     /// The first thing a member's loss has dropped is told once in its life, whatever stands of it
     /// after, and is owed while the member is doubted. The CONTROL is a member that says another list,
-    /// told of as such. Turned red by a word forgotten as the member is settled, or kept for the next
-    /// life (`PeerList::drops_number`).
+    /// told of as such. One met late is mute only once it was asked, and one something was missed of at
+    /// once. Turned red by a word forgotten as the member is settled, or kept for the next life
+    /// (`PeerList::drops_number`), or by a member mute before it was asked (`PeerList::is_mute`).
     #[test]
     fn what_a_doubted_member_has_dropped_is_told_once_in_its_life() {
         use Evidence::Numbered;
@@ -812,6 +823,7 @@ mod tests {
         assert!(!list.owes_dropped(), "its keys are known");
         list.missed();
         assert!(list.owes_dropped() && !list.drops_number());
+        assert!(list.is_mute(), "by a loss");
         list.asked();
         list.heard_whole();
         list.hears(Numbered);
@@ -820,6 +832,14 @@ mod tests {
         assert!(list.says(Said::Other) && !list.drops_number(), "CONTROL");
         assert!(list.says(Said::Silent));
         assert!(list.drops_number(), "another life");
+
+        let late = silent(false, false);
+        assert!(late.drops_number() && late.owes_dropped());
+        assert!(!late.is_mute(), "it was asked nothing");
+        late.asked();
+        assert!(late.is_mute());
+        late.heard_whole();
+        assert!(!late.is_mute());
 
         let stood = silent(false, true);
         assert!(stood.drops_number(), "its channels are no word of it");

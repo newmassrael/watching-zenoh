@@ -1336,7 +1336,10 @@ impl NodeDebt {
         #[cfg(feature = "liveliness-subscriber")]
         let unread = !asked && !tokens && self.at() == Self::OWED && self.is_unread();
         #[cfg(not(feature = "liveliness-subscriber"))]
-        let unread = false;
+        let unread = {
+            let _ = asked;
+            false
+        };
         let whole = self.at() == Self::OWED && !unread && !left();
         let to = if whole { Self::HEARD } else { Self::HOLED };
         if whole {
@@ -5366,12 +5369,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Whether an ask for those keys is to go ahead of it in the form that every node ends an answer to
-    /// (`crate::group_ask::TokenAsk::keys`): something was dropped that a member said by such a number. It
-    /// asks for the members' tokens too, which a member that named nothing so is not to bring on.
+    /// (`crate::group_ask::TokenAsk::keys`): something was dropped that a member said by such a number, and
+    /// it gave no answer to an ask for its keys alone or something of it was lost (`PeerList::is_mute`). It
+    /// asks for the members' tokens too, which one that nothing was lost of is not to bring on: two nodes of
+    /// zenoh-pico that answer with a token by one id have a third open its transport anew
+    /// ([`Self::asks_tokens_that_stand`]).
     pub fn asks_keys_ahead(&self) -> bool {
         #[cfg(wz_hears_lists)]
         let asks = self.key_list.is_some()
-            && (self.peers.iter()).any(|peer| peer.stands() && peer.list.owes_dropped());
+            && (self.peers.iter()).any(|peer| peer.stands() && peer.list.is_mute());
         #[cfg(not(wz_hears_lists))]
         let asks = false;
         asks
@@ -5553,8 +5559,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// What the member at row `row` said by the number of a key it is not known to have said was dropped.
     /// One whose numbers go unread for want of what shows whose they are is asked for its keys now, where
-    /// it owes no answer already, for which it is asked again as any that owes one. The log is told, once in the member's life, of one that says no list, as
-    /// nothing it is sent tells its deployment why it goes unheard.
+    /// it owes no answer already, for which it is asked again as any that owes one. The log is told, once
+    /// in the member's life, of one that says no list, as nothing it is sent tells its deployment why it
+    /// goes unheard.
     #[cfg(feature = "group-key-form")]
     #[cold]
     pub fn note_dropped(&self, row: usize) {
@@ -7107,6 +7114,23 @@ mod tests {
         assert!(reads(&d), "and is read from here on");
         d.note_asked(false);
         assert!(d.note_answered(0));
+
+        // One met late that nothing was lost of is asked for its keys alone first.
+        let mut d = running_with::<2>(MulticastConfig::new(5_000).scoping_members());
+        d.set_key_list(Some(GroupList::new(ids.clone(), forms)));
+        let late = JoinBaseline {
+            next_sn_reliable: 40,
+            ..sn0()
+        };
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, late, 0), JoinOutcome::Admitted);
+        d.hear_list(SRC_A, None);
+        d.note_dropped(0);
+        assert!(d.asks_keyexprs() && !d.asks_keys_ahead());
+        d.note_asked(false);
+        d.note_keyexprs_asked(false);
+        assert!(d.asks_keys_ahead(), "it is yet to answer");
+        assert!(!d.note_answered(0), "what it said by number was dropped");
+        assert!(!d.asks_keyexprs() && !d.asks_keys_ahead());
 
         let d = doubted();
         d.note_dropped(0);

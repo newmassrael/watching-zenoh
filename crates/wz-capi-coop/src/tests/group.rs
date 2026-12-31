@@ -12432,14 +12432,14 @@ mod in_place {
 
 /// A member of a group puts by an id of the dictionary its session holds, takes back what it
 /// declared under it and puts by it again: the first put is on the key the member declared, or the
-/// dictionary's where it declared none, and the next on the dictionary's. The CONTROL is an id the
-/// dictionary does not name, whose put past the retraction is dropped, as the put on a literal key
-/// after it shows. Turned red by a retraction that hides the dictionary's entry on a group, or by a
-/// key kept for the id past the declaration it was read from. Run under each seed of `SEEDS`, the
-/// session stepped by the test's turns.
+/// dictionary's where it was heard to declare none, and the next is dropped, as the put on a literal key
+/// after it shows: a node that took a number back numbers its keys itself, for its life. The CONTROL is an
+/// id the dictionary does not name. Turned red by a retraction after which the dictionary names a key of
+/// that member's (`PeerList::may_hold`), or by a key kept for the id past the declaration it was read
+/// from. Run under each seed of `SEEDS`, the session stepped by the test's turns.
 #[cfg(all(feature = "shared-key-ids", feature = "push"))]
 #[test]
-fn an_id_a_member_takes_back_names_the_dictionarys_key_again() {
+fn an_id_a_member_takes_back_names_no_key_of_the_dictionary() {
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
     use wz_session_core::policy::KeyWireForm;
     use wz_session_core::push_build::{build_push_aliased, build_push_literal};
@@ -12454,8 +12454,8 @@ fn an_id_a_member_takes_back_names_the_dictionarys_key_again() {
     const AFTER: &[u8] = b"after";
     each_seed(|seed| {
         for (id, declared, own, named) in [
-            (41, None, vec![], vec![BEFORE, AFTER]),
-            (41, Some(OWN), vec![BEFORE], vec![AFTER]),
+            (41, None, vec![], vec![BEFORE]),
+            (41, Some(OWN), vec![BEFORE], vec![]),
             (7, Some(OWN), vec![BEFORE], vec![]),
         ] {
             let turns = Turns::new(seed);

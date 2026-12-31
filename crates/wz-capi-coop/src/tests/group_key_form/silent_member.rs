@@ -64,6 +64,8 @@ struct Silent<'w> {
     values: usize,
     early: usize,
     named: usize,
+    /// How many asks for tokens it was made.
+    for_tokens: usize,
 }
 
 impl<'w> Silent<'w> {
@@ -93,6 +95,7 @@ impl<'w> Silent<'w> {
             values: 0,
             early: 0,
             named: 0,
+            for_tokens: 0,
         }
     }
 
@@ -166,6 +169,7 @@ impl<'w> Silent<'w> {
     fn answers(&mut self, mut arrives: impl FnMut() -> bool) -> usize {
         let mut answered = 0;
         for ask in asked_for(self.world) {
+            self.for_tokens += usize::from(ask.tokens);
             let hears = match self.kind {
                 Kind::Listed => ask.tokens && !ask.every,
                 Kind::ListedDeclares => ask.keys && ask.every,
@@ -308,8 +312,8 @@ fn a_value_in_fragments_shows_the_list_too() {
 }
 
 /// The values of a member whose first JOIN was lost are counted, and it is heard once the next was: at
-/// once in a group whose form vouches for it, and in any other once it answered. Turned red by a frame ahead of its sender's JOIN that is passed over in silence
-/// (`MulticastDispatcher::turned_away_head`).
+/// once in a group whose form vouches for it, and in any other once it answered. Turned red by a frame
+/// ahead of its sender's JOIN that is passed over in silence (`MulticastDispatcher::turned_away_head`).
 #[test]
 fn the_values_ahead_of_a_members_first_join_are_counted() {
     each_seed(|seed| {
@@ -533,6 +537,67 @@ fn an_answer_ahead_of_a_members_join_shows_nothing_of_a_number_lost_behind_it() 
             while member.answers(|| true) != 0 {}
             member.puts(0, Channel::Reliable, true);
             assert_eq!(member.heard(), 1, "{case}");
+            member.accounts(&case);
+            close(&[&member.session]);
+        }
+    });
+}
+
+/// A session that hears no tokens asks its group for none while nothing is lost: not of a member met late
+/// whose first value comes in the turn of its JOIN, before any ask, and not later as it beacons and puts.
+/// One that numbers its keys itself is heard once it answered, and so is one that holds the list and ends
+/// an answer to an ask for keys. The CONTROLs are the member that ends none of those, and one whose answer
+/// is lost, each asked for tokens then. Turned red by a value dropped that brings the ask for tokens on by
+/// itself (`PeerList::is_mute`): two nodes of zenoh-pico that answer it with a token by one id have a third
+/// open its transport anew.
+#[test]
+fn a_group_nothing_is_lost_in_is_asked_for_no_tokens() {
+    each_seed(|seed| {
+        for (kind, sent, loses, asks) in [
+            (Kind::Stock, 40, false, false),
+            (Kind::Stock, 0, false, false),
+            (Kind::ListedDeclares, 40, false, false),
+            (Kind::Listed, 0, false, false),
+            (Kind::Listed, 40, false, true),
+            (Kind::Stock, 40, true, true),
+        ] {
+            let case = format!("{kind:?}, {sent} before, loses: {loses} (seed {seed:#x})");
+            let world = World::new(seed);
+            let whole = GroupKeyForm::Whole;
+            let mut member = Silent::beside(&world, whole, false, kind, sent);
+            // Its key stood before this session joined, but where it says each word to it.
+            member.holds[0] = kind == Kind::Stock && sent != 0;
+            hand_in(
+                &world.network,
+                1,
+                NODE,
+                &beacon_past(NODE, None, member.sent),
+            );
+            member.met = true;
+            if kind == Kind::Stock && sent == 0 {
+                member.holds_key(0, true);
+            }
+            member.puts(0, Channel::Reliable, true);
+            for turn in 1..=200 {
+                member.answers(|| !loses || turn > 20);
+                world.turns.for_ms(50);
+                if turn % 10 == 0 {
+                    member.puts(0, Channel::Reliable, true);
+                }
+                if turn % 50 == 0 {
+                    member.joins();
+                }
+            }
+            assert_eq!(
+                member.for_tokens != 0,
+                asks,
+                "{case}: {}",
+                member.for_tokens
+            );
+            member.puts(0, Channel::Reliable, true);
+            let before = member.heard();
+            member.puts(0, Channel::Reliable, true);
+            assert_eq!(member.heard(), before + 1, "{case}");
             member.accounts(&case);
             close(&[&member.session]);
         }
