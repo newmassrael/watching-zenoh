@@ -4008,6 +4008,16 @@ fn longer_than_a_ring() -> Vec<u8> {
         .collect()
 }
 
+/// `queue` with one batch a lane, as a link of the arena holds whatever its queue says: a link whose
+/// peer takes nothing keeps no more than that, where it has lanes of its own (`link-pipeline`) too.
+#[cfg(wz_owes_answers)]
+pub(crate) fn one_batch_a_lane(queue: TxQueueConf) -> TxQueueConf {
+    TxQueueConf {
+        sizes: [1; wz_session_core::qos::Priority::NUM],
+        ..queue
+    }
+}
+
 /// A client's config that dials nothing and listens on nothing: what a test states the endpoints
 /// of itself. A droppable message behind another send's wait for room is dropped at once, as
 /// zenoh-pico's is, whatever the build's `tx-held-wait`: a test of that wait states it.
