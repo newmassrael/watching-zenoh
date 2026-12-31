@@ -2928,9 +2928,12 @@ fn a_connection_is_let_go_at_the_bound_its_port_states_for_the_exchange_under_wa
 /// The bound a port's statement names for a handshake (`LinkSettings::handshake_ms`) is the bound of
 /// the links taken on that port, shorter than the session's and longer than it: a connection that
 /// never speaks is let go as its port's bound passes. The CONTROL is the session's third port, which
-/// states nothing: a silent connection to it is kept to the session's bound. Turned red by a stated
-/// bound no body reads for a taken link (`TransportState::place_wire`), or by one port's read for
-/// another's. Run under each seed of `SEEDS`, the clock moved 10 ms a turn.
+/// states nothing: a silent connection to it is kept to the session's bound. As many are dialled at
+/// once as the build takes handshakes (`MAX_ACCEPT_PENDING`), each bound counted from the dial: one
+/// past them waits on its port for the others' bounds, which
+/// `a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends` holds. Turned red by a
+/// stated bound no body reads for a taken link (`TransportState::place_wire`), or by one port's read
+/// for another's. Run under each seed of `SEEDS`, the clock moved 10 ms a turn.
 #[cfg(feature = "link-times")]
 #[test]
 fn a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states() {
@@ -2964,25 +2967,33 @@ fn a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states() {
         config.timeouts.accepting_inactivity_ms = SESSION_MS;
         let listener = sim.hand(sim.open_ip_stating(config, statements));
 
-        let since = sim.clock().now_us();
-        let silent = [(&ports[0], 3), (&ports[1], 4), (&ports[2], 5)]
-            .map(|(endpoint, last)| raw_dial(endpoint, last));
-        let mut ended_ms = [None; 3];
-        sim.turns_with_time(10, "every connection to be let go", || {
-            let now_ms = (sim.clock().now_us() - since) / 1_000;
-            for (ended_ms, stream) in ended_ms.iter_mut().zip(&silent) {
-                if ended_ms.is_none() && closed_by_peer(stream) {
-                    *ended_ms = Some(now_ms);
+        let silent = [
+            (&ports[0], 3, SHORTER_MS),
+            (&ports[1], 4, LONGER_MS),
+            (&ports[2], 5, SESSION_MS),
+        ];
+        for at_once in silent.chunks(wz_session_core::caps::MAX_ACCEPT_PENDING) {
+            let since = sim.clock().now_us();
+            let mut dialled: Vec<_> = at_once
+                .iter()
+                .map(|&(endpoint, last, bound_ms)| (raw_dial(endpoint, last), bound_ms, None))
+                .collect();
+            sim.turns_with_time(10, "every connection to be let go", || {
+                let now_ms = (sim.clock().now_us() - since) / 1_000;
+                for (stream, _, ended_ms) in &mut dialled {
+                    if ended_ms.is_none() && closed_by_peer(stream) {
+                        *ended_ms = Some(now_ms);
+                    }
                 }
+                dialled.iter().all(|(.., ended_ms)| ended_ms.is_some())
+            });
+            for (_, bound_ms, ended_ms) in dialled {
+                let ended_ms = ended_ms.expect("let go");
+                assert!(
+                    (bound_ms..bound_ms + SLACK_MS).contains(&ended_ms),
+                    "let go after {ended_ms} ms where the bound is {bound_ms}"
+                );
             }
-            ended_ms.iter().all(Option::is_some)
-        });
-        for (ended_ms, bound_ms) in ended_ms.iter().zip([SHORTER_MS, LONGER_MS, SESSION_MS]) {
-            let ended_ms = ended_ms.expect("let go");
-            assert!(
-                (bound_ms..bound_ms + SLACK_MS).contains(&ended_ms),
-                "let go after {ended_ms} ms where the bound is {bound_ms}"
-            );
         }
         assert_eq!(listener.faces_up(), 0);
     });
