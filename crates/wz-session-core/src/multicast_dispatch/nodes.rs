@@ -1173,6 +1173,9 @@ pub(super) enum Departs {
 }
 
 #[cfg(test)]
+mod said_life_tests;
+
+#[cfg(test)]
 mod tests {
     use super::super::tests::{
         frame_head, heard, running_with, sn0, NO_LINK_DUTY, OPEN_LINK, SRC_A, SRC_B, ZID_A, ZID_B,
