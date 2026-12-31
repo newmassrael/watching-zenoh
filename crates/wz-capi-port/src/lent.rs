@@ -88,8 +88,10 @@ impl<'m> Lent<'m> {
     /// start, so whether a door takes a length never hangs on the address beside it.
     #[inline]
     pub const fn told(layout: Layout) -> usize {
-        // A layout's size reaches at most `isize::MAX` rounded up to its alignment, so no sum wraps.
-        layout.size() + (layout.align() - 1)
+        // Exact for every layout: a size rounded up to its alignment is within `isize::MAX`.
+        layout
+            .size()
+            .saturating_add(layout.align().saturating_sub(1))
     }
 
     /// Where `layout` lies in the memory, its first address on the alignment; `None` for fewer bytes
