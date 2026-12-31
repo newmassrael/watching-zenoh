@@ -88,6 +88,11 @@ fn token(sn: u64, held: (u64, &str), asked: Option<u64>) -> Vec<u8> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Token,
+    #[cfg(all(
+        feature = "connectivity",
+        feature = "filter-listeners",
+        feature = "push"
+    ))]
     Subscriber,
 }
 
@@ -95,6 +100,11 @@ enum Kind {
 fn says(sn: u64, kind: Kind, (id, key): (u64, &str), asked: Option<u64>) -> Vec<u8> {
     let said = match kind {
         Kind::Token => fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some(key))),
+        #[cfg(all(
+            feature = "connectivity",
+            feature = "filter-listeners",
+            feature = "push"
+        ))]
         Kind::Subscriber => {
             fx::declare_envelope_decl_subscriber(fx::decl_subscriber(id, 0, Some(key)))
         }
