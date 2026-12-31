@@ -1227,7 +1227,7 @@ pub(super) enum Walk<#[cfg(wz_walks_records)] 'w, #[cfg(wz_walks_records)] 'r> {
     /// A sample, for the subscribers `fan` reaches.
     #[cfg(wz_hands_samples)]
     Sample(
-        &'w SampleRef<'r>,
+        &'w SampleRef<'w>,
         &'w mut wz_session_core::session_tables::PinnedFanOut<'r>,
     ),
     /// A token's news, for the liveliness subscribers a fan reaches, or, with none, for the rows
