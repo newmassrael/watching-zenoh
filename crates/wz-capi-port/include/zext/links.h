@@ -830,7 +830,8 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * full. A member shows the list in its JOIN, or by naming a key by a number of the
  * list it did not declare, where the session heard all it said reliably before
  * that: from its first message on, or since it ended an answer to the session's
- * ask for the keys it numbers. A member met later, or one something of was lost, is
+ * ask for the keys it numbers. A member whose first JOIN heard says that it sent
+ * something before, whenever it came, or one something of was lost, is
  * named keys in full until then, as it may have declared the number unheard: no
  * value is lost by that, and each takes the bytes of its key. A group just joined
  * is named keys in full for two JOIN intervals and 5.5 seconds at the least. A
