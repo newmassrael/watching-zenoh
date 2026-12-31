@@ -27925,504 +27925,472 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // That the get goes on without a face is its row's to keep.
             #[cfg(feature = "router")]
             let unsettled = unsettled || !left_by_router.is_empty();
-            // The rounds' own frame lies under none of the links' sends.
+            // Each round works out what it owes, and what it settles, in frames gone before the next
+            // send: what lies under a group's send is this frame alone.
             if unsettled {
-                let settled = in_its_own_frame(|| -> Option<Result<usize, Declined>> {
-                    let mut unsettled = true;
-                    // The links that had no room for the request and are asked it no more, counted once it is
-                    // known whether anyone took it.
-                    #[cfg(all(wz_counts_refused, wz_request_waits))]
-                    let full = notes.full();
-                    #[cfg(all(wz_counts_refused, wz_request_waits, wz_asks_again))]
-                    let mut full = full;
-                    // Each group in a round of its own, its row's send place taken first and then the session, as
-                    // every send on the row takes them. A get addressed to one node falls back to the groups that
-                    // hold it only where no link took it: a link that reaches the node is its one leg.
-                    #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-                    let mut rows = self.direct.group_rows();
-                    #[cfg(feature = "group")]
-                    let mut row = if asks_groups && !(issued > 0 && reach.fallback_node().is_some())
+                let mut unsettled = true;
+                // The links that had no room for the request and are asked it no more, counted once it is
+                // known whether anyone took it.
+                #[cfg(all(wz_counts_refused, wz_request_waits))]
+                let full = notes.full();
+                #[cfg(all(wz_counts_refused, wz_request_waits, wz_asks_again))]
+                let mut full = full;
+                // Each group in a round of its own, its row's send place taken first and then the session, as
+                // every send on the row takes them. A get addressed to one node falls back to the groups that
+                // hold it only where no link took it: a link that reaches the node is its one leg.
+                #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+                let mut rows = self.direct.group_rows();
+                #[cfg(feature = "group")]
+                let mut row = if asks_groups && !(issued > 0 && reach.fallback_node().is_some()) {
+                    #[cfg(feature = "multicast-beside-unicast")]
                     {
-                        #[cfg(feature = "multicast-beside-unicast")]
-                        {
-                            rows.next()
-                        }
-                        // The session's one transport, at the place the open fixed for it: one round, and no
-                        // walk of the rows, as a put on it reads it (`Self::put_on_group_rows`).
-                        #[cfg(not(feature = "multicast-beside-unicast"))]
-                        {
-                            self.direct.get(GROUP_PLACE).map(|row| (GROUP_PLACE, row))
-                        }
+                        rows.next()
+                    }
+                    // The session's one transport, at the place the open fixed for it: one round, and no
+                    // walk of the rows, as a put on it reads it (`Self::put_on_group_rows`).
+                    #[cfg(not(feature = "multicast-beside-unicast"))]
+                    {
+                        self.direct.get(GROUP_PLACE).map(|row| (GROUP_PLACE, row))
+                    }
+                } else {
+                    None
+                };
+                // Whether the session closed, or a link's end closed it, before the get was settled.
+                let mut closed = false;
+                // The wait of the get's leg to the group at hand, once a round found no room there: the
+                // rounds after it ask that group again. And how such a leg asks for the room, under the
+                // one name its asks go by.
+                #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
+                let mut asking: Option<room_wait::AskWait> = None;
+                #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
+                let (mut room, sender) = if asks_groups && !self.waits_for_no_room() {
+                    (RoomAsk::Tries, self.chain_sender())
+                } else {
+                    (RoomAsk::Spent, 0)
+                };
+                #[cfg(all(feature = "group", not(all(wz_send_waits, not(wz_one_link)))))]
+                let room = {
+                    #[cfg(wz_room_asks)]
+                    let waits = !self.waits_for_no_room();
+                    #[cfg(not(wz_room_asks))]
+                    let waits = true;
+                    if waits {
+                        RoomAsk::Waits
                     } else {
-                        None
-                    };
-                    // Whether the session closed, or a link's end closed it, before the get was settled.
-                    let mut closed = false;
-                    // The wait of the get's leg to the group at hand, once a round found no room there: the
-                    // rounds after it ask that group again. And how such a leg asks for the room, under the
-                    // one name its asks go by.
+                        RoomAsk::Spent
+                    }
+                };
+                while unsettled {
+                    cold_path();
+                    // Whether the get's own deadline ended its wait for the group's room, which this round
+                    // asks for the last time.
                     #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
-                    let mut asking: Option<room_wait::AskWait> = None;
+                    let mut over = false;
                     #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
-                    let (mut room, sender) = if asks_groups && !self.waits_for_no_room() {
-                        (RoomAsk::Tries, self.chain_sender())
-                    } else {
-                        (RoomAsk::Spent, 0)
-                    };
-                    #[cfg(all(feature = "group", not(all(wz_send_waits, not(wz_one_link)))))]
-                    let room = {
-                        #[cfg(wz_room_asks)]
-                        let waits = !self.waits_for_no_room();
-                        #[cfg(not(wz_room_asks))]
-                        let waits = true;
-                        if waits {
-                            RoomAsk::Waits
+                    if let Some((wait, (at, _))) = asking.as_ref().zip(row) {
+                        if self.rest_for_group(at, wait) {
+                            room = RoomAsk::Spent;
                         } else {
-                            RoomAsk::Spent
+                            over = wait.until_us <= self.due.now_us();
                         }
+                    }
+                    // Run between the rounds and after the last, never in one: a round holds its row's place
+                    // and what it was taken after, the session's lock in the one-lock form, to its end.
+                    #[cfg(test)]
+                    self.hand_out_mid_issue(ended);
+                    #[cfg(feature = "group")]
+                    let mut turn = self.place_turn();
+                    #[cfg(feature = "group")]
+                    let (key, mut session) = turn.split();
+                    // A row whose place holds no send part is a group no join was seated in yet.
+                    #[cfg(feature = "group")]
+                    let mut place = row
+                        .and_then(|(_, row)| row.group_place(key.waiting(direct::Waiter::Program)));
+                    // Whether the round's group had no room for the get, which waits for it.
+                    #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
+                    let mut again = false;
+                    #[cfg(all(test, feature = "group"))]
+                    if place.is_some() {
+                        self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
+                    }
+                    #[cfg(feature = "group")]
+                    let held = session.live();
+                    #[cfg(not(feature = "group"))]
+                    let held = self.live();
+                    let Some(mut guard) = held else {
+                        closed = true;
+                        break;
                     };
-                    while unsettled {
-                        cold_path();
-                        // Whether the get's own deadline ended its wait for the group's room, which this round
-                        // asks for the last time.
-                        #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
-                        let mut over = false;
-                        #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
-                        if let Some((wait, (at, _))) = asking.as_ref().zip(row) {
-                            if self.rest_for_group(at, wait) {
-                                room = RoomAsk::Spent;
-                            } else {
-                                over = wait.until_us <= self.due.now_us();
+                    let core = &mut guard.0;
+                    // What this hold takes back of the get's legs, in one write with the read of its end
+                    // (`Self::settle_issue`): in its first round, the legs it gives back. A face whose link
+                    // ended under the write, which the session passes over, is not asked, as one whose link
+                    // went before the walk is not: no refusal of its is the get's.
+                    #[cfg(any(
+                        feature = "group",
+                        feature = "local-queryable",
+                        wz_issue_waits,
+                        wz_asks_again
+                    ))]
+                    let mut back = core::mem::replace(&mut given_back, registry::LinkLegs::NONE);
+                    #[cfg(not(any(
+                        feature = "group",
+                        feature = "local-queryable",
+                        wz_issue_waits,
+                        wz_asks_again
+                    )))]
+                    let back = core::mem::replace(&mut given_back, registry::LinkLegs::NONE);
+                    if !back.less(&notes.passed()).is_empty() {
+                        unsent = Some(unsent_refusal(send.refused.get()));
+                    }
+                    // A column's get goes on owing the links that had no room, which its column asks
+                    // again once one has some.
+                    #[cfg(wz_asks_again)]
+                    let mut waited = registry::LinkLegs::NONE;
+                    // Those the router sent it to are links of the get as its own are, and owe a leg of their
+                    // own from here on: the router's stands for those that took it.
+                    #[cfg(all(wz_asks_again, feature = "router"))]
+                    let routed = core::mem::replace(&mut left_by_router, registry::LinkLegs::NONE);
+                    #[cfg(all(wz_asks_again, not(feature = "router")))]
+                    let routed = registry::LinkLegs::NONE;
+                    #[cfg(wz_asks_again)]
+                    if !(back.is_empty() && routed.is_empty()) && send.stands_for_room() {
+                        in_its_own_frame(|| {
+                            let mut left = back;
+                            left.insert_all(routed.words());
+                            let left = left.less(&notes.passed());
+                            let roomless = left.less(&left.less(&notes.full()));
+                            waited = unasked::leave_unasked(core, get, &roomless, &routed);
+                            if !waited.is_empty() {
+                                self.unasked.store(true, Ordering::Release);
+                                issued = issued.saturating_add(1);
+                                back = back.less(&waited);
+                                #[cfg(all(wz_counts_refused, wz_request_waits))]
+                                {
+                                    full = full.less(&waited);
+                                }
                             }
-                        }
-                        // Run between the rounds and after the last, never in one: a round holds its row's place
-                        // and what it was taken after, the session's lock in the one-lock form, to its end.
-                        #[cfg(test)]
-                        self.hand_out_mid_issue(ended);
-                        #[cfg(feature = "group")]
-                        let mut turn = self.place_turn();
-                        #[cfg(feature = "group")]
-                        let (key, mut session) = turn.split();
-                        // A row whose place holds no send part is a group no join was seated in yet.
-                        #[cfg(feature = "group")]
-                        let mut place = row.and_then(|(_, row)| {
-                            row.group_place(key.waiting(direct::Waiter::Program))
+                            // The router's own leg, given back where none took the request, is no link's.
+                            let untold = left.less(&waited).next_from(0);
+                            if untold.is_some_and(|at| at < registry::LEG_PLACES) {
+                                send.cut_by(unasked::left_out(&waited));
+                            }
                         });
-                        // Whether the round's group had no room for the get, which waits for it.
-                        #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
-                        let mut again = false;
-                        #[cfg(all(test, feature = "group"))]
-                        if place.is_some() {
-                            self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
-                        }
-                        #[cfg(feature = "group")]
-                        let held = session.live();
-                        #[cfg(not(feature = "group"))]
-                        let held = self.live();
-                        let Some(mut guard) = held else {
-                            closed = true;
-                            break;
-                        };
-                        let core = &mut guard.0;
-                        // What this hold takes back of the get's legs, in one write with the read of its end
-                        // (`Self::settle_issue`): in its first round, the legs it gives back. A face whose link
-                        // ended under the write, which the session passes over, is not asked, as one whose link
-                        // went before the walk is not: no refusal of its is the get's.
-                        #[cfg(any(
-                            feature = "group",
-                            feature = "local-queryable",
-                            wz_issue_waits,
-                            wz_asks_again
-                        ))]
-                        let mut back =
-                            core::mem::replace(&mut given_back, registry::LinkLegs::NONE);
-                        #[cfg(not(any(
-                            feature = "group",
-                            feature = "local-queryable",
-                            wz_issue_waits,
-                            wz_asks_again
-                        )))]
-                        let back = core::mem::replace(&mut given_back, registry::LinkLegs::NONE);
-                        if !back.less(&notes.passed()).is_empty() {
-                            unsent = Some(unsent_refusal(send.refused.get()));
-                        }
-                        // A column's get goes on owing the links that had no room, which its column asks
-                        // again once one has some.
-                        #[cfg(wz_asks_again)]
-                        let mut waited = registry::LinkLegs::NONE;
-                        // Those the router sent it to are links of the get as its own are, and owe a leg of their
-                        // own from here on: the router's stands for those that took it.
-                        #[cfg(all(wz_asks_again, feature = "router"))]
-                        let routed =
-                            core::mem::replace(&mut left_by_router, registry::LinkLegs::NONE);
-                        #[cfg(all(wz_asks_again, not(feature = "router")))]
-                        let routed = registry::LinkLegs::NONE;
-                        #[cfg(wz_asks_again)]
-                        if !(back.is_empty() && routed.is_empty()) && send.stands_for_room() {
-                            in_its_own_frame(|| {
-                                let mut left = back;
-                                left.insert_all(routed.words());
-                                let left = left.less(&notes.passed());
-                                let roomless = left.less(&left.less(&notes.full()));
-                                waited = unasked::leave_unasked(core, get, &roomless, &routed);
-                                if !waited.is_empty() {
-                                    self.unasked.store(true, Ordering::Release);
-                                    issued = issued.saturating_add(1);
-                                    back = back.less(&waited);
-                                    #[cfg(all(wz_counts_refused, wz_request_waits))]
-                                    {
-                                        full = full.less(&waited);
-                                    }
-                                }
-                                // The router's own leg, given back where none took the request, is no link's.
-                                let untold = left.less(&waited).next_from(0);
-                                if untold.is_some_and(|at| at < registry::LEG_PLACES) {
-                                    send.cut_by(unasked::left_out(&waited));
-                                }
-                            });
-                        }
-                        // A link that refused the request written after the take leaves the view at the
-                        // refusal, as one that refused it under the take would
-                        // (`Replays::exclude_refused_now`); a stream that ended under it is left to its
-                        // receive.
-                        #[cfg(any(wz_one_lock, wz_send_lock))]
-                        {
-                            let mut from = 0;
-                            while let Some(at) = back.next_from(from) {
-                                from = at.saturating_add(1);
-                                if send.excludes(at) {
-                                    core.exclude_refused_now(at);
-                                }
+                    }
+                    // A link that refused the request written after the take leaves the view at the
+                    // refusal, as one that refused it under the take would
+                    // (`Replays::exclude_refused_now`); a stream that ended under it is left to its
+                    // receive.
+                    #[cfg(any(wz_one_lock, wz_send_lock))]
+                    {
+                        let mut from = 0;
+                        while let Some(at) = back.next_from(from) {
+                            from = at.saturating_add(1);
+                            if send.excludes(at) {
+                                core.exclude_refused_now(at);
                             }
                         }
-                        // A group left out is no link the get waits for.
-                        #[cfg(all(feature = "group", wz_asks_again))]
-                        let left_out = unasked::left_out(&waited);
-                        #[cfg(all(feature = "group", not(wz_asks_again)))]
-                        let left_out = GetFate::Unasked;
-                        // The group's members are counted here, once, in the hold that writes the query to them: the
-                        // leg owes the members it is written to, one that joined since the get began among them.
-                        #[cfg(feature = "group")]
-                        if let Some((at, _)) = row {
-                            let reached = core
-                                .groups_reached(&reach)
-                                .is_none_or(|reached| reached.contains(at));
-                            let group = groups_of(&core.faces)
-                                .joins()
-                                .find(|group| group.at() == at && reached);
-                            // The node whose answers alone a get that falls back takes, none where it takes
-                            // every member's.
-                            let only = reach.answers_only_of();
-                            // What the group's leg owes, in a frame of its own, none of it under the send
-                            // that follows: `None` where nobody is there to ask, and whether the get's row
-                            // took it.
-                            let owed = in_its_own_frame(|| -> Option<bool> {
-                                // A group that holds no member reaches nobody, as zenoh-pico's get with no peer does.
-                                let finals = group.map_or(0, |group| match query {
-                                    Some(query) => group.finals_of(
-                                        query,
-                                        remote,
-                                        reach.fallback_node(),
-                                        only.is_some(),
+                    }
+                    // A group left out is no link the get waits for.
+                    #[cfg(all(feature = "group", wz_asks_again))]
+                    let left_out = unasked::left_out(&waited);
+                    #[cfg(all(feature = "group", not(wz_asks_again)))]
+                    let left_out = GetFate::Unasked;
+                    // The group's members are counted here, once, in the hold that writes the query to them: the
+                    // leg owes the members it is written to, one that joined since the get began among them.
+                    #[cfg(feature = "group")]
+                    if let Some((at, _)) = row {
+                        let reached = core
+                            .groups_reached(&reach)
+                            .is_none_or(|reached| reached.contains(at));
+                        let group = groups_of(&core.faces)
+                            .joins()
+                            .find(|group| group.at() == at && reached);
+                        // The node whose answers alone a get that falls back takes, none where it takes
+                        // every member's.
+                        let only = reach.answers_only_of();
+                        // What the group's leg owes, in a frame of its own, none of it under the send
+                        // that follows: `None` where nobody is there to ask, and whether the get's row
+                        // took it.
+                        let owed = in_its_own_frame(|| -> Option<bool> {
+                            // A group that holds no member reaches nobody, as zenoh-pico's get with no peer does.
+                            let finals = group.map_or(0, |group| match query {
+                                Some(query) => group.finals_of(
+                                    query,
+                                    remote,
+                                    reach.fallback_node(),
+                                    only.is_some(),
+                                ),
+                                #[cfg(feature = "liveliness-get")]
+                                None => group.token_finals(),
+                                #[cfg(not(feature = "liveliness-get"))]
+                                None => 0,
+                            });
+                            if finals == 0 {
+                                return None;
+                            }
+                            let rows = tables_mut(&mut core.app);
+                            // Refused of a get cancelled, or past its deadline, since its first hold, which
+                            // the settle below tells.
+                            let members = group.iter().flat_map(|group| group.members());
+                            let owed = rows.owe_members(
+                                get,
+                                at,
+                                finals,
+                                members.filter_map(|(row, _)| group::member_tag(row)),
+                            );
+                            if !owed {
+                                // A group the get's row has no count for: asked nothing, told why when no
+                                // other leg goes out.
+                                unsent = Some(Declined::GroupsPastBound);
+                                send.cut_by(left_out);
+                            }
+                            // Narrowed to its node's answers before the query is written, so no other
+                            // member's reply or Final is taken, unless it takes every member's.
+                            #[cfg(feature = "get-to-peer")]
+                            let owed = owed
+                                && only.is_none_or(|node| rows.admit_answers_only_of(get, node));
+                            Some(owed)
+                        });
+                        if let Some(owed) = owed {
+                            // The key as the session may send it, as a link is sent it (`GetSend::abi`).
+                            let literal = WireKey::literal();
+                            let sent = sent_wire(tables(&core.app), wire).unwrap_or(&literal);
+                            let to = group
+                                .zip(place.as_mut().and_then(|place| place.tx()))
+                                .filter(|_| owed);
+                            // Asked in this frame: one more lies under the group's send.
+                            let made = if let Some((group, tx)) = to {
+                                let ask = || match request {
+                                    Some(request) => group.ask(
+                                        (tx, room),
+                                        wz_session_core::wire_id::RequestNames::on_group(
+                                            self.zid.as_slice(),
+                                        )
+                                        .turned(request_of(get)),
+                                        keyexpr,
+                                        sent,
+                                        request,
+                                        #[cfg(feature = "transport-shm")]
+                                        shm,
                                     ),
                                     #[cfg(feature = "liveliness-get")]
-                                    None => group.token_finals(),
+                                    None => {
+                                        group.ask_tokens((tx, room), send.rid.get(), keyexpr, sent)
+                                    }
                                     #[cfg(not(feature = "liveliness-get"))]
-                                    None => 0,
-                                });
-                                if finals == 0 {
-                                    return None;
+                                    None => group::GroupAsked::Unwritten,
+                                };
+                                #[cfg(all(wz_send_waits, not(wz_one_link)))]
+                                let asked = tx.named(sender, ask);
+                                #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
+                                let asked = ask();
+                                #[cfg(all(wz_send_waits, not(wz_one_link)))]
+                                if asked == group::GroupAsked::NoRoom && room == RoomAsk::Tries {
+                                    if over {
+                                        tx.asks_no_more(sender);
+                                    } else {
+                                        again = true;
+                                        if asking.is_none() {
+                                            let qos = request.map(|request| request.qos);
+                                            asking = Some(tx.asked_wait(qos, self.due.now_us()));
+                                        }
+                                    }
                                 }
-                                let rows = tables_mut(&mut core.app);
-                                // Refused of a get cancelled, or past its deadline, since its first hold, which
-                                // the settle below tells.
-                                let members = group.iter().flat_map(|group| group.members());
-                                let owed = rows.owe_members(
-                                    get,
-                                    at,
-                                    finals,
-                                    members.filter_map(|(row, _)| group::member_tag(row)),
+                                asked
+                            } else {
+                                group::GroupAsked::Unwritten
+                            };
+                            // The issue ends by the get's deadline while it waits for a group too.
+                            #[cfg(all(wz_send_waits, not(wz_one_link)))]
+                            if let Some(wait) = asking.as_mut().filter(|_| again) {
+                                send.take_deadline(tables_mut(&mut core.app), get);
+                                wait.until_us = send.until_us.get();
+                            }
+                            // A group whose leg was owed is reported with its write.
+                            #[cfg(feature = "link-report")]
+                            let told = reported.as_ref().filter(|_| owed);
+                            #[cfg(all(feature = "link-report", wz_send_waits, not(wz_one_link)))]
+                            let told = told.filter(|_| !again);
+                            #[cfg(feature = "link-report")]
+                            if let Some(reported) = told {
+                                let outcome = match made {
+                                    group::GroupAsked::Written => link_report::LinkOutcome::Sent,
+                                    #[cfg(feature = "access-acl-multicast")]
+                                    group::GroupAsked::Denied => link_report::LinkOutcome::Refused(
+                                        link_report::LinkRefusal::Gate,
+                                    ),
+                                    _ => link_report::LinkOutcome::Dropped,
+                                };
+                                reported.note_group_of(
+                                    link_sets::group_at(at),
+                                    group.map(|group| group as &dyn link_report::MemberIds),
+                                    outcome,
                                 );
-                                if !owed {
-                                    // A group the get's row has no count for: asked nothing, told why when no
-                                    // other leg goes out.
-                                    unsent = Some(Declined::GroupsPastBound);
+                            }
+                            if made == group::GroupAsked::Written {
+                                issued = issued.saturating_add(1);
+                            } else if owed {
+                                // A get the rules keep from the group is told of no peer left out, as one
+                                // a link's gate refused is not.
+                                #[cfg(all(wz_send_waits, not(wz_one_link)))]
+                                let full = made == group::GroupAsked::NoRoom && !again;
+                                #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
+                                let full = made == group::GroupAsked::NoRoom;
+                                if full {
+                                    // Refused where no other leg goes out, as one no link took by its
+                                    // own deadline or within its wait is.
+                                    unsent = Some(unsent_refusal(None));
+                                }
+                                if full || made == group::GroupAsked::Unwritten {
                                     send.cut_by(left_out);
                                 }
-                                // Narrowed to its node's answers before the query is written, so no other
-                                // member's reply or Final is taken, unless it takes every member's.
-                                #[cfg(feature = "get-to-peer")]
-                                let owed = owed
-                                    && only
-                                        .is_none_or(|node| rows.admit_answers_only_of(get, node));
-                                Some(owed)
-                            });
-                            if let Some(owed) = owed {
-                                // The key as the session may send it, as a link is sent it (`GetSend::abi`).
-                                let literal = WireKey::literal();
-                                let sent = sent_wire(tables(&core.app), wire).unwrap_or(&literal);
-                                let to = group
-                                    .zip(place.as_mut().and_then(|place| place.tx()))
-                                    .filter(|_| owed);
-                                // Asked in this frame: one more lies under the group's send.
-                                let made = if let Some((group, tx)) = to {
-                                    let ask = || match request {
-                                        Some(request) => group.ask(
-                                            (tx, room),
-                                            wz_session_core::wire_id::RequestNames::on_group(
-                                                self.zid.as_slice(),
-                                            )
-                                            .turned(request_of(get)),
-                                            keyexpr,
-                                            sent,
-                                            request,
-                                            #[cfg(feature = "transport-shm")]
-                                            shm,
-                                        ),
-                                        #[cfg(feature = "liveliness-get")]
-                                        None => group.ask_tokens(
-                                            (tx, room),
-                                            send.rid.get(),
-                                            keyexpr,
-                                            sent,
-                                        ),
-                                        #[cfg(not(feature = "liveliness-get"))]
-                                        None => group::GroupAsked::Unwritten,
-                                    };
-                                    #[cfg(all(wz_send_waits, not(wz_one_link)))]
-                                    let asked = tx.named(sender, ask);
-                                    #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
-                                    let asked = ask();
-                                    #[cfg(all(wz_send_waits, not(wz_one_link)))]
-                                    if asked == group::GroupAsked::NoRoom && room == RoomAsk::Tries
-                                    {
-                                        if over {
-                                            tx.asks_no_more(sender);
-                                        } else {
-                                            again = true;
-                                            if asking.is_none() {
-                                                let qos = request.map(|request| request.qos);
-                                                asking =
-                                                    Some(tx.asked_wait(qos, self.due.now_us()));
-                                            }
-                                        }
-                                    }
-                                    asked
-                                } else {
-                                    group::GroupAsked::Unwritten
-                                };
-                                // The issue ends by the get's deadline while it waits for a group too.
-                                #[cfg(all(wz_send_waits, not(wz_one_link)))]
-                                if let Some(wait) = asking.as_mut().filter(|_| again) {
-                                    send.take_deadline(tables_mut(&mut core.app), get);
-                                    wait.until_us = send.until_us.get();
-                                }
-                                // A group whose leg was owed is reported with its write.
-                                #[cfg(feature = "link-report")]
-                                let told = reported.as_ref().filter(|_| owed);
-                                #[cfg(all(
-                                    feature = "link-report",
-                                    wz_send_waits,
-                                    not(wz_one_link)
-                                ))]
-                                let told = told.filter(|_| !again);
-                                #[cfg(feature = "link-report")]
-                                if let Some(reported) = told {
-                                    let outcome = match made {
-                                        group::GroupAsked::Written => {
-                                            link_report::LinkOutcome::Sent
-                                        }
-                                        #[cfg(feature = "access-acl-multicast")]
-                                        group::GroupAsked::Denied => {
-                                            link_report::LinkOutcome::Refused(
-                                                link_report::LinkRefusal::Gate,
-                                            )
-                                        }
-                                        _ => link_report::LinkOutcome::Dropped,
-                                    };
-                                    reported.note_group_of(
-                                        link_sets::group_at(at),
-                                        group.map(|group| group as &dyn link_report::MemberIds),
-                                        outcome,
-                                    );
-                                }
-                                if made == group::GroupAsked::Written {
-                                    issued = issued.saturating_add(1);
-                                } else if owed {
-                                    // A get the rules keep from the group is told of no peer left out, as one
-                                    // a link's gate refused is not.
-                                    #[cfg(all(wz_send_waits, not(wz_one_link)))]
-                                    let full = made == group::GroupAsked::NoRoom && !again;
-                                    #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
-                                    let full = made == group::GroupAsked::NoRoom;
-                                    if full {
-                                        // Refused where no other leg goes out, as one no link took by its
-                                        // own deadline or within its wait is.
-                                        unsent = Some(unsent_refusal(None));
-                                    }
-                                    if full || made == group::GroupAsked::Unwritten {
-                                        send.cut_by(left_out);
-                                    }
-                                    // Nothing was queued: the leg goes back with the hold's others, and with it
-                                    // its members' count on the get's row. One that waits for the group's room
-                                    // is owed anew as it is asked again.
-                                    let _ = back.insert(at);
-                                }
+                                // Nothing was queued: the leg goes back with the hold's others, and with it
+                                // its members' count on the get's row. One that waits for the group's room
+                                // is owed anew as it is asked again.
+                                let _ = back.insert(at);
+                            }
+                        }
+                        #[cfg(all(wz_send_waits, not(wz_one_link)))]
+                        let goes_on = !again;
+                        #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
+                        let goes_on = true;
+                        if goes_on {
+                            #[cfg(feature = "multicast-beside-unicast")]
+                            {
+                                row = rows.next();
+                            }
+                            #[cfg(not(feature = "multicast-beside-unicast"))]
+                            {
+                                row = None;
                             }
                             #[cfg(all(wz_send_waits, not(wz_one_link)))]
-                            let goes_on = !again;
-                            #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
-                            let goes_on = true;
-                            if goes_on {
-                                #[cfg(feature = "multicast-beside-unicast")]
-                                {
-                                    row = rows.next();
-                                }
-                                #[cfg(not(feature = "multicast-beside-unicast"))]
-                                {
-                                    row = None;
-                                }
-                                #[cfg(all(wz_send_waits, not(wz_one_link)))]
-                                if asking.take().is_some() && room == RoomAsk::Spent {
-                                    room = RoomAsk::Tries;
-                                }
+                            if asking.take().is_some() && room == RoomAsk::Spent {
+                                room = RoomAsk::Tries;
                             }
                         }
-                        #[cfg(feature = "group")]
-                        {
-                            unsettled = row.is_some();
+                    }
+                    #[cfg(feature = "group")]
+                    {
+                        unsettled = row.is_some();
+                    }
+                    // Every group was asked: a snapshot one took is answered by the tables next, with
+                    // nothing held, and settled in a round after that; one none took is refused in this
+                    // hold with what they were to answer.
+                    #[cfg(all(feature = "liveliness-get", feature = "group"))]
+                    let answers_later = !unsettled && !later.is_empty() && issued > 0;
+                    #[cfg(all(feature = "liveliness-get", feature = "group"))]
+                    if answers_later {
+                        unsettled = true;
+                    } else if !unsettled {
+                        back.insert_all(later.words());
+                    }
+                    #[cfg(not(feature = "group"))]
+                    {
+                        unsettled = false;
+                    }
+                    // The last round: every leg was asked, so the issue's own leg goes too, where the first
+                    // hold owed it. The end is read in every round, and only the last can end it, the
+                    // issue's own leg standing until then. One that owes nothing ends here, refused in this
+                    // hold when the call will answer an error.
+                    #[cfg(any(feature = "group", wz_issue_waits))]
+                    let holds = false;
+                    #[cfg(feature = "group")]
+                    let holds = holds || asks_groups;
+                    #[cfg(wz_issue_waits)]
+                    let holds = holds || send.holds.get();
+                    #[cfg(any(feature = "group", wz_issue_waits))]
+                    if holds && !unsettled {
+                        let _ = back.insert(registry::ISSUE_PLACE);
+                    }
+                    let stands = in_its_own_frame(|| {
+                        let refused = refuses(&get_outcome(issued, unsent));
+                        // A get no link took asks none of the session's own queryables, as zenoh-pico asks
+                        // them only once its send succeeded (`vendor/zenoh-pico/src/net/primitives.c` @
+                        // `if (ret == _Z_RES_OK && allow_local) {`): their leg goes back in the hold that
+                        // refuses the get, with the plane's row of their Final.
+                        #[cfg(feature = "local-queryable")]
+                        if refused && !unsettled && own.take().is_some() {
+                            let _ = back.insert(registry::LOCAL_PLACE);
                         }
-                        // Every group was asked: a snapshot one took is answered by the tables next, with
-                        // nothing held, and settled in a round after that; one none took is refused in this
-                        // hold with what they were to answer.
-                        #[cfg(all(feature = "liveliness-get", feature = "group"))]
-                        let answers_later = !unsettled && !later.is_empty() && issued > 0;
-                        #[cfg(all(feature = "liveliness-get", feature = "group"))]
-                        if answers_later {
-                            unsettled = true;
-                        } else if !unsettled {
+                        // Cut short of a peer that was not asked, read once every one was tried: the node of a
+                        // get that fell back to a group was asked there, whatever its link made of the request.
+                        let cut = send.cut.get().filter(|_| !unsettled);
+                        #[cfg(feature = "group")]
+                        let cut = cut.filter(|_| issued == 0 || reach.fallback_node().is_none());
+                        let stands = self.settle_issue(core, begun, &back, cut, ended, refused);
+                        #[cfg(all(wz_counts_refused, wz_request_waits))]
+                        if !(stands && unsettled) && !full.is_empty() {
+                            let drops = query.is_some_and(|query| self.drops_request(query));
+                            self.count_full_legs(core, &full, drops || !(stands && refused));
+                        }
+                        // The wait is over and the get stands: told from here by the sweep, at once where its
+                        // deadline passed meanwhile.
+                        #[cfg(wz_request_waits)]
+                        if stands && !unsettled && send.until_us.get() != u64::MAX {
+                            let until_us = send.until_us.get();
+                            if tables_mut(&mut core.app).give_deadline(get, until_us) {
+                                core.engine.ledger.owe_leg_due(until_us);
+                            }
+                        }
+                        stands
+                    });
+                    drop(guard);
+                    #[cfg(wz_asks_again)]
+                    if !waited.is_empty() {
+                        self.wait_for_unasked(&waited);
+                    }
+                    // Cancelled, past its deadline or short of its links since its first hold: handed out
+                    // by the hold that ended it, its callback told how, so the call answers no refusal of
+                    // its own, and no group is asked.
+                    if !stands {
+                        break 'legs Ok(issued);
+                    }
+                    #[cfg(all(feature = "liveliness-get", feature = "group"))]
+                    if answers_later {
+                        #[cfg(wz_own_snapshot)]
+                        if answers_itself {
+                            issued = issued.saturating_add(1);
+                        }
+                        let left = self.hand_known_tokens((send.rid.get(), get), &later);
+                        given_back = later.less(&left);
+                        later = registry::LinkLegs::NONE;
+                    }
+                }
+                // The rows of a session a link's end closed stand until the program's close: what the issue
+                // still owes the get goes back there, and the get ends refused where the call answers the
+                // close, so its callback says nothing more, or cut short of its peers.
+                if closed {
+                    break 'legs in_its_own_frame(|| {
+                        let held = self.unreleased();
+                        let answer = issued_so_far(issued, held.is_some(), send.passes_ended.get());
+                        if let Some(mut guard) = held {
+                            #[cfg(any(
+                                feature = "group",
+                                feature = "local-queryable",
+                                wz_issue_waits
+                            ))]
+                            let mut back = given_back;
+                            #[cfg(not(any(
+                                feature = "group",
+                                feature = "local-queryable",
+                                wz_issue_waits
+                            )))]
+                            let back = given_back;
+                            #[cfg(all(feature = "liveliness-get", feature = "group"))]
                             back.insert_all(later.words());
-                        }
-                        #[cfg(not(feature = "group"))]
-                        {
-                            unsettled = false;
-                        }
-                        // The last round: every leg was asked, so the issue's own leg goes too, where the first
-                        // hold owed it. The end is read in every round, and only the last can end it, the
-                        // issue's own leg standing until then. One that owes nothing ends here, refused in this
-                        // hold when the call will answer an error.
-                        #[cfg(any(feature = "group", wz_issue_waits))]
-                        let holds = false;
-                        #[cfg(feature = "group")]
-                        let holds = holds || asks_groups;
-                        #[cfg(wz_issue_waits)]
-                        let holds = holds || send.holds.get();
-                        #[cfg(any(feature = "group", wz_issue_waits))]
-                        if holds && !unsettled {
+                            #[cfg(any(feature = "group", wz_issue_waits))]
                             let _ = back.insert(registry::ISSUE_PLACE);
-                        }
-                        let stands = in_its_own_frame(|| {
-                            let refused = refuses(&get_outcome(issued, unsent));
-                            // A get no link took asks none of the session's own queryables, as zenoh-pico asks
-                            // them only once its send succeeded (`vendor/zenoh-pico/src/net/primitives.c` @
-                            // `if (ret == _Z_RES_OK && allow_local) {`): their leg goes back in the hold that
-                            // refuses the get, with the plane's row of their Final.
                             #[cfg(feature = "local-queryable")]
-                            if refused && !unsettled && own.take().is_some() {
-                                let _ = back.insert(registry::LOCAL_PLACE);
+                            let _ = back.insert(registry::LOCAL_PLACE);
+                            let cut = send.cut.get().or(Some(GetFate::Lost));
+                            let refused = refuses(&answer);
+                            if !self.settle_issue(&mut guard.0, begun, &back, cut, ended, refused) {
+                                return Ok(issued);
                             }
-                            // Cut short of a peer that was not asked, read once every one was tried: the node of a
-                            // get that fell back to a group was asked there, whatever its link made of the request.
-                            let cut = send.cut.get().filter(|_| !unsettled);
-                            #[cfg(feature = "group")]
-                            let cut =
-                                cut.filter(|_| issued == 0 || reach.fallback_node().is_none());
-                            let stands = self.settle_issue(core, begun, &back, cut, ended, refused);
-                            #[cfg(all(wz_counts_refused, wz_request_waits))]
-                            if !(stands && unsettled) && !full.is_empty() {
-                                let drops = query.is_some_and(|query| self.drops_request(query));
-                                self.count_full_legs(core, &full, drops || !(stands && refused));
-                            }
-                            // The wait is over and the get stands: told from here by the sweep, at once where its
-                            // deadline passed meanwhile.
-                            #[cfg(wz_request_waits)]
-                            if stands && !unsettled && send.until_us.get() != u64::MAX {
-                                let until_us = send.until_us.get();
-                                if tables_mut(&mut core.app).give_deadline(get, until_us) {
-                                    core.engine.ledger.owe_leg_due(until_us);
-                                }
-                            }
-                            stands
-                        });
-                        drop(guard);
-                        #[cfg(wz_asks_again)]
-                        if !waited.is_empty() {
-                            self.wait_for_unasked(&waited);
                         }
-                        // Cancelled, past its deadline or short of its links since its first hold: handed out
-                        // by the hold that ended it, its callback told how, so the call answers no refusal of
-                        // its own, and no group is asked.
-                        if !stands {
-                            return Some(Ok(issued));
-                        }
-                        #[cfg(all(feature = "liveliness-get", feature = "group"))]
-                        if answers_later {
-                            #[cfg(wz_own_snapshot)]
-                            if answers_itself {
-                                issued = issued.saturating_add(1);
-                            }
-                            let left = self.hand_known_tokens((send.rid.get(), get), &later);
-                            given_back = later.less(&left);
-                            later = registry::LinkLegs::NONE;
-                        }
-                    }
-                    // The rows of a session a link's end closed stand until the program's close: what the issue
-                    // still owes the get goes back there, and the get ends refused where the call answers the
-                    // close, so its callback says nothing more, or cut short of its peers.
-                    if closed {
-                        return in_its_own_frame(|| {
-                            let held = self.unreleased();
-                            let answer =
-                                issued_so_far(issued, held.is_some(), send.passes_ended.get());
-                            if let Some(mut guard) = held {
-                                #[cfg(any(
-                                    feature = "group",
-                                    feature = "local-queryable",
-                                    wz_issue_waits
-                                ))]
-                                let mut back = given_back;
-                                #[cfg(not(any(
-                                    feature = "group",
-                                    feature = "local-queryable",
-                                    wz_issue_waits
-                                )))]
-                                let back = given_back;
-                                #[cfg(all(feature = "liveliness-get", feature = "group"))]
-                                back.insert_all(later.words());
-                                #[cfg(any(feature = "group", wz_issue_waits))]
-                                let _ = back.insert(registry::ISSUE_PLACE);
-                                #[cfg(feature = "local-queryable")]
-                                let _ = back.insert(registry::LOCAL_PLACE);
-                                let cut = send.cut.get().or(Some(GetFate::Lost));
-                                let refused = refuses(&answer);
-                                if !self.settle_issue(
-                                    &mut guard.0,
-                                    begun,
-                                    &back,
-                                    cut,
-                                    ended,
-                                    refused,
-                                ) {
-                                    return Some(Ok(issued));
-                                }
-                            }
-                            Some(answer)
-                        });
-                    }
-                    None
-                });
-                if let Some(answer) = settled {
-                    break 'legs answer;
+                        answer
+                    });
                 }
             }
             #[cfg(test)]
