@@ -35,7 +35,7 @@ the engine, which is the state this ends.
 | `sample_judge` | moved into the engine's own place for it, read with no lock held |
 | `namespace` | moved into the session's keys, no longer copied |
 | `node_clock`, `clock_moves` | the node's clock, and the watch the engine is woken from |
-| `process_rows` | the links' bounds on interfaces; a build with access rules on groups keeps those two bounds alone |
+| `interfaces` | the links' bounds on interfaces, two numbers of what the process's runtime lends; a build with access rules on groups keeps them |
 | `compression`, `max_links`, `scout_answer` | the handshake's offer, the multilink key, the scout answerer's socket |
 
 ## 3. What stays as it was

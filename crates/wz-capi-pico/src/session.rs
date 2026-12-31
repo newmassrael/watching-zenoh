@@ -7760,6 +7760,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     // The process's snapshot, which `zext_runtime_limits_apply_document` states before the first
     // machine and this open takes.
     let process_rows = purpose.process_rows();
+    let interfaces = wz_session_core::link::InterfaceBounds::of(&process_rows);
     #[cfg(any(feature = "advanced", feature = "clock-source"))]
     let node_clock = coop_node_clock_ask(policy, &process_rows);
     #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
@@ -7806,7 +7807,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         clock_moves: None,
         // The clock pico's session stamps with, whatever its role, in the engine's place.
         node_clock,
-        process_rows,
+        interfaces,
         // zenoh-pico has no namespace.
         namespace: None,
         // zenoh-pico compresses no batch.
@@ -8764,6 +8765,8 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
         );
         material_refused(refused.is_out_of_memory(), refused)
     })?;
+    #[cfg(feature = "transport-link-quic")]
+    let quic = alloc::boxed::Box::new(quic);
     // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
     // links the config chose, or over both, whose cells hold a link of either.
     #[cfg(feature = "app-transport")]
@@ -9173,8 +9176,10 @@ struct LinkSources<'a> {
     ))]
     tls: &'a wz_platform::tls_material::SessionTls,
     /// The TLS the `quic/` links run under.
+    // Behind a pointer: rustls' configs of the two roles are longer than all else the parts hold, which
+    // lie in the open's room (`OpenRoom::MOST`).
     #[cfg(feature = "transport-link-quic")]
-    quic: wz_capi_coop::quic::QuicTls,
+    quic: alloc::boxed::Box<wz_capi_coop::quic::QuicTls>,
     /// The session's policies, under which its `tcp/` sockets are kept alive and its groups are
     /// joined.
     policy: &'a SessionPolicy,
@@ -9546,7 +9551,7 @@ fn session_links(
             #[cfg(feature = "transport-link-ws")]
             accept_pending,
             #[cfg(feature = "transport-link-quic")]
-            quic,
+            *quic,
         );
     };
     #[cfg(not(feature = "app-transport"))]
