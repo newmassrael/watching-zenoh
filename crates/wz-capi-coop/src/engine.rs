@@ -10072,6 +10072,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.make_owed_calls();
     }
 
+    fn take_back_calls(&self) {
+        self.take_back_owed();
+    }
+
     fn now_us(&self) -> u64 {
         self.owners_now_us()
     }
@@ -10079,26 +10083,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(test, feature = "callback-waits", wz_replies_wait))]
     fn shared_buffers(&self) -> Option<usize> {
         self.shared_receive_buffers()
-    }
-
-    #[cfg(wz_reads_on)]
-    fn read_on(&self, next: direct::RowReads<'_>) {
-        self.read_owned_on(next);
-    }
-
-    #[cfg(wz_holds_reads)]
-    fn hold_read(&self, of: direct::ReadIn) -> bool {
-        Session::hold_read(self, of)
-    }
-
-    #[cfg(wz_holds_reads)]
-    fn let_go_read(&self, of: direct::ReadIn) {
-        Session::let_go_read(self, of);
-    }
-
-    #[cfg(all(wz_reads_on, wz_behind_waiters))]
-    fn ring(&self) {
-        self.rooms.ring();
     }
 
     fn own_pass(
@@ -10113,8 +10097,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Session::own_pass(self, member, run, base, mine, came, set)
     }
 
-    fn hand(&self, at: usize, from: usize, to: usize, run: usize) -> bool {
-        self.hand_owned(at, from, to, run)
+    fn release(
+        &self,
+        at: usize,
+        owner: owners::RowOwner,
+        set: &wz_runtime_coop::session_drive::AnySet,
+    ) -> bool {
+        self.release_owned(at, owner, set)
     }
 
     fn held_link(&self, at: usize, link: u16) -> owners::LinkInSet {
@@ -10138,8 +10127,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// `ZENOH_RUNTIME` variable names, as upstream's names its receive runtime's for the process
 /// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`); `None` leaves it to
 /// the variable's count and else to two, whatever the host's CPUs. The owners are the
-/// process's, shared by every session (`owners`), so the count is the process's and not a
-/// session's; owners made already past a narrower count are given no face more, and a wider count
+/// process's, each serving one session at a time (`owners`), so the count is the process's and not a
+/// session's, and of more sessions than it the rest are read by their seats alone; owners made already past a narrower count are given no face more, and a wider count
 /// makes its owners at the next start of a session's read. The first start that gives faces to
 /// the owners lays the pool for the count then, kept for the process, as upstream's runtime pool
 /// is made at its first use; so a count past the owners the build holds
@@ -10248,9 +10237,9 @@ pub fn read_team_width() -> usize {
 /// Mark the calling thread, about to wait in a callback for what another thread brings, so what
 /// its other faces read is read by another while it waits (`callback-waits`): what a receive that
 /// blocks inside a callback asks before it waits. Where the faces go to the pool's owners
-/// (`owners`) and the callback runs in an owner's turn, the owner's other faces go at once to
-/// another owner; no owner is made for the wait, so the mark is refused where the wait would leave
-/// none to read, or no receive buffer to read into ([`CallbackWaitRefused`]). The pool is the
+/// (`owners`) and the callback runs in an owner's turn, the owner's other faces go back at once to
+/// its session's reader, so the mark is refused only where the wait would leave no receive buffer to
+/// read into ([`CallbackWaitRefused`]). The pool is the
 /// process's, so the thread alone names the owner, whichever session's turn it is in.
 #[cfg(any(test, feature = "callback-waits"))]
 pub fn mark_wait_in_callback() -> CallbackWait {
@@ -10283,12 +10272,6 @@ pub enum CallbackWait {
 #[cfg(any(test, feature = "callback-waits"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallbackWaitRefused {
-    /// It is the last of the process's owners not waiting, which must read what the others wait
-    /// for.
-    Owners {
-        /// The callbacks that may wait at once, whatever their sessions.
-        waits: usize,
-    },
     /// It would hold the last of the receive buffers the links of its session share.
     ReceiveBuffers {
         /// The callbacks of the session that may wait at once.

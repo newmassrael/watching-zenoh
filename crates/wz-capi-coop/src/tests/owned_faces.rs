@@ -7,7 +7,7 @@
 //! them made a call and what ended a wait are the world's and not a host scheduler's. The order of
 //! a seat and an owner on two threads is searched in `tests::listen`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -89,7 +89,9 @@ struct Heard {
 
 impl Heard {
     /// A subscriber of `session`'s.
-    fn by(session: &IpEngine) -> Self {
+    fn by<L: crate::CoopLinks + 'static>(
+        session: &crate::Session<L, super::sim::SetClock>,
+    ) -> Self {
         let heard = Self::default();
         let into = heard.clone();
         session
@@ -335,7 +337,7 @@ fn a_sessions_callback_holds_no_value_of_another_session() {
             wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                    let Some((driver, peer, heard)) = beside.lock().unwrap().take() else {
+                    let Some((driver, peer, heard)) = beside.lock().take() else {
                         return;
                     };
                     let on_seat = seat_turns();
@@ -345,17 +347,15 @@ fn a_sessions_callback_holds_no_value_of_another_session() {
                         let _ = driver();
                         counts.push(heard.count());
                     }
-                    *found.lock().unwrap() = Some((on_seat, counts));
+                    *found.lock() = Some((on_seat, counts));
                 }),
             ),
         )
         .expect("the session declares the subscriber");
         sim.turns_to_rest();
         put(&near, KEY, b"slow");
-        sim.turns_until("the callback to return", || {
-            inside.lock().unwrap().is_some()
-        });
-        let (on_seat, counts) = inside.lock().unwrap().take().expect("the callback ran");
+        sim.turns_until("the callback to return", || inside.lock().is_some());
+        let (on_seat, counts) = inside.lock().take().expect("the callback ran");
         assert!(
             !on_seat,
             "CONTROL: the callback is an owner's, seed {seed:#x}"
@@ -366,18 +366,130 @@ fn a_sessions_callback_holds_no_value_of_another_session() {
             "each value heard while the other session's callback stands, seed {seed:#x}"
         );
         let sent: Vec<Vec<u8>> = (0..PUTS).map(|number| vec![number]).collect();
-        assert_eq!(*heard.samples.lock().unwrap(), sent, "seed {seed:#x}");
+        assert_eq!(*heard.samples.lock(), sent, "seed {seed:#x}");
     });
 }
 
+/// So with a value of the other session's group: a member that joined one hears it by its own read while the
+/// first session's callback stands. The CONTROLS are that its group is an owner's to read where the pool has one
+/// free, that the first session's callback ran on the owner, and that the member's peer is known to
+/// it. Turned red as the test above is. Run under each seed of `SEEDS`.
+#[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+#[test]
+fn a_sessions_callback_holds_no_value_of_another_sessions_group() {
+    use super::world_group::open_member_under;
+    use wz_capi_port::PeerLists;
+
+    const PUTS: u8 = 3;
+    each_seed(|seed| {
+        // Two owners wide the pool has one for the member's group, one wide none.
+        for width in [2, 1] {
+            let sim = Sim::new(seed);
+            let (slow, slow_at) = listening_team(&sim, width, ConcurrentReads::On);
+            let near = world_client(&sim, &slow_at, 3, 0xd3);
+            sim.turns_until("CONTROL: the slow session's face owned", || {
+                owned(&slow) == 1
+            });
+            let member = |last, id, reads| {
+                let tune = |config: &mut crate::tests::Stated| {
+                    config.idle_wait_ms = BOUND_MS;
+                    config.lease_ms = 4 * u64::from(BOUND_MS);
+                };
+                let select = |policy: &mut SessionPolicy| {
+                    policy
+                        .select_concurrent_reads(reads)
+                        .expect("a build carrying concurrent-reads admits either");
+                };
+                open_member_under(&sim, super::listen::host(last), id, tune, select)
+            };
+            let other = member(8, 0xa8, ConcurrentReads::On);
+            let peer = member(9, 0xa9, ConcurrentReads::Off);
+            other.use_pool(slow.pool());
+            let run = other
+                .arm_driven_team()
+                .expect("a session with no read task arms a driven read");
+            let engine = other.clone();
+            let driver: Rc<dyn Fn()> = Rc::new(move || {
+                let _ = engine.driven_turn(run, u32::MAX, &mut Vec::new());
+            });
+            // Turns of the read alone, which gives what it has to an owner where one is free.
+            for _ in 0..4 {
+                driver();
+            }
+            assert_eq!(
+                other.takes.faces_owned.load(Ordering::SeqCst),
+                width - 1,
+                "CONTROL: an owner for its group where one is free, seed {seed:#x}"
+            );
+            if width == 2 {
+                // Its owners go with the team, and give the group back.
+                drop(slow);
+                other.end_driven_reader(run);
+                SessionDrive::close(&*peer);
+                SessionDrive::close(&*other);
+                continue;
+            }
+            let _turned = sim.beside_stepping(&other, driver.clone());
+            let _spoken = sim.beside(&peer);
+            sim.turns_until("CONTROL: the members know each other", || {
+                !other.group_member_zids().is_empty() && !peer.group_member_zids().is_empty()
+            });
+            let heard = Heard::by(&other);
+            let inside = Arc::new(Mutex::new(None));
+            let turns: Box<dyn Fn()> = Box::new(move || driver());
+            let beside = Mutex::new(Some(OfTheWorld((turns, peer.clone(), heard.clone()))));
+            let found = inside.clone();
+            slow.declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        let Some(OfTheWorld((turn, peer, heard))) = beside.lock().take() else {
+                            return;
+                        };
+                        let on_seat = seat_turns();
+                        let counts = [0; PUTS as usize].map(|_| {
+                            put(&peer, KEY, &[heard.count() as u8]);
+                            turn();
+                            heard.count()
+                        });
+                        *found.lock() = Some((on_seat, counts));
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+            sim.turns_to_rest();
+            put(&near, KEY, b"slow");
+            sim.turns_until("the callback to return", || inside.lock().is_some());
+            let (on_seat, counts) = inside.lock().take().expect("the callback ran");
+            assert!(!on_seat, "CONTROL: an owner's, seed {seed:#x}");
+            assert_eq!(counts, [1, 2, 3], "seed {seed:#x}");
+            let sent: Vec<Vec<u8>> = (0..PUTS).map(|number| vec![number]).collect();
+            assert_eq!(*heard.samples.lock(), sent, "seed {seed:#x}");
+            other.end_driven_reader(run);
+            SessionDrive::close(&*peer);
+            SessionDrive::close(&*other);
+        }
+    });
+}
+
+/// What the world's own thread alone holds, moved into a callback the world runs on that thread.
+#[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+struct OfTheWorld<T>(T);
+// SAFETY: the world turns every thread of its on the test's own.
+#[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+unsafe impl<T> Send for OfTheWorld<T> {}
+
 /// Replies made in a callback on an owner, past what its link and the session hold, wait for the link's
 /// room, in a pool two owners wide and in one the callback's own thread is all of: each is told sent.
-/// What the session's other peer puts meanwhile is taken off its link inside the wait, and handed to the
-/// program where another owner reads, or once the callback returned: in the order it was put, and by the
-/// one owner never inside the callback. The CONTROLS are that both faces are owned, that a wait was
+/// The waiting owner's other face is its session's seat's meanwhile, a thread that may read it, and what
+/// the session's other peer puts meanwhile is handed to the program once, in the order it was put.
+/// The CONTROLS are that both faces are owned, that a wait was
 /// made, and that the puts lay on the other link as it was. Turned red by a reply refused at once in the
-/// last owner left (`OwnerPool::mark_here`), by a wait there that leaves the other link unread
-/// (`Session::read_on`), or by one that hands over what it reads.
+/// last owner left (`OwnerPool::mark_here`), or by a wait that keeps the other face of its owner
+/// (`OwnerPool::shed`).
 #[cfg(wz_reads_on)]
 #[test]
 fn a_reply_waits_in_an_owners_callback_and_leaves_no_link_unread() {
@@ -389,9 +501,9 @@ fn a_reply_waits_in_an_owners_callback_and_leaves_no_link_unread() {
     const LONG: usize = 3_500;
     const ASKED: &str = "demo/asked/x";
     const PUTS: u8 = 3;
-    /// What the wait found: the puts' bytes as they were made, and as the next look for room began, and
-    /// the values the program heard by then.
-    type Found = Rc<Cell<Option<(usize, usize, usize)>>>;
+    /// What the wait found: the puts' bytes as they were made, and the faces the owners own as the next
+    /// look for room began.
+    type Found = Rc<Cell<Option<(usize, usize)>>>;
     for width in [1, 2] {
         each_seed(|seed| {
             let of = format!("{width} wide, seed {seed:#x}");
@@ -402,14 +514,12 @@ fn a_reply_waits_in_an_owners_callback_and_leaves_no_link_unread() {
             sim.turns_until("CONTROL: both faces owned", || owned(&listener) == 2);
             let heard = Heard::by(&listener);
             let told: Arc<Mutex<Vec<bool>>> = Arc::default();
-            let before: Arc<AtomicUsize> = Arc::default();
-            let (into, at_end, values) = (told.clone(), before.clone(), heard.clone());
+            let into = told.clone();
             declare(&listener.engine_hold(), ASKED, move |engine, query, row| {
                 for _ in 0..REPLIES {
                     let went = reply_own(engine, query, row, &[0x5a; LONG]).is_ok();
                     into.lock().push(went);
                 }
-                at_end.store(values.count(), Ordering::SeqCst);
             });
             sim.turns_to_rest();
             let at = endpoint
@@ -423,14 +533,15 @@ fn a_reply_waits_in_an_owners_callback_and_leaves_no_link_unread() {
             let (near_end, far_end) = (end_of(3), end_of(4));
             sim.withhold_room(near_end);
             let found = Found::default();
-            let (finds, puts, values) = (found.clone(), far.holder().clone(), heard.clone());
+            let (finds, puts, session) =
+                (found.clone(), far.holder().clone(), listener.engine_hold());
             sim.beside_withheld_room(move || {
                 for number in 0..PUTS {
                     put(&puts, KEY, &[number]);
                 }
                 let lay = unread_from(far_end);
                 beside_the_next_withheld_room(move || {
-                    finds.set(Some((lay, unread_from(far_end), values.count())));
+                    finds.set(Some((lay, owned(&session))));
                     room_again(near_end);
                 });
             });
@@ -444,12 +555,10 @@ fn a_reply_waits_in_an_owners_callback_and_leaves_no_link_unread() {
             assert!(waited_us < 1_000_000, "{waited_us} us, {of}");
             let went = told.lock().iter().filter(|went| **went).count();
             assert_eq!(went, REPLIES, "{of}");
-            let (lay, left, inside) = found.get().expect("CONTROL: a wait was made");
+            let (lay, owns) = found.get().expect("CONTROL: a wait was made");
             assert!(lay > 0, "CONTROL: the puts lay on the other link, {of}");
-            if width == 1 {
-                assert_eq!((left, inside), (0, 0), "read, and handed to nobody, {of}");
-                assert_eq!(before.load(Ordering::SeqCst), 0, "{of}");
-            }
+            // One wide both faces were the waiting owner's; two wide each owner had one.
+            assert_eq!(owns, width, "{of}");
             sim.give_room(near_end);
             sim.turns_until("the get to end", || leg.lock().unwrap().ended);
             assert_eq!(leg.lock().unwrap().replies.len(), REPLIES, "{of}");
@@ -463,313 +572,101 @@ fn a_reply_waits_in_an_owners_callback_and_leaves_no_link_unread() {
     }
 }
 
-/// The wait of a reply in the callback of the last owner left reads the links of every session of the
-/// pool, not those of its own session alone: what a peer of another session puts meanwhile is taken off
-/// its link inside the wait, and handed over by that session once the callback returned, in the order it
-/// was put. The CONTROLS are that one owner holds the faces of both sessions, that a wait was made, and
-/// that the puts lay on the link as it was. Turned red by a wait that reads its own session's links
-/// alone (`OwnerPool::read_others_on`), whose peer's session stands still for as long as it lasts.
-#[cfg(wz_reads_on)]
+/// Three sessions of a process on two owners: every value is heard once and in the order its peer put it,
+/// through the coming of the second session, which takes the first's other owner while the first's peers
+/// put, of the third, which finds none and is read by its seat, and the end of the second's peer, whose
+/// owner the third is given. The CONTROLS are which sessions have an owner at each of these. Turned red by
+/// a face two threads read at once or none does as its owner is taken (`OwnerPool::spared`,
+/// `OwnerPool::hand_back`), by an owner of two sessions (`OwnerPool::choose`), and by a session left to its
+/// seat for good. Run under each seed of `SEEDS`.
 #[test]
-fn a_reply_waiting_in_the_last_owner_reads_the_other_sessions_links() {
-    use super::get::{ask, remote_get};
-    use super::queryable::{declare, reply_own};
-    use super::sim::{beside_the_next_withheld_room, unread_from};
-    /// More than a link's batches and the session hold of replies this long.
-    const REPLIES: usize = 48;
-    const LONG: usize = 3_500;
-    const ASKED: &str = "demo/asked/x";
-    const PUTS: u8 = 3;
+fn three_sessions_on_two_owners_hear_each_value_once_and_in_order() {
+    /// Turns the coming and the going of a session is given.
+    const TURNS: usize = 256;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (answering, asked_at) = listening_team(&sim, 1, ConcurrentReads::On);
-        let (other, other_at) = world_listener_under(
-            &sim,
-            super::listen::host(8),
-            |config| {
-                config.max_faces = 3;
-                config.idle_wait_ms = BOUND_MS;
-                config.lease_ms = 4 * u64::from(BOUND_MS);
-                config.asks.zid = super::config_zid(0xa8);
-            },
-            |config| reading(config, ConcurrentReads::On),
-        );
-        let other = sim.hand_team_beside(other, &answering);
-        let near = world_client(&sim, &asked_at, 3, 0xd3);
-        let far = world_client(&sim, &other_at, 4, 0xd4);
-        sim.turns_until("CONTROL: both faces owned", || {
-            owned(&answering) == 1 && owned(&other) == 1
-        });
-        let heard = Heard::by(&other);
-        let told: Arc<Mutex<Vec<bool>>> = Arc::default();
-        let into = told.clone();
-        declare(
-            &answering.engine_hold(),
-            ASKED,
-            move |engine, query, row| {
-                for _ in 0..REPLIES {
-                    let went = reply_own(engine, query, row, &[0x5a; LONG]).is_ok();
-                    into.lock().push(went);
-                }
-            },
-        );
-        sim.turns_to_rest();
-        let end_of = |last, endpoint: &str| {
-            let at = endpoint.trim_start_matches("tcp/").parse();
-            sim.dialled_from(super::listen::host(last), at.expect("a tcp endpoint"))
-                .expect("CONTROL: the client dialled the session")
+        let (first, first_at) = listening_team(&sim, 2, ConcurrentReads::On);
+        let another = |last: u8, zid: u8| {
+            let (engine, at) = world_listener_under(
+                &sim,
+                super::listen::host(last),
+                |config| {
+                    config.max_faces = 3;
+                    config.idle_wait_ms = BOUND_MS;
+                    config.lease_ms = 4 * u64::from(BOUND_MS);
+                    config.asks.zid = config_zid(zid);
+                },
+                |config| reading(config, ConcurrentReads::On),
+            );
+            (sim.hand_team_beside(engine, &first), at)
         };
-        let (near_end, far_end) = (end_of(3, &asked_at), end_of(4, &other_at));
-        sim.withhold_room(near_end);
-        let found = Rc::new(Cell::new(None));
-        let (finds, puts, values) = (found.clone(), far.holder().clone(), heard.clone());
-        sim.beside_withheld_room(move || {
-            for number in 0..PUTS {
-                put(&puts, KEY, &[number]);
+        let (second, second_at) = another(8, 0xa8);
+        let (third, third_at) = another(9, 0xa9);
+        let heard = [&first, &second, &third].map(|session| Heard::by(session));
+        let put_by = Cell::new([0_u8; 4]);
+        let puts = |peer: &crate::EngineHold<IpEngine>, id: u8| {
+            let mut numbers = put_by.get();
+            put(peer, KEY, &[id, numbers[usize::from(id)]]);
+            numbers[usize::from(id)] += 1;
+            put_by.set(numbers);
+        };
+        let near = world_client(&sim, &first_at, 3, 0xd3);
+        let far = world_client(&sim, &first_at, 4, 0xd4);
+        sim.turns_until("CONTROL: a face on each owner", || owned(&first) == 2);
+        sim.turns_to_rest();
+        let of_first = || {
+            puts(near.holder(), 0);
+            puts(far.holder(), 1);
+        };
+        of_first();
+        let seconds = world_client(&sim, &second_at, 5, 0xd5);
+        for _ in 0..TURNS {
+            if owned(&second) == 1 && owned(&first) == 2 {
+                break;
             }
-            let lay = unread_from(far_end);
-            beside_the_next_withheld_room(move || {
-                finds.set(Some((lay, unread_from(far_end), values.count())));
-                room_again(near_end);
-            });
-        });
-        let opts =
-            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
-        let (asked, leg) = ask(&*near, ASKED, &opts, None);
-        asked.expect("the near client's get is sent");
-        sim.turns_until("the callback to return", || told.lock().len() == REPLIES);
-        assert!(told.lock().iter().all(|went| *went), "seed {seed:#x}");
-        let (lay, left, inside) = found.get().expect("CONTROL: a wait was made");
-        assert!(lay > 0, "CONTROL: the puts lay on the link, seed {seed:#x}");
+            of_first();
+            sim.turn();
+        }
         assert_eq!(
-            (left, inside),
-            (0, 0),
-            "read, handed to nobody, seed {seed:#x}"
+            [owned(&first), owned(&second)],
+            [2, 1],
+            "CONTROL: an owner each, seed {seed:#x}"
         );
-        sim.give_room(near_end);
-        sim.turns_until("the get to end", || leg.lock().unwrap().ended);
-        sim.turns_until("every put to be heard", || {
-            heard.count() == usize::from(PUTS)
-        });
-        let sent: Vec<Vec<u8>> = (0..PUTS).map(|number| vec![number]).collect();
-        assert_eq!(*heard.samples.lock(), sent, "seed {seed:#x}");
-    });
-}
-
-/// The socket of another session of the pool, which a reply that waits in the callback of the last owner
-/// left sleeps on, is closed by no end of its link meanwhile: it goes as the wait lets go of it. The owner
-/// that holds the other session's face waited in a callback too, which returns first: it reads the face,
-/// whose peer left, and ends it. The CONTROLS are that the reply waited still as the face went down. Turned
-/// red by a wait that names that socket and holds nothing of it (`Session::read_on_by`), or by a hold that
-/// outlasts the wait (`owners::Reach::let_go_read`).
-#[cfg(wz_reads_on)]
-#[test]
-fn another_sessions_socket_a_waiting_reply_sleeps_on_is_open_until_the_wait_ends() {
-    use super::get::{ask, remote_get};
-    use super::queryable::{declare, reply_own};
-    use super::sim::{leave_stream_beside, names_closed, streams_at, Leaves};
-    /// More than a link's batches and the session hold of replies this long.
-    const REPLIES: usize = 48;
-    const LONG: usize = 3_500;
-    const ASKED: &str = "demo/asked/x";
-    /// The word of a thread of the second owner's, which no thread here has.
-    const OWNER: usize = 1;
-    /// More turns than the owner takes to read a link's end.
-    const TURNS: usize = 8;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (answering, asked_at) = listening_team(&sim, 2, ConcurrentReads::On);
-        let at_other = super::listen::host(8);
-        let (other, other_at) = world_listener_under(
-            &sim,
-            at_other,
-            |config| {
-                config.max_faces = 3;
-                config.idle_wait_ms = BOUND_MS;
-                config.lease_ms = 4 * u64::from(BOUND_MS);
-                config.asks.zid = super::config_zid(0xa8);
-            },
-            |config| reading(config, ConcurrentReads::On),
-        );
-        let other = sim.hand_team_beside(other, &answering);
-        let near = world_client(&sim, &asked_at, 3, 0xd3);
-        let _far = world_client(&sim, &other_at, 4, 0xd4);
-        sim.turns_until("CONTROL: both faces owned", || {
-            owned(&answering) == 1 && owned(&other) == 1
-        });
-        let told: Arc<AtomicUsize> = Arc::default();
-        let into = told.clone();
-        declare(
-            &answering.engine_hold(),
-            ASKED,
-            move |engine, query, row| {
-                for _ in 0..REPLIES {
-                    let _ = reply_own(engine, query, row, &[0x5a; LONG]);
-                    into.fetch_add(1, Ordering::SeqCst);
-                }
-            },
-        );
+        let thirds = world_client(&sim, &third_at, 6, 0xd6);
+        for _ in 0..4 {
+            of_first();
+            puts(seconds.holder(), 2);
+            puts(thirds.holder(), 3);
+            sim.turn();
+        }
         sim.turns_to_rest();
-        let end_of = |last, endpoint: &str| {
-            let at = endpoint.trim_start_matches("tcp/").parse();
-            sim.dialled_from(super::listen::host(last), at.expect("a tcp endpoint"))
-                .expect("CONTROL: the client dialled the session")
-        };
-        let (near_end, far_end) = (end_of(3, &asked_at), end_of(4, &other_at));
-        sim.withhold_room(near_end);
-        let member = other.owner_of_row(0).expect("CONTROL: the face is owned");
-        assert_ne!(
-            answering.owner_of_row(0),
-            Some(member),
-            "CONTROL: by another"
-        );
-        let owner = Rc::new(RefCell::new(other.take_owner_at(member)));
-        let found = Rc::new(Cell::new(None));
-        let (finds, inside) = (found.clone(), told.clone());
-        let (turned, ends, clock) = (owner.clone(), other.engine_hold(), sim.clock());
-        sim.beside_withheld_room(move || {
-            leave_stream_beside(far_end, Leaves::Reset);
-            ends.pool().call_returned(member);
-            turned
-                .borrow_mut()
-                .turn_beside_until(&clock, TURNS, || ends.faces_up() == 0);
-            finds.set(Some((
-                ends.faces_up() == 0 && inside.load(Ordering::SeqCst) < REPLIES,
-                streams_at(at_other),
-            )));
-            room_again(near_end);
-        });
-        let opts =
-            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
-        answering.pool().marked_as(member, OWNER, || {
-            let (asked, _leg) = ask(&*near, ASKED, &opts, None);
-            asked.expect("the near client's get is sent");
-            sim.turns_until("the callback to return", || {
-                told.load(Ordering::SeqCst) == REPLIES
-            });
-        });
-        let owner = Rc::into_inner(owner).expect("what was set beside the wait ran");
-        other.give_owner_back(owner.into_inner());
-        assert_eq!(names_closed(), 0, "a name closed in a wait, seed {seed:#x}");
-        assert_eq!(
-            found.get(),
-            Some((true, 1)),
-            "the face down with the callback under way, and its socket open, seed {seed:#x}"
-        );
-        assert_eq!(streams_at(at_other), 0, "seed {seed:#x}");
-    });
-}
-
-/// The wait of a reply in the callback of the last owner left sleeps until the room comes, whatever other
-/// sessions the pool has: their links end the sleep as its own do, so what a peer of another session puts
-/// meanwhile is taken off its link as it comes. The CONTROLS are that the wait lasted until the room came
-/// and that the value was heard after the callback alone. Turned red by a wait that looks at the other
-/// sessions every so often (`Session::read_owned_on` naming nothing): a thousand looks for each second of
-/// it.
-#[cfg(wz_reads_on)]
-#[test]
-fn a_reply_waiting_in_the_last_owner_looks_at_no_clock() {
-    use super::get::{ask, remote_get};
-    use super::queryable::{declare, reply_own};
-    use super::sim::unread_from;
-    /// More than a link's batches and the session hold of replies this long.
-    const REPLIES: usize = 48;
-    const LONG: usize = 3_500;
-    const ASKED: &str = "demo/asked/x";
-    const ROOM_US: u64 = 500_000;
-    /// One for each reply at most, and those the other peer's value and the KeepAlives end.
-    const LOOKS: usize = REPLIES + 8;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (answering, asked_at) = listening_team(&sim, 1, ConcurrentReads::On);
-        let (other, other_at) = world_listener_under(
-            &sim,
-            super::listen::host(8),
-            |config| {
-                config.max_faces = 3;
-                config.idle_wait_ms = BOUND_MS;
-                config.lease_ms = 4 * u64::from(BOUND_MS);
-                config.asks.zid = super::config_zid(0xa8);
-            },
-            |config| reading(config, ConcurrentReads::On),
-        );
-        let other = sim.hand_team_beside(other, &answering);
-        let near = world_client(&sim, &asked_at, 3, 0xd3);
-        let far = world_client(&sim, &other_at, 4, 0xd4);
-        sim.turns_until("CONTROL: both faces owned", || {
-            owned(&answering) == 1 && owned(&other) == 1
-        });
-        let heard = Heard::by(&other);
-        let told: Arc<Mutex<Vec<(bool, usize)>>> = Arc::default();
-        let (into, values) = (told.clone(), heard.clone());
-        declare(
-            &answering.engine_hold(),
-            ASKED,
-            move |engine, query, row| {
-                for _ in 0..REPLIES {
-                    let went = reply_own(engine, query, row, &[0x5a; LONG]).is_ok();
-                    into.lock().push((went, values.count()));
-                }
-            },
-        );
+        assert_eq!(owned(&third), 0, "CONTROL: its seat's, seed {seed:#x}");
+        SessionDrive::close(&**seconds.holder());
+        for _ in 0..TURNS {
+            if owned(&third) == 1 {
+                break;
+            }
+            puts(thirds.holder(), 3);
+            sim.turn();
+        }
+        assert_eq!(owned(&third), 1, "the owner let go of, seed {seed:#x}");
+        of_first();
+        puts(thirds.holder(), 3);
         sim.turns_to_rest();
-        let end_of = |last, endpoint: &str| {
-            let at = endpoint.trim_start_matches("tcp/").parse();
-            sim.dialled_from(super::listen::host(last), at.expect("a tcp endpoint"))
-                .expect("CONTROL: the client dialled the session")
-        };
-        let (near_end, far_end) = (end_of(3, &asked_at), end_of(4, &other_at));
-        sim.withhold_room(near_end);
-        let puts = far.holder().clone();
-        sim.beside_withheld_room(move || put(&puts, KEY, b"far"));
-        let from_us = sim.clock().now_us();
-        sim.room_again_at(near_end, from_us + ROOM_US);
-        let looks = || answering.takes.slot_waits_made.load(Ordering::SeqCst);
-        let before = looks();
-        let opts =
-            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
-        let (asked, leg) = ask(&*near, ASKED, &opts, None);
-        asked.expect("the near client's get is sent");
-        sim.turns_until("the callback to return", || told.lock().len() == REPLIES);
-        let (made, took_us) = (looks() - before, sim.clock().now_us() - from_us);
-        assert!(took_us >= ROOM_US, "CONTROL: {took_us} us, seed {seed:#x}");
-        assert!(
-            made <= LOOKS,
-            "{made} looks in {took_us} us, seed {seed:#x}"
-        );
-        assert!(
-            told.lock().iter().all(|told| *told == (true, 0)),
-            "seed {seed:#x}"
-        );
-        assert_eq!(unread_from(far_end), 0, "seed {seed:#x}");
-        sim.turns_until("the get to end", || leg.lock().unwrap().ended);
-        sim.turns_until("the far client's value", || heard.count() == 1);
-    });
-}
-
-/// A link whose read slot another thread holds is looked at again in a while, but where that thread is an
-/// owner whose callback waits: the slot is its own until the call returns, and it reads the link on
-/// itself, so the last owner's wait sleeps on the rest. The CONTROLS are the same holder in no call that
-/// waits, and one that is no owner. Turned red by a wait that looks every so often at a link another
-/// waiting owner holds (`Session::held_apart`).
-#[cfg(wz_reads_on)]
-#[test]
-fn a_link_a_waiting_owner_holds_is_left_to_it() {
-    /// The words of an owner's thread and of another's, which no thread here has.
-    const OWNER: usize = 1;
-    const OTHER: usize = 2;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (listener, endpoint) = listening_team(&sim, 2, ConcurrentReads::On);
-        let _client = world_client(&sim, &endpoint, 3, 0xd3);
-        sim.turns_until("CONTROL: the face owned", || owned(&listener) == 1);
-        let looks_again = |by| listener.looks_again_at_row_held_by(0, by);
-        assert!(looks_again(OWNER), "CONTROL: held by nobody that waits");
-        listener.pool().marked_as(0, OWNER, || {
-            assert!(!looks_again(OWNER));
-            assert!(looks_again(OTHER), "CONTROL: another thread's");
-        });
-        assert!(looks_again(OWNER), "the call returned");
+        for (id, session) in [(0_u8, 0), (1, 0), (2, 1), (3, 2)] {
+            let samples = heard[session].samples.lock();
+            let of: Vec<u8> = samples
+                .iter()
+                .filter(|sample| sample[0] == id)
+                .map(|sample| sample[1])
+                .collect();
+            let sent: Vec<u8> = (0..put_by.get()[usize::from(id)]).collect();
+            assert_eq!(of, sent, "peer {id}, seed {seed:#x}");
+        }
+        for session in [&first, &second, &third] {
+            let twice = session.takes.rows_stepped_twice.load(Ordering::SeqCst);
+            assert_eq!(twice, 0, "seed {seed:#x}");
+        }
     });
 }
 
@@ -1098,7 +995,7 @@ fn a_job_taken_back_beside_its_owners_turn_runs_once() {
 
 /// A job that comes due beside a turn of the owner is handed on and run with the clock standing, in
 /// every order of that turn and the seat's. Turned red by a hand whose wake an owner's turn under way
-/// spends (`OwnerPool::take_owed`). CONTROL: the job was not due before.
+/// spends (`OwnerPool::begins`). CONTROL: the job was not due before.
 #[cfg(all(feature = "ticker", feature = "model"))]
 #[test]
 fn a_job_handed_on_beside_its_owners_turn_runs_with_the_clock_standing() {
@@ -1511,11 +1408,12 @@ fn a_write_left_owed_on_an_owned_face_wakes_its_owner_and_takes_no_heap() {
 }
 
 /// A row that left an owner in a long turn, had its link end and another placed in it, and came back to
-/// that owner before the turn ended, is taken in as one given anew: once the owner read its share again,
+/// that owner before its next turn, is taken in as one given anew: once the owner read its share again,
 /// what the new peer sends ends its wait. Each step is the test's to make: inside a callback of the
-/// first owner's, the second takes its other face as stuck and sees that link end, and the seat places a
-/// new client's link in the row and gives it back to the first, which holds as few faces as the
-/// second. The clock stands from there, so no due of the link hides a socket the set does not hold.
+/// first owner's, the second has its other face go back to the seat as it sees it stuck, and that link
+/// ends; once the turn is over the seat places a new client's link in the row and gives it to the
+/// first, which holds as few faces as the second. The clock stands from there, so no due of the link
+/// hides a socket the set does not hold.
 /// CONTROLs: the owner of the row at each step, and the wait that nothing ends before the new
 /// client's put. Turned red by an owner that reads its share again by the rows alone
 /// (`Owned::follow`): its set holds the closed socket of the link before. Run under each seed of
@@ -1524,7 +1422,7 @@ fn a_write_left_owed_on_an_owned_face_wakes_its_owner_and_takes_no_heap() {
 fn a_row_that_comes_back_with_another_link_is_read_by_the_owner_that_held_the_last() {
     use std::cell::RefCell;
 
-    use super::sim::{as_another_thread, HandedSession, TurnedOwner};
+    use super::sim::{as_another_thread, TurnedOwner};
     use crate::engine::owners::PooledSession;
 
     /// The put whose callback stands while the row goes round.
@@ -1539,9 +1437,9 @@ fn a_row_that_comes_back_with_another_link_is_read_by_the_owner_that_held_the_la
         /// What the other threads do while the callback stands.
         static BESIDE: RefCell<Option<Scene>> = const { RefCell::new(None) };
     }
-    /// What the scene leaves: whether the second owner took the row, whether it gave it back, and
-    /// what lives on, the second owner and the new client.
-    type Left = Rc<RefCell<Option<(bool, bool, TurnedOwner, HandedSession)>>>;
+    /// What the scene leaves: whether the row went back to the seat, and the second owner, which
+    /// lives on.
+    type Left = Rc<RefCell<Option<(bool, TurnedOwner)>>>;
 
     fn owner_of(session: &IpEngine, at: usize) -> Option<usize> {
         PooledSession::owners(session).owner_of(at)
@@ -1590,29 +1488,22 @@ fn a_row_that_comes_back_with_another_link_is_read_by_the_owner_that_held_the_la
         let mut second = owners.next().expect("the second owner");
         let left = Left::default();
         let (world, session, into) = (sim.clone(), listener.engine_hold(), left.clone());
-        let at = endpoint.clone();
         let beside = move || {
             for _ in 0..ENOUGH {
-                if owner_of(&session, ROW) == Some(1) {
+                if owner_of(&session, ROW) != Some(0) {
                     break;
                 }
                 second.turn_as_its_thread(&world);
                 world.advance_ms(LOOK_MS);
             }
-            let taken = owner_of(&session, ROW) == Some(1);
-            drop(gone);
-            for _ in 0..ENOUGH {
-                if owner_of(&session, ROW) != Some(1) {
-                    break;
-                }
-                second.turn_as_its_thread(&world);
-            }
             let given_back = owner_of(&session, ROW).is_none();
-            let new = world_client(&world, &at, 6, 0xc4);
-            world.turns_until("CONTROL: the row the first owner's again", || {
-                owner_of(&session, ROW) == Some(0)
+            drop(gone);
+            // The seat sees the end, or the second, which it gives the face to as input comes.
+            world.turns_until("CONTROL: the row let go of", || {
+                second.turn_as_its_thread(&world);
+                session.faces_up() == 2 && owner_of(&session, ROW).is_none()
             });
-            *into.borrow_mut() = Some((taken, given_back, second, new));
+            *into.borrow_mut() = Some((given_back, second));
         };
         let delivering = listener.engine_hold();
         let scene: Scene = Box::new(move || delivering.beside_own_delivery(beside));
@@ -1621,9 +1512,12 @@ fn a_row_that_comes_back_with_another_link_is_read_by_the_owner_that_held_the_la
         assert!(first.wait_ends(&sim), "CONTROL: the slow put ({seed:#x})");
         first.turn_as_its_thread(&sim);
         assert_eq!(heard.load(Ordering::SeqCst), 1, "CONTROL ({seed:#x})");
-        let (taken, given_back, _second, new) = left.take().expect("the scene ran in the callback");
-        assert!(taken, "CONTROL: the second owner's ({seed:#x})");
-        assert!(given_back, "CONTROL: its link ended ({seed:#x})");
+        let (given_back, _second) = left.take().expect("the scene ran in the callback");
+        assert!(given_back, "CONTROL: the seat's ({seed:#x})");
+        let new = world_client(&sim, &endpoint, 6, 0xc4);
+        sim.turns_until("CONTROL: the row the first owner's again", || {
+            owner_of(&listener, ROW) == Some(0)
+        });
 
         // Its share moved, which it reads again at this turn, and what the new link brought so far.
         for _ in 0..ENOUGH {

@@ -2918,16 +2918,6 @@ pub(super) fn room_again(peer: SocketAddr) {
         feature = "multicast-beside-unicast"
     ),
     all(
-        wz_reads_on,
-        wz_owners,
-        feature = "driven-reader",
-        feature = "listen",
-        feature = "push",
-        feature = "query",
-        feature = "queryable",
-        feature = "std"
-    ),
-    all(
         feature = "group",
         wz_behind_waiters,
         any(feature = "liveliness", not(wz_lock_held_in_room_wait))
@@ -2935,25 +2925,6 @@ pub(super) fn room_again(peer: SocketAddr) {
 ))]
 pub(super) fn names_closed() -> usize {
     WORLD.with(World::net).state().names_closed
-}
-
-/// How many streams `host` holds are open on this thread's world, where no borrow of
-/// the simulation reaches: inside what a test set beside a wait (`Sim::beside_withheld_room`).
-#[cfg(all(
-    wz_reads_on,
-    wz_owners,
-    feature = "driven-reader",
-    feature = "listen",
-    feature = "push",
-    feature = "query",
-    feature = "queryable",
-    feature = "std"
-))]
-pub(super) fn streams_at(host: IpAddr) -> usize {
-    let net = WORLD.with(World::net);
-    let net = net.state();
-    let ends = net.streams.values().filter(|end| end.local.ip() == host);
-    ends.count()
 }
 
 /// How many bytes `peer` sent that nothing read yet, at the ends of its streams and at the datagram
@@ -10012,36 +9983,6 @@ impl TurnedOwner {
     pub(super) fn wait_ends(&self, sim: &Sim) -> bool {
         self.set.is_some_and(|set| sim.net.state().set_ready(set))
     }
-
-    /// Turn the owner until `done`, `most` times at most, inside what a test set beside a wait: as its
-    /// own thread would, with none of the marks of the locks the calling thread holds.
-    // Called by the tests of owned faces alone (`tests::owned_faces`), built where they are.
-    #[cfg(all(
-        wz_reads_on,
-        feature = "listen",
-        feature = "push",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads",
-        feature = "std"
-    ))]
-    pub(super) fn turn_beside_until(
-        &mut self,
-        clock: &SetClock,
-        most: usize,
-        done: impl Fn() -> bool,
-    ) {
-        for _ in 0..most {
-            if done() {
-                return;
-            }
-            let turn = || self.turn(clock.now_us(), &mut Vec::new());
-            #[cfg(debug_assertions)]
-            wz_runtime_coop::sync::RankHeld::on_another_thread(turn);
-            #[cfg(not(debug_assertions))]
-            turn();
-        }
-    }
 }
 
 #[cfg(all(
@@ -10077,21 +10018,6 @@ impl TeamSession {
     pub(super) fn driver_beside(&self) -> impl Fn() -> DrivenTurn + 'static {
         let (engine, run) = (self.engine.clone(), self.run);
         move || engine.driven_turn(run, u32::MAX, &mut Vec::new())
-    }
-
-    /// The owner `member` of the team's pool, taken from the world, which turns it no more: the test
-    /// turns it, inside what it set beside a wait too, and gives it back ([`Self::give_owner_back`]).
-    // Taken by the tests of owned faces alone (`tests::owned_faces`), built where they are.
-    #[cfg(all(
-        wz_reads_on,
-        feature = "push",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads",
-        feature = "std"
-    ))]
-    pub(super) fn take_owner_at(&self, member: usize) -> TurnedOwner {
-        self.owners.borrow_mut().remove(member)
     }
 
     /// A turn of the team's one owner, made where the test calls it as the owner's thread would, with
@@ -10180,7 +10106,7 @@ impl TeamSession {
             wz_runtime_link_owes
         ),
         all(
-            any(feature = "ticker", wz_reads_on),
+            feature = "ticker",
             feature = "push",
             feature = "query",
             feature = "queryable",
