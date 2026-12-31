@@ -2905,10 +2905,15 @@ impl<
     }
 
     /// Count one message for the group that the session dropped before it reached the group's send
-    /// part, among those the group's link told it it dropped.
-    #[cfg(all(feature = "link-facts", any(wz_behind_waiters, wz_face_writes)))]
-    pub(super) fn count_dropped(&self) {
-        self.cells().count_told_drop();
+    /// part, among those the group's link told it it dropped: whether the join holds a link still, as
+    /// what one let go of had lost was read already (`EngineState::read_group_end`).
+    #[cfg(feature = "link-facts")]
+    pub(super) fn count_dropped(&self) -> bool {
+        let stands = self.link.borrow().is_some();
+        if stands {
+            self.cells().count_told_drop();
+        }
+        stands
     }
 
     /// What the group's join counted (`transport-stats`): what its link sent and dropped, the
@@ -4459,8 +4464,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// otherwise, as a group whose session tells it its entities, or less, is. Written from its
     /// parts by the session core's publication writer, as a link's is, framed with the sequence
     /// number of its channel and written by this call.
-    /// A group whose first JOIN did not leave yet, or whose session ended, is sent nothing: one joined
-    /// again answers as its row does (`Session::lost_group`). A group whose link was lost, before the put
+    /// A group whose first JOIN did not leave yet, or whose session ended, is sent nothing
+    /// (`GroupsSent::MISSED`): one joined again answers as its row does (`Session::lost_group`). A group whose link was lost, before the put
     /// or by its send, answers so (`FanoutError::LinkLost`) in a session that tells of a write its
     /// link failed (`SessionLinkActions::fails_unsent`), as zenoh-pico's put answers a send its
     /// link failed (`vendor/zenoh-pico/src/transport/common/tx.c` @
@@ -4493,12 +4498,16 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             };
             sent.map(row)
         } else {
-            Some(GroupsSent::NONE)
+            Some(GroupsSent::MISSED)
         };
         // Read once behind the send, which answers for the loss before it and by it alike.
         if lost::<C, K>(&self.actions) {
             if !self.actions.fails_unsent() {
-                return Some(GroupsSent::NONE);
+                // One the link was offered was counted as it met the loss.
+                return Some(match sent {
+                    Some(sent) if !sent.is_missed() => GroupsSent::NONE,
+                    _ => GroupsSent::MISSED,
+                });
             }
             // A send that met the loss was noted by what its stack said.
             #[cfg(feature = "call-cause")]

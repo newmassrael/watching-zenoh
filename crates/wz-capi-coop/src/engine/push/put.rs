@@ -5272,7 +5272,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 pass?;
                 #[cfg(feature = "group")]
                 let asked = asked.and_then(|asked| {
-                    self.promise_groups(leg, (&mut verdicts, promises), asked, |on| {
+                    let to = (&mut verdicts, promises);
+                    self.promise_groups(leg, to, (asked, &mut short), |on| {
                         self.each_group_lent(groups_to, None, on)
                     })
                 });
@@ -5299,6 +5300,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             },
         )?;
+        #[cfg(all(feature = "group", wz_counts_refused))]
+        self.count_groups_missed(sent.is_some(), wait, &short);
         if sent.is_none() {
             self.given_up_for(true, wait, &short);
             return Ok(None);
@@ -5323,14 +5326,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// sends to none (`Self::atomic_on_faces`, `Self::atomic_on_links`), after the faces, which
     /// answered `asked`: `walk` hands each group the put reaches, asked under the hold its sends are
     /// made under (`GroupTx::promise_put`), up to the first short of room, its promise kept in
-    /// `promises`; no group is asked once a face was short. What faces and groups answered, or the
-    /// refusal that ended the asking, a group whose link was lost among them.
+    /// `promises`; no group is asked once a face was short. In `missed` the groups that did not carry
+    /// the put where their rules admit it: one short of room, and one no join of which has a link its
+    /// first JOIN left on. What faces and groups answered, or the refusal that ended the asking, a group
+    /// whose link was lost among them.
     #[cfg(all(wz_atomic_tx, feature = "group"))]
     fn promise_groups(
         &self,
         leg: &LinkLeg<'_>,
         (verdicts, promises): (&mut atomic::Verdicts, &mut atomic::Promises),
-        mut asked: Rooms,
+        (mut asked, missed): (Rooms, &mut DroppedOn),
         walk: impl FnOnce(direct::OnGroup<'_, L, C>),
     ) -> Result<Rooms, FanoutError> {
         if !self.joins_groups || asked.is_short() || self.put_went_before() {
@@ -5344,6 +5349,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             match room {
                 Ok(room) => {
+                    // The gate that refused the put is asked it no more, so the group took it in.
+                    if room != LegRoom::Granted && verdicts.ask_at(at).is_some() {
+                        missed.insert(at);
+                    }
                     asked.note(room);
                     !asked.is_short()
                 }
@@ -5355,6 +5364,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         walk(direct::OnGroup::new(&mut ask));
         refused.map_or(Ok(asked), Err)
+    }
+
+    /// Count an all-or-none put lost on each group of `missed` (`Self::promise_groups`): `sent` to
+    /// the others it reaches, or to none and dropped (`SendWait::settles_refused`).
+    #[cfg(all(wz_atomic_tx, feature = "group", wz_counts_refused))]
+    fn count_groups_missed(&self, sent: bool, wait: &SendWait, missed: &DroppedOn) {
+        if !missed.is_empty() && (sent || wait.settles_refused()) {
+            self.count_on_groups(missed);
+        }
     }
 
     /// The groups' part of a pass of the sends made under those promises, as `pass` says: `walk`
@@ -5811,7 +5829,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
                 #[cfg(feature = "group")]
                 let asked = asked.and_then(|asked| {
-                    self.promise_groups(&leg, (&mut verdicts, promises), asked, |on| {
+                    let to = (&mut verdicts, promises);
+                    self.promise_groups(&leg, to, (asked, &mut short), |on| {
                         self.each_group_lent(&core.0, put.body.reach, None, on)
                     })
                 });
@@ -5855,6 +5874,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         )?;
         drop(held);
+        #[cfg(all(feature = "group", wz_counts_refused))]
+        self.count_groups_missed(sent.is_some(), wait, &short);
         if sent.is_none() {
             self.given_up_for(true, wait, &short);
             return Ok(None);

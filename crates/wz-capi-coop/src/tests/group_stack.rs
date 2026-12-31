@@ -189,6 +189,7 @@ impl Network {
     /// stays down: its session's joins again are refused.
     #[cfg(any(
         feature = "threads",
+        all(feature = "push", feature = "session-counts"),
         all(
             feature = "atomic-tx",
             feature = "listen",
