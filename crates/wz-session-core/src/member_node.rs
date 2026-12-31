@@ -30,6 +30,9 @@ macro_rules! duties {
         }
 
         impl GroupMemberActions for Recorded {
+            const REALIZATION: ::sce_rust_runtime::ActionRealization =
+                ::sce_rust_runtime::ActionRealization::Performs;
+
             $(fn $op(&mut self) {
                 self.record(Duty::$name);
             })*
