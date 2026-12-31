@@ -633,11 +633,12 @@ fn an_asks_end_the_full_socket_refuses_is_told_within_the_rows_tick() {
 /// at nothing else, the session reads the clock no more over seconds than its own dues have it, and what
 /// is owed leaves at the instant the stack has room, then the rest in its turns, each once. The CONTROLs
 /// are that the walk had begun as the stack filled, that the stack took nothing meanwhile, and that no
-/// turn of it had ended the walk. The same where the group's JOIN falls due while there is no room: it
-/// leaves once, ahead of what is owed. Turned red by a refused send that wakes the session's own read
-/// (`Session::tell_owed_ends`, `GroupTx::join_met`), by a row due again after each refusal, on the interval of
-/// the turns or on the group's tick (`GroupPump::due_us`), and by a wait that names the group's input
-/// alone (`GroupFace::input`).
+/// turn of it had ended the walk. The JOIN that stands for the KeepAlives there was no room for, or for
+/// itself where one fell due, leaves once, ahead of what is owed. Turned red by a refused send that
+/// wakes the session's own read (`GroupTx::join_met`), by a row due again after each refusal, on the
+/// interval of the turns or on the group's tick (`GroupPump::due_us`), by a wait that names the
+/// group's input alone (`GroupFace::input`), and by a KeepAlive or a JOIN refused and forgotten
+/// (`GroupTx::own_sends`).
 #[cfg(all(
     feature = "app-transport",
     feature = "interest-answer",
@@ -803,8 +804,8 @@ fn a_group_with_no_room_is_waited_for_and_not_looked_at() {
             };
             assert_eq!(
                 joins(),
-                (join_due, usize::from(join_due)),
-                "seed {seed:#x}: the JOIN due leaves first, and once"
+                (true, 1),
+                "seed {seed:#x}, a JOIN due {join_due}: a JOIN leaves first, and once"
             );
             for _ in 0..KEYS.len() * 2 {
                 sim.advance_ms(TURN_MS);
