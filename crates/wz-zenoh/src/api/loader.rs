@@ -489,7 +489,6 @@ impl Libraries {
 mod tests {
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex};
 
     use serde_json::{json, Value};
     use wz_admin::adminspace::{AdminPlugin, AdminPluginState};
@@ -527,39 +526,34 @@ mod tests {
         )
     }
 
-    /// Run `test` with each line the example logs on this thread kept, its name and level with it.
-    fn with_lines<R>(test: impl FnOnce(&dyn Fn() -> Vec<String>) -> R) -> R {
-        use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+    /// The file an example plugin writes that it started and stopped to, named by its document.
+    struct Journal(PathBuf);
 
-        #[derive(Clone, Default)]
-        struct Keeping(Arc<Mutex<Vec<String>>>);
-
-        struct Message(String);
-
-        impl tracing::field::Visit for Message {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                if field.name() == "message" {
-                    self.0 = format!("{value:?}");
-                }
-            }
+    impl Journal {
+        fn new(name: &str) -> Self {
+            let file = format!("wz-loader-journal-{name}-{}", std::process::id());
+            Self(std::env::temp_dir().join(file))
         }
 
-        impl<S: tracing::Subscriber> Layer<S> for Keeping {
-            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
-                if event.metadata().target().starts_with("wz_library_host") {
-                    let mut message = Message(String::new());
-                    event.record(&mut message);
-                    let line = format!("{} {}", event.metadata().level(), message.0);
-                    self.0.lock().unwrap().push(line);
-                }
-            }
+        fn lines(&self) -> Vec<String> {
+            let text = std::fs::read_to_string(&self.0).expect("a plugin opened it");
+            text.lines().map(str::to_owned).collect()
         }
 
-        let kept = Keeping::default();
-        let subscriber = tracing_subscriber::registry().with(kept.clone());
-        tracing::subscriber::with_default(subscriber, || {
-            test(&|| std::mem::take(&mut *kept.0.lock().unwrap()))
-        })
+        /// The section that names the example plugin of `so`, with this for its journal.
+        fn section(&self, so: &Path, refuse: bool) -> Value {
+            json!({ "wz_example": {
+                "__path__": so.display().to_string(),
+                "journal": self.0.display().to_string(),
+                "refuse": refuse,
+            } })
+        }
+    }
+
+    impl Drop for Journal {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
     }
 
     fn the_example(so: &Path) -> Value {
@@ -945,21 +939,20 @@ mod tests {
     )]
     fn two_nodes_run_one_library_with_their_own_documents() {
         let so = example_plugin();
-        let named = |greeting: &str| json!({ "wz_example": { "__path__": so.display().to_string(), "greeting": greeting } });
-        let line = |did: &str, greeting: &str| format!("INFO `wz_example`: {did}: {greeting}");
-        with_lines(|lines| {
-            let (mut one, mut two) = (Libraries::default(), Libraries::default());
-            for (node, greeting) in [(&mut one, "one"), (&mut two, "two")] {
-                let failures = node.apply(&named(greeting), &LibLoader::empty(), &none());
-                assert!(failures.is_empty(), "{failures:?}");
-            }
-            assert_eq!(lines(), [line("started", "one"), line("started", "two")]);
-            one.stop_all();
-            assert_eq!(lines(), [line("stopped", "one")]);
-            assert!(two.runs("wz_example"));
-            two.stop_all();
-            assert_eq!(lines(), [line("stopped", "two")]);
-        });
+        let (first, second) = (Journal::new("first"), Journal::new("second"));
+        let (mut one, mut two) = (Libraries::default(), Libraries::default());
+        for (node, journal) in [(&mut one, &first), (&mut two, &second)] {
+            let section = journal.section(&so, false);
+            let failures = node.apply(&section, &LibLoader::empty(), &none());
+            assert!(failures.is_empty(), "{failures:?}");
+        }
+        assert_eq!(first.lines(), ["started"]);
+        one.stop_all();
+        assert_eq!(first.lines(), ["started", "stopped"]);
+        assert_eq!(second.lines(), ["started"]);
+        assert!(two.runs("wz_example"));
+        two.stop_all();
+        assert_eq!(second.lines(), ["started", "stopped"]);
     }
 
     /// A plugin is stopped once for each time it started: by the section, by the node's close, or as
@@ -974,22 +967,24 @@ mod tests {
     )]
     fn a_plugin_is_stopped_once_for_each_time_it_started() {
         let so = example_plugin();
-        let refusing =
-            json!({ "wz_example": { "__path__": so.display().to_string(), "refuse": true } });
-        with_lines(|lines| {
-            let mut node = Libraries::default();
-            assert_eq!(node.apply(&refusing, &LibLoader::empty(), &none()).len(), 1);
+        let journal = Journal::new("each");
+        let mut node = Libraries::default();
+        let refusing = journal.section(&so, true);
+        assert_eq!(node.apply(&refusing, &LibLoader::empty(), &none()).len(), 1);
+        node.stop_all();
+        let mut told = vec!["refused to start"];
+        assert_eq!(journal.lines(), told);
+        let running = journal.section(&so, false);
+        for _ in 0..2 {
+            node.apply(&running, &LibLoader::empty(), &none());
+            node.apply(&json!({}), &LibLoader::empty(), &none());
             node.stop_all();
-            assert_eq!(lines(), ["WARN `wz_example`: refused to start"]);
-            for _ in 0..2 {
-                node.apply(&the_example(&so), &LibLoader::empty(), &none());
-                node.apply(&json!({}), &LibLoader::empty(), &none());
-                node.stop_all();
-                assert_eq!(lines().len(), 2);
-            }
-            node.apply(&the_example(&so), &LibLoader::empty(), &none());
-            drop(node);
-            assert_eq!(lines().len(), 2);
-        });
+            told.extend(["started", "stopped"]);
+            assert_eq!(journal.lines(), told);
+        }
+        node.apply(&running, &LibLoader::empty(), &none());
+        drop(node);
+        told.extend(["started", "stopped"]);
+        assert_eq!(journal.lines(), told);
     }
 }

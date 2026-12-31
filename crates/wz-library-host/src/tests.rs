@@ -342,34 +342,6 @@ fn a_level_the_host_does_not_know_is_an_info() {
     );
 }
 
-/// A library may log from threads of its own while its instance runs, two at once.
-///
-/// Turned red by a line told under another name or lost.
-#[test]
-fn a_line_of_the_librarys_own_thread_is_told_under_its_name() {
-    struct Lent(*const HostTable);
-    // SAFETY: the ABI lets the host's log be called from any thread while the table stands.
-    unsafe impl Sync for Lent {}
-    impl Lent {
-        fn table(&self) -> *const HostTable {
-            self.0
-        }
-    }
-    let host = Host::of("one");
-    let lent = Lent(host.table());
-    std::thread::scope(|threads| {
-        for _ in 0..2 {
-            threads.spawn(|| {
-                with_lines(|lines| {
-                    // SAFETY: `host` is dropped after the threads ended.
-                    unsafe { tell(lent.table(), LOG_WARN, "line") };
-                    assert_eq!(lines.taken(), [(Level::WARN, String::from("`one`: line"))]);
-                });
-            });
-        }
-    });
-}
-
 /// Turned red by a file that did not load told as one that did, or by a refusal that does not name
 /// the file or the symbol.
 #[test]

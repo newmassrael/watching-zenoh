@@ -14,13 +14,15 @@
 //! of the build, which the build script asks.
 //!
 //! What it does is what a test can see: it says to the host's log that it started and that it stopped,
-//! with the `greeting` its document states, and refuses a document that states `"refuse": true`, so
-//! a host's way with a plugin that will not start is one a test can take.
+//! and appends the same to the file its document names as `journal`. It refuses a document that states
+//! `"refuse": true`, so a host's way with a plugin that will not start is one a test can take.
 
 #[cfg(test)]
 use wz_test_panics as _;
 
 use std::ffi::c_int;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write as _};
 
 use wz_library_abi::{
     read_sized, Entry, HostTable, Instance, Line, Sink, Text, ERR, LOG_INFO, LOG_WARN, OK,
@@ -31,7 +33,31 @@ use wz_plugin_abi::PluginTable;
 struct Plugin {
     /// The host's table, which stands until the plugin is stopped.
     host: *const HostTable,
-    greeting: String,
+    /// The file its document names, open for as long as it runs.
+    journal: Option<File>,
+}
+
+impl Plugin {
+    /// Writes one line to the host's log and to the journal, a line the journal does not take being
+    /// told to the log.
+    ///
+    /// # Safety
+    /// The host has not stopped the plugin, or is in the call that does.
+    unsafe fn say(&mut self, level: u32, line: &str) {
+        // SAFETY: the caller's contract.
+        unsafe { tell(self.host, level, line) };
+        let written = self.journal.as_mut().map(|file| writeln!(file, "{line}"));
+        if let Some(Err(e)) = written {
+            // SAFETY: the caller's contract.
+            unsafe {
+                tell(
+                    self.host,
+                    LOG_WARN,
+                    &format!("the journal took no line: {e}"),
+                )
+            };
+        }
+    }
 }
 
 /// Writes one line to the host's log.
@@ -48,10 +74,32 @@ unsafe fn tell(host: *const HostTable, level: u32, line: &str) {
 }
 
 /// What `document` states as the text of `key`: enough of a reader for the one key this plugin has,
-/// in a document its host writes with no space between them.
+/// in a document its host writes with no space between them. An escape in it stays as written.
 fn stated<'a>(document: &'a str, key: &str) -> Option<&'a str> {
     let (_, rest) = document.split_once(&format!("\"{key}\":\""))?;
     rest.split_once('"').map(|(value, _)| value)
+}
+
+/// The journal `document` names, if it names one.
+fn journal(document: &str) -> io::Result<Option<File>> {
+    stated(document, "journal")
+        .map(|path| OpenOptions::new().create(true).append(true).open(path))
+        .transpose()
+}
+
+/// Hands `reason` to the host as why the plugin does not start.
+///
+/// # Safety
+/// `why` is the sink of the call being answered.
+unsafe fn refuse(why: Sink<Line>, reason: &str) -> c_int {
+    let line = Line {
+        size: size_of::<Line>() as u32,
+        key: Text::NONE,
+        value: Text::lend(reason),
+    };
+    // SAFETY: the caller's contract; the line outlives the call.
+    unsafe { (why.say)(why.ctx, &line) };
+    ERR
 }
 
 /// Starts a plugin with the document `config`.
@@ -63,40 +111,32 @@ unsafe extern "C" fn start(
 ) -> c_int {
     // SAFETY: the host's text, of this call.
     let document = unsafe { config.as_str() }.unwrap_or_default();
+    let journal = match journal(document) {
+        Ok(journal) => journal,
+        // SAFETY: this call's sink.
+        Err(e) => return unsafe { refuse(why, &format!("its journal does not open: {e}")) },
+    };
+    let mut plugin = Plugin { host, journal };
     if document.contains("\"refuse\":true") {
-        let reason = Line {
-            size: size_of::<Line>() as u32,
-            key: Text::NONE,
-            value: Text::from_static("its document asks it to refuse"),
+        // SAFETY: this call's table and sink.
+        return unsafe {
+            plugin.say(LOG_WARN, "refused to start");
+            refuse(why, "its document asks it to refuse")
         };
-        // SAFETY: this call's table and sink; the line outlives the call.
-        unsafe {
-            tell(host, LOG_WARN, "refused to start");
-            (why.say)(why.ctx, &reason);
-        }
-        return ERR;
     }
-    let greeting = stated(document, "greeting").unwrap_or("hello").to_owned();
     // SAFETY: the table of the plugin being started.
-    unsafe { tell(host, LOG_INFO, &format!("started: {greeting}")) };
-    let plugin = Box::new(Plugin { host, greeting });
+    unsafe { plugin.say(LOG_INFO, "started") };
     // SAFETY: `out` is the host's place for the instance.
-    unsafe { out.write(Box::into_raw(plugin).cast()) };
+    unsafe { out.write(Box::into_raw(Box::new(plugin)).cast()) };
     OK
 }
 
 /// Stops a plugin.
 unsafe extern "C" fn stop(plugin: Instance) {
     // SAFETY: `start` made it of a `Box`, and the host stops it once.
-    let plugin = unsafe { Box::from_raw(plugin.cast::<Plugin>()) };
+    let mut plugin = unsafe { Box::from_raw(plugin.cast::<Plugin>()) };
     // SAFETY: the host's table stands until this call returns.
-    unsafe {
-        tell(
-            plugin.host,
-            LOG_INFO,
-            &format!("stopped: {}", plugin.greeting),
-        )
-    };
+    unsafe { plugin.say(LOG_INFO, "stopped") };
 }
 
 static TABLE: PluginTable = PluginTable {
