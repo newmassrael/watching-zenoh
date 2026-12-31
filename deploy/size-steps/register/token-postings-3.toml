@@ -1,0 +1,13 @@
+title = "a token's row is on the list its key's block heads, and leaves it as its key goes"
+design = "docs/size/steps/token-postings.md"
+section = "4"
+status = "branch"
+branch = "token-postings-3-1231"
+families = ["peers", "open-close"]
+cases = ["*"]
+owner = "LC"
+# Steps 2 and 3 of 5 of a structural replacement judged at its last step. No size was read before it
+# was built: the list adds what a row does to join and to leave, and the walks it replaces go.
+estimate = [-600, 900]
+deletes = ["TOKENS", "count_token", "uncount_tokens", "first_by_its_id"]
+after = ["token-postings-1"]
