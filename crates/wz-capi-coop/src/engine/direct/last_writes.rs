@@ -28,8 +28,6 @@ use super::*;
 #[cfg(feature = "link-facts")]
 use crate::engine::FaceWires;
 use wz_runtime_coop::session_drive::{CloseClock, LOOK_US};
-#[cfg(all(feature = "group", feature = "link-facts"))]
-use wz_session_core::link::NeverLeft;
 
 /// What the links that are owed something at the close came to, as one look at them finds.
 #[derive(Clone, Copy)]
@@ -436,11 +434,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.joins_groups {
             let mut held = self.lock_called();
             let core = &mut held.0;
-            let tables = tables_mut(&mut core.app);
-            let mut left = NeverLeft::default();
-            for group in crate::engine::groups_of(&core.faces).joins() {
-                left.add(group.count_untold(tables, PlaceKey::unlocked()));
-            }
+            let left = core.count_untold_groups();
             core.engine.transport.links.retire_never_left(left);
         }
     }
