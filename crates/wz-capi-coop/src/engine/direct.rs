@@ -28459,7 +28459,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             #[cfg(feature = "call-cause")]
             core.engine.note_port_refused(&refused);
-            let retry = core.after_open();
+            let retry = core.after_open(&refused);
             if core.port_refused(refused, retry).is_err() {
                 self.end_with_links();
                 return Err(SessionClosed);
