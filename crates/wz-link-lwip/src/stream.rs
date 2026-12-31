@@ -37,8 +37,9 @@ use crate::tcp::TcpSocketPool;
 use crate::tcp::{LwipTcpListener, LwipTcpSocket, TcpError, TcpState};
 use crate::{ipv4_addr_from_octets, ipv4_octets, netif_names_of, route_source, LwipLink};
 use lwip_sys::{
-    err_enum_t_ERR_ABRT, err_enum_t_ERR_CLSD, err_enum_t_ERR_RST, err_enum_t_ERR_RTE,
-    err_enum_t_ERR_TIMEOUT,
+    err_enum_t_ERR_ABRT as ERR_ABRT, err_enum_t_ERR_CLSD as ERR_CLSD,
+    err_enum_t_ERR_RST as ERR_RST, err_enum_t_ERR_RTE as ERR_RTE,
+    err_enum_t_ERR_TIMEOUT as ERR_TIMEOUT,
 };
 use wz_runtime_coop::session_drive::LinkProto;
 use wz_runtime_coop::stream_link::{
@@ -103,10 +104,10 @@ where
             | TcpError::AlreadyListening => return LostCause::OsError(0),
         };
         let kind = match code {
-            err_enum_t_ERR_RST | err_enum_t_ERR_ABRT => LinkCauseKind::Reset,
-            err_enum_t_ERR_TIMEOUT => LinkCauseKind::Timeout,
-            err_enum_t_ERR_RTE => LinkCauseKind::Unreachable,
-            err_enum_t_ERR_CLSD => return LostCause::PeerClosed,
+            ERR_RST | ERR_ABRT => LinkCauseKind::Reset,
+            ERR_TIMEOUT => LinkCauseKind::Timeout,
+            ERR_RTE => LinkCauseKind::Unreachable,
+            ERR_CLSD => return LostCause::PeerClosed,
             _ => return LostCause::OsError(code),
         };
         LostCause::Stated(LinkCause::new(kind, code))
@@ -216,7 +217,7 @@ where
             TcpState::Open => Ok(true),
             TcpState::Connecting => Ok(false),
             // Ended before it began: the peer closed it as it was made.
-            TcpState::PeerClosed => Err(TcpError::Failed(err_enum_t_ERR_CLSD as i8)),
+            TcpState::PeerClosed => Err(TcpError::Failed(ERR_CLSD as i8)),
             // Refused (reset), or given up by lwIP's own retransmission.
             TcpState::Failed(why) => Err(TcpError::Failed(why)),
         }
