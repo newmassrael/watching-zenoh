@@ -846,9 +846,6 @@
       <!-- The copy is what the node holds, of its tokens as far as it is known (partial), or the row
            holds no node. -->
       <state id="Right">
-        <onentry>
-          <assign location="due" expr="Due.none"/>
-        </onentry>
         <transition event="known.back">
           <sce:action name="tell_held" effect="duty"/>
         </transition>
@@ -899,6 +896,9 @@
           </if>
           <sce:action name="await_end" effect="duty"/>
         </onentry>
+        <onexit>
+          <assign location="due" expr="Due.none"/>
+        </onexit>
         <transition event="known.skipped" target="ToAsk"/>
         <transition event="answer.end"
                     cond="_event.data.held"
@@ -926,6 +926,9 @@
             <assign location="due" expr="Due.beat"/>
           </if>
         </onentry>
+        <onexit>
+          <assign location="due" expr="Due.none"/>
+        </onexit>
         <transition event="ask.due"
                     cond="here &amp;&amp; asks &lt; 4"
                     target="Waiting">
@@ -945,6 +948,9 @@
         <onentry>
           <assign location="due" expr="Due.window"/>
         </onentry>
+        <onexit>
+          <assign location="due" expr="Due.none"/>
+        </onexit>
         <transition event="known.skipped" target="ToAsk"/>
         <!-- The ask that is out may have been for none. -->
         <transition event="tokens.heard"
@@ -1007,6 +1013,9 @@
         <onentry>
           <assign location="due" expr="Due.beat"/>
         </onentry>
+        <onexit>
+          <assign location="due" expr="Due.none"/>
+        </onexit>
         <!-- A part of the answer to the last ask, late: no hole and no ask came since, as either
              leaves this state. -->
         <transition event="answer.end"
