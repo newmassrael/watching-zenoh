@@ -79,10 +79,15 @@
  *                      session's. z_close is not enough, nor is any answer
  *                      of zext_close
  *   what else is named at the object, by the text of its WHO OWNS WHAT.
+ *
+ * An object lent to a call, as a session is to z_put, stands until that call
+ * has returned: the program does not drop it before, not in a callback the
+ * call runs either.
  * @arm(multi-threaded)
- * A session dropped inside a callback that a thread of the library's runs
- * holds the object until that thread has left the session. The table's drop
- * tells it, on that thread, and nothing does where the drop is NULL.
+ * A callback that a thread of the library's runs may drop it. A session
+ * dropped in one holds what it was given until that thread has left the
+ * session. The table's drop tells it, on that thread, and nothing does where
+ * the drop is NULL.
  * @arm-end
  * @arm(single-threaded)
  * A session dropped while another session of the program is open may stand,
