@@ -141,6 +141,88 @@ fn put(engine: &IpEngine) {
     );
 }
 
+/// Where a close of a session a test tells it to panic does.
+#[derive(Clone, Copy, Debug)]
+enum Falls {
+    /// As it lets go of a get's callback, whose drop panics, before it released the session.
+    #[cfg(feature = "query")]
+    AtACallbacksDrop,
+    /// Once it released the session.
+    PastItsRelease,
+}
+
+impl Falls {
+    /// Have the one close of `engine` that releases it panic here.
+    fn arm(self, engine: &IpEngine) {
+        match self {
+            #[cfg(feature = "query")]
+            Self::AtACallbacksDrop => {
+                use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+                use wz_session_core::query_parts::QueryAsk;
+                struct Panics;
+                impl Drop for Panics {
+                    fn drop(&mut self) {
+                        panic!("the drop of a get's callback");
+                    }
+                }
+                let kept = Panics;
+                let wire = WireKey::literal();
+                let order = GetOrder::plain("demo/close", &wire, GetOf::Query(QueryAsk::PLAIN));
+                engine
+                    .issue_get(
+                        &order,
+                        None,
+                        ReplyCallback::shared(move |_| {
+                            let _ = &kept;
+                        }),
+                    )
+                    .expect("a get the link carries");
+            }
+            Self::PastItsRelease => {
+                let falls = Box::new(|_: &dyn core::any::Any| panic!("past the release"));
+                engine.takes.close_window.set(falls);
+            }
+        }
+    }
+}
+
+/// Two closes of a session on two threads, the one that released it unwound by a panic of its
+/// program's, end both, in every order of the two: the other finds the first ended, and lets go of
+/// the link it left. The panicked one is the CONTROL, one of the two in every run. Turned red by an
+/// end of the first said on its last line alone (`EndsForTheOthers`), which the other waits for for
+/// good.
+#[test]
+fn a_close_beside_one_that_panicked_ends() {
+    let places = [
+        #[cfg(feature = "query")]
+        Falls::AtACallbacksDrop,
+        Falls::PastItsRelease,
+    ];
+    for falls in places {
+        every_schedule(move |sim| {
+            let _router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+            sim.rest(&engine);
+            falls.arm(&engine);
+            let fell = || {
+                let closes = std::panic::AssertUnwindSafe(|| SessionDrive::close(&*engine));
+                let fell = std::panic::catch_unwind(closes).is_err();
+                assert!(
+                    engine.close_ended(),
+                    "{falls:?}: a close returned, unwound {fell}, that told no other of its end"
+                );
+                fell
+            };
+            let (one, other) = scope(|threads| {
+                let other = threads.spawn(fell);
+                (fell(), other.join())
+            });
+            assert!(one ^ other, "CONTROL: {falls:?}: {one}, {other}");
+            assert_eq!(engine.links_held(), 0, "{falls:?}: a link left");
+        });
+    }
+}
+
 /// The close of a session that asks a peer which dialled it what it read (`close-confirm`), beside a
 /// put of another thread: the read that hears the answer reads nothing a send moves, so the close ends
 /// with its Close read. Of the drawn schedules alone: the close waits an answer out, past more points
