@@ -1847,12 +1847,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
 enum NodeSaid {
     /// It is taken.
     Taken,
-    /// It is, a token that may have stood before the session.
+    /// It is, a token that may have stood before the session (`old`), that the life before the one its
+    /// node is in may have said (`former`), or either.
     #[cfg(feature = "liveliness")]
-    Old,
-    /// It is, a token the life before the one its node is in may have said.
-    #[cfg(feature = "liveliness")]
-    Former,
+    Earlier { old: bool, former: bool },
     /// It ends nothing: the life the node is in may not have said it.
     Spent,
 }
@@ -3250,10 +3248,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             Some((DeclKind::Token, _, false)) => {
                 let held = super::group::lock_held(core);
                 let word = group.notes.word_token(held, (sender, named));
-                if word.duties.has(Duty::StandFormer) {
-                    NodeSaid::Former
-                } else if word.duties.has(Duty::StandOld) {
-                    NodeSaid::Old
+                let old = word.duties.has(Duty::StandOld);
+                let former = word.duties.has(Duty::StandFormer);
+                if old || former {
+                    NodeSaid::Earlier { old, former }
                 } else if word.duties.has(Duty::StandLine) {
                     NodeSaid::Taken
                 } else {
@@ -4850,8 +4848,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let named = declare.view().interest_id.as_option().copied();
                 let held = super::group::lock_held(&core.0);
                 room.ours = named.is_some_and(|id| group.notes.answers_ask(held, id).is_some());
-                room.is_new = said != NodeSaid::Old;
-                room.news.said_before(said == NodeSaid::Former);
+                let (old, former) = match said {
+                    NodeSaid::Earlier { old, former } => (old, former),
+                    _ => (false, false),
+                };
+                room.is_new = !old;
+                room.news.said_before(former);
                 let member = wz_session_core::wire_id::sender_tag(declare.sender());
                 let place = core.0.faces.get(self.records.face.at());
                 room.returned =
