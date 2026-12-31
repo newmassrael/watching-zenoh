@@ -134,9 +134,10 @@ typedef uint8_t zext_replay_live_t;
  * frame, or is behind it by less than depth, is dropped. A round ends when
  * every query ended, or is abandoned when the progress deadline (from the last
  * reply) or the round deadline passes. One whose every query ended, one of them
- * answered with an error, brought a part of what the publishers hold at most: it
- * is abandoned too, once. Its publisher is asked again only as it appears
- * again. Under replay-live-before-answer hold-back, the live samples that arrive
+ * answered with an error, refused by the session (which had no room for it,
+ * among others) or cut by its close, brought a part of what the publishers hold
+ * at most: it is abandoned too, once. Its publisher is asked again only as it
+ * appears again. Under replay-live-before-answer hold-back, the live samples that arrive
  * before the first round is over are held in the program's store and handed on
  * after its replies; under deliver, as they arrive. A publisher whose queryable a
  * link held before the subscriber was made is asked all the same: the
@@ -380,8 +381,8 @@ typedef struct zext_replay_subscriber_counts_t {
   uint64_t held;
   uint64_t table_full;
   uint64_t abandoned; /* rounds: a deadline passed, the store of held samples
-                         was full, or a query was answered with an error: the
-                         sum of the four counts after it */
+                         was full, or a query failed: the sum of the four
+                         counts after it */
   uint64_t abandoned_no_progress;  /* no reply came within progress_ms */
   uint64_t abandoned_round_time;   /* the round lasted round_ms, replies coming
                                       all the while. Of two deadlines passed
@@ -391,7 +392,9 @@ typedef struct zext_replay_subscriber_counts_t {
   uint64_t abandoned_hold_full;    /* a live sample came that held had no room
                                       for */
   uint64_t abandoned_query_failed; /* every query ended, one of them answered
-                                      with an error */
+                                      with an error, refused by the session
+                                      (which had no room for it, among
+                                      others), or ended by its close */
   uint64_t frames_given_up; /* segmented: a piece never came */
   uint64_t unjoined_pieces; /* segmented: not a piece, bad CRC, no place */
   uint64_t declarations_lost; /* declarations of the publishers' queryables
@@ -443,7 +446,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_replay_subscriber_storage_size(
  * replay-reply-shape segmented, ZEXT_ERR_NULL for no segment_profile and
  * ZEXT_ERR_CONFIG_INVALID_VALUE for one refused;
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for the
- * subscriber; otherwise what declaring the
+ * subscriber, or the session none for the query of a publisher that stands
+ * already and is asked before this returns; otherwise what declaring the
  * subscription or the watch answers. Under segmented every payload, live or
  * replied, is joined from its pieces before it is judged; a frame with a
  * piece missing is given up and counted. The replies to each query are
@@ -476,7 +480,10 @@ ZEXT_API const zext_loaned_replay_subscriber_t *ZEXT_CALL
 zext_replay_subscriber_loan(const zext_owned_replay_subscriber_t *this_);
 ZEXT_API zext_moved_replay_subscriber_t *ZEXT_CALL
 zext_replay_subscriber_move(zext_owned_replay_subscriber_t *this_);
-/* Nothing is handed on after this returns; the closure's drop has run. */
+/* Nothing is handed on after this returns; the closure's drop has run, and the
+ * queries still in flight are ended. A library built beside the core, which has
+ * these functions in place of it, leaves them to end at their deadline and tells
+ * nothing of them. */
 ZEXT_API void ZEXT_CALL
 zext_replay_subscriber_drop(zext_moved_replay_subscriber_t *this_);
 ZEXT_API void ZEXT_CALL

@@ -937,6 +937,31 @@ pub mod query {
     }
 }
 
+/// The token the replay subscriber asks its gets under (`crate::cancellation`).
+#[cfg(feature = "replay-cache")]
+pub mod cancellation {
+    use super::get::z_moved_cancellation_token_t;
+
+    /// No token: the core's own is no function of its interface, and one of `z_cancellation_token_new`'s
+    /// may be one of the few a program states for itself. A get asked without one ends at its deadline.
+    pub(crate) struct OwnToken;
+
+    impl OwnToken {
+        pub(crate) fn new() -> Option<Self> {
+            Some(Self)
+        }
+
+        pub(crate) fn with<R>(
+            &self,
+            ask: impl FnOnce(*mut z_moved_cancellation_token_t) -> R,
+        ) -> R {
+            ask(core::ptr::null_mut())
+        }
+
+        pub(crate) fn cancel(&self) {}
+    }
+}
+
 /// The get the replay subscriber asks (`crate::get`).
 #[cfg(feature = "replay-cache")]
 pub mod get {
@@ -1040,8 +1065,12 @@ pub mod get {
 pub mod get_end {
     /// How a get ended (`zext_get_end_t`).
     pub type zext_get_end_t = u8;
+    /// Every queryable it reached answered.
+    pub const ZEXT_GET_ANSWERED: zext_get_end_t = 0;
     /// Its deadline passed first.
     pub const ZEXT_GET_TIMED_OUT: zext_get_end_t = 1;
+    /// The call refused it.
+    pub const ZEXT_GET_REFUSED: zext_get_end_t = 4;
 
     /// A set of the session's links (pico-side `zext_link_set_t`).
     #[repr(C)]

@@ -869,6 +869,26 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * that the peer holds the dictionary, by shared for its endpoint or among
  * zext/key-ids/holders, below.
  *
+ * In a group, in a build with group-key-form, the first JOIN the session hears
+ * of such a member decides, by the number it says the member's next reliable
+ * message has:
+ *   0          nothing of the member went unheard, and its ids are read from its
+ *              first message on, but where one was lost before it named a key so;
+ *   any other  the member may have declared the id before, whether it stood
+ *              before the session or came after it: its ids are not read yet.
+ * An id not read is read once the member ended an answer to the session's ask
+ * for the keys it numbers. A best-effort message is read so only behind a
+ * reliable one that was, and one of a member that numbers each priority apart
+ * never is. Until then each message that names its key by such an id, be it a
+ * value, a query or a declaration, is let go of: it is counted in
+ * unread_key_dropped (zext_session_counts_t, links.h), and the log says so once
+ * for the member, with its address and its zid. A node made to a fixed list of
+ * ids often begins at any number, declares no key and ends no such answer, and
+ * is then never read: state it among zext/key-ids/holders, by which its ids are
+ * read from its first message on, whatever number it begins at. So are those of
+ * every such member of a group whose policy group-key-form is shared, or whose
+ * endpoint's key-wire form is.
+ *
  * Under shared such a peer is sent the declaration of an
  * entry once, before the first message that names a key by it, and of no other
  * key: z_declare_keyexpr succeeds, and a key the dictionary does not name goes

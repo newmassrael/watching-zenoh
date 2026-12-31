@@ -216,7 +216,8 @@ pub struct Counts {
     pub abandoned_round_time: u64,
     /// Rounds abandoned as the hold had no room for a live sample.
     pub abandoned_hold_full: u64,
-    /// Rounds abandoned, once every query of them ended, as one was answered with an error.
+    /// Rounds abandoned, once every query of them ended, as one failed: it was answered with an error,
+    /// refused, or cut by its session's close.
     pub abandoned_query_failed: u64,
 }
 
@@ -643,7 +644,8 @@ impl<'a> ReplaySubscriber<'a> {
         ReplyFate::Judge
     }
 
-    /// The query of row `slot` was answered with an error: what it brought is a part at most, so its
+    /// The query of row `slot` was answered with an error, or it failed some other way short of its
+    /// deadline: refused, or cut by its session's close. What it brought is a part at most, so its
     /// round is abandoned once every query of it ended. Its publisher is asked again when it appears
     /// again alone. One of an abandoned round, or of no row in flight, changes nothing.
     pub fn reply_failed(&mut self, slot: usize) {

@@ -134,6 +134,12 @@ fn main() {
         println!("cargo:rustc-cfg=wz_link_owes");
     }
     println!("cargo:link_owes={}", u8::from(link_owes));
+    // Whether a datagram link's close waits for its socket's room as a stream's does: where a datagram
+    // answered sent may be kept for that room, by the link or by its session.
+    println!("cargo:rustc-check-cfg=cfg(wz_datagram_close_waits)");
+    if link_owes || set("CARGO_FEATURE_FRAGMENT_PACING") {
+        println!("cargo:rustc-cfg=wz_datagram_close_waits");
+    }
     // Whether a link reads what is left of its session's close as a send waits in it
     // (`wz_session_core::close_time`): where each write ends in its call, on a target with the
     // atomics the word is written by. A dependent that places links lends the word where the key
