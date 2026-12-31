@@ -116,6 +116,10 @@ pub enum CloseTurn {
         /// When the link lets go of its peer, unless it hears of it first.
         due_us: u64,
     },
+    /// The turn did nothing: the link's session asked its peer through it, and the turn needs what it
+    /// asked, or what it is answered by. The session takes it again with that
+    /// ([`SessionDatagramLink::asking_turn`]), so a close that asks nothing makes neither.
+    Asks,
     /// The link's place is held by another thread now, so this turn reached nothing of it: a
     /// later turn may, and the place's holder closes it whole as it lets go if none does. A link
     /// itself never answers it; a view of a face's place does (`crate::faces::SiteWire`).
@@ -877,14 +881,17 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// [`Self::close_turn`] answered [`CloseTurn::Reads`]. The turn writes on the link and ends it,
     /// so it is made under what keeps the session's sends on the link apart too. A link whose
     /// drop comes first is read out there. The provided form has no peer to read.
+    ///
+    /// This and [`Self::close_turn`] answer [`CloseTurn::Asks`] where the session's question went
+    /// through the link and the turn needs it.
     fn read_out_turn(&self, now_us: u64) -> CloseTurn {
         let _ = now_us;
         CloseTurn::Ended
     }
 
     /// [`Self::close_turn`] ([`CloseAsks::Writes`]), or [`Self::read_out_turn`]
-    /// ([`CloseAsks::Hears`]), of a link whose session asks its peer ahead of its Close
-    /// (`SessionLinkActions::end_question`): the reader's turn takes the peer's answer as it takes the
+    /// ([`CloseAsks::Hears`]), of a link that answered one of them [`CloseTurn::Asks`], with what its
+    /// session asked its peer ahead of its Close (`SessionLinkActions::end_question`): the reader's turn takes the peer's answer as it takes the
     /// peer's end, since the peer read all before it. The provided form hears no answer.
     fn asking_turn(&self, asks: CloseAsks<'_>, now_us: u64) -> CloseTurn {
         match asks {

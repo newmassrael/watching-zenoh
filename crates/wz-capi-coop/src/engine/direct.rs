@@ -9634,14 +9634,32 @@ fn read_out_link<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     now_us: u64,
 ) -> wz_runtime_coop::session_drive::CloseTurn {
     use wz_runtime_coop::session_drive::{CloseTurn, SessionDatagramLink};
-    use wz_session_core::close_confirm::CloseAsks;
+    use wz_session_core::close_confirm::CloseQuestion;
     let Some(pump) = pump_of(read) else {
         return CloseTurn::Ended;
     };
-    match records_of(read).and_then(|records| records.actions.answer_awaited()) {
-        Some(answer) => pump.link().asking_turn(CloseAsks::Hears(&answer), now_us),
-        None => pump.link().read_out_turn(now_us),
+    match pump.link().read_out_turn(now_us) {
+        CloseTurn::Asks if CloseQuestion::MAY_ASK => hear_asked(read, now_us),
+        turn => turn,
     }
+}
+
+/// The turn of [`read_out_link`] on a link its session asked through, which hears the answer.
+// Out of line: no close of a session that only waits comes here.
+#[cold]
+#[inline(never)]
+fn hear_asked<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    read: &RowRead<L, C, Abi>,
+    now_us: u64,
+) -> wz_runtime_coop::session_drive::CloseTurn {
+    use wz_runtime_coop::session_drive::{CloseTurn, SessionDatagramLink};
+    use wz_session_core::close_confirm::CloseAsks;
+    let answer = records_of(read).and_then(|records| records.actions.answer_awaited());
+    pump_of(read)
+        .zip(answer)
+        .map_or(CloseTurn::Held, |(pump, answer)| {
+            pump.link().asking_turn(CloseAsks::Hears(&answer), now_us)
+        })
 }
 
 /// The session of the link `actions` reach while it stands, as [`stands_of`] reads it: a face's
