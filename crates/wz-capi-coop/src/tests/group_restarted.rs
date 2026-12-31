@@ -1133,7 +1133,8 @@ fn a_token_declared_as_the_link_was_cut_is_told_beside_a_node_of_a_list() {
 
             let joins = world.network.joins_of(1);
             if down {
-                world.network.cut_off(1);
+                world.network.cut_off.lock().unwrap().push(1);
+                world.network.cut(1);
             }
             world.passes(CUT_MS);
             world.network.cut_off.lock().unwrap().clear();
