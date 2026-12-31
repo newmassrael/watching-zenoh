@@ -818,52 +818,55 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// What became of the datagram `send` sends, one the socket had no room for sent again once it
-    /// has (`Self::sent_after_room`).
+    /// has (`Self::waited_for_room`), and lost past the wait its sender may spend. The one place
+    /// `send` is called, so its body, the socket's, is compiled once for each kind of send.
     #[inline(always)]
     pub(super) fn sent_with_room(
         &self,
         peer: &DatagramPeer,
         mut send: impl FnMut() -> LinkSendOutcome,
     ) -> LinkSendOutcome {
-        let sent = send();
         #[cfg(wz_sends_wait)]
-        if sent == NO_ROOM {
-            return self.sent_after_room(peer, &mut send);
+        {
+            let mut left_us = None;
+            loop {
+                let sent = send();
+                if sent != NO_ROOM || !self.waited_for_room(peer, &mut left_us) {
+                    return sent;
+                }
+            }
         }
         #[cfg(not(wz_sends_wait))]
-        let _ = peer;
-        sent
+        {
+            let _ = peer;
+            send()
+        }
     }
 
-    /// Send again, by `send`, the datagram the socket had no room for, once it has: waited for as
-    /// long as the datagram's sender may and has not (`DatagramPeer::let_wait`), and lost past
-    /// that. The wait it spends is the sender's, so what the datagrams it sent wait between them is
-    /// no longer. The one place a datagram's send waits, a group's and a unicast link's, over
-    /// every socket: the socket itself answers at once, so no send is held by an interface that
-    /// takes nothing.
+    /// Wait for the room the socket did not have for a datagram, and whether that is to be sent again:
+    /// waited for as long as the datagram's sender may and has not (`DatagramPeer::let_wait`), which
+    /// `left_us` holds between the tries of one datagram, none before the first. The wait it spends is
+    /// the sender's, so what the datagrams it sent wait between them is no longer. The one place a
+    /// datagram's send waits, a group's and a unicast link's, over every socket: the socket itself
+    /// answers at once, so no send is held by an interface that takes nothing.
     #[cfg(wz_sends_wait)]
     #[cold]
     #[inline(never)]
-    fn sent_after_room(
-        &self,
-        peer: &DatagramPeer,
-        send: &mut dyn FnMut() -> LinkSendOutcome,
-    ) -> LinkSendOutcome {
-        let socket = self.datagram_socket();
-        let mut left_us = u64::from(peer.may_wait_us());
-        let mut sent = NO_ROOM;
-        while left_us > 0 && sent == NO_ROOM {
-            let (room, took_us) = socket.wait_writable(left_us);
-            // Counted at least a tick, as a stream's wait is, so a socket whose answer of room its
-            // send does not bear out still spends the wait.
-            left_us = match room {
-                true => left_us.saturating_sub(took_us.max(super::SERVICE_WAIT_US)),
-                false => 0,
-            };
-            sent = send();
+    fn waited_for_room(&self, peer: &DatagramPeer, left_us: &mut Option<u64>) -> bool {
+        let may_us = left_us.unwrap_or_else(|| u64::from(peer.may_wait_us()));
+        if may_us == 0 {
+            return false;
         }
-        peer.let_wait(left_us);
-        sent
+        let (room, took_us) = self.datagram_socket().wait_writable(may_us);
+        // Counted at least a tick, as a stream's wait is, so a socket whose answer of room its send
+        // does not bear out still spends the wait.
+        let left = match room {
+            true => may_us.saturating_sub(took_us.max(super::SERVICE_WAIT_US)),
+            false => 0,
+        };
+        peer.let_wait(left);
+        *left_us = Some(left);
+        true
     }
 
     /// A frame lent to the session for a datagram: the socket writes the datagram's own headers,
