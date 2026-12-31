@@ -4039,8 +4039,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// is a Close's or a lease's, so none is reported for them. None of them said it goes, so each
     /// is remembered by its address, and by what it showed of what it reads, as one its lease let go
     /// of is ([`Self::depart`]): it returns when the group's next session meets it
-    /// ([`Self::takes_back`]), in the life it was in where it numbers on from there. One the table has
-    /// no row for past its fixed ones is counted alone.
+    /// ([`Self::takes_back`]), in the life it was in where it numbers on from there. A grown row that
+    /// remembers one stays for it, and the grown ones go once none of them does.
     // Out of line: each of the four lifecycle calls inlined a copy, and a step and a join hold
     // two of them each.
     #[inline(never)]
@@ -4067,14 +4067,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             for peer in self.peers.iter_mut() {
                 peer.debt = NodeDebt::free();
             }
-            // No member is left to hold an index past the fixed rows, so the grown ones go
-            // before the rest are made free; while a row's told column keeps it, every row stays,
-            // as the change it keeps is told by that row.
-            if !self.peers.iter().any(|peer| peer.told.holds()) {
-                let grown = self.peers.iter().skip(MAX_PEERS);
-                let named = grown.filter(|peer| peer.rx.zid().is_some()).count();
-                let named = u16::try_from(named).unwrap_or(u16::MAX);
-                self.forgotten = self.forgotten.saturating_add(named);
+            // While a row's told column keeps it, every row stays, as the change it keeps is told by
+            // that row.
+            let grown = |row: usize| row >= MAX_PEERS;
+            let mut rows = self.peers.iter().enumerate();
+            if !rows.any(|(row, peer)| peer.told.holds() || (grown(row) && peer.rx.zid().is_some()))
+            {
                 self.peers.shed_grown();
             }
             self.by_src.cleared();
@@ -8888,8 +8886,9 @@ mod tests {
 
     /// The members a session held as its link was let go of are known as they are met by the
     /// group's next session, those of rows added past the fixed ones too, and a member that had
-    /// closed is not. The CONTROL is the first session's admissions. Turned red by a release that
-    /// remembers nobody (`MulticastDispatcher::session_duties`), or that forgets the rows it sheds.
+    /// closed is not: an added row stays for the one it remembers, and goes with a release that finds it
+    /// remembering none. The CONTROL is the first session's admissions. Turned red by a release that
+    /// remembers nobody (`MulticastDispatcher::session_duties`), or that sheds a row that does.
     #[cfg(feature = "alloc")]
     #[test]
     fn the_members_of_a_released_link_return_in_the_next_session() {
@@ -8899,20 +8898,21 @@ mod tests {
             assert_eq!(d.ingest_join(zid, src, sn0(), 0), JoinOutcome::Admitted);
             d.returned_at(d.row_of(src).expect("the member stands"))
         };
-        let next_session = |d: &mut MulticastDispatcher<1, GrowingTable>| {
+        let next_session = |d: &mut MulticastDispatcher<1, GrowingTable>, rows| {
             assert_eq!(d.notify_link_lost(), RELEASE_LINK);
-            assert_eq!(d.peers.len(), 1, "CONTROL: the grown rows went");
+            assert_eq!(d.peers.len(), rows, "the rows that remember one");
             d.renew(config());
             assert_eq!(d.create(), OPEN_LINK);
             assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
         };
         assert!(!returned(&mut d, ZID_A, SRC_A), "CONTROL: met first");
         assert!(!returned(&mut d, ZID_B, SRC_B), "CONTROL: met first");
-        next_session(&mut d);
+        next_session(&mut d, 2);
         assert!(returned(&mut d, ZID_A, SRC_A), "of the fixed row");
         assert!(returned(&mut d, ZID_B, SRC_B), "of a grown row");
+        assert!(d.goes_on(), "in the life it was in");
         assert!(d.close_by_src_with(SRC_B, |_| {}));
-        next_session(&mut d);
+        next_session(&mut d, 1);
         assert!(returned(&mut d, ZID_A, SRC_A), "again");
         assert!(!returned(&mut d, ZID_B, SRC_B), "it had said that it goes");
     }
