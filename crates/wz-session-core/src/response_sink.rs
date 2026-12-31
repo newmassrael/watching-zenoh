@@ -370,14 +370,17 @@ impl<S: LivelinessGetPrune + ?Sized> LivelinessGetPrune for alloc::sync::Arc<S> 
 
 #[cfg(test)]
 mod tests {
-    use super::{FaceSink, ReplySent, ResponseSink};
+    use super::{FaceSink, ResponseSink};
 
     /// A sink that writes what it is handed and coalesces nothing, as the group's reply sink.
     struct Plain;
 
     impl ResponseSink for Plain {
         #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-        fn send_reply_parts(&self, _parts: &crate::reply_stage::ReplyParts<'_>) -> ReplySent {
+        fn send_reply_parts(
+            &self,
+            _parts: &crate::reply_stage::ReplyParts<'_>,
+        ) -> super::ReplySent {
             Ok(())
         }
 
@@ -386,7 +389,7 @@ mod tests {
             &self,
             _request_id: crate::wire_id::RequestId,
             _qos: crate::sample::QosLevel,
-        ) -> ReplySent {
+        ) -> super::ReplySent {
             Ok(())
         }
     }
@@ -415,7 +418,10 @@ mod tests {
 
     impl ResponseSink for Windowed {
         #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-        fn send_reply_parts(&self, _parts: &crate::reply_stage::ReplyParts<'_>) -> ReplySent {
+        fn send_reply_parts(
+            &self,
+            _parts: &crate::reply_stage::ReplyParts<'_>,
+        ) -> super::ReplySent {
             Ok(())
         }
 
@@ -424,7 +430,7 @@ mod tests {
             &self,
             _request_id: crate::wire_id::RequestId,
             _qos: crate::sample::QosLevel,
-        ) -> ReplySent {
+        ) -> super::ReplySent {
             Ok(())
         }
 

@@ -2132,6 +2132,7 @@ fn the_interests_pool_keeps_sixteen_a_face_and_shares_the_hosts_bound() {
 /// pools lie beside one another over (`BESIDE_ROWS`), which parts them.
 #[cfg(all(
     feature = "host-pages",
+    wz_links_lent,
     wz_face_spans,
     any(feature = "listen", feature = "group")
 ))]
@@ -3663,6 +3664,9 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         } else if theirs.part() == "unsent replies" {
             // A store for each set of face tables, none of them a group's.
             faces
+        } else if theirs.part() == "link change seats" {
+            // As many for each face as the client's one takes, neither joining a group.
+            ours.count * faces
         } else if FACE_PARTS.contains(&theirs.part()) {
             // The gets' tables, and the ends of their legs, hold the session's own once.
             ours.count / (1 + own) * (faces + own)

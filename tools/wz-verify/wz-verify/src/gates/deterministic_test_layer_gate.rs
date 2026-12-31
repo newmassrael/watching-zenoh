@@ -57,7 +57,7 @@
 //! bytes that are not UTF-8 are replaced. One the grammar does not read is refused, not passed over.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::jobs::par_map;
@@ -541,7 +541,9 @@ fn join_all(base: &str, parts: &[String]) -> String {
 struct Module<'c> {
     text: &'c str,
     digest: ObjectId,
-    code: OnceLock<Result<Code, String>>,
+    /// What the grammar reads of it, which the targets being judged hold: a tree is read a target at
+    /// a time, and what is said of a module is let go of with the last that asks it.
+    code: Mutex<Weak<Code>>,
 }
 
 impl<'c> Module<'c> {
@@ -549,13 +551,18 @@ impl<'c> Module<'c> {
         Module {
             text,
             digest: ObjectId::of_blob(text.as_bytes()),
-            code: OnceLock::new(),
+            code: Mutex::default(),
         }
     }
 
-    fn code(&self) -> Result<&Code, String> {
-        let read = self.code.get_or_init(|| Code::read(self.text));
-        read.as_ref().map_err(String::clone)
+    fn code(&self) -> Result<Arc<Code>, String> {
+        let mut held = self.code.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(code) = held.upgrade() {
+            return Ok(code);
+        }
+        let code = Arc::new(Code::read(self.text)?);
+        *held = Arc::downgrade(&code);
+        Ok(code)
     }
 }
 
@@ -617,7 +624,8 @@ fn reach_in(modules: &Modules) -> Result<Vec<(ModPath, Sources)>, String> {
             code.map_err(|e| format!("{}: {e}", at.join(INLINE_SEP)))?,
         ));
     }
-    let reached = test_code::reached(&read);
+    let asked: Vec<(&ModPath, &Code)> = read.iter().map(|(at, code)| (*at, &**code)).collect();
+    let reached = test_code::reached(&asked);
     Ok(modules.keys().cloned().zip(reached).collect())
 }
 
@@ -1589,6 +1597,26 @@ fn syntax_cases() -> Vec<Case> {
                 Err(why) => Py::s(&why),
             },
             thread(),
+        ),
+        (
+            "a name through a crate another `use` takes whole is that crate's",
+            of("use tokio::*;\nuse time::sleep;\n#[tokio::test]\nasync fn t() {\n    sleep(D).await;\n}\n"),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "an enum's variants taken whole hide no path of the host's",
+            of("enum Kind {\n    One,\n}\nuse Kind::*;\nfn t() {\n    std::thread::spawn(f);\n}\n"),
+            thread(),
+        ),
+        (
+            "two modules that take each other's names whole answer what either has",
+            of("mod a {\n    use super::b::*;\n    fn t() {\n        begin(f);\n    }\n}\nmod b {\n    use super::a::*;\n    use std::thread::spawn as begin;\n}\n"),
+            thread(),
+        ),
+        (
+            "CONTROL: a crate named as an item of its own ends where that item does",
+            of("use own::own;\nfn t() {\n    own::run();\n}\n"),
+            none(),
         ),
         (
             "CONTROL: an item of the module's own is what it is, whatever its name",
@@ -2687,7 +2715,10 @@ mod tests {
             ..Held::default()
         };
         // Whether a run read the module's code.
-        let read = |held: &Held, path: &str| held.modules[path].code.get().is_some();
+        let read = |held: &Held, path: &str| {
+            let code = held.modules[path].code.lock().expect("no reading panicked");
+            !code.ptr_eq(&Weak::new())
+        };
         for (corpus, hears) in [(&socket, &["socket"][..]), (&quiet, &[])] {
             let fresh = Reached::of(corpus, &mut Held::default()).expect("read alone");
             assert_eq!(fresh.reach[HEARS], hears);
@@ -2707,6 +2738,44 @@ mod tests {
         assert!(read(&held, DIAL));
         assert!(read(&held, HEARS));
         assert!(!read(&held, ALONE));
+    }
+
+    /// Red when a path is asked again through each `use` that takes a crate's names whole, with that
+    /// crate's own path put before it: each more of those doubles what the reading holds.
+    #[test]
+    fn deterministic_test_layer_holds_no_more_for_a_name_no_module_answers() {
+        let at = vec!["crate".to_string()];
+        let read = |uses: &str| {
+            let text = format!("{uses}fn t() {{\n    own();\n    std::thread::spawn(f);\n}}\n");
+            let code = Code::read(&text).expect("the grammar reads it");
+            crate::held_bytes::peak(|| test_code::reached(&[(&at, &code)]))
+        };
+        let one = "use wz_one::given::*;\n";
+        let two = format!("{one}use wz_two::given::*;\n");
+        let ((one, least), (two, most)) = (read(one), read(&two));
+        assert_eq!((one, two), (vec![THREAD], vec![THREAD]));
+        assert!(most < 2 * least, "{least} bytes, then {most}");
+    }
+
+    /// Red when what the grammar reads of a module is held after the target it is of is judged: a tree
+    /// is then held by what its modules say, and not by what they reach.
+    #[test]
+    fn deterministic_test_layer_holds_what_a_module_reaches_and_not_what_it_says() {
+        let held = |said: usize| {
+            let body = "    own();\n".repeat(said);
+            let text = format!("fn t() {{\n{body}    std::thread::spawn(f);\n}}\n");
+            let corpus = Corpus::in_memory([
+                ("crates/a/Cargo.toml", "[package]\n"),
+                ("crates/b/Cargo.toml", "[package]\n"),
+                ("crates/a/tests/it/main.rs", "mod said;\n"),
+                ("crates/a/tests/it/said.rs", text.as_str()),
+            ]);
+            let mut held = Held::default();
+            let read = Reached::of(&corpus, &mut held).expect("read");
+            assert_eq!(read.reach["crates/a/tests/it/said.rs"], ["thread"]);
+            crate::held_bytes::of(held)
+        };
+        assert_eq!(held(1), held(100));
     }
 
     #[test]
