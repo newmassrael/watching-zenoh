@@ -1945,8 +1945,9 @@ pub trait BoxedLinkDriver {
     }
 
     /// [`Self::tx_slot_send_carrying`] of a frame its sender can keep: `None` where the link cannot begin a
-    /// frame now, as a stream link still writing the rest of an earlier one cannot, nothing of
-    /// `slot` read and the slot still the sender's, to offer again or give back; otherwise what
+    /// frame now, as a stream link still writing the rest of an earlier one and a datagram link whose
+    /// socket has no room cannot, with no wait for that room, and
+    /// `slot` still the sender's, to offer again or give back; otherwise what
     /// `tx_slot_send` answers, the slot taken. A send place offers its batch through this and
     /// keeps a batch the link answers `None` for (`crate::send_place::SendPlace::offer_held`).
     ///
@@ -2107,7 +2108,8 @@ pub trait BoxedLinkDriver {
     /// waited for as `wait` says: the answer to the room, and the record where that is
     /// [`LinkRoom::Free`] and the link has one to lend. With no `wait` the room is not asked (the
     /// sender holds it, or asked it already) and the answer is free. The record is the send place's until it is
-    /// passed to exactly one of [`Self::ring_commit`] or [`Self::ring_abort`], or until the link
+    /// passed to exactly one of [`Self::ring_commit`] or [`Self::ring_abort`], until the link takes it
+    /// where it is offered (`Self::ring_offer`), or until the link
     /// goes, which takes a record still out with it, and the place writes
     /// its bytes where they lie ([`RingRecord::bytes_mut`]; `docs/design/link-tx-ring.md`
     /// section 4.2).
@@ -2160,21 +2162,40 @@ pub trait BoxedLinkDriver {
         )
     }
 
-    /// [`Self::ring_commit`] of a batch a window filled, which may wait in the link's ring for the
-    /// batches behind it: a link whose ring holds several batches leaves it there unwritten while
-    /// it has room for another, and writes what it holds in one write once it has not, or once a
-    /// frame that may not wait is committed behind it. The outcome is [`Self::tx_slot_send`]'s.
+    /// [`Self::ring_commit`] of a batch its place can keep, as [`Self::tx_offer`] of a slot: `None` where
+    /// the link has no room for it now, the record still the place's.
     ///
-    /// The default commits the record as any other, written as the link writes every frame.
-    #[cfg(wz_link_parks)]
-    fn ring_park(
+    /// One a window filled (`parks`) may wait in the link's ring for the batches behind it: a link
+    /// whose ring holds several batches leaves it there unwritten while it has room for another, and
+    /// writes what it holds in one write once it has not, or once a frame that may not wait is
+    /// committed behind it. The default offers the slot the record was lent as, whichever it is.
+    #[cfg(wz_ring_offers)]
+    fn ring_offer(
         &self,
-        record: RingRecord,
+        record: &RingRecord,
         len: usize,
         reliability: Reliability,
         priority: crate::qos::Priority,
-    ) -> LinkSendOutcome {
-        self.ring_commit(record, len, reliability, priority)
+        parks: bool,
+    ) -> Option<LinkSendOutcome> {
+        let _ = parks;
+        let grant = record.lent.grant;
+        self.tx_offer(
+            grant.slot,
+            grant.headroom,
+            len,
+            reliability,
+            priority,
+            record.carried,
+        )
+    }
+
+    /// Wait `wait_us` at most for the room the link refused a frame its sender kept
+    /// ([`Self::tx_offer`]): whether there is room, and how long it waited. The default is a link that
+    /// refuses none for want of room a wait would bring.
+    #[cfg(wz_batches_wait)]
+    fn wait_after_refusal(&self, wait_us: u64) -> (bool, u64) {
+        (true, wait_us)
     }
 
     /// Give `record` back unwritten: the batch was let go, or the session is unwinding.

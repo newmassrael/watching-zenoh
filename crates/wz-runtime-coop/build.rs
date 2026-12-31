@@ -30,6 +30,16 @@ const WRAP_ACTIONS: &str = "DEP_WZ_SESSION_CORE_WRAP_ACTIONS";
 /// of that code; this crate's tests carry it in every build.
 const LINK_PARKS: &str = "DEP_WZ_SESSION_CORE_LINK_PARKS";
 
+/// Whether a link's ring is offered a record it may have no room for, as the session core's build
+/// script says it (its `wz_ring_offers`): read as the cfg of the same name, under which a link answers
+/// such an offer.
+const RING_OFFERS: &str = "DEP_WZ_SESSION_CORE_RING_OFFERS";
+
+/// Whether a send waits in its call for the room its link refused a batch, as the session core's
+/// build script says it (its `wz_batches_wait`): read as the cfg of the same name, under which a link
+/// waits so.
+const BATCHES_WAIT: &str = "DEP_WZ_SESSION_CORE_BATCHES_WAIT";
+
 /// Whether batches of several priorities share a link's transmit ring, as the session core's build
 /// script says it (its `wz_bands_share_ring`): read as the cfg of the same name, under which a
 /// link answers whether a frame waits in its ring behind a batch still being written.
@@ -163,6 +173,16 @@ fn main() {
     println!("cargo:rerun-if-env-changed={LINK_PARKS}");
     if std::env::var(LINK_PARKS).is_ok_and(|parks| parks == "1") {
         println!("cargo:rustc-cfg=wz_link_parks");
+    }
+    println!("cargo:rustc-check-cfg=cfg(wz_ring_offers)");
+    println!("cargo:rerun-if-env-changed={RING_OFFERS}");
+    if std::env::var(RING_OFFERS).is_ok_and(|offers| offers == "1") {
+        println!("cargo:rustc-cfg=wz_ring_offers");
+    }
+    println!("cargo:rustc-check-cfg=cfg(wz_batches_wait)");
+    println!("cargo:rerun-if-env-changed={BATCHES_WAIT}");
+    if std::env::var(BATCHES_WAIT).is_ok_and(|waits| waits == "1") {
+        println!("cargo:rustc-cfg=wz_batches_wait");
     }
     println!("cargo:rustc-check-cfg=cfg(wz_bands_share_ring)");
     println!("cargo:rerun-if-env-changed={BANDS_SHARE_RING}");

@@ -20042,7 +20042,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's clock as the peers of its closed links are read out by it.
     #[inline]
-    fn read_out_clock_us(&self) -> u64 {
+    pub(super) fn read_out_clock_us(&self) -> u64 {
         #[cfg(any(feature = "listen", feature = "group"))]
         {
             self.due.now_us()
@@ -21375,17 +21375,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `send` on the send part of each group the session joined, through the group's row's send
     /// place, the one reach of the group's transmit state, waited for with the session's lock not
     /// taken, for a group whose link is open (its first JOIN left, its session not ended): a step of
-    /// the batch window (`Self::batch_all`) and a JOIN sent now (`Self::send_join_on_groups`). How
-    /// many groups it reached.
+    /// the batch window (`Self::batch_all`) and a JOIN sent now (`Self::send_join_on_groups`), handed
+    /// the row's place. A row `passes` names is left as it is. How many groups it reached.
     #[cfg(feature = "group")]
-    pub(super) fn on_group_rows(&self, send: &mut dyn FnMut(&GroupTxOf<L, C>)) -> usize {
+    pub(super) fn on_group_rows(
+        &self,
+        passes: &dyn Fn(usize) -> bool,
+        send: &mut dyn FnMut(usize, &GroupTxOf<L, C>),
+    ) -> usize {
         if !self.joins_groups {
             return 0;
         }
         let mut reached = 0usize;
-        for (_, row) in self.direct.group_rows() {
+        for (at, row) in self.direct.group_rows() {
             if self.shut().is_some() {
                 break;
+            }
+            if passes(at) {
+                continue;
             }
             #[cfg(test)]
             self.takes.group_join_waits.fetch_add(1, Ordering::Relaxed);
@@ -21399,7 +21406,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(tx) = place.tx().filter(|tx| tx.is_live()) else {
                 continue;
             };
-            send(tx);
+            send(at, tx);
             reached = reached.saturating_add(1);
         }
         reached
@@ -30320,17 +30327,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// is the groups' step's (`Self::on_group_rows`). Where `owes` is asked, the same hold has
     /// the link write what it owes its stack (`LentLink::write_owed_now`), and `owes` keeps
     /// whether a stack failed that write and which link, the first, still owes once its hold told it.
-    /// With no step no window is touched, and the holds write the links' debts alone.
+    /// With no step no window is touched, and the holds write the links' debts alone. A face `passes`
+    /// names is left as it is.
     #[cfg(any(wz_face_places, wz_send_lock))]
     pub(super) fn step_face_windows(
         &self,
         step: Option<BatchStep>,
         steps: &BatchSteps,
+        passes: &dyn Fn(usize) -> bool,
         #[cfg(wz_window_waits)] mut owes: Option<&mut WindowOwes>,
     ) {
+        let told = self.tells_drops();
         for (_, face) in self.direct.walked_at() {
             #[cfg(any(feature = "listen", feature = "group"))]
             if face.words.read.marks.kind() != RowKind::Face {
+                continue;
+            }
+            if passes(face.at()) {
                 continue;
             }
             #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
@@ -30344,7 +30357,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .filter(|wire| wire.actions.is_established())
                     .map(|wire| {
                         if let Some(step) = step {
-                            batch_link(&wire.actions, step, steps);
+                            batch_link(&wire.actions, step, (face.at(), told), steps);
                         }
                     });
                 #[cfg(wz_window_waits)]

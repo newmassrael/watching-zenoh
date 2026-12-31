@@ -6694,7 +6694,6 @@ impl Line {
 /// to, and, where other threads send, the send's places in those faces' lines.
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 pub(crate) struct Again {
-    #[cfg(any(wz_send_legs, wz_links_end_apart))]
     faces: DroppedOn,
     /// Whether the pass is made for `faces` alone (`Self::outside_the_lines`), any other face a
     /// plan has a leg on left to the next.
@@ -6718,12 +6717,9 @@ impl Again {
         all(feature = "gossip", not(wz_told_at_once))
     ))]
     const fn outside_the_lines(faces: DroppedOn, last: bool) -> Self {
-        #[cfg(not(any(wz_send_legs, wz_links_end_apart)))]
-        let _ = faces;
         #[cfg(not(wz_behind_waiters))]
         let _ = last;
         Self {
-            #[cfg(any(wz_send_legs, wz_links_end_apart))]
             faces,
             #[cfg(all(wz_links_end_apart, wz_plans))]
             alone: true,
@@ -6939,13 +6935,10 @@ impl WaitingOnSet {
     /// A pass found no room on `no_room`: passed over on none of them.
     pub(crate) fn stand(&mut self, no_room: &DroppedOn) -> bool {
         self.again = Some(Again {
-            #[cfg(any(wz_send_legs, wz_links_end_apart))]
             faces: *no_room,
             #[cfg(all(wz_links_end_apart, wz_plans))]
             alone: false,
         });
-        #[cfg(not(any(wz_send_legs, wz_links_end_apart)))]
-        let _ = no_room;
         false
     }
 
@@ -12445,9 +12438,10 @@ fn delivers_own(plane: Plane, policy: &SessionPolicy) -> bool {
 pub struct BatchStepped {
     /// How many links and groups took the step.
     pub took: usize,
-    /// Whether a client's link wrote what the step handed it within the wait of a message that
-    /// may not be dropped: `true` for a start, which hands nothing, and for a peer; `false`
-    /// where a link's window lost what it held to its link and no other window took the step.
+    /// Whether every window handed its link what it held: `true` for a start, which hands nothing;
+    /// `false` where a link or a group refused what a window held, had no room for it within the wait
+    /// its messages have, or, a client's, did not write it within the wait of a message that may not
+    /// be dropped.
     pub written: bool,
 }
 
@@ -12470,75 +12464,184 @@ const _: () = {
     );
 };
 
-/// Make `step` on the batch window of the link of `actions`, noted in `steps` as the window
-/// made it: taken, or refused as the link answers it, a flush or a stop whose link failed what
-/// the window held among them (`SessionLinkActions::batch_flush`). Whether the window took it,
-/// as a send through the link answers (`replay::SendTo`). Out of line, so the walk over
+/// Make `step` on the batch window of the link or the group of `actions`, at place `at`, noted in
+/// `steps` as the window made it (`BatchSteps::note`). Whether the window took it, as a send through
+/// the link answers (`replay::SendTo`). `told` says whether what a droppable message refused by it
+/// answers is a failure. Out of line, so the walk over
 /// the links that asks each is one loop and each link's answer is read in this one body: with the
 /// step's match inlined in it, the compiler writes the walk out once per step.
 #[inline(never)]
 fn batch_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     step: BatchStep,
+    (at, told): (usize, bool),
     steps: &BatchSteps,
 ) -> bool {
-    let stepped = match step {
-        BatchStep::Start => actions.batch_start(),
-        BatchStep::Flush => actions.batch_flush(),
-        BatchStep::Stop => actions.batch_stop(),
+    use wz_session_core::session_actions::{WindowPart, WindowSent};
+    const OPENED: WindowSent = WindowSent {
+        kept: WindowPart::None,
+        lost: WindowPart::None,
     };
-    match stepped {
-        Ok(()) => {
-            steps.took.set(steps.took.get().saturating_add(1));
-            true
-        }
-        Err(wz_session_core::send_wire_error::SendWireError::TransportUnavailable) => {
-            steps.lost.set(true);
-            false
-        }
-        Err(_) => false,
-    }
+    let (spent_us, at_most_us) = (steps.spent_us.get(), steps.at_most_us);
+    let stepped = match step {
+        BatchStep::Start => actions.batch_start().map(|()| OPENED),
+        BatchStep::Flush => actions.batch_flush_after(spent_us, at_most_us),
+        BatchStep::Stop => actions.batch_stop_after(spent_us, at_most_us),
+    };
+    steps.note(at, told, &stepped)
 }
 
-/// What the batch windows of a session's links made of one step ([`batch_link`]): how many took
-/// it, and whether one lost what it held to its link, which the session answers the failure of.
-/// Noted through a shared borrow, as each link's step is made inside a send of its own.
-#[derive(Default)]
+/// What the batch windows of a session's links and groups made of one step ([`batch_link`]): how many
+/// took it, whether one lost what it held, which the session answers the failure of, and which still
+/// hold it, their links having no room. Noted through a shared borrow, as each link's step is made
+/// inside a send of its own.
 struct BatchSteps {
     took: core::cell::Cell<usize>,
     lost: core::cell::Cell<bool>,
+    /// How much of the wait for the links' room is over (`SessionLinkActions::batch_flush_after`).
+    spent_us: core::cell::Cell<u64>,
+    /// How long the step waits for that room in all, whatever its messages would.
+    at_most_us: u64,
+    /// The links and groups that hold what they held, for want of room, where every message of it may be
+    /// dropped.
+    #[cfg(wz_windows_wait)]
+    drops: core::cell::Cell<DroppedOn>,
+    /// Those of them that hold a message that may not.
+    #[cfg(wz_windows_wait)]
+    blocks: core::cell::Cell<DroppedOn>,
+    /// Those of them the pass at hand found so (`Session::end_windows`).
+    #[cfg(wz_windows_wait)]
+    found: core::cell::Cell<DroppedOn>,
 }
 
 impl BatchSteps {
-    /// The step's answer once `groups` group rows took it too: how many windows took it, or the
-    /// link lost (`FanoutError::LinkLost`) where a window lost what it held and no other took the
-    /// step, as a put whose every link failed it is answered.
-    fn answer(&self, groups: usize) -> Result<usize, FanoutError> {
-        let took = self.took.get().saturating_add(groups);
-        if self.lost.get() && took == 0 {
-            return Err(FanoutError::LinkLost);
+    /// A step that waits for its links' room `at_most_us` in all. Where neither the links nor the
+    /// session wait for it, that wait is over as it begins.
+    const fn within(at_most_us: u64) -> Self {
+        let waits = cfg!(any(wz_windows_wait, wz_links_wait));
+        Self {
+            took: core::cell::Cell::new(0),
+            lost: core::cell::Cell::new(false),
+            spent_us: core::cell::Cell::new(if waits { 0 } else { u64::MAX }),
+            at_most_us,
+            #[cfg(wz_windows_wait)]
+            drops: core::cell::Cell::new(DroppedOn::none(0)),
+            #[cfg(wz_windows_wait)]
+            blocks: core::cell::Cell::new(DroppedOn::none(0)),
+            #[cfg(wz_windows_wait)]
+            found: core::cell::Cell::new(DroppedOn::none(0)),
         }
-        Ok(took)
     }
 
-    /// Whether a window took the step or lost what it held to its link, `groups` group rows
-    /// beside them: a transport the step was made on.
-    fn seen(&self, groups: usize) -> bool {
-        self.took.get() > 0 || self.lost.get() || groups > 0
+    /// Note what the window at place `at` made of the step: taken, or refused as its link answers it, a
+    /// flush or a stop whose link lost what the window held among them, or one with no room for it,
+    /// which holds it still. A loss of droppable messages alone whose sender is not `told` of one
+    /// answers as they do, sent. Whether it took it.
+    fn note(
+        &self,
+        at: usize,
+        told: bool,
+        stepped: &Result<
+            wz_session_core::session_actions::WindowSent,
+            wz_session_core::send_wire_error::SendWireError,
+        >,
+    ) -> bool {
+        use wz_session_core::send_wire_error::SendWireError;
+        use wz_session_core::session_actions::WindowPart;
+        let (kept, lost, there) = match stepped {
+            Ok(sent) => {
+                // Nobody is told of the drop, so its cause is no later call's.
+                #[cfg(feature = "call-cause")]
+                if sent.lost == WindowPart::Droppable && !told {
+                    wz_session_core::write_failure::forget();
+                }
+                let lost = match sent.lost {
+                    WindowPart::None => false,
+                    WindowPart::Droppable => told,
+                    WindowPart::Blocks => true,
+                };
+                (sent.kept, lost, true)
+            }
+            Err(error) => {
+                let lost = *error == SendWireError::TransportUnavailable;
+                (WindowPart::None, lost, false)
+            }
+        };
+        let keeps = kept != WindowPart::None;
+        #[cfg(wz_windows_wait)]
+        {
+            let (mut drops, mut blocks) = (self.drops.get(), self.blocks.get());
+            drops.set(at, kept == WindowPart::Droppable);
+            blocks.set(at, kept == WindowPart::Blocks);
+            self.drops.set(drops);
+            self.blocks.set(blocks);
+            if keeps {
+                self.finds_no_room(at);
+            }
+        }
+        #[cfg(not(wz_windows_wait))]
+        let (_, lost) = (at, lost || keeps);
+        if lost {
+            self.lost.set(true);
+        }
+        let took = there && !keeps && !lost;
+        if took {
+            self.took.set(self.took.get().saturating_add(1));
+        }
+        took
+    }
+
+    /// Whether a window holds what it held, for want of room.
+    #[cfg(wz_windows_wait)]
+    fn keeps(&self) -> bool {
+        !(self.drops.get().is_empty() && self.blocks.get().is_empty())
+    }
+
+    /// The pass at hand leaves what the window at place `at` holds to the next.
+    #[cfg(wz_windows_wait)]
+    fn finds_no_room(&self, at: usize) {
+        let mut found = self.found.get();
+        found.insert(at);
+        self.found.set(found);
     }
 }
 
 /// What a step of the program's batch window made of the session (`Session::window_step`).
 struct WindowStepped {
-    /// How many windows took it (`BatchSteps::answer`).
-    took: Result<usize, FanoutError>,
-    /// Whether it was made on a transport (`BatchSteps::seen`).
+    /// How many windows took it.
+    took: usize,
+    /// Whether one lost what it held, or holds it still past its wait. A message another link took is
+    /// lost on that one all the same, and the step does not know which of what it held that is.
+    lost: bool,
+    /// Whether it was made on a transport: a window took it or lost what it held to its link.
     seen: bool,
     /// What the links owed their stacks once the step's holds wrote their debts, where it read
     /// that (`Session::step_face_windows`); `None` where the step read nothing of it.
     #[cfg(wz_window_waits)]
-    owes: Option<WindowOwes>,
+    owes: WindowDebts,
 }
+
+impl WindowStepped {
+    /// What `steps` came to, `owes` being what its walk read of the links' debts.
+    fn of(steps: &BatchSteps, owes: WindowDebts) -> Self {
+        #[cfg(not(wz_window_waits))]
+        let _ = owes;
+        let (took, lost) = (steps.took.get(), steps.lost.get());
+        Self {
+            took,
+            lost,
+            seen: took > 0 || lost,
+            #[cfg(wz_window_waits)]
+            owes,
+        }
+    }
+}
+
+/// What a walk of the windows read of its links' debts (`WindowOwes`), in a build that waits for them.
+#[cfg(wz_window_waits)]
+type WindowDebts = Option<WindowOwes>;
+#[cfg(not(wz_window_waits))]
+type WindowDebts = Option<core::convert::Infallible>;
 
 /// What the faces' links owed their stacks after a step of the window wrote what each owed under
 /// the hold it stepped it under (`Session::step_face_windows`).
@@ -32460,17 +32563,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_flush_buffer(ztc, peers);`).
     pub fn batch_step(&self, step: BatchStep) -> BatchStepped {
         #[cfg(any(wz_face_places, wz_send_lock))]
-        let (took, written) = self.step_written(step, false).unwrap_or((Ok(0), false));
+        let (took, written) = self.step_written(step, false).unwrap_or((0, false));
         #[cfg(not(any(wz_face_places, wz_send_lock)))]
         let (took, written) = {
-            let stepped = self.window_step(step);
+            let stepped = self.window_step(Some(step), u64::MAX);
             let written = self.window_written(step, &stepped);
             (stepped.took, written)
         };
-        BatchStepped {
-            took: took.unwrap_or(0),
-            written,
-        }
+        BatchStepped { took, written }
     }
 
     /// The step of a batch door (zenoh-pico `zp_batch_start`, `zp_batch_flush`,
@@ -32487,7 +32587,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(any(wz_face_places, wz_send_lock)))]
         {
-            let stepped = self.window_step(step);
+            let stepped = self.window_step(Some(step), u64::MAX);
             if !stepped.seen && self.refuses_unlinked_step(step) {
                 return None;
             }
@@ -32505,24 +32605,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// group took on a session with no transport (`Self::refuses_unlinked_step`).
     #[cfg(any(wz_face_places, wz_send_lock))]
     #[inline(always)]
-    fn step_written(
-        &self,
-        step: BatchStep,
-        door: bool,
-    ) -> Option<(Result<usize, FanoutError>, bool)> {
-        let mut first: Option<Result<usize, FanoutError>> = None;
+    fn step_written(&self, step: BatchStep, door: bool) -> Option<(usize, bool)> {
+        let mut first: Option<usize> = None;
         let mut until_us = None;
         let mut walked = Some(step);
         loop {
-            let stepped = self.window_step(walked);
+            let stepped = self.window_step(walked, u64::MAX);
             let took = match first {
                 Some(took) => took,
                 None => {
                     if door && !stepped.seen && self.refuses_unlinked_step(step) {
                         return None;
                     }
-                    if stepped.took.is_err() || step == BatchStep::Start {
-                        return Some((stepped.took, stepped.took.is_ok()));
+                    if stepped.lost || step == BatchStep::Start {
+                        return Some((stepped.took, !stepped.lost));
                     }
                     *first.insert(stepped.took)
                 }
@@ -32707,7 +32803,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::batch_written`).
     #[cfg(not(any(wz_face_places, wz_send_lock)))]
     fn window_written(&self, step: BatchStep, stepped: &WindowStepped) -> bool {
-        stepped.took.is_ok() && (step == BatchStep::Start || self.batch_written(stepped))
+        !stepped.lost && (step == BatchStep::Start || self.batch_written(stepped))
     }
 
     /// Wait, with nothing of the session held, until a client's link owes its stack nothing,
@@ -32779,16 +32875,146 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
-    /// The step of [`Self::batch_all`] on the links and the groups, where each face's place is a
-    /// lock of its own (`wz_face_places`, `wz_send_lock`): the window's word written first, then
+    /// The step of [`Self::batch_all`] on the links and the groups, whose wait for the room of a link
+    /// that has none for what its window held is made with nothing of the session held
+    /// (`Self::end_windows`), `at_most_us` in all. With no step the links' debts alone are written
+    /// where each face's place is a lock of its own: no window is opened, written or closed.
+    fn window_step(&self, step: Option<BatchStep>, at_most_us: u64) -> WindowStepped {
+        let steps = BatchSteps::within(at_most_us);
+        let owes = self.window_pass(
+            step,
+            &steps,
+            #[cfg(wz_windows_wait)]
+            None,
+        );
+        #[cfg(wz_windows_wait)]
+        if steps.keeps() {
+            self.end_windows(&steps);
+        }
+        WindowStepped::of(&steps, owes)
+    }
+
+    /// Wait, with nothing of the session held, for the room of the links and groups that `steps` left
+    /// holding what a window of theirs held, and send it: as long as the messages in it have, by
+    /// whether every one of a window may be dropped or one may not
+    /// (`SessionLinkActions::batch_flush_after`), and to `steps`' own bound. What its messages were
+    /// answered is that they were sent, so the wait is the one each would have made itself
+    /// (`Self::until_room`), its passes flushes alone: a stop closed its windows already. The windows
+    /// whose every message may be dropped are given up at the end of the first wait, the others at the
+    /// end of the second, which goes on from where the call began, so the call has one deadline.
+    ///
+    /// One a wait was not made for, as a thread that reads the session makes none
+    /// (`Self::waits_for_no_room`), and one whose bound was `steps`' own, stays as it was, to leave
+    /// ahead of the next message of its conduit. Neither left by this step, which is what the step
+    /// answers.
+    #[cfg(wz_windows_wait)]
+    #[cold]
+    #[inline(never)]
+    fn end_windows(&self, steps: &BatchSteps) {
+        let began_us = self.read_out_clock_us();
+        // A peer that is waited for past the first wait rests from here on, and not from that one's end.
+        #[cfg(wz_peer_progress)]
+        {
+            let blocks = steps.blocks.get();
+            let mut from = (!steps.drops.get().is_empty()).then_some(0);
+            while let Some(at) = from.and_then(|from| blocks.next_from(from)) {
+                let _ = self.progress_left_us(at, u64::MAX, began_us, (true, true));
+                from = Some(at.saturating_add(1));
+            }
+        }
+        for droppable in [true, false] {
+            let kept = if droppable {
+                steps.drops.get()
+            } else {
+                steps.blocks.get()
+            };
+            if kept.is_empty() {
+                continue;
+            }
+            let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
+                steps.spent_us.set(match (spent, droppable) {
+                    (false, _) => 0,
+                    (true, true) => self.wait_before_drop_us,
+                    (true, false) => u64::MAX,
+                });
+                steps.found.set(DroppedOn::none(0));
+                let _ = self.window_pass(Some(BatchStep::Flush), steps, again);
+                *no_room = steps.found.get();
+            };
+            let wait = SendWait::of(droppable).says_no_leg().begun_at(began_us);
+            wait.ends_by(began_us.saturating_add(steps.at_most_us).max(1));
+            self.until_room(
+                0,
+                &wait,
+                ((), kept),
+                room_wait::EachPass::new(&mut pass),
+                |(), _| (),
+            );
+        }
+        if steps.keeps() {
+            steps.lost.set(true);
+        }
+    }
+
+    /// Whether a droppable message a link of the session dropped is told its caller
+    /// (`Self::past_its_drop`), of a put as of a window that held it.
+    #[inline(always)]
+    fn tells_drops(&self) -> bool {
+        #[cfg(wz_peer_puts_go_on)]
+        {
+            self.drops_told || self.program_drives()
+        }
+        #[cfg(not(wz_peer_puts_go_on))]
+        true
+    }
+
+    /// Whether the pass of [`Self::end_windows`] handed `again` leaves the window at place `at` as it
+    /// is: one it was not made for, or one of a link whose room a send that waited there first is owed.
+    /// A step's own pass, handed none, leaves no window.
+    #[cfg(wz_windows_wait)]
+    fn passes_window(&self, at: usize, steps: &BatchSteps, again: Option<&Again>) -> bool {
+        let Some(asked) = again else {
+            return false;
+        };
+        if !asked.faces.contains(at) {
+            return true;
+        }
+        let behind = self.passes_over_owing(at, again, false, || false, || false);
+        if behind {
+            steps.finds_no_room(at);
+        }
+        behind
+    }
+
+    /// Close the program's batch window ahead of the session's end, within `left_us`, what is left of
+    /// the close's time: what it holds was answered as sent, and waits for its links' room as a stop's
+    /// does, while the read task still makes that room. What is left of the time then.
+    fn end_batching(&self, left_us: u64) -> u64 {
+        if !self.batching.load(Ordering::SeqCst) {
+            return left_us;
+        }
+        let began_us = self.read_out_clock_us();
+        let _ = self.window_step(Some(BatchStep::Stop), left_us);
+        left_us.saturating_sub(self.read_out_clock_us().saturating_sub(began_us))
+    }
+
+    /// One walk of `step` over the windows of the links and the groups, noted in `steps`, where each
+    /// face's place is a lock of its own (`wz_face_places`, `wz_send_lock`): the window's word written
+    /// first, then
     /// each face's window stepped under a hold of that face's place alone
     /// (`Session::step_face_windows`), behind the send lock where the faces share one, and
     /// nothing of the session's lock taken, as zenoh-pico's batch takes its transmit lock alone;
     /// the groups' rows after, each under its own place. A flush or a stop of a client writes
     /// each link's debt under the same hold, so a link that owes nothing is not looked at again.
-    /// With no step the walk writes those debts alone: no window is opened, written or closed.
+    /// With no step the walk writes those debts alone. `again` names the windows a later pass of the
+    /// step's wait is made for (`Self::end_windows`).
     #[cfg(any(wz_face_places, wz_send_lock))]
-    fn window_step(&self, step: Option<BatchStep>) -> WindowStepped {
+    fn window_pass(
+        &self,
+        step: Option<BatchStep>,
+        steps: &BatchSteps,
+        #[cfg(wz_windows_wait)] again: Option<&Again>,
+    ) -> WindowDebts {
         if let Some(open) = step.and_then(window_open) {
             self.batching.store(open, Ordering::SeqCst);
         }
@@ -32796,62 +33022,91 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`DirectIo::bring_up`): the walk below finds that link's row, or that read finds the
         // word this step wrote.
         crate::atomic::fence(Ordering::SeqCst);
-        let steps = BatchSteps::default();
         // Only a client's flush and stop wait for its link's write (`Self::written_or_wait`).
         #[cfg(wz_window_waits)]
         let mut owes =
             (step != Some(BatchStep::Start) && self.waits_written).then(WindowOwes::default);
+        let passes = |at: usize| {
+            #[cfg(wz_windows_wait)]
+            {
+                self.passes_window(at, steps, again)
+            }
+            #[cfg(not(wz_windows_wait))]
+            {
+                let _ = at;
+                false
+            }
+        };
         if self.shut().is_none() {
             #[cfg(wz_send_lock)]
             let send = self.send_held();
-            #[cfg(wz_window_waits)]
-            self.step_face_windows(step, &steps, owes.as_mut());
-            #[cfg(not(wz_window_waits))]
-            self.step_face_windows(step, &steps);
+            self.step_face_windows(
+                step,
+                steps,
+                &passes,
+                #[cfg(wz_window_waits)]
+                owes.as_mut(),
+            );
             #[cfg(wz_send_lock)]
             drop(send);
         }
         #[cfg(feature = "group")]
-        let groups = step.map_or(0, |step| self.on_group_rows(&mut |tx| tx.batch(step)));
-        #[cfg(not(feature = "group"))]
-        let groups = 0;
-        WindowStepped {
-            took: steps.answer(groups),
-            seen: steps.seen(groups),
-            #[cfg(wz_window_waits)]
-            owes,
+        if let Some(step) = step {
+            self.on_group_rows(&passes, &mut |at, tx| tx.batch(step, at, steps));
         }
+        #[cfg(wz_window_waits)]
+        {
+            owes
+        }
+        #[cfg(not(wz_window_waits))]
+        None
     }
 
-    /// The step of [`Self::batch_all`] on the links and the groups where the faces share the
+    /// One walk of `step` over the windows of the links and the groups, noted in `steps`, where the
+    /// faces share the
     /// session's lock as their one place, or the dial role's face is the only one: the one link's
     /// place is taken before the session, as every send on it takes them; the groups' rows after
-    /// both are let go of, each row's place before the session again.
+    /// both are let go of, each row's place before the session again. `again` names the windows a later
+    /// pass of the step's wait is made for (`Self::end_windows`).
     #[cfg(not(any(wz_face_places, wz_send_lock)))]
-    fn window_step(&self, step: BatchStep) -> WindowStepped {
+    fn window_pass(
+        &self,
+        step: Option<BatchStep>,
+        steps: &BatchSteps,
+        #[cfg(wz_windows_wait)] again: Option<&Again>,
+    ) -> WindowDebts {
         // Before the faces that are up are read, so that a link brought up after takes the
         // window (`direct`'s `DirectIo::bring_up`).
-        if let Some(open) = window_open(step) {
+        if let Some(open) = step.and_then(window_open) {
             self.batching.store(open, Ordering::SeqCst);
         }
-        let steps = BatchSteps::default();
-        let _ = self.live_on_link(|core, tx| {
-            for (_, wire) in core.up_wires_at() {
-                let _ = send_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                    batch_link(actions, step, &steps)
-                });
+        let passes = |at: usize| {
+            #[cfg(wz_windows_wait)]
+            {
+                self.passes_window(at, steps, again)
             }
-        });
-        #[cfg(feature = "group")]
-        let groups = self.on_group_rows(&mut |tx| tx.batch(step));
-        #[cfg(not(feature = "group"))]
-        let groups = 0;
-        WindowStepped {
-            took: steps.answer(groups),
-            seen: steps.seen(groups),
-            #[cfg(wz_window_waits)]
-            owes: None,
+            #[cfg(not(wz_windows_wait))]
+            {
+                let _ = at;
+                false
+            }
+        };
+        if let Some(step) = step {
+            let _ = self.live_on_link(|core, tx| {
+                let told = self.tells_drops();
+                for (at, wire) in core.up_wires_at() {
+                    if passes(at) {
+                        continue;
+                    }
+                    let _ = send_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                        batch_link(actions, step, (at, told), steps)
+                    });
+                }
+            });
+            #[cfg(feature = "group")]
+            self.on_group_rows(&passes, &mut |at, tx| tx.batch(step, at, steps));
         }
+        None
     }
 
     /// The session's [`SessionApi::session_zid`].
@@ -33047,6 +33302,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let left_us = self.end_kept_puts(given_us);
         #[cfg(not(wz_keeps_puts))]
         let left_us = given_us;
+        let left_us = self.end_batching(left_us);
         // The read task stops first, so the close is the last thing the session does. A close
         // from inside a call of the session's, whichever thread runs it, stops nothing: a task may
         // be in a call that waits for this one. Each task is told below, once the session is
@@ -34503,7 +34759,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if ended() {
             return Err(Declined::Closed);
         }
-        let asked = self.on_group_rows(&mut |tx| tx.join_now());
+        let asked = self.on_group_rows(&|_| false, &mut |_, tx| tx.join_now());
         if ended() {
             return Err(Declined::Closed);
         }

@@ -5370,15 +5370,24 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// `step` on the group's batch window, zenoh-pico's on its multicast transport: opened, what it
-    /// holds written and it kept open, or closed and what it held written.
-    pub(super) fn batch(&self, step: wz_capi_port::BatchStep) {
-        // What the link failed of the window is the next send's to answer (`Self::publish`).
-        let _ = match step {
-            wz_capi_port::BatchStep::Start => self.actions.batch_start(),
-            wz_capi_port::BatchStep::Flush => self.actions.batch_flush(),
-            wz_capi_port::BatchStep::Stop => self.actions.batch_stop(),
-        };
+    /// holds written and it kept open, or closed and what it held written. What it came to is noted in
+    /// `steps` at the row's place `at`, as a link's window is.
+    pub(super) fn batch(
+        &self,
+        step: wz_capi_port::BatchStep,
+        at: usize,
+        steps: &super::BatchSteps,
+    ) {
+        // A group's put is told of its drop whoever makes it (`Session::past_its_drop`).
+        super::batch_link(&self.actions, step, (at, true), steps);
         self.arm_if_lost();
+    }
+
+    /// Whether the group's link has no room yet for what a batch window left on it
+    /// (`super::direct::send_wait::holds_window`).
+    #[cfg(all(wz_windows_wait, feature = "send-wait"))]
+    pub(super) fn holds_window(&self) -> bool {
+        super::direct::send_wait::holds_window(&self.actions)
     }
 }
 

@@ -5914,9 +5914,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // A datagram socket takes each datagram whole at its send, or none of it: only a stream has a
         // frame to finish before it begins another.
         if let Some(peer) = self.datagram() {
-            #[cfg(feature = "keeps-rest")]
+            #[cfg(any(feature = "keeps-rest", wz_batches_wait))]
             return self.offer_datagram_frame(peer, slot, start, len);
-            #[cfg(not(feature = "keeps-rest"))]
+            #[cfg(not(any(feature = "keeps-rest", wz_batches_wait)))]
             return Some(self.send_datagram_frame(peer, slot, start, len));
         }
         let (at, last) = (start..start.wrapping_add(len), is_close(priority, len));
@@ -6020,7 +6020,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             not(any(feature = "quic", feature = "posted-writes"))
         )
     ))]
-    // Inlined in the body's entry (`LinkBody::ring_park`), its one caller: the body moves there.
+    // Inlined in the body's entry (`LinkBody::ring_offer`), its one caller, which asks it of a stream:
+    // the body moves there.
     #[inline(always)]
     pub(crate) fn tx_slot_park(
         &self,
@@ -6031,9 +6032,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         priority: Priority,
         carried: Carried,
     ) -> LinkSendOutcome {
-        if let Some(peer) = self.datagram() {
-            return self.send_datagram_frame(peer, slot, start, len);
-        }
         let (at, last) = (start..start.wrapping_add(len), is_close(priority, len));
         if cfg!(any(feature = "quic", feature = "posted-writes")) {
             return self.hand_over(slot, at, reliability, priority, last, carried);
@@ -17168,7 +17166,7 @@ mod tests {
         /// window of a less urgent conduit holds open, and the window's message is not lost: it is on
         /// the wire once the window is flushed. The CONTROL is the wire before the stream takes more,
         /// which holds neither. Turned red by an express send that leaves the batch lent before its
-        /// own open (`flush_express` without `send_batches_before`), or a link that answers the
+        /// own open (`drain_ahead_of_express` without `send_batches_before`), or a link that answers the
         /// flushed batch with no room and drops it.
         #[cfg(all(
             feature = "transport-batching",

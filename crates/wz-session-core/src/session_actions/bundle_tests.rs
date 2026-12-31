@@ -8658,7 +8658,12 @@ mod drain_at_close {
         let conduits = &actions.tx.conduits;
         let walks = || {
             conduits.leave_control_open();
-            assert_eq!(actions.flush_express(Priority::DataHigh), Ok(()));
+            let drained = actions.route().drain_ahead_of_express(
+                Priority::DataHigh,
+                true,
+                &mut crate::send_place::BatchWait::keep(),
+            );
+            assert!(!drained.lost && !drained.kept, "nothing was held");
             !conduits.control_left_open()
         };
         assert!(!walks(), "nothing is open");
@@ -16908,7 +16913,11 @@ mod group_tx_tests {
             socket.sent().is_empty(),
             "both wait in their conduits' frames"
         );
-        route.drain_conduits(&|_| true, true);
+        route.drain_conduits(
+            &|_| true,
+            true,
+            &mut crate::send_place::BatchWait::give_up(),
+        );
         let frames: Vec<_> = socket
             .sent()
             .iter()
@@ -17625,7 +17634,6 @@ mod group_tx_tests {
                     class: crate::transport_tx::FrameClass::Reliable,
                     rides: crate::send_place::Rides::Alone,
                     reserved: false,
-                    #[cfg(not(feature = "transport-qos"))]
                     express: false,
                     #[cfg(feature = "link-loss-detail")]
                     control: false,
@@ -17881,7 +17889,6 @@ mod conduit_sender_mark {
                 class: FrameClass::Reliable,
                 rides: crate::send_place::Rides::Alone,
                 reserved: false,
-                #[cfg(not(feature = "transport-qos"))]
                 express: false,
                 #[cfg(feature = "link-loss-detail")]
                 control: false,
@@ -17940,6 +17947,8 @@ mod room_ask {
     struct RoomLink {
         staged: AtomicUsize,
         untaken: AtomicBool,
+        /// Whether a frame its sender can keep is left it where the link takes none.
+        leaves_kept: AtomicBool,
         let_go: AtomicUsize,
         room: AtomicBool,
         free_frames: AtomicUsize,
@@ -17954,6 +17963,7 @@ mod room_ask {
             Arc::new(Self {
                 staged: AtomicUsize::new(0),
                 untaken: AtomicBool::new(false),
+                leaves_kept: AtomicBool::new(false),
                 let_go: AtomicUsize::new(0),
                 room: AtomicBool::new(room),
                 free_frames: AtomicUsize::new(0),
@@ -17971,6 +17981,7 @@ mod room_ask {
             Arc::new(Self {
                 staged: AtomicUsize::new(0),
                 untaken: AtomicBool::new(false),
+                leaves_kept: AtomicBool::new(false),
                 let_go: AtomicUsize::new(0),
                 room: AtomicBool::new(false),
                 free_frames: AtomicUsize::new(1),
@@ -18082,6 +18093,21 @@ mod room_ask {
             let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
             self.sent.lock().expect("the sends").push(written);
             LinkSendOutcome::Sent
+        }
+
+        fn tx_offer(
+            &self,
+            slot: TxSlot,
+            start: usize,
+            len: usize,
+            reliability: Reliability,
+            priority: Priority,
+            carried: crate::link::Carried,
+        ) -> Option<LinkSendOutcome> {
+            if self.untaken.load(Ordering::SeqCst) && self.leaves_kept.load(Ordering::SeqCst) {
+                return None;
+            }
+            Some(self.tx_slot_send_carrying(slot, start, len, reliability, priority, carried))
         }
 
         fn tx_slot_abort(&self, _slot: TxSlot) {}
@@ -18758,8 +18784,8 @@ mod room_ask {
             ..SEND
         };
         let asks = crate::sample::QosLevel::DEFAULT.with_express(true);
-        // Only a build of one conduit whose puts say they are express sends one with the frame it joins.
-        let joins = cfg!(all(feature = "pubsub-qos", not(feature = "transport-qos")));
+        // Only a build whose puts say they are express sends one with the frame it joins.
+        let joins = cfg!(feature = "pubsub-qos");
         for past_the_batch in [false, true].into_iter().skip(usize::from(!joins)) {
             for lets_go in [true, false] {
                 let link = RoomLink::new(true);
@@ -18793,6 +18819,71 @@ mod room_ask {
                     "CONTROL: the next burst is whole"
                 );
             }
+        }
+    }
+
+    /// An express put its link has no room for in a window leaves the window's batch as it was, and is
+    /// itself refused and counted once, as one outside a window is; what the window held goes with its
+    /// next flush, or is counted once as that gives it up.
+    #[cfg(all(
+        wz_unicast_lets_go,
+        feature = "transport-batching",
+        feature = "link-loss-count",
+        feature = "pubsub-qos",
+        not(wz_link_keeps)
+    ))]
+    #[test]
+    fn an_express_put_with_no_room_in_a_window_is_counted_once_and_alone() {
+        use crate::qos::CongestionControl::{Block, Drop};
+        use crate::sample::QosLevel;
+        use crate::session_actions::{WindowPart, WindowSent};
+        let express = super::super::SendAs {
+            express: true,
+            ..SEND
+        };
+        let said = |congestion, is_express| {
+            Some(QosLevel::from_parts(
+                Priority::DEFAULT,
+                congestion,
+                is_express,
+            ))
+        };
+        for room_comes in [true, false] {
+            let link = RoomLink::new(true);
+            let actions = session_expiring(&link, true);
+            let lost = || actions.link_messages_lost_at(0);
+            actions.set_room_ask(RoomAsk::Spent);
+            link.untaken.store(true, Ordering::SeqCst);
+            link.leaves_kept.store(true, Ordering::SeqCst);
+            let hurried = || actions.send_plain_put_qos(key(), b"now", said(Drop, true), express);
+            let alone = hurried();
+            assert_eq!(lost(), Some(1), "CONTROL: alone");
+            actions.batch_start().expect("a build that batches");
+            let held = actions.send_plain_put_qos(key(), b"held", said(Block, false), SEND);
+            assert_eq!(held, Some(Ok(())), "CONTROL: it waits in the window");
+            assert_eq!(hurried(), alone, "in the window as alone");
+            assert_eq!(lost(), Some(2), "itself, and not what the window holds");
+            let flushed = |spent| actions.batch_flush_after(spent, u64::MAX);
+            let kept = WindowSent {
+                kept: WindowPart::Blocks,
+                lost: WindowPart::None,
+            };
+            // A link that waits in its call has none to come.
+            if !actions.route().links_wait() {
+                assert_eq!(flushed(0), Ok(kept), "with its wait to come");
+            }
+            link.untaken.store(!room_comes, Ordering::SeqCst);
+            let ended = WindowSent {
+                kept: WindowPart::None,
+                lost: if room_comes {
+                    WindowPart::None
+                } else {
+                    WindowPart::Blocks
+                },
+            };
+            assert_eq!(flushed(u64::MAX), Ok(ended), "room comes: {room_comes}");
+            assert_eq!(lost(), Some(3 - u64::from(room_comes)));
+            assert_eq!(link.sent().len(), usize::from(room_comes));
         }
     }
 
@@ -23406,7 +23497,6 @@ mod ring_lend {
                 ),
                 rides: crate::send_place::Rides::Alone,
                 reserved: false,
-                #[cfg(not(feature = "transport-qos"))]
                 express: false,
                 #[cfg(feature = "link-loss-detail")]
                 control: false,

@@ -26,6 +26,18 @@ type Handed = WriteMark;
 #[cfg(not(wz_runtime_link_owes))]
 type Handed = core::convert::Infallible;
 
+/// Whether the link of `actions` has no room yet for what a batch window left on it, which is offered
+/// it by the look that asks.
+#[cfg(wz_windows_wait)]
+pub(in crate::engine) fn holds_window<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+) -> bool {
+    use wz_session_core::session_actions::WindowPart;
+    actions
+        .batch_flush_after(0, u64::MAX)
+        .is_ok_and(|sent| sent.kept != WindowPart::None)
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
@@ -115,11 +127,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         let step = wz_capi_port::BatchStep::Flush;
-        // What a link failed of it is counted lost, and what one keeps of it is waited for.
-        #[cfg(any(wz_face_places, wz_send_lock))]
-        let _ = self.window_step(Some(step));
-        #[cfg(not(any(wz_face_places, wz_send_lock)))]
-        let _ = self.window_step(step);
+        // What a link failed of it is counted lost, and what one keeps of it is waited for by the looks
+        // below, within the time given and not what its messages would wait.
+        let _ = self.window_pass(
+            Some(step),
+            &BatchSteps::within(u64::MAX),
+            #[cfg(wz_windows_wait)]
+            None,
+        );
     }
 
     /// Whether the link or the group of `face` holds nothing more of what it was handed before the first
@@ -150,6 +165,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if session.actions.link_keeps_paced() {
                     return false;
                 }
+                #[cfg(wz_windows_wait)]
+                if holds_window(&session.actions) {
+                    return false;
+                }
                 session.actions.is_established()
             }
             #[cfg(feature = "group")]
@@ -158,6 +177,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return true;
                 }
                 if group.holds_unsent() {
+                    return false;
+                }
+                #[cfg(wz_windows_wait)]
+                if group.holds_window() {
                     return false;
                 }
                 true
