@@ -27878,8 +27878,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             if answers_itself {
                                 issued = issued.saturating_add(1);
                             }
-                            self.hand_known_tokens(get, send.rid.get(), keyexpr, &later);
-                            given_back = core::mem::replace(&mut later, registry::LinkLegs::NONE);
+                            let left = self.hand_known_tokens(get, send.rid.get(), keyexpr, &later);
+                            given_back = later.less(&left);
+                            later = registry::LinkLegs::NONE;
                         }
                     }
                     // The rows of a session a link's end closed stand until the program's close: what the issue
