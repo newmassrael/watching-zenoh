@@ -20,11 +20,10 @@
 //! buffer still holds.
 //!
 //! The link is reached through [`PlaceWire`], which its holder implements over the link and the
-//! host's wait (zenoh-pico's `_z_link_send_wbuf`). A link with no room for the batch is waited on
-//! until it takes it, no longer than the message's sender may wait, where zenoh-pico's send blocks
-//! on its socket for good, or, under the `multicast-send-hold` policy, keeps it in the buffer and
-//! answers the message sent; while it is kept a message waits for room within
-//! its own wait, and is dropped as congested past it. A link's place keeps the batch its link
+//! host's wait. A link with no room for the batch is waited on until it takes it, no longer than
+//! the message's sender may wait, or, under the `multicast-send-hold` policy, kept in the buffer and
+//! the message answered sent; while it is kept a message waits for room within its own wait, and is
+//! dropped as congested past it. A link's place keeps the batch its link
 //! cannot begin yet, as a stream link still writing the rest of an earlier frame cannot. The bytes the batch is written into are
 //! lent by the place's [`BatchLend`], one batch at a time: a buffer the place holds itself
 //! ([`OwnBatch`]), or bytes its link lends.
