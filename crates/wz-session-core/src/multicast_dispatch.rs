@@ -250,6 +250,14 @@ pub struct MulticastConfig {
         crate::policy::FragmentFirstAfterGap,
         { <crate::policy::FragmentFirstAfterGap as crate::policy_binding::PolicyValue>::HELD },
     >,
+    /// Whether what the group's nodes declared ends with the link the session lost to them, or as each
+    /// node's lease is over (`token-end-on-link-loss`, `MulticastDispatcher::silent_ms`): the group's
+    /// session's where the config is a group session's (`Self::of_group`), the build's for one built of
+    /// the lease alone. Held in no byte where the build's domain is one value.
+    pub token_end: crate::policy_binding::Bound<
+        crate::policy::TokenEndOnLinkLoss,
+        { <crate::policy::TokenEndOnLinkLoss as crate::policy_binding::PolicyValue>::HELD },
+    >,
 }
 
 /// Whether the build's domain of `known-peer-mismatch` holds `end-transport`: only there does a
@@ -279,6 +287,7 @@ impl MulticastConfig {
             chain_rules: crate::ext_admit::ChainRules::BUILD,
             known_peer_mismatch: crate::policy_binding::Bound::build_default(),
             first_after_gap: crate::policy_binding::Bound::build_default(),
+            token_end: crate::policy_binding::Bound::build_default(),
         }
     }
 
@@ -351,6 +360,7 @@ impl MulticastConfig {
             first_after_gap: crate::policy_binding::Bound::inside(
                 params.policy.fragment_first_after_gap(),
             ),
+            token_end: crate::policy_binding::Bound::inside(params.policy.token_end_on_link_loss()),
         }
     }
 }
@@ -2812,7 +2822,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     ///
     /// The release has no member stand any more. Where the group's link was `lost`, and so is laid again,
     /// each is known by its row as it was heard last, and its node is what it was: that this session's
-    /// link ended says nothing of it. A session that is stopped forgets them all, and its grown rows go.
+    /// link ended says nothing of it, or that each went at once, which the next walk tells
+    /// (`token-end-on-link-loss`). A session that is stopped forgets them all, and its grown rows go.
     // Out of line: each of the four lifecycle calls inlined a copy, and a step and a join hold
     // two of them each.
     #[inline(never)]
@@ -2827,6 +2838,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             if lost {
                 for slot in self.peers.iter_mut().filter(|slot| slot.stands()) {
                     slot.falls(Ear::Fell);
+                }
+                if self.ends_with_link() {
+                    self.lapse_by(0);
                 }
             } else {
                 self.forget_nodes();

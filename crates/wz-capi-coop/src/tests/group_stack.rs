@@ -785,6 +785,7 @@ impl Turns {
     #[cfg(any(
         feature = "access-acl-multicast",
         feature = "listen",
+        all(feature = "liveliness", feature = "multicast-beside-unicast"),
         feature = "threads"
     ))]
     pub(super) fn open_under(
@@ -801,7 +802,10 @@ impl Turns {
     #[cfg(any(
         feature = "access-acl-multicast",
         feature = "listen",
-        all(feature = "multicast-beside-unicast", feature = "multicast-send-hold"),
+        all(
+            feature = "multicast-beside-unicast",
+            any(feature = "liveliness", feature = "multicast-send-hold")
+        ),
         feature = "threads"
     ))]
     pub(super) fn open_links_under(

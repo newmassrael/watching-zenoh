@@ -834,6 +834,16 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * a shorter one, cannot be told. A node that only listens is stated by its zid
  * in the config's document (zext/key-ids/holders, zext_config_set_key_ids).
  *
+ * The policy token-end-on-link-loss (config.h) says when the liveliness
+ * subscribers of a session that lost its own link to a group are told that the
+ * group's nodes went. at-lease-end, the default: of each node as that node's
+ * lease is over, and of none that is heard again by then, once the session has
+ * joined the group again. at-once, zenoh-pico's: of every node as the link
+ * ends, and that it is there again as it is heard. That the link itself ended is
+ * told as it ends under both, by the transport and link events of each node
+ * that stood there, which a program that acts on the loss listens to. The
+ * tokens of a unicast link go as it ends whatever the policy says.
+ *
  * What a row states of its group. The struct is sized by the program,
  * struct_size first, and zero is every member's default: the session's
  * loopback, every member MAX_GROUP_MEMBERS admits, and the session's multicast

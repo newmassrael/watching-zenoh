@@ -11,12 +11,13 @@ use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSa
 use wz_session_core::frame_encode::encode_frame_with_declare;
 use wz_session_core::interest_build::interest_body;
 use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::policy::{SessionPolicy, TokenEndOnLinkLoss};
 use wz_session_core::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant, InterestOwned};
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 use wz_session_core_test_support as fx;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP};
-use super::group_wire::{beacon_at, hand_in, walk_datagram, Ask};
+use super::group_wire::{beacon_at, hand_in, saying_life, walk_datagram, Ask};
 use crate::EngineHold;
 
 /// The key of the session's liveliness subscriber.
@@ -39,6 +40,8 @@ enum Answers {
     Known,
     /// And the one for each to say its tokens again ([`Ask::again`]).
     Every,
+    /// It answers those too, and its JOINs say its life and how many of its words named no Interest.
+    Living,
     /// It ends its answer to those zenoh-pico's members answer, and leaves out of it the tokens it
     /// holds.
     Ends,
@@ -50,6 +53,8 @@ struct Node {
     answers: Answers,
     /// The next number of its reliable channel.
     next: u8,
+    /// How many of its words named no Interest.
+    changes: u32,
     /// Its token, and the id it says it by.
     holds: Option<(u64, &'static str)>,
     /// Whether the session and it hear each other.
@@ -89,10 +94,14 @@ fn is_for_the_held(asked: &InterestOwned, named: &[(u64, String)]) -> bool {
 impl Group {
     /// Of a session that joined, and asked what it asks as it does.
     fn opens() -> Self {
+        Self::opens_under(SessionPolicy::defaults())
+    }
+
+    fn opens_under(policy: SessionPolicy) -> Self {
         let turns = Turns::new(1);
         let network = Arc::new(Network::default());
         let session = turns
-            .open(&network, 1, member_config(1, GROUP))
+            .open_under(&network, 1, member_config(1, GROUP), policy)
             .expect("the member joins");
         let mut group = Self {
             turns,
@@ -141,6 +150,7 @@ impl Group {
             id,
             answers,
             next,
+            changes: 0,
             holds: None,
             up: true,
         });
@@ -151,13 +161,18 @@ impl Group {
     fn joins(&self, at: usize) {
         let node = &self.nodes[at];
         if node.up {
-            hand_in(&self.network, 1, node.id, &beacon_at(node.id, node.next));
+            let mut join = beacon_at(node.id, node.next);
+            if node.answers == Answers::Living {
+                join = saying_life(join, 0x51, node.changes);
+            }
+            hand_in(&self.network, 1, node.id, &join);
         }
     }
 
     /// The node at `at` says `declares`, heard by the session while it is up.
     fn says(&mut self, at: usize, declares: DeclareOwned) {
         let node = &mut self.nodes[at];
+        node.changes += u32::from(declares.interest_id.as_option().is_none());
         let datagram = encode_frame_with_declare(node.next.into(), fx::stamped(declares), true);
         node.next += 1;
         assert!(node.next < 128, "a number of one byte");
@@ -226,7 +241,7 @@ impl Group {
         let node = &self.nodes[at];
         let answers = match node.answers {
             Answers::Known | Answers::Ends => !ask.again,
-            Answers::Every => true,
+            Answers::Every | Answers::Living => true,
         };
         if !node.up || !answers {
             return;
@@ -383,24 +398,104 @@ fn lost_and_back(
     told
 }
 
+/// What the end of the session's own link to the group does to the tokens of its nodes is what the policy
+/// `token-end-on-link-loss` says. By the default nothing: a node heard again within its lease never went,
+/// and one that is not is told gone once, as its own lease is over. `at-once` is zenoh-pico's: each is told
+/// gone as the link ends, and alive again as it is heard. The CONTROL is each told alive. Turned red by
+/// a policy the group's table does not read (`MulticastConfig::of_group`), by a link's end that tells
+/// nothing under `at-once` (`MulticastDispatcher::silent_ms`), or by one lease read for every node.
+#[test]
+fn a_lost_link_ends_the_tokens_of_its_nodes_as_the_policy_says() {
+    /// How far apart the two nodes are heard last: more than a beat.
+    const APART_MS: u64 = 3_000;
+    /// The session is told of its link's end, and has not joined its group again.
+    const SOON_MS: u64 = 100;
+    for end in [TokenEndOnLinkLoss::AtLeaseEnd, TokenEndOnLinkLoss::AtOnce] {
+        for back in [false, true] {
+            let case = format!("{end:?}, back {back}");
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_token_end_on_link_loss(end)
+                .expect("a build that holds groups admits both values");
+            let mut group = Group::opens_under(policy);
+            group.hears(false);
+            let nodes = [(); 2].map(|()| group.meets(Answers::Every, 0));
+            for (node, key) in nodes.into_iter().zip([HELD, LATER]) {
+                group.holds(node, (4, key));
+            }
+            group.passes(APART_MS);
+            assert_eq!(group.told(), "PP", "CONTROL: {case}");
+            for node in nodes {
+                group.nodes[node].up = false;
+                if node == nodes[0] {
+                    group.passes(APART_MS);
+                }
+            }
+            group.network.cut(1);
+            group.passes(SOON_MS);
+            let at_once = end == TokenEndOnLinkLoss::AtOnce;
+            let with_link = if at_once { "DD" } else { "" };
+            assert_eq!(group.told(), with_link, "with the link: {case}");
+            if back {
+                for node in nodes {
+                    group.nodes[node].up = true;
+                }
+                group.passes(3 * LEASE_MS);
+                let again = if at_once { "PP" } else { "" };
+                assert_eq!(group.told(), again, "heard again: {case}");
+            } else {
+                // Of the first, and of the second: heard last within a beat of when it was heard no more.
+                let one = if at_once { "" } else { "D" };
+                group.passes(LEASE_MS - APART_MS - BEAT_MS - 2 * SOON_MS);
+                assert_eq!(group.told(), "", "before either lease: {case}");
+                group.passes(BEAT_MS + 2 * SOON_MS);
+                assert_eq!(group.told(), one, "with the first's lease: {case}");
+                group.passes(APART_MS - BEAT_MS - 2 * SOON_MS);
+                assert_eq!(group.told(), "", "before the second's lease: {case}");
+                group.passes(3 * LEASE_MS);
+                assert_eq!(group.told(), one, "with the second's lease: {case}");
+            }
+            group.closes();
+        }
+    }
+}
+
 /// A history says of no token that its node may have taken back where the session did not hear, by the
 /// mark an ask reads (`docs/group-token-knowledge.md`, rule 11): a subscriber that asks for the tokens
-/// that stand hears of one its node confirms since, in answer to that ask too, and of no other. One
-/// declared before the loss shows is told of the token, and of its end with the subscriber that was
-/// there. The CONTROLs are that one and the token that stands on, of a node that says it when asked.
-/// Turned red by a token that is not confirmed read as one that stands (`RowSaid::stands`).
+/// that stand hears of one its node confirms since, in answer to that ask too, and of no other, however
+/// long after the loss it asks, and whether a subscriber heard the group before it or none did, which has
+/// the session ask for no token. A get on the key says the same as it does, but the token of a node that
+/// answers with none. One declared before the loss shows is told of the token, and of its end with the
+/// subscriber that was there. The CONTROLs are that one and the token that stands on, of a node that says
+/// it when asked, or whose JOIN says that it took nothing back.
+/// Turned red by a token that is not confirmed read as one that stands (`RowSaid::stands`), or by one that
+/// is confirmed by the end of an answer to an ask for no token (`group_member.scxml`, `answer.end`).
 #[test]
 fn a_history_says_no_token_that_may_have_been_taken_back_unheard() {
     let mut wrong = Vec::new();
-    for answers in [Answers::Known, Answers::Every, Answers::Ends] {
-        for shown in [false, true] {
+    let nodes = [
+        Answers::Known,
+        Answers::Every,
+        Answers::Living,
+        Answers::Ends,
+    ];
+    // How long after the loss the later one asks: before a JOIN shows it, behind that JOIN, and past the
+    // asks it has the session make.
+    for (answers, watched) in nodes
+        .into_iter()
+        .flat_map(|node| [(node, true), (node, false)])
+    {
+        for later_ms in [0, BEAT_MS + 100, 4_000, 17_500] {
             for stands in [true, false] {
+                let shown = later_ms > 0;
                 let mut group = Group::opens();
-                group.hears(false);
+                if watched {
+                    group.hears(false);
+                }
                 let node = group.meets(answers, 0);
                 group.holds(node, (4, HELD));
                 group.passes(3_000);
-                assert_eq!(group.told(), "P", "CONTROL");
+                assert_eq!(group.told(), if watched { "P" } else { "" }, "CONTROL");
                 group.nodes[node].up = false;
                 if stands {
                     group.nodes[node].next += 1;
@@ -409,18 +504,37 @@ fn a_history_says_no_token_that_may_have_been_taken_back_unheard() {
                 }
                 group.nodes[node].up = true;
                 // Its next JOIN shows it.
-                group.passes(if shown { BEAT_MS + 100 } else { 0 });
+                group.passes(later_ms);
                 let later = Arc::default();
                 group.hears_into(true, &later);
+                #[cfg(all(feature = "query", feature = "queryable", feature = "liveliness-get"))]
+                {
+                    use wz_session_core::reply_sink::ReplyKind;
+                    let of = wz_capi_port::GetOf::tokens(3_000);
+                    let heard = super::group_start::get(&group.session, HELD, of);
+                    group.passes(4_000);
+                    let (replies, over) = &*heard.lock().unwrap();
+                    let says = stands && answers != Answers::Ends;
+                    // One the loss shows behind is told that a word of its answer may be missing.
+                    let alive = |(kind, _): &&(ReplyKind, _)| *kind == ReplyKind::Put;
+                    let told = replies.iter().filter(alive).count();
+                    let cut = replies.len() - told;
+                    if !over || told != usize::from(says) || cut != usize::from(!shown) {
+                        wrong.push(format!(
+                            "a get: {replies:?}, over {over}: {answers:?}, watched {watched}, {later_ms} ms, stands {stands}"
+                        ));
+                    }
+                }
                 group.passes(3 * LEASE_MS);
                 group.nodes[node].up = false;
                 group.passes(2 * LEASE_MS);
                 let told = (group.told(), later.lock().unwrap().clone());
                 let confirms = stands && answers != Answers::Ends;
                 let right = if shown && !confirms { "" } else { "PD" };
-                if (told.0.as_str(), told.1.as_str()) != ("D", right) {
+                let first = if watched { "D" } else { "" };
+                if (told.0.as_str(), told.1.as_str()) != (first, right) {
                     wrong.push(format!(
-                        "{told:?}, not {right}: {answers:?}, shown {shown}, stands {stands}"
+                        "{told:?}, not {right}: {answers:?}, watched {watched}, {later_ms} ms, stands {stands}"
                     ));
                 }
                 group.closes();
@@ -433,6 +547,48 @@ fn a_history_says_no_token_that_may_have_been_taken_back_unheard() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// The first word a node says, its token, is lost beside one that names its keys by a list and holds
+/// none: the next JOIN of the node shows the loss, the group is asked in the form that ends no list
+/// node (`docs/group-token-knowledge.md`, row 1, rules 1 and 2), and the token is told alive once by the
+/// answer. It is so of a node that answers as zenoh-pico's does and of one that says its own again,
+/// whether the subscriber asked for a history or not. The CONTROL is the token of a node that answers with
+/// none, as a list node does, which nothing says again. Turned red by an ask that waits for what the
+/// other node shows (`MulticastDispatcher::word_unread`), or by a hole that asks for none
+/// (`group_member.scxml`, `node.hole`).
+#[test]
+fn a_first_token_lost_beside_a_node_of_a_list_is_told() {
+    /// The number of a key in the list, which the list node declares nowhere.
+    const NUMBER: u16 = 40;
+    for (answers, told) in [
+        (Answers::Known, "P"),
+        (Answers::Every, "P"),
+        (Answers::Ends, ""),
+    ] {
+        for (next, declares) in [(0, true), (40, true), (0, false), (40, false)] {
+            for history in [false, true] {
+                let mut group = Group::opens();
+                group.hears(history);
+                let list = group.meets(Answers::Ends, next);
+                if declares {
+                    group.says(list, fx::declare(fx::decl_subscriber(6, NUMBER, None)));
+                }
+                group.passes(3_000);
+                let node = group.meets(answers, 0);
+                group.nodes[node].up = false;
+                group.holds(node, (4, HELD));
+                group.nodes[node].up = true;
+                let case = format!("{answers:?}, from {next}, {declares}, history {history}");
+                assert_eq!(group.told(), "", "CONTROL: {case}");
+                group.passes(2 * BEAT_MS);
+                assert_eq!(group.told(), told, "{case}");
+                group.passes(3 * LEASE_MS);
+                assert_eq!(group.told(), "", "once: {case}");
+                group.closes();
+            }
+        }
+    }
 }
 
 /// A token is asked about by none as its node says it, whether something hears it or not, nor as another

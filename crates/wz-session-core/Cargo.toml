@@ -231,6 +231,9 @@ carries-group-link-once = []
 # A group's keys named by the list its nodes share (`group-key-form`), which the cooperative engine
 # names and reads them by.
 carries-group-key-form = []
+# When the tokens of a group's nodes end with the session's own link (`token-end-on-link-loss`), which
+# the table of its nodes decides: every build that holds one has it (`session-multicast`).
+carries-multicast-transport = []
 carries-access-acl-multicast = []
 carries-link-admission = []
 carries-link-takeover = []
@@ -1572,7 +1575,13 @@ transport-multilink = ["session-extauth"]
 #
 # The transport alone: whether a member's Interest is answered is the engine's, which names
 # `interest-answer` beside this where its group is answered by this crate's observer.
-session-multicast = ["dep:sce-rust-runtime", "rx-push", "rx-response", "rx-control"]
+session-multicast = [
+    "dep:sce-rust-runtime",
+    "rx-push",
+    "rx-response",
+    "rx-control",
+    "carries-multicast-transport",
+]
 
 # R311gi gc-2c — statechart switchboard (the AP dynamic
 # keyexpr -> SCXML-domain-event inbound adapter). Gates the
