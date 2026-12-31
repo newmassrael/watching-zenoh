@@ -1087,10 +1087,14 @@ fn a_refused_join_has_its_interface_asked_for_once() {
 /// A group an owner's turn joined again is no longer the owner's to wait on, whatever the number of
 /// its socket: the new one goes back to the seat, which gives it to a set anew, and the set is asked
 /// nothing of the socket the turn closed, whose number the new one has. CONTROL: a turn that joins
-/// nothing keeps the row, and a row whose hold is of the link it has now is not held again. Turned
-/// red by an owner that tells its row's socket by its number alone (`Owned::is_of`), or that is not
-/// told of a link laid again beneath the session (`GroupPump::take_laid_again`): it would wait on a
-/// set that never finds the group ready, and read it at the group's own dues.
+/// nothing keeps the row, and a row whose hold is of the link it has now is not held again. A link
+/// laid again beneath its session has the set let go of the entry it was held by, once: a host whose
+/// notices are waited on beside the socket holds both by one entry, which the socket's close leaves in
+/// the set. Turned red by an owner that tells its row's socket by its number alone (`Owned::is_of`),
+/// or that is not told of a link laid again (`GroupPump::take_laid_again`): it would wait on a
+/// set that never finds the group ready, and read it at the group's own dues; and by one that gives
+/// the row back with its entry left in the set, whose every wait would then end at input it holds no
+/// row to read.
 #[cfg(all(
     wz_owners,
     feature = "std",
@@ -1178,11 +1182,12 @@ fn a_group_joined_again_on_a_socket_of_the_same_number_is_held_anew() {
         lan.lays_again.store(true, Relaxed);
         lan.moved.store(true, Relaxed);
         assert_eq!(turn(), (true, None), "another under its number ({seed:#x})");
+        assert_eq!(counts[1].load(Relaxed), 1, "left in no set ({seed:#x})");
         assert_eq!(lan.joins.load(Relaxed), 2, "CONTROL: joined in no turn");
         assert_eq!(turn(), (false, held), "held as given again ({seed:#x})");
         assert_eq!(turn(), (false, held), "CONTROL: told once ({seed:#x})");
         assert_eq!(counts[0].load(Relaxed), 2, "the socket laid ({seed:#x})");
-        assert_eq!(counts[1].load(Relaxed), 0, "a number that is another's");
+        assert_eq!(counts[1].load(Relaxed), 1, "let go of once ({seed:#x})");
         SessionDrive::close(&*member);
     });
 }

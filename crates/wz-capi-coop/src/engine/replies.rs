@@ -465,7 +465,7 @@ fn own_answered<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
         && tables(&core.app)
             .kept_pending_get(get)
             .is_some_and(|row| row.own_tokens_handed())
-        && registry::own_token_stood(&core.app, interest_id, keyexpr)
+        && registry::own_token_stood(&core.app, &LentKeys::from(core.keys), interest_id, keyexpr)
 }
 
 /// Whether some of the session's own tokens are still to be handed to the snapshot `get` where a peer's

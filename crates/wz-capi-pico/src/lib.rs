@@ -805,6 +805,10 @@ pub mod link_facts;
 // unstable surface.
 #[cfg(feature = "session-counts")]
 pub mod session_counts;
+// A wait for what a session was given to send, and what was lost of it: a wz door (`zext.h`) of the
+// unstable surface.
+#[cfg(feature = "send-wait")]
+pub mod send_wait;
 // Where a session is in its life, read with no callback: a wz door (`zext.h`) of the unstable
 // surface.
 #[cfg(feature = "session-state")]

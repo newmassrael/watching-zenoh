@@ -4321,7 +4321,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the calling thread is inside a call the library makes into the program, of any session
     /// of the process: a callback of one ([`EngineDeliveries::delivers_here`]) or a call into its
     /// transport ([`Self::is_in_program_call`]). What a cancel of a get that may be any session's asks
-    /// before it waits for the get's calls: made inside such a call, the wait may be for that call,
+    /// before it waits for the get's calls, and a program's wait for its sends before it waits
+    /// (`Self::send_wait`): made inside such a call, the wait may be for that call,
     /// or for one of another thread that waits for this one. With one thread, a call still running
     /// lies below on the one stack, so no wait for it ends and the answer is always `true`.
     ///
@@ -4331,7 +4332,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// # Safety
     /// Every session the process opens is a `Self`, as in a library of one C ABI.
-    #[cfg(feature = "query")]
+    #[cfg(any(feature = "query", feature = "send-wait"))]
     pub unsafe fn is_in_any_call() -> bool {
         #[cfg(feature = "threads")]
         {
@@ -7069,6 +7070,33 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// The waits of the session's stack.
     pub(crate) fn waits(&self) -> &W {
         &self.waits
+    }
+
+    /// What a wait for room on the link of the face at place `at` waits on, where it names one.
+    #[cfg(feature = "group")]
+    pub(crate) fn room_of(&self, at: usize) -> Option<WaitOn> {
+        #[cfg(wz_held_waits)]
+        {
+            let place = lock(&self.rooms).places.get(at).copied().flatten();
+            place?.on
+        }
+        #[cfg(not(wz_held_waits))]
+        {
+            let _ = at;
+            None
+        }
+    }
+
+    /// Whether the link whose room `on` names takes bytes now, asked with no wait. One of the
+    /// program's transport that takes none keeps the session's wake, as in a wait.
+    #[cfg(feature = "group")]
+    pub(crate) fn takes_now(&self, on: WaitOn) -> bool {
+        if matches!(on, WaitOn::AppLink(_)) {
+            return self
+                .waits
+                .any_ready(&[wz_runtime_coop::session_drive::LinkWait::room(on)]);
+        }
+        self.waits.wait_room(on, 0)
     }
 
     /// Make the bell of the sends that sleep in the stack's waits, before any does.
@@ -17468,6 +17496,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .joins()
                 .filter(move |group| !lent.holds(group.at())),
         );
+        // A full group's room, where another handle than its input's names it.
+        #[cfg(feature = "group")]
+        let others = {
+            let rooms = &self.engine.rooms;
+            others.chain(
+                (groups_of(&self.faces).joins())
+                    .filter(move |group| !lent.holds(group.at()) && group.waits_apart_for_room())
+                    .filter_map(move |group| rooms.room_of(group.at()).map(LinkWait::room)),
+            )
+        };
         #[cfg(not(feature = "group"))]
         let others = core::iter::empty::<LinkWait>();
         // The scouting group the session answers on, after its ports, dials and groups.
@@ -31164,6 +31202,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
+    /// The session's [`SessionApi::declare_matching_filter`].
+    // It counts what a listener on the key does (`Self::declare_matching_listener_in`), and is told
+    // to nobody until one is declared on it: no call of a program's is made here.
+    #[cfg(feature = "key-matching-listener")]
+    pub fn declare_matching_filter(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        locality: Locality,
+    ) -> Result<FilterId, Declined> {
+        let plane = plane_of(plane);
+        if !counts(plane) {
+            return Err(Declined::NotBuilt);
+        }
+        let declared = self.planned_whole("", |core, legs| -> Result<_, Declined> {
+            let filter = tables_mut(&mut core.app).declare_matching_filter(
+                plane,
+                keyexpr,
+                locality.allows_local() && delivers_own(plane, &core.engine.policy),
+                locality.allows_remote(),
+            )?;
+            if let Some(opened) = filter.interest {
+                core.announce(DeclaredRow::of(opened), false, legs);
+            }
+            Ok(filter.handle)
+        });
+        let (declared, at_write) = declared.ok_or(Declined::Closed)?;
+        let filter = declared?;
+        // The close came before its Interest was asked: taken back as a declaration is.
+        if at_write.is_closed() {
+            cold_path();
+            self.undeclare_row(DeclaredRow::of(filter));
+            return Err(Declined::Closed);
+        }
+        Ok(filter.to_bits().get())
+    }
+
     /// The session's [`SessionApi::matching_status`].
     // Read as its listener reads it (`Self::declare_matching_listener_in`): the session's own
     // entities, whatever their origin, where `locality` admits them and the session delivers to
@@ -32893,7 +32968,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let next_floor = tables(&guard.0.app).next_generation_floor();
             // A call of it may run still, this close's own or one it waits for below: the session
             // stays among those asked whether a thread is inside one (`Self::is_in_any_call`).
-            #[cfg(all(feature = "query", feature = "threads"))]
+            #[cfg(all(any(feature = "query", feature = "send-wait"), feature = "threads"))]
             self.reach.leave(next_floor);
             #[cfg(not(all(feature = "query", feature = "threads")))]
             self.reach.close(next_floor);
@@ -33025,7 +33100,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let over = self.is_over(stopped);
         // No call of the session runs any more where this close waited for them; elsewhere one does,
         // below this close, and the engine's last holder takes it out (`Drop`).
-        #[cfg(all(feature = "query", feature = "threads"))]
+        #[cfg(all(any(feature = "query", feature = "send-wait"), feature = "threads"))]
         if joins {
             self.reach.vacate(NonNull::from(self));
         }
@@ -33367,7 +33442,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The system's number of the first thread of the session's read task, where the library's
     /// runs: what a test reads the thread's attributes by.
-    #[cfg(all(test, feature = "std", feature = "task-attributes"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "task-attributes",
+        target_os = "linux",
+        target_env = "gnu"
+    ))]
     pub(crate) fn read_task_thread(&self) -> Option<usize> {
         match lock(&self.reader).as_ref() {
             Some(ReadTask::Own { id, .. }) => Some(id.word()),
@@ -34443,11 +34524,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(|facts| wz_capi_port::EndpointFacts { up: false, ..facts }))
     }
 
+    /// What the links and the groups of a session counted since its open: its links' totals, those up
+    /// and those let go of (`LinkSupervisor::link_totals`), the joins of its groups that ended among
+    /// them, and its groups', those joined. Read under the session's lock, the one a link or a join is
+    /// let go of under, so one that goes meanwhile is counted once.
+    #[cfg(feature = "session-counts")]
+    fn totals_of(state: &EngineState<L, C, Abi>) -> wz_runtime_coop::faces::LinkTotals {
+        let totals = state.engine.transport.links.link_totals(&state.faces);
+        #[cfg(feature = "group")]
+        let totals = {
+            let mut totals = totals;
+            for group in groups_of(&state.faces).joins() {
+                totals.absorb(&group.totals());
+            }
+            totals
+        };
+        totals
+    }
+
     /// The session's [`SessionApi::session_counts`]: what it counted since its open, `None` once
-    /// it closed. Its links' totals, those up and those let go of
-    /// (`LinkSupervisor::link_totals`), the joins of its groups that ended among them, and its
-    /// groups', those joined, are read under the session's lock, the one a
-    /// link or a join is let go of under, so one that goes meanwhile is counted once. What the
+    /// it closed: its links' and its groups' (`Self::totals_of`) and its own. What the
     /// dispatch lanes let go of is read past that lock, as every task of a path is. What the caches of
     /// a history lost is the ABI's to write (`AbiPlaces::write_counts`). What the build
     /// keeps no count of is said so (`SessionCounts::NONE_KEPT`): the transport counters without
@@ -34456,15 +34552,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn session_counts(&self) -> Option<wz_capi_port::SessionCounts> {
         let core = self.live()?;
         let engine = &core.0.engine;
-        let totals = engine.transport.links.link_totals(&core.0.faces);
-        #[cfg(feature = "group")]
-        let totals = {
-            let mut totals = totals;
-            for group in groups_of(&core.0.faces).joins() {
-                totals.absorb(&group.totals());
-            }
-            totals
-        };
+        let totals = Self::totals_of(&core.0);
         let counts = wz_capi_port::SessionCounts {
             links_lost: engine.links_lost,
             #[cfg(feature = "link-loss-detail")]
@@ -35075,6 +35163,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         locality: Locality,
     ) -> Result<MatchId, Declined> {
         Session::declare_matching_listener_in(self, plane, keyexpr, sink, locality)
+    }
+
+    #[cfg(feature = "key-matching-listener")]
+    #[inline(always)]
+    fn declare_matching_filter(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        locality: Locality,
+    ) -> Result<FilterId, Declined> {
+        Session::declare_matching_filter(self, plane, keyexpr, locality)
     }
 
     #[cfg(feature = "key-matching-listener")]
@@ -36317,7 +36416,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let next_floor = tables(&self.dropping().app).next_generation_floor();
             self.reach.close(next_floor);
             // One closed inside a call is in its row still.
-            #[cfg(all(feature = "query", feature = "threads"))]
+            #[cfg(all(any(feature = "query", feature = "send-wait"), feature = "threads"))]
             self.reach.vacate(NonNull::from(&*self));
         }
         // The last holder closed the session before it let go of the engine

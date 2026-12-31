@@ -31,6 +31,7 @@ use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::stream_link::NoDial;
 use wz_runtime_posix::host;
 use wz_session_core::locality::Locality;
+#[cfg(target_os = "linux")]
 use wz_session_core::multicast_params::GroupJoinRule;
 use wz_session_core::policy::{MulticastLoopback, SessionPolicy};
 use wz_session_core::publish_options::PublishOptions;
