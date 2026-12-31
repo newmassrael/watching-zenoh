@@ -244,9 +244,14 @@ impl<'f> RequestAsk<'f> {
     /// The Request, its key said whole as `key`.
     #[cfg(wz_asked_requests)]
     pub(crate) fn under(&self, key: &'f str) -> Self {
+        // An ask that holds a stack of its own is no value to copy whole.
+        #[cfg(feature = "pubsub-ts-stack")]
+        let said = self.clone();
+        #[cfg(not(feature = "pubsub-ts-stack"))]
+        let said = *self;
         Self {
             key: ViewedParts::whole(key),
-            ..Self::clone(self)
+            ..said
         }
     }
 
