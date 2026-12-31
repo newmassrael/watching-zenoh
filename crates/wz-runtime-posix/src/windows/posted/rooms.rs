@@ -33,7 +33,7 @@ use wz_runtime_coop::session_drive::{LINKS_OWE, LOOK_US};
 
 use super::super::completion::{Object, WaitPacket};
 use super::super::{poll, room_told};
-use super::{find, Port, Ready, TAKEN};
+use super::{Port, Ready, TAKEN};
 
 /// The key of the packets that have the port's own waits look for room again, which no socket's key,
 /// no wake's and no timer's is.
@@ -382,7 +382,7 @@ impl Asked {
         let mut ports = [None; MOST_PORTS];
         #[cfg(feature = "owner-ports")]
         for at in self.asked() {
-            let Some(away) = find(at.fd).and_then(super::Slot::away_port) else {
+            let Some(away) = super::find(at.fd).and_then(super::Slot::away_port) else {
                 continue;
             };
             let new = !ports
