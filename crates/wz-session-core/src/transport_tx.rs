@@ -5289,9 +5289,10 @@ impl<R: SessionRuntime> TxConduits<R> {
         close_and_drain(&self.window, bit, drain);
     }
 
+    /// Open or close the caller's window: whether this call changed it.
     #[cfg(feature = "transport-batching")]
-    pub(crate) fn set_active(&self, active: bool) {
-        self.set_window(WINDOW_CALLER, active);
+    pub(crate) fn set_active(&self, active: bool) -> bool {
+        self.set_window(WINDOW_CALLER, active)
     }
 
     /// The link pulls the staged frames itself ([`WINDOW_LINK`]). Read where

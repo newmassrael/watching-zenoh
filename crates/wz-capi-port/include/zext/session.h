@@ -62,8 +62,11 @@ typedef uint8_t zext_declaration_kind_t;
  *   3 declare    A subscriber the program reads on its own thread hands its
  *                samples to a ring or fifo channel; the program pulls with
  *                the channel's try_recv until Z_CHANNEL_NODATA.
- *   4 each cycle zp_batch_start, the cycle's puts, zp_batch_flush: the puts
- *                leave together at the flush, and the window stays open.
+ *                Then, once, zp_batch_start: the window stays open until
+ *                zp_batch_stop. A start on a window already open answers
+ *                _Z_ERR_GENERIC (-128) and the window stays as it is.
+ *   4 each cycle The cycle's puts, zp_batch_flush: the puts leave together
+ *                at the flush, and the window stays open.
  * @arm(single-threaded)
  *                Then zext_session_step with the milliseconds until the next
  *                cycle, or zp_spin_once, which is told no time.

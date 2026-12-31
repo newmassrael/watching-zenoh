@@ -5370,15 +5370,23 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// `step` on the group's batch window, zenoh-pico's on its multicast transport: opened, what it
-    /// holds written and it kept open, or closed and what it held written.
-    pub(super) fn batch(&self, step: wz_capi_port::BatchStep) {
+    /// holds written and it kept open, or closed and what it held written. Whether a start opened
+    /// it, which one of a window already open does not.
+    pub(super) fn batch(&self, step: wz_capi_port::BatchStep) -> bool {
         // What the link failed of the window is the next send's to answer (`Self::publish`).
-        let _ = match step {
-            wz_capi_port::BatchStep::Start => self.actions.batch_start(),
-            wz_capi_port::BatchStep::Flush => self.actions.batch_flush(),
-            wz_capi_port::BatchStep::Stop => self.actions.batch_stop(),
+        let opened = match step {
+            wz_capi_port::BatchStep::Start => self.actions.open_batch_window() == Ok(true),
+            wz_capi_port::BatchStep::Flush => {
+                let _ = self.actions.batch_flush();
+                false
+            }
+            wz_capi_port::BatchStep::Stop => {
+                let _ = self.actions.batch_stop();
+                false
+            }
         };
         self.arm_if_lost();
+        opened
     }
 }
 
