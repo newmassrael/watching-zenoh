@@ -3136,59 +3136,77 @@ pub fn owned_samples(
 /// deadlock, so callbacks must stay self-contained. Issuing a recovery / history
 /// GET is deliberately deferred OUTSIDE the lock (the `RecoveryRequest` return +
 /// the host's `issue_recovery_get`) for exactly this reason.
+// `repr(C)`, the words by their size and the table of sources past them: a step reads many of the
+// words and each is reached by the shortest form an instruction has. Laid by the compiler the table,
+// the widest, came first and every word lay past it.
+#[repr(C)]
 pub struct State {
-    /// Every source the subscriber orders, of both kinds, in one table of up to
-    /// `MAX_ADVANCED_SOURCES` rows keyed by the source's name ([`SourceKey`]), each row one
-    /// [`SourceState`]: a sequenced source by its `(zid, eid)`, a timestamped one by its
-    /// timestamp's id. Both kinds share the rows, so a subscriber that hears both orders as many
-    /// sources as one that hears one kind.
-    ///
-    /// R2522 — a timestamped source is keyed by its TIMESTAMP's id and not a source_info zid: its
-    /// samples carry no source_info, and upstream keys on `*timestamp.get_id()`, so two
-    /// publishers sharing a zid share a state exactly as they do upstream. Its instants are
-    /// admitted only STRICTLY newer than the last delivered, as upstream's
-    /// `last_delivered.map(|t| t < *timestamp)` admits them, so a retransmission at an equal
-    /// instant is dropped.
-    sources: Sources<SourceKey, SourceState>,
-    /// The samples the sources hold back until they may go on: trees of the records of the
-    /// subscriber's own share, the root of each source's in its row. A sequenced source's
-    /// are found by their sequence number and a timestamped source's by their time alone, since
-    /// every sample of one timestamped row carries that row's timestamp id.
-    ///
-    /// A handle and not the table, so a host that hands on a record kept apart from every tree
-    /// reads it by its token with no lock held while a walk of the state takes and gives other
-    /// records (`held::Kept`): a borrow of the state claims none of the share's bytes. `None` for a
-    /// subscriber with no share.
-    #[cfg(feature = "advanced-recovery")]
-    held: Option<Held>,
-    /// The share and the span [`Self::new`] made for the state, which [`Self::held`] names; none
-    /// where the host keeps the share (`Self::write_in`).
-    #[cfg(all(
-        feature = "advanced-recovery",
-        any(test, feature = "callback-outlet", not(feature = "engine-host"))
-    ))]
-    _own_hold: Option<Block<OwnHold>>,
     /// What the hold-back does with a sample it has no room for (`HoldBack`).
     #[cfg(feature = "advanced-recovery")]
     overflow: Overflow,
-    /// The job outlet of the engine's host that walks the machine as its column
-    /// ([`Self::write_in`]); none where the machine calls its callbacks.
-    #[cfg(feature = "engine-host")]
-    host: Option<HostOut>,
-    /// The sample callback a machine walked with no engine's column delivers to.
-    #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
-    on_sample: OnSample,
-    /// R2814 — every declared sample-miss listener; see [`MissHandlers`].
-    #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
-    miss_handlers: MissHandlers,
-    /// The samples lost that no miss listener is told of outside a host's walk
-    /// ([`Self::unattributed_losses`]).
-    lost: u64,
     /// R311y82 — whether forward gaps BUFFER + trigger a recovery GET (true)
     /// or report a [`Miss`] and deliver past the gap (false, the plain
     /// declare).
     #[cfg(feature = "advanced-recovery")]
     retransmission: bool,
+    /// What is so of the subscriber of [`Self::SOURCE_JOBS`] and the marks after it.
+    #[cfg(feature = "advanced-recovery")]
+    marks: Marks,
+    /// Whether a source may be one to ask for the rest of its history ([`Self::next_rest`]).
+    #[cfg(feature = "advanced-history")]
+    rests: bool,
+    /// What is so of [`Self::UNHEARD`] and the marks after it.
+    #[cfg(feature = "engine-host")]
+    unheard: Marks,
+    /// What those gets were asked for, and how often.
+    #[cfg(feature = "engine-host")]
+    every_attempt: Attempt,
+    /// What is so of [`Self::LOSS`] and the marks after it.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    losses: Marks,
+    /// The upstream whose rules the recovery triggers follow where zenoh and zenoh-pico differ: a
+    /// beacon's and the periodic gets'. Each preset's door hands its own, as data, so the one
+    /// machine keeps both rule sets and no build switch picks between them.
+    #[cfg(feature = "advanced-recovery")]
+    contract: AdvancedContract,
+    /// How many of those ask the node one new link reaches ([`Self::ask_link`]).
+    #[cfg(feature = "link-history-gate")]
+    links_asked: u16,
+    /// The nodes its engine had come to reach as that get was last asked ([`Self::note_nodes`]).
+    #[cfg(feature = "engine-host")]
+    nodes_at_ask: u32,
+    /// The histories that ran out of their time, told to the log ([`Self::out_of_time`]).
+    #[cfg(feature = "engine-host")]
+    late_histories: Doublings,
+    /// How long an answer says nothing before it is taken for silent, as the engine answered at the
+    /// last get asked; zero where none is.
+    #[cfg(feature = "engine-host")]
+    silence_ms: u32,
+    /// The low bits of the milliseconds the last get of every publisher's history is over at, and
+    /// those that are out are taken for silent at, where they are watched ([`Self::WATCHED`]).
+    #[cfg(feature = "engine-host")]
+    every_by: (u32, u32),
+    /// How long a get waits on its last answer.
+    #[cfg(feature = "engine-host")]
+    patience_ms: u32,
+    /// The low bits of the millisecond a history cut short is counted at ([`Self::history_cut`]).
+    #[cfg(feature = "engine-host")]
+    cut_by: u32,
+    /// Whether a source's get is owed ([`Self::owe_recovery`], [`Self::owe_to_node`]) or a live sample of
+    /// one waits ([`Self::note_wait`]), and the low bits of the millisecond the first of them is given up at.
+    #[cfg(feature = "engine-host")]
+    recoveries_owed: Option<u32>,
+    /// What the engine answered of its links as the subscriber was made, which its host reads at
+    /// a stop of [`Self::STOPS_AT_FIRST`].
+    #[cfg(feature = "engine-host")]
+    links_at_first: u64,
+    /// The millisecond the last answer to any of those gets that brought a new sample lets what it
+    /// brought wait until ([`Self::brought_new`]).
+    #[cfg(feature = "engine-host")]
+    heard_by: u64,
+    /// The samples lost that no miss listener is told of outside a host's walk
+    /// ([`Self::unattributed_losses`]).
+    lost: u64,
     /// R311y86 — how many GLOBAL history GETs are in flight. While it is
     /// non-zero a live sample from an as-yet-undelivered source BUFFERS instead
     /// of delivering, so the (older) history delivers first; the buffers flush
@@ -3213,55 +3231,6 @@ pub struct State {
     /// change is therefore not merely reassuring, it is the proof.
     #[cfg(feature = "advanced-history")]
     global_pending_queries: usize,
-    /// How many of those ask the node one new link reaches ([`Self::ask_link`]).
-    #[cfg(feature = "link-history-gate")]
-    links_asked: u16,
-    /// What is so of the subscriber of [`Self::SOURCE_JOBS`] and the marks after it.
-    #[cfg(feature = "advanced-recovery")]
-    marks: Marks,
-    /// Whether a source may be one to ask for the rest of its history ([`Self::next_rest`]).
-    #[cfg(feature = "advanced-history")]
-    rests: bool,
-    /// The nodes its engine had come to reach as that get was last asked ([`Self::note_nodes`]).
-    #[cfg(feature = "engine-host")]
-    nodes_at_ask: u32,
-    /// The histories that ran out of their time, told to the log ([`Self::out_of_time`]).
-    #[cfg(feature = "engine-host")]
-    late_histories: Doublings,
-    /// What the engine answered of its links as the subscriber was made, which its host reads at
-    /// a stop of [`Self::STOPS_AT_FIRST`].
-    #[cfg(feature = "engine-host")]
-    links_at_first: u64,
-    /// Whether a source's get is owed ([`Self::owe_recovery`], [`Self::owe_to_node`]) or a live sample of
-    /// one waits ([`Self::note_wait`]), and the low bits of the millisecond the first of them is given up at.
-    #[cfg(feature = "engine-host")]
-    recoveries_owed: Option<u32>,
-    /// How long an answer says nothing before it is taken for silent, as the engine answered at the
-    /// last get asked; zero where none is.
-    #[cfg(feature = "engine-host")]
-    silence_ms: u32,
-    /// The low bits of the milliseconds the last get of every publisher's history is over at, and
-    /// those that are out are taken for silent at, where they are watched ([`Self::WATCHED`]).
-    #[cfg(feature = "engine-host")]
-    every_by: (u32, u32),
-    /// How long a get waits on its last answer, and the millisecond the last answer to any of them that
-    /// brought a new sample lets what it brought wait until ([`Self::brought_new`]).
-    #[cfg(feature = "engine-host")]
-    patience_ms: u32,
-    #[cfg(feature = "engine-host")]
-    heard_by: u64,
-    /// The low bits of the millisecond a history cut short is counted at ([`Self::history_cut`]).
-    #[cfg(feature = "engine-host")]
-    cut_by: u32,
-    /// What is so of [`Self::UNHEARD`] and the marks after it.
-    #[cfg(feature = "engine-host")]
-    unheard: Marks,
-    /// What those gets were asked for, and how often.
-    #[cfg(feature = "engine-host")]
-    every_attempt: Attempt,
-    /// What is so of [`Self::LOSS`] and the marks after it.
-    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    losses: Marks,
     /// R2503 — the pending buffer's CEILING, from the same config the history
     /// GET's `_max` selector uses. `usize::MAX` when the user set no bound,
     /// which is upstream's own answer rather than a wz choice:
@@ -3273,18 +3242,57 @@ pub struct State {
     /// second meaning invented here.
     #[cfg(feature = "advanced-history")]
     max_history_depth: usize,
+    /// The samples the sources hold back until they may go on: trees of the records of the
+    /// subscriber's own share, the root of each source's in its row. A sequenced source's
+    /// are found by their sequence number and a timestamped source's by their time alone, since
+    /// every sample of one timestamped row carries that row's timestamp id.
+    ///
+    /// A handle and not the table, so a host that hands on a record kept apart from every tree
+    /// reads it by its token with no lock held while a walk of the state takes and gives other
+    /// records (`held::Kept`): a borrow of the state claims none of the share's bytes. `None` for a
+    /// subscriber with no share.
+    #[cfg(feature = "advanced-recovery")]
+    held: Option<Held>,
+    /// Every source the subscriber orders, of both kinds, in one table of up to
+    /// `MAX_ADVANCED_SOURCES` rows keyed by the source's name ([`SourceKey`]), each row one
+    /// [`SourceState`]: a sequenced source by its `(zid, eid)`, a timestamped one by its
+    /// timestamp's id. Both kinds share the rows, so a subscriber that hears both orders as many
+    /// sources as one that hears one kind.
+    ///
+    /// R2522 — a timestamped source is keyed by its TIMESTAMP's id and not a source_info zid: its
+    /// samples carry no source_info, and upstream keys on `*timestamp.get_id()`, so two
+    /// publishers sharing a zid share a state exactly as they do upstream. Its instants are
+    /// admitted only STRICTLY newer than the last delivered, as upstream's
+    /// `last_delivered.map(|t| t < *timestamp)` admits them, so a retransmission at an equal
+    /// instant is dropped.
+    sources: Sources<SourceKey, SourceState>,
+    /// The job outlet of the engine's host that walks the machine as its column
+    /// ([`Self::write_in`]); none where the machine calls its callbacks.
+    #[cfg(feature = "engine-host")]
+    host: Option<HostOut>,
+    /// The share and the span [`Self::new`] made for the state, which [`Self::held`] names; none
+    /// where the host keeps the share (`Self::write_in`).
+    #[cfg(all(
+        feature = "advanced-recovery",
+        any(test, feature = "callback-outlet", not(feature = "engine-host"))
+    ))]
+    _own_hold: Option<Block<OwnHold>>,
+    /// The sample callback a machine walked with no engine's column delivers to.
+    #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
+    on_sample: OnSample,
+    /// R2814 — every declared sample-miss listener; see [`MissHandlers`].
+    #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
+    miss_handlers: MissHandlers,
     /// Where a job's start or stop goes outside a walk of an engine's column: the host's callback.
     #[cfg(all(
         feature = "advanced-recovery",
         any(test, feature = "callback-outlet", not(feature = "engine-host"))
     ))]
     on_job: OnJob,
-    /// The upstream whose rules the recovery triggers follow where zenoh and zenoh-pico differ: a
-    /// beacon's and the periodic gets'. Each preset's door hands its own, as data, so the one
-    /// machine keeps both rule sets and no build switch picks between them.
-    #[cfg(feature = "advanced-recovery")]
-    contract: AdvancedContract,
 }
+
+// Every word before the table, and the table's count, lie in the first 128 bytes of the state.
+const _: () = assert!(core::mem::offset_of!(State, sources) < 128);
 
 // SAFETY: the share the state names by its address is its own (`State::_own_hold`) or one its
 // host keeps for its life (`State::write_in`), reached through the state alone but for the records
