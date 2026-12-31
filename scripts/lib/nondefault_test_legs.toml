@@ -2771,6 +2771,22 @@
 "wz-capi-coop:tests::close_told::calls::program:::acfc0fdd query" = ""
 "wz-capi-coop:tests::close_told::calls::program:::acfc0fdd queryable" = ""
 
+# What another thread than the program's drive thread sends, which the program's own call holds as the
+# close comes: only a build that reads beside its lease has the two threads (`lease-beside-read`).
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533" = "wz-capi-coop|hook|tests::close_told::calls::program::held::|"
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 app-transport" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 connectivity" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 declare" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 entity-change" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 interest-answer" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 lease-beside-read" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 listen" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 liveliness" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 liveliness-get" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 model" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 query" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 queryable" = ""
+
 # The walks that let the rows of a closed session go, two at once, which only a build whose tests
 # sit as the session's reader (`connectivity`) compiles. Scope `lane`.
 "wz-capi-coop:tests::close_told::walks:::2991febb" = "wz-capi-coop|lane|tests::close_told::walks::|"
@@ -3759,6 +3775,26 @@
 "wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 group" = ""
 "wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 listen" = ""
 "wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 std" = ""
+
+# A put on a group beside the close of its session, each order of the two searched (`model`): where each
+# face keeps a send place of its own, and where one send lock is every face's.
+"wz-capi-coop:tests::group_congested::closing:::92e83361" = "wz-capi-coop|hook|tests::group_congested::closing::|"
+"wz-capi-coop:tests::group_congested::closing:::92e83361 app-transport" = ""
+"wz-capi-coop:tests::group_congested::closing:::92e83361 group" = ""
+"wz-capi-coop:tests::group_congested::closing:::92e83361 listen" = ""
+"wz-capi-coop:tests::group_congested::closing:::92e83361 model" = ""
+"wz-capi-coop:tests::group_congested::closing:::92e83361 query" = ""
+"wz-capi-coop:tests::group_congested::closing:::92e83361 queryable" = ""
+"wz-capi-coop:tests::group_congested::closing:::92e83361 transport-stats" = ""
+"wz-capi-coop:tests::group_congested::closing:::e03264e8" = "wz-capi-coop|hook|tests::group_congested::closing::|"
+"wz-capi-coop:tests::group_congested::closing:::e03264e8 -default" = ""
+"wz-capi-coop:tests::group_congested::closing:::e03264e8 app-transport" = ""
+"wz-capi-coop:tests::group_congested::closing:::e03264e8 group" = ""
+"wz-capi-coop:tests::group_congested::closing:::e03264e8 model" = ""
+"wz-capi-coop:tests::group_congested::closing:::e03264e8 prepared-group-puts" = ""
+"wz-capi-coop:tests::group_congested::closing:::e03264e8 push" = ""
+"wz-capi-coop:tests::group_congested::closing:::e03264e8 std" = ""
+"wz-capi-coop:tests::group_congested::closing:::e03264e8 threads" = ""
 
 # A member's answer the group's socket refused part of, without `group-answer-resume` (a default
 # of the crate) and with the send socket's hold, as the zenoh-pico preset builds it: the answer stops
