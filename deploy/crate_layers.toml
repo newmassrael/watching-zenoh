@@ -55,6 +55,7 @@ members = [
   "wz-switchboard-schema",
   "wz-workload",
   "wz-tls-pem",
+  "wz-library-abi",
   "wz-plugin-abi",
   "wz-volume-abi",
   "wz-package-face",

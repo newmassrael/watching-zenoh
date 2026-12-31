@@ -43,7 +43,7 @@ named only as a build-dependency.
 |---:|---|---|---|
 | 0 | `sys` | runtime-free | `lwip-sys`, `freertos-sys`, `zephyr-sys`, `zenoh-pico-sys`, `wz-host-sync`, `wz-dgram-dest`, `wz-link-cause`, `wz-own` |
 | 1 | `provider` | runtime-free | `wz-msvc-runtime`, `wz-cdylib-runtime` |
-| 2 | `foundation` | runtime-free | `wz-codecs`, `wz-keyexpr-match`, `wz-runtime-core`, `wz-abi-stamp`, `wz-heap`, `wz-command-seal`, `wz-quic`, `wz-switchboard-schema`, `wz-workload`, `wz-tls-pem`, `wz-plugin-abi`, `wz-volume-abi`, `wz-platform`, `zenoh-result` |
+| 2 | `foundation` | runtime-free | `wz-codecs`, `wz-keyexpr-match`, `wz-runtime-core`, `wz-abi-stamp`, `wz-heap`, `wz-command-seal`, `wz-quic`, `wz-switchboard-schema`, `wz-workload`, `wz-tls-pem`, `wz-library-abi`, `wz-plugin-abi`, `wz-volume-abi`, `wz-platform`, `zenoh-result` |
 | 3 | `core` | runtime-free | `wz-session-core` |
 | 4 | `service` | runtime-free | `wz-session-control`, `wz-app-schema`, `wz-app-frame`, `wz-node-time`, `wz-ext-pubsub`, `wz-routing-graph`, `wz-access-control`, `wz-router-core`, `wz-auth`, `wz-admin`, `wz-storage`, `wz-capture`, `wz-tls-record`, `wz-statechart-bridge`, `wz-open-plan`, `wz-capi-port` |
 | 5 | `host` | runtime-free | `wz-shm-host`, `wz-host-net`, `wz-packet-socket`, `wz-storage-filesystem`, `wz-storage-volumes` |

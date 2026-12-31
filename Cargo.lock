@@ -5344,6 +5344,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-library-abi"
+version = "0.1.0"
+dependencies = [
+ "wz-test-panics",
+]
+
+[[package]]
 name = "wz-link-cause"
 version = "0.1.0"
 dependencies = [

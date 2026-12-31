@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-library-abi -- the rules of the C ABI between a wz host and a library it loads, stated once for
+# every kind of library: the entry both sides read first, the gate it is judged by, how a table
+# grows without a new major, and the values that cross. A kind of library states its own table over
+# it (`wz-plugin-abi`, `wz-volume-abi`), so a plugin's author links no storage call and a change of
+# one kind's major leaves the other's libraries standing.
+#
+# `no_std` and no dependency: the author of a library links this and its kind's crate and nothing
+# else of wz. Every type is `repr(C)`, since the two sides are built apart and need not share a
+# compiler.
+
+[package]
+name = "wz-library-abi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The rules of the C ABI between a wz host and a library it loads: the entry, the gate, tables that grow at their end, and the values that cross."
+
+[lib]
+name = "wz_library_abi"
+path = "src/lib.rs"
+
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
+[lints]
+workspace = true

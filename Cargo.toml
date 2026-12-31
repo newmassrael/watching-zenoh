@@ -198,6 +198,9 @@ members = [
     # the arithmetic is shared; the layouts stay per-crate, because a layout is
     # a claim about the wire and a one's complement sum is not.
     "crates/wz-packet-fixtures",
+    # The rules of the C ABI between a host and a library it loads, of whichever kind: the entry,
+    # the gate, tables that grow at their end. no_std, no dependency.
+    "crates/wz-library-abi",
     # R311y492 (§5.22 plugin-dynamic-loading) — the host<->plugin C ABI contract,
     # linked INDEPENDENTLY by the loader and by every plugin cdylib. Its own crate
     # rather than a wz-session-core module precisely so a third-party plugin author

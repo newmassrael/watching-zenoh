@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The rules of the C ABI between a wz host and a library it loads, whatever the library is.
+//!
+//! A library exports one symbol, which answers an [`Entry`]: the numbers of the ABI it was built
+//! against and a pointer to its table of calls. The host judges the numbers
+//! ([`Entry::compatibility`]) before it looks at the table, and only then takes a copy of it
+//! ([`Entry::read`]). What the table holds is the kind of library's own to state (`wz-plugin-abi`,
+//! `wz-volume-abi`).
+//!
+//! # Growing without a new major
+//!
+//! A table grows at its end, and says its size. Its reader takes as many bytes as both sides know,
+//! and a field past the other side's size reads as zero, which is "none" for every type a table may
+//! hold: a call that is not offered, a [`Text`] that is not stated. So a library of before runs in a
+//! host of later and the other way round, with neither built again. This is the extensible structure
+//! of `clone3` and of Win32's `cbSize`. The same rule reads the table a host hands a library
+//! ([`HostTable`]) and every record that crosses by pointer; [`read_sized`] is its one body.
+//!
+//! What a field means, its place and its type never change within a major. The major's first shape
+//! ([`Table::FIRST_SIZE`]) is the least a library may state.
+//!
+//! # What crosses
+//!
+//! Values of C alone. Neither side frees what the other allocated: a [`Text`] is lent for the call it
+//! is handed in, and what a call has to say it says through a [`Sink`] while it runs, whose words the
+//! host copies there and then.
+//!
+//! No panic may cross. One that reaches an `extern "C"` function ends the process, so a library
+//! catches its own and answers [`ERR`].
+//!
+//! The gate cannot tell whether a call does what it says. Nothing at such a boundary can.
+
+#![no_std]
+
+#[cfg(test)]
+use wz_test_panics as _;
+
+use core::ffi::{c_int, c_void};
+use core::mem::{align_of, size_of, MaybeUninit};
+
+// The gate's rule is the SCE `algorithm` document `sources/algorithms/abi_gate_verdict.scxml`,
+// committed at `out/wz-library-abi/` (`scripts/regen-codegen.sh`). It takes and answers plain
+// integers, so a library's author links nothing for it.
+mod generated {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-library-abi",
+        "/abi_gate_verdict.rs"
+    ));
+}
+
+/// The call did what it was asked.
+pub const OK: c_int = 0;
+/// The call refused or failed. Every answer but [`OK`] says so; this is the one to give when there is
+/// no more to say in a number. The reason goes through the call's [`Sink`].
+pub const ERR: c_int = -1;
+
+/// UTF-8 bytes and their count, with no NUL of its own at the end.
+///
+/// One handed in a call is lent for that call. One in a library's table lives as long as the library
+/// is loaded.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Text {
+    /// The first byte, or null for a text that is not stated.
+    pub ptr: *const u8,
+    /// How many bytes.
+    pub len: usize,
+}
+
+// SAFETY: a `Text` is an address and a count, and sharing them shares no more than two numbers.
+// Reading what the address names is `unsafe` on its own (`Text::bytes`). A library's table is a
+// `static`, which asks for `Sync` of the texts in it.
+unsafe impl Sync for Text {}
+
+impl Text {
+    /// No text stated, which is not an empty one.
+    pub const NONE: Self = Self {
+        ptr: core::ptr::null(),
+        len: 0,
+    };
+
+    /// `text`, as a library's table states it.
+    pub const fn from_static(text: &'static str) -> Self {
+        Self {
+            ptr: text.as_ptr(),
+            len: text.len(),
+        }
+    }
+
+    /// The bytes, or `None` for a text that is not stated.
+    ///
+    /// They are what the other side says they are: a reader asks whether they are UTF-8.
+    ///
+    /// # Safety
+    /// A `ptr` that is not null names `len` bytes that are neither freed nor written for `'a`.
+    pub unsafe fn bytes<'a>(self) -> Option<&'a [u8]> {
+        if self.ptr.is_null() {
+            return None;
+        }
+        // SAFETY: the caller's contract, of a pointer that is not null.
+        Some(unsafe { core::slice::from_raw_parts(self.ptr, self.len) })
+    }
+}
+
+/// Takes one thing a call has to say: a `key` and a `value`, both lent for this call. Any answer but
+/// [`OK`] asks the caller to say no more.
+pub type SayFn = unsafe extern "C" fn(ctx: *mut c_void, key: Text, value: Text) -> c_int;
+
+/// Where a call says what it has to say, as often as it has something. It is the call's own, and
+/// ends with it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Sink {
+    /// Handed back to [`Self::say`] as it is.
+    pub ctx: *mut c_void,
+    /// Takes one thing said.
+    pub say: SayFn,
+}
+
+/// What a library keeps for one thing the host had it begin. The host hands it back and never looks
+/// into it, so a null one is as good as any.
+pub type Instance = *mut c_void;
+
+/// Writes one line of a library to the host's log. A `level` that is none of the five is read as
+/// [`LOG_INFO`].
+pub type LogFn = unsafe extern "C" fn(ctx: *mut c_void, level: u32, text: Text);
+
+/// Something failed.
+pub const LOG_ERROR: u32 = 1;
+/// Something is wrong and the library went on.
+pub const LOG_WARN: u32 = 2;
+/// What an operator reads in passing.
+pub const LOG_INFO: u32 = 3;
+/// What the library's author reads.
+pub const LOG_DEBUG: u32 = 4;
+/// Every step.
+pub const LOG_TRACE: u32 = 5;
+
+/// What a host offers a library, handed to the call that begins an instance.
+///
+/// It is never null, is that instance's own, and stands unchanged from that call until the call that
+/// ends the instance has returned, or until the first has returned if it refused. A library may keep
+/// the pointer for that long. It grows as a library's table does, so a library of later reads one of
+/// before through [`read_sized`], with [`Self::size`], and finds the fields it lacks to be none.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct HostTable {
+    /// The size of the table as the host knows it.
+    pub size: u32,
+    /// Handed back to every call of this table as it is.
+    pub ctx: *mut c_void,
+    /// The host's log. Every host offers it.
+    ///
+    /// It may be called from any thread, by several at once, and from within any call of the library,
+    /// for as long as the table stands, and never from a signal handler. A library that runs threads
+    /// of its own ends them before the call that ends the instance returns.
+    pub log: Option<LogFn>,
+}
+
+/// The size of the call table `T` and the least one of its major, with the numbers of its ABI.
+///
+/// # Safety
+/// The type is `repr(C)`, every field of it is one that all-zero bytes are a value of (an `Option` of
+/// a function pointer, a [`Text`], an integer), and [`Self::FIRST_SIZE`] is where a field ends.
+pub unsafe trait Table {
+    /// Moved when a field changes its place, its type or its meaning.
+    const MAJOR: u32;
+    /// Moved when the host gives a field a meaning a library may come to rely on. A field added at
+    /// the end moves neither number.
+    const MINOR: u32;
+    /// The size of the major's first shape, which every table of it has at least.
+    const FIRST_SIZE: u32;
+}
+
+/// What a library's entry symbol answers. The places of its five fields hold for every major.
+#[repr(C)]
+#[derive(Debug)]
+pub struct Entry<T> {
+    /// The major the library was built against.
+    pub abi_major: u32,
+    /// The minor the library was built against.
+    pub abi_minor: u32,
+    /// The size of the table as the library knows it.
+    pub table_size: u32,
+    /// The alignment of the table as the library knows it.
+    pub table_align: u32,
+    /// The table, to be read once [`Self::compatibility`] answered [`Compatibility::Ok`] and not
+    /// before.
+    pub table: *const T,
+}
+
+// SAFETY: the entry is written once, by the compiler. Its pointer is shared as the number it is, and
+// what it names is read through `unsafe` alone, of a table that is itself `Sync`.
+unsafe impl<T: Sync> Sync for Entry<T> {}
+
+/// What the gate says of a library, with both sides' numbers where it refuses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compatibility {
+    /// The table may be read.
+    Ok,
+    /// The major differs, so the table means something else.
+    MajorMismatch {
+        /// The host's.
+        host: u32,
+        /// The library's.
+        library: u32,
+    },
+    /// The library relies on a minor this host does not have.
+    MinorTooNew {
+        /// The host's.
+        host: u32,
+        /// The library's.
+        library: u32,
+    },
+    /// The table is smaller than its major's first shape.
+    TableTooSmall {
+        /// The least the host takes.
+        first: u32,
+        /// The library's.
+        library: u32,
+    },
+    /// The table's alignment differs.
+    AlignMismatch {
+        /// The host's.
+        host: u32,
+        /// The library's.
+        library: u32,
+    },
+}
+
+/// The size of `T` as an entry states it.
+const fn size_stated<T>() -> u32 {
+    size_of::<T>() as u32
+}
+
+/// The alignment of `T` as an entry states it.
+const fn align_stated<T>() -> u32 {
+    align_of::<T>() as u32
+}
+
+impl<T: Table> Entry<T> {
+    /// The entry of a library whose table is `table`, with the numbers of the crates it was built
+    /// against.
+    pub const fn new(table: *const T) -> Self {
+        Self {
+            abi_major: T::MAJOR,
+            abi_minor: T::MINOR,
+            table_size: size_stated::<T>(),
+            table_align: align_stated::<T>(),
+            table,
+        }
+    }
+
+    /// Whether this host may read the library's table. It reads the entry's numbers alone, so nothing
+    /// of the library runs for it.
+    ///
+    /// The checks and their order are `sources/algorithms/abi_gate_verdict.scxml`'s.
+    pub fn compatibility(&self) -> Compatibility {
+        let align = align_stated::<T>();
+        match generated::abi_gate_verdict(
+            T::MAJOR,
+            self.abi_major,
+            T::MINOR,
+            self.abi_minor,
+            T::FIRST_SIZE,
+            self.table_size,
+            align,
+            self.table_align,
+        ) {
+            0 => Compatibility::Ok,
+            1 => Compatibility::MajorMismatch {
+                host: T::MAJOR,
+                library: self.abi_major,
+            },
+            2 => Compatibility::MinorTooNew {
+                host: T::MINOR,
+                library: self.abi_minor,
+            },
+            3 => Compatibility::TableTooSmall {
+                first: T::FIRST_SIZE,
+                library: self.table_size,
+            },
+            // 4, the document's last. A verdict it gains is a refusal until it is named here.
+            _ => Compatibility::AlignMismatch {
+                host: align,
+                library: self.table_align,
+            },
+        }
+    }
+
+    /// The library's table as this host knows it: what the library's is too small for reads as none,
+    /// and what it holds past the host's is left unread.
+    ///
+    /// # Safety
+    /// [`Self::compatibility`] answered [`Compatibility::Ok`], and `table` is not null and names a
+    /// table of the size the entry states.
+    pub unsafe fn read(&self) -> T {
+        // SAFETY: the caller's contract; `Table` says all-zero bytes are a value of each field.
+        unsafe { read_sized(self.table, self.table_size) }
+    }
+}
+
+/// The value at `from`, whose writer knows it to be `size` bytes: as many as both sides know, and
+/// zero in every field the writer's is too small for.
+///
+/// # Safety
+/// `from` is not null and names `size` bytes; they are a `T` as far as they go, ending where a field
+/// of it ends or past all of it; and all-zero bytes are a value of every field of `T`.
+pub unsafe fn read_sized<T>(from: *const T, size: u32) -> T {
+    let known = (size as usize).min(size_of::<T>());
+    let mut read = MaybeUninit::<T>::zeroed();
+    // SAFETY: `known` bytes are there to read, by the caller's contract, and to write, being no more
+    // than a `T`; the one just made overlaps nothing. What was not written is zero, a value of the
+    // fields it is of.
+    unsafe {
+        core::ptr::copy_nonoverlapping(from.cast::<u8>(), read.as_mut_ptr().cast::<u8>(), known);
+        read.assume_init()
+    }
+}
+
+#[cfg(test)]
+mod tests;
