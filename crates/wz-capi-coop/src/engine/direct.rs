@@ -2217,7 +2217,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 LentOf::Request(key) => {
                     let mut walk = wz_session_core::driver_loop::LentWalk::kept(
                         lent.wire,
-                        key,
+                        &key,
                         lent.reliable,
                         lent.priority,
                     );
