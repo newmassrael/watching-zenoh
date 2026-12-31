@@ -1334,10 +1334,24 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
         parts: impl FnOnce() -> Option<wz_session_core::wireexpr_resolve::ViewedParts<'p>>,
     ) {
         if core.hand().control().awaits_number(self.face) {
-            cold_path();
-            if let Some(parts) = parts() {
-                self.shows_list(core, &parts, reliable);
-            }
+            self.hear_awaited(core, reliable, parts);
+        }
+    }
+
+    /// The number a message names its key by, heard where its face still waits for one
+    /// ([`Self::hear_number`]).
+    // Out of line: the parts of the key lie under no callback the message is handed to.
+    #[cfg(feature = "shared-key-ids")]
+    #[cold]
+    #[inline(never)]
+    fn hear_awaited<'p, L: CoopLinks + 'static, C: ClockSource + 'static>(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        reliable: bool,
+        parts: impl FnOnce() -> Option<wz_session_core::wireexpr_resolve::ViewedParts<'p>>,
+    ) {
+        if let Some(parts) = parts() {
+            self.shows_list(core, &parts, reliable);
         }
     }
 
@@ -13002,6 +13016,21 @@ pub(super) fn took_nothing(read: Result<Took, StepRefused>) -> Result<Took, Sess
     }
 }
 
+/// The rows a pass turns, in the order it comes to them (`Session::pump`): one walk of the two, so
+/// the pump keeps the place of one under the callbacks of its turns.
+#[cfg(any(feature = "listen", feature = "group"))]
+enum PassRows<'e, W> {
+    /// Those of the last wait's entries whose links the marks name (`Session::next_named`).
+    Marked(core::slice::Iter<'e, LinkWait>, u32),
+    /// Those of the table: `left` more at most, and then, once, its first `again`, which the walk
+    /// began past.
+    Walked {
+        walked: W,
+        left: usize,
+        again: usize,
+    },
+}
+
 /// What a read's walk of the rows carries from row to row, and what their turns came to
 /// (`Session::row_turn`).
 struct RowWalk {
@@ -16978,26 +17007,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             stands = if tells { waited.stands_us } else { 0 };
             let mut read = Ok(());
             // Only the rows a mark names are owed anything by a look that stands.
-            let mut walked = self.direct.walked();
-            let mut entries = own.room.iter();
             // A read of one unit begins past the rows the one before it began past, and one more: by
             // the table, whose rows the marks' entries lie in the order of.
             let past = self.pass_past();
-            let named = named.filter(|_| past == 0);
-            if let Some(before) = past.checked_sub(1) {
-                cold_path();
-                let _ = walked.nth(before);
-            }
-            let mut last = None;
-            while let Some(face) = match named {
-                Some((bits, _)) => self.next_named(&mut entries, bits),
-                None => match walked.next() {
-                    None if past != 0 => {
+            let mut rows = match named {
+                Some((bits, _)) if past == 0 => PassRows::Marked(own.room.iter(), bits),
+                _ => {
+                    let mut walked = self.direct.walked();
+                    if let Some(before) = past.checked_sub(1) {
                         cold_path();
-                        last.get_or_insert_with(|| self.direct.walked().take(past))
-                            .next()
+                        let _ = walked.nth(before);
                     }
-                    face => face,
+                    PassRows::Walked {
+                        walked,
+                        left: usize::MAX,
+                        again: past,
+                    }
+                }
+            };
+            while let Some(face) = match &mut rows {
+                PassRows::Marked(entries, bits) => self.next_named(entries, *bits),
+                PassRows::Walked {
+                    walked,
+                    left,
+                    again,
+                } => match walked.next().filter(|_| *left != 0) {
+                    None if *again != 0 => {
+                        cold_path();
+                        *walked = self.direct.walked();
+                        *left = core::mem::take(again) - 1;
+                        walked.next()
+                    }
+                    face => {
+                        *left = left.saturating_sub(1);
+                        face
+                    }
                 },
             } {
                 #[cfg(test)]
@@ -17005,7 +17049,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A row that holds no face, a group's in a build without groups, and a face at rest
                 // (`ReadHalf::marks`) are passed over: the session's own bookkeeping is its own
                 // entry's (`Self::end_pass`), not a face's look.
-                if named.is_none() {
+                if matches!(rows, PassRows::Walked { .. }) {
                     let marks = &face.words.read.marks;
                     if match marks.kind() {
                         RowKind::Free => true,
