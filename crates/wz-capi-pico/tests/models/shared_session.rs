@@ -386,58 +386,63 @@ unsafe fn room(session: &z_owned_session_t) -> (usize, usize) {
 }
 
 /// Each worker makes its calls of `calls` on one dialling session at once, and each call comes to
-/// what it would have come to alone.
+/// what it would have come to alone. The search is of the calls and of what they bring about, until
+/// every put was heard: the sessions are opened, asked what room they have left and closed in one
+/// order, as each schedule of those would be searched again beside every schedule of the calls.
 fn share(calls: [&'static [Call]; WORKERS]) {
     let streams = Streams::new();
     // SAFETY: every object is the test's own, alive while it is used, and let go of once every
     // worker has ended; the contexts are leaked.
     unsafe {
-        let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
-        let heard: &'static Heard = Box::leak(Box::new(Mutex::new(Vec::new())));
-        let mut subscriber = subscriber_on(
-            &listener,
-            EVERY_PUT,
-            on_heard,
-            core::ptr::from_ref(heard).cast_mut().cast(),
-        );
-        let mut closure = std::mem::zeroed();
-        assert_eq!(
-            z_closure_query(
-                &mut closure,
-                Some(answer_with_the_key),
-                None,
-                std::ptr::null_mut()
-            ),
-            Z_OK
-        );
-        let view = key(EVERY_ASK);
-        let mut queryable: z_owned_queryable_t = std::mem::zeroed();
-        assert_eq!(
-            z_declare_queryable(
-                z_session_loan(&listener),
-                &mut queryable,
-                z_view_keyexpr_loan(&view),
-                z_closure_query_move(&mut closure),
-                std::ptr::null(),
-            ),
-            Z_OK
-        );
-        let dialler = Shared(open_with(&streams, Z_CONFIG_CONNECT_KEY, |config| {
-            state_in(config, ZEXT_CONFIG_LIMITS_KEY, LIMITS);
-        }));
-        // The dialler then knows the listener's subscriber and queryable, and every call of the
-        // workers reaches them.
-        assert!(
-            until(|| {
-                put(&dialler.0, PROBE_PUT, PROBE);
-                !heard.lock().is_empty()
-            }),
-            "CONTROL: no put reached the listener"
-        );
-        assert!(
-            until(|| get(&dialler.0, PROBE_ASK) == [PROBE_ASK.to_bytes()]),
-            "CONTROL: no get was answered"
-        );
+        let (listener, mut subscriber, mut queryable, heard, dialler) = model::unsearched(|| {
+            let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+            let heard: &'static Heard = Box::leak(Box::new(Mutex::new(Vec::new())));
+            let subscriber = subscriber_on(
+                &listener,
+                EVERY_PUT,
+                on_heard,
+                core::ptr::from_ref(heard).cast_mut().cast(),
+            );
+            let mut closure = std::mem::zeroed();
+            assert_eq!(
+                z_closure_query(
+                    &mut closure,
+                    Some(answer_with_the_key),
+                    None,
+                    std::ptr::null_mut()
+                ),
+                Z_OK
+            );
+            let view = key(EVERY_ASK);
+            let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_queryable(
+                    z_session_loan(&listener),
+                    &mut queryable,
+                    z_view_keyexpr_loan(&view),
+                    z_closure_query_move(&mut closure),
+                    std::ptr::null(),
+                ),
+                Z_OK
+            );
+            let dialler = Shared(open_with(&streams, Z_CONFIG_CONNECT_KEY, |config| {
+                state_in(config, ZEXT_CONFIG_LIMITS_KEY, LIMITS);
+            }));
+            // The dialler then knows the listener's subscriber and queryable, and every call of the
+            // workers reaches them.
+            assert!(
+                until(|| {
+                    put(&dialler.0, PROBE_PUT, PROBE);
+                    !heard.lock().is_empty()
+                }),
+                "CONTROL: no put reached the listener"
+            );
+            assert!(
+                until(|| get(&dialler.0, PROBE_ASK) == [PROBE_ASK.to_bytes()]),
+                "CONTROL: no get was answered"
+            );
+            (listener, subscriber, queryable, heard, dialler)
+        });
 
         let shared = &dialler;
         let made: [usize; WORKERS] = model::scope(|scope| {
@@ -462,17 +467,19 @@ fn share(calls: [&'static [Call]; WORKERS]) {
                 "worker {worker}'s puts reach the listener once each, in the order it made them"
             );
         }
-        assert_eq!(
-            room(&dialler.0),
-            (ROWS, ROWS),
-            "the calls left the tables of declared key expressions and of subscribers as they \
-             found them"
-        );
+        model::unsearched(|| {
+            assert_eq!(
+                room(&dialler.0),
+                (ROWS, ROWS),
+                "the calls left the tables of declared key expressions and of subscribers as they \
+                 found them"
+            );
 
-        close(dialler.0);
-        let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
-        let _ = z_undeclare_queryable(z_queryable_move(&mut queryable));
-        close(listener);
+            close(dialler.0);
+            let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+            let _ = z_undeclare_queryable(z_queryable_move(&mut queryable));
+            close(listener);
+        });
     }
 }
 
