@@ -11,7 +11,8 @@ use core::ffi::c_void;
 
 use super::frame::{Table, ASKS_TRANSPORT, DIGEST_AT, FLAGS_AT, HEAD_BYTES, NO_TABLE};
 use super::taken;
-use super::values::{zext_open_value_t, Values};
+pub use super::values::zext_open_value_t;
+use super::values::Values;
 use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t};
 use crate::config::{ConfigState, Z_CONFIG_SESSION_ZID_KEY};
 use crate::open_declared::{forgo_open, zext_open, zext_open_options_t};
