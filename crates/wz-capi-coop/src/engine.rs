@@ -33460,6 +33460,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// is counted, no get and no job runs from here on. Whether this close released it, and not one
     /// before: from then on every other close waits for this one (`Self::close_again`), whose end, or
     /// unwind, `ends` tells them.
+    // One thread keeps nothing to tell the others, and then the lifetime names the session alone.
+    #[cfg_attr(not(feature = "threads"), allow(clippy::needless_lifetimes))]
     #[inline(never)]
     fn release<'s>(
         &'s self,
