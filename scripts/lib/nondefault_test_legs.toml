@@ -11445,6 +11445,7 @@
 # endpoint's text, a value upstream refuses and a key beside them refused; and the host a text to
 # listen on names (`listen-host-names`), which the reader of it alone compiles.
 "wz-runtime-coop:locator_text::tests:::a2ef859a" = "wz-runtime-coop|hook|locator_text::tests::|"
+"wz-runtime-coop:locator_text::tests:::a2ef859a link-times" = ""
 "wz-runtime-coop:locator_text::tests:::a2ef859a listen-host-names" = ""
 "wz-runtime-coop:locator_text::tests:::a2ef859a session-extqos" = ""
 

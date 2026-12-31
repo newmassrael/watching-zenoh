@@ -10248,7 +10248,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         any(
             feature = "codec-init-body",
             feature = "session-reconnect",
-            all(feature = "session-unicast-accept", feature = "codec-open-body")
+            all(
+                feature = "session-unicast-accept",
+                feature = "accept-cookie",
+                feature = "codec-open-body"
+            )
         )
     ))]
     fn settle_qos_link(&self, outcome: crate::extqos::QosLinkState) {
@@ -10301,7 +10305,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         any(
             feature = "codec-init-body",
             feature = "session-reconnect",
-            all(feature = "session-unicast-accept", feature = "codec-open-body")
+            all(
+                feature = "session-unicast-accept",
+                feature = "accept-cookie",
+                feature = "codec-open-body"
+            )
         ),
         feature = "transport-multilink"
     ))]
@@ -10322,7 +10330,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         any(
             feature = "codec-init-body",
             feature = "session-reconnect",
-            all(feature = "session-unicast-accept", feature = "codec-open-body")
+            all(
+                feature = "session-unicast-accept",
+                feature = "accept-cookie",
+                feature = "codec-open-body"
+            )
         ),
         not(feature = "transport-multilink")
     ))]
