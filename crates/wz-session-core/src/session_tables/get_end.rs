@@ -203,14 +203,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         // The row is let go of here, under the hold, its key the key arena's: only its callback
         // leaves the table, to be handed through and dropped once the session is let go.
-        let callback = Self::retire_entry(
+        let mut callback = None;
+        Self::retire_entry(
             entry,
             #[cfg(feature = "storage-profile")]
             self.held.lend(held_lend, &self.keys),
             |callback| ender.mark(callback, end, short),
-            |GetRow { callback, .. }| callback,
-        )?
-        .taken();
+            // The key by itself and first: dropped in the row it would keep the whole of that here.
+            |GetRow {
+                 gate, callback: of, ..
+             }| {
+                drop(gate);
+                callback = Some(of);
+            },
+        )?;
         let mut next = *cursor;
         let more = next != usize::MAX && self.next_to_end(picked, &mut next).is_some();
         Some(TakenGet {
