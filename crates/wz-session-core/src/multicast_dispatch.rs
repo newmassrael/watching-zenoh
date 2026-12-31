@@ -2592,7 +2592,9 @@ pub struct MulticastDispatcher<
     /// asks for none.
     ///
     /// [`EventSink::room_for_member`]: crate::driver_loop::EventSink::room_for_member
-    seated: u32,
+    // In the 16 bits that name a row, beside the two counts of rows above: a count of 32 took the
+    // table a word further.
+    seated: u16,
     /// §5.21 routing-namespace — the per-session EGRESS prefix (the master
     /// namespace value). `None` until [`Self::set_namespace`] installs it at
     /// bring-up (mirrors the unicast `SessionLinkActions::set_namespace`
@@ -5520,7 +5522,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     fn added_row(&mut self, room: impl FnOnce() -> bool) -> Option<usize> {
         if Grow::GROWS {
             let grown = self.peers.len().saturating_sub(MAX_PEERS);
-            if grown >= self.seated as usize {
+            if grown >= usize::from(self.seated) {
                 if !room() {
                     return None;
                 }
