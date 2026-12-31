@@ -28088,7 +28088,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             if answers_itself {
                                 issued = issued.saturating_add(1);
                             }
-                            let left = self.hand_known_tokens(get, send.rid.get(), keyexpr, &later);
+                            let left = self.hand_known_tokens((send.rid.get(), get), &later);
                             given_back = later.less(&left);
                             later = registry::LinkLegs::NONE;
                         }
