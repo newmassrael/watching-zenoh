@@ -252,6 +252,7 @@ impl SampleMarshal {
     /// This marshal with `key` as the key it lends, read where the session holds it for the length
     /// of one callback: the marshal goes before `key` does, and a holder that keeps the sample
     /// past the call copies it then ([`Self::deep_copy`]).
+    #[cfg(any(feature = "liveliness", feature = "query"))]
     pub(crate) fn lending_key(mut self, key: &str) -> Self {
         self.loaned_keyexpr = z_loaned_keyexpr_t::alias(key);
         self
@@ -264,6 +265,7 @@ impl SampleMarshal {
     }
 
     /// This marshal viewed as the borrowed `z_loaned_sample_t` the C side gets.
+    #[cfg(feature = "query")]
     pub(crate) fn as_loaned(&self) -> *const z_loaned_sample_t {
         self as *const SampleMarshal as *const z_loaned_sample_t
     }
