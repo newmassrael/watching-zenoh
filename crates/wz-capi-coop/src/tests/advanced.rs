@@ -1876,8 +1876,32 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
 ))]
 fn history_over_a_lossy_group(
     seed: u64,
+    loses: impl FnMut(&[u8]) -> bool + Send + 'static,
+    detects: bool,
+) -> (Vec<u32>, u64, usize) {
+    histories_over_a_lossy_group(seed, loses, detects, &[1], false)
+}
+
+/// [`history_over_a_lossy_group`] of a publisher in each member of `publishers`, the values of the one at
+/// the place `p` numbered from `1000 * p`. With `lets_go` each cache keeps as many newer ones by the time it is
+/// asked again, and none of those it was asked for first.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+fn histories_over_a_lossy_group(
+    seed: u64,
     mut loses: impl FnMut(&[u8]) -> bool + Send + 'static,
     detects: bool,
+    publishers: &[u8],
+    lets_go: bool,
 ) -> (Vec<u32>, u64, usize) {
     use super::group_stack::{member_config, Fate, Network, Turns, GROUP};
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
@@ -1890,43 +1914,58 @@ fn history_over_a_lossy_group(
     let turns = Turns::new(seed);
     let network = Arc::new(Network::default());
     network.keeps.store(true, SeqCst);
-    let members = [1u8, 2].map(|id| {
-        turns
-            .open(&network, id, member_config(id, GROUP))
-            .expect("the member joins")
+    const SUBSCRIBER: u8 = 2;
+    let ids = publishers.iter().copied().chain([SUBSCRIBER]);
+    let members: Vec<_> = ids
+        .map(|id| {
+            turns
+                .open(&network, id, member_config(id, GROUP))
+                .expect("the member joins")
+        })
+        .collect();
+    turns.until("each member to list the others", || {
+        (members.iter()).all(|m| m.group_member_zids().len() == publishers.len())
     });
-    turns.until("each member to list the other", || {
-        members.iter().all(|m| m.group_member_zids().len() == 1)
-    });
-    let mut node = String::new();
-    AdvancedContract::default().write_zid(&[1; 4], &mut node);
-    let cache = publisher_adv_ke("demo/data", &node, "uhlc", None);
-    let store = CacheStore::new(CacheConfig {
-        max_samples: 400,
-        ..CacheConfig::default()
-    });
-    for number in 0..400u32 {
-        let mut payload = [0u8; 100];
-        payload[..4].copy_from_slice(&number.to_le_bytes());
-        store.retain(
-            SampleBody::of("demo/data", &payload, SampleKind::Put),
-            None,
-            &TimestampHint::new(100 + u64::from(number), &[1; 4]).unwrap(),
-        );
-    }
     let asked = Arc::new(AtomicUsize::new(0));
-    let (count, answers) = (asked.clone(), store.query_handler(|| 0));
-    let answers = crate::tests::answering(&members[0], move |query, out| {
-        count.fetch_add(1, SeqCst);
-        answers(query, out)
-    });
-    for ask in [
-        ListenerAsk::queryable(Locality::Remote, false, false, answers),
-        ListenerAsk::token(()),
-    ] {
-        members[0]
-            .declare_entity_on_wire(&cache, WireKey::literal(), None, ask)
-            .expect("the publisher declares its cache and its token");
+    for (place, id) in publishers.iter().enumerate() {
+        let id = [*id; 4];
+        let mut node = String::new();
+        AdvancedContract::default().write_zid(&id, &mut node);
+        let cache = publisher_adv_ke("demo/data", &node, "uhlc", None);
+        let store = Arc::new(CacheStore::new(CacheConfig {
+            max_samples: 400,
+            ..CacheConfig::default()
+        }));
+        let kept = store.clone();
+        let keep = move |numbers: core::ops::Range<u32>| {
+            for number in numbers {
+                let mut payload = [0u8; 100];
+                payload[..4].copy_from_slice(&(1000 * place as u32 + number).to_le_bytes());
+                kept.retain(
+                    SampleBody::of("demo/data", &payload, SampleKind::Put),
+                    None,
+                    &TimestampHint::new(100 + u64::from(number), &id).unwrap(),
+                );
+            }
+        };
+        keep(0..400);
+        let (count, answers) = (asked.clone(), store.query_handler(|| 0));
+        let again = std::sync::atomic::AtomicBool::new(false);
+        let answers = crate::tests::answering(&members[place], move |query, out| {
+            count.fetch_add(1, SeqCst);
+            if again.swap(true, SeqCst) && lets_go {
+                keep(400..800);
+            }
+            answers(query, out)
+        });
+        for ask in [
+            ListenerAsk::queryable(Locality::Remote, false, false, answers),
+            ListenerAsk::token(()),
+        ] {
+            members[place]
+                .declare_entity_on_wire(&cache, WireKey::literal(), None, ask)
+                .expect("the publisher declares its cache and its token");
+        }
     }
     turns.for_ms(500);
     *network.fate.lock().unwrap() = Some(Box::new(move |_, datagram| {
@@ -1945,7 +1984,8 @@ fn history_over_a_lossy_group(
         history
     });
     // SAFETY: both places outlive the session, closed below.
-    let (subscriber, heard) = unsafe { hears_counted(&members[1], &options, &mut core, &lost) };
+    let (subscriber, heard) =
+        unsafe { hears_counted(&members[publishers.len()], &options, &mut core, &lost) };
     turns.for_ms(40_000);
     drop(subscriber);
     for member in &members {
@@ -2055,6 +2095,95 @@ fn a_history_is_asked_for_again_from_where_its_answers_lost_some() {
                 "{scene}, detects {detects}: {} heard, asked {asked}",
                 heard.len()
             );
+        }
+    }
+}
+
+/// A history whose cache let go of what a first answer lost is counted as one that came short: what the
+/// cache answers with begins past what came, joins nothing, and says nothing of what lay between. Turned
+/// red by the first sample of an answer taken for the one behind the last that came.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_history_its_cache_let_go_of_before_it_was_asked_again_is_counted_short() {
+    for detects in [false, true] {
+        let (mut answer, mut place) = (0, 0);
+        let loses = move |sent: &[u8]| {
+            if sent.windows(6).any(|at| at == b"_anyke") {
+                (answer, place) = (answer + 1, 0);
+            }
+            place += usize::from(sent.len() >= 100);
+            answer == 1 && sent.len() >= 100 && place > 5
+        };
+        let (heard, lost, asked) = histories_over_a_lossy_group(60, loses, detects, &[1], true);
+        let first = heard.iter().take_while(|value| **value < 400).count();
+        assert!(first < 400, "CONTROL: {first} of the first came");
+        assert_eq!(heard[first..], (400..800).collect::<Vec<u32>>());
+        assert_eq!(lost, 1, "detects {detects}: asked {asked}");
+        assert!(asked < 10, "detects {detects}: asked {asked}");
+    }
+}
+
+/// Two publishers of one key, neither numbering its values: what a full socket lost of either's history is
+/// asked for again until both came whole, and counts none. Where nothing of one's ever comes, one is
+/// counted. Turned red by a history asked again from a sample of one publisher that another's cache leaves
+/// its own out by, and by one publisher's whole history taken for the other's.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn the_histories_of_two_publishers_of_one_key_come_whole_or_are_counted_short() {
+    let of = |place: u32| (1000 * place..1000 * place + 400).collect::<Vec<u32>>();
+    for detects in [false, true] {
+        let mut place = 0;
+        let past_the_first = move |sent: &[u8]| {
+            if sent.windows(6).any(|at| at == b"_anyke") {
+                place = 0;
+            }
+            place += usize::from(sent.len() >= 100);
+            sent.len() >= 100 && place > 5
+        };
+        let (mut heard, lost, asked) =
+            histories_over_a_lossy_group(60, past_the_first, detects, &[1, 3], false);
+        heard.sort_unstable();
+        assert_eq!(
+            (heard == [of(0), of(1)].concat(), lost),
+            (true, 0),
+            "detects {detects}: {} heard, asked {asked}",
+            heard.len()
+        );
+        for silent in [0u32, 1] {
+            // A value of the publisher at that place and the padding behind it.
+            let its = move |sent: &[u8]| {
+                sent.windows(12).any(|at| {
+                    let number = u32::from_le_bytes(at[..4].try_into().unwrap());
+                    number / 1000 == silent
+                        && number % 1000 < 400
+                        && at[4..] == [0; 8]
+                        && (number != 0 || sent.len() >= 100)
+                })
+            };
+            let (heard, lost, asked) =
+                histories_over_a_lossy_group(60, its, detects, &[1, 3], false);
+            assert_eq!(heard, of(1 - silent), "detects {detects}, silent {silent}");
+            assert_eq!(lost, 1, "detects {detects}, silent {silent}: asked {asked}");
         }
     }
 }
