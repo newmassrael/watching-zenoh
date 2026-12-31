@@ -108,7 +108,7 @@ fn laid_link_places(plan: &ArenaPlan) -> usize {
 }
 
 /// How many receive buffers `plan`'s links hold at most: the row of the pool the arena lends.
-#[cfg(feature = "listen")]
+#[cfg(any(feature = "listen", all(feature = "host-pages", wz_face_spans)))]
 fn link_receive_buffers(plan: &ArenaPlan) -> usize {
     #[cfg(wz_links_lent)]
     {
