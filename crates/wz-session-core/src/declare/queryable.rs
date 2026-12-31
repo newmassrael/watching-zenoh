@@ -308,6 +308,14 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteQueryables<P>> {
         table.0.misses(KIND)
     }
 
+    /// Whether one queryable alone of those the peer declared is on a key that meets
+    /// `query_keyexpr`, and the rows hold every one it declared.
+    #[cfg(feature = "storage-profile")]
+    pub fn answers_alone(self, query_keyexpr: &str) -> bool {
+        let (table, keys) = self.parts();
+        table.0.meets_one(keys, KIND, query_keyexpr)
+    }
+
     /// Whether a queryable the peer declared answers a querier on `query_keyexpr` that admits
     /// peers, a complete one where `complete_required`, its key read as `rule` says:
     /// [`KeyRule::Meets`] as [`Self::answers_query`] reads it, and [`KeyRule::Equals`] on
@@ -1365,6 +1373,26 @@ mod tests {
             *captured.lock().unwrap(),
             vec![(8, "home/door".to_string())]
         );
+    }
+
+    /// One queryable alone answers for a peer that declared one on a key the asked one meets, whatever it
+    /// declared on others: two on one key are two, each declared by its own id, and one of them undeclared
+    /// leaves one. Turned red by a rule that reads whether any does (`RemoteDeclPeer::meets_one`).
+    #[test]
+    fn a_peer_answers_alone_where_one_queryable_of_it_meets_the_key() {
+        let mut reg = RemoteQueryableRegistry::new();
+        let mut declare = |body: DeclareOwnedVariant| {
+            reg.dispatch_declare(&body, &HashMap::new());
+            reg.peer().answers_alone("home/*/@adv/**")
+        };
+        let on = |id, key| {
+            DeclareOwnedVariant::CodecZenohDeclQueryable(decl_queryable(id, 0, Some(key)))
+        };
+        assert!(!declare(on(1, "home/door")), "none meets it");
+        assert!(declare(on(2, "home/door/@adv/pub/aa/uhlc/_")));
+        assert!(!declare(on(3, "home/door/@adv/pub/aa/uhlc/_")));
+        let gone = DeclareOwnedVariant::CodecZenohUndeclQueryable(undecl_queryable(2));
+        assert!(declare(gone));
     }
 
     #[test]

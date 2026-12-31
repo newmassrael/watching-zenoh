@@ -823,7 +823,9 @@ fn judge(
 }
 
 /// The arguments of `cargo-mutants` for one scope, run from the workspace: the copy leaves out
-/// what .gitignore names, the target directories among it, whatever the tool's default.
+/// what .gitignore names, the target directories among it, whatever the tool's default. It says each
+/// mutant as it ends, a caught one and an unviable one too: by its own default a row of caught ones
+/// prints nothing, and a run that prints nothing for long is stopped as one that stands still.
 fn mutants_argv(scope: &Scope, output: &str, jobs: i64) -> Vec<String> {
     let mut argv: Vec<String> = vec!["mutants".into(), "--package".into(), scope.package.clone()];
     for path in &scope.files {
@@ -843,6 +845,8 @@ fn mutants_argv(scope: &Scope, output: &str, jobs: i64) -> Vec<String> {
         py_g(scope.timeout_multiplier),
         "--jobs".to_string(),
         jobs.to_string(),
+        "--caught".to_string(),
+        "--unviable".to_string(),
     ]);
     argv
 }
@@ -1291,6 +1295,8 @@ fn case_argv() -> Result<usize, String> {
         "2.5",
         "--jobs",
         "2",
+        "--caught",
+        "--unviable",
     ];
     ensure!(got == want, "{got:?}");
     ensure!(

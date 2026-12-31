@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::door::{state_open, table_at, zext_open_device_t, zext_open_from, zext_open_table_t};
 use super::format_1;
-use super::frame::{own_digest, BOUND, FORMAT, HEAD_BYTES, NO_TABLE};
+use super::frame::{BOUND, FORMAT, HEAD_BYTES, NO_TABLE, OWN_DIGEST};
 use super::values::zext_open_value_t;
 use crate::abi::{z_loaned_keyexpr_t, z_owned_config_t};
 use crate::config::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_CONFIG_SESSION_ZID_KEY};
@@ -76,7 +76,7 @@ const FLAGS: usize = 12;
 const RESERVED: usize = 13;
 
 fn table(parts: &[Vec<u8>]) -> Vec<u32> {
-    table_as(1, own_digest(), 0, parts)
+    table_as(1, OWN_DIGEST, 0, parts)
 }
 
 /// `bytes`, a multiple of 4 of them, at a multiple of 4.
@@ -342,11 +342,11 @@ fn a_name_this_library_does_not_have_is_refused() {
 /// Turned red by a digest that refuses a table which asks no such thing.
 #[test]
 fn a_bound_table_is_opened_by_its_makers_build_alone() {
-    let mut other = own_digest();
+    let mut other = OWN_DIGEST;
     other[31] ^= 1;
     for (digest, flags, answer) in [
-        (own_digest(), BOUND, None),
-        (own_digest(), 0, None),
+        (OWN_DIGEST, BOUND, None),
+        (OWN_DIGEST, 0, None),
         (other, 0, None),
         (other, BOUND, Some(ZEXT_ERR_UNSUPPORTED)),
     ] {
@@ -515,7 +515,7 @@ fn a_config_borrows_a_tables_rows_where_they_lie() {
 #[test]
 fn a_refused_table_leaves_no_session_and_lets_go_of_the_declarations() {
     let key = z_loaned_keyexpr_t::borrowed("demo/ot".as_ptr(), "demo/ot".len());
-    let later = table_as(FORMAT + 1, own_digest(), 0, &[]);
+    let later = table_as(FORMAT + 1, OWN_DIGEST, 0, &[]);
     for (at, code) in [
         (core::ptr::null(), Z_ERR_NULL),
         (later.as_ptr(), ZEXT_ERR_UNSUPPORTED),
@@ -557,7 +557,7 @@ fn a_refused_table_leaves_no_session_and_lets_go_of_the_declarations() {
 #[test]
 fn a_refused_open_from_a_table_is_told_once() {
     use wz_session_core::link::LinkCauseKind;
-    let later = table_as(FORMAT + 1, own_digest(), 0, &[]);
+    let later = table_as(FORMAT + 1, OWN_DIGEST, 0, &[]);
     let form = joined(&[text("key-wire-form"), text("shared")]);
     let without_ids = table(&[part(2, &[form])]);
     for (table, code, kind) in [
@@ -605,7 +605,7 @@ fn a_device_is_read_as_far_as_its_program_sized_it() {
 /// size.
 #[test]
 fn the_options_of_an_open_from_a_table_are_read_as_far_as_their_program_sized_them() {
-    let later = table_as(FORMAT + 1, own_digest(), 0, &[]);
+    let later = table_as(FORMAT + 1, OWN_DIGEST, 0, &[]);
     let from = |table: &[u32], ext: *const zext_open_options_t| {
         let (none, at) = (core::ptr::null(), table.as_ptr().cast());
         let len = core::mem::size_of_val(table);
@@ -623,7 +623,7 @@ fn the_options_of_an_open_from_a_table_are_read_as_far_as_their_program_sized_th
 /// red by one opened on the system's sockets.
 #[test]
 fn a_table_that_waits_for_a_transport_is_refused_without_one() {
-    let table = table_as(1, own_digest(), super::frame::ASKS_TRANSPORT, &[]);
+    let table = table_as(1, OWN_DIGEST, super::frame::ASKS_TRANSPORT, &[]);
     let refused = stated(&table, &zext_open_device_t::NOTHING).err();
     assert_eq!(refused, Some(Z_ERR_CONFIG_INVALID_VALUE));
 }
@@ -714,7 +714,7 @@ mod made {
         assert_eq!(table[..DIGEST], kept[..DIGEST]);
         assert_eq!(table[FLAGS..], kept[FLAGS..]);
         assert_eq!(u32::from_le(table[FLAGS]), ZEXT_OPEN_TABLE_ASKS_VALUES);
-        assert_eq!(bytes_of(&table[DIGEST..FLAGS]), own_digest());
+        assert_eq!(bytes_of(&table[DIGEST..FLAGS]), OWN_DIGEST);
     }
 
     /// A document leaves an endpoint of its lists and its scouting group's address to the device by
@@ -969,7 +969,7 @@ mod made {
                 crate::bytes::z_slice_data(loan),
                 crate::bytes::z_slice_len(loan),
             );
-            assert_eq!(made, bytes_of(&table_as(1, own_digest(), BOUND, &[])));
+            assert_eq!(made, bytes_of(&table_as(1, OWN_DIGEST, BOUND, &[])));
             crate::bytes::z_slice_drop(crate::bytes::z_slice_move(&mut slice));
         }
     }
@@ -1138,7 +1138,7 @@ mod made {
         for short in [0, 4, whole.len() - 4, whole.len() - 1] {
             assert_eq!(told_at(whole.as_ptr(), short), Err(NO_TABLE), "{short}");
         }
-        let later = table_as(FORMAT + 1, own_digest(), 0, &[]);
+        let later = table_as(FORMAT + 1, OWN_DIGEST, 0, &[]);
         assert_eq!(told(&later), Err(ZEXT_ERR_UNSUPPORTED));
         // A row whose text goes past its part, after one that is whole.
         let broken = joined(&[word(0x41), word(40)]);

@@ -146,6 +146,8 @@ fn within(place: usize) -> &'static str {
 }
 
 /// The name at `place` of [`NAMES`].
+// Out of line where a table is written of the names too, which asks for one at three places.
+#[cfg_attr(feature = "open-table-tool", inline(never))]
 fn name_at(place: usize) -> &'static str {
     split_byte(NAMES, b'\n').nth(place).unwrap_or_default()
 }
@@ -436,7 +438,7 @@ mod table {
 
         /// A row for each thing stated: what it is, and its name in two pieces.
         #[cfg(feature = "open-table-tool")]
-        pub(crate) fn each_row(&self, mut write: impl FnMut(u32, &'static str, &'static str)) {
+        pub(crate) fn each_row(&self, write: &mut dyn FnMut(u32, &'static str, &'static str)) {
             // Destructured whole, so a member added is refused here until a table holds it.
             let Self {
                 stated,
