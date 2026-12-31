@@ -1894,7 +1894,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         let mut from = 0;
-        while let Some(at) = full.next_owed(from) {
+        while let Some(at) = full.next_from(from) {
             from = at.saturating_add(1);
             self.of_waited_link(core, at, |link| link.count_refused_lost(1));
         }

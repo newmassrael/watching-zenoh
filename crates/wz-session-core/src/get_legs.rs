@@ -369,8 +369,8 @@ impl<const WORDS: usize> LegNotes<WORDS> {
 
     /// The places of the faces whose link has no room for the request and stands
     /// ([`LegNote::Full`]).
-    pub fn full(&self) -> OwedLegs<WORDS, 0> {
-        Self::legs(&self.left).less(&Self::legs(&self.lost))
+    pub fn full(&self) -> LegPlaces<WORDS> {
+        Self::places(&self.left).less(&Self::places(&self.lost))
     }
 
     /// The fold of the issue's notes into what the get owes: of `planned`, the legs its row gives
