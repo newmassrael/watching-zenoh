@@ -6862,20 +6862,18 @@ mod tests {
     #[cfg(all(wz_sends_wait, wz_close_time))]
     over_each_place!(a_datagram_waits_no_longer_than_what_is_left_of_the_close);
 
-    /// A batch offered to a link whose socket has no room stays its session's where the build's
-    /// sessions keep one (`SESSION_KEEPS_REFUSED`): the slot stays lent, and the batch offered again
-    /// leaves whole. In another build it is the datagram the link let go, and a sender that may not
-    /// wait is told there is no room until the socket has some. Either way the link owes its stack a
-    /// write, for whoever waits for the room to wait on the socket, until the session says it keeps
-    /// none or the socket has room. A group's link lets its datagram go and owes nothing. Turned red
-    /// by a refused batch answered as let go where its session keeps it, whose messages were answered
+    /// A batch offered to a link whose socket has no room stays its session's: the slot stays lent, and
+    /// the batch offered again leaves whole. The link owes its stack a write, for whoever waits for the
+    /// room to wait on the socket, until the socket has room, or the session says it keeps none where
+    /// the build's sessions keep one past the call (`SESSION_KEEPS_REFUSED`). A group's link leaves its
+    /// batch its session's too and owes nothing. Turned red
+    /// by a refused batch answered as let go, whose messages were answered
     /// as sent (`offer_datagram_frame`), by a link that owes nothing for one, or by one that owes it
     /// still once it left, whoever finds the room, a step of the link or a sender's wait
     /// (`StreamFlow::kept_none`, `StreamFlow::room_came`).
     #[cfg(all(wz_sends_wait, feature = "keeps-rest"))]
     fn a_batch_the_socket_has_no_room_for_stays_its_sessions<P: LoopPlace>() {
         use wz_session_core::link::{Carried, SESSION_KEEPS_REFUSED};
-        let no_room = Some(LinkSendOutcome::Dropped(LinkDropCause::NoRoom));
         let lend = |link: &LinkIn<P>| {
             let lent = link.tx_lend(32, Priority::Data).expect("a slot");
             // SAFETY: the slot was lent to this test alone and is 32 bytes long.
@@ -6891,7 +6889,7 @@ mod tests {
         let link = driver::<P>(LoopState::default());
         link.looped().refusing.set(Some(Refused::Full));
         let slot = lend(&link);
-        assert_eq!(offer(&link, slot), if kept { None } else { no_room });
+        assert_eq!(offer(&link, slot), None);
         assert_eq!(link.owes_write_if_free(), Some(true));
         assert_eq!(link.write_owed_now(), Ok(()));
         assert!(link.owes_write(), "the socket is full still");
@@ -6899,19 +6897,20 @@ mod tests {
         let tries = || link.wait_for_room(Priority::Data, RoomWait::Drop { wait_us: 0 });
         assert_eq!(tries(), RoomAnswer::at_once(LinkRoom::Congested));
         link.looped().refusing.set(None);
-        if kept {
-            assert_eq!(offer(&link, slot), Some(LinkSendOutcome::Sent));
-            let (to, bytes) = link.looped().sent.borrow()[0].clone();
-            assert_eq!((to, bytes.as_slice()), (PEER, b"put".as_slice()));
-            link.kept_none();
-        } else {
+        if !kept {
             link.service();
             assert_eq!(link.owes_write_if_free(), Some(false), "a step found it");
             link.looped().refusing.set(Some(Refused::Full));
-            assert_eq!(offer(&link, lend(&link)), no_room);
+            assert_eq!(offer(&link, slot), None);
             assert_eq!(link.owes_write_if_free(), Some(true));
             link.looped().refusing.set(None);
             assert_eq!(link.write_owed_now(), Ok(()));
+        }
+        assert_eq!(offer(&link, slot), Some(LinkSendOutcome::Sent));
+        let (to, bytes) = link.looped().sent.borrow()[0].clone();
+        assert_eq!((to, bytes.as_slice()), (PEER, b"put".as_slice()));
+        if kept {
+            link.kept_none();
         }
         assert_eq!(link.owes_write_if_free(), Some(false), "none is kept");
         assert_eq!(tries(), RoomAnswer::at_once(LinkRoom::Free));
@@ -6921,8 +6920,11 @@ mod tests {
         {
             let group = driver::<P>(LoopState::default()).sending_to_a_group();
             group.looped().refusing.set(Some(Refused::Full));
-            assert_eq!(offer(&group, lend(&group)), no_room, "a group's is let go");
+            let slot = lend(&group);
+            assert_eq!(offer(&group, slot), None, "a group's stays too");
             assert_eq!(group.owes_write_if_free(), Some(false));
+            group.looped().refusing.set(None);
+            assert_eq!(offer(&group, slot), Some(LinkSendOutcome::Sent));
         }
     }
     #[cfg(all(wz_sends_wait, feature = "keeps-rest"))]

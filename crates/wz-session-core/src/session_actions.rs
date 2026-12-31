@@ -14038,7 +14038,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// R311jq — drain the open batch frames to the link, if any. Private
     /// emit engine shared by [`Self::batch_flush`] / [`Self::batch_stop`] /
     /// the end of a link that says nothing ([`Self::tell_link_end`]). An express
-    /// message drains less (`Self::send_ahead_of_express`). Keeps the `active` flag
+    /// message drains less (`Self::sent_ahead`). Keeps the `active` flag
     /// untouched.
     /// The emit runs INSIDE the batch lock so a drain cannot interleave
     /// with a concurrent absorb's flush (frame order is wire-visible —
@@ -15246,7 +15246,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// `priority` and `express` are what they are for the dispatch arms behind it: the Push arm
     /// reads `priority`, a Request and a Response read the priority off their own QoS extension,
-    /// and `express` drains the open batch window after a Push.
+    /// and `express` is what the link's egress gate is asked with. That a message leaves its batch at
+    /// once is read off its own QoS, as upstream's pipeline reads it
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @ `if !self.batching || $msg.is_express() {`).
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-request",

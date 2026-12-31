@@ -17193,7 +17193,7 @@ mod tests {
         /// window of a less urgent conduit holds open, and the window's message is not lost: it is on
         /// the wire once the window is flushed. The CONTROL is the wire before the stream takes more,
         /// which holds neither. Turned red by an express send that leaves the batch lent before its
-        /// own open (`drain_ahead_of_express` without `send_batches_before`), or a link that answers the
+        /// own open (`TxRoute::send_batches_before` left out), or a link that answers the
         /// flushed batch with no room and drops it.
         #[cfg(all(
             feature = "transport-batching",
