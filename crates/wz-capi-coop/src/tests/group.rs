@@ -8271,8 +8271,7 @@ mod alive {
             turns.until("the token of the member asked again", || {
                 !heard.lock().unwrap().is_empty()
             });
-            network.unheard.lock().unwrap().clear();
-            turns.for_ms(3_000);
+            turns.for_ms(200);
             let asked = asks_of(&network, 1, true).len();
             turns.for_ms(3_000);
             assert_eq!(taken(&heard), [(Put, MEANWHILE.to_owned())]);
