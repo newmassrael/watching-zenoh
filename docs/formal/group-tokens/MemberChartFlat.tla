@@ -400,7 +400,6 @@ DocTransitions == <<
 \* @type: Str -> Seq(Str);
 DocOnEntry == [s \in DocStates |->
     CASE s = "Here" -> <<"onentry Here">>
-      [] s = "Right" -> <<"onentry Right">>
       [] s = "Awaited" -> <<"onentry Awaited">>
       [] s = "ToAsk" -> <<"onentry ToAsk">>
       [] s = "Waiting" -> <<"onentry Waiting">>
@@ -410,6 +409,10 @@ DocOnEntry == [s \in DocStates |->
 \* @type: Str -> Seq(Str);
 DocOnExit == [s \in DocStates |->
     CASE s = "Here" -> <<"onexit Here">>
+      [] s = "Awaited" -> <<"onexit Awaited">>
+      [] s = "ToAsk" -> <<"onexit ToAsk">>
+      [] s = "Waiting" -> <<"onexit Waiting">>
+      [] s = "NoWay" -> <<"onexit NoWay">>
       [] OTHER -> <<>>]
 
 \* @type: $data;
@@ -679,12 +682,15 @@ DocExecute(block, data, event, conf, pending) ==
       [] block = "states.NoWay.transitions[4]" -> (LET (* @type: ($data) => {data: $data, raise: Seq($event), send: Seq($event), timers: Seq($timer), call: Seq($call), ended: Bool, cut: Bool}; *) DocThen236Step(DocThen236) == Unchanged([DocThen236 EXCEPT !.due = "none"]) IN Then(Unchanged([data EXCEPT !.asks = 0]), DocThen236Step))
       [] block = "states.NoWay.transitions[6]" -> Unchanged([data EXCEPT !.owed = TRUE])
       [] block = "onentry Here" -> (LET (* @type: ($data) => {data: $data, raise: Seq($event), send: Seq($event), timers: Seq($timer), call: Seq($call), ended: Bool, cut: Bool}; *) DocThen237Step(DocThen237) == Called(DocThen237, Variant("Call_came", UNIT)) IN Then(Unchanged([data EXCEPT !.here = TRUE]), DocThen237Step))
-      [] block = "onentry Right" -> Unchanged([data EXCEPT !.due = "none"])
       [] block = "onentry Awaited" -> (LET (* @type: ($data) => {data: $data, raise: Seq($event), send: Seq($event), timers: Seq($timer), call: Seq($call), ended: Bool, cut: Bool}; *) DocThen241Step(DocThen241) == Called(DocThen241, Variant("Call_await__end", UNIT)) IN Then((LET (* @type: ($data) => {data: $data, raise: Seq($event), send: Seq($event), timers: Seq($timer), call: Seq($call), ended: Bool, cut: Bool}; *) DocThen238Step(DocThen238) == (LET (* @type: ($data) => {data: $data, raise: Seq($event), send: Seq($event), timers: Seq($timer), call: Seq($call), ended: Bool, cut: Bool}; *) DocThen239Step(DocThen239) == Unchanged([DocThen239 EXCEPT !.due = "window"]) (* @type: ($data) => {data: $data, raise: Seq($event), send: Seq($event), timers: Seq($timer), call: Seq($call), ended: Bool, cut: Bool}; *) DocThen240Step(DocThen240) == Unchanged([DocThen240 EXCEPT !.due = "none"]) IN Branched(DocThen238, Ok(DocThen238.here), DocThen239Step, DocThen240Step, <<>>)) IN Then(Unchanged([data EXCEPT !.asks = 1]), DocThen238Step)), DocThen241Step))
       [] block = "onentry ToAsk" -> (LET (* @type: ($data) => {data: $data, raise: Seq($event), send: Seq($event), timers: Seq($timer), call: Seq($call), ended: Bool, cut: Bool}; *) DocThen244Step(DocThen244) == (LET (* @type: ($data) => {data: $data, raise: Seq($event), send: Seq($event), timers: Seq($timer), call: Seq($call), ended: Bool, cut: Bool}; *) DocThen245Step(DocThen245) == Unchanged([DocThen245 EXCEPT !.due = "none"]) (* @type: ($data) => {data: $data, raise: Seq($event), send: Seq($event), timers: Seq($timer), call: Seq($call), ended: Bool, cut: Bool}; *) DocThen246Step(DocThen246) == (LET (* @type: ($data) => {data: $data, raise: Seq($event), send: Seq($event), timers: Seq($timer), call: Seq($call), ended: Bool, cut: Bool}; *) DocThen247Step(DocThen247) == Unchanged([DocThen247 EXCEPT !.due = "ask"]) (* @type: ($data) => {data: $data, raise: Seq($event), send: Seq($event), timers: Seq($timer), call: Seq($call), ended: Bool, cut: Bool}; *) DocThen248Step(DocThen248) == Unchanged([DocThen248 EXCEPT !.due = "beat"]) IN Branched(DocThen246, Ok((DocThen246.asks < 4)), DocThen247Step, DocThen248Step, <<>>)) IN Branched(DocThen244, Ok((~DocThen244.here)), DocThen245Step, DocThen246Step, <<>>)) IN Then((LET (* @type: ($data) => {data: $data, raise: Seq($event), send: Seq($event), timers: Seq($timer), call: Seq($call), ended: Bool, cut: Bool}; *) DocThen242Step(DocThen242) == Unchanged([DocThen242 EXCEPT !.tokens = TRUE]) (* @type: ($data) => {data: $data, raise: Seq($event), send: Seq($event), timers: Seq($timer), call: Seq($call), ended: Bool, cut: Bool}; *) DocThen243Step(DocThen243) == Unchanged(DocThen243) IN Branched(data, Ok((data.missing \/ data.owed)), DocThen242Step, DocThen243Step, <<>>)), DocThen244Step))
       [] block = "onentry Waiting" -> Unchanged([data EXCEPT !.due = "window"])
       [] block = "onentry NoWay" -> Unchanged([data EXCEPT !.due = "beat"])
       [] block = "onexit Here" -> (LET (* @type: ($data) => {data: $data, raise: Seq($event), send: Seq($event), timers: Seq($timer), call: Seq($call), ended: Bool, cut: Bool}; *) DocThen250Step(DocThen250) == Called(DocThen250, Variant("Call_went", UNIT)) IN Then((LET (* @type: ($data) => {data: $data, raise: Seq($event), send: Seq($event), timers: Seq($timer), call: Seq($call), ended: Bool, cut: Bool}; *) DocThen249Step(DocThen249) == Unchanged([DocThen249 EXCEPT !.due = "none"]) IN Then(Unchanged([data EXCEPT !.here = FALSE]), DocThen249Step)), DocThen250Step))
+      [] block = "onexit Awaited" -> Unchanged([data EXCEPT !.due = "none"])
+      [] block = "onexit ToAsk" -> Unchanged([data EXCEPT !.due = "none"])
+      [] block = "onexit Waiting" -> Unchanged([data EXCEPT !.due = "none"])
+      [] block = "onexit NoWay" -> Unchanged([data EXCEPT !.due = "none"])
       [] OTHER -> Unchanged(data)
 
 \* The document calls no seam.
@@ -1130,22 +1136,22 @@ Fired(sel) == (IF sel.pick[1] # 0 THEN <<sel.pick[1]>> ELSE <<>>) \o (IF sel.pic
 \* The stage ms_xr1 of Microstep.
 \* @type: ($fmachine, Bool) => $fmachine;
 Microstep_xr1(m, ms_ex10) ==
-    IF ms_ex10 THEN [m EXCEPT !.conf.s_NoWay = IF ExitOneByOne THEN FALSE ELSE @] ELSE m
+    IF ms_ex10 THEN [RunBlock("onexit NoWay", m) EXCEPT !.conf.s_NoWay = IF ExitOneByOne THEN FALSE ELSE @] ELSE m
 
 \* The stage ms_xr2 of Microstep.
 \* @type: (Bool, $fmachine) => $fmachine;
 Microstep_xr2(ms_ex9, ms_xr1) ==
-    IF ms_ex9 THEN [ms_xr1 EXCEPT !.conf.s_Waiting = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr1
+    IF ms_ex9 THEN [RunBlock("onexit Waiting", ms_xr1) EXCEPT !.conf.s_Waiting = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr1
 
 \* The stage ms_xr3 of Microstep.
 \* @type: (Bool, $fmachine) => $fmachine;
 Microstep_xr3(ms_ex8, ms_xr2) ==
-    IF ms_ex8 THEN [ms_xr2 EXCEPT !.conf.s_ToAsk = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr2
+    IF ms_ex8 THEN [RunBlock("onexit ToAsk", ms_xr2) EXCEPT !.conf.s_ToAsk = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr2
 
 \* The stage ms_xr4 of Microstep.
 \* @type: (Bool, $fmachine) => $fmachine;
 Microstep_xr4(ms_ex7, ms_xr3) ==
-    IF ms_ex7 THEN [ms_xr3 EXCEPT !.conf.s_Awaited = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr3
+    IF ms_ex7 THEN [RunBlock("onexit Awaited", ms_xr3) EXCEPT !.conf.s_Awaited = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr3
 
 \* The stage ms_xr5 of Microstep.
 \* @type: (Bool, $fmachine) => $fmachine;
@@ -1190,22 +1196,22 @@ Microstep_xo4(ms_ex6, ms_xo3) ==
 \* The stage ms_xo5 of Microstep.
 \* @type: (Bool, $fmachine) => $fmachine;
 Microstep_xo5(ms_ex7, ms_xo4) ==
-    IF ms_ex7 THEN [ms_xo4 EXCEPT !.conf.s_Awaited = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo4
+    IF ms_ex7 THEN [RunBlock("onexit Awaited", ms_xo4) EXCEPT !.conf.s_Awaited = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo4
 
 \* The stage ms_xo6 of Microstep.
 \* @type: (Bool, $fmachine) => $fmachine;
 Microstep_xo6(ms_ex8, ms_xo5) ==
-    IF ms_ex8 THEN [ms_xo5 EXCEPT !.conf.s_ToAsk = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo5
+    IF ms_ex8 THEN [RunBlock("onexit ToAsk", ms_xo5) EXCEPT !.conf.s_ToAsk = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo5
 
 \* The stage ms_xo7 of Microstep.
 \* @type: (Bool, $fmachine) => $fmachine;
 Microstep_xo7(ms_ex9, ms_xo6) ==
-    IF ms_ex9 THEN [ms_xo6 EXCEPT !.conf.s_Waiting = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo6
+    IF ms_ex9 THEN [RunBlock("onexit Waiting", ms_xo6) EXCEPT !.conf.s_Waiting = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo6
 
 \* The stage ms_xo8 of Microstep.
 \* @type: (Bool, $fmachine) => $fmachine;
 Microstep_xo8(ms_ex10, ms_xo7) ==
-    IF ms_ex10 THEN [ms_xo7 EXCEPT !.conf.s_NoWay = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo7
+    IF ms_ex10 THEN [RunBlock("onexit NoWay", ms_xo7) EXCEPT !.conf.s_NoWay = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo7
 
 \* The stage ms_left of Microstep.
 \* @type: (Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, $fmachine) => $fmachine;
@@ -1293,8 +1299,7 @@ Microstep_nd6(ms_in5, ms_nd5) ==
 \* @type: (Bool, $fmachine) => $fmachine;
 Microstep_nd7(ms_in6, ms_nd6) ==
     LET ms_nd7a == [ms_nd6 EXCEPT !.conf.s_Right = TRUE]
-        ms_nd7b == RunBlock("onentry Right", ms_nd7a)
-    IN  IF ms_in6 THEN ms_nd7b ELSE ms_nd6
+    IN  IF ms_in6 THEN ms_nd7a ELSE ms_nd6
 
 \* The stage ms_nd8 of Microstep.
 \* @type: (Bool, $fmachine) => $fmachine;
@@ -1356,8 +1361,7 @@ Microstep_nr4(ms_fr7, ms_nr3) ==
 \* @type: (Bool, $fmachine) => $fmachine;
 Microstep_nr5(ms_in6, ms_nr4) ==
     LET ms_nr5a == [ms_nr4 EXCEPT !.conf.s_Right = TRUE]
-        ms_nr5b == RunBlock("onentry Right", ms_nr5a)
-    IN  IF ms_in6 THEN ms_nr5b ELSE ms_nr4
+    IN  IF ms_in6 THEN ms_nr5a ELSE ms_nr4
 
 \* The stage ms_nr6 of Microstep.
 \* @type: (Bool, $fmachine) => $fmachine;
@@ -1599,15 +1603,13 @@ StartFrom_nd6(st_nd3) ==
 \* @type: $fmachine => $fmachine;
 StartFrom_nd7(st_nd6) ==
     LET st_nd7a == [st_nd6 EXCEPT !.conf.s_Right = TRUE]
-        st_nd7b == RunBlock("onentry Right", st_nd7a)
-    IN  IF FillParallel THEN st_nd7b ELSE st_nd6
+    IN  IF FillParallel THEN st_nd7a ELSE st_nd6
 
 \* The stage st_nr5 of StartFrom.
 \* @type: $fmachine => $fmachine;
 StartFrom_nr5(st_bound) ==
     LET st_nr5a == [st_bound EXCEPT !.conf.s_Right = TRUE]
-        st_nr5b == RunBlock("onentry Right", st_nr5a)
-    IN  IF FillParallel THEN st_nr5b ELSE st_bound
+    IN  IF FillParallel THEN st_nr5a ELSE st_bound
 
 \* The stage st_nr6 of StartFrom.
 \* @type: $fmachine => $fmachine;
@@ -1690,22 +1692,22 @@ CanStop == phase = "exit"
 \* The stage sp_xr1 of StopResult.
 \* @type: $fmachine;
 StopResult_xr1 ==
-    IF active.s_NoWay THEN [Machine EXCEPT !.conf.s_NoWay = IF ExitOneByOne THEN FALSE ELSE @] ELSE Machine
+    IF active.s_NoWay THEN [RunBlock("onexit NoWay", Machine) EXCEPT !.conf.s_NoWay = IF ExitOneByOne THEN FALSE ELSE @] ELSE Machine
 
 \* The stage sp_xr2 of StopResult.
 \* @type: $fmachine => $fmachine;
 StopResult_xr2(sp_xr1) ==
-    IF active.s_Waiting THEN [sp_xr1 EXCEPT !.conf.s_Waiting = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr1
+    IF active.s_Waiting THEN [RunBlock("onexit Waiting", sp_xr1) EXCEPT !.conf.s_Waiting = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr1
 
 \* The stage sp_xr3 of StopResult.
 \* @type: $fmachine => $fmachine;
 StopResult_xr3(sp_xr2) ==
-    IF active.s_ToAsk THEN [sp_xr2 EXCEPT !.conf.s_ToAsk = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr2
+    IF active.s_ToAsk THEN [RunBlock("onexit ToAsk", sp_xr2) EXCEPT !.conf.s_ToAsk = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr2
 
 \* The stage sp_xr4 of StopResult.
 \* @type: $fmachine => $fmachine;
 StopResult_xr4(sp_xr3) ==
-    IF active.s_Awaited THEN [sp_xr3 EXCEPT !.conf.s_Awaited = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr3
+    IF active.s_Awaited THEN [RunBlock("onexit Awaited", sp_xr3) EXCEPT !.conf.s_Awaited = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr3
 
 \* The stage sp_xr5 of StopResult.
 \* @type: $fmachine => $fmachine;
@@ -1780,22 +1782,22 @@ StopResult_xo7(sp_xo6) ==
 \* The stage sp_xo8 of StopResult.
 \* @type: $fmachine => $fmachine;
 StopResult_xo8(sp_xo7) ==
-    IF active.s_Awaited THEN [sp_xo7 EXCEPT !.conf.s_Awaited = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo7
+    IF active.s_Awaited THEN [RunBlock("onexit Awaited", sp_xo7) EXCEPT !.conf.s_Awaited = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo7
 
 \* The stage sp_xo9 of StopResult.
 \* @type: $fmachine => $fmachine;
 StopResult_xo9(sp_xo8) ==
-    IF active.s_ToAsk THEN [sp_xo8 EXCEPT !.conf.s_ToAsk = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo8
+    IF active.s_ToAsk THEN [RunBlock("onexit ToAsk", sp_xo8) EXCEPT !.conf.s_ToAsk = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo8
 
 \* The stage sp_xo10 of StopResult.
 \* @type: $fmachine => $fmachine;
 StopResult_xo10(sp_xo9) ==
-    IF active.s_Waiting THEN [sp_xo9 EXCEPT !.conf.s_Waiting = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo9
+    IF active.s_Waiting THEN [RunBlock("onexit Waiting", sp_xo9) EXCEPT !.conf.s_Waiting = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo9
 
 \* The stage sp_xo11 of StopResult.
 \* @type: $fmachine => $fmachine;
 StopResult_xo11(sp_xo10) ==
-    IF active.s_NoWay THEN [sp_xo10 EXCEPT !.conf.s_NoWay = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo10
+    IF active.s_NoWay THEN [RunBlock("onexit NoWay", sp_xo10) EXCEPT !.conf.s_NoWay = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo10
 
 \* AppendixD.tla's StopResult.
 \* @type: $fresult;
