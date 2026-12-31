@@ -15923,6 +15923,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Err(StepRefused::ReadUnderWay) if passes.took.units != 0 => break,
                 Err(refused) => return Err(refused),
             };
+            // A pass that took nothing, or left nothing it saw, is the read's last: an idle step asks
+            // no more than what the pass came to.
+            if last.units == 0 || !last.left {
+                passes.took.and(last);
+                break;
+            }
             match self.pass_behind(&mut passes, last, wait_us, at) {
                 Some(next_us) => wait_us = next_us,
                 None => break,
@@ -15932,8 +15938,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How long the read whose passes so far are `passes` waits in the one behind the pass that came to
-    /// `last` and waited at most `wait_us` (`Self::read_what_is_there`): 0 in a read that has no time.
-    /// `None` where that pass was its last. `at` is left as the next pass begins.
+    /// `last`, which took input and left some, and waited at most `wait_us`
+    /// (`Self::read_what_is_there`): 0 in a read that has no time. `None` where that pass was its last. `at` is left as the next pass begins.
     // Out of line: what the next pass is judged by lies under none of the callbacks of either.
     #[inline(never)]
     fn pass_behind(
@@ -15948,7 +15954,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.deliveries.reads_one() {
             return None;
         }
-        if last.units == 0 || !last.left || !self.left_input() {
+        if !self.left_input() {
             return None;
         }
         // The time of a read of the dial role's face alone runs from its first pass's own reading, and
