@@ -117,9 +117,9 @@ enum Takes {
     Every,
     /// Its tokens an ask that went out was for, and no word of it said since ([`MemberRows::asked_of`]).
     Asked,
-    /// Its tokens no word of it says for sure, whatever key they are on (the same).
-    Unsure,
-    /// Its subscribers and queryables no word of it says for sure ([`MemberRows::rest_of`]).
+    /// Those, and its tokens on any other key that may be over (the same).
+    Unsaid,
+    /// Its subscribers and queryables it did not say again since ([`MemberRows::rest_of`]).
     Rest,
     /// Those of a life that may be over ([`MemberRows::former_of`]).
     Former,
@@ -138,9 +138,11 @@ impl Takes {
         let marks = said.marks(kind);
         match self {
             Self::Every => true,
-            Self::Asked => kind == DeclKind::Token && marks.word == Word::Asked,
-            Self::Unsure => kind == DeclKind::Token && !marks.sure(),
-            Self::Rest => kind != DeclKind::Token && !marks.sure(),
+            Self::Asked => {
+                kind == DeclKind::Token && matches!(marks.word, Word::Asked | Word::Again)
+            }
+            Self::Unsaid => kind == DeclKind::Token && marks.word != Word::Sure,
+            Self::Rest => kind != DeclKind::Token && marks.word != Word::Sure,
             Self::Former | Self::Ended => marks.former(),
         }
     }
@@ -168,7 +170,7 @@ impl MemberRows {
     #[cold]
     pub const fn asked_of(sender: u64, every: bool) -> Self {
         Self {
-            takes: if every { Takes::Unsure } else { Takes::Asked },
+            takes: if every { Takes::Unsaid } else { Takes::Asked },
             ..Self::of(sender)
         }
     }
