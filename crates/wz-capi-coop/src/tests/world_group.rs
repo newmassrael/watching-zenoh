@@ -1731,6 +1731,11 @@ fn a_step_of_a_group_ends_with_the_callbacks_it_made() {
                         |_| {},
                     );
                     let _other_turned = sim.beside(&other);
+                    if of == Of::History {
+                        // Said before the member joins, so the group's answer alone tells it.
+                        declare(&other, ListenerAsk::token(()));
+                        sim.turns_to_rest();
+                    }
                     let groups = WorldGroups::on(SESSION_HOST, |groups| groups.waits = waits);
                     let own =
                         open_member_on(&sim, groups, 0xa1, |config| config.max_faces = 0, |_| {});
@@ -1757,7 +1762,7 @@ fn a_step_of_a_group_ends_with_the_callbacks_it_made() {
                             declare(&other, ask);
                         }
                         Of::Token => watch(&own, false, &ran),
-                        Of::History => declare(&other, ListenerAsk::token(())),
+                        Of::History => {}
                     }
                     let own_turned = sim.beside(&own);
                     sim.turns_with_time(5, "each to know the other", || {

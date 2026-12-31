@@ -1898,18 +1898,29 @@ fn a_session_that_joins_its_group_again_says_its_tokens_again_once() {
         AndMoves,
         PastItsLease,
     }
-    // The tokens `member` declared answering no ask.
+    // The tokens `member`, which holds one, declared answering no ask: an answer to one for the tokens
+    // to come says it unnamed too, and ends by naming the ask.
     let said = |network: &Network, member: u8| {
-        let mut said = 0;
+        let (mut said, mut asks) = (0_usize, Vec::new());
         for (from, datagram) in &*network.datagrams.lock().unwrap() {
-            if *from != member {
-                continue;
-            }
-            walk_datagram(datagram, |message| {
-                if let Some(NetworkMessage::Declare(declare)) = message {
-                    let token = matches!(&declare.body, DeclareVariantIn::CodecZenohDeclToken(_));
-                    said += usize::from(token && declare.interest_id.as_option().is_none());
+            walk_datagram(datagram, |message| match message {
+                Some(NetworkMessage::Interest(asked)) if !asked.c() && asked.f() => {
+                    asks.push(asked.interest_id);
                 }
+                Some(NetworkMessage::Declare(declare)) if *from == member => {
+                    let named = declare.interest_id.as_option();
+                    match &declare.body {
+                        DeclareVariantIn::CodecZenohDeclToken(_) => {
+                            said += usize::from(named.is_none());
+                        }
+                        DeclareVariantIn::CodecZenohDeclFinal(_) => {
+                            let ends = named.is_some_and(|id| asks.contains(id));
+                            said -= usize::from(ends);
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
             });
         }
         said
