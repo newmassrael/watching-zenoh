@@ -5413,6 +5413,21 @@ fn a_gets_gate_admits_its_key_and_every_err() {
     assert!(any.admits(&reply("c/d", ReplyKind::Put)));
 }
 
+/// The first walk of a peer's message is told from the session's own, from a token's and from the walk
+/// of a second copy. Turned red by a walk of another kind taken for one, whose key would be looked at.
+#[test]
+fn a_walk_says_whether_it_is_a_peers_first_copy() {
+    assert!(PinnedFanOut::new("a", None).is_a_peers_first_copy());
+    assert!(!PinnedFanOut::local("a").is_a_peers_first_copy());
+    assert!(!PinnedFanOut::token("a", false).is_a_peers_first_copy());
+    #[cfg(feature = "group-link-once")]
+    {
+        let mut second = PinnedFanOut::new("a", None);
+        second.told_through(Some(crate::link_restriction::FaceLink::default()));
+        assert!(!second.is_a_peers_first_copy());
+    }
+}
+
 /// A get's request id is its handle's: one look finds it, and a row held again is named by another
 /// id, so an answer to the get the row held before reaches no later get.
 #[test]
@@ -7987,9 +8002,9 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
                 ASKED_AT,
                 &reply("c/d", ReplyKind::Put)
             ),
-            ReplyAdmitted::Dropped
+            ReplyAdmitted::Refused
         ),
-        "a reply off the gate's key is not the get's"
+        "a reply off the gate's key is the get's to refuse"
     );
     match tables.admit_reply(
         latest.handle,

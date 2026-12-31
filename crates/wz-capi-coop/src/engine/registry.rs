@@ -507,6 +507,7 @@ fn admit_to<Abi: EngineCallbacks>(
         ReplyAdmitted::Passed(call) => ReplyAdmitted::Passed(call.map(GetCall::<Abi>::new)),
         ReplyAdmitted::Held => ReplyAdmitted::Held,
         ReplyAdmitted::Dropped => ReplyAdmitted::Dropped,
+        ReplyAdmitted::Refused => ReplyAdmitted::Refused,
         ReplyAdmitted::Lost => ReplyAdmitted::Lost,
     }
 }
