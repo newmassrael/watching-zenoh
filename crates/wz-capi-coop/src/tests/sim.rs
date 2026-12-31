@@ -6767,7 +6767,6 @@ impl Sim {
     /// process gives its own to the process's.
     #[cfg(all(
         wz_owners,
-        wz_reads_on,
         feature = "driven-reader",
         feature = "listen",
         feature = "push",

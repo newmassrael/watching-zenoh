@@ -290,6 +290,86 @@ fn a_close_in_an_owners_call_holds_nothing_at_its_wait_and_leaves_the_links_to_t
     });
 }
 
+/// A callback of one session holds no value of another session of the process, in a pool one owner wide:
+/// while the first session's callback stands, a turn of the other's read task hands what its peer put,
+/// each value as it comes. The CONTROLS are that the first session's face is an owner's, that its callback
+/// ran on that owner and not in a seat, and that the other's values came while it stood. Turned red by an
+/// owner given faces of two sessions (`OwnerPool::choose`), at which the values wait for the callback, and
+/// for each one behind it. Run under each seed of `SEEDS`.
+#[test]
+fn a_sessions_callback_holds_no_value_of_another_session() {
+    const PUTS: u8 = 3;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (slow, slow_at) = listening_team(&sim, 1, ConcurrentReads::On);
+        let (other, other_at) = world_listener_under(
+            &sim,
+            super::listen::host(8),
+            |config| {
+                config.max_faces = 3;
+                config.idle_wait_ms = BOUND_MS;
+                config.lease_ms = 4 * u64::from(BOUND_MS);
+                config.asks.zid = config_zid(0xa8);
+            },
+            |config| reading(config, ConcurrentReads::On),
+        );
+        let other = sim.hand_team_beside(other, &slow);
+        let near = world_client(&sim, &slow_at, 3, 0xd3);
+        sim.turns_until("CONTROL: the slow session's face owned", || {
+            owned(&slow) == 1
+        });
+        let far = world_client(&sim, &other_at, 4, 0xd4);
+        sim.turns_until("CONTROL: the other's peer up", || other.faces_up() == 1);
+        let heard = Heard::by(&other);
+        let inside = Arc::new(Mutex::new(None));
+        let beside = Mutex::new(Some((
+            other.driver_beside(),
+            far.holder().clone(),
+            heard.clone(),
+        )));
+        let found = inside.clone();
+        slow.declare_entity_on_wire(
+            KEY,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    let Some((driver, peer, heard)) = beside.lock().unwrap().take() else {
+                        return;
+                    };
+                    let on_seat = seat_turns();
+                    let mut counts = Vec::new();
+                    for number in 0..PUTS {
+                        put(&peer, KEY, &[number]);
+                        let _ = driver();
+                        counts.push(heard.count());
+                    }
+                    *found.lock().unwrap() = Some((on_seat, counts));
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+        sim.turns_to_rest();
+        put(&near, KEY, b"slow");
+        sim.turns_until("the callback to return", || {
+            inside.lock().unwrap().is_some()
+        });
+        let (on_seat, counts) = inside.lock().unwrap().take().expect("the callback ran");
+        assert!(
+            !on_seat,
+            "CONTROL: the callback is an owner's, seed {seed:#x}"
+        );
+        assert_eq!(
+            counts,
+            [1, 2, 3],
+            "each value heard while the other session's callback stands, seed {seed:#x}"
+        );
+        let sent: Vec<Vec<u8>> = (0..PUTS).map(|number| vec![number]).collect();
+        assert_eq!(*heard.samples.lock().unwrap(), sent, "seed {seed:#x}");
+    });
+}
+
 /// Replies made in a callback on an owner, past what its link and the session hold, wait for the link's
 /// room, in a pool two owners wide and in one the callback's own thread is all of: each is told sent.
 /// What the session's other peer puts meanwhile is taken off its link inside the wait, and handed to the
