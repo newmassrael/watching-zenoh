@@ -596,6 +596,71 @@ mod of_a_group {
         });
     }
 
+    /// A member's reliable frame of a put, a record whose id is of neither space and a put is read as far
+    /// as the record, as one with a record that does not decode is: the first put is handed and the last is
+    /// not, what was passed over is counted once and told as an error, and the group and the member stand,
+    /// whose next put is handed. The CONTROL is the same frame without the record. Turned red by a member
+    /// or a group ended for it, or by a record passed over in silence.
+    #[test]
+    fn a_record_of_neither_space_ends_a_members_frame_and_not_the_group() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        each_seed(|seed| {
+            for (record, handed, dropped) in [
+                (&[][..], 2, 0),
+                (&[0x08, 0x01], 1, 1),
+                (&[0x18, 0x01], 1, 1),
+            ] {
+                let what = format!("{record:02x?} (seed {seed:#x})");
+                let sim = Sim::new(seed);
+                let member = open_member_under(&sim, SESSION_HOST, 0xa1, |_| {}, |_| {});
+                let heard = Arc::new(AtomicUsize::new(0));
+                let into = heard.clone();
+                member
+                    .declare_entity_on_wire(
+                        "demo/**",
+                        wz_capi_port::WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::subscriber(
+                            wz_session_core::locality::Locality::Any,
+                            wz_capi_port::SubscriberSink::shared(
+                                move |_: &wz_session_core::sink::SampleRef<'_>| {
+                                    into.fetch_add(1, Ordering::SeqCst);
+                                },
+                            ),
+                        ),
+                    )
+                    .expect("the member declares the subscriber");
+                let mut node = Node::new(7);
+                let join = node.join(0, 0);
+                node.sends(&sim, &member, &join);
+                #[cfg(feature = "query")]
+                {
+                    super::super::warnings::keep();
+                    super::super::warnings::take_errors();
+                }
+                let put = frame(0, true)[2..].to_vec();
+                let datagram = [&frame(0, true)[..], record, &put].concat();
+                node.sends(&sim, &member, &datagram);
+                assert_eq!(heard.load(Ordering::SeqCst), handed, "{what}");
+                let counts = SessionApi::session_counts(&*member).expect("an open session");
+                assert_eq!(counts.messages_dropped, dropped, "{what}");
+                #[cfg(feature = "query")]
+                if wz_session_core::dropped::DroppedLog::WRITES {
+                    let told = super::super::warnings::take_errors();
+                    assert_eq!(told.len() as u64, dropped, "{what}: {told:?}");
+                    assert!(
+                        told.iter().all(|line| line.contains("names no kind")),
+                        "{what}: {told:?}"
+                    );
+                }
+                node.sends(&sim, &member, &frame(1, true));
+                assert_eq!(heard.load(Ordering::SeqCst), handed + 1, "{what}: the next");
+                SessionDrive::close(&*member);
+            }
+        });
+    }
+
     /// A put and a query a member names by a number and the rest of a key longer than the session's own are
     /// handed under the whole of it, as a link's are (`tests::long_keys`), and what they took of the key
     /// arena goes back. Turned red by a group's record handed by another body than a link's.
