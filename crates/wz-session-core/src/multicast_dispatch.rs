@@ -718,7 +718,7 @@ impl Standing {
     /// ([`MulticastDispatcher::asks_tokens_that_stand`]).
     const WHOLE: u8 = 1 << 7;
     /// The words above, which stand beside those of what a member showed ([`NodeDebt::KIND`]).
-    const WORDS: u8 = (1 << 5) - 1 | Self::WHOLE;
+    const WORDS: u8 = ((1 << 5) - 1) | Self::WHOLE;
 
     /// Of a row no member stands in, which remembers one that showed `shown`, or none and 0.
     const fn left(shown: u8) -> Self {

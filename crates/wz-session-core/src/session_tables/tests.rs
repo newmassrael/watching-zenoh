@@ -8259,7 +8259,7 @@ pub(crate) fn placed<F: RowCallbacks>(
 /// another kind on the same key is: one that goes, first, last or between two, takes itself out of the
 /// list alone. Turned red by a row of any other kind that joins, or by one whose key is moved out of
 /// it while the list names it.
-#[cfg(all(feature = "peer-row-pools", feature = "liveliness-token"))]
+#[cfg(all(wz_token_lists, feature = "liveliness-token"))]
 #[test]
 fn a_sessions_own_tokens_are_listed_on_their_keys() {
     use crate::peer_tables::{tokens_on, TokenRow};

@@ -3212,8 +3212,10 @@ mod tests {
     /// does every part of it on its `@adv` key: its token, its cache's queryable and its
     /// heartbeat's publisher, whatever their own rows name. A publisher whose row names none keeps
     /// none, and so does each part of it, though their rows name a set (the CONTROL). The `@adv`
-    /// keys hold the session's zid and each publisher's id, so a first session of the same zid
-    /// declares the same publishers in the same order to learn them, for the second's key set.
+    /// keys hold the session's zid and each publisher's id, and a session of a stated zid counts
+    /// its ids from a place it draws (`counts_apart` of the engine). So a first session of the same
+    /// zid, over an entropy source of the program's that gives both sessions the same bytes,
+    /// declares the same publishers in the same order to learn the keys, for the second's key set.
     /// Turned red by a door that reads no row (`ze_declare_advanced_publisher`), a part declared
     /// on every link (`Block::begin`, `Block::declare_rest`) or a part that reads its own row.
     #[cfg(all(
@@ -3227,6 +3229,7 @@ mod tests {
         feature = "config-drive",
         feature = "multi-thread",
         feature = "connectivity",
+        feature = "entropy-source",
         feature = "time-base"
     ))]
     #[test]
@@ -3250,6 +3253,7 @@ mod tests {
         const ZID: &CStr = c"2d000000-0000-0000-0000-000000000000";
         const ON_A_SET: &str = "demo/adv/table/p";
         const ON_NONE: &str = "demo/adv/other";
+        const SAME_BYTES: u64 = 0x5eed_0ad5;
         let one = LinkRestriction::only([1]).expect("one slot");
         // SAFETY: the config of a world's next open, loaned mutably.
         let with_zid = |config: *mut crate::z_loaned_config_t| unsafe {
@@ -3298,6 +3302,7 @@ mod tests {
                 };
 
             let world = World::new();
+            world.on_program_entropy(SAME_BYTES);
             world.configure_next_open(move |config| {
                 state(config, c"on");
                 with_zid(config);
@@ -3324,6 +3329,7 @@ mod tests {
                 }
             }
             let world = World::new();
+            world.on_program_entropy(SAME_BYTES);
             configure_with(&world, c"on", &entities, &SETS, with_zid);
             let session = world.listening();
             declare_each(&session, &mut |text, state, engine| {

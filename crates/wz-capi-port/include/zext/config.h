@@ -233,6 +233,19 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * ends tell their own by a number the dialling one draws; a peer that does not
  * know it, whose policy is off, or that listens with handshake-cookie at fixed
  * or unchecked, passes the number over and is heard as before. A late data message or KeepAlive is not told apart by it.
+ * The close-confirm policy says how the session's close learns that a peer
+ * which dialled in over a stream (tcp/ and the like) has read all it was sent.
+ * "wait", the default, waits for the peer to end the stream: beside a peer that
+ * does not end it by itself, as a zenoh-pico in mode peer does not, the close
+ * waits for its whole limit (LINK_CLOSE_LINGER_US, 10 seconds by default) even
+ * where that peer has read everything. "query" asks the peer: one query on a
+ * key no program is handed goes ahead of the Close, and the close returns as
+ * soon as the peer ended it, which it does in the order it reads, or ended the
+ * stream. Asked is a node in mode peer whose link this session took over a
+ * stream, in a library that takes links and makes gets and has the
+ * close-tells-peers policy on, over a link that is neither compressed nor a
+ * low-latency one and whose request ids are of 32 bits or more. Any other
+ * peer, and one that does not answer, is waited for as under "wait".
  * A name zenoh's config does not have, a value of a form it
  * does not take (null for an object such as connect or scouting among them),
  * a member stated twice, mode "router", more than one locator of

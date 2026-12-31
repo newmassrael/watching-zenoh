@@ -117,6 +117,38 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
 }
 
 impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
+    /// The get `handle` as a take leaves it that finds nothing of it in the tables but `callback`:
+    /// ended as `end`, told that it was cut short, owed by nobody, and the last the take picks. A
+    /// door of the tests of the crates over this one, which cannot name the parts a build of this
+    /// one has: they follow its own features, and another crate of the build may turn those on.
+    #[cfg(any(test, feature = "test-doors"))]
+    #[doc(hidden)]
+    pub fn left_alone(
+        handle: PendingGetHandle,
+        end: GetFate,
+        expose: bool,
+        callback: ReplyCallback<F>,
+    ) -> Self {
+        Self {
+            handle,
+            end,
+            told: true,
+            callback: Some(callback),
+            expose,
+            #[cfg(feature = "reply-loss-marks")]
+            asked: Default::default(),
+            #[cfg(feature = "reply-loss-marks")]
+            unasked: Default::default(),
+            #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+            members: Default::default(),
+            #[cfg(feature = "storage-profile")]
+            held: crate::reply_hold::HeldLentChain::none(),
+            #[cfg(not(feature = "storage-profile"))]
+            held: core::marker::PhantomData,
+            more: false,
+        }
+    }
+
     /// What the get is handed where it ended short of a Final it was owed, after what it held and
     /// before its end, once: zenoh's timeout reply where its deadline ended it, else the word of what
     /// cut it first, that a link of it ended or did not take its request, that a reply of it was

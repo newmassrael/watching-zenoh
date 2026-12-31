@@ -469,14 +469,9 @@ fn a_value_wiped_after_the_call_stands_in_the_config() {
     );
 }
 
-/// The rows a config lends are the table's own bytes, which outlive the session, and no copy: the
-/// slots of its peers and the arrays of its key set. Turned red by either copied, which would be
-/// memory no reader counts, or by an array found at another place of the row.
-#[cfg(all(feature = "peer-slots", feature = "key-set-closed"))]
-#[test]
-fn a_config_borrows_a_tables_rows_where_they_lie() {
-    let peer = [[0xa1; 16].as_slice(), &[16, 3, 0, 0, 0, 0, 0, 0]].concat();
-    // Two keys, the second a publisher's (`crate::key_set::tests`).
+/// The row of two keys, the second a publisher's (`crate::key_set::tests`).
+#[cfg(feature = "key-set-closed")]
+fn key_set() -> Vec<u8> {
     let halves = |numbers: &[u16]| -> Vec<u8> {
         counted(
             &numbers
@@ -485,14 +480,32 @@ fn a_config_borrows_a_tables_rows_where_they_lie() {
                 .collect::<Vec<_>>(),
         )
     };
-    let set = joined(&[
+    joined(&[
         text("lab/ks/outlab/ks/pub"),
         halves(&[10, 20]),
         halves(&[0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1]),
         halves(&[0]),
         counted(&[crate::entity_kind::ZEXT_ENTITY_PUBLISHER, 0, 1, 0]),
+    ])
+}
+
+/// The bytes of one peer's slot.
+#[cfg(feature = "peer-slots")]
+fn peer_slot() -> Vec<u8> {
+    [[0xa1; 16].as_slice(), &[16, 3, 0, 0, 0, 0, 0, 0]].concat()
+}
+
+/// The rows a config lends are the table's own bytes, which outlive the session, and no copy: the
+/// slots of its peers and the arrays of its key set. Turned red by either copied, which would be
+/// memory no reader counts, or by an array found at another place of the row.
+#[cfg(all(feature = "peer-slots", feature = "key-set-closed"))]
+#[test]
+fn a_config_borrows_a_tables_rows_where_they_lie() {
+    let peer = peer_slot();
+    let table = table(&[
+        part(18, &[key_set()]),
+        part(19, &[joined(&[counted(&peer)])]),
     ]);
-    let table = table(&[part(18, &[set]), part(19, &[joined(&[counted(&peer)])])]);
     let config = stated(&table, &zext_open_device_t::NOTHING).expect("both are taken");
     let within = |at: *const u8| table.as_ptr_range().contains(&at.cast());
     let state = config.state();
@@ -637,7 +650,7 @@ mod made {
         zext_open_table_from_config, zext_open_table_to_text, ZEXT_OPEN_TABLE_ASKS_VALUES,
         ZEXT_OPEN_TABLE_BOUND,
     };
-    use crate::open_table::frame::Out;
+    use crate::open_table::frame::{Out, Part};
     use crate::open_table::write::{table_of, write_config};
 
     /// The first word of a head's digest.
@@ -680,6 +693,176 @@ mod made {
         assert_eq!(written(&read), table);
         let parts = parts_of(&table);
         (read, parts, table)
+    }
+
+    /// A config that states something of `part`, or none in a build that has no statement of it. A part
+    /// of a later layout is stated here before this compiles.
+    fn stating(part: Part) -> Option<Config> {
+        let of_rows = |rows: Vec<u8>| {
+            // A config lends such rows of its table for as long as the program runs.
+            let table = table(&[super::part(part as u32, &[rows])]).leak();
+            stated(table, &zext_open_device_t::NOTHING).expect("rows lent")
+        };
+        let settled = |set: &dyn Fn(&mut ConfigState)| {
+            let mut config = Config::new();
+            set(config.state_mut());
+            config
+        };
+        #[cfg(not(any(feature = "key-set-closed", feature = "peer-slots")))]
+        let _ = of_rows;
+        #[cfg(feature = "link-settings")]
+        let lease = {
+            let mut settings = wz_session_core::link_settings::LinkSettings::default();
+            assert!(settings.state_numbered(2, 1_000), "a lease");
+            settings
+        };
+        Some(match part {
+            Part::Profile => of(&format!(
+                r#"{{ zext: {{ profile: "{}" }} }}"#,
+                wz_session_core::policy::PROFILES[0].id()
+            )),
+            Part::Policies => of(r#"{ zext: { policies: { "send-without-link": "refuse" } } }"#),
+            Part::Limits => of("{ zext: { limits: { MAX_SUBSCRIPTIONS: 1 } } }"),
+            Part::Keys => of(r#"{ mode: "client" }"#),
+            Part::Transport => of(r#"{ zext: { transport: "system" } }"#),
+            Part::OwnedAddress => of(r#"{ zext: { "owned-address": "192.0.2.7" } }"#),
+            Part::Waits => of("{ transport: { link: { tx: { queue: { congestion_control: {
+                    drop: { wait_before_drop: 5 } } } } } } }"),
+            #[cfg(feature = "gossip")]
+            Part::Gossip => of("{ scouting: { gossip: { enabled: false } } }"),
+            Part::Protections => of("{ access_control: { enabled: true } }"),
+            #[cfg(feature = "shared-key-ids")]
+            Part::KeyIds => {
+                of(r#"{ zext: { "key-ids": { dictionary: [ { id: 9, key: "lab/one" } ] } } }"#)
+            }
+            #[cfg(feature = "group-key-form")]
+            Part::KeyHolders => of(
+                r#"{ zext: { "key-ids": { dictionary: [ { id: 9, key: "lab/one" } ],
+                    holders: [ "a1" ] } } }"#,
+            ),
+            #[cfg(feature = "key-wire-forms")]
+            Part::KeyForms => settled(&|state| {
+                let ids = &mut state.beside_mut().key_ids;
+                ids.links.push((
+                    "tcp/192.0.2.8:7447".into(),
+                    wz_session_core::policy::KeyWireForm::Literal,
+                ));
+            }),
+            #[cfg(feature = "link-settings")]
+            Part::Links => settled(&|state| {
+                let links = &mut state.beside_mut().link_settings;
+                links.state("tcp/192.0.2.1:7447", lease).expect("a link");
+            }),
+            #[cfg(feature = "link-settings")]
+            Part::Nodes => settled(&|state| {
+                let links = &mut state.beside_mut().link_settings;
+                links.state_node(&[0xa1; 16], lease).expect("a node");
+            }),
+            #[cfg(feature = "link-settings")]
+            Part::Paths => settled(&|state| {
+                let tasks = wz_session_core::link_settings::PathTasks::NONE;
+                let links = &mut state.beside_mut().link_settings;
+                links
+                    .state_path("cell", &["tcp/192.0.2.1:7447"], lease, tasks)
+                    .expect("a path");
+            }),
+            #[cfg(feature = "session-groups")]
+            Part::Groups => {
+                of(r#"{ zext: { groups: [ { endpoint: "udp/224.0.0.226:7450#iface=lo" } ] } }"#)
+            }
+            #[cfg(feature = "entity-link-table")]
+            Part::LinkSets => of(r#"{ zext: { "link-sets": [ { links: [1] } ] } }"#),
+            #[cfg(feature = "key-set-closed")]
+            Part::KeySet => of_rows(key_set()),
+            #[cfg(feature = "peer-slots")]
+            Part::PeerSlots => of_rows(joined(&[counted(&peer_slot())])),
+            #[cfg(feature = "config-e2e")]
+            Part::E2e => of(&format!(
+                "{{ zext: {{ e2e: {{ node: 'dst', catalog: {} }} }} }}",
+                crate::config_e2e::SYNTHETIC_CATALOG
+            )),
+            #[cfg(feature = "config-drive")]
+            Part::Drive => settled(&|state| state.drive = crate::drive_mode::Drive::Application),
+            #[cfg(feature = "listen-set")]
+            Part::ListenShares => of(
+                r#"{ mode: "peer", listen: { endpoints: [ "tcp/192.0.2.1:7447" ] },
+                    zext: { "listen-entries": [
+                        { endpoint: "tcp/192.0.2.1:7447", "accept-pending": 1 } ] } }"#,
+            ),
+            Part::MadeOfNull => settled(&|state| state.made_of_null = true),
+            #[cfg(not(feature = "gossip"))]
+            Part::Gossip => return None,
+            #[cfg(not(feature = "shared-key-ids"))]
+            Part::KeyIds => return None,
+            #[cfg(not(feature = "group-key-form"))]
+            Part::KeyHolders => return None,
+            #[cfg(not(feature = "key-wire-forms"))]
+            Part::KeyForms => return None,
+            #[cfg(not(feature = "link-settings"))]
+            Part::Links | Part::Nodes | Part::Paths => return None,
+            #[cfg(not(feature = "session-groups"))]
+            Part::Groups => return None,
+            #[cfg(not(feature = "entity-link-table"))]
+            Part::LinkSets => return None,
+            #[cfg(not(feature = "key-set-closed"))]
+            Part::KeySet => return None,
+            #[cfg(not(feature = "peer-slots"))]
+            Part::PeerSlots => return None,
+            #[cfg(not(feature = "config-e2e"))]
+            Part::E2e => return None,
+            #[cfg(not(feature = "config-drive"))]
+            Part::Drive => return None,
+            #[cfg(not(feature = "listen-set"))]
+            Part::ListenShares => return None,
+        })
+    }
+
+    /// Each part a table may hold is written of a config that states something of it, and read back
+    /// into a config that writes the same table. Turned red by a part the writing leaves out, which no
+    /// other statement of a config would tell of.
+    #[test]
+    fn every_part_is_written_of_a_config_that_states_it_and_read_again() {
+        for part in Part::ALL {
+            let Some(config) = stating(*part) else {
+                continue;
+            };
+            let (_, parts, _) = again(&config);
+            assert!(
+                parts.contains(&(*part as u32)),
+                "{}: {parts:?}",
+                part.says()
+            );
+        }
+    }
+
+    /// What a table leaves unsaid is what the library that opens it runs at when nothing is stated, and
+    /// what it states stands over that, each policy and each limit. A build of another default reads the
+    /// same kept bytes to its own. Turned red by a default of the maker's written into a table, or by a
+    /// statement read as unsaid.
+    #[test]
+    fn what_a_table_leaves_unsaid_is_the_opening_librarys_own() {
+        let router = [value(c"router", b"192.0.2.1")];
+        let values = |config: &Config| {
+            let mut values = Vec::new();
+            let told = config.state().policies.each_value(|_, id, value| {
+                values.push((id, value.to_string()));
+                Ok(())
+            });
+            told.expect("a text of the heap");
+            values
+        };
+        let unsaid = values(&Config::new());
+        for (_, table) in KEPT {
+            let read = values(&stated(table, &bringing(&router)).expect("a kept table"));
+            assert_eq!(read.len(), unsaid.len());
+            for (read, unsaid) in read.iter().zip(&unsaid) {
+                match read.0 {
+                    "send-without-link" => assert_eq!(read.1, "refuse"),
+                    "MAX_SUBSCRIPTIONS" => assert_eq!(read.1, "1"),
+                    _ => assert_eq!(read, unsaid),
+                }
+            }
+        }
     }
 
     /// A config that states nothing is a table of its head alone, so what it leaves unsaid is the

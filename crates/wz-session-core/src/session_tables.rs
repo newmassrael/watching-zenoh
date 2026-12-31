@@ -2295,7 +2295,7 @@ pub const WRITE_FILTER_ROW_FEATURES: u16 = cfg!(any(
     | (cfg!(feature = "declaration-aggregation") as u16) << 7
     | (cfg!(feature = "link-sets") as u16) << 8
     | (cfg!(feature = "storage-profile") as u16) << 9
-    | (cfg!(feature = "peer-row-pools") as u16) << 10;
+    | (cfg!(wz_token_lists) as u16) << 10;
 
 /// The facts of a write filter's entity its declaring ABI keeps in the filter's row, read where
 /// they lie while the row stands, so the ABI keeps no record of the entity of
@@ -7268,7 +7268,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 unsafe { row.loan.lend(row.key.as_str(), lent) };
                 let loan = row.loan.words();
                 let row = core::ptr::NonNull::from(row);
-                #[cfg(feature = "peer-row-pools")]
+                #[cfg(wz_token_lists)]
                 if lists_key::<F>(kind) {
                     let lend = self.subscribers_lend();
                     if let Some(cells) = self.subscribers.cells_at(lend) {

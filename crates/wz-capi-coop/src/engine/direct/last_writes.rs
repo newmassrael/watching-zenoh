@@ -168,6 +168,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait_us.max(LOOK_US)
     }
 
+    /// When a close that begins now and is given `given_us` for all it waits for is over, on the
+    /// session's clock (`Self::read_out_clock_us`): never, in a build whose links linger for nothing
+    /// and are each held to a wait of their own.
+    #[cfg(wz_close_waits_place)]
+    pub(in crate::engine) fn close_over_at_us(&self, given_us: u64) -> u64 {
+        if wz_session_core::caps::LINK_CLOSE_LINGER_US == 0 {
+            return u64::MAX;
+        }
+        self.read_out_clock_us().saturating_add(given_us)
+    }
+
     /// Look at the links that are owed something, just offered what they take: whether the close offers
     /// them more, and when.
     pub(in crate::engine) fn look_at_owed(&self, wait: &mut LinksWait) -> NextLook {
