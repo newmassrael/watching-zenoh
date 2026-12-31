@@ -49,6 +49,15 @@ fn listening_team(sim: &Sim, width: usize, reads: ConcurrentReads) -> (TeamSessi
 
 /// The session of [`listening_team`], not handed to its team yet.
 fn team_listener(sim: &Sim, reads: ConcurrentReads) -> (EngineHold<IpEngine>, String) {
+    team_listener_of(sim, reads, |_| {})
+}
+
+/// [`team_listener`] with its config changed by `tune` last.
+fn team_listener_of(
+    sim: &Sim,
+    reads: ConcurrentReads,
+    tune: impl FnOnce(&mut super::Stated),
+) -> (EngineHold<IpEngine>, String) {
     world_listener_under(
         sim,
         SESSION_HOST,
@@ -56,6 +65,7 @@ fn team_listener(sim: &Sim, reads: ConcurrentReads) -> (EngineHold<IpEngine>, St
             config.max_faces = 3;
             config.idle_wait_ms = BOUND_MS;
             config.lease_ms = 4 * u64::from(BOUND_MS);
+            tune(config);
         },
         |config| reading(config, reads),
     )
@@ -1155,12 +1165,18 @@ fn an_owner_leaves_what_lies_behind_a_lone_datagram_to_its_sets_wait() {
 /// session's own entry. The world's clock stands from the dial to the second face. CONTROL: the
 /// first face owned and the world at rest as the second client dials. Turned red by a seat whose
 /// wait leaves the port out once its faces are owned (`LinkSupervisor::put_session_waits`), which
-/// takes the connection only at its bound. Run under each seed of `SEEDS`.
+/// takes the connection only at its bound; and, where the session admits one handshake at a time,
+/// by a driver's wait that keeps the entries put while the first client's handshake held the port
+/// (`Session::driven_waits`). Run under each seed of `SEEDS`, with the handshakes the build admits
+/// and with one.
 #[test]
 fn a_connection_arriving_while_the_faces_are_owned_is_taken_at_once() {
-    each_seed(|seed| {
+    let taken = |seed, handshakes: Option<usize>| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        let (engine, endpoint) = team_listener_of(&sim, ConcurrentReads::On, |config| {
+            config.accept_pending = handshakes.unwrap_or(config.accept_pending);
+        });
+        let listener = sim.hand_team(engine, 1);
         let _first = world_client(&sim, &endpoint, 3, 0xc1);
         sim.turns_until("CONTROL: the first face owned", || owned(&listener) == 1);
         sim.turns_to_rest();
@@ -1172,6 +1188,11 @@ fn a_connection_arriving_while_the_faces_are_owned_is_taken_at_once() {
             dialled_us,
             "the connection was taken with no wait's bound spent"
         );
+    };
+    each_seed(|seed| {
+        for handshakes in [None, Some(1)] {
+            taken(seed, handshakes);
+        }
     });
 }
 
