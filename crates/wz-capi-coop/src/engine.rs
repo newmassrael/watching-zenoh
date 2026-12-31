@@ -29919,7 +29919,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand the snapshot `snapshot` names, asked under the Interest id beside it, each token the session
-    /// knows on its key that no link was asked for, on its issue's thread (`Self::hand_tokens_at`): the
+    /// knows on its key that no link was asked for, on its issue's thread (`Self::hand_tokens`): the
     /// session's own where `places` holds the session itself (`registry::LOCAL_PLACE`), then those the
     /// peers of the faces at `places` declared. The places whose legs are no longer the issue's to end: where
     /// tokens were left beside a call of the get on another thread, whose end hands them and ends the legs
@@ -29934,13 +29934,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> registry::LinkLegs {
         #[cfg(not(wz_leaves_answers))]
         {
-            let _ = self.hand_tokens_at(snapshot, places, true);
+            let _ = self.hand_tokens(None, snapshot, Some(places), true);
             registry::LinkLegs::NONE
         }
         #[cfg(wz_leaves_answers)]
         {
             let mut taken = None;
-            let handed = self.hand_tokens_at(snapshot, places, true, &mut taken);
+            let handed = self.hand_tokens(None, snapshot, Some(places), true, &mut taken);
             if let Some(end) = replies::kept_call_ended::<Abi>(&mut taken) {
                 self.get_call_ended(end);
             }
@@ -29971,110 +29971,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None => return,
         };
         let mut taken = None;
-        let _ = self.hand_tokens_at(snapshot, &places, false, &mut taken);
+        let _ = self.hand_tokens(None, snapshot, Some(&places), false, &mut taken);
         if let Some(end) = replies::kept_call_ended::<Abi>(&mut taken) {
             // What waited for that call meanwhile is the next of the walk this is made in.
             if !matches!(end, CallEnd::Again) {
                 self.get_call_ended(end);
             }
         }
-    }
-
-    /// Hand the snapshot `get`, asked under `interest_id`, the session's own tokens on its key where
-    /// `places` holds the session itself (`Self::hand_own_tokens`), then those of the peers of the faces at
-    /// `places`: the one body of its issue (`issue`) and of the thread that ends the call the issue left
-    /// them to. Whether all were handed: else they are left to a call that runs on another thread. A
-    /// snapshot the session's own answer is handed each key once, of the tokens that stood as it was asked.
-    ///
-    /// Every token of the peers is handed in one call of the get, begun where none runs
-    /// (`SessionTables::begin_tokens`) or gone on with from the session's own, and left in `taken` for the
-    /// caller to end. Nobody else hands any while it stands, so how far they are handed is this walk's
-    /// alone and no row of the get keeps it. Each is read as a history's is (`registry::KnownWalk`): under the
-    /// session's lock its key is copied into a buffer on this stack and admitted to the snapshot's row, the
-    /// lock is let go of, and the callback is called. The next is looked for past the last, so a token
-    /// declared or retracted meanwhile is handed or passed over in its turn; a snapshot that ended meanwhile
-    /// admits none, and a session closed meanwhile hands no more, its close ending the get. Each token
-    /// answers the snapshot's Interest id as a peer's does.
-    #[cfg(feature = "liveliness-get")]
-    fn hand_tokens_at(
-        &self,
-        (interest_id, get): (wz_session_core::wire_id::InterestId, PendingGetHandle),
-        places: &registry::LinkLegs,
-        #[cfg_attr(not(any(wz_own_snapshot, test)), allow(unused_variables))] issue: bool,
-        #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
-    ) -> bool {
-        #[cfg(wz_own_snapshot)]
-        if places.contains(registry::LOCAL_PLACE)
-            && !self.hand_own_tokens(
-                None,
-                (interest_id, get),
-                issue,
-                #[cfg(wz_leaves_answers)]
-                taken,
-            )
-        {
-            return false;
-        }
-        #[cfg(wz_leaves_answers)]
-        if taken.is_none() {
-            use wz_session_core::session_tables::AnswerPlace;
-            let Some(mut held) = self.live() else {
-                return true;
-            };
-            match tables_mut(&mut held.0.app).begin_tokens(get) {
-                AnswerPlace::Taken(call) => *taken = Some(call),
-                AnswerPlace::Unneeded => return true,
-                AnswerPlace::Full => return false,
-            }
-        }
-        let mut walk = registry::KnownWalk::new();
-        #[cfg(wz_own_snapshot)]
-        walk.own_from(None);
-        while let Some(mut held) = self.live() {
-            let core = &mut held.0;
-            let keys = LentKeys::from(core.keys);
-            if !walk.step_peers(&core.app, &core.faces, &keys, (interest_id, get), places) {
-                #[cfg(wz_leaves_answers)]
-                if tables_mut(&mut core.app).left_tokens_over(get, places.words())
-                    == Some(LegEnded::Over)
-                {
-                    let ended = self.ended_gets(core);
-                    drop(held);
-                    self.end_gets(ended);
-                }
-                break;
-            }
-            let reply = wz_session_core::declare::liveliness_get::token_reply(
-                u64::from(interest_id),
-                walk.key(),
-            );
-            let admitted = core.hand().admit_known_token(
-                get,
-                walk.at(),
-                &reply,
-                #[cfg(wz_leaves_answers)]
-                taken,
-            );
-            let call = replies::admitted_call(&mut held, admitted);
-            drop(held);
-            if let Some(call) = call {
-                #[cfg(not(wz_leaves_answers))]
-                self.call_get(pinned::GetHand::Reply(&reply, call));
-                #[cfg(wz_leaves_answers)]
-                {
-                    *taken = self
-                        .hand_get(pinned::GetHand::Reply(&reply, call))
-                        .map(|call| wz_session_core::session_tables::Reserved::Call(call.begun()));
-                }
-            }
-            #[cfg(all(test, feature = "std"))]
-            if issue {
-                if let Some(run) = self.takes.mid_known_tokens.take() {
-                    run();
-                }
-            }
-        }
-        true
     }
 
     /// Whether write filter `id` holds what it filters back: a filter is created suppressing,

@@ -1695,17 +1695,15 @@ impl KnownWalk {
         }
     }
 
-    /// Read the session's own tokens on from the row `from` of the table of entities, or no more of
-    /// them for none: what a snapshot's row says before each step (`GetRow::own_tokens_ahead`), as
-    /// another thread may have handed some since the last. A walk past them reads on where it stands.
+    /// Read the session's own tokens on from the row `from` of the table of entities: what a snapshot's
+    /// row says before each step (`GetRow::own_tokens_ahead`), as another thread may have handed some
+    /// since the last. For none, read the peers' from the first face on.
     #[cfg(wz_own_snapshot)]
     pub(super) fn own_from(&mut self, from: Option<usize>) {
-        if self.reads_own() {
-            self.at = HistoryCursor {
-                place: from.map_or(0, |row| OWN_TOKENS | row),
-                after: None,
-            };
-        }
+        self.at = HistoryCursor {
+            place: from.map_or(0, |row| OWN_TOKENS | row),
+            after: None,
+        };
     }
 
     /// Whether the walk is not past the session's own tokens.
@@ -1721,46 +1719,14 @@ impl KnownWalk {
         self.reads_own().then_some(self.at.place & !OWN_TOKENS)
     }
 
-    /// Read into the walk the next of the session's own tokens the snapshot `get`, asked under the
-    /// Interest id `asked`, was not handed yet, from where its row says, on the key the row keeps: whether
-    /// there was one.
-    #[cfg(wz_own_snapshot)]
-    pub(super) fn step_own<Abi: EngineCallbacks>(
-        &mut self,
-        app: &App<Abi>,
-        faces: &impl FaceSets,
-        keys: &LentKeys,
-        get: PendingGetHandle,
-        asked: wz_session_core::wire_id::EntityId,
-    ) -> bool {
-        let Some((row, key)) = app
-            .tables
-            .kept_pending_get(get)
-            .and_then(|row| Some((row.own_tokens_ahead()?, row.asked_key()?)))
-        else {
-            self.let_go(keys);
-            return false;
-        };
-        self.own_from(Some(row));
-        let known = KnownTokens {
-            places: Some(&LinkLegs::NONE),
-            own: true,
-            keys_once: true,
-            given: asked,
-            ..KnownTokens::of_faces(
-                AskedKey::new(key),
-                wz_session_core::link_restriction::RowLinks::ANY,
-            )
-        };
-        self.step(app, faces, keys, known)
-    }
-
-    /// Read into the walk, past the session's own tokens, the next token on the key the row of the
-    /// snapshot `get`, asked under the Interest id `asked`, keeps that the peers of the faces at `places`
-    /// declared: whether there was one. One the session answers itself, whose own tokens were all handed
-    /// to it, or are none, is handed no key again, and of the tokens that stood as it was asked.
+    /// Read into the walk the next token on the key the row of the snapshot `get`, asked under the
+    /// Interest id `asked`, keeps: whether there was one. While the walk is not past the session's own
+    /// ([`Self::reads_own`]), the next of those the snapshot was not handed yet, from where its row says;
+    /// then the next the peers of the faces at `places` declared. One the session answers itself, whose
+    /// own tokens are read or were all handed to it, or are none, is handed no key again, and of the
+    /// tokens that stood as it was asked.
     #[cfg(feature = "liveliness-get")]
-    pub(super) fn step_peers<Abi: EngineCallbacks>(
+    pub(super) fn step_snapshot<Abi: EngineCallbacks>(
         &mut self,
         app: &App<Abi>,
         faces: &impl FaceSets,
@@ -1768,6 +1734,8 @@ impl KnownWalk {
         (asked, get): (wz_session_core::wire_id::EntityId, PendingGetHandle),
         places: &LinkLegs,
     ) -> bool {
+        #[cfg(wz_own_snapshot)]
+        let own = self.reads_own();
         let Some((row, key)) = app
             .tables
             .kept_pending_get(get)
@@ -1784,8 +1752,9 @@ impl KnownWalk {
             )
         };
         #[cfg(wz_own_snapshot)]
-        let known = if row.own_tokens_handed() {
+        let known = if own || row.own_tokens_handed() {
             KnownTokens {
+                places: Some(if own { &LinkLegs::NONE } else { places }),
                 own: true,
                 keys_once: true,
                 given: asked,
@@ -1794,6 +1763,14 @@ impl KnownWalk {
         } else {
             known
         };
+        #[cfg(wz_own_snapshot)]
+        if own {
+            let Some(from) = row.own_tokens_ahead() else {
+                self.let_go(keys);
+                return false;
+            };
+            self.own_from(Some(from));
+        }
         #[cfg(not(wz_own_snapshot))]
         let _ = (row, asked);
         self.step(app, faces, keys, known)
