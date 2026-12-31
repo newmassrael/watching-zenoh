@@ -48,12 +48,13 @@ static int failures = 0;
 static void check_layout(void) {
     CHECK(sizeof(wz_capi_c_event_t) == 32, "event is %zu bytes", sizeof(wz_capi_c_event_t));
     CHECK(offsetof(wz_capi_c_event_t, struct_size) == 0, "event struct_size");
-    CHECK(offsetof(wz_capi_c_event_t, kind) == 8, "kind");
-    CHECK(offsetof(wz_capi_c_event_t, level) == 9, "level");
-    CHECK(offsetof(wz_capi_c_event_t, arg_count) == 10, "arg_count");
-    CHECK(offsetof(wz_capi_c_event_t, source) == 12, "source");
-    CHECK(offsetof(wz_capi_c_event_t, sequence) == 16, "sequence");
-    CHECK(offsetof(wz_capi_c_event_t, timestamp) == 24, "timestamp");
+    CHECK(offsetof(wz_capi_c_event_t, sequence) == 8, "sequence");
+    CHECK(offsetof(wz_capi_c_event_t, timestamp) == 16, "timestamp");
+    CHECK(offsetof(wz_capi_c_event_t, source) == 24, "source");
+    CHECK(offsetof(wz_capi_c_event_t, kind) == 26, "kind");
+    CHECK(offsetof(wz_capi_c_event_t, level) == 27, "level");
+    CHECK(offsetof(wz_capi_c_event_t, arg_count) == 28, "arg_count");
+    CHECK(offsetof(wz_capi_c_event_t, reserved) == 29, "reserved");
 
     /* The lane is a 64-bit host, where struct_size takes 8 bytes. */
     CHECK(sizeof(wz_capi_c_resource_reading_t) == 32, "reading is %zu bytes",

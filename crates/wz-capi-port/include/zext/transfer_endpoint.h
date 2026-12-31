@@ -422,7 +422,7 @@ typedef struct zext_transfer_endpoint_counts_t {
 } zext_transfer_endpoint_counts_t;
 
 /* How an endpoint is bound to its session (zext_transfer_endpoint_bind): 16
- * bytes on every target, with no padding. Since revision
+ * bytes on a 64-bit target, 8 on a 32-bit one, with no padding. Since revision
  * @abi-revision(transfer-endpoint-binding). */
 typedef struct zext_transfer_binding_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */

@@ -186,12 +186,12 @@ pub const WZ_CAPI_C_LINK_CAUSE_OTHER: wz_capi_c_link_cause_kind_t = 255;
 pub struct wz_capi_c_link_cause_t {
     /// The bytes of the struct the program was compiled with.
     pub struct_size: usize,
+    /// The stack's own number (`errno`, a Winsock code, the program's own); 0 for none.
+    pub native: i32,
     /// A `WZ_CAPI_C_LINK_CAUSE_*` kind.
     pub kind: wz_capi_c_link_cause_kind_t,
     /// Zero.
     pub reserved: [u8; 3],
-    /// The stack's own number (`errno`, a Winsock code, the program's own); 0 for none.
-    pub native: i32,
 }
 
 impl wz_capi_c_link_cause_t {
@@ -1013,9 +1013,9 @@ mod tests {
             );
             let cause = |kind| wz_capi_c_link_cause_t {
                 struct_size: core::mem::size_of::<wz_capi_c_link_cause_t>(),
+                native: 0,
                 kind,
                 reserved: [0; 3],
-                native: 0,
             };
             assert_eq!(wz_capi_c_transport_failed(loan, 99, &cause(77)), Z_EINVAL);
             crate::sized_in::the_size_rule_holds::<wz_capi_c_link_cause_t>(
@@ -1115,6 +1115,7 @@ mod tests {
         );
         assert_eq!(offset_of!(wz_capi_c_transport_t, datagram_facts), 7 * word);
         assert_eq!(size_of::<wz_capi_c_transport_t>(), 7 * word + 8);
+        assert_eq!(offset_of!(wz_capi_c_link_cause_t, native), word);
         assert_eq!(size_of::<wz_capi_c_link_cause_t>(), word + 8);
     }
 
