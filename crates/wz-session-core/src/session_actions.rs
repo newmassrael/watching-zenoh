@@ -3640,7 +3640,7 @@ pub fn write_kept_put<'o, B>(
         len: crate::lent_push::name_whole(out, by_id, text)?,
         send: SendAs {
             reliable: conduit.reliable,
-            express: put.express,
+            express: put.message.outbound.qos.is_express(),
             priority: conduit.priority,
         },
         qos: put.message.outbound.qos,
@@ -17910,8 +17910,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         let ask = PutAsk::Asked(PushAsk::Send(ask));
         written.with_message(bytes, |message| {
-            self.send_push_message(message, written.send.express, ask)
-                .map(|_| ())
+            self.send_push_message(message, ask).map(|_| ())
         })
     }
 
