@@ -283,9 +283,10 @@ pub enum NetworkMessage {
     /// making the inline form much larger than `Unknown`.
     #[cfg(feature = "codec-declare")]
     Declare(Box<DeclareOwned>),
-    /// Header byte's MID falls outside the
+    /// Header byte's MID is one of
     /// {REQUEST, PUSH, RESPONSE_FINAL, OAM, INTEREST, RESPONSE, DECLARE}
-    /// subset wz-codecs has authored envelope coverage for. `body`
+    /// whose envelope this build has no decoder for; a MID of no message
+    /// is absorbed by the best-effort parse alone. `body`
     /// carries the rest of the payload bytes (header byte included)
     /// verbatim so a future per-MID decoder can re-parse without
     /// losing data; the parse stops here to avoid mis-cursor-advancing
@@ -1400,9 +1401,10 @@ fn drop_for_routing_query(
 /// dispatch to the matching envelope decoder. On `N_MID_REQUEST` calls
 /// `Request::decode` which re-reads the header byte itself (peek-byte
 /// primitive per RFC §5.B Y3 atomic 2b-ii) so no double-consumption.
-/// On any other MID, absorbs the remaining bytes as `Unknown { mid,
-/// body }` and terminates the batch loop — see
-/// [`NetworkMessage::Unknown`] for the rationale.
+/// On a network MID this build has no decoder for, absorbs the remaining
+/// bytes as `Unknown { mid, body }` and terminates the batch loop — see
+/// [`NetworkMessage::Unknown`] for the rationale. A MID of neither space
+/// (`0x08` to `0x18`) fails the batch, as one that does not decode.
 ///
 /// An empty `bytes` slice returns `Ok(vec![])` (an empty batch is a
 /// valid Frame.payload — the transport envelope is fine, no
@@ -1554,7 +1556,8 @@ fn parse_batch(
         // R311y578 — the per-MID dispatch moved to `decode_one_record`, the
         // SSOT this strict walk and the best-effort walk share. Behaviour
         // here is unchanged: `Ok(None)` (no envelope decoder for the MID)
-        // absorbs the tail as `Unknown` and terminates, a codec error
+        // absorbs the tail as `Unknown` and terminates, or fails the batch
+        // where the MID is of neither space; a codec error
         // propagates and fails the whole batch.
         let decoded = decode_one_record(rules, &mut cursor, &mut messages, origin)?;
         if decoded == Decoded::Unknown {
@@ -1570,7 +1573,8 @@ fn parse_batch(
 
 /// The record at the cursor has a MID this build has no envelope decoder for,
 /// so its length is unknowable: take the rest of the payload, header byte
-/// included, as one [`NetworkMessage::Unknown`]. The caller stops walking.
+/// included, as one [`NetworkMessage::Unknown`]. The caller stops walking. An
+/// id of neither space, which no build decodes, is an error instead.
 #[cfg(all(feature = "alloc", feature = "codec-frame"))]
 fn absorb_unknown(cursor: &mut SceCursor<'_>, out: &mut impl RecordOut) -> Result<(), CodecError> {
     let mid = cursor
@@ -1579,6 +1583,9 @@ fn absorb_unknown(cursor: &mut SceCursor<'_>, out: &mut impl RecordOut) -> Resul
         .copied()
         .ok_or(CodecError::NeedMoreBytes)?
         & 0x1F;
+    if !wire_const::is_wire_front(mid) {
+        return Err(CodecError::UndeclaredEnumValue);
+    }
     let rem = cursor.remaining();
     let body = cursor.peek_slice(rem)?.to_vec();
     cursor.advance(rem)?;
@@ -6571,17 +6578,17 @@ mod record_walk_tests {
         }
 
         #[test]
-        fn an_unknown_mid_is_skipped_and_ends_the_walk() {
-            // 0x15 is a network MID no codec here decodes; whatever follows it is
-            // part of its unknowable body.
+        fn an_id_of_neither_space_ends_the_walk_with_an_error() {
+            // Nothing says where a record of id 0x15 ends, so nothing behind it is read.
             let payload = [subscriber(7), alloc::vec![0x15, 0x01, 0x02], subscriber(8)].concat();
             let (lent, result) = walk(&payload);
-            assert!(result.is_ok());
             assert_eq!(
-                lent,
-                vec![('s', 7), ('-', 0)],
-                "the tail is one skipped record"
+                result,
+                Err(InboundParseError::Codec(
+                    sce_forge_runtime::codec::CodecError::UndeclaredEnumValue
+                ))
             );
+            assert_eq!(lent, vec![('s', 7)], "the record before it was handed over");
         }
 
         #[test]
@@ -6801,20 +6808,44 @@ mod record_walk_tests {
         }
     }
 
+    /// A record of a network id this build has no decoder for, whose length is unknowable, is one
+    /// skipped record with the rest of the payload, as the batch decode absorbs them. Turned red by a
+    /// walk or a decode that fails a batch upstream decodes.
+    #[cfg(not(feature = "codec-response"))]
     #[test]
-    fn an_unknown_mid_is_skipped_with_the_rest_and_ends_the_walk() {
-        // MID 0x18 is neither a network MID nor a transport one and has no envelope decoder: its
-        // length is unknowable, so it and the OAM after it are one skipped record, as the batch
-        // decode absorbs them.
-        let payload = [oam_record(4), vec![0x18, 0xAB], oam_record(5)].concat();
+    fn a_kind_this_build_has_no_decoder_for_is_skipped_with_the_rest() {
+        const RESPONSE: u8 = 0x1B;
+        let payload = [oam_record(4), vec![RESPONSE, 0xAB], oam_record(5)].concat();
         let (seen, result) = walk(&payload);
         assert!(result.is_ok());
         assert_eq!(seen, vec![('o', 4), ('-', 0)]);
         let batch = parse_frame_payload(&payload).expect("the batch decodes");
         assert!(
-            matches!(&batch[1], NetworkMessage::Unknown { mid: 0x18, body } if body.len() == payload.len() - oam_record(4).len()),
+            matches!(&batch[1], NetworkMessage::Unknown { mid: RESPONSE, body } if body.len() == payload.len() - oam_record(4).len()),
             "the batch decode absorbs the same tail: {batch:?}"
         );
+    }
+
+    /// Each id of neither space ends the walk with an error behind the records before it, and fails the
+    /// batch decode, in every build. Turned red by either that passes one over with the rest.
+    #[test]
+    fn an_id_of_neither_space_ends_the_walk_and_fails_the_batch() {
+        for id in 0x08..=0x18 {
+            let payload = [oam_record(4), vec![id, 0xAB], oam_record(5)].concat();
+            let (seen, result) = walk(&payload);
+            let refused = CodecError::UndeclaredEnumValue;
+            assert_eq!(
+                result,
+                Err(crate::parse_error::InboundParseError::Codec(refused)),
+                "id {id:#04x}"
+            );
+            assert_eq!(seen, vec![('o', 4)], "id {id:#04x}");
+            assert_eq!(
+                parse_frame_payload(&payload).err(),
+                Some(refused),
+                "id {id:#04x}"
+            );
+        }
     }
 
     /// A transport message is not a record of the frame: the walk ends before it, hands over
@@ -6983,26 +7014,25 @@ mod best_effort_batch_tests {
         assert_eq!(best.unparsed_bytes, 1, "the lone header byte is unparsed");
     }
 
-    /// An unknown MID mid-batch: both contracts absorb the tail as
-    /// `Unknown` and stop (its length is unknowable, so there is nothing
-    /// to resynchronise on), but only the best-effort one says WHERE.
+    /// An id of neither space mid-batch: the strict parse fails, as both
+    /// originals' reads do, and the best-effort one absorbs the tail as
+    /// `Unknown` and stops (its length is unknowable, so there is nothing
+    /// to resynchronise on), and says WHERE.
     ///
     /// `0x18` is outside the seven-wide network MID set on purpose — the
     /// authored catalog covers all seven, so a meaningful Unknown fixture
     /// has to be synthetic. It is outside the transport MIDs (`0x00..=0x07`)
     /// too: one of those ends a `Frame`'s records instead.
     #[test]
-    fn an_unknown_mid_halts_with_its_offset_under_both_contracts() {
+    fn an_id_of_neither_space_fails_the_strict_parse_and_halts_the_other() {
         let first = oam_record(7);
         let mut wire = first.clone();
         wire.extend_from_slice(&[0x18, 0xAB, 0xCD]);
 
-        let strict = parse_frame_payload(&wire).expect("unknown MID absorbs, not errors");
-        assert_eq!(oam_ids(&strict), vec![7]);
-        assert!(matches!(
-            strict.last(),
-            Some(NetworkMessage::Unknown { mid: 0x18, .. })
-        ));
+        assert_eq!(
+            parse_frame_payload(&wire).err(),
+            Some(CodecError::UndeclaredEnumValue)
+        );
 
         let best = parse_frame_payload_best_effort(&wire);
         assert_eq!(oam_ids(&best.messages), vec![7]);

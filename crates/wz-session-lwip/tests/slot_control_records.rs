@@ -14,7 +14,7 @@
 //!   that withdraws it, a `DeclFinal`;
 //! - an `Interest` that asks for subscribers, and the `Interest` that cancels it;
 //! - a `ResponseFinal` (the end of a reply stream nobody here is waiting for);
-//! - an `Oam`, which nothing reads, and a MID this build has no decoder for.
+//! - an `Oam`, which nothing reads, and a message of a kind this build has no decoder for.
 //!
 //! Before the slot profile lent them they were each decoded into an owned message:
 //! a boxed `DeclareOwned` whose lists and text are heap containers, a batch `Vec`
@@ -431,9 +431,10 @@ mod record {
         .encode_to_vec()
     }
 
-    /// A record whose header names a network MID this build has no decoder for.
-    pub fn unknown_mid() -> Vec<u8> {
-        vec![0x15, 0x01, 0x02, 0x03]
+    /// A Response, which this build has no decoder for.
+    #[cfg(not(any(feature = "codec-response", feature = "query-queryable")))]
+    pub fn of_a_kind_not_read() -> Vec<u8> {
+        vec![0x1B, 0x01, 0x02, 0x03]
     }
 }
 
@@ -712,15 +713,18 @@ fn a_control_record_lent_in_place_costs_the_heap_nothing_and_does_its_work() {
         &record::oam(3),
     );
     check("an Oam", n);
-    let n = one_record(
-        &measure,
-        &mut acceptor,
-        &initiator,
-        &sn,
-        "an unknown MID",
-        &record::unknown_mid(),
-    );
-    check("an unknown MID", n);
+    #[cfg(not(any(feature = "codec-response", feature = "query-queryable")))]
+    {
+        let n = one_record(
+            &measure,
+            &mut acceptor,
+            &initiator,
+            &sn,
+            "a message of a kind not read",
+            &record::of_a_kind_not_read(),
+        );
+        check("a message of a kind not read", n);
+    }
 
     // Several kinds in ONE frame, in wire order: the same costs, and each does its
     // work (the declaration is told, then withdrawn).

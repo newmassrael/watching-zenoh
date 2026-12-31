@@ -203,8 +203,10 @@ fn is_push(mid: u8) -> bool {
     }
 }
 
-/// The record at `cursor`, whose id is `mid`, read past and handed to `each`. A MID this build
-/// has no decoder for takes the rest of the payload as one skipped record, as the owned walk's `Unknown` does: its length is unknowable.
+/// The record at `cursor`, whose id is `mid`, read past and handed to `each`. A network id this build
+/// has no decoder for takes the rest of the payload as one skipped record, as the owned walk's
+/// `Unknown` does: its length is unknowable. An id of neither space is a record that does not decode,
+/// in every build.
 ///
 /// The view of each kind is made in a body of that kind's own (`lend_view`), so the frame a
 /// record is handed over from holds its own kind's view and no larger one: a Push is handed from
@@ -260,6 +262,12 @@ fn lend_next<'f, E: EachRecord<'f>>(
         // (`OamView`'s [`LentView::walked`]).
         #[cfg(feature = "rx-control")]
         wire_const::N_MID_OAM => lend_view::<wz_codecs::oam::OamView<'f>, E>(rules, cursor, each),
+        // Both originals fail the read there (`vendor/zenoh-pico/src/protocol/codec/network.c` @
+        // `_Z_INFO("Unknown message type received: %d", _Z_MID(*header));` and
+        // `commons/zenoh-codec/src/network/mod.rs` @ `_ => return Err(DidntRead),`).
+        _ if !wire_const::is_wire_front(mid) => Err(crate::parse_error::InboundParseError::Codec(
+            sce_forge_runtime::codec::CodecError::UndeclaredEnumValue,
+        )),
         _ => {
             let bytes = cursor.remaining();
             cursor

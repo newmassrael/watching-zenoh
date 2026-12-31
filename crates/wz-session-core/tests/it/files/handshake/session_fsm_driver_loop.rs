@@ -698,34 +698,31 @@ fn r74_rx_frame_with_empty_payload_surfaces_framepayload() {
 }
 
 // ── R74 Scenario B: Rx(Frame) with payload carrying a single
-//                    Unknown MID → FramePayload with Unknown record
+//                    MID of no message → ParseError + FramingError
 #[test]
-fn r74_rx_frame_unknown_network_mid_absorbs_as_unknown() {
+fn r74_rx_frame_of_a_mid_of_no_message_surfaces_parse_error() {
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
 
     // T_MID_FRAME | R flag = 0x25, sn=1 VLE (0x01), tail payload
-    // = [0x18, 0xAA, 0xBB] — 0x18 is a synthetic MID outside the
-    // {0x19..0x1F} authored set (INTEREST / RESPONSE_FINAL /
-    // RESPONSE / REQUEST / PUSH / DECLARE / OAM are the 7 wz-typed
-    // network MIDs as of R115's DECLARE inbound dispatch land) and
-    // outside the transport MIDs {0x00..0x07}, which a frame does not
-    // absorb: it parks them as the next unit of the batch (see
+    // = [0x18, 0xAA, 0xBB] — 0x18 is outside the seven network MIDs
+    // {0x19..0x1F} and outside the transport MIDs {0x00..0x07}, which a
+    // frame does not absorb: it parks them as the next unit of the batch (see
     // `a_frame_followed_by_a_transport_message_leaves_it_for_the_next_unit`).
-    // The R74 Unknown-MID dispatch path used 0x1E (DECLARE) historically
-    // because that was the last un-typed MID; the R97 + R110 + R115
-    // catalog completion forced a refactor to a synthetic out-of-range
-    // value so the Unknown coverage stays meaningful.
+    // Both originals fail the read there and end the link.
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(vec![
         0x25, 0x01, 0x18, 0xAA, 0xBB,
     ]))]);
 
     let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
-    // The receive reads the MID as a kind it has no decoder for: the walk of the frame ends
-    // there, and nothing is handed to any reader.
     assert!(
-        matches!(outcome, DriverLoopOutcome::SideEffectOnly),
-        "expected nothing handed, got {outcome:?}"
+        matches!(outcome, DriverLoopOutcome::ParseError(_)),
+        "a MID of no message must surface ParseError; got {outcome:?}"
+    );
+    assert_eq!(
+        engine.get_current_state(),
+        S::Closing,
+        "framing.error: Established -> Closing"
     );
 }
 
