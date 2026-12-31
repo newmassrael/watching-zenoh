@@ -4075,6 +4075,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 group.notes.note_unread(declare.sender());
             }
         }
+        #[cfg(all(feature = "group", feature = "liveliness"))]
+        self.note_member(core, declare);
         if came.names_unknown_number() {
             cold_path();
             self.engine
@@ -4096,6 +4098,39 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "shared-key-ids")]
         let came = came | self.hear_key_whole(core, declare);
         came.moved()
+    }
+
+    /// Note what the group's member that said `declare` shows of its node by it: whether it spells the
+    /// keys it names, and whether it holds a token since (`MulticastDispatcher::owes_tokens`). Under the
+    /// session's lock.
+    #[cfg(all(feature = "declare", feature = "group", feature = "liveliness"))]
+    #[inline(always)]
+    fn note_member(&self, core: &EngineState<L, C, Abi>, declare: LentDeclare<'_, '_, '_>) {
+        use wz_session_core::declare::remote::named_token;
+        let Some(group) = &self.group else {
+            return;
+        };
+        let sender = declare.sender();
+        // A number a key was given spells it; one of this node's own says nothing of the member.
+        let spelt = match declare.numbered_key() {
+            Some((_, declares)) => declares.then_some(true),
+            None if declare.names_own_space() => None,
+            None => declare.declared_parts().map(|parts| parts.id == 0),
+        };
+        if let Some(spelt) = spelt {
+            group.notes.note_named(sender, spelt);
+        }
+        let holds = match named_token(declare.view()) {
+            Some((_, false)) => true,
+            Some((_, true)) => {
+                // A member that left is noted no more: what it held ends one by one.
+                group.notes.holds_tokens(sender)
+                    && (core.faces.get(self.records.face.at()))
+                        .is_some_and(|place| place.row.peer.tokens().stands_of(sender))
+            }
+            None => return,
+        };
+        group.notes.note_tokens(sender, holds);
     }
 
     /// What a subscriber the peer of a link that may lose a declaration declared, its key named whole,

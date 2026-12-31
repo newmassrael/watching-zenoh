@@ -14874,8 +14874,8 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// so what a member's answer leaves marked is what it undeclared where this node did not hear.
     ///
     /// The tokens are asked for with the rest only of a member that returned and may have taken back
-    /// some of those its loss told gone (`MulticastDispatcher::owes_tokens`), where a liveliness
-    /// subscriber hears them. Every member answers such an ask to the whole group, and a zenoh-pico
+    /// some of those its loss told gone, where a liveliness subscriber hears them, and no
+    /// node known of the group may leave it for that ask (`MulticastDispatcher::owes_tokens`). Every member answers such an ask to the whole group, and a zenoh-pico
     /// member that cannot take a token said in answer ends its transport of the group for it
     /// (`vendor/zenoh-pico/src/transport/multicast/read.c` @
     /// `_Z_WARN("Multicast read task failed");`). A subscriber that asks for the history and a get ask

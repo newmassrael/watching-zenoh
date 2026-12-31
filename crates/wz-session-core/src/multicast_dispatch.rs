@@ -663,9 +663,32 @@ struct NodeDebt {
     /// session's clock cut to the word: what that life said ends then at the latest, wherever the asks
     /// stand. 0 of none, or once it was answered for.
     former: AtomicU32,
+    /// What the node was heard to say of itself, for whether it may leave the group for an ask
+    /// ([`MulticastDispatcher::owes_tokens`]): [`Self::HOLDS`] and the three after it.
+    said: AtomicU8,
 }
 
 impl NodeDebt {
+    /// A token of the node stands.
+    const HOLDS: u8 = 1;
+    /// It declared something by the text of a key, or a number for one.
+    const SPELT: u8 = 1 << 1;
+    /// It declared something by a number.
+    const NUMBERED: u8 = 1 << 2;
+    /// Its member was let go of with this session's own link, and not at its lease.
+    const LINK_ENDED: u8 = 1 << 3;
+
+    /// Whether a node that said `said` may leave the group for an ask of the tokens that stand: one
+    /// that holds none and names keys by the numbers of a list alone, which it never declared.
+    const fn leaves(said: u8) -> bool {
+        said & (Self::HOLDS | Self::SPELT | Self::NUMBERED) == Self::NUMBERED
+    }
+
+    /// Whether nothing `said` tells which node it is.
+    const fn is_unknown(said: u8) -> bool {
+        said & (Self::HOLDS | Self::SPELT | Self::NUMBERED) == 0
+    }
+
     /// Nothing is owed that is known of, or the row holds no member.
     const NONE: u8 = 0;
     /// What it declared is owed: asked for or to be asked for.
@@ -715,11 +738,12 @@ impl NodeDebt {
             state: AtomicU8::new(Self::NONE),
             beats: AtomicU8::new(0),
             former: AtomicU32::new(0),
+            said: AtomicU8::new(0),
         }
     }
 
-    /// The debt of a node met at its first address.
-    const fn new(why: Owes) -> Self {
+    /// The debt of a node met at its first address, heard before to say `said` of itself.
+    const fn new(why: Owes, said: u8) -> Self {
         let (state, beats) = match why {
             Owes::Nothing => (Self::NONE, 0),
             Owes::Returned { gapped: false } => (Self::OWED | Self::WHY_RETURNED, Self::NOW),
@@ -739,6 +763,7 @@ impl NodeDebt {
             state: AtomicU8::new(state | Self::TAKEN),
             beats: AtomicU8::new(beats),
             former: AtomicU32::new(0),
+            said: AtomicU8::new(said),
         }
     }
 
@@ -783,6 +808,18 @@ impl NodeDebt {
 
     fn returned(&self) -> bool {
         self.why() & Self::WHY_RETURNED != 0
+    }
+
+    /// What the node was heard to say of itself.
+    fn said(&self) -> u8 {
+        self.said.load(Ordering::Relaxed)
+    }
+
+    /// The node said `bits` of itself too, or no more.
+    fn says(&self, bits: u8, stands: bool) {
+        let said = self.said();
+        let said = if stands { said | bits } else { said & !bits };
+        self.said.store(said, Ordering::Relaxed);
     }
 
     /// Whether what the member's loss told gone may be over ([`Self::WHY_GAPPED`]).
@@ -902,6 +939,9 @@ impl NodeDebt {
     /// is whether it may have gone on instead.
     fn began_again(&self, doubted: bool) {
         self.has(Self::DOUBTED, doubted);
+        if !doubted {
+            self.says(Self::HOLDS, false);
+        }
         self.lost();
         self.step(Self::LOST, Self::HOLED);
     }
@@ -1574,6 +1614,16 @@ const ASK_STEP: u8 = 0b11;
 /// Beside them: the last ask was for the members' tokens too.
 const ASK_TOKENS: u8 = 1 << 2;
 
+/// Whose tokens a group may be asked for ([`MulticastDispatcher::owes_tokens`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TokenAsk {
+    Any,
+    /// Of a member its lease let go of, or that something was lost of since, and of none let go of with
+    /// the session's own link.
+    OfLeases,
+    Never,
+}
+
 /// Why what a node met at its first address declared is owed as it is admitted ([`NodeDebt`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Owes {
@@ -1842,7 +1892,19 @@ impl<W: MemberRow> PeerSlot<W> {
     fn resumes(&self, src: SocketAddr, sn_res: u8, sent: sn::Sn) -> bool {
         let ring = sn::to_wire(sn::mask_from_res(sn_res)) as u32;
         let ahead = self.ahead(sn_res, sent);
-        self.rx.remembered_at() == u64::from(source_hash(src)) && (1..=ring >> 1).contains(&ahead)
+        self.rx.remembered_at() as u32 == source_hash(src) && (1..=ring >> 1).contains(&ahead)
+    }
+
+    /// Remember `zid`, let go of at `at`, in the row it stood in, and what it said of itself
+    /// ([`NodeDebt::said`]).
+    fn remember(&mut self, zid: SessionZid, at: u32, said: u8) {
+        self.rx
+            .remember(zid, (u64::from(said) << u32::BITS) | u64::from(at));
+    }
+
+    /// What the member the row remembers said of itself ([`Self::remember`]).
+    fn remembered_said(&self) -> u8 {
+        (self.rx.remembered_at() >> u32::BITS) as u8
     }
 
     /// How far past the number heard last of the member let go of in the row `sent` is: 1 of one that
@@ -3280,7 +3342,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 stated: peer.stated.into(),
                 next: (0..=u8::MAX.into()).find(admits).filter(|_| peer.stands()),
                 taken: !debt.is_free(),
-                asks_tokens: debt.owed() && debt.is_gapped(),
+                asks_tokens: self.asks_tokens_of(debt, self.token_ask()),
                 waits: peer.stands() && (debt.owed() || debt.at() == NodeDebt::LOST),
                 doubted: debt.is_doubted(),
             }
@@ -3496,7 +3558,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// ([`PeerSlot::leave`]): the peers belonged to the session being released, and a departure
     /// is a Close's or a lease's, so none is reported for them. None of them said it goes, so each
     /// is known as one that returns when the group's next session meets it
-    /// ([`Self::takes_back`]).
+    /// ([`Self::takes_back`]), by what it said of itself. A grown row stays for the one it remembers, and the grown ones go once none of them does.
     // Out of line: each of the four lifecycle calls inlined a copy, and a step and a join hold
     // two of them each.
     #[inline(never)]
@@ -3508,27 +3570,29 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let release = duties.has(SessionBinding::RELEASE_LINK);
         if release {
             self.running = false;
-            // No member is left to hold an index past the fixed rows, so the grown ones go
-            // before the rest are made free; while a row's told column keeps it, every row stays,
-            // as the change it keeps is told by that row.
-            if !self.peers.iter().any(|peer| peer.told.holds()) {
-                let grown = self.peers.iter().skip(MAX_PEERS);
-                let named = grown.filter(|peer| peer.rx.zid().is_some()).count();
-                let named = u16::try_from(named).unwrap_or(u16::MAX);
-                self.forgotten = self.forgotten.saturating_add(named);
+            // While a row's told column keeps it, every row stays, as the change it keeps is told by
+            // that row; and a grown one stays for the member it remembers.
+            let kept = self.peers.iter().enumerate().any(|(row, peer)| {
+                peer.told.holds() || (row >= MAX_PEERS && peer.rx.zid().is_some())
+            });
+            if !kept {
                 self.peers.shed_grown();
             }
             self.by_src.cleared();
             self.members = 0;
             #[cfg(feature = "group-key-form")]
             self.naming.moved();
-            for peer in self.peers.iter_mut().filter(|peer| peer.stands()) {
+            for row in 0..self.peers.len() {
+                let said = self.debt_at(row).map_or(0, NodeDebt::said);
+                let Some(peer) = self.peers.get_mut(row).filter(|peer| peer.stands()) else {
+                    continue;
+                };
                 let zid = peer.rx.zid().copied();
                 // A departure owed is dropped: the release is the one fact the host is told.
                 let _ = peer.leave();
                 if let Some(zid) = zid {
                     // No life of it goes on past this session's, which ends all it was heard to say.
-                    peer.rx.remember(zid, 0);
+                    peer.remember(zid, 0, said | NodeDebt::LINK_ENDED);
                 }
             }
             for peer in self.peers.iter_mut() {
@@ -3838,7 +3902,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     None
                 };
                 let returned = back.is_some();
-                let own = back.flatten();
+                let (own, said) = back.unwrap_or((None, 0));
                 let kept = own.and_then(|own| self.peers.get(own));
                 let gapped = kept.is_none_or(|row| row.ahead(baseline.sn_res, sent) != 1);
                 let stood = self.stood_before(now_ms);
@@ -3886,7 +3950,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     #[cfg(feature = "group-key-form")]
                     peer.list.begins(!missed, bands);
                     if !beside {
-                        peer.debt = NodeDebt::new(owes);
+                        peer.debt = NodeDebt::new(owes, said);
                     }
                 }
                 self.owes_join.next.has(NextAsk::RESUMED, own.is_some());
@@ -4095,24 +4159,26 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// Whether the node `zid`, about to be admitted, is a member let go of while it may have
     /// stood: one a row remembers, which remembers it no more, or, of those no row remembers any
     /// more ([`Self::forgotten`]), one in its place. At most one admission for each such loss. The
-    /// row it was let go of in, of one that `resumes` the life it had there, where that row is free.
+    /// row it was let go of in, of one that `resumes` the life it had there, where that row is free,
+    /// and what it said of itself ([`NodeDebt::said`]), which is not known of one no row remembers.
     fn takes_back(
         &mut self,
         zid: &SessionZid,
         resumes: impl Fn(&PeerSlot<W>) -> bool,
-    ) -> Option<Option<usize>> {
-        let mut back = None;
+    ) -> Option<(Option<usize>, u8)> {
+        let mut back: Option<(Option<usize>, u8)> = None;
         for (at, row) in self.peers.iter_mut().enumerate() {
             if row.stands() || row.rx.zid() != Some(zid) {
                 continue;
             }
             let own = (row.is_free() && resumes(row)).then_some(at);
-            back = Some(back.flatten().or(own));
+            let (before, said) = back.unwrap_or((None, 0));
+            back = Some((before.or(own), said | row.remembered_said()));
             row.rx.clear();
         }
         if back.is_none() && self.forgotten != 0 {
             self.forgotten = self.forgotten.saturating_sub(1);
-            back = Some(None);
+            back = Some((None, 0));
         }
         back
     }
@@ -4187,9 +4253,74 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Whether an ask of what the members declared is for their tokens too: a member returned that may
-    /// have taken back some of those its loss told gone, or is of another life.
+    /// have taken back some of those its loss told gone, or is of another life, and no node known of
+    /// the group may leave it for that ask ([`Self::token_ask`]).
     pub fn owes_tokens(&self) -> bool {
-        (self.peers.iter()).any(|peer| peer.debt.owed() && peer.debt.is_gapped())
+        let asks = self.token_ask();
+        (self.peers.iter()).any(|peer| self.asks_tokens_of(&peer.debt, asks))
+    }
+
+    /// Whether the tokens of the node of `debt` are to be asked for, `asks` being what
+    /// [`Self::token_ask`] says of the group.
+    fn asks_tokens_of(&self, debt: &NodeDebt, asks: TokenAsk) -> bool {
+        debt.owed()
+            && debt.is_gapped()
+            && match asks {
+                TokenAsk::Any => true,
+                TokenAsk::OfLeases => debt.said() & NodeDebt::LINK_ENDED == 0,
+                TokenAsk::Never => false,
+            }
+    }
+
+    /// Whose tokens the group may be asked for: every node of it hears the ask, whichever member it is
+    /// made for, those let go of that may stand there still too, and one of them may leave it for that
+    /// ([`NodeDebt::leaves`]). Where one is not known, of a member its lease let go of alone.
+    #[cold]
+    fn token_ask(&self) -> TokenAsk {
+        let mut unknown = self.forgotten != 0;
+        for peer in self.peers.iter().filter(|peer| peer.rx.zid().is_some()) {
+            let said = if peer.stands() {
+                self.debt_of(peer).said()
+            } else {
+                peer.remembered_said()
+            };
+            if NodeDebt::leaves(said) {
+                return TokenAsk::Never;
+            }
+            unknown |= NodeDebt::is_unknown(said);
+        }
+        if unknown {
+            TokenAsk::OfLeases
+        } else {
+            TokenAsk::Any
+        }
+    }
+
+    /// Whether the member at row `row` is known to hold a token. `false` for a row no member holds.
+    pub fn holds_tokens(&self, row: usize) -> bool {
+        self.debt_at(row)
+            .is_some_and(|debt| debt.said() & NodeDebt::HOLDS != 0)
+    }
+
+    /// The member at row `row` declared a token, or took one back: `holds` is whether one of its own
+    /// stands since.
+    pub fn note_tokens(&self, row: usize, holds: bool) {
+        if let Some(debt) = self.debt_at(row) {
+            debt.says(NodeDebt::HOLDS, holds);
+        }
+    }
+
+    /// The member at row `row` declared something by a key it `spelt`, or by a number, or gave a key
+    /// its number, which spells it.
+    pub fn note_named(&self, row: usize, spelt: bool) {
+        let named = if spelt {
+            NodeDebt::SPELT
+        } else {
+            NodeDebt::NUMBERED
+        };
+        if let Some(debt) = self.debt_at(row) {
+            debt.says(named, true);
+        }
     }
 
     /// Whether what the loss of the member at row `row` told gone may be over, as only an answer of its
@@ -4828,7 +4959,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             // terms changed, or another node took the address it left.
             let said = matches!(reason, MulticastPeerLostReason::Closed);
             if let Some(peer) = self.peers.get_mut(idx).filter(|_| !said) {
-                peer.rx.remember(zid, src);
+                peer.remember(zid, src, debt.said() & !NodeDebt::LINK_ENDED);
                 peer.stated = heard.map_or(peer.stated.wrapping_sub(1), |heard| {
                     sn::to_wire(heard) as u32
                 });
@@ -8014,8 +8145,9 @@ mod tests {
 
     /// The members a session held as its link was let go of are known as they are met by the
     /// group's next session, those of rows added past the fixed ones too, and a member that had
-    /// closed is not. The CONTROL is the first session's admissions. Turned red by a release that
-    /// remembers nobody (`MulticastDispatcher::session_duties`), or that forgets the rows it sheds.
+    /// closed is not: a grown row stays for the one it remembers, and goes with a release that finds it
+    /// remembering none. The CONTROL is the first session's admissions. Turned red by a release that
+    /// remembers nobody (`MulticastDispatcher::session_duties`), or that sheds a row that does.
     #[cfg(feature = "alloc")]
     #[test]
     fn the_members_of_a_released_link_return_in_the_next_session() {
@@ -8025,20 +8157,20 @@ mod tests {
             assert_eq!(d.ingest_join(zid, src, sn0(), 0), JoinOutcome::Admitted);
             d.returned_at(d.row_of(src).expect("the member stands"))
         };
-        let next_session = |d: &mut MulticastDispatcher<1, GrowingTable>| {
+        let next_session = |d: &mut MulticastDispatcher<1, GrowingTable>, rows| {
             assert_eq!(d.notify_link_lost(), RELEASE_LINK);
-            assert_eq!(d.peers.len(), 1, "CONTROL: the grown rows went");
+            assert_eq!(d.peers.len(), rows, "the rows that remember one");
             d.renew(config());
             assert_eq!(d.create(), OPEN_LINK);
             assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
         };
         assert!(!returned(&mut d, ZID_A, SRC_A), "CONTROL: met first");
         assert!(!returned(&mut d, ZID_B, SRC_B), "CONTROL: met first");
-        next_session(&mut d);
+        next_session(&mut d, 2);
         assert!(returned(&mut d, ZID_A, SRC_A), "of the fixed row");
         assert!(returned(&mut d, ZID_B, SRC_B), "of a grown row");
         assert!(d.close_by_src_with(SRC_B, |_| {}));
-        next_session(&mut d);
+        next_session(&mut d, 1);
         assert!(returned(&mut d, ZID_A, SRC_A), "again");
         assert!(!returned(&mut d, ZID_B, SRC_B), "it had said that it goes");
     }
@@ -8610,6 +8742,7 @@ mod tests {
                 d.ingest_join(ZID_A, SRC_A, at(first), 0),
                 JoinOutcome::Admitted
             );
+            d.note_tokens(0, true);
             for sent in 0..heard {
                 let head = frame_head(true, first + sent);
                 let judged = d.admit_member_head(SRC_A, head, 10).verdict();
@@ -8635,11 +8768,110 @@ mod tests {
         }
         let mut d = running_dispatcher::<2>(5_000);
         let _ = d.ingest_join(ZID_A, SRC_A, sn0(), 0);
+        d.note_tokens(0, true);
         assert_eq!(d.sweep(100_000), 1);
         let _ = d.ingest_join(ZID_A, SRC_A, sn0(), 100_000);
         assert!(!d.owes_tokens(), "CONTROL: nothing of it was lost");
         d.note_unread(0);
         assert!(d.owes_tokens(), "lost before it answered");
+    }
+
+    /// The group is asked for the tokens of a member it lost by what every node known of it was heard to
+    /// say, one let go of too: for none beside a node that names keys by numbers alone and holds no
+    /// token, whether it took its own back or began again since; for those of a member its lease let go
+    /// of alone beside a node that said nothing, or that no row remembers; and else for all. The
+    /// CONTROL is the ask with none beside. Turned red by a node read while it stands alone
+    /// (`MulticastDispatcher::token_ask`), by a loss that forgets what it said
+    /// (`PeerSlot::remember`, `MulticastDispatcher::takes_back`), by a life that is over whose token
+    /// is read for the next (`NodeDebt::began_again`), or by the ways of the loss read as one
+    /// (`NodeDebt::LINK_ENDED`).
+    #[test]
+    fn tokens_are_asked_for_where_no_node_known_may_leave_for_it() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Beside {
+            Nobody,
+            Holds,
+            Numbers,
+            TookItBack,
+            BeganAgain,
+            Spells,
+            SaysNothing,
+            Closed,
+            Forgotten,
+        }
+        let at = |next| JoinBaseline {
+            next_sn_reliable: next,
+            ..sn0()
+        };
+        for released in [true, false] {
+            for (beside, asks) in [
+                (Beside::Nobody, true),
+                (Beside::Holds, true),
+                (Beside::Numbers, false),
+                (Beside::TookItBack, false),
+                (Beside::BeganAgain, false),
+                (Beside::Spells, true),
+                (Beside::SaysNothing, !released),
+                (Beside::Closed, true),
+                (Beside::Forgotten, !released),
+            ] {
+                let case = alloc::format!("{beside:?}, by its link {released}");
+                let mut d = running_dispatcher::<2>(5_000);
+                let join = |d: &mut MulticastDispatcher<2>, zid, src, next, now_ms| {
+                    let _ = d.ingest_join(zid, src, at(next), now_ms);
+                    d.row_of(src).expect("it stands")
+                };
+                let row = join(&mut d, ZID_A, SRC_A, 5, 0);
+                d.note_tokens(row, true);
+                if beside != Beside::Nobody {
+                    let row = join(&mut d, ZID_B, SRC_B, 5, 0);
+                    if beside != Beside::SaysNothing {
+                        d.note_named(row, false);
+                    }
+                    match beside {
+                        Beside::Holds => d.note_tokens(row, true),
+                        Beside::TookItBack => {
+                            d.note_tokens(row, true);
+                            d.note_tokens(row, false);
+                        }
+                        Beside::BeganAgain => {
+                            d.note_tokens(row, true);
+                            let _ = join(&mut d, ZID_B, SRC_B, 2, 1);
+                            assert!(d.began_anew(), "CONTROL: {case}");
+                        }
+                        Beside::Spells => d.note_named(row, true),
+                        Beside::Closed => assert!(d.close_by_src_with(SRC_B, |_| {})),
+                        _ => {}
+                    }
+                }
+                if beside == Beside::Forgotten {
+                    assert_eq!(d.sweep(100_000), 2);
+                    for (zid, src) in [(ZID_C, SRC_C), (ZID_A, SRC_A)] {
+                        let row = join(&mut d, zid, src, 0, 100_000);
+                        d.note_tokens(row, true);
+                    }
+                }
+                let now_ms = 200_000;
+                if released {
+                    assert_eq!(d.notify_link_lost(), RELEASE_LINK);
+                    d.renew(MulticastConfig::new(5_000));
+                    assert_eq!(d.create(), OPEN_LINK);
+                    assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+                } else {
+                    assert!(d.sweep(now_ms) >= 1, "{case}");
+                }
+                let row = join(&mut d, ZID_A, SRC_A, 9, now_ms);
+                assert!(d.returned_at(row) && d.gapped_at(row), "CONTROL: {case}");
+                assert_eq!(d.owes_tokens(), asks, "{case}");
+                assert_eq!(d.takes_anothers(now_ms, false), !asks, "{case}");
+                if beside == Beside::Numbers {
+                    let row = join(&mut d, ZID_B, SRC_B, 5, now_ms);
+                    assert!(!d.owes_tokens(), "met again, {case}");
+                    d.note_tokens(row, true);
+                    assert!(d.owes_tokens(), "it said one, {case}");
+                }
+            }
+        }
     }
 
     /// What a life that is over said ends with that life's lease wherever the asks stand, begun again
@@ -8714,6 +8946,7 @@ mod tests {
         };
         let mut d = running_dispatcher::<2>(5_000);
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        d.note_tokens(0, true);
         assert_eq!(d.sweep(100_000), 1);
         assert_eq!(
             d.ingest_join(ZID_A, SRC_A, gapped, 100_000),

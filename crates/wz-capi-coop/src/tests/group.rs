@@ -6659,6 +6659,163 @@ mod alive {
         });
     }
 
+    /// An ask for the tokens that stand is heard by the whole group, and a node that holds none may
+    /// leave the group for it where it names keys by the numbers of a list it holds. So the tokens of
+    /// a member the session lost are asked for beside no such node, one it lost and has yet to meet
+    /// again too, whichever way it lost them: by the end of its own link, by the lease with something of
+    /// the member unheard since, or by the lease with the member begun again. Beside a node that
+    /// declared nothing it asks for them but by the end of its own link. It asks for none of a member
+    /// that sent nothing since, whose token is told there again with its JOIN. Where it asks, the token
+    /// is told there again by the answer. The CONTROLs are the token told alive and gone, and the ask for the rest of
+    /// what the members declared, made in each case. Turned red by an ask for tokens beside a node that
+    /// may leave (`MulticastDispatcher::token_ask`), or by a declaration read for none of what it shows
+    /// (`DirectSink::note_member`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_lost_members_tokens_are_asked_for_where_no_node_may_leave_for_it() {
+        use LivelinessSampleKind::{Delete, Put};
+        const MEMBER: u8 = 9;
+        const OTHER: u8 = 8;
+        /// The number of a key in a list, which no member declares.
+        const NUMBER: u16 = 40;
+        /// Past the lease of [`member_config`].
+        const PAST_LEASE_MS: u64 = 11_000;
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Lost {
+            WithTheLink,
+            PastALeaseAlone,
+            PastALeaseAndAGap,
+            PastALeaseAndAnew,
+        }
+        /// What the node beside the member said.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Other {
+            Absent,
+            Nothing,
+            HoldsByNumber,
+            Numbers,
+            TookItBack,
+            Spells,
+        }
+        let frame = |at: u8, said| encode_frame_with_declare(at.into(), fx::stamped(said), true);
+        let subscribes = |number, key| fx::declare(fx::decl_subscriber(6, number, key));
+        let holds =
+            |id, number, key| fx::declare_envelope_decl_token(fx::decl_token(id, number, key));
+        let turn_ms = 4 * crate::tests::group_stack::TURN_MS;
+        let cases = [
+            Lost::WithTheLink,
+            Lost::PastALeaseAlone,
+            Lost::PastALeaseAndAGap,
+            Lost::PastALeaseAndAnew,
+        ]
+        .into_iter()
+        .flat_map(|lost| {
+            [
+                Other::Absent,
+                Other::Nothing,
+                Other::HoldsByNumber,
+                Other::Numbers,
+                Other::TookItBack,
+                Other::Spells,
+            ]
+            .map(|other| (lost, other))
+        });
+        let cases: Vec<_> = cases.collect();
+        each_seed(|seed| {
+            for (lost, other) in cases.iter().copied() {
+                let case = format!("{lost:?}, beside {other:?}, seed {seed:#x}");
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let session = turns
+                    .open(&network, 1, member_config(1, GROUP))
+                    .expect("the member joins");
+                let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+                turns.until("the ask as the session joins", || {
+                    asks_of(&network, 1, true).len() == 1
+                });
+                hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+                hand_in(&network, 1, MEMBER, &frame(0, holds(4, 0, Some(SHARED))));
+                if other != Other::Absent {
+                    hand_in(&network, 1, OTHER, &beacon(OTHER));
+                }
+                let says = match other {
+                    Other::Absent | Other::Nothing => vec![],
+                    Other::HoldsByNumber => vec![holds(5, NUMBER, None)],
+                    Other::Numbers => vec![subscribes(NUMBER, None)],
+                    Other::TookItBack => vec![
+                        holds(5, NUMBER, None),
+                        fx::declare_envelope_undecl_token(fx::undecl_token(5)),
+                    ],
+                    Other::Spells => vec![subscribes(0, Some("demo/b"))],
+                };
+                let mut said = 0;
+                for declare in says {
+                    hand_in(&network, 1, OTHER, &frame(said, declare));
+                    said += 1;
+                }
+                turns.for_ms(BEAT_MS);
+                let of_shared = || {
+                    let told = taken(&heard).into_iter();
+                    let shared = told.filter(|(_, key)| key == SHARED);
+                    shared.map(|(kind, _)| kind).collect::<Vec<_>>()
+                };
+                assert_eq!(of_shared(), [Put], "CONTROL: {case}");
+                if lost == Lost::WithTheLink {
+                    let joins = network.joins_of(1);
+                    network.cut(1);
+                    turns.until("the session to join its group again", || {
+                        network.joins_of(1) > joins
+                    });
+                    turns.for_ms(turn_ms);
+                } else {
+                    turns.for_ms(PAST_LEASE_MS);
+                }
+                assert_eq!(of_shared(), [Delete], "CONTROL: {case}");
+                assert_eq!(token_asks_of(&network, 1), [], "CONTROL: {case}");
+                let asked = asks_of(&network, 1, true).len();
+
+                let asks = match other {
+                    _ if lost == Lost::PastALeaseAlone => false,
+                    Other::Absent | Other::HoldsByNumber | Other::Spells => true,
+                    Other::Nothing => lost != Lost::WithTheLink,
+                    Other::Numbers | Other::TookItBack => false,
+                };
+                let next = match lost {
+                    Lost::WithTheLink | Lost::PastALeaseAlone => 1,
+                    Lost::PastALeaseAndAGap => 2,
+                    Lost::PastALeaseAndAnew => 0,
+                };
+                hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
+                turns.for_ms(turn_ms);
+                let of_tokens = token_asks_of(&network, 1);
+                assert_eq!(!of_tokens.is_empty(), asks, "ahead of the other, {case}");
+                let told: &[_] = if lost == Lost::PastALeaseAlone {
+                    &[Put]
+                } else {
+                    &[]
+                };
+                assert_eq!(of_shared(), told, "with the JOIN, {case}");
+                // Both are heard on, and neither answers.
+                for _ in 0..6 {
+                    if other != Other::Absent {
+                        hand_in(&network, 1, OTHER, &beacon_at(OTHER, said));
+                    }
+                    turns.for_ms(BEAT_MS);
+                    hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
+                }
+                let rest = asks_of(&network, 1, true).len();
+                assert!(rest > asked, "CONTROL: asked for the rest, {case}");
+                let of_tokens = token_asks_of(&network, 1);
+                assert_eq!(!of_tokens.is_empty(), asks, "{case}");
+                if let Some(ask) = of_tokens.last() {
+                    answer(&network, MEMBER, *ask, next.into(), &[(4, SHARED)]);
+                    turns.for_ms(BEAT_MS);
+                    assert_eq!(of_shared(), [Put], "{case}");
+                }
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
     /// What a session asks its group leaves a member nothing to hold of it: every Interest is of what
     /// stands alone, whether the member ends its answer or answers none and is asked on and on, and so
     /// none is ended. A member that kept one for what is to come would say its declarations once more
