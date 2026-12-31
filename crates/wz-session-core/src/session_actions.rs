@@ -3247,9 +3247,9 @@ impl PutAsk {
 /// What the heads of a frame and of the two messages it holds
 /// ([`SessionLinkActions::frame_holds`]) take past their texts, at most: the frame's (its header, a 64-bit number and its QoS), and each message's (its
 /// header, the interest it answers and its QoS, its body's header, id, key id and length, and what
-/// a queryable or an interest says past them).
+/// a queryable or an interest says past them). Those of a group's ask for tokens take no more.
 #[cfg(wz_data_send)]
-const BESIDE_HEADS: usize = 128;
+pub(crate) const BESIDE_HEADS: usize = 128;
 
 /// How a send of the caller's own on a session asks its link for room
 /// ([`SessionLinkActions::set_room_ask`]): every send that names no way of its own, the typed
@@ -6464,6 +6464,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 },
                 count,
                 told: crate::transport_tx::LossAnswer::Untold,
+                #[cfg(feature = "routing-namespace")]
+                under_namespace: false,
                 body: crate::tx_buf::WireWriter::new(&crate::tx_buf::kept_body(&body)),
             },
         );
@@ -16542,10 +16544,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// together.
     #[cfg(wz_data_send)]
     pub fn frame_holds(&self, text: usize) -> bool {
+        self.frame_room().is_some_and(|room| text <= room)
+    }
+
+    /// The bytes of texts one reliable frame of the link holds beside the heads of the messages that
+    /// carry them: two messages', or those of a group's ask for tokens
+    /// (`crate::group_ask::TokenAsk`). `None` where it holds no such heads.
+    #[cfg(wz_data_send)]
+    pub fn frame_room(&self) -> Option<usize> {
         let class = crate::transport_tx::FrameClass::Reliable;
         let (budget, _) = self.link.tx.limits.frame(class);
-        text.checked_add(BESIDE_HEADS)
-            .is_some_and(|both| both <= budget)
+        budget.checked_sub(BESIDE_HEADS)
     }
 
     /// See [`Self::dispatch_push`]. The OAM-LINKSTATE TX path (c3d

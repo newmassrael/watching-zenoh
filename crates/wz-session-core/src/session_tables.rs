@@ -5202,21 +5202,30 @@ trait KeyIdRule<F: RowCallbacks, P: Storage> {
 /// of the dictionary the dictionary's own id for it, which names that key in this session's space
 /// too, and any other key none of the dictionary's. So an id alone says whether a declaration was of
 /// a key of the dictionary, which is what a link of the `shared` form sends no retraction by
-/// (`LinkKeys::withholds_retraction`).
+/// (`LinkKeys::withholds_retraction`). In a build of groups none takes the number the session asks its
+/// groups for tokens by (`SessionTables::group_ask_number`), which each ask declares and takes back.
 struct OwnIds;
 
 impl<F: RowCallbacks, P: Storage> KeyIdRule<F, P> for OwnIds {
-    #[cfg(feature = "shared-key-ids")]
     fn next_from(&self, tables: &SessionTables<F, P>, from: ExprId) -> Option<ExprId> {
-        match tables.shared_key_ids() {
-            Some(ids) => ids.next_free_id(from),
-            None => Some(from),
+        #[cfg(feature = "shared-key-ids")]
+        let next = match tables.shared_key_ids() {
+            Some(ids) => ids.next_free_id(from)?,
+            None => from,
+        };
+        #[cfg(not(feature = "shared-key-ids"))]
+        let next = from;
+        // Every number past that one is of a list.
+        #[cfg(feature = "session-multicast")]
+        if tables
+            .group_ask_number()
+            .is_some_and(|asks| next >= asks.get())
+        {
+            return None;
         }
-    }
-
-    #[cfg(not(feature = "shared-key-ids"))]
-    fn next_from(&self, _tables: &SessionTables<F, P>, from: ExprId) -> Option<ExprId> {
-        Some(from)
+        #[cfg(not(any(feature = "shared-key-ids", feature = "session-multicast")))]
+        let _ = tables;
+        Some(next)
     }
 
     #[cfg(feature = "shared-key-ids")]
@@ -6272,6 +6281,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "shared-key-ids")]
     pub fn shared_key_ids(&self) -> Option<&crate::shared_key_ids::KeyIds> {
         self.shared_key_ids.as_ref()
+    }
+
+    /// The number the session asks its groups for tokens by ([`crate::group_ask::ask_number`]), which no
+    /// key it declares takes.
+    #[cfg(feature = "session-multicast")]
+    pub fn group_ask_number(&self) -> Option<core::num::NonZero<ExprId>> {
+        #[cfg(feature = "shared-key-ids")]
+        let reserves = |id| self.shared_key_ids().is_some_and(|ids| ids.reserves(id));
+        #[cfg(not(feature = "shared-key-ids"))]
+        let reserves = |_| false;
+        crate::group_ask::ask_number(reserves)
     }
 
     /// Hold whether every peer that stands holds the shared key ids as well, so a declaration of a
@@ -9882,6 +9902,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Take, for the snapshot `handle` names, only the tokens on a key `key` meets: one asked of a group
+    /// on a wider key than its own (`crate::group_ask::widened`). Whether it stood to be narrowed, and
+    /// there was room for the key.
+    #[cfg(all(feature = "liveliness-get", feature = "session-multicast"))]
+    #[cold]
+    pub fn admit_answers_only_on(&mut self, handle: PendingGetHandle, key: &str) -> bool {
+        let Ok(kept) = KeyMaker::key(&self.keys, key) else {
+            return false;
+        };
+        match self.kept_pending_get_mut(handle) {
+            Some(row) if row.fate() == GetFate::Standing => {
+                row.gate = Some(kept);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The session's own tokens answer the snapshot `handle` names beside its peers', as they do not
     /// one addressed to another node, and are to be handed from the row `from` of the table of
     /// entities on: from the first as the snapshot is asked, from past the last one handed at each
@@ -9892,6 +9930,46 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if let Some(row) = self.kept_pending_get_mut(handle) {
             row.hand_own_tokens_from(from);
         }
+    }
+
+    /// Leave the session's own tokens still ahead of the snapshot `handle` names to whoever ends the
+    /// call of it that runs ([`Self::next_own_tokens_left`]), with the leg they are owed on: for its
+    /// issue, which found no place for the next to wait in. Whether they were: not where the row
+    /// keeps no key to read them on. The caller holds the tables since that place was refused, so the
+    /// call it was refused for has not ended meanwhile.
+    #[cfg(feature = "liveliness-get")]
+    pub fn leave_own_tokens(&mut self, handle: PendingGetHandle) -> bool {
+        let row = self.kept_pending_get(handle);
+        row.filter(|row| row.gate().is_some())
+            .map(GetRow::leave_own_tokens)
+            .is_some()
+    }
+
+    /// A snapshot whose issue left some of the session's own tokens to be handed
+    /// ([`Self::leave_own_tokens`]) and no call of which runs, with the id it is asked under. Asked by
+    /// the maker of a call whose end answers
+    /// [`Finish::Again`](crate::row_callback::Finish::Again), once no reply waits ([`Self::take_waiting`]).
+    #[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
+    #[cold]
+    pub fn next_own_tokens_left(&self) -> Option<(crate::wire_id::InterestId, PendingGetHandle)> {
+        let mut cursor = 0;
+        while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
+            if row.own_tokens_left() && row.fate() == GetFate::Standing && !row.callback.running() {
+                return Some((row.interest(), handle));
+            }
+        }
+        None
+    }
+
+    /// Every one of the session's own tokens was handed to the snapshot `handle` names. Where its issue
+    /// left some, the leg at place `at` they were owed on ends with them: what is left of the get
+    /// then ([`Self::answer_leg`]). Else `None`, that leg being the issue's to give back.
+    #[cfg(feature = "liveliness-get")]
+    pub fn own_tokens_over(&mut self, handle: PendingGetHandle, at: usize) -> Option<LegEnded> {
+        self.answer_by_own_tokens(handle, None);
+        self.kept_pending_get(handle)
+            .filter(|row| row.had_own_tokens_left())?;
+        self.answer_leg(handle, at)
     }
 
     /// A Final of the get `handle` names came from the face at place `at`: one of its legs ends

@@ -3406,6 +3406,10 @@ pub mod multicast_dispatch;
 #[cfg(feature = "session-multicast")]
 mod member_life;
 
+// What a session asks its group, written by one writer, and the number it asks for tokens by.
+#[cfg(feature = "session-multicast")]
+pub mod group_ask;
+
 // The proof a reach of a group's member table asks for: that the lock the table is read and
 // changed under is held.
 #[cfg(feature = "session-multicast")]

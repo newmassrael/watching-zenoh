@@ -149,6 +149,14 @@ pub trait PlaceWire {
     /// group's) says no, and the place records no loss for it, which no one would read.
     const TELLS_LOSS: bool = true;
 
+    /// Whether a batch the link let go for want of room ([`PlaceOffer::NoRoom`]), none of whose
+    /// messages is its sender's, is lost as one the link failed: a unicast session's, whose messages
+    /// were answered as sent, so no one offers them again. A group's holder counts what its place
+    /// gave up and owes it anew, which is the provided answer.
+    fn loses_let_go(&self) -> bool {
+        false
+    }
+
     /// Whether a frame's ask for its room may wait ([`Self::frame_room`]): a link that answers at
     /// once is asked with no deadline made for the frame.
     #[cfg(wz_data_send)]
@@ -659,6 +667,12 @@ pub enum Rides {
     /// ([`LostMessages::all`]).
     #[cfg(feature = "link-loss-count")]
     Pair = 2 << 1,
+    /// A body that lays out three: a group's ask for the tokens on a key (`group_ask::TokenAsk`).
+    #[cfg(feature = "link-loss-count")]
+    Three = 3 << 1,
+    /// One of four: that ask with the one for tokens said again beside it.
+    #[cfg(feature = "link-loss-count")]
+    Four = 4 << 1,
 }
 
 impl Rides {
@@ -1664,7 +1678,7 @@ impl PlaceState {
             let _ = self.offer_held(io);
             return;
         }
-        let _ = self.send_batch(io, wait_us, 0);
+        let _ = self.send_answered(io, wait_us);
     }
 
     /// [`SendPlace::offer_held`].
@@ -1683,6 +1697,7 @@ impl PlaceState {
             PlaceOffer::Full => true,
             offered => {
                 self.settle(io, offered, 0);
+                let _ = self.answered_given_up(io, offered.let_go_for_room());
                 self.pay_stop(io);
                 self.held()
             }
@@ -1843,6 +1858,33 @@ impl PlaceState {
         #[cfg(not(all(wz_place_loss, wz_data_send)))]
         let _ = own;
         self.settle(io, offered, if given_up { 0 } else { own });
+        given_up
+    }
+
+    /// [`Self::send_batch`] of a batch whose messages were answered as sent, none of them its
+    /// sender's: whether it was given up, as `Self::answered_given_up` reads it.
+    fn send_answered<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W, S>,
+        wait_us: u64,
+    ) -> bool {
+        let given_up = self.send_batch(io, wait_us, 0);
+        self.answered_given_up(io, given_up)
+    }
+
+    /// Whether a batch whose messages were answered as sent was given up (`given_up`), which is that
+    /// answer: its sender could offer again a message of its own alone, so where its wire says so
+    /// (`PlaceWire::loses_let_go`) the batch is lost as one the link failed is, and the push or the
+    /// flush that sent it tells the loss.
+    #[inline(always)]
+    fn answered_given_up<L, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
+        &mut self,
+        io: &IoOf<'_, L, W, S>,
+        given_up: bool,
+    ) -> bool {
+        if ROOM_LET_GO && given_up && io.wire.loses_let_go() {
+            self.lose(io);
+        }
         given_up
     }
 
@@ -2124,17 +2166,17 @@ impl PlaceState {
         }
         #[cfg(feature = "transport-compression")]
         if self.limits.compresses {
-            return self.send_batch(io, wait_us, 0);
+            return self.send_answered(io, wait_us);
         }
         let lane = self.lane();
         let offered = io
             .lend
             .offer_parked(io.wire, self.len, lane.priority, lane.reliable);
         if offered == PlaceOffer::Full {
-            return self.send_batch(io, wait_us, 0);
+            return self.send_answered(io, wait_us);
         }
         self.settle(io, offered, 0);
-        offered.let_go_for_room()
+        self.answered_given_up(io, offered.let_go_for_room())
     }
 
     /// The one body of the pushes: `message` written as `ride` says, within `deadline`. `KEEPS` is
@@ -2213,7 +2255,7 @@ impl PlaceState {
                 Some(given_up) => given_up,
                 #[cfg(any(wz_link_parks, test))]
                 None if ride.in_window => self.park_batch(io, wait_us),
-                None => self.send_batch(io, wait_us, 0),
+                None => self.send_answered(io, wait_us),
             };
             #[cfg(wz_bands_share_ring)]
             if ride.in_window {
@@ -3412,6 +3454,10 @@ mod tests {
         tells_room: Cell<bool>,
         waits: Cell<usize>,
         fail: Cell<bool>,
+        /// Whether it lets each datagram go for want of room, as a host's socket does.
+        lets_go: Cell<bool>,
+        /// What it answers of a batch let go so whose messages were answered as sent.
+        loses_let_go: Cell<bool>,
         closed: Cell<bool>,
         ended: Cell<bool>,
         given_up: Cell<usize>,
@@ -3456,6 +3502,10 @@ mod tests {
     }
 
     impl PlaceWire for Socket {
+        fn loses_let_go(&self) -> bool {
+            self.loses_let_go.get()
+        }
+
         fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer {
             self.lanes.borrow_mut().push((priority, reliable));
             if self.closed.get() {
@@ -3464,6 +3514,9 @@ mod tests {
             let at = self.lanes.borrow().len() - 1;
             if self.fail.get() || self.fail_offers.borrow().contains(&at) {
                 return PlaceOffer::Failed;
+            }
+            if self.lets_go.get() {
+                return PlaceOffer::NoRoom;
             }
             if self.room.get() == 0 {
                 return PlaceOffer::Full;
@@ -4158,6 +4211,50 @@ mod tests {
                 assert_eq!((socket.waits.get(), socket.given_up.get()), both);
             }
             assert!(socket.seen().is_empty());
+        }
+    }
+
+    /// A batch let go for want of room whose messages were answered as sent is lost to the flush, and
+    /// to the push behind it, which sent it, where its wire says no one offers them again; a message
+    /// the push itself wrote is congested all the same, its sender's to offer again. CONTROL: a wire
+    /// whose holder counts what the place gave up is told no loss, the push behind it congested.
+    /// Turned red by a batch answered as sent that is given up as its sender's own
+    /// (`PlaceState::answered_given_up`).
+    #[cfg(all(wz_room_let_go, feature = "transport-batching"))]
+    #[test]
+    fn a_batch_answered_as_sent_and_let_go_for_room_is_lost_where_no_one_offers_it_again() {
+        for loses in [false, true] {
+            let socket = Socket::with_room(8);
+            socket.loses_let_go.set(loses);
+            let behind = if loses {
+                PushOutcome::Lost
+            } else {
+                PushOutcome::Congested
+            };
+            for flushed in [true, false] {
+                let mut place = place(16, false);
+                place.batch_start();
+                socket.lets_go.set(false);
+                assert_eq!(
+                    push(&mut place, &socket, message(true, false), b"told"),
+                    PushOutcome::Pushed,
+                    "CONTROL: it waits in the window"
+                );
+                socket.lets_go.set(true);
+                if flushed {
+                    assert_eq!(place.flush(&socket, 0), loses);
+                } else {
+                    let past = push(&mut place, &socket, message(true, false), b"past the batch");
+                    assert_eq!(past, behind);
+                }
+            }
+            let mut place = place(64, false);
+            assert_eq!(
+                push(&mut place, &socket, message(true, false), b"own"),
+                PushOutcome::Congested
+            );
+            assert_eq!(socket.given_up.get(), 3, "one datagram each time");
+            assert!(socket.seen().is_empty(), "CONTROL: none left");
         }
     }
 
@@ -8007,8 +8104,8 @@ mod tests {
         assert_eq!(socket.lost.get(), 3, "and none is counted again");
     }
 
-    /// A held reply is one message, and the only one its link's read holds; a pair is two and none
-    /// of a hold. Turned red by a ride read as another (`Rides::is_held`, `Rides::messages`).
+    /// A held reply is one message, and the only one its link's read holds; a pair is two, a
+    /// group's ask for tokens three or four, and none of those of a hold. Turned red by a ride read as another (`Rides::is_held`, `Rides::messages`).
     #[test]
     fn a_ride_says_how_many_messages_it_lays_out_and_whether_it_is_held() {
         assert_eq!(Rides::Alone.messages(), 1);
@@ -8020,9 +8117,11 @@ mod tests {
         }
         #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
         {
-            assert_eq!(Rides::Pair.messages(), 2);
-            #[cfg(feature = "transport-batching")]
-            assert!(!Rides::Pair.is_held());
+            for (rides, messages) in [(Rides::Pair, 2), (Rides::Three, 3), (Rides::Four, 4)] {
+                assert_eq!(rides.messages(), messages);
+                #[cfg(feature = "transport-batching")]
+                assert!(!rides.is_held());
+            }
         }
     }
 

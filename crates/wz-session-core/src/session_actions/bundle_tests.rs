@@ -18606,6 +18606,33 @@ mod room_ask {
         assert!(link.sent().is_empty());
     }
 
+    /// A burst whose frame its link let go for want of room lost what it held: the sends that joined
+    /// it were answered as sent, so no one offers them again, and the burst's end says so to the
+    /// owner that opened it. CONTROL: a burst its link took. Turned red by a frame of messages told as
+    /// sent that is given up as one its sender offers again (`PlaceState::loses_told`).
+    #[cfg(all(wz_unicast_lets_go, feature = "transport-batching"))]
+    #[test]
+    fn a_burst_its_link_let_go_for_room_is_told_lost_to_who_opened_it() {
+        use crate::response_sink::ResponseSink;
+        for lets_go in [false, true] {
+            let link = RoomLink::new(true);
+            let actions = session(&link);
+            assert!(actions.begin_burst(), "CONTROL: this call opened it");
+            for _ in 0..2 {
+                assert_eq!(put(&actions, 8), Some(Ok(())), "joined the burst's frame");
+            }
+            link.untaken.store(lets_go, Ordering::SeqCst);
+            assert_eq!(actions.close_burst(true), lets_go);
+            assert_eq!(
+                link.let_go.load(Ordering::SeqCst),
+                usize::from(lets_go),
+                "CONTROL: one frame"
+            );
+            assert_eq!(link.sent().len(), usize::from(!lets_go));
+            assert!(actions.session_send_available(), "the link takes sends");
+        }
+    }
+
     /// On a session whose owner spent the put's wait, a put its link has no room for asks with no
     /// wait and is the congestion drop a put that waited is: answered `Ok`, nothing left. The
     /// CONTROL is the same put on a session that waits, which asks with its whole wait and ends

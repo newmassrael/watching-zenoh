@@ -19,8 +19,10 @@
 //! - A peer that says none and names a key by a number it was not heard to declare holds the list,
 //!   where all it had said before was heard: a peer that holds none declares each number ahead of
 //!   its first use, on the same channel. A link that loses nothing hears all of it.
-//! - A member that says none and declares a number of its own, or an entity on a key of the list in
-//!   full, does not hold it, as long as it lives. The peer of a link does not where the number it
+//! - A member that says none and declares a number of the list, a key of it under a number of its own,
+//!   or an entity on one in full, does not hold it, as long as it lives. A key outside the list it
+//!   declares under a number outside it shows nothing: a node that holds the list names such a key so
+//!   too, and asks its group for tokens by one (`crate::group_ask`). The peer of a link does not where the number it
 //!   declares is of another key in the list, or the link may have lost a declaration ahead of an
 //!   entity it declares in full: a peer of a link that loses nothing is told each entry, and may well
 //!   say the same of a key it numbers as the list does.
@@ -76,27 +78,26 @@ impl Said {
 pub enum Evidence {
     /// It named a key by a number of the list.
     Numbered,
-    /// It declared a number of its own, or an entity on a key of the list in full.
+    /// It declared a number of the list, or a key of it under another, or an entity on one in full.
     Declared,
 }
 
 impl Evidence {
     /// What the message `facts` were read off shows of the list `ids`, `None` for one that shows
-    /// nothing.
+    /// nothing. `numbered` is the number it declares a key under or takes one back of, and that key
+    /// where it declares it whole (`LentDeclare::numbered_text`).
     #[cfg(all(feature = "group-key-form", feature = "alloc"))]
     pub fn of(
         facts: &crate::judged::JudgedFacts<'_>,
+        numbered: Option<(crate::wire_id::ExprId, Option<&str>)>,
         ids: &crate::shared_key_ids::KeyIds,
     ) -> Option<Self> {
-        use crate::judged::{DeclareArm, JudgedKey, JudgedKind};
-        let kind = facts.kind();
-        if let JudgedKind::Declare {
-            arm: DeclareArm::Keyexpr,
-            ..
-        } = kind
-        {
-            return Some(Self::Declared);
+        use crate::judged::{JudgedKey, JudgedKind};
+        if let Some((number, key)) = numbered {
+            let listed = ids.reserves(number) || key.is_some_and(|key| ids.names_entry(key));
+            return listed.then_some(Self::Declared);
         }
+        let kind = facts.kind();
         let declares = matches!(
             kind,
             JudgedKind::Declare {
@@ -625,8 +626,8 @@ mod tests {
     }
 
     /// What a member's messages show, by the message: a number of the list, on any message that names a
-    /// key, with what follows it or without; a declaration of a key, and one of an entity on an entry
-    /// in full; and nothing for the rest. Turned red by a number of the reader's own space, or one the
+    /// key, with what follows it or without; a declaration of an entity on an entry in full; and
+    /// nothing for the rest. Turned red by a number of the reader's own space, or one the
     /// list does not give, taken for the list's, or by an ask or a put in full held against a member.
     #[cfg(all(feature = "alloc", feature = "codec-push", wz_egress_gate))]
     #[test]
@@ -666,11 +667,40 @@ mod tests {
             (declares(DeclareArm::Token, false), full, declared),
             (subscriber, key(0, Some("lab/other"), false), None),
             (declares(DeclareArm::Token, true), full, None),
-            (declares(DeclareArm::Keyexpr, false), None, declared),
             (declares(DeclareArm::Final, false), None, None),
         ] {
             let facts = JudgedFacts::of_sent(kind, key, true);
-            assert_eq!(Evidence::of(&facts, &ids), shows, "{kind:?} {key:?}");
+            assert_eq!(Evidence::of(&facts, None, &ids), shows, "{kind:?} {key:?}");
+        }
+    }
+
+    /// The declaration of a key shows that its member lacks the list by a number of the list, or by a
+    /// key of it under any other, and so does the retraction of such a number; a key outside the list
+    /// under a number outside it shows nothing, as an ask for tokens declares one. Turned red by that
+    /// ask held against a member that holds the list (`Evidence::of`).
+    #[cfg(all(feature = "alloc", feature = "codec-push", wz_egress_gate))]
+    #[test]
+    fn a_declared_key_shows_the_list_by_its_number_and_its_text() {
+        use crate::judged::{DeclareArm, JudgedFacts, JudgedKind};
+        use crate::shared_key_ids::KeyIds;
+        let ids = KeyIds::new([(5, "lab/listed")]).expect("a valid list");
+        let declared = Some(Evidence::Declared);
+        for (number, key, shows) in [
+            (5, Some("lab/other"), declared),
+            (5, Some("lab/listed"), declared),
+            (6, Some("lab/listed"), declared),
+            (5, None, declared),
+            (6, Some("lab/other"), None),
+            (6, None, None),
+            (crate::wire_id::ExprId::MAX, Some("**"), None),
+        ] {
+            for undeclare in [false, true] {
+                let arm = DeclareArm::Keyexpr;
+                let facts =
+                    JudgedFacts::of_sent(JudgedKind::Declare { arm, undeclare }, None, true);
+                let shown = Evidence::of(&facts, Some((number, key)), &ids);
+                assert_eq!(shown, shows, "{number} {key:?}");
+            }
         }
     }
 }

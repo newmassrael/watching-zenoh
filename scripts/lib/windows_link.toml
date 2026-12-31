@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The files that can break the link of the pico library's DLL for Windows and break no build of this host: a landing that
+# moves one waits for that link, for each width, on a Linux host (`WINDOWS_LINK`, scripts/lib/land_compiles.py). A break
+# from any other file is read by Layer C1pd after the landing.
+#
+# A pattern is of a path from the root, and its `*` takes in what is below a directory. The tests, benches and examples of a
+# package are none of them. Each pattern has a file of the tree.
+
+[files]
+# The C the library links, which calls what the runtime below must define.
+c = ["crates/wz-tls-mbedtls/build.rs", "crates/wz-tls-mbedtls/config/*", "crates/wz-tls-mbedtls/csrc/*",
+     "vendor/mbedtls", "vendor/tf-psa-crypto"]
+# What stands in the DLL for Visual Studio's C runtime, and what the DLL is laid out by.
+runtime = ["crates/wz-cdylib-build/*", "crates/wz-cdylib-runtime/*", "crates/wz-msvc-runtime/*"]
+# The library, and what its release is built with.
+library = ["configs/profiles/host-peer-ext-admin*", "crates/.cargo/capi-*.toml", "crates/wz-capi-pico-lib/*",
+           "rust-toolchain.toml"]
+# The sources that call the system. No build of this host compiles them.
+system = ["crates/*msvc*.rs", "crates/*windows*.rs"]
