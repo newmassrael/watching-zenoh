@@ -33,7 +33,7 @@ mod body;
 #[path = "../../wz-capi-pico/src/transfer_endpoint/binding.rs"]
 mod binding;
 
-use body::*;
+pub(crate) use body::*;
 
 /// The codes of this ABI the body answers with.
 mod codes {

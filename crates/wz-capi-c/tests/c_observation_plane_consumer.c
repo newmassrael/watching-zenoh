@@ -197,6 +197,15 @@ static void check_supervision(void) {
     CHECK(hook_calls == 1, "the hook ran %d times for one expiry", hook_calls);
     CHECK(hook_checkpoint == 0, "and was told checkpoint %u", (unsigned)hook_checkpoint);
     CHECK(!wz_capi_c_supervision_healthy(), "an expired checkpoint is not healthy");
+    uint64_t cursor = 0;
+    uint64_t checkpoint = 255;
+    wz_capi_c_event_t event = {.struct_size = sizeof event};
+    for (int i = 0; i < 4096 && event.source != WZ_CAPI_C_EVENT_SOURCE_SUPERVISION_EXPIRED; i++) {
+        CHECK(wz_capi_c_event_read(&cursor, &event, &checkpoint, 1) == Z_OK, "the log is read");
+    }
+    CHECK(event.source == WZ_CAPI_C_EVENT_SOURCE_SUPERVISION_EXPIRED &&
+              event.level == WZ_CAPI_C_EVENT_LEVEL_LIBRARY && checkpoint == 0,
+          "the expiry is in the log under the header's number");
     CHECK(wz_capi_c_supervision_stop(0) == Z_OK, "the program stops it");
     CHECK(wz_capi_c_supervision_set_hook(NULL, NULL) == Z_OK, "the hook is cleared");
 }

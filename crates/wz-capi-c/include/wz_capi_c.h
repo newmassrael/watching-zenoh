@@ -1354,8 +1354,10 @@ typedef uint8_t wz_capi_c_event_kind_t;
 typedef uint16_t wz_capi_c_event_source_t;
 #define WZ_CAPI_C_EVENT_LEVEL_LIBRARY ((uint8_t)255)
 #define WZ_CAPI_C_EVENT_SOURCE_LIBRARY ((wz_capi_c_event_source_t)0xFF00)
-/* A supervised checkpoint missed its deadline; one integer, its number. */
-#define WZ_CAPI_C_EVENT_SOURCE_SUPERVISION_EXPIRED ((wz_capi_c_event_source_t)0xFF01)
+/* A supervised checkpoint missed its deadline; one integer, its number.
+ * 0xFF01, which is the number of another event, until revision
+ * @abi-revision(supervision-expired-source-c). */
+#define WZ_CAPI_C_EVENT_SOURCE_SUPERVISION_EXPIRED ((wz_capi_c_event_source_t)0xFF00)
 
 /* One event: 32 bytes on every target. */
 typedef struct wz_capi_c_event_t {

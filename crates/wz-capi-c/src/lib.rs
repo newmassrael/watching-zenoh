@@ -129,6 +129,8 @@ mod refused_moves;
 #[cfg(test)]
 mod heap_refusal_tests;
 
+#[cfg(test)]
+mod header_constants_tests;
 // WHERE each footprint in `abi` comes from, as data rather than as a comment.
 // Separate module because the two answer different questions and rot at
 // different rates: `abi` is the layout, this is its provenance, and only the
