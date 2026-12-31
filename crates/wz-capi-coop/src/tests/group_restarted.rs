@@ -464,35 +464,6 @@ fn a_life_whose_answer_lost_its_end_is_over_by_its_lease() {
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }
 
-/// A node that starts again in place within its lease, and whose answer comes but for its end: what
-/// its old life said is told gone as that life's lease ends at the latest, whatever of the asks and
-/// answers is out by then, whenever in the lease it starts again. Turned red by a time to answer
-/// counted in beats of the asks (`NodeDebt::former_ends`).
-#[test]
-fn a_life_whose_answer_lost_its_end_is_over_by_its_lease() {
-    let mut wrong = Vec::new();
-    for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
-        // The last is 10 ms ahead of the lease's end.
-        let parts = (0..20).map(|part| 7 + part * lease_ms / 20);
-        for past_ms in parts.chain([lease_ms - 10]) {
-            for id in [None, Some(2)] {
-                let run = Run {
-                    lease_ms,
-                    new_at: OLD_AT,
-                    comes: Comes::TwoDatagrams,
-                    past_ms,
-                    stated: 1,
-                    id,
-                    asked: Asked::LosesEnd,
-                    steps: 1,
-                };
-                judges(&mut wrong, lease_ms + GONE_MS, run);
-            }
-        }
-    }
-    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
-}
-
 /// A node that answers no Interest and goes on where it stands, one JOIN of which came behind the
 /// frame sent after it, and so states what the JOIN before it did: what it declared stands, however
 /// many leases pass. The CONTROLs are the same node begun again, whose JOIN states less than the one
@@ -1120,8 +1091,7 @@ fn what_a_node_holds_is_asked_for_until_it_answers() {
                 let gone = of(Delete, OLD);
                 let soon = |at: &[u64]| matches!(at, [at] if *at <= answered);
                 let right = match met {
-                    Met::First if deaf == Deaf::For(0) => soon(&old) && gone.is_empty(),
-                    Met::First => told.is_empty(),
+                    Met::First => soon(&old) && gone.is_empty(),
                     Met::Lost => old.is_empty() && gone.is_empty() && soon(&new),
                     Met::Alike => old.len() == 1 && soon(&gone) && soon(&new) && old[0] <= gone[0],
                     Met::Restarts => old.is_empty() && gone.len() == 1 && soon(&new),

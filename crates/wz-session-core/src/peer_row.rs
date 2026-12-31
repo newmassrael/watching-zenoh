@@ -229,16 +229,6 @@ impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
         self.zid.is_some() && (1..=u32::MAX >> 1).contains(&left_ms)
     }
 
-    /// When the lease of the peer the row remembers ran out, as [`Self::remember`] was told.
-    pub fn remembered_until_ms(&self) -> u64 {
-        self.lease_ms.load(Ordering::Relaxed)
-    }
-
-    /// The millisecond the peer the row holds was last heard in.
-    pub fn heard_at_ms(&self) -> u64 {
-        self.heard_ms.load(Ordering::Relaxed)
-    }
-
     /// The peer's zenoh id, `None` while the row holds no peer and remembers none.
     pub fn zid(&self) -> Option<&SessionZid> {
         self.zid.as_ref()

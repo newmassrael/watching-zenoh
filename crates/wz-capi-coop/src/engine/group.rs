@@ -3741,18 +3741,14 @@ impl<
         interest_id: u64,
         ask: wz_session_core::interest_build::InterestAsk,
     ) -> bool {
-        interest_exact(
-            interest_id,
-            ask.kinds,
-            /*current=*/ ask.current,
-            /*future=*/ ask.future,
-            None,
+        interest_exact(interest_id, ask.kinds, ask.current, ask.future, None).map_or(
+            true,
+            |interest| {
+                found_room(multicast_tx_interest(&interest, |message| {
+                    push.push(message, RoomAsk::Tries)
+                }))
+            },
         )
-        .map_or(true, |interest| {
-            found_room(multicast_tx_interest(&interest, |message| {
-                push.push(message, RoomAsk::Tries)
-            }))
-        })
     }
 }
 
@@ -6822,33 +6818,6 @@ impl<
                 return;
             }
             table.note_unread(row);
-        }
-    }
-
-    /// Whether the member tagged `sender` is known to hold a token
-    /// (`MulticastDispatcher::holds_tokens`). Under the session's lock.
-    #[cfg(feature = "liveliness")]
-    pub(super) fn holds_tokens(&self, sender: u64) -> bool {
-        member_row(sender)
-            .zip(self.member_table())
-            .is_some_and(|(row, table)| table.holds_tokens(row))
-    }
-
-    /// The member tagged `sender` declared something by a key it `spelt`, or by a number
-    /// (`MulticastDispatcher::note_named`). Under the session's lock.
-    #[cfg(feature = "liveliness")]
-    pub(super) fn note_named(&self, sender: u64, spelt: bool) {
-        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
-            table.note_named(row, spelt);
-        }
-    }
-
-    /// The member tagged `sender` declared a token, or took one back, and `holds` one since or none
-    /// (`MulticastDispatcher::note_tokens`). Under the session's lock.
-    #[cfg(feature = "liveliness")]
-    pub(super) fn note_tokens(&self, sender: u64, holds: bool) {
-        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
-            table.note_tokens(row, holds);
         }
     }
 

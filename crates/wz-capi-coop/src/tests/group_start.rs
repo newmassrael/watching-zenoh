@@ -2362,11 +2362,10 @@ fn a_member_that_comes_back_under_another_id_is_another_member() {
     });
 }
 
-/// A key that several members say is told gone as the last of them says it no more: a member that died and came back at once under the id it
+/// A key that several members say is told gone as the last of them says it no more: a member whose
+/// word that it takes its token back was lost, or that died and came back at once under the id it
 /// had, from the port it had or another, whose tokens got the ids they had or others, or that says
-/// the key no more, leaves the key alive where another member says it, and is told nothing of. One
-/// whose word that it takes its token back was lost holds it till it goes, as in the session's first
-/// release: it is asked for no token. The
+/// the key no more, leaves the key alive where another member says it, and is told nothing of. The
 /// CONTROLs are the same with no other member: the token its member says no more is told gone, once, and one said again stands; and the key told gone at last, as every member closes. Turned red by a
 /// token its node did not say again told gone whoever else says its key
 /// (`DirectSink::let_go_unsaid`), or by a member that began again at its address asked for nothing
@@ -2457,8 +2456,6 @@ fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
             let says = matches!(how, How::Restart { says: true, .. });
             if others {
                 assert!(!now.contains(&false), "{case}: {now:?}");
-            } else if how == How::LostUndeclaration {
-                assert_eq!(now, [], "{case}");
             } else if says {
                 assert_ne!(now.last(), Some(&false), "CONTROL: {case}: {now:?}");
             } else {
@@ -2469,7 +2466,7 @@ fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
                 SessionDrive::close(&*other);
             }
             turns.for_ms(8 * JOIN_MS);
-            if others || says || how == How::LostUndeclaration {
+            if others || says {
                 assert_eq!(taken().last(), Some(&false), "CONTROL: at last, {case}");
             }
             SessionDrive::close(&*first);
@@ -2630,7 +2627,6 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
 #[test]
 fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
     const LOST: &str = "demo/alive/lost";
-    const NEXT: &str = "demo/alive/next";
     each_seed(|seed| {
         for (join_ms, stands, history) in [1_000, 2_500].into_iter().flat_map(|join_ms| {
             [(false, false), (false, true), (true, false), (true, true)]
@@ -2654,7 +2650,7 @@ fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
             assert_eq!(*heard.lock().unwrap(), [""; 0], "CONTROL: {case}");
             let asks = standing_tokens_asks(&network);
             turns.for_ms(join_ms + 100);
-            assert_eq!(*heard.lock().unwrap(), [""; 0], "{case}");
+            assert_eq!(*heard.lock().unwrap(), [LOST], "{case}");
             turns.for_ms(8 * join_ms);
             assert_eq!(*heard.lock().unwrap(), [LOST], "once, {case}");
             assert_eq!(standing_tokens_asks(&network), asks, "CONTROL: {case}");
@@ -2943,12 +2939,13 @@ fn a_member_stopped_past_its_lease_joins_ahead_of_its_first_value() {
 
 /// A session that joins a group a member stands in, and is not heard by it for some of its JOINs,
 /// tells a subscriber that asked for no history nothing of the token that stood, however late the
-/// member answers, and each token declared since once. Where one of these was lost neither it nor the
-/// one that stood is told, as in the session's first release: the group is asked once more for the
-/// loss, at the member's next JOIN, and for no token.
-/// The CONTROL is the token that came. Turned red by an ask for the tokens of each member something is
-/// lost of (`MulticastDispatcher::owes_tokens`), or by an answer that is news with nothing lost
-/// (`NodeDebt::news`). Run under each seed of `SEEDS`.
+/// member answers, and each token declared since once. Where one of these was lost before that
+/// answer, both it and the one that stood are told, once: the answer names the two alike, and
+/// zenoh-pico tells either so of every token it did not know. The group is asked once more for the
+/// loss, at the member's next JOIN.
+/// The CONTROL is the member that lost nothing. Turned red by a loss that leaves the answer a
+/// history's (`NodeDebt::lost`), or by an answer that is news with nothing lost (`NodeDebt::news`). Run
+/// under each seed of `SEEDS`.
 #[test]
 fn what_stood_is_told_late_where_its_member_lost_something_alone() {
     const JOIN_MS: u64 = 1_000;
@@ -2990,7 +2987,14 @@ fn what_stood_is_told_late_where_its_member_lost_something_alone() {
             turns.for_ms(JOIN_MS + 100);
             network.unheard.lock().unwrap().clear();
             turns.for_ms(12 * JOIN_MS);
-            assert_eq!(*heard.lock().unwrap(), [FRESH], "lost {lost}");
+            let mut told = heard.lock().unwrap().clone();
+            told.sort_unstable();
+            let mut expected = vec![FRESH.to_owned()];
+            if lost {
+                expected.extend([key_of(1), LOST.to_owned()]);
+            }
+            expected.sort_unstable();
+            assert_eq!(told, expected, "lost {lost}");
             asks.push(asks_of(&network, 2));
             for session in &opened {
                 SessionDrive::close(&**session);
