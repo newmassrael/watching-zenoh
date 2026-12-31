@@ -297,7 +297,7 @@ impl PosixUdpSocket {
     }
 
     /// [`Self::bind_shared`] of a group link's joined socket, which is handed what `hears` says of
-    /// the IPv4 groups it joins and no other datagram of its port.
+    /// the IPv4 group it joins and no other datagram of its port.
     ///
     /// The kernel copies a datagram of a group to every socket of the port
     /// (`IP_MULTICAST_ALL`, which Linux leaves on) and the filter of each keeps its own
