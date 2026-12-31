@@ -61,6 +61,8 @@ fn holds(datagram: &[u8], bytes: &[u8]) -> bool {
 
 /// The node `program` dials.
 struct Node<'p> {
+    /// The library the program runs over, as a wait for it says.
+    name: &'p str,
     socket: UdpSocket,
     program: &'p mut Child,
 }
@@ -69,6 +71,7 @@ impl Node<'_> {
     /// What `found` reads of the first datagram of the program's it reads something of, and where that
     /// one came from. A program that ends first fails the run.
     fn hears<T>(&mut self, what: &str, found: impl Fn(&[u8]) -> Option<T>) -> (T, SocketAddr) {
+        let what = &format!("{what} of {}", self.name);
         until(what, || {
             let mut datagram = [0; 2048];
             match self.socket.recv_from(&mut datagram) {
@@ -159,6 +162,7 @@ fn answer(dir: &Path, libdir: &Path, name: &str) -> &'static [u8] {
         .unwrap_or_else(|why| panic!("{} did not run: {why}", program.display()));
     let mut program = ChildGuard::wrap("the subscriber's program", child);
     let mut node = Node {
+        name,
         socket,
         program: program.child_mut(),
     };
