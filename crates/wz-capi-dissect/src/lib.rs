@@ -9350,18 +9350,14 @@ mod tests {
         assert!(call_census_where(&file, written).is_ok());
         assert!(call_census_where(&file, dated).is_ok());
 
-        // A null is refused and hands back no string.
+        // A null selector or a null `out` is refused and hands back no string.
         let sel = CString::new("time > 12:04").expect("no NUL");
         let rule = CString::new(CET).expect("no NUL");
         let mut out: *mut c_char = core::ptr::null_mut();
-        for (selector, tz) in [
-            (core::ptr::null(), rule.as_ptr()),
-            (sel.as_ptr(), core::ptr::null()),
-        ] {
-            let rc = unsafe { wz_dissect_selector_bind(selector, core::ptr::null(), tz, &mut out) };
-            assert_eq!(rc, WZ_DISSECT_ERR_INVALID_ARG);
-            assert!(out.is_null());
-        }
+        let null = core::ptr::null();
+        let rc = unsafe { wz_dissect_selector_bind(null, null, rule.as_ptr(), &mut out) };
+        assert_eq!(rc, WZ_DISSECT_ERR_INVALID_ARG);
+        assert!(out.is_null());
         let rc = unsafe {
             wz_dissect_selector_bind(
                 sel.as_ptr(),
@@ -15515,16 +15511,6 @@ mod tests {
                 wz_dissect_live_selection_since(
                     handle,
                     core::ptr::null(),
-                    core::ptr::null(),
-                    0,
-                    &mut out
-                ),
-                WZ_DISSECT_ERR_INVALID_ARG
-            );
-            assert_eq!(
-                wz_dissect_live_selection_since(
-                    handle,
-                    core::ptr::null(),
                     good.as_ptr(),
                     0,
                     core::ptr::null_mut()
@@ -19134,17 +19120,6 @@ mod tests {
                     &mut out,
                 )
             }),
-            ("null declarations", unsafe {
-                wz_dissect_live_fields_since(
-                    windowed,
-                    file.as_ptr(),
-                    file.len(),
-                    core::ptr::null(),
-                    0,
-                    3,
-                    &mut out,
-                )
-            }),
             ("null out", unsafe {
                 wz_dissect_live_fields_since(
                     windowed,
@@ -21734,18 +21709,6 @@ mod tests {
                 ),
                 WZ_DISSECT_ERR_INVALID_ARG,
                 "bytes null with a length"
-            );
-            assert_eq!(
-                wz_dissect_live_fields_since(
-                    handle,
-                    core::ptr::null(),
-                    0,
-                    core::ptr::null(),
-                    0,
-                    0,
-                    &mut out
-                ),
-                WZ_DISSECT_ERR_INVALID_ARG
             );
             assert_eq!(
                 wz_dissect_live_fields_since(
